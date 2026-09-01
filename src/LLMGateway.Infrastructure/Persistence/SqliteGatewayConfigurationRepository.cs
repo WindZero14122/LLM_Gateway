@@ -1,0 +1,395 @@
+using LLMGateway.Core;
+using Microsoft.EntityFrameworkCore;
+
+namespace LLMGateway.Infrastructure.Persistence;
+
+public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 4, int? TimeoutSeconds = null, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey);
+public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null);
+public sealed record StoredExposedModel(string Id, string PublicModelId, string DisplayName, string Kind, string? DirectProviderModelId, string? RaceConfigJson, bool Enabled, int SortOrder, string? RacePoolId = null);
+public sealed record StoredLocalApiKey(
+    string Id,
+    string Name,
+    string KeyHash,
+    bool Enabled,
+    DateTime CreatedAtUtc,
+    DateTime? LastUsedAtUtc,
+    string? ProtectedRawKey = null);
+public sealed record StoredRacePoolMember(string Id, string PoolId, string ProviderModelId, int Priority, bool IsEnabled);
+public sealed record StoredRacePool(string Id, string Name, bool AllowUnknownCapabilities, IReadOnlyList<StoredRacePoolMember> Members);
+public sealed record StoredSearchProvider(string Id, string Name, string Kind, string EndpointUrl, string ProtectedApiKey, int Priority, int Weight, decimal? CostPerSearch, int? DailyLimit, int? MonthlyLimit, long? TotalLimit, int? RequestsPerMinute, string? CustomJsonConfig, bool Enabled, int SortOrder);
+public sealed record StoredSearchQuota(string ProviderId, int UsedToday, int UsedThisMonth, long TotalUsed, string LastResetDate, int ConsecutiveFailures, DateTime? CircuitBreakerUntilUtc);
+public sealed record StoredGatewaySnapshot(
+    IReadOnlyList<StoredProvider> Providers,
+    IReadOnlyList<StoredProviderModel> ProviderModels,
+    IReadOnlyList<StoredExposedModel> ExposedModels,
+    IReadOnlyList<StoredLocalApiKey> LocalApiKeys,
+    IReadOnlyList<StoredRacePool> RacePools,
+    IReadOnlyList<StoredSearchProvider>? SearchProviders = null,
+    IReadOnlyList<StoredSearchQuota>? SearchQuotas = null);
+
+public interface IStoredGatewayConfigurationRepository
+{
+    Task InitializeAsync(CancellationToken cancellationToken = default);
+    Task<StoredGatewaySnapshot> LoadAsync(CancellationToken cancellationToken = default);
+    Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default);
+    Task UpsertProviderModelAsync(StoredProviderModel providerModel, CancellationToken cancellationToken = default);
+    Task UpsertExposedModelAsync(StoredExposedModel exposedModel, CancellationToken cancellationToken = default);
+    Task UpsertLocalApiKeyAsync(StoredLocalApiKey localApiKey, CancellationToken cancellationToken = default);
+    Task UpsertRacePoolAsync(StoredRacePool racePool, CancellationToken cancellationToken = default);
+    Task RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default);
+    Task DeleteProviderAsync(string providerId, CancellationToken cancellationToken = default);
+    Task DeleteProviderModelAsync(string providerModelId, CancellationToken cancellationToken = default);
+    Task DeleteExposedModelAsync(string exposedModelId, CancellationToken cancellationToken = default);
+    Task DeleteLocalApiKeyAsync(string localApiKeyId, CancellationToken cancellationToken = default);
+    Task DeleteRacePoolAsync(string racePoolId, CancellationToken cancellationToken = default);
+    Task UpsertSearchProviderAsync(StoredSearchProvider provider, CancellationToken cancellationToken = default);
+    Task DeleteSearchProviderAsync(string providerId, CancellationToken cancellationToken = default);
+    Task UpdateSearchQuotaAsync(StoredSearchQuota quota, CancellationToken cancellationToken = default);
+    Task<string?> GetAppSettingAsync(string key, CancellationToken cancellationToken = default);
+    Task SetAppSettingAsync(string key, string value, CancellationToken cancellationToken = default);
+}
+
+/// <summary>SQLite-backed configuration store. Provider credentials arrive already DPAPI-protected.</summary>
+public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigurationRepository
+{
+    private readonly DbContextOptions<GatewayDbContext> _options;
+
+    public SqliteGatewayConfigurationRepository(IDataDirectoryProvider dataDirectories)
+    {
+        ArgumentNullException.ThrowIfNull(dataDirectories);
+        var databasePath = dataDirectories.GetFilePath("gateway.db");
+        _options = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite($"Data Source={databasePath}").Options;
+    }
+
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = new GatewayDbContext(_options);
+        await db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<StoredGatewaySnapshot> LoadAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = new GatewayDbContext(_options);
+        var providers = await db.Providers.AsNoTracking().OrderBy(row => row.SortOrder).ThenBy(row => row.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var providerModels = await db.ProviderModels.AsNoTracking().OrderBy(row => row.ProviderId).ThenBy(row => row.SortOrder).ThenBy(row => row.DisplayName).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var exposedModels = await db.ExposedModels.AsNoTracking().OrderBy(row => row.SortOrder).ThenBy(row => row.PublicModelId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var localApiKeys = await db.LocalApiKeys.AsNoTracking().OrderBy(row => row.CreatedAtUtc).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var pools = await db.RacePools.AsNoTracking().OrderBy(row => row.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var members = await db.RacePoolMembers.AsNoTracking().OrderBy(row => row.PoolId).ThenBy(row => row.Priority).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var poolsByMember = members.GroupBy(static row => row.PoolId).ToDictionary(static g => g.Key, static g => g.ToArray(), StringComparer.Ordinal);
+        var storedPools = pools.Select(row => ToStored(row, poolsByMember.TryGetValue(row.Id, out var poolMembers) ? poolMembers : [])).ToArray();
+        var searchProviders = await db.SearchProviders.AsNoTracking().OrderBy(row => row.SortOrder).ThenBy(row => row.Priority).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var searchQuotas = await db.SearchQuotas.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        return new StoredGatewaySnapshot(
+            providers.Select(ToStored).ToArray(),
+            providerModels.Select(ToStored).ToArray(),
+            exposedModels.Select(ToStored).ToArray(),
+            localApiKeys.Select(ToStored).ToArray(),
+            storedPools,
+            searchProviders.Select(ToStored).ToArray(),
+            searchQuotas.Select(ToStored).ToArray());
+    }
+
+    public async Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        if (!WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey)) throw new ArgumentException("Provider keys must be a valid DPAPI envelope.", nameof(provider));
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
+        row.Name = Required(provider.Name); row.BaseUrl = Required(provider.BaseUrl); row.ProtectedApiKey = provider.ProtectedApiKey; row.Kind = provider.Kind; row.Enabled = provider.Enabled; row.TestConcurrency = provider.TestConcurrency; row.TimeoutSeconds = provider.TimeoutSeconds; row.SortOrder = provider.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
+        if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task UpsertProviderModelAsync(StoredProviderModel providerModel, CancellationToken cancellationToken = default)
+        => UpsertAsync(providerModel, cancellationToken);
+
+    public Task UpsertExposedModelAsync(StoredExposedModel exposedModel, CancellationToken cancellationToken = default)
+        => UpsertAsync(exposedModel, cancellationToken);
+
+    public async Task UpsertLocalApiKeyAsync(StoredLocalApiKey localApiKey, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(localApiKey);
+        if (!LocalApiKey.IsSecretHash(localApiKey.KeyHash))
+        {
+            throw new ArgumentException("Local API keys must be persisted as SHA-256 hashes.", nameof(localApiKey));
+        }
+        if (localApiKey.ProtectedRawKey is not null &&
+            !WindowsDpapiSecretProtector.IsProtectedEnvelope(localApiKey.ProtectedRawKey))
+        {
+            throw new ArgumentException("Recoverable local API keys must use a valid DPAPI envelope.", nameof(localApiKey));
+        }
+
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.LocalApiKeys.FindAsync([localApiKey.Id], cancellationToken).ConfigureAwait(false) ?? new LocalApiKeyRow { Id = localApiKey.Id };
+        row.Name = Required(localApiKey.Name); row.KeyHash = Required(localApiKey.KeyHash); row.ProtectedRawKey = localApiKey.ProtectedRawKey; row.Enabled = localApiKey.Enabled; row.CreatedAtUtc = localApiKey.CreatedAtUtc; row.LastUsedAtUtc = localApiKey.LastUsedAtUtc;
+        if (db.Entry(row).State == EntityState.Detached) db.LocalApiKeys.Add(row);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(localApiKeyId);
+        await using var db = new GatewayDbContext(_options);
+        await db.LocalApiKeys
+            .Where(row => row.Id == localApiKeyId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.LastUsedAtUtc, usedAtUtc.ToUniversalTime()),
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task UpsertRacePoolAsync(StoredRacePool racePool, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(racePool);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var now = DateTime.UtcNow;
+        var row = await db.RacePools.FindAsync([racePool.Id], cancellationToken).ConfigureAwait(false) ?? new RacePoolRow { Id = racePool.Id, CreatedAtUtc = now };
+        row.Name = Required(racePool.Name);
+        row.AllowUnknownCapabilities = racePool.AllowUnknownCapabilities;
+        row.UpdatedAtUtc = now;
+        if (db.Entry(row).State == EntityState.Detached) db.RacePools.Add(row);
+        await db.RacePoolMembers
+            .Where(member => member.PoolId == racePool.Id)
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+        db.RacePoolMembers.AddRange(racePool.Members.Select(member => new RacePoolMemberRow
+        {
+            Id = member.Id,
+            PoolId = racePool.Id,
+            ProviderModelId = Required(member.ProviderModelId),
+            Priority = member.Priority,
+            IsEnabled = member.IsEnabled,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        }));
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DeleteRacePoolAsync(string racePoolId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(racePoolId);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await db.ExposedModels
+            .Where(row => row.RacePoolId == racePoolId)
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+        await db.RacePools
+            .Where(row => row.Id == racePoolId)
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DeleteProviderAsync(string providerId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var providerModelIds = await db.ProviderModels
+            .Where(row => row.ProviderId == providerId)
+            .Select(row => row.Id)
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (providerModelIds.Length > 0)
+        {
+            var affectedPoolIds = await db.RacePoolMembers
+                .Where(row => providerModelIds.Contains(row.ProviderModelId))
+                .Select(row => row.PoolId)
+                .Distinct()
+                .ToArrayAsync(cancellationToken)
+                .ConfigureAwait(false);
+            await db.ExposedModels
+                .Where(row => row.DirectProviderModelId != null && providerModelIds.Contains(row.DirectProviderModelId!))
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+            await db.RacePoolMembers
+                .Where(row => providerModelIds.Contains(row.ProviderModelId))
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+            await DeleteEmptyRacePoolsAsync(db, affectedPoolIds, cancellationToken).ConfigureAwait(false);
+        }
+
+        await db.Providers.Where(row => row.Id == providerId).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DeleteProviderModelAsync(string providerModelId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerModelId);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var affectedPoolIds = await db.RacePoolMembers
+            .Where(row => row.ProviderModelId == providerModelId)
+            .Select(row => row.PoolId)
+            .Distinct()
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+        await db.ExposedModels
+            .Where(row => row.DirectProviderModelId == providerModelId)
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+        await db.RacePoolMembers
+            .Where(row => row.ProviderModelId == providerModelId)
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+        await db.ProviderModels.Where(row => row.Id == providerModelId).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        await DeleteEmptyRacePoolsAsync(db, affectedPoolIds, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+    public async Task DeleteExposedModelAsync(string exposedModelId, CancellationToken cancellationToken = default) { await using var db = new GatewayDbContext(_options); await db.ExposedModels.Where(row => row.Id == exposedModelId).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false); }
+    public async Task DeleteLocalApiKeyAsync(string localApiKeyId, CancellationToken cancellationToken = default) { await using var db = new GatewayDbContext(_options); await db.LocalApiKeys.Where(row => row.Id == localApiKeyId).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false); }
+
+    public async Task<string?> GetAppSettingAsync(string key, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        await using var db = new GatewayDbContext(_options);
+        return await db.AppSettings.AsNoTracking()
+            .Where(row => row.Key == key)
+            .Select(row => row.Value)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task SetAppSettingAsync(string key, string value, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentNullException.ThrowIfNull(value);
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.AppSettings.FindAsync([key], cancellationToken).ConfigureAwait(false) ?? new AppSettingRow { Key = key };
+        row.Value = value;
+        row.UpdatedAtUtc = DateTime.UtcNow;
+        if (db.Entry(row).State == EntityState.Detached) db.AppSettings.Add(row);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task UpsertAsync(StoredProviderModel source, CancellationToken cancellationToken)
+    {
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.ProviderModels.FindAsync([source.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderModelRow { Id = source.Id, CreatedAtUtc = DateTime.UtcNow };
+        row.ProviderId = Required(source.ProviderId); row.UpstreamModelId = Required(source.UpstreamModelId); row.DisplayName = Required(source.DisplayName); row.PublicModelId = source.PublicModelId; row.CapabilitiesJson = Required(source.CapabilitiesJson); row.PricingJson = source.PricingJson; row.TestResultsJson = source.TestResultsJson; row.ReasoningEffortsJson = source.ReasoningEffortsJson; row.ReasoningHandlingJson = source.ReasoningHandlingJson; row.Enabled = source.Enabled; row.SortOrder = source.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
+        if (db.Entry(row).State == EntityState.Detached) db.ProviderModels.Add(row);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task UpsertAsync(StoredExposedModel source, CancellationToken cancellationToken)
+    {
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.ExposedModels.FindAsync([source.Id], cancellationToken).ConfigureAwait(false) ?? new ExposedModelRow { Id = source.Id, CreatedAtUtc = DateTime.UtcNow };
+        row.PublicModelId = Required(source.PublicModelId); row.DisplayName = Required(source.DisplayName); row.Kind = Required(source.Kind); row.DirectProviderModelId = source.DirectProviderModelId; row.RaceConfigJson = source.RaceConfigJson; row.RacePoolId = source.RacePoolId; row.Enabled = source.Enabled; row.SortOrder = source.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
+        if (db.Entry(row).State == EntityState.Detached) db.ExposedModels.Add(row);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string Required(string value) => string.IsNullOrWhiteSpace(value) ? throw new ArgumentException("A required persisted value is empty.") : value.Trim();
+
+    private static async Task DeleteEmptyRacePoolsAsync(
+        GatewayDbContext db,
+        IReadOnlyCollection<string> candidatePoolIds,
+        CancellationToken cancellationToken)
+    {
+        if (candidatePoolIds.Count == 0)
+        {
+            return;
+        }
+
+        // A pool can be shared by multiple exposed models. Only remove the
+        // pool (and its race exposures) once all of its members are gone.
+        var emptyPoolIds = await db.RacePools
+            .Where(pool => candidatePoolIds.Contains(pool.Id) &&
+                           !db.RacePoolMembers.Any(member => member.PoolId == pool.Id))
+            .Select(pool => pool.Id)
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (emptyPoolIds.Length == 0)
+        {
+            return;
+        }
+
+        await db.ExposedModels
+            .Where(row => row.RacePoolId != null && emptyPoolIds.Contains(row.RacePoolId!))
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+        await db.RacePools
+            .Where(pool => emptyPoolIds.Contains(pool.Id))
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task UpsertSearchProviderAsync(StoredSearchProvider provider, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        if (!WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
+        {
+            throw new ArgumentException("Search provider keys must be a valid DPAPI envelope.", nameof(provider));
+        }
+
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.SearchProviders.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false)
+            ?? new SearchProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
+
+        row.Name = Required(provider.Name);
+        row.Kind = Required(provider.Kind);
+        row.EndpointUrl = Required(provider.EndpointUrl);
+        row.ProtectedApiKey = provider.ProtectedApiKey;
+        row.Priority = provider.Priority;
+        row.Weight = provider.Weight;
+        row.CostPerSearch = provider.CostPerSearch;
+        row.DailyLimit = provider.DailyLimit;
+        row.MonthlyLimit = provider.MonthlyLimit;
+        row.TotalLimit = provider.TotalLimit;
+        row.RequestsPerMinute = provider.RequestsPerMinute;
+        row.CustomJsonConfig = provider.CustomJsonConfig;
+        row.Enabled = provider.Enabled;
+        row.SortOrder = provider.SortOrder;
+        row.UpdatedAtUtc = DateTime.UtcNow;
+
+        if (db.Entry(row).State == EntityState.Detached)
+        {
+            db.SearchProviders.Add(row);
+        }
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DeleteSearchProviderAsync(string providerId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        await using var db = new GatewayDbContext(_options);
+        await db.SearchProviders.Where(row => row.Id == providerId).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task UpdateSearchQuotaAsync(StoredSearchQuota quota, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(quota);
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.SearchQuotas.FindAsync([quota.ProviderId], cancellationToken).ConfigureAwait(false)
+            ?? new SearchQuotaUsageRow { ProviderId = quota.ProviderId };
+
+        row.UsedToday = quota.UsedToday;
+        row.UsedThisMonth = quota.UsedThisMonth;
+        row.TotalUsed = quota.TotalUsed;
+        row.LastResetDate = Required(quota.LastResetDate);
+        row.ConsecutiveFailures = quota.ConsecutiveFailures;
+        row.CircuitBreakerUntilUtc = quota.CircuitBreakerUntilUtc;
+        row.UpdatedAtUtc = DateTime.UtcNow;
+
+        if (db.Entry(row).State == EntityState.Detached)
+        {
+            db.SearchQuotas.Add(row);
+        }
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static StoredProvider ToStored(ProviderRow row) => new(row.Id, row.Name, row.BaseUrl, row.ProtectedApiKey, row.Enabled, row.SortOrder, row.TestConcurrency, row.TimeoutSeconds, row.Kind);
+    private static StoredProviderModel ToStored(ProviderModelRow row) => new(row.Id, row.ProviderId, row.UpstreamModelId, row.DisplayName, row.CapabilitiesJson, row.Enabled, row.SortOrder, row.PricingJson, row.PublicModelId, row.TestResultsJson, row.ReasoningEffortsJson, row.ReasoningHandlingJson);
+    private static StoredExposedModel ToStored(ExposedModelRow row) => new(row.Id, row.PublicModelId, row.DisplayName, row.Kind, row.DirectProviderModelId, row.RaceConfigJson, row.Enabled, row.SortOrder, row.RacePoolId);
+    private static StoredLocalApiKey ToStored(LocalApiKeyRow row) => new(row.Id, row.Name, row.KeyHash, row.Enabled, row.CreatedAtUtc, row.LastUsedAtUtc, row.ProtectedRawKey);
+    private static StoredRacePool ToStored(RacePoolRow row, RacePoolMemberRow[] members) => new(row.Id, row.Name, row.AllowUnknownCapabilities, members.Select(member => new StoredRacePoolMember(member.Id, member.PoolId, member.ProviderModelId, member.Priority, member.IsEnabled)).ToArray());
+    private static StoredSearchProvider ToStored(SearchProviderRow row) => new(row.Id, row.Name, row.Kind, row.EndpointUrl, row.ProtectedApiKey, row.Priority, row.Weight, row.CostPerSearch, row.DailyLimit, row.MonthlyLimit, row.TotalLimit, row.RequestsPerMinute, row.CustomJsonConfig, row.Enabled, row.SortOrder);
+    private static StoredSearchQuota ToStored(SearchQuotaUsageRow row) => new(row.ProviderId, row.UsedToday, row.UsedThisMonth, row.TotalUsed, row.LastResetDate, row.ConsecutiveFailures, row.CircuitBreakerUntilUtc);
+}

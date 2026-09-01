@@ -1,0 +1,417 @@
+# LLM Gateway 开发交接文档
+
+更新时间：2026-09-01  
+项目目录：`E:\07Code\LLM gateway`
+
+## 当前交付状态（2026-09-01，v0.9.3）
+
+以下是当前代码状态；本文后面的版本段落保留历史排障记录，遇到冲突时以本节、根目录 `AGENTS.md` 和源码为准。
+
+- **v0.9.3 修复「关闭窗口后不留托盘」回归**（用户反馈：新版本点窗口关闭按钮后软件直接退出，不再驻留托盘）：
+  - **根因**：托盘驻留依赖 `TrayIcon` 对主窗口 HWND 的 `SetWindowSubclass` 拦截 `WM_CLOSE`（返回 1 阻止默认关闭并 `SW_HIDE`）。WinUI 3 标题栏关闭按钮在部分运行时路径下不产生该 HWND 消息，而是直接触发 `AppWindow.Closing` → `Window.Closed`；`App.OnWindowClosed` 因此把「用户只是想关窗口」误判为真实退出（`_isExiting=true`）→ 托盘 Dispose、网关随进程终止。
+  - **修复**：`App.OnLaunched` 在创建窗口后挂 `_window.AppWindow.Closing += OnAppWindowClosing`；处理器在 `!_isExiting && CloseToTrayEnabled` 时 `args.Cancel = true` 并调用 `HideToTray()`（SW_HIDE 到托盘）。这是 WinUI 3 官方推荐的「拦截关闭」事件层，位于 HWND 消息之上，不依赖消息循环路径。原 `WM_CLOSE` 子类拦截保留作兜底（两条链路都指向同一 `HideToTray()`，幂等）。`OnWindowClosed` 语义不变：仅显式退出（托盘菜单「退出」）或用户关闭「关闭窗口后最小化到系统托盘」设置时才做退出清理——该设置关闭后点 X 仍是真退出。
+  - **验证**：隔离副本 `.isolated-tray-build-093-20260831-2005` 中 `--no-incremental` 全量编译 0 错误（3 既有警告：CS9113×2、WMC1506）；自包含发布 `artifacts\LLMGateway-App-AllInOne-0.9.3-retry\` 校验通过（511 文件、xbf×3、pri×5、无 Server.exe、runtimeconfig 为 includedFrameworks 自包含布局、exe FileVersion 0.9.3.0）。经用户授权「先备份再镜像」部署到实际启动 bin（部署时首次因网关仍在运行被文件锁中止 exit 11，未产生混合状态——robocopy /MIR 失败即中止；用户托盘退出后重新镜像成功）。
+  - **回滚**：旧 v0.9.2 bin 完整备份于 `artifacts\bin-backup-v0.9.2-20260901-005514\`（712→511 文件级回滚：把备份内容全量拷回即可）。
+  - **版本**：App 与 Server 同步 0.9.3。
+- **v0.9.2 使用统计/请求日志性能优化**（用户反馈：长时间使用后首页/使用统计/请求日志加载变慢卡顿）：
+  - **单次读取汇总+分组**：`SqliteUsageLedger.GetUsageSnapshotAsync(groupBy, from)` 一次读取同时产出 `UsageSummary` 与 `UsageGroup` 列表；旧实现 `GetSummaryAsync` 与 `GetGroupsAsync` 各自 `ReadRecordsAsync` 全量扫描同一窗口两遍。聚合语义（`SumOrUnknown`、CNY 折算、缓存节省）完全复用 `UsageAggregator`，未改动。
+  - **竞争统计按窗口过滤**：`LoadRaceStatsAsync` 改用新增重载 `GetRecentAsync(maximum, from)`（SQL 内 `StartedAtUtc >= from` 过滤后再 `Take`），不再每次进页拉全部历史 10_000 条；上限仍为 10_000，语义与旧版一致。**无竞争池时直接跳过读取**（旧实现即使没有池也全量拉 10_000 条）。
+  - **页面加载版本号守卫**：`_usageLoadVersion` / `_logsLoadVersion` 让快速切页、组合框切换、状态变化触发的过期加载在 await 后直接丢弃，不再叠加多次全量读取与 UI 重建。
+  - **IN 子句分批**：`ReadRecordsAsync` 的 `requestIds.Contains(...)` 改 `Chunk(900)` 分批取回，规避 SQLite 变量数上限（SQLITE_MAX_VARIABLE_NUMBER），数据量增长后不炸。
+  - **新迁移 `20260831_008_UsageLedgerPerformance`**：`logical_requests` 增加复合索引 `IX_logical_requests_StartedAtUtc_PublicModelId`（`GatewayDbContext` 模型同步 `HasIndex(new { StartedAtUtc, PublicModelId })`），加速「窗口 + 竞争池 ID」过滤；启动时 `MigrateAsync` 自动应用。
+  - **版本**：App 与 Server 同步 0.9.2。
+- **v0.9.1 防止重复启动（单实例保护）**：
+  - **实现**：新增 `src/LLMGateway.App/SingleInstanceGuard.cs`（命名互斥体 `Local\LLMGateway.SingleInstance.Mutex` + 命名自动重置事件 `Local\LLMGateway.SingleInstance.Activate`）。`App.OnLaunched` 在任何窗口/网关创建之前创建 guard；第二实例发现互斥体被占 → `SignalFirstInstance()` 唤醒第一实例（复用托盘 `ShowMainWindow()` 的 SW_RESTORE + SetForegroundWindow + 二次 Activate 恢复链路）→ `Exit()` + `Environment.Exit(0)` 立即退出；事件不可用时兜底 Win32 MessageBox「LLM Gateway 已在运行。」。
+  - **健壮性**：上个实例异常退出残留的废弃互斥体（`AbandonedMutexException`）由等待方自动获得所有权自愈；激活请求先于窗口创建的竞态用 `_pendingActivate` 标记、窗口就绪后补弹；`Dispose()` 先置 `_disposed` 再 Set 事件，保证监听线程不会被「结束监听」误触发激活回调；退出路径（托盘退出 + 真实关窗）均释放句柄。
+  - **范围说明**：互斥体用 `Local\` 前缀（仅当前登录会话），不同 Windows 用户各持独立数据库与端口空间、互不阻塞；Server 独立调试进程不在保护范围内（其重复启动会自然因端口占用失败）。
+  - **顺手修复（经用户确认）**：`src/LLMGateway.Providers/Search/MetasoSearchAdapter.cs` 两处预置 CS1503 编译错误（`out DateTimeOffset?` 传给 `TryParse` 的 `out DateTimeOffset`；`new DateTimeOffset(DateOnly, TimeSpan)` 两参构造不存在）→ 改为 `out var parsedDate` 成功赋值 + `dOnly.ToDateTime(System.TimeOnly.MinValue)`，语义不变。此前被增量编译的 obj 缓存掩盖（见 AGENTS.md 陷阱 22）。
+  - **验证**：全量 `--no-incremental` Rebuild 0 错误（仅既有警告 NU1903×8/CS9113×2/WMC1506）；测试 108/108 全绿（对隔离构建的 `LLMGateway.Tests.dll` 直跑 VSTest，未触碰运行中网关）；隔离发布 `artifacts\LLMGateway-App-AllInOne-0.9.1\` 已校验（App/MainPage/MainWindow.xbf + LLMGateway.pri 齐全、LLMGateway.exe FileVersion 0.9.1.0、无 LLMGateway.Server.exe 残留）。运行中的旧进程未受影响，待用户退出后同步 bin 生效。
+
+- **v0.9.0 搜索工具中转与多源聚合调度**：
+  - **上游接入**：适配器层支持接入 Tavily Search API、阿里云百炼 WebSearch API、秘塔 AI 搜索 API、Serper (Google Search)、Brave Search API、SearXNG 自建引擎、通用自定义 HTTP API 以及外部 MCP 搜索服务（Streamable HTTP/SSE）。
+  - **下游统一暴露**：提供统一的 `POST /v1/search` 与 `GET /v1/search` HTTP 端点（受 Local API Key 保护），并在 `/mcp` 端点注册统一的 `web_search` MCP 工具，供各类 AI 客户端（Claude Code / DeepSeek Harness / OpenCode / Cursor 等）调用。
+  - **五大额度调度策略**：优先级降级（Priority Failover）、配额轮换（Quota Rollover）、权重随机分配（Weighted Random）、免费/低成本优先（Cost First）、并发竞速加速（Race Speed）。
+  - **额度与熔断机制**：支持设置每日调用上限、每月调用上限、单次调用预估费用与连续失败智能熔断冷却。
+  - **WinUI 3 界面**：新增「搜索中转」页面，包含全局服务开关、调度策略下拉选择、已配置搜索源卡片（增删改查、开关、连通性测试）、MCP 配置 JSON 一键复制，以及即时搜索调试面板。
+  - **测试覆盖**：新增 10 个测试用例，全套测试从 98 个增加至 108 个全部绿灯通过（`dotnet test` 108/108 PASS）。
+
+- **v0.8.22 托盘单击兼容性修复**：`NOTIFYICONDATAW` 的 `szInfoTitle` 修正为原生 `WCHAR[64]`，注册后设置 `NOTIFYICON_VERSION_4`（失败回退 v3），同时兼容 `NIN_SELECT`、传统鼠标通知和 v4 低字通知编码并对重复通知去重；托盘回调经 WinUI `DispatcherQueue` 调度，窗口恢复依次执行 `SW_SHOW`、`SW_RESTORE`、`BringWindowToTop`、`SetForegroundWindow` 和二次 `Activate`。v4 回调按官方定义解析为 `LOWORD(lParam)=通知码`、`HIWORD(lParam)=图标 ID`。
+- **运行约束**：本轮开发、诊断和编译未终止运行中的 `LLMGateway.exe`（PID 15700）；`http://127.0.0.1:8317/` 持续返回 `0.8.20`，说明现有旧进程未被替换。源码/项目版本已更新为 `0.8.22`，需在允许短暂停机的窗口重新发布后，用户才能实际点击验证新托盘修复。
+- **验证结论**：在工作区内新建的 `.isolated-tray-build` 隔离副本中，使用本地 NuGet 缓存、`-m:1` 单节点和 `-r win-x64` 完成 Server 与 App 编译；App 编译 0 错误、3 条输出警告（`CS9113` 重复出现、`WMC1506`），没有覆盖默认输出；隔离目录已清理。测试程序集此前编译成功，但 `dotnet vstest` 被沙箱禁止测试宿主调用 `OpenProcess`（Win32Exception 5）中止，未能在本轮复跑测试。默认运行进程未受影响。
+
+- **v0.8.19 分组列表/竞争统计布局修复 + 首页空白修复**：① 使用统计分组行与竞争统计行由 ListView 改 **ItemsControl + 四列全 `*` 等宽**（间距 8px）——列边界跨行一致、随窗口缩放；修复「按日期聚合列间距不均」（根因：`Auto` 成本列随内容变化 + 每行独立 Grid 使 `*` 列宽各行不同）与「半屏时竞争统计卡片高度异常」（根因：嵌套在外层 ScrollViewer 中的 ListView 测量拉伸，ItemsControl 无虚拟化容器不拉伸）；② **首次启动首页空白**根因 = `RestoreNavOrderAsync` 菜单重排 `items.Clear()` 触发 SelectionChanged(SelectedItem=null) → 全部区块 Collapsed——修复：`ApplySectionVisibility` 抽取 + null 兜底显示首页 + 构造函数与 Page_Loaded 双重刷新；③ 删除 `LoadUsageAsync` 遗留的**重复嵌套 foreach**（每个分组行被添加 N 次，上轮修复残留）；④ 竞争统计成本 1 位小数。
+- **v0.8.18 使用统计分组列表精度与布局**：按日期/供应商/模型聚合行的「输入/输出」Token 与「成本」改 1 位小数（`FormatTokens(..., 1)` / `FormatCost(..., 1)`）；分组行四列间距 12→8、键列 140→120，请求与成功/输入输出/成本列 `*` 星号按窗口自适应。
+- **v0.8.17 请求日志失败卡片变红 + 新增「关于」页面**：① 请求日志页卡片背景改为绑定 `RequestLogEntry.CardBackground`（失败/4xx/5xx 整卡 15% 语义红底，与首页一致）；② 新增「关于」页面（导航项 Icon=`Help`，版本号动态读取 InformationalVersion）。**排障**：`Icon="Info"` 不在 Symbol 枚举 → 启动即崩 XamlParseException（陷阱 4 变体）；「关于」页空白根因 = insert_after_line 行号漂移导致 AboutSection 嵌进 SettingsSection 内部（父容器 Collapsed），已移出（陷阱 21）。
+
+- **v0.8.12 导航拖拽 + 展示精修**：① **侧边导航拖动排序真正可用**——CanDrag 手势被 NavigationView 内部容器吞掉（v0.8.9~0.8.11 三版实测拖不动），改为 PointerPressed/PointerMoved 检测 8px 阈值后 `StartDragAsync` 编程式启动（AGENTS.md 陷阱 19）；② 失败请求日志卡片淡红底 + 文案「失败」；③ 日志/统计用量标签中文（缓存/输入/输出）、时间 1 位小数。
+
+- **v0.8.11 请求日志成本展示**：失败请求（上游 4xx/5xx，无 usage）标注「失败，无用量」，与「已标价但缺数据 → 成本未知」区分；日志行成本改 2 位小数。
+
+- App 与 Server 已同步到 v0.8.15；App 内嵌 Kestrel 是唯一用户入口，Server 项目仍可独立运行用于 API 调试。
+- **v0.8.6 关键修复**：① **Vision 图片测试 HTTP 400**——测试图原为 BMP（DeepSeek 等视觉 API 不接受）→ 手写 PNG 编码器（IHDR/IDAT zlib/IEND + CRC32）改 `data:image/png`；② **识图模型选择可靠性**——`mcp-debug.log` 记录实际解析模型（public/upstream/configured），UI 回填发现配置失效（供应商/模型被删或 DisplayName 变化）自动清除回退自动并提示；③ **思考强度多选下拉**（DropDownButton + MenuFlyout 内嵌 ToggleMenuFlyoutItem，none~xhigh）；④ **TokenSpeed 复用 TTFT 测量**（同一次流式请求的 TTFT + token 速率，顺序测试请求 6→3 轮，成本优化而非减轮数）。详见 CHANGELOG 0.8.6。
+- **v0.8.5 关键修复**：① **刷新模型页最后供应商被停用（彻底根因）**——容器回收时 x:Bind 批量更新不保证按声明顺序，旧 Tag + 新 IsOn 写库致错；4 个开关改 `DispatcherQueue.TryEnqueue` 延迟 + `ReferenceEquals` 校验（AGENTS.md 陷阱 17 升级）；② **测试记账解析真实 usage**（统计 Token/成本可见）；③ 测试运行中禁用「运行测试」按钮；④ 测试结果合并「不确定+失败 → 未通过」；⑤ TTFT 单位 s；⑥ 统计/日志页删刷新按钮、进页自动刷新；⑦ 竞争统计只统计 Race 请求；⑧ Key 选择器只显示名称。详见 CHANGELOG 0.8.5。
+- **v0.8.4 关键修复**：① **统计为 0 的根因**——模型测试中心直连上游不经过网关 ledger → `ModelTestService` 注入 `IUsageLedger`；② 识图卡片开关去 `Header` 同行垂直居中；③ 点卡片先选 Local API Key 再生成配置；④ MCP 诊断日志 `%TEMP%\mcp-debug.log`。**MCP 识图实测结论**：Tokeny 调 describe_image 卡在火山方舟 Seed-2.1-Turbo >100s，非代码缺陷，建议换更快的 Vision 模型。详见 CHANGELOG 0.8.4。
+- **v0.8.2 关键修复**：① **ContentDialog 内只读 TextBox 渲染 bug**（截图实锤：只显示首字符）——MCP 配置/Key 显示/Key 生成弹窗全部改 TextBlock（`IsTextSelectionEnabled` 保持可复制）；② 识图卡片改为**点击卡片本身**查看 MCP 配置（删除「查看 MCP 配置」按钮），开关水平靠右、垂直居中；③ MCP 服务名改 `Image-Recognition`（Dictionary 构造，匿名类型不支持连字符 key）；④ Key 生成弹窗新增「Key 名称」输入（确认时改动落库）；⑤ Key 卡片停用改右侧 ToggleSwitch（Tag 绑卡片、幂等保护、失败回拨，同开关模式）。详见 CHANGELOG 0.8.2。
+- **v0.8.1 关键修复（竞态根因）**：① 详情页返回「添加供应商」按钮消失——`ProviderDetailBack_Click` 未恢复按钮，已补；② **开关概率性错写状态**——ListView 容器回收/重建时 x:Bind 按声明顺序更新，原声明 `IsOn` 在前 `Tag` 在后，IsOn 变化同步触发 `Toggled` 时 Tag 还是旧数据源 → 用「旧 Tag + 新 IsOn」写库致错误停用/启用。修复：`Tag` 移到 `IsOn` 前 + 开关处理器幂等保护（`Source.Enabled == IsOn` 跳过写库）。铁律见 AGENTS.md 陷阱 17，供应商/模型/竞争池/API Key 四个开关均已按此模式。③ 识图卡片新增「MCP Server」开关（`Mcp.Enabled`，默认开，关 → /mcp 403）+「查看 MCP 配置」弹窗（mcpServers JSON 一键复制）；④ 价格编辑器删 Cache Write 字段、货币改 RMB/USD 下拉默认 RMB；⑤ 竞争池卡片删「编辑」、启停改右侧 ToggleSwitch、停用变红。详见 CHANGELOG 0.8.1。
+- **v0.8.0 新功能（MCP 识图 + 模型选择器页）**：网关内嵌 MCP Server（Streamable HTTP，`/mcp`，`ModelContextProtocol.AspNetCore` 2.2.0），暴露 `describe_image` 工具（data URL / http(s) URL / 本地绝对路径输入，内置提示词 = 根目录「辅助视觉模型提示词.md」全文内嵌，返回结构化 JSON，能力校验 + usage 记账，RequestId 前缀 `mcp-`）；UI 导航「竞争池」更名「模型选择器」并新增「识图模型」卡片（app_settings `Mcp.VisionModel`，空 = 自动第一个已启用 Vision 模型，选择即热重载）；`Capability.Audio` 枚举预留；`GatewayHost.CreateHost` 增加可选 `dataDirectories` 参数（测试隔离，不触碰真实 DB）。MCP 客户端连接：`http://127.0.0.1:8317/mcp` + Bearer Local API Key。详见 CHANGELOG 0.8.0 与 AGENTS.md 陷阱 16。
+- **v0.7.4 关键修复**：测试中心/批量测试期间不再嵌套弹 ContentDialog（能力冲突时保留现有值，`SaveTestResultsAsync(..., askOnConflict: false)`），修复 "Only a single ContentDialog can be open at any time." 崩溃；Reasoning 测试对 429/401/403 给出准确提示（限流/鉴权）而非误报为参数问题。详见 CHANGELOG 0.7.4 与 AGENTS.md 陷阱 15。
+- **v0.7.3 关键修复**：① 恢复停用卡片变红——`ProviderCard`/`ProviderModelCard` 实现 INPC + `ApplyEnabled`，开关处理器直接更新卡片视觉（不重建集合，保持 v0.7.2 防闪退）；② 修复内存快照过期——开关处理器同步 `_snapshot`（with 表达式）与已启用计数，避免已停用模型仍被测试、竞争池/统计读到旧状态；③ 详情页隐藏「添加供应商」；④ 托盘菜单精简为 3 项（打开/启动·停止动态项/退出）并 `SetPreferredAppMode(AllowDark)` 适配深色。详见 CHANGELOG 0.7.3 与 AGENTS.md 陷阱 13/14。
+- **v0.7.2 关键修复**：供应商/模型启用开关的 `Toggled` 处理器不再全量重建集合（曾致 WinUI 原生 AV 闪退 + 状态丢失），改为单行 upsert + 热重载信号；失败时摘 Tag 回拨开关防重入。详见 CHANGELOG 0.7.2 与 AGENTS.md 陷阱 12。
+- 当前测试为 96/96，Release 全量构建 0 错误（NU1903 SQLitePCLRaw 既有警告除外）。
+- 天然供应商模型 ID 在 `供应商名称/模型名称` 冲突时追加稳定的 `[供应商 ID/模型 ID]` 后缀；显式公开 ID 优先占用同名空间，旧模型 ID 仍兼容查找。
+- Chat Completions 直连、Race 和 Responses 透传均限制上游响应体为 20 MiB；超限使用 `upstream_response_too_large`，Race 失败候选不会阻止其他候选获胜。
+- Race 赢家已接入详细请求日志开关；该开关默认关闭，日志正文仍最多保存 1 MiB。
+- App 上游模型目录请求使用显式 `UseProxy=false`；开机自启动只有注册表写入成功后才保存 UI 开关，失败会恢复开关并提示用户。
+
+最近验证命令：
+
+```powershell
+dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore
+dotnet test tests\LLMGateway.Tests -c Release -p:EnableMsixTooling=false --no-restore
+```
+
+## 当前状态
+
+项目已完成可编译、可测试的本地 Windows LLM Gateway 基础版，以及第二阶段的第一个可用切片：
+
+- Provider / ProviderModel / ExposedModel 显式固定路由。
+- OpenAI Compatible `GET /v1/models` 与 `POST /v1/chat/completions`，包含非流式和 SSE。
+- Race Model：候选并发，首个有效输出获胜，取消输家，赢者不切换。
+- SQLite 配置持久化、DPAPI CurrentUser 加密 Provider API Key；Local API Key 保留哈希，并以 DPAPI 密文保存可恢复副本。
+- WinUI 3 管理界面：供应商页头部有「添加供应商」（v0.7.1 恢复，v0.7.3 起进入详情页时隐藏）与「刷新」；竞争池成员卡片支持拖动排序；生成的 Local API Key 可在重启后显示/复制。
+- 直连请求的内存统计：请求、Token、缓存 Token、TTFT、耗时；不记录 Prompt / Response 正文。
+
+**P0 统计闭环已完成（2026-08-10）**：逻辑请求 + 上游 attempt 持久化到 SQLite（`logical_requests` / `upstream_attempts`，migration `202608100002_UsageLedgerSchema`），请求结束保存四维价格快照与 `CalculatedCost`（无价格必须为 `null`），Race 每个成功/失败/取消候选都写 attempt 且只有赢家 `IsWinner=true`，新增按日 / Provider / ProviderModel / ExposedModel 聚合查询与 `/v1/usage` API，App 底部有"使用统计"区块（总请求 / 成功 / Attempt / Input/Output Token / 估算成本 + 最近 7 天按日分组）。
+
+**P1 配置管理已完成第一切片（2026-08-10）**：App 支持编辑 / 启停 / 删除（Provider、ProviderModel、ExposedModel，删除带影响范围确认与级联清理引用）、ProviderModel 三态能力编辑器（未知/支持/不支持，7 项能力）与价格编辑器（每百万 Token 四维 + 货币）、创建供应商时的能力初始模板、公开模型列表（Direct 绑定 / Race 成员维护：加入、排序、启停、允许未知能力、最大并行数）、保存后自动通知运行中的 Server 重载（`GatewayReloadWatcher` 轮询 `%LOCALAPPDATA%\LLMGateway\reload.requested` 信号文件，无需重启）。
+
+**All-in-One 单 exe（2026-08-10）**：Kestrel 网关已内嵌进 App 进程（`LLMGateway.Server/GatewayHost.cs` 抽出 host 构建逻辑，Server 独立程序与 App 共用；App 启动时 `StartGatewayAsync`，关闭时停止），交付物为 `artifacts/LLMGateway-App-AllInOne/LLMGateway.App.exe`（self-contained，含 ASP.NET Core 与 WindowsAppSDK 运行时；WindowsAppSDK 官方不支持 single-file，故为 exe + 依赖目录，入口只有一个）。App 顶部 InfoBar 显示网关就绪/失败状态，失败日志写入 `%TEMP%\LLMGateway-app.log`。
+
+**第一版（按《设计指标.md》Draft 0.1 重构，2026-08-10）**：
+- 端口改为 **8317**（`GatewayHost.DefaultListenUrl` + appsettings）。
+- 导航重构为 8 页：首页 / 供应商 / 模型 / 映射模型 / 使用统计 / 请求日志 / API Key / 设置（删除了原独立"竞争池"页，Auto Fast 竞争池并入"映射模型"编辑器）。
+- 数据层（migration `202608100004_FirstVersionSpec`）：Provider 加 `TestConcurrency`（默认 4）/`TimeoutSeconds`；ProviderModel 加 `PublicModelId`/`TestResultsJson`/`ReasoningEffortsJson`/`ReasoningHandlingJson`；删除 Race 成员 `Weight`/`UpstreamModelId`/`TimeoutMilliseconds` 与池 `MaxParallelAttempts`（文档未提及；SQLite 不能 DROP COLUMN，用重建表实现）。
+- 领域：`Capability.Video`、`ReasoningEffort`（none~xhigh）、`ReasoningHandlingPolicy`（透传/缺省补充/强制覆盖）、`TestStatus`、`ModelTestResult`/`TestCapabilityKeys`。
+- **模型测试中心**（`Server/Testing/ModelTestService.cs` + `TestConcurrencyGate` 按 Provider 限制并发）：纯文本 / 流式 / Reasoning 协议 / Tool Calling（虚拟 `lookup_test_value`）/ Vision（程序生成 BMP 测试图 + 宽容 Judge）/ Video（第一版无素材 → Inconclusive）/ Context Limit（1M→8K 从大到小，错误分类）/ Prompt Cache（两次相同前缀）/ TTFT / Token Speed（3 轮取中位数）。结果写回 ProviderModel.TestResultsJson；能力字段 Unknown 自动补全，与用户配置冲突时弹窗选择（`SaveTestResultsAsync`）。
+- 供应商"测试连接"（GET /models，失败不影响模型状态）、"测试所有模型"（批量，基础套件 4 项）。
+- 统计扩展：`UsageSummary.CacheSavings`（缓存节省金额）；首页今日统计（请求/Token/成本/Cache 命中率/缓存节省/成功率/平均 TTFT）；Auto Fast 竞争统计（参与/获胜/胜率/平均 TTFT/成本）。
+- **系统托盘**（`App/TrayIcon.cs`，Win32 Shell_NotifyIcon + 窗口子类化）：关闭主窗口最小化到托盘；托盘菜单 打开 / 状态 / 启动 / 停止 / 退出。注意：`DefSubclassProc` 在 **comctl32.dll**（误导入 user32.dll 会 EntryPointNotFoundException 崩溃）。
+- 验证：全量 build 0 警告 0 错误；30/30 测试；AllInOne 实机冒烟：进程稳定、`http://127.0.0.1:8317/healthz` → 200、`/v1/models` → 401。
+
+**UI 体验更新（2026-08-10）**：① 应用图标已替换为自绘 LLM 网关拓扑图标（PIL 程序化生成，`Assets/AppIcon.ico` 含 16-256 多尺寸 + 全套 PNG 资源，csproj 增加 `<ApplicationIcon>`）；② 左侧菜单可切换「概览 / 供应商 / 竞争池 / 公开模型 / 使用统计」五个区块；③ 供应商页改为「列表 + 详情」：模型不直接展示在列表（修复两列挤压错位），点「详情」进入该供应商的模型页；④ 供应商与每个模型都有「测试」按钮（供应商：GET /models；模型：最小 chat 请求），显示耗时或具体错误；⑤ 新增**竞争模型池**（migration 3：`race_pools` / `race_pool_members` 表 + `exposed_models.RacePoolId` 列）：把供应商模型放进池即可参与竞争，公开模型选择「Direct（绑模型）」或「竞争（选池）」，Race 成员编辑不再内嵌在公开模型对话框；删除供应商/模型时自动清理池成员引用。已验证：全量 build 0 警告 0 错误、30/30 测试（新增竞争池持久化测试）、AllInOne 启动后内嵌网关 healthz 200、migration 3 建表生效。
+
+**交互重构（2026-08-10，用户实测反馈驱动）**：
+- **供应商模型天然公开（修复「Agent 提示供应商无效」）**：`GatewayCatalog.GetEnabledModels()` / `FindEnabledByPublicModelId()` 现在返回显式映射（竞争池）+ **所有已启用供应商模型**（公开 ID = `PublicModelId`，未设置时用上游模型 ID；合成 `ExposedModel.Direct`，上游 ID 透传）。此前 `/v1/models` 只返回显式映射，用户未建映射时返回空列表导致 Agent 报"供应商无效"。已用用户真实配置实机验证：3 个模型全部出现在 `/v1/models`。
+- **导航 8 页 → 7 页**：删除独立「模型」页与「映射模型」页；新增「竞争池」页（独立管理 Auto Fast 竞争池：公开 ID + 从已开启的供应商模型多选成员 + 排序/启停/允许未知能力）；`AddExposedModelButton_Click` 等映射模型系列方法改为 `AddRacePoolButton_Click` / `RacePoolEdit_Click` / `RacePoolToggle_Click` / `RacePoolDelete_Click` / `ShowRacePoolEditorAsync`（删除池时级联 `DeleteRacePoolAsync` + `DeleteExposedModelAsync`）。
+- **供应商详情页**：供应商列表卡片可点击进入详情（`ProviderList_ItemClick` / `ShowProviderDetailAsync`）；详情页左侧 = 编辑表单（名称/BaseURL/**API Key 默认密文显示、PasswordBox 内置眼睛可看明文**（`PasswordRevealMode="Peek"`，解密当前 Key 填入，与当前值相同则不重新加密）/启用/并发/超时/保存/删除），右侧 = 该供应商模型列表（添加模型=从供应商拉取、测试所有模型、拖动排序）。删除原 `ProviderEdit_Click` 对话框与 `SyncProviderModelsButton_Click`/`ModelFilterCombo_SelectionChanged`。
+- **首页网关服务开关**：`GatewaySwitch`（ToggleSwitch，`GatewaySwitch_Toggled` 调 `StartGatewayAsync`/`StopGatewayAsync`；`UpdateGatewayStatus` 同步开关状态并防递归 `_updatingGatewaySwitch`）。
+- **测试进度**：供应商测试连接 / 模型测试 / 批量测试按钮在测试期间禁用并显示「测试中…」；模型测试中心改为**逐项测试并实时更新进度行**（`ShowModelTestCenterAsync` 逐个 key 调 `RunAsync`）。
+- **抽屉错位修复**：`NavigationView` 固定 `PaneDisplayMode="Left"`（避免窗口宽度变化自动折叠/展开导致内容区布局跳动）。
+- 验证：全量 build 0 警告 0 错误、30/30 测试、重新发布 `artifacts/LLMGateway-App-AllInOne/`（exe 20:40）、API 冒烟（新代码 Server：`/v1/models` 带 key 返回 3 个模型、无 key 401；冒烟临时 Key 已清理，真实 DB 未污染）。
+
+**版本号体系（2026-08-10）**：从 **0.1.0** 开始，之后每次更新递增（0.2.0 → 0.3.0 …）。`LLMGateway.App.csproj` 与 `LLMGateway.Server.csproj` 的 `<Version>/<AssemblyVersion>/<FileVersion>/<InformationalVersion>` 同步维护；`GatewayMetadataEndpoints` 的 `GET /` 从程序集读取版本（不再硬编码 "0.1.0-dev"）。
+
+**启动崩溃修复（2026-08-10，用户实测"软件启动不了"驱动，根因链完整记录）**：
+1. **缺 unpackaged 引导**：csproj 无 `<WindowsPackageType>None</WindowsPackageType>` → 生成的 `Program.Main` 无 WindowsAppRuntime Bootstrap 初始化 → `Application.Start` 激活 `Microsoft.UI.Xaml.Application` 失败 `0x80040154 REGDB_E_CLASSNOTREG`。修复：加 `<WindowsPackageType>None</WindowsPackageType>`。
+2. **Trim 破坏反射**：`PublishTrimmed=True`（Release 默认）裁剪掉 WinRT 投影/EF Core 反射所需类型 → `ListView.ItemsSource` 绑定时 WinRT NRE（`GetAbiToProjectionVftblPtr`）→ `0xc000027b`。修复：`<PublishTrimmed>false</PublishTrimmed>`（自包含体积 ~300MB 换可靠性）。
+3. **运行时库被覆盖**：self-contained publish 时部分 .NET/ASP.NET Core DLL 被错误版本覆盖——`System.Runtime.InteropServices.dll` 仅 40KB（缺 CsWinRT `ComInterfaceEntry` → TypeLoadException）、`Microsoft.AspNetCore.Http.Abstractions.dll` 254KB（缺 `UseExtensions` → TypeLoadException）。修复：csproj 新增 `FixRuntimeLibrariesAfterPublish` Target（publish 后用 `$(TargetDir)` 正确版本覆盖 `System*.dll` / `Microsoft.AspNetCore*.dll` / `Microsoft.Extensions*.dll` / `WinRT.Runtime.dll` / `Microsoft.Windows.SDK.NET.dll` / SQLite 库）。
+4. **网关并发启动 BUG**：`App.OnLaunched`（`_ = StartGatewayAsync()`）与 `MainPage.Page_Loaded`（`await StartGatewayAsync()`）并发执行 → 创建两个 host，一个绑定 8317 成功、一个绑定失败并把 `GatewayRunning` 覆盖为 false，且 UI 显示"未启动"。修复：`SemaphoreSlim _gatewayLock` 防并发；host 创建/启动/停止挪到 `Task.Run`（避免 STA 线程 DispatcherQueueSynchronizationContext 卡死）；`GatewayHost.CreateHost` 增加请求级异常写 `%TEMP%\LLMGateway-app.log`。
+5. 网关日志接入 Windows 事件日志（`AddEventLog`，无权限静默降级）。
+- 验证：**新版发布实机启动成功**——窗口正常（MainWindowTitle=LLM Gateway）、`/healthz` 200、`GET /` 返回 `version: 0.1.0`、带临时 Key `GET /v1/models` 返回 3 个模型（真实配置）、无 Key 401、热重载信号文件生效；临时 Key 已清理、真实 DB 未污染。全量 build 0 警告 0 错误、30/30 测试。
+
+**0.2.0（2026-08-10，功能推进轮）**：
+- **Context Attention 测试**（设计指标 §35 完成标准 13）：`ModelTestService.TestContextAttentionAsync`——发送长上下文 prompt 后让模型在 5 个位置检索特定内容，逐位置计分（满分 100）；App 测试中心新增入口（`TestCapabilityKeys.ContextAttention`）。
+- **详细请求记录**（设计指标 §49 高级设置）：设置页新增「详细请求记录」开关（`app_settings` 表存 `detailed_request_logging`）；`ChatCompletionProxy` 注入 `GatewayRuntimeConfiguration`，开关开启时每个 chat 请求的请求/响应正文以 JSON Lines 追加到 `%LOCALAPPDATA%\LLMGateway\request-bodies.log`（含时间戳/公开模型 ID/请求体/响应体，截断超长正文），开关关闭或文件写入失败时静默降级；`DetailedBodyLogger`（`Server/Logging/DetailedBodyLogger.cs`）用 `IDataDirectoryProvider.DirectoryPath` 定位日志文件。
+- **数据库 migration `202608100005_AppSettings`**：新增 `app_settings`（Key / Value / UpdatedAtUtc）；`SqliteGatewayConfigurationRepository` 增加 `GetSettingAsync` / `SetSettingAsync`（UPSERT，`OnModelCreating` 配置复合主键 Key）。
+- `GatewayHost` 事件日志加平台检查（`OperatingSystem.IsWindows()`）消除 CA1416 警告。
+- 验证：全量 build 0 警告 0 错误、31/31 测试（新增 app_settings 持久化测试）、实机冒烟——migration 5 建表生效（`app_settings` 存在）、真实 chat 请求转发上游成功且开启开关后正文落盘 `request-bodies.log`、热重载开关即时生效；冒烟临时 Key/开关/日志已清理，真实 DB 未污染。版本 bump 至 **0.2.0**，发布 `artifacts/LLMGateway-App-AllInOne/`。
+
+**0.3.0（2026-08-10，用户实测反馈轮）**：
+- **请求日志页空白根因**：`MainPage.xaml` 的 `LogList` 只有 `SelectionMode/MinHeight`，**从未绑定 `ItemsSource`**——数据库里 87 条记录也一条都显示不出来；`UsageGroupList`（按日期/供应商/模型聚合）与 `RaceStatsList`（Auto Fast 竞争统计）同样缺绑定。已全部补上 `{x:Bind Logs}` / `{x:Bind UsageGroups}` / `{x:Bind RaceStats}`。
+- **"下游看不到 auto-fast-model"排查结论**：Server 端竞争池链路端到端实测**无 bug**——往真实库插入 `race_pools` + `race_pool_members` + `exposed_models(Kind=Race, RacePoolId)` 后写 `reload.requested`，`GET /v1/models` 正确返回 `auto-fast-model`；用户库 `race_pools` 为空（旧数据可能被 migration 4 重建表清空，或从未创建成功）。新增空状态引导：竞争池页无池时显示「如何让下游看到竞争模型」操作说明（`RacePoolEmptyHint`，`ReloadAsync` 中按 `RacePools.Count` 控制可见性）；请求日志页无记录时显示 `LogsEmptyHint`。
+- 验证：全量 build 0 警告 0 错误、31/31 测试、`GET /` 返回 `{"version":"0.3.0"}`、`/healthz` 200、无 Key 401、竞争池端到端冒烟（插入→reload→`/v1/models` 出现 `auto-fast-model`→清理冒烟数据，真实 DB 未污染）。版本 bump 至 **0.3.0**，发布 `artifacts/LLMGateway-App-AllInOne/`。
+
+**0.4.0（2026-08-11，UI 交互轮，10 项用户需求）**：
+- **下游模型名格式 = 「供应商名称/模型名称」**：`GatewayCatalog.GetEnabledModels`/`FindEnabledByPublicModelId` 天然暴露 ID 改为 `{Provider.Name}/{DisplayName}`；`CreateDirectFromProviderModel(model, providerName)` 统一生成；旧 ID（PublicModelId/上游 ID）仍兼容匹配（客户端升级不中断）。实测 `/v1/models` 返回 `OpenCode Go/deepseek-v4-flash` 等。
+- **API Key 页不显示 Key**：`ApiKeyList` 未绑定 ItemsSource（与 LogList 同类）→ `{x:Bind LocalApiKeys}`。
+- **统计"无法统计缓存命中/IO token"**：数据链路正常（真实库 85 winner、缓存命中率 ~97%），根因是统计默认「今日」而当日无请求 → `UsageRangeCombo.SelectedIndex` 默认 2（最近 7 天）。
+- **价格预设**：`Core/ModelPricePresets.cs` 内置 30+ 主流模型官方价格（DeepSeek V4：flash 1/0.02/2 元、pro 3/0.025/6 元；通义 qwen3.7-max 12/1.2/36；GLM-5.2 8/2/28；豆包 2.1-pro 6/1.2/30；Kimi K2.6 USD 0.95/0.16/4 等），`TryGet` 支持精确/斜杠后段/最长前缀匹配；添加模型导入时自动填充 `PricingJson`（`SerializePricing(preset)`）；来源见 `docs/model-pricing-2026.md`（文心/混元/MiniMax 估算标注）。子代理两次被取消，价格为主 Agent 直接抓取（DeepSeek 官方页 + tavily）。
+- **设置页两个开关**：`CloseToTraySwitch`（存 app_settings "CloseToTray"，同步 `App.CloseToTrayEnabled` 静态属性，`HideToTray` 返回 false 放行真正关闭）+ `AutoStartSwitch`（`App.SetAutoStart` 写 HKCU Run 键 "LLMGateway"）。
+- **添加竞争模型对话框简化**：`ShowRacePoolEditorAsync` 重写——公开 ID（默认 auto-fast-model）+ 已启用模型 ListView 多选（顺序即优先级），去掉显示名/启用/允许未知能力/成员增删改；保存时 `AllowUnknownCapabilities=false`、`Enabled=true`。
+- **删除添加模型窗口灰色供应商下拉**：`AddProviderModelsFromProviderAsync` 移除 `providerCombo`（已锁定当前供应商）。
+- **Key 明文按钮**：`DetailKeyBox` 改 `PasswordRevealMode=Hidden` + 显式「显示/隐藏」按钮（`DetailKeyToggleButton_Click` 切换 `PasswordRevealMode.Visible/Hidden`）；超时 Header 改「超时（s，留空为无）」。
+- **停用卡片变红 + 右侧开关**：`ProviderCard`/`ProviderModelCard` 加 `CardBackground`（停用深红 `#5C1A1A`）与 `StateBrush`（红/绿）；XAML 卡片 Grid 布局右侧 `ToggleSwitch IsOn="{x:Bind Source.Enabled}" Tag="{x:Bind Source}" Toggled="ProviderToggleSwitch_Toggled"/ProviderModelToggleSwitch_Toggled`（异步保存 + AfterSaveAsync；x:Bind 默认 OneTime 避免 WMC1506 警告）。
+- 验证：全量 build 0 警告 0 错误、31/31 测试、`GET /` 返回 `{"version":"0.4.0"}`、`/v1/models` 新格式冒烟（临时 Key 后清理）。发布 `artifacts/LLMGateway-App-AllInOne/`。
+
+**0.5.0（2026-08-11，协议与修复轮，5 项用户需求）**：
+- **OpenAI Responses 协议**：`Server/ResponsesEndpoint.cs` 新增 `POST /v1/responses`——认证 + 模型路由（Direct/天然暴露；Race → 501）+ `ReplaceModelId` 换成上游 ID + 透传上游 `/responses`（兼容 `/v1/responses`，流式/JSON 逐字节透传，不做用量统计）；首页 `ResponsesProtocolSwitch`（app_settings "ResponsesProtocol"，默认关，热重载生效）。**排障**：静态 HttpClient 与 IHttpClientFactory 在沙箱后台进程均报 `SocketException 11001 (undefined:80)`——根因是环境注入代理（栈中 `EstablishProxyTunnelAsync`），`ResponsesProxy` 命名客户端 `UseProxy=false + AllowAutoRedirect=false` 直连解决；实测真实上游（opencode.ai DeepSeek）返回完整 response 对象。App 用户桌面无代理问题但直连更合理。
+- **Text 测试结果未知修复**：根因 `max_tokens=16` + DeepSeek V4/GLM-5 默认思考模式——推理 token 耗尽配额致 `content` 空 → Inconclusive；改 256 + `reasoning_content` 计为有效输出（`ExtractDeltaReasoning` 流式同理）。
+- **缓存统计根因**：`UsageAggregator.SumOrUnknown` 原实现"任一 null → 整体 null"——取消的候选 attempt token null 拖垮全部统计；改"跳过 null 求已知部分"。实测 summary：input 31046681 / cachedRead 30317824 / cacheHitRate 0.9765。测试同步更新（`Summary_sums_known_token_totals_and_includes_losing_race_attempts`）。
+- **竞争池卡片**：成员模型列表改为主标题（DetailText），公开 ID + 成员数作副标题，避免误读为映射模型。
+- **API Key 改名**：`ApiKeyRename_Click`（改名对话框，UpsertLocalApiKeyAsync with Name，Key/哈希不变）。
+- 验证：全量 build 0 警告 0 错误、31/31 测试、`/v1/responses` 链路（401 → 开启后真实上游 response 对象 → 关闭 404）、usage summary 回归。发布 `artifacts/LLMGateway-App-AllInOne/`（0.5.0.0）。
+
+**0.6.0（2026-08-11，API Key 显示/复制轮）**：Key 管理页卡片新增「显示」「复制」按钮，生成对话框加「一键复制」。实现：`_rawKeysById`（Dictionary）会话内存缓存新生成 Key 明文——进程内可显示/复制，**数据库仍只存哈希**（安全设计不变，重启失效需重新生成）；删除 Key 时 `_rawKeysById.Remove`。无缓存时提示重新生成。Title 插值 `$"Local API Key：{key.Name}"`。验证：build 0 警告 0 错误、31/31 测试、发布 0.6.0.0。
+
+**排障记录（重要）**：WinUI 3 `NavigationViewItem Icon="Star"/"FavoriteStar"` 字符串在运行时抛 `XamlParseException: Failed to create IconElement`（这两个名字不在 `Microsoft.UI.Xaml.Controls.Symbol` 枚举，编译期不检查字符串 Icon）；必须用显式 `<SymbolIcon Symbol="Favorite"/>` 等枚举内存在的值，否则 App 启动即崩（0xc000027b）。App 已注册 `UnhandledException`/`AppDomain.UnhandledException` 写入 `%TEMP%\LLMGateway-app.log` 便于定位。
+
+这还不是完整 v0.1。Race 成员权重/超时/自定义上游 ID 编辑、能力"测试结论"来源区分（P2）、真实上游联调仍未完成。WinUI App 无法在无桌面会话的沙箱中运行（环境限制）；内嵌网关逻辑由 App 实机验证（healthz 200）。
+
+## 不可违反的产品约束
+
+1. **Explicit over Automatic**
+   - Direct ExposedModel 永远只绑定一个 ProviderModel。
+   - 禁止自动路由、Round Robin、最低延迟/最低成本路由、普通模型自动 Failover、随机切换上游。
+   - 用户可明确修改映射；一条已开始的请求不能中途换模型。
+
+2. **Transparent First**
+   - OpenAI Compatible 请求只解析必要字段，默认保留原始 JSON。
+   - 目前仅显式替换 `model`；不得无意义重建 `messages`、`tools`、`reasoning`、缓存参数、metadata 等。
+   - Prompt Cache 稳定性优先于“智能自动化”。
+
+3. **Gateway, not Agent**
+   - 不做 Skill 管理、MCP 管理、Agent Memory、Agent Session、Prompt/Workflow 管理。
+   - 本项目只负责 Provider、模型映射、凭据、协议、统计、能力、诊断。
+
+4. **安全与隐私**
+   - Provider API Key 只能 DPAPI CurrentUser 加密后保存；禁止 SQLite/appsettings/日志明文。
+   - Local API Key 只能保存 SHA-256 哈希，明文仅创建时展示一次。
+   - 默认不持久化 Prompt、Response、原始请求体或响应体；审计日志只允许元数据白名单。
+   - 未知 Token / Cost 必须为 `null`，不能伪造为 `0`。
+
+5. **Race Model**
+   - 赢者是第一个产生可向下游转发的有效输出者，不是第一个 HTTP 200 或第一个 SSE 事件。
+   - 赢者锁定后取消输家，之后不得切换。
+   - 取消不能保证上游不计费；未来统计必须允许输家有 Usage / Cost。
+
+## 工程结构
+
+```text
+LLMGateway.slnx
+src/
+  LLMGateway.App/              WinUI 3 桌面界面
+  LLMGateway.Core/             领域模型、能力、固定路由、Race 选择
+  LLMGateway.Infrastructure/   DPAPI、审计、SQLite EF Core 配置仓储
+  LLMGateway.Providers/        OpenAI Compatible 上游客户端、SSE 解析
+  LLMGateway.Server/           Kestrel API、转发、Race、内存统计
+tests/LLMGateway.Tests/        xUnit 测试
+```
+
+- `Core`、`Infrastructure`、`Providers`、`Server`：`net10.0`
+- `App`：WinUI 3，`net10.0-windows10.0.26100.0`
+- SQLite：`Microsoft.EntityFrameworkCore.Sqlite` `10.0.0`
+- 当前目录**没有初始化 Git**；不要依赖提交历史、`git diff` 或回滚恢复文件。
+
+## 已实现模块
+
+### Core
+
+- `src/LLMGateway.Core/Provider.cs`
+  - `Provider`、`ProviderModel`、注册表与 `IProviderCredentialResolver`。
+- `src/LLMGateway.Core/ExposedModels.cs`
+  - Direct / Race 的领域模型、固定映射与 Race 成员。
+- `src/LLMGateway.Core/Routing.cs`
+  - `FixedModelRouter`；Race 不会被静默降级为 Direct。
+- `src/LLMGateway.Core/RaceSelection.cs`
+  - 按已配置成员和能力筛选 Race 候选，不自动增加候选。
+- `src/LLMGateway.Core/Capabilities.cs`
+  - 三态能力：`Unknown / Supported / Unsupported`，不是 bool。
+- `src/LLMGateway.Core/MeaningfulOutput.cs`
+  - Race / TTFT 共用的有效输出判定。
+
+### Infrastructure 与配置数据库
+
+- `src/LLMGateway.Infrastructure/ProviderSecretProtection.cs`
+  - `WindowsDpapiSecretProtector` 使用 `crypt32` 的 DPAPI CurrentUser；密文前缀 `dpapi:v1:`。
+- `src/LLMGateway.Infrastructure/LocalApiKeys.cs`
+  - `sk-local-` 随机 Key、SHA-256 小写 hex、固定时间比较。
+- `src/LLMGateway.Infrastructure/Persistence/GatewayDbContext.cs`
+  - 表：`providers`、`provider_models`、`exposed_models`、`local_api_keys`。
+- `src/LLMGateway.Infrastructure/Persistence/Migrations/202608100001_InitialGatewaySchema.cs`
+  - 当前唯一手写 migration；初始化使用 `Database.MigrateAsync()`，不要改回 `EnsureCreated()`。
+- `src/LLMGateway.Infrastructure/Persistence/SqliteGatewayConfigurationRepository.cs`
+  - 配置读写、排序、删除、`LastUsedAtUtc`；拒绝未加密的 Provider Key。
+- `src/LLMGateway.Infrastructure/Persistence/GatewayConfigurationJson.cs`
+  - Capability 和 Race Config 的稳定 JSON 编解码，枚举按名称保存。
+
+默认数据库路径：
+
+```text
+%LOCALAPPDATA%\LLMGateway\gateway.db
+```
+
+`GatewayRuntimeConfiguration` 会在数据库完全为空时一次性导入旧 `development.json`。只复制已有 DPAPI 密文和 Local Key 哈希；不会解密或写入明文 Key。
+
+### Server
+
+- `src/LLMGateway.Server/Program.cs`
+  - 默认监听 `http://127.0.0.1:8181`。
+  - 注册 SQLite 仓储、运行时配置、路由、HttpClient Provider、Race、审计与内存 Usage Ledger。
+- `src/LLMGateway.Server/GatewayRuntimeConfiguration.cs`
+  - 启动时迁移并加载 SQLite 到 `GatewayCatalog`。
+  - Provider Key 仅在 `GetProviderApiKey` 上游调用时 DPAPI 解密。
+  - Local Key 验证成功后更新 `LastUsedAtUtc`。
+  - 有 `ReloadAsync`，但当前没有 App→Server 实时通知；配置保存后需要重启 Server。
+- `src/LLMGateway.Server/GatewayAuthenticator.cs`
+  - `/v1` 端点使用 Bearer Local API Key。
+- `src/LLMGateway.Server/ChatCompletionProxy.cs`
+  - Direct 请求固定转发、只替换上游 `model`。
+  - 检测 tools、json schema、图片/视频输入所需能力。
+  - 直连流式会解析 SSE 来采集 usage 与 TTFT；事件 JSON 保持不变，但输出行格式并非 byte-for-byte 透传。
+- `src/LLMGateway.Server/RaceExecutionService.cs`
+  - 并发候选、首个有效输出获胜、取消输家；每个候选写 attempt（成功/失败/取消），只有赢家 `IsWinner=true`。
+- `src/LLMGateway.Core/Usage/UsageLedger.cs`
+  - `IUsageLedger`（异步）、`InMemoryUsageLedger`、OpenAI usage parser、`UsageAggregator`、`CostCalculator`、`UsagePriceSnapshot`。
+- `src/LLMGateway.Infrastructure/Persistence/SqliteUsageLedger.cs`
+  - SQLite 账本实现（migration 由配置仓储 `InitializeAsync` 负责）；幂等重记同 RequestId；未知 Token / Cost 保持 `NULL`。
+- `src/LLMGateway.Server/UsageEndpoints.cs`
+  - `/v1/usage/summary` 与 `/v1/usage/groups`（认证与 `/v1` 一致：Bearer Local API Key）。
+
+当前 API：
+
+```text
+GET  /healthz
+GET  /v1/models
+POST /v1/chat/completions
+GET  /v1/usage/summary?from=&providerId=&providerModelId=
+GET  /v1/usage/groups?groupBy=day|provider|providerModel|exposedModel&from=&providerId=&providerModelId=
+```
+
+所有 `/v1*` 端点需要：
+
+```text
+Authorization: Bearer sk-local-...
+```
+
+### 桌面界面
+
+- `src/LLMGateway.App/MainPage.xaml`
+- `src/LLMGateway.App/MainPage.xaml.cs`
+
+目前可：
+
+1. 添加一个 Provider、其一个 ProviderModel 和一个 Direct ExposedModel。
+2. 立即 DPAPI 加密 Provider API Key 后写入数据库。
+3. 生成 Local API Key；弹窗只显示一次完整 Key。
+4. Provider 卡片拖动排序。
+5. ProviderModel 卡片拖动排序；每个 Provider 的模型排序独立保存。
+
+目前不能编辑、删除、禁用对象，不能创建/编辑 Race Model。导航项只是最小 UI 外壳；"使用统计"区块（P0）已实现并直接读本机 SQLite。
+
+App 当前直接写 SQLite，Server 是单独进程。保存后 UI 会提示重启 Server；不要声称已经实现同进程托管或热重载。
+
+最后一次验证：2026-08-10（P0 统计闭环 + P1 配置管理第一切片完成后）。
+
+```powershell
+cd 'E:\07Code\LLM gateway'
+dotnet build LLMGateway.slnx --no-restore -p:EnableMsixTooling=false
+dotnet test .\tests\LLMGateway.Tests\LLMGateway.Tests.csproj --no-build --no-restore
+```
+
+```text
+Build: 0 warnings, 0 errors（含 App C#/XAML 编译；MSIX 打包任务在当前沙箱环境不可用，见下）
+Tests: 29 passed, 0 failed（原 15 + 新增 14）
+```
+
+现有测试覆盖：
+
+- Direct 固定映射与 Race 不可降级为 Direct。
+- Race 能力过滤、首个有效输出获胜、取消输家、赢家 `IsWinner=true` / 输家 `WasCancelled=true` / 全失败 `FinalStatus=Failed`。
+- SSE parser 与有效输出判定。
+- Local Key 生成、哈希和验证。
+- OpenAI request model 替换与上游客户端。
+- SQLite migration、配置排序、DPAPI 密文前缀、Key last-used。
+- OpenAI usage 的缓存/reasoning 解析和 Ledger 未知值语义。
+- `CostCalculator`：全价格计算、无价格 null、价格与 token 不匹配 null、Currency/CostSource 传播、6 位小数舍入。
+- `SqliteUsageLedger`：跨实例持久化、未知值保持 null、同 RequestId 幂等、四维分组、from 过滤、migration 2 下旧表可读写、`GetRecent` 排序与参数校验。
+
+Server 冒烟（本机 8181 实测，沙箱环境）：
+
+- Server 启动后 migration 2 生效：`logical_requests` / `upstream_attempts` 表与列齐全，`provider_models.PricingJson` 存在。
+- `GET /healthz` → 200；`GET /v1/usage/summary`、`GET /v1/usage/groups` 无 token → 401 `local_api_key_required`。
+- 带 Local Key 调用：summary → 200，空库返回 `requestCount:0` 且 token/cost 为 `null`（不伪造 0）；groups → `{"groups":[]}`。
+- 非法 `groupBy` → 400 `invalid_group_by`；非法 `from` → 400 `invalid_from`。
+- **P1 重载机制**：写入 `%LOCALAPPDATA%\LLMGateway\reload.requested` 后约 1.5s 内 Server 日志出现 `Reloaded gateway configuration after a local reload request.` 且信号文件被消费删除。
+
+未验证 / 环境限制：
+
+- 未用真实第三方 Provider 凭据做端到端联调；不要把 fake upstream 测试说成真实上游已验证。
+- 当前沙箱环境的 `WinAppSdkGenerateAppxPackageRecipe`（MSIX 打包）因 MrmSupportLibrary 定位失败而不可用；App 的 C# 与 XAML 编译本身 0 警告 0 错误。在正常桌面环境应使用不带 `-p:EnableMsixTooling=false` 的构建命令。
+- 未做「POST 一次成功请求 → summary 可见记录」的完整冒烟（需要配置真实/受控上游 + DPAPI Key，建议在正常桌面环境按「本地启动」流程验证）。
+- P1 的 App 对话框（编辑/删除确认/能力与价格编辑/Race 成员维护）未在真实桌面会话中点击验证，仅编译验证；建议在正常桌面环境跑一遍 App 界面流程。
+
+打开两个 PowerShell 窗口：
+
+```powershell
+cd 'E:\07Code\LLM gateway'
+dotnet run --project '.\src\LLMGateway.Server' --launch-profile http
+```
+
+```powershell
+cd 'E:\07Code\LLM gateway'
+dotnet run --project '.\src\LLMGateway.App'
+```
+
+首次流程：
+### P0：完成统计闭环 ✅（已完成，2026-08-10）
+
+已完成清单（详见 `HANDOFF-P0-STATS.md`）：
+
+1. `GatewayDbContext` 新增 `logical_requests` / `upstream_attempts` 与第二个 migration（`202608100002_UsageLedgerSchema`）。
+2. `IUsageLedger` 异步化；新增 `SqliteUsageLedger`（App 与 Server 共享同一 `gateway.db`）。
+3. 请求结束保存四维价格快照与 `CalculatedCost`；无价格必须为 `null`。
+4. `RaceExecutionService` 每个成功/失败/取消候选写 attempt，只有最终赢家 `IsWinner=true`。
+5. `/v1/usage` 聚合 API（按日 / Provider / ProviderModel / ExposedModel）+ App「使用统计」区块。
+
+统计行字段（全部已纳入 schema）：
+
+```text
+RequestId / StartedAt / PublicModelId / Streaming / FinalStatus
+ProviderId / ProviderModelId / UpstreamModelId / Winner / Cancelled
+InputTokens / CachedReadTokens / CacheWriteTokens / OutputTokens / ReasoningTokens
+TTFT / Duration / StatusCode
+Input/Cached/CacheWrite/Output 价格快照
+CalculatedCost / Currency / CostSource
+```
+
+### P1：完善配置管理
+
+状态：第一切片已完成（2026-08-10），剩余项见下。
+
+已完成：
+
+1. ✅ App 增加 Provider、ProviderModel、ExposedModel 的编辑、启停、删除（删除带影响范围确认；删除 Provider/ProviderModel 时级联清理引用它的公开模型）。
+2. ✅ Race Model 编辑（新增/编辑对话框）：显式维护成员（加入、上移/下移、移除、启停）、`AllowUnknownCapabilities`、`MaxParallelAttempts`；Direct 仍只允许绑定一个 ProviderModel。
+3. ✅ 三态能力编辑器（未知/支持/不支持，覆盖文本/流式/视觉/工具/结构化输出/推理/嵌入）。
+4. ✅ 本机重载机制：App 保存后写 `reload.requested` 信号文件，`GatewayReloadWatcher`（IHostedService）轮询并 `ReloadAsync`，无需重启；信号文件在用户数据目录内，不跨进程传明文密钥。
+5. ✅ 创建供应商时的能力初始模板（仅文本 / 文本+流式 / 全能力 / 全部未知），不再无提示使用 `CapabilityProfile.Empty`。
+
+剩余：
+
+- Race 成员的权重 / 超时 / 自定义上游模型 ID 编辑（当前编辑器保持默认值）。
+- 能力「测试结论」来源（P2 计划）：测试结果需与用户手动配置区分，不能静默覆盖。
+- App↔Server 同进程托管（或保留当前信号文件重载方案）。
+
+### P2：测试与诊断
+
+1. ProviderModel 能力测试：Text、Streaming、Reasoning、Tools、Vision、TTFT；测试结果不能静默覆盖用户手动配置。
+2. Provider 批量测试、并发控制、真实 Provider 联调。
+3. 覆盖普通、stream、tools、vision、取消、上游错误、长 prompt cache 参数。
+4. 每次扩展数据库都增加 migration 与 migration 测试；不要回退到 `EnsureCreated`。
+
+## 常见坑
+
+- Windows Sandbox 下可能无法访问 `%LOCALAPPDATA%`；运行实际 App/Server 时应使用正常用户上下文。
+- 新增 NuGet 包后要完整 restore，否则测试可能报 `Microsoft.EntityFrameworkCore` 运行时找不到。
+- SQLite 测试删除临时目录前应调用 `SqliteConnection.ClearAllPools()`；现有测试已这样处理。
+- 不要记录异常中可能包含的上游 body 或 Authorization header。
+- 不要为每请求新建 `HttpClient`；使用现有 `IHttpClientFactory` 注册的 `IUpstreamClient`。
+- 直连流统计会规范化 SSE 行格式。若改用 raw byte tee 来追求完全透传，仍必须保留安全的 usage / TTFT 方案，且不能无上限缓存响应正文。
+
+## 给下一个 Agent 的工作要求
+
+1. 先读本文及 `GatewayRuntimeConfiguration`、`ChatCompletionProxy`、`RaceExecutionService`。
+2. 保留无关既有改动；项目没有 Git 历史。
+3. 每个功能切片运行相关单测，完成时运行全量 build + test。
+4. 不得为了“先跑通”而存明文 Key、把未知价格写成 0，或添加自动路由。
+5. 每次交付说明：修改文件、已验证行为、仍未验证部分。

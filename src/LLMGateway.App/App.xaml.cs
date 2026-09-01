@@ -1,0 +1,442 @@
+using System.Runtime.InteropServices;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Windowing;
+using LLMGateway.Server;
+
+// To learn more about WinUI, the WinUI project structure,
+// and more about our project templates, see: http://aka.ms/winui-project-info.
+
+namespace LLMGateway.App;
+
+/// <summary>
+/// Provides application-specific behavior to supplement the default Application class.
+/// The Kestrel gateway is hosted in this process so a single exe serves both the
+/// management UI and the OpenAI-compatible API.
+/// </summary>
+public partial class App : Application
+{
+    private Window? _window;
+    private WebApplication? _gateway;
+    private TrayIcon? _trayIcon;
+    private SingleInstanceGuard? _singleInstance;
+    private bool _pendingActivate;
+    private IntPtr _mainWindowHandle;
+    private bool _isExiting;
+    private readonly SemaphoreSlim _gatewayLock = new(1, 1);
+    private readonly SqliteGatewayConfigurationRepository _configurationRepository =
+        new(new LocalAppDataDirectoryProvider());
+    private bool _gatewayPortLoaded;
+
+    /// <summary>True once the in-process Kestrel gateway is listening.</summary>
+    public bool GatewayRunning { get; private set; }
+
+    /// <summary>当前内嵌网关监听端口；启动前由首页从 app_settings 设置。</summary>
+    public int GatewayPort { get; private set; } = GatewayHost.DefaultPort;
+
+    /// <summary>设置或更新内嵌网关监听端口。端口变更会在下次启动时生效。</summary>
+    public void SetGatewayPort(int port)
+    {
+        if (port is < 1 or > 65_535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port));
+        }
+
+        GatewayPort = port;
+    }
+
+    /// <summary>关闭主窗口后是否最小化到托盘保持运行（设置页可切换）。</summary>
+    public static bool CloseToTrayEnabled { get; set; } = true;
+
+    /// <summary>Raised when the gateway starts or stops so pages can refresh their status.</summary>
+    public event Action? GatewayStatusChanged;
+
+    public App()
+    {
+        InitializeComponent();
+        UnhandledException += (_, args) => WriteDiagnosticLog("UnhandledException: " + args.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, args) => WriteDiagnosticLog("AppDomain unhandled: " + args.ExceptionObject);
+    }
+
+    protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
+    {
+        // 防止重复启动：必须最先执行，任何窗口/网关创建之前。
+        // 第二个实例只负责唤醒第一个实例的主窗口，然后立即退出本进程。
+        _singleInstance = new SingleInstanceGuard(WriteDiagnosticLog);
+        if (!_singleInstance.IsFirstInstance)
+        {
+            var signaled = SingleInstanceGuard.SignalFirstInstance();
+            WriteDiagnosticLog("Duplicate launch detected; existing instance " +
+                (signaled ? "notified to show its window." : "could NOT be notified."));
+            if (!signaled)
+            {
+                // 事件不可用（极端竞态/ACL 异常）：至少给出可见反馈，避免「双击无响应」。
+                MessageBoxW(IntPtr.Zero, "LLM Gateway 已在运行。", "LLM Gateway", 0x40 /*MB_ICONINFORMATION*/);
+            }
+
+            this.Exit();
+            // 不依赖 WinUI 退出时序：第二实例未创建任何窗口/宿主，直接终止是安全的。
+            Environment.Exit(0);
+            return;
+        }
+
+        _singleInstance.ActivateRequested += OnSecondInstanceActivation;
+
+        // 允许 Win32 弹出菜单（托盘菜单）跟随系统深色主题；WinUI 3 unpackaged 标准做法。
+        SetPreferredAppMode(2 /* AllowDark */);
+        _window = new MainWindow();
+        var appWindow = _window.AppWindow;
+        appWindow.Closing += OnAppWindowClosing;
+        _window.Closed += OnWindowClosed;
+        _window.Activate();
+
+        // 极端竞态：激活请求先于窗口创建到达。窗口就绪后补一次恢复。
+        if (_pendingActivate)
+        {
+            _pendingActivate = false;
+            ShowMainWindow();
+        }
+
+        _ = StartGatewayAsync();
+        CreateTrayIcon();
+    }
+
+    private void OnSecondInstanceActivation()
+    {
+        // 来自 SingleInstanceGuard 监听线程；ShowMainWindow 内部会调度回 UI 线程。
+        if (_window is null)
+        {
+            _pendingActivate = true; // 窗口尚未创建：OnLaunched 窗口就绪后补弹。
+            return;
+        }
+
+        ShowMainWindow();
+    }
+
+    private void CreateTrayIcon()
+    {
+        try
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
+            _mainWindowHandle = hwnd;
+            var icon = ExtractAppIcon();
+            _trayIcon = new TrayIcon(
+                hwnd,
+                icon,
+                "LLM Gateway",
+                onOpen: ShowMainWindow,
+                onExit: ExitApp,
+                isGatewayRunning: () => GatewayRunning,
+                startGateway: StartGatewayAsync,
+                stopGateway: StopAndRefreshAsync,
+                hideWindow: HideToTray);
+        }
+        catch (Exception exception)
+        {
+            WriteDiagnosticLog("Tray icon creation failed: " + exception);
+        }
+    }
+
+    private IntPtr ExtractAppIcon()
+    {
+        var path = Environment.ProcessPath ?? string.Empty;
+        ExtractIconEx(path, 0, out var large, out _, 1);
+        return large;
+    }
+
+    private void ShowMainWindow()
+    {
+        var window = _window;
+        if (window is null)
+        {
+            return;
+        }
+
+        // This method is called by the Win32 tray callback, so marshal back to
+        // the WinUI dispatcher before touching Window/WinRT objects. Win32
+        // ShowWindow is kept as a best-effort reveal for a hidden HWND.
+        window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () =>
+        {
+            if (_mainWindowHandle != IntPtr.Zero)
+            {
+                ShowWindow(_mainWindowHandle, 5 /*SW_SHOW*/);
+                ShowWindow(_mainWindowHandle, 9 /*SW_RESTORE*/);
+                BringWindowToTop(_mainWindowHandle);
+                SetForegroundWindow(_mainWindowHandle);
+            }
+
+            window.Activate();
+            // Activate again after the native reveal so WinUI reclaims focus
+            // when the window was hidden rather than merely minimized.
+            window.DispatcherQueue.TryEnqueue(window.Activate);
+            GatewayStatusChanged?.Invoke();
+        });
+    }
+
+    private bool HideToTray()
+    {
+        if (_isExiting)
+        {
+            return false; // 放行：进程正在退出。
+        }
+
+        if (!CloseToTrayEnabled)
+        {
+            return false; // 设置页关闭了「关闭最小化到托盘」：放行真正关闭。
+        }
+
+        if (_mainWindowHandle != IntPtr.Zero)
+        {
+            ShowWindow(_mainWindowHandle, 0 /*SW_HIDE*/);
+        }
+
+        return true;
+    }
+
+    /// <summary>设置或清除开机自启动（HKCU Run 键）。</summary>
+    public static bool SetAutoStart(bool enabled)
+    {
+        try
+        {
+            const string runKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+            using var key = enabled
+                ? Microsoft.Win32.Registry.CurrentUser.CreateSubKey(runKeyPath, writable: true)
+                : Microsoft.Win32.Registry.CurrentUser.OpenSubKey(runKeyPath, writable: true);
+            if (key is null)
+            {
+                return !enabled;
+            }
+
+            var exePath = Environment.ProcessPath ?? string.Empty;
+            if (enabled)
+            {
+                if (string.IsNullOrWhiteSpace(exePath))
+                {
+                    return false;
+                }
+
+                key.SetValue("LLMGateway", "\"" + exePath + "\"");
+            }
+            else
+            {
+                key.DeleteValue("LLMGateway", throwOnMissingValue: false);
+            }
+
+            return true;
+        }
+        catch (Exception exception)
+        {
+            WriteDiagnosticLog("Auto-start registry update failed: " + exception);
+            return false;
+        }
+    }
+
+    private async void ExitApp()
+    {
+        _isExiting = true;
+        _trayIcon?.Dispose();
+        _trayIcon = null;
+        _singleInstance?.Dispose();
+        _singleInstance = null;
+        try
+        {
+            await StopGatewayAsync();
+        }
+        catch (Exception exception)
+        {
+            WriteDiagnosticLog("Gateway stop during exit failed: " + exception);
+        }
+        finally
+        {
+            _window?.Close();
+        }
+    }
+    private async Task LoadGatewayPortAsync()
+    {
+        try
+        {
+            await _configurationRepository.InitializeAsync();
+            var value = await _configurationRepository.GetAppSettingAsync(GatewayHost.PortSettingKey);
+            GatewayPort = GatewayHost.ParsePort(value);
+        }
+        catch (Exception exception)
+        {
+            GatewayPort = GatewayHost.DefaultPort;
+            WriteDiagnosticLog("Gateway port setting load failed; using default: " + exception);
+        }
+    }
+
+
+
+    /// <summary>Starts the in-process Kestrel gateway. Safe to call multiple times.</summary>
+    public async Task StartGatewayAsync()
+    {
+        await _gatewayLock.WaitAsync();
+        WebApplication? host = null;
+        try
+        {
+            if (_gateway is not null)
+            {
+                return;
+            }
+
+            if (!_gatewayPortLoaded)
+            {
+                await LoadGatewayPortAsync();
+                _gatewayPortLoaded = true;
+            }
+
+            WriteDiagnosticLog($"Creating gateway host on port {GatewayPort}...");
+            host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(GatewayPort));
+            WriteDiagnosticLog("Starting gateway host...");
+            // ASP.NET Core host 在 UI（STA）线程上创建/启动可能因
+            // DispatcherQueueSynchronizationContext 卡住请求处理；挪到线程池执行。
+            await Task.Run(async () => await host.StartAsync());
+            WriteDiagnosticLog("Gateway host started.");
+            _gateway = host;
+            host = null;
+            GatewayRunning = true;
+            WriteDiagnosticLog("GatewayRunning = true");
+        }
+        catch (Exception exception)
+        {
+            GatewayRunning = false;
+            WriteDiagnosticLog("Gateway start failed: " + exception);
+            if (host is not null)
+            {
+                try
+                {
+                    await Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await host.StopAsync(CancellationToken.None);
+                        }
+                        finally
+                        {
+                            await host.DisposeAsync();
+                        }
+                    });
+                }
+                catch (Exception cleanupException)
+                {
+                    WriteDiagnosticLog("Gateway start cleanup failed: " + cleanupException);
+                }
+            }
+        }
+        finally
+        {
+            _gatewayLock.Release();
+            UpdateTrayTip();
+            GatewayStatusChanged?.Invoke();
+        }
+    }
+
+    private void UpdateTrayTip()
+    {
+        _trayIcon?.UpdateTip(GatewayRunning ? "LLM Gateway — Running" : "LLM Gateway — Stopped");
+    }
+
+    private static void WriteDiagnosticLog(string message)
+    {
+        try
+        {
+            var path = Path.Combine(Path.GetTempPath(), "LLMGateway-app.log");
+            File.AppendAllText(path, DateTimeOffset.UtcNow.ToString("O") + " " + message + Environment.NewLine);
+        }
+        catch
+        {
+            // Diagnostics must never break the app.
+        }
+    }
+
+    /// <summary>Stops the in-process gateway, if running.</summary>
+    public async Task StopGatewayAsync()
+    {
+        await _gatewayLock.WaitAsync();
+        try
+        {
+            var gateway = _gateway;
+            _gateway = null;
+            GatewayRunning = false;
+            if (gateway is not null)
+            {
+                try
+                {
+                    await Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await gateway.StopAsync(CancellationToken.None);
+                        }
+                        finally
+                        {
+                            await gateway.DisposeAsync();
+                        }
+                    });
+                }
+                catch (Exception exception)
+                {
+                    WriteDiagnosticLog("Gateway stop failed: " + exception);
+                }
+            }
+        }
+        finally
+        {
+            _gatewayLock.Release();
+            UpdateTrayTip();
+            GatewayStatusChanged?.Invoke();
+        }
+    }
+
+    private async Task StopAndRefreshAsync()
+    {
+        await StopGatewayAsync();
+        GatewayStatusChanged?.Invoke();
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        // WinUI 3 的标题栏关闭按钮可能绕过 HWND 子类的 WM_CLOSE 拦截。
+        // 在 AppWindow.Closing 阶段取消关闭，确保“关闭窗口后留在托盘”稳定生效。
+        if (!_isExiting && CloseToTrayEnabled)
+        {
+            args.Cancel = true;
+            HideToTray();
+        }
+    }
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        // 只有显式退出或用户关闭了“留在托盘”时，窗口真正关闭才会到这里。
+        if (_isExiting || !CloseToTrayEnabled)
+        {
+            _isExiting = true;
+            _trayIcon?.Dispose();
+            _trayIcon = null;
+            _singleInstance?.Dispose();
+            _singleInstance = null;
+            _ = StopGatewayAsync();
+        }
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int ExtractIconEx(string fileName, int iconIndex, out IntPtr phiconLarge, out IntPtr phiconSmall, int nIcons);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, int type);
+
+    [DllImport("uxtheme.dll", EntryPoint = "#135", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int SetPreferredAppMode(int mode);
+}

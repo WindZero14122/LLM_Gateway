@@ -1,0 +1,208 @@
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers;
+using LLMGateway.Providers.Codex;
+using LLMGateway.Providers.Antigravity;
+using LLMGateway.Server.Mcp;
+using LLMGateway.Server.OAuth;
+using LLMGateway.Server.Search;
+
+namespace LLMGateway.Server;
+
+/// <summary>
+/// Builds the Kestrel gateway host. Shared by the standalone server program and
+/// the desktop app, which hosts the gateway in-process so a single exe serves
+/// both the management UI and the OpenAI-compatible API.
+/// </summary>
+public static class GatewayHost
+{
+    public const string DefaultListenUrl = "http://127.0.0.1:8317";
+    public const int DefaultPort = 8317;
+    public const string PortSettingKey = "Gateway.Port";
+
+    public static string BuildListenUrl(int port)
+    {
+        if (port is < 1 or > 65_535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port), port, "Gateway port must be between 1 and 65535.");
+        }
+
+        return $"http://127.0.0.1:{port}";
+    }
+    public static string BuildApiBaseUrl(int port) => BuildListenUrl(port) + "/v1";
+
+    public static string BuildMcpEndpointUrl(int port) => BuildListenUrl(port) + "/mcp";
+
+
+    public static int ParsePort(string? value)
+        => int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port) && port is >= 1 and <= 65_535
+            ? port
+            : DefaultPort;
+
+
+    public static WebApplication CreateHost(string? listenUrl = null, IDataDirectoryProvider? dataDirectories = null)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.Logging.AddDebug();
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // 桌面 App 内嵌运行：把 Server 日志写入 Windows 事件日志，便于诊断启动/请求异常。
+                builder.Logging.AddEventLog(settings =>
+                {
+                    settings.LogName = "LLMGateway";
+                    settings.SourceName = "LLMGateway";
+                });
+            }
+        }
+        catch
+        {
+            // 无事件日志权限时忽略，不影响启动。
+        }
+
+        // 显式传入的地址（桌面 App 端口设置）优先于 appsettings，避免 UI 显示端口与实际监听端口不一致。
+        var effectiveListenUrl = string.IsNullOrWhiteSpace(listenUrl)
+            ? builder.Configuration["Gateway:ListenUrl"] ?? DefaultListenUrl
+            : listenUrl;
+        builder.WebHost.UseUrls(effectiveListenUrl);
+
+        // 测试可注入临时数据目录；默认 %LOCALAPPDATA%\LLMGateway。
+        builder.Services.AddSingleton<IDataDirectoryProvider>(_ => dataDirectories ?? new LocalAppDataDirectoryProvider());
+        builder.Services.AddSingleton<IReversibleSecretProtector, WindowsDpapiSecretProtector>();
+        builder.Services.AddSingleton<JsonFileDevelopmentConfigurationStore>();
+        builder.Services.AddSingleton<IDevelopmentConfigurationStore>(static services => services.GetRequiredService<JsonFileDevelopmentConfigurationStore>());
+        builder.Services.AddSingleton<ILocalApiKeyService, LocalApiKeyService>();
+        builder.Services.AddSingleton<IAuditSink, JsonFileAuditSink>();
+        builder.Services.AddSingleton<SqliteGatewayConfigurationRepository>();
+        builder.Services.AddSingleton<IOAuthTokenProtector, OAuthSecretProtector>();
+        builder.Services.AddSingleton<IOAuthCredentialRepository, SqliteOAuthCredentialRepository>();
+        builder.Services.AddSingleton<IOAuthLoginTransactionStore, InMemoryOAuthLoginTransactionStore>();
+        builder.Services.AddSingleton<IOAuthCallbackListenerFactory, LoopbackOAuthCallbackListenerFactory>();
+        builder.Services.AddSingleton<IOAuthBrowserLauncher, SystemOAuthBrowserLauncher>();
+        builder.Services.AddSingleton<CodexOAuthLoginService>();
+        builder.Services.AddSingleton<CodexOAuthOptions>(services =>
+        {
+            var configuration = services.GetRequiredService<IConfiguration>();
+            var authorization = configuration["OAuth:Codex:AuthorizationEndpoint"];
+            var token = configuration["OAuth:Codex:TokenEndpoint"];
+            var clientId = configuration["OAuth:Codex:ClientId"];
+            if (!Uri.TryCreate(authorization, UriKind.Absolute, out var authorizationUri) ||
+                !Uri.TryCreate(token, UriKind.Absolute, out var tokenUri) ||
+                !string.Equals(authorizationUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(tokenUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(clientId))
+            {
+                // Keep the legacy gateway bootable when Codex OAuth is not configured;
+                // the Codex route will fail closed until an explicit profile is supplied.
+                authorizationUri = new Uri("https://invalid.local/oauth/authorize");
+                tokenUri = new Uri("https://invalid.local/oauth/token");
+                clientId = "unconfigured-codex-client";
+            }
+            return CodexOAuthOptions.Create(authorizationUri, tokenUri, clientId,
+                configuration["OAuth:Codex:ClientSecret"],
+                Uri.TryCreate(configuration["OAuth:Codex:UserInfoEndpoint"], UriKind.Absolute, out var userInfo) && string.Equals(userInfo.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ? userInfo : null,
+                configuration["OAuth:Codex:Scope"] ?? "openid profile email offline_access");
+        });
+        builder.Services.AddHttpClient<CodexOAuthClient>(static client => client.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
+        builder.Services.AddSingleton<CodexCompatibilityProfile>(_ => CodexCompatibilityProfile.Create(
+            new Uri("https://chatgpt.com/backend-api/codex/responses"), "llmgateway", "LLMGateway-Codex/0.1"));
+        builder.Services.AddHttpClient<CodexResponsesClient>(static client => client.Timeout = TimeSpan.FromSeconds(120))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
+        builder.Services.AddSingleton<CodexOAuthProvider>();
+        builder.Services.AddSingleton<IOAuthProvider>(static services => services.GetRequiredService<CodexOAuthProvider>());
+        builder.Services.AddSingleton<IOAuthTokenCoordinator, OAuthTokenCoordinator>();
+        builder.Services.AddSingleton<CodexResponsesExecutor>();
+        builder.Services.AddSingleton<CodexAccountResolver>();
+        builder.Services.AddHttpClient<AntigravityOAuthProbe>(static client => client.Timeout = TimeSpan.FromSeconds(10))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
+        builder.Services.AddSingleton<IStoredGatewayConfigurationRepository>(static services => services.GetRequiredService<SqliteGatewayConfigurationRepository>());
+        // 搜索工具中转：上游客户端（60s 超时、禁用代理）。
+        builder.Services.AddHttpClient("SearchUpstreamClient", static client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false
+            });
+        builder.Services.AddSingleton<SearchQuotaManager>();
+        builder.Services.AddSingleton<SearchExecutionService>();
+        builder.Services.AddSingleton<GatewayAuthenticator>();
+        builder.Services.AddSingleton<GatewayCatalog>();
+        builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
+        builder.Services.AddSingleton<IProviderCredentialResolver>(static services => services.GetRequiredService<GatewayRuntimeConfiguration>());
+        builder.Services.AddHostedService<GatewayRuntimeInitializer>();
+        builder.Services.AddHostedService<GatewayReloadWatcher>();
+        builder.Services.AddSingleton<IExposedModelRegistry>(static services => services.GetRequiredService<GatewayCatalog>());
+        builder.Services.AddSingleton<IProviderModelRegistry>(static services => services.GetRequiredService<GatewayCatalog>());
+        builder.Services.AddSingleton<IModelRouter, FixedModelRouter>();
+        builder.Services.AddHttpClient<IUpstreamClient, OpenAiCompatibleUpstreamClient>()
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                // The gateway talks directly to configured providers. Do not
+                // let an inherited machine/sandbox proxy rewrite these calls.
+                UseProxy = false
+            });
+        builder.Services.AddHttpClient("ResponsesProxy", static client => client.Timeout = TimeSpan.FromSeconds(120))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                // 本地网关直连上游：不信任环境注入的代理（沙箱/后台环境下代理解析会失败）。
+                UseProxy = false
+            });
+        // MCP 识图：下载 http(s) 图片输入用（30s 超时、禁代理）。
+        builder.Services.AddHttpClient("McpMediaDownload", static client => client.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false
+            });
+        builder.Services.AddSingleton<IMeaningfulOutputDetector, MeaningfulOutputDetector>();
+        builder.Services.AddSingleton<IUsageLedger, SqliteUsageLedger>();
+        builder.Services.AddSingleton<RaceExecutionService>();
+        builder.Services.AddSingleton<ChatCompletionProxy>();
+        builder.Services.AddSingleton<LLMGateway.Server.Testing.TestConcurrencyGate>();
+        builder.Services.AddSingleton<LLMGateway.Server.Testing.ModelTestService>();
+        // MCP Server（Streamable HTTP，挂 /mcp）：识图工具 describe_image，搜索工具 web_search。
+        // WithTools<T> 反射注册 [McpServerTool] 方法；工具类依赖已在上方注册。
+        builder.Services.AddMcpServer().WithHttpTransport()
+            .WithTools<LLMGateway.Server.Mcp.ImageRecognitionTools>()
+            .WithTools<LLMGateway.Server.Mcp.SearchTools>();
+
+        var app = builder.Build();
+        // 请求级异常写文件，便于在 WinUI 进程内定位 500 根因。
+        app.Use(async (context, next) =>
+        {
+            try
+            {
+                await next();
+            }
+            catch (Exception exception)
+            {
+                try
+                {
+                    File.AppendAllText(
+                        Path.Combine(Path.GetTempPath(), "LLMGateway-app.log"),
+                        DateTimeOffset.UtcNow.ToString("O") + " HTTP " + context.Request.Method + " " + context.Request.Path + " -> " + exception + Environment.NewLine);
+                }
+                catch
+                {
+                    // 诊断失败不影响请求。
+                }
+
+                throw;
+            }
+        });
+        app.MapGatewayMetadataEndpoints();
+        app.MapOpenAiGatewayEndpoints();
+        app.MapResponsesEndpoint();
+        app.MapUsageEndpoints();
+        app.MapSearchEndpoints();
+        app.MapMcpEndpoint();
+        return app;
+    }
+}

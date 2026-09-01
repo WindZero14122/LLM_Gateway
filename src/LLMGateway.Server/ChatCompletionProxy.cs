@@ -1,0 +1,471 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure;
+using LLMGateway.Providers;
+
+namespace LLMGateway.Server;
+
+/// <summary>
+/// Direct-model execution path. It preserves the client JSON except for the
+/// explicit public-model to upstream-model replacement. Race execution is kept
+/// separate so a direct request can never silently move to another provider.
+/// </summary>
+public sealed class ChatCompletionProxy(
+    GatewayCatalog catalog,
+    IModelRouter router,
+    IUpstreamClient upstreamClient,
+    IProviderCredentialResolver configuration,
+    IAuditSink auditSink,
+    IMeaningfulOutputDetector meaningfulOutputDetector,
+    IUsageLedger usageLedger,
+    RaceExecutionService raceExecutionService,
+    GatewayRuntimeConfiguration runtimeConfiguration)
+{
+    private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
+
+    private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+    private readonly IModelRouter _router = router ?? throw new ArgumentNullException(nameof(router));
+    private readonly IUpstreamClient _upstreamClient = upstreamClient ?? throw new ArgumentNullException(nameof(upstreamClient));
+    private readonly IProviderCredentialResolver _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
+    private readonly IAuditSink _auditSink = auditSink ?? throw new ArgumentNullException(nameof(auditSink));
+    private readonly IMeaningfulOutputDetector _meaningfulOutputDetector = meaningfulOutputDetector ?? throw new ArgumentNullException(nameof(meaningfulOutputDetector));
+    private readonly IUsageLedger _usageLedger = usageLedger ?? throw new ArgumentNullException(nameof(usageLedger));
+    private readonly RaceExecutionService _raceExecutionService = raceExecutionService ?? throw new ArgumentNullException(nameof(raceExecutionService));
+    private readonly GatewayRuntimeConfiguration _runtimeConfiguration = runtimeConfiguration ?? throw new ArgumentNullException(nameof(runtimeConfiguration));
+
+    public async Task ForwardAsync(HttpContext context)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var startedAt = DateTimeOffset.UtcNow;
+        var requestId = context.TraceIdentifier;
+        string? providerId = null;
+        string? providerModelId = null;
+        string? upstreamModelId = null;
+        string? publicModelId = null;
+        ProviderModel? routedProviderModel = null;
+        CancellationTokenSource? providerTimeout = null;
+        var requestWasStreaming = false;
+        ResponseUsageCapture? captured = null;
+        try
+        {
+            if (context.Request.ContentLength is > MaxRequestBodyBytes)
+            {
+                await RecordRejectedAsync(StatusCodes.Status413PayloadTooLarge).ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status413PayloadTooLarge, "Request body exceeds the 20 MiB gateway limit.", "request_too_large").ConfigureAwait(false);
+                return;
+            }
+
+            var rawJson = await ReadRequestBodyAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
+            publicModelId = OpenAiRequestJson.GetRequiredModelId(rawJson);
+            var requirements = DetectCapabilityRequirements(rawJson);
+            var exposedModel = _catalog.FindEnabledByPublicModelId(publicModelId);
+            if (exposedModel is null)
+            {
+                await RecordRejectedAsync(StatusCodes.Status404NotFound).ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status404NotFound, $"No enabled exposed model exists for '{publicModelId}'.", "model_not_found", "model").ConfigureAwait(false);
+                return;
+            }
+
+            if (exposedModel.IsRace)
+            {
+                await _raceExecutionService.ForwardAsync(context, exposedModel, rawJson, requirements).ConfigureAwait(false);
+                return;
+            }
+
+            var route = _router.Resolve(new RouteRequest(publicModelId, requirements));
+            if (!route.IsResolved || route.Target is null)
+            {
+                var statusCode = route.FailureReason is RoutingFailureReason.ModelNotFound or RoutingFailureReason.ModelDisabled
+                    ? StatusCodes.Status404NotFound
+                    : StatusCodes.Status422UnprocessableEntity;
+                await RecordRejectedAsync(statusCode).ConfigureAwait(false);
+                await WriteRoutingErrorAsync(context, route).ConfigureAwait(false);
+                return;
+            }
+
+            var providerModel = _catalog.FindById(route.Target.ProviderModelId);
+            if (providerModel is null || !providerModel.IsEnabled)
+            {
+                await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider model is unavailable.", "provider_model_unavailable").ConfigureAwait(false);
+                return;
+            }
+
+            var capabilityMatch = CapabilityMatchResult.Evaluate(providerModel.Capabilities, requirements);
+            if (!capabilityMatch.IsMatch)
+            {
+                await RecordRejectedAsync(StatusCodes.Status422UnprocessableEntity).ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "The mapped provider model does not support this request's required capabilities.", "provider_model_capability_mismatch").ConfigureAwait(false);
+                return;
+            }
+
+            var provider = _catalog.FindProviderById(providerModel.ProviderId);
+            if (provider is null || !provider.IsEnabled)
+            {
+                await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider is unavailable.", "provider_unavailable").ConfigureAwait(false);
+                return;
+            }
+
+            providerId = provider.Id;
+            providerModelId = providerModel.Id;
+            routedProviderModel = providerModel;
+            var providerKey = _configuration.GetProviderApiKey(provider.Id);
+            upstreamModelId = route.Target.Mapping.ResolveModelId(providerModel);
+            var upstreamJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
+            var isStreaming = OpenAiRequestJson.IsStreamingRequest(rawJson);
+            requestWasStreaming = isStreaming;
+            var upstreamCancellationToken = context.RequestAborted;
+            if (provider.TimeoutSeconds is int timeoutSeconds)
+            {
+                providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                providerTimeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+                upstreamCancellationToken = providerTimeout.Token;
+            }
+
+            var upstreamRequest = new UpstreamRequest(
+                BuildChatCompletionsEndpoint(provider.EndpointUri),
+                providerKey,
+                upstreamJson,
+                isStreaming);
+
+            await using var upstreamResponse = await _upstreamClient.SendAsync(upstreamRequest, upstreamCancellationToken).ConfigureAwait(false);
+            var (capture, responseBody) = await CopyUpstreamResponseAsync(
+                context,
+                upstreamResponse,
+                isStreaming,
+                _meaningfulOutputDetector,
+                stopwatch,
+                upstreamCancellationToken).ConfigureAwait(false);
+            captured = capture;
+            var usage = capture.Tokens;
+            var cost = CostCalculator.Calculate(usage, providerModel.Pricing);
+            if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
+            {
+                await DetailedBodyLogger.WriteAsync(
+                    publicModelId, provider.Id, upstreamModelId, rawJson,
+                    upstreamResponse.StatusCode, isStreaming, responseBody,
+                    context.RequestAborted).ConfigureAwait(false);
+            }
+
+            var finalStatus = upstreamResponse.IsSuccessStatusCode
+                ? LogicalRequestStatus.Succeeded
+                : LogicalRequestStatus.Failed;
+            await _usageLedger.RecordAsync(new UsageRecord(
+                requestId,
+                startedAt,
+                publicModelId,
+                isStreaming,
+                upstreamResponse.StatusCode,
+                stopwatch.ElapsedMilliseconds,
+                [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, upstreamResponse.StatusCode,
+                    IsWinner: upstreamResponse.IsSuccessStatusCode, WasCancelled: false, usage,
+                    capture.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                    cost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), cost?.CostSource)],
+                finalStatus), CancellationToken.None).ConfigureAwait(false);
+            _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
+                upstreamResponse.IsSuccessStatusCode ? "chat.completions" : "chat.completions.failed",
+                provider.Id, requestId, upstreamResponse.StatusCode, stopwatch.ElapsedMilliseconds));
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status499ClientClosedRequest, wasCancelled: true, captured?.Tokens);
+            _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.cancelled", providerId, requestId, StatusCodes.Status499ClientClosedRequest, stopwatch.ElapsedMilliseconds, "client_cancelled"));
+        }
+        catch (OperationCanceledException) when (providerTimeout?.IsCancellationRequested == true)
+        {
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status504GatewayTimeout, wasCancelled: false, captured?.Tokens);
+            if (!context.Response.HasStarted)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout, "The upstream provider request timed out.", "upstream_timeout").ConfigureAwait(false);
+            }
+        }
+        catch (RequestBodyTooLargeException)
+        {
+            await RecordRejectedAsync(StatusCodes.Status413PayloadTooLarge).ConfigureAwait(false);
+            await WriteErrorAsync(context, StatusCodes.Status413PayloadTooLarge, "Request body exceeds the 20 MiB gateway limit.", "request_too_large").ConfigureAwait(false);
+        }
+        catch (UpstreamResponseTooLargeException)
+        {
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false).ConfigureAwait(false);
+            _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId, requestId, StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, "upstream_response_too_large"));
+            if (!context.Response.HasStarted)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway, "The upstream provider response exceeds the 20 MiB gateway limit.", "upstream_response_too_large").ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception) when (exception is JsonException or DecoderFallbackException or InvalidOperationException)
+        {
+            WriteDiagnostics("chat.completions.invalid_request", exception);
+            await RecordRejectedAsync(StatusCodes.Status400BadRequest).ConfigureAwait(false);
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "The request must be a valid OpenAI-compatible JSON object with a string model field.", "invalid_request_body", "model").ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException)
+        {
+            // 凭据缺失/解密失败与请求体错误是不同故障，必须分开归类并留下原因。
+            WriteDiagnostics("chat.completions.credential_missing", exception);
+            await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
+            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The provider credential is not configured.", "provider_credential_missing").ConfigureAwait(false);
+        }
+        catch (Exception exception) when (!context.Response.HasStarted)
+        {
+            WriteDiagnostics("chat.completions.upstream_failed", exception);
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false);
+            _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId, requestId, StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, "upstream_request_failed"));
+            await WriteErrorAsync(context, StatusCodes.Status502BadGateway, "The upstream provider request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+        }
+        finally
+        {
+            providerTimeout?.Dispose();
+        }
+
+        static void WriteDiagnostics(string tag, Exception exception)
+        {
+            try
+            {
+                File.AppendAllText(
+                    Path.Combine(Path.GetTempPath(), "LLMGateway-app.log"),
+                    DateTimeOffset.UtcNow.ToString("O") + " " + tag + " -> " + exception + Environment.NewLine);
+            }
+            catch
+            {
+                // 诊断失败不影响 API 错误响应。
+            }
+        }
+
+        async Task RecordUnsuccessfulAttemptAsync(int statusCode, bool wasCancelled, UsageTokens? partialTokens = null)
+        {
+            if (providerId is null || providerModelId is null || upstreamModelId is null || publicModelId is null)
+            {
+                return;
+            }
+
+            // 客户端断开/超时时若已捕获部分 usage（流式事件里的最终统计），
+            // 记录真实 token 而不是整单 Unknown。
+            var tokens = partialTokens ?? UsageTokens.Unknown;
+            var cost = routedProviderModel is { Pricing: { } pricing }
+                ? CostCalculator.Calculate(tokens, pricing)
+                : null;
+            await _usageLedger.RecordAsync(new UsageRecord(
+                requestId,
+                startedAt,
+                publicModelId,
+                IsStreaming: requestWasStreaming,
+                statusCode,
+                stopwatch.ElapsedMilliseconds,
+                [new UsageAttempt(providerId, providerModelId, upstreamModelId, statusCode,
+                    IsWinner: false, wasCancelled, tokens, null, stopwatch.ElapsedMilliseconds,
+                    cost?.CalculatedCost, ToPriceSnapshot(routedProviderModel?.Pricing), cost?.CostSource)],
+                wasCancelled ? LogicalRequestStatus.Cancelled : LogicalRequestStatus.Failed), CancellationToken.None).ConfigureAwait(false);
+        }
+
+        async Task RecordRejectedAsync(int statusCode)
+        {
+            try
+            {
+                await _usageLedger.RecordAsync(new UsageRecord(
+                    requestId,
+                    startedAt,
+                    publicModelId ?? "unknown_model",
+                    IsStreaming: false,
+                    statusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    Array.Empty<UsageAttempt>(),
+                    LogicalRequestStatus.Rejected), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                try
+                {
+                    _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "usage.record.rejected.failed", null, requestId, statusCode, stopwatch.ElapsedMilliseconds, exception.GetType().Name));
+                }
+                catch
+                {
+                    // Usage/audit failures must not replace the original API error.
+                }
+            }
+        }
+    }
+
+    private static UsagePriceSnapshot? ToPriceSnapshot(ProviderModelPricing? pricing)
+        => pricing is null
+            ? null
+            : new UsagePriceSnapshot(
+                pricing.InputPerMillionTokens,
+                pricing.CachedReadPerMillionTokens,
+                pricing.CacheWritePerMillionTokens,
+                pricing.OutputPerMillionTokens,
+                pricing.Currency);
+
+    private static async Task<string> ReadRequestBodyAsync(HttpRequest request, CancellationToken cancellationToken)
+        => await RequestBodyReader.ReadUtf8Async(request, MaxRequestBodyBytes, cancellationToken).ConfigureAwait(false);
+
+    private static CapabilityRequirements DetectCapabilityRequirements(string rawJson)
+    {
+        using var document = JsonDocument.Parse(rawJson);
+        var required = new HashSet<Capability>();
+        var root = document.RootElement;
+        if (root.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0)
+        {
+            required.Add(Capability.ToolCalling);
+        }
+
+        if (root.TryGetProperty("response_format", out var responseFormat) && responseFormat.ValueKind == JsonValueKind.Object &&
+            responseFormat.TryGetProperty("type", out var responseType) && responseType.GetString() is "json_schema")
+        {
+            required.Add(Capability.StructuredOutput);
+        }
+
+        if (root.TryGetProperty("messages", out var messages) && ContainsVisualContent(messages))
+        {
+            required.Add(Capability.Vision);
+        }
+
+        return new CapabilityRequirements(required);
+    }
+
+    private static bool ContainsVisualContent(JsonElement messages)
+    {
+        if (messages.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var message in messages.EnumerateArray())
+        {
+            if (!message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var part in content.EnumerateArray())
+            {
+                if (part.ValueKind == JsonValueKind.Object && part.TryGetProperty("type", out var type) &&
+                    type.GetString() is "image_url" or "input_image" or "video_url" or "input_video")
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static Uri BuildChatCompletionsEndpoint(Uri baseUri)
+    {
+        var builder = new UriBuilder(baseUri);
+        var path = builder.Path.TrimEnd('/');
+        builder.Path = path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
+            ? path
+            : path + "/chat/completions";
+        return builder.Uri;
+    }
+
+    private static async Task<(ResponseUsageCapture Capture, string? Body)> CopyUpstreamResponseAsync(
+        HttpContext context,
+        UpstreamResponse upstreamResponse,
+        bool isStreaming,
+        IMeaningfulOutputDetector meaningfulOutputDetector,
+        Stopwatch stopwatch,
+        CancellationToken cancellationToken)
+    {
+        context.Response.StatusCode = upstreamResponse.StatusCode;
+        context.Response.ContentType = upstreamResponse.Message.Content.Headers.ContentType?.ToString() ?? "application/json";
+        if (!isStreaming)
+        {
+            var body = await UpstreamResponseReader.ReadUtf8StringAsync(upstreamResponse.Content, cancellationToken).ConfigureAwait(false);
+            await context.Response.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+            return (new ResponseUsageCapture(OpenAiUsageParser.Parse(body), null), body);
+        }
+
+        context.Response.Headers.CacheControl = "no-cache";
+        await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
+        await using var upstreamStream = await upstreamResponse.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using var stream = UpstreamResponseReader.Limit(upstreamStream);
+        var tokens = UsageTokens.Unknown;
+        long? timeToFirstMeaningfulOutput = null;
+        var bodyLog = new StringBuilder(64 * 1024);
+        try
+        {
+            await foreach (var @event in ServerSentEvents.ReadAsync(stream, cancellationToken))
+            {
+                if (timeToFirstMeaningfulOutput is null && meaningfulOutputDetector.Detect(@event.Data, OutputFormat.Json).IsMeaningful)
+                {
+                    timeToFirstMeaningfulOutput = stopwatch.ElapsedMilliseconds;
+                }
+
+                var candidate = OpenAiUsageParser.Parse(@event.Data);
+                if (HasUsage(candidate))
+                {
+                    tokens = candidate;
+                }
+
+                if (bodyLog.Length < 1_000_000)
+                {
+                    if (!string.IsNullOrEmpty(@event.Event))
+                    {
+                        bodyLog.Append("event: ").Append(@event.Event).Append('\n');
+                    }
+
+                    bodyLog.Append("data: ").Append(@event.Data).Append("\n\n");
+                }
+
+                await WriteServerSentEventAsync(writer, @event, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 客户端断开/上游超时：已收到的事件里可能带最终 usage，
+            // 返回部分捕获让账本记下已产生的 token，而不是整单 Unknown。
+        }
+
+        return (new ResponseUsageCapture(tokens, timeToFirstMeaningfulOutput), bodyLog.ToString());
+    }
+
+    private static bool HasUsage(UsageTokens tokens)
+        => tokens.InputTokens is not null || tokens.CachedReadTokens is not null || tokens.CacheWriteTokens is not null ||
+           tokens.OutputTokens is not null || tokens.ReasoningTokens is not null || tokens.TotalTokens is not null;
+
+    private static async Task WriteServerSentEventAsync(StreamWriter writer, ServerSentEvent @event, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(@event.Event))
+        {
+            await writer.WriteLineAsync($"event: {@event.Event}".AsMemory(), cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrEmpty(@event.Id))
+        {
+            await writer.WriteLineAsync($"id: {@event.Id}".AsMemory(), cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var line in @event.Data.Split('\n'))
+        {
+            await writer.WriteLineAsync($"data: {line}".AsMemory(), cancellationToken).ConfigureAwait(false);
+        }
+
+        await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);
+        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private sealed record ResponseUsageCapture(UsageTokens Tokens, long? TimeToFirstMeaningfulOutputMilliseconds);
+
+    private static async Task WriteRoutingErrorAsync(HttpContext context, RoutingDecision route)
+    {
+        var statusCode = route.FailureReason is RoutingFailureReason.ModelNotFound or RoutingFailureReason.ModelDisabled
+            ? StatusCodes.Status404NotFound
+            : StatusCodes.Status422UnprocessableEntity;
+        await WriteErrorAsync(context, statusCode, route.Message ?? "The requested model could not be routed.", route.FailureReason.ToString()).ConfigureAwait(false);
+    }
+
+    private static async Task WriteErrorAsync(HttpContext context, int statusCode, string message, string code, string? parameter = null)
+    {
+        context.Response.StatusCode = statusCode;
+        await Results.Json(OpenAiApiErrorResponse.Create(message, code, param: parameter), statusCode: statusCode)
+            .ExecuteAsync(context)
+            .ConfigureAwait(false);
+    }
+}

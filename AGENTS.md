@@ -1,0 +1,149 @@
+# LLM Gateway — Agent 交接文档（AGENTS.md）
+
+> 面向 Codex/Agent 接手开发。项目根 `HANDOFF.md` 有更详细的逐版本排障史；本文是**速查 + 硬约束 + 已知陷阱**，先读本文再动手。
+
+## 项目是什么
+
+Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-in-One：管理 UI + Kestrel 网关同一个 exe）。
+用户通过它把多个国内模型供应商（DeepSeek/GLM/通义等）聚合到一个本地端点 `http://127.0.0.1:8317/v1`，
+用统一的 Local API Key 请求所有模型，支持固定映射与竞争池（Auto Fast Model）。
+
+## 技术栈与结构
+
+- .NET 10 / C# / **WinUI 3**（Windows App SDK 2.3，`net10.0-windows10.0.26100.0`，unpackaged）
+- ASP.NET Core Kestrel（内嵌 App 进程）+ EF Core + SQLite（migrations）
+- 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
+- 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
+
+## 命令速查（全部在 `E:\07Code\LLM gateway`）
+
+```powershell
+dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false        # 全量构建（0 警告 0 错误为目标）
+dotnet test tests/LLMGateway.Tests -c Release                            # 当前 98 个测试
+dotnet run --project src/LLMGateway.Server                               # 仅跑网关（无 UI，调试 API 用）
+dotnet publish src/LLMGateway.App -c Release -r win-x64 `
+  -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true `
+  -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-AllInOne   # 交付
+```
+
+冒烟：启动后 `curl http://127.0.0.1:8317/` 应返回 `{"version":"0.8.22"}`；`/v1/models` 与 `/mcp` 无 Key 应 401。
+
+## 架构要点（改动前必读）
+
+- **单一入口**：`GatewayHost.CreateHost()` 是唯一 host 构建点（Server 独立进程与 App 内嵌共用）。
+  新端点/新 DI 注册都加在这里；`MapResponsesEndpoint` 等按此模式扩展。
+- **配置加载**：`GatewayRuntimeConfiguration`（单例）持有 `GatewayCatalog` 内存快照 + 热重载。
+  App 保存后写 `reload.requested` 信号文件 → `GatewayReloadWatcher`（1.5s 轮询）→ `ReloadAsync()`。
+  新设置项 = app_settings 表加 Key + ReloadAsync 里读 + 属性暴露。
+- **模型可见性**：`GatewayCatalog.GetEnabledModels()` 返回「显式映射（Direct/竞争池）+ 所有已启用供应商模型（天然暴露）」。
+  天然暴露 ID 首选 **`供应商名称/模型名称`**；若与显式或其他天然 ID 冲突，稳定追加 **`[供应商 ID/模型 ID]`**，旧 ID 仍兼容匹配（`FindEnabledByPublicModelId` 双路径）。
+- **下游协议**：`/v1/chat/completions`（完整统计/竞争/测试）+ `/v1/responses`（0.5.0，透传，首页开关控制）+ **MCP `/mcp`**（0.8.0，Streamable HTTP，`ModelContextProtocol.AspNetCore` 2.2.0；前置鉴权 middleware 复用 `GatewayAuthenticator`；工具类在 `Server/Mcp/`，`GatewayHost` 里 `AddMcpServer().WithHttpTransport().WithTools<T>()` 注册，`WithTools<T>` 要求**实例类**不能是 static）。
+- **MCP 识图**：`describe_image(image, prompt?)` → 结构化 JSON；识图模型 = app_settings `Mcp.VisionModel`（UI「模型选择器」页 ComboBox，空 = 自动第一个已启用 Vision 模型）；图片输入 `MediaInput`（data URL/http URL/本地绝对路径，白名单扩展名 + 20 MiB，相对路径拒绝）；内置提示词内嵌自根目录「辅助视觉模型提示词.md」（`{message}` 由 prompt 替换）；记账 RequestId 前缀 `mcp-`。未来 Video/Audio 能力按同模式扩展（`Mcp.VideoModel`/`Mcp.AudioModel` + 工具类 + 能力卡片）。
+- **统计**：`SqliteUsageLedger` 写 `logical_requests` / `upstream_attempts`；聚合在 Core `UsageAggregator`。
+  `SumOrUnknown` 语义：**跳过 null 只求已知部分**（0.5.0 修复，勿改回"任一 null 整体 null"）。
+- **UI 8 页**：`MainPage.xaml` 单文件 8 个 StackPanel 区块 + NavigationView 切换；卡片类在 `MainPage.xaml.cs` 尾部。
+  ListView 必须绑 `ItemsSource="{x:Bind ...}"`（历史上 3 次因漏绑导致页面空白）。
+
+## 数据与安全（硬约束）
+
+- SQLite `%LOCALAPPDATA%\LLMGateway\gateway.db`，**只用 EF Migrations**（现有 6 个：`202608100001`~`006_LocalApiKeyRecovery`），
+  禁止回退 `EnsureCreated`；**SQLite 不支持 DROP COLUMN** → 删列必须重建表（migration 4 先例）。
+- Provider API Key：DPAPI CurrentUser 加密（`dpapi:v1:` 前缀），**永不落明文**。
+- Local API Key：始终保留 SHA-256 哈希用于网关鉴权；为支持已创建 Key 的显示，新增 `ProtectedRawKey`，仅保存当前 Windows 用户 DPAPI 密文，明文只在显示/复制时进入 App 内存。
+- 价格/成本：**未知不伪造 0**（null 传播）；测试与统计沿用此原则。
+- 明确不做的机制（设计指标 §53）：自动路由/Round Robin/最低延迟路由/自动 Failover——Direct 永远单映射，竞争只走用户显式建的池。
+
+## 已知陷阱（AI 最容易在这里翻车）
+
+1. **publish 缺 xbf/pri 会双击即崩（0xc000027b）**：csproj `CopyWinUiXamlResourcesToPublish` Target 已固化，勿删。
+2. **`PublishTrimmed` 必须 false**：裁剪破坏 WinRT/EF Core 反射，启动即崩。
+3. **`FixRuntimeLibrariesAfterPublish` Target 勿删**：self-contained publish 时 NuGet 会用错误版本覆盖运行时库（System.Runtime.InteropServices 40KB 等）。
+4. **WinUI 字符串 Icon 只认 Symbol 枚举内值**（`FavoriteStar`/`Star` 不在枚举 → 启动即崩 XamlParseException）；用显式 `<SymbolIcon Symbol="..."/>`。
+5. **ContentDialog 必须在 UI 线程创建**：处理器里不要 `ConfigureAwait(false)` 后建对话框（0x8001010E 闪退）。
+6. **OnLaunched 与 Page_Loaded 并发起网关**：已用 `SemaphoreSlim _gatewayLock` 防双 host，改动启动流程时保留。
+7. **x:Bind 默认 OneTime**：卡片重建（ReloadAsync Clear+Add）才能刷新；需要监听变化用 OneWay 但要确保有通知源（否则 WMC1506 警告）。
+8. **沙箱/后台进程会注入代理**：.NET HttpClient 报 `SocketException 11001 (undefined:80)` → handler 设 `UseProxy=false`（`ResponsesProxy` 先例）；出网 HttpClient 建议显式禁用代理。
+9. **运行中的进程锁 DLL**：build 前先停占用 8317 / LLMGateway* 进程，否则 MSB3021 复制失败。
+10. **.xbf/.pri 时间戳检查**：交付前确认 artifacts 目录有 3 个 xbf + pri（App.xbf/MainPage.xbf 等）。
+11. **后台 build 不可靠**：build 必须在**前台**执行（后台任务里 build 失败不会报错到主流程）。
+12. **ItemsControl 项的事件处理器内禁止全量重建集合**（v0.7.1 实测闪退）：ToggleSwitch `Toggled` 等项内事件处理期间调 `ReloadAsync()`（Clear+Add）会销毁正在交互的容器 → `Microsoft.UI.Xaml.dll` 原生访问违例 0xc0000005，且打断写库致状态丢失。项级开关只做「单行 upsert + RequestGatewayReload」，失败时先摘 Tag 再回拨开关防重入。
+13. **项级开关后必须同步内存快照与卡片视觉**（v0.7.3）：既然不重建集合，`_snapshot` 和卡片数据源要手动同步（`_snapshot with { Providers = ... }` + 卡片 `ApplyEnabled`），否则测试/竞争池/计数读到过期 Enabled。
+14. **卡片类若实现 INotifyPropertyChanged，用普通构造函数**（v0.7.3 排障）：WinUI XamlTypeInfo 对「主构造函数 + INPC 接口」组合曾连锁报 WMC9999/全部 Cannot resolve DataType（实为并行编辑丢 x:Name 的连锁，但普通构造函数 + INPC 是 RacePoolCard 验证过的安全模式）。**教训：对同一文件的多个 modify_file 并行调用会互相覆盖丢失，必须顺序执行并在每次后验证。**
+15. **ContentDialog 打开期间禁止再弹 ContentDialog**（v0.7.4 实测）：测试中心/批量测试在 ContentDialog 打开期间执行，期间调用会弹窗的逻辑（如能力冲突询问 `AskKeepExistingValueAsync`、`ShowMessageAsync`）会抛 `Only a single ContentDialog can be open at any time.`。弹窗类逻辑要么在对话框关闭后执行，要么用参数关闭（`SaveTestResultsAsync(..., askOnConflict: false)` 先例）。
+16. **MCP SDK（ModelContextProtocol.AspNetCore 2.2.0）**（v0.8.0）：`MapMcp("/mcp")` 前必须在 DI 注册 `AddMcpServer().WithHttpTransport()`（漏了运行时报 "You must call WithHttpTransport()"）；`WithTools<T>()` 要求**实例类**（静态类编译报 CS0718）；Streamable HTTP 请求必须带 `Accept: application/json, text/event-stream` 否则 406；`/mcp` 鉴权用自定义 middleware（`McpEndpoint.MapMcpEndpoint` 先例，不依赖 SDK 内置 auth）；MCP 工具抛异常由 SDK 转 JSON-RPC error，业务错误码放 `InvalidOperationException.Message` 供下游读取。
+17. **ItemsControl 容器回收/重建时 x:Bind 批量更新 → Toggled 事件错位**（v0.8.1 发现、v0.8.5 彻底修复）：ListView 虚拟化回收/集合重建时，x:Bind 批量更新属性，`IsOn` 变化会**同步触发 `Toggled`**，而此刻 `Tag` 可能仍是旧数据源引用（**更新顺序不保证按声明顺序**，v0.8.1 的「Tag 声明在 IsOn 前」只对首次绑定可靠）→ 处理器用「旧 Tag + 新 IsOn」写库 → 启用中的项被错误停用（"刷新后最后供应商被停用"）。**铁律（v0.8.5 起）**：所有卡片 ToggleSwitch 的 `Toggled` 处理器**必须用 `DispatcherQueue.TryEnqueue` 延迟一帧**处理，并用 `ReferenceEquals(toggle.Tag, 事件触发时的 Tag)` 判断事件源于用户操作还是绑定切换——绑定切换直接跳过写库；再加幂等保护（`Source.Enabled == IsOn` 跳过）。4 个开关（供应商/模型/竞争池/API Key）均按此模式，新开关照抄。**声明顺序（Tag 在 IsOn 前）仍建议保留，但不能作为唯一防线。**
+18. **成本/统计聚合禁用一票否决，一律 SumOrUnknown**（v0.8.9 双根因实锤）：`CostCalculator` 曾因「标价字段 token 未上报」（OpenAI usage **恒缺** `cache_write_tokens`）整次返回 null → 已标价模型日志/统计全显"成本未知"；缓存节省 `SummarizeCacheSavings` 曾因单个尝试缺价格快照（标价前的旧请求必然缺）整体未知。**铁律**：任何聚合（成本、节省、token）遇到部分未知时**跳过未知项只加已知项**，全部不可知才返回 null；"部分成本（下界）优于完全未知"。新增聚合逻辑时先写 SumOrUnknown 语义测试。
+19. **NavigationViewItem 的 CanDrag 手势不可用，拖拽排序必须编程式启动**（v0.8.9~v0.8.11 三版实测）：给 NavigationViewItem 挂 `CanDrag="True"` + DragStarting，事件永远不触发——NavigationView 内部容器吞掉拖拽手势，非官方 bug 修复不了。**唯一可靠做法**：挂 PointerPressed/PointerMoved，手动检测按下后位移 >8px，调 `item.StartDragAsync(e.GetCurrentPoint(item))` 编程式启动 OLE 拖拽；DragStarting 会正常触发，后续 DragOver/Drop 照常。PointerPressed **不要设 e.Handled**（会打断点击导航）。
+20. **modify_file 不指定 operation 默认 write（整体覆盖）**（v0.8.15 栽过、v0.8.16 再栽）：想改 `<Version>` 时漏传 `operation: replace_all`，工具把整个 csproj 写成一行纯文本；覆盖 AGENTS.md 同理。**铁律**：凡对已有文件做局部修改，必须显式传 `operation`（replace/replace_all/replace_lines）；只新建文件或完全重写才用 write；发现误覆盖后立即用最近读过的完整内容重写恢复，并立刻 `dotnet build` 验证项目文件完整（XML 结构 + 引用都在）。21. **insert_after_line / replace_lines 行号会因同文件前一次插入而漂移**（v0.8.17 栽过）：先给导航插了 1 行（行号整体 +1），再用旧行号插「关于」区块 → AboutSection 被嵌进 SettingsSection 内部（父容器 Collapsed 隐藏子项）→ 点击「关于」页面空白；SelectionChanged 里的行替换同理残留旧代码（`else if` 后接重复 `if`）。**铁律**：同一文件多次行号类修改必须**顺序执行，每插入/替换一次后重新 read 确认最新行号**再动下一次；大段插入优先用文本锚点（insert_after_text/replace 按内容定位）；替换后立即 read 验证结构（结束标签闭合、嵌套关系、方法括号配对）。
+22. **增量编译会掩盖源码错误（obj 缓存「假绿」）**（v0.9.1 实测）：`MetasoSearchAdapter.cs` 存在 2 处真实 CS1503，但源码未变时 `CoreCompile` 被 up-to-date 检查跳过、复用旧 obj 产物 → `dotnet build` 显示 0 错误「成功」，直到某次触发真实重编译（如测试链路默认输出路径构建）才爆出来。**铁律**：看到与历史基线矛盾的编译结果（0 错误但测试链路报错）时，用 `--no-incremental` 强制全量重编译甄别「真错误 vs 脏缓存」；修完源码错误后也必须全量 Rebuild + 测试确认无其他被掩盖的问题。
+
+## 当前状态（v0.9.3，2026-09-01）
+
+- ✅ 完成：8 页 UI + **「搜索中转」管理页**、供应商/模型/竞争池管理、模型测试中心（Text~Context Attention 全项）、统计（缓存命中/节省）、
+  请求日志、Local API Key（显示/复制/改名）、系统托盘、开机自启、价格预设（30+ 模型）、Responses 协议、热重载、
+  **MCP 识图（/mcp + describe_image）**、**搜索工具中转聚合（/v1/search HTTP + /mcp web_search MCP 工具 + 6 大额度调度策略）**。
+- ✅ v0.9.3：**修复「关闭窗口后不留托盘」回归**——根因：托盘驻留依赖 TrayIcon 对主窗口 HWND 子类拦截 `WM_CLOSE`，而 WinUI 3 标题栏关闭按钮在部分路径下直接触发 `AppWindow.Closing`→`Window.Closed`，绕过 Win32 拦截 → `OnWindowClosed` 误判为真实退出，托盘被 Dispose、网关随进程退出。修复：`OnLaunched` 中对 `_window.AppWindow.Closing` 挂 `OnAppWindowClosing`——非退出且 `CloseToTrayEnabled` 时 `args.Cancel = true` 并 `HideToTray()`（SW_HIDE）；保留原 `WM_CLOSE` 子类拦截作兜底；`OnWindowClosed` 语义不变（仅显式退出/关闭托盘设置时清理）。设置页「关闭窗口后最小化到系统托盘」开关仍生效（关闭=点 X 真退出）。版本 0.9.3，隔离副本 `--no-incremental` 全量编译 0 错误（3 既有警告），自包含发布 511 文件 + includedFrameworks 验证后镜像部署。
+- ✅ v0.9.2：**使用统计/请求日志性能优化**——① 汇总与分组合并为单次数据库读取（`GetUsageSnapshotAsync`），消除同一窗口被 `GetSummaryAsync`+`GetGroupsAsync` 各扫一遍；② 竞争统计改按当前统计窗口 SQL 过滤后取上限（`GetRecentAsync(maximum, from)`），不再每次进页拉全部历史 10_000 条；③ 无竞争池时直接跳过竞争统计读取；④ 页面加载版本号守卫丢弃过期加载（快速切页不再叠加全量读取与 UI 重建）；⑤ `requestIds.Contains` 改 `Chunk(900)` 分批，规避 SQLite 变量数上限；⑥ 新增迁移 `20260831_008_UsageLedgerPerformance`（`logical_requests` 复合索引 `(StartedAtUtc, PublicModelId)`）。聚合语义（SumOrUnknown/CNY 折算/缓存节省）不变。
+- ✅ v0.9.1：**防止重复启动（单实例保护）**——① 新增 `App/SingleInstanceGuard.cs`：`OnLaunched` 最先创建 `Local\LLMGateway.SingleInstance.Mutex` 命名互斥体（`WaitOne(0)` 抢占，`AbandonedMutexException` 视为获得所有权自愈上个异常退出实例）；② 第二实例通过 `Local\LLMGateway.SingleInstance.Activate` 命名事件唤醒第一实例 → 复用 `ShowMainWindow()`（SW_RESTORE + SetForegroundWindow + 二次 Activate）把主窗口带到前台，随后 `Exit()` + `Environment.Exit(0)` 立即退出（事件不可用兜底 Win32 MessageBox「已在运行」）；③ 激活请求先于窗口创建的竞态用 `_pendingActivate` 窗口就绪后补弹；④ 退出路径（托盘退出/真实关窗）Dispose 释放句柄，监听线程 IsBackground 不阻塞进程退出；⑤ 顺手修复预置编译错误（用户确认）：`MetasoSearchAdapter.cs` 两处 CS1503（`out DateTimeOffset?` 与 `DateOnly` 两参构造），全量 Rebuild + 108/108 测试绿。版本 0.9.1。
+- ✅ v0.9.0：**搜索工具中转与多源聚合调度**——① 上游支持接入 Tavily、阿里云百炼 WebSearch、秘塔 AI、Serper、Brave、SearXNG、自定义 HTTP 与外部 MCP 搜索服务；② 下游统一暴露 `POST /v1/search` HTTP 端点与 `/mcp` 下 `web_search` MCP 工具；③ 提供优先级降级（Priority Failover）、配额轮换（Quota Rollover）、权重随机分配（Weighted Random）、免费/低成本优先（Cost First）、并发竞速加速（Race Speed）等 5 种额度调度策略；④ 完善配额扣减、每日/每月自动重置、连续失败智能熔断冷却机制；⑤ WinUI 3 新增「搜索中转」页面，支持搜索源增删改查、连接测试、MCP 配置一键复制与即时搜索调试面板；⑥ 新增 10 项单元与集成测试（总测试数提升至 108/108 全绿）。
+- ✅ v0.8.22：**托盘单击兼容性修复**——`NOTIFYICONDATAW` 使用正确的 `szInfoTitle[64]` 原生布局，注册后设置 `NOTIFYICON_VERSION_4`（失败回退 v3），兼容 `NIN_SELECT`/传统鼠标通知及 v4 的低字通知编码并对重复通知去重；托盘回调经 `DispatcherQueue` 调度，窗口使用 `SW_SHOW` + `SW_RESTORE` + `BringWindowToTop` + `SetForegroundWindow` + 二次 `Activate` 恢复。隔离副本 App 编译通过（0 错误，2 个既有警告）；当前运行进程仍为旧版，待允许短暂停机后发布验收。
+- ✅ v0.8.21：**点击托盘图标打开窗口**——托盘消息循环新增响应 `WM_LBUTTONUP`（左键单击），与既有双击保持一致直接恢复并激活主窗口；`ShowMainWindow` 升级为 `SW_RESTORE` + `SetForegroundWindow`，确保从最小化或后台失焦状态点击托盘图标时可靠置顶激活。
+- ✅ v0.8.20：**竞争模型重复公开 ID 修复**——已有 `auto-fast-model` 时新增竞争模型自动建议 `auto-fast-model-2`、`-3` 等未占用 ID；保存前进行大小写不敏感的重复校验，避免 EF Core 唯一索引异常。
+- ✅ v0.8.19：**分组列表/竞争统计布局修复 + 首页空白修复**——① 分组行与竞争统计行 `ListView`→`ItemsControl`，四列全 `*` 等宽（跨行列边界一致，随窗口缩放），修复列间距不均与半屏时卡片高度异常（ListView 嵌套外层 ScrollViewer 的测量拉伸）；② 首页空白根因 = 导航菜单重排 `items.Clear()` 触发 SelectionChanged(null) 全区折叠——`ApplySectionVisibility` 抽取 + null 兜底首页 + 构造函数/Page_Loaded 双重刷新；③ 删除 `LoadUsageAsync` 遗留的重复嵌套 foreach（分组行重复添加 N 次）；④ 竞争统计成本 1 位小数。
+- ✅ v0.8.18：**使用统计分组列表精度 1 位小数**（输入/输出/成本）；分组行列间距 12→8、键列 140→120，星号列按窗口自适应。
+- ✅ v0.8.17：**请求日志失败卡片变红**（日志页卡片绑定 `CardBackground`，失败/4xx/5xx 整卡淡红底，与首页一致）；**新增「关于」页面**（导航项 `Icon="Help"`，版本号动态读取 InformationalVersion，本地端点/数据目录/固定汇率信息卡片）。- ✅ v0.8.16：**请求日志卡片布局对齐首页**——调用结果（成本/失败）移到卡片右侧第一排，第二排为从缓存开始的用量明细；删除第二行「供应商/模型」前缀（模型名已在第一排）；删除 `DetailText`/`DetailPrefix` 死代码。
+- ✅ v0.8.15：**首页「最近请求」卡片右侧成本/失败文字放大**（Caption 12px → Subtitle 20px，与卡片高度相称）；顺带修正上轮 XAML 模板缩进。
+- ✅ v0.8.14：**首页「最近请求」卡片两行布局**（第一排：时间·模型名+✓200·成本；第二排：从缓存开始的用量明细）；「输入」只显示非缓存命中部分（OpenAI prompt_tokens 含 cached_tokens，减去后显示）；失败状态码改 ✗ 前缀。
+- ✅ v0.8.13：**首页一键复制 API Base URL + 修改端口**——端口持久化 `app_settings: Gateway.Port`，`StartGatewayAsync` 首次启动前读取（此前 `LoadGatewayPortAsync` 无人调用，端口恒 8317）；修改端口自动安全重启+失败回滚；首页/MCP/API Key 提示/日志空态/设置页地址全部动态刷新。
+- ✅ v0.8.12：侧边导航拖动排序改编程式启动（陷阱 19）；失败日志卡片淡红底 +「失败」；用量标签中文（缓存/输入/输出）+ 时间 1 位小数。
+- ✅ 测试基线 98/98（本轮测试宿主受沙箱 `OpenProcess` 权限限制，未能复跑）；Core/Server 与独立输出目录的 App Release 编译 0 错误（默认 App 输出被运行中的 LLMGateway 进程锁定，未终止该进程）。
+- ✅ 竞争池成员卡片支持拖拽排序，拖拽结束不重建卡片容器以避免重影。
+- ✅ v0.7.1 恢复「添加供应商」按钮（v0.6.x 轮误移除导致 UI 无新建供应商入口，处理函数一直保留未删）。
+- ✅ v0.7.2 修复停用供应商闪退（项级开关不再全量重建集合）。
+- ✅ v0.7.3 恢复停用卡片变红（卡片 INPC + ApplyEnabled）、开关同步内存快照、详情页隐藏添加入口、托盘菜单 3 项 + 深色适配。
+- ✅ v0.7.4 修复测试功能：测试期间不再嵌套弹 ContentDialog（能力冲突保留现有值）；Reasoning 测试 429/401/403 不再误报为参数问题。
+- ✅ v0.8.0 MCP：`describe_image`（data URL/http/本地路径输入、结构化 JSON 输出、能力校验、usage 记账）、
+  UI「模型选择器」页（竞争池卡片 + 识图模型卡片，`Mcp.VisionModel` 热重载）、`Capability.Audio` 枚举预留、
+  `GatewayHost.CreateHost` 可选 `dataDirectories` 注入（测试隔离）。
+- ✅ v0.8.1：修复详情页返回「添加供应商」消失（Back 未恢复按钮）；修复开关概率性错写状态（Tag 声明顺序 + 幂等保护，陷阱 17）；
+  识图卡片新增 MCP Server 开关（`Mcp.Enabled`，关 → /mcp 403）+「查看 MCP 配置」弹窗；价格编辑器删 Cache Write 字段、货币改 RMB/USD 下拉；竞争池卡片删「编辑」、启停改右侧 ToggleSwitch 停用变红。
+- ✅ v0.8.2：**ContentDialog 内只读 TextBox 渲染 bug 修复**（TextBlock 替换）；识图卡片**点击卡片本身**查看 MCP 配置；MCP 服务名改 `Image-Recognition`（Dictionary 构造）；Key 生成弹窗加「Key 名称」；Key 卡片停用改右侧 ToggleSwitch。
+- ✅ v0.8.4：**模型测试中心记账**（`ModelTestService` 注入 `IUsageLedger`，RequestId `test-` 前缀）；识图卡片开关去 Header 改同行垂直居中、「点击卡片查看 MCP 配置」提示移位、点卡片**先选 Local API Key 再生成配置**；MCP 诊断日志 `%TEMP%\mcp-debug.log`。**实测结论：Tokeny 调 describe_image 卡在火山方舟 Seed-2.1-Turbo >100s（HttpClient 100s 超时实锤），非代码缺陷——建议换更快的 Vision 模型。**
+- ✅ v0.8.5：**开关错位彻底修复**（4 个开关改 DispatcherQueue 延迟 + ReferenceEquals 校验）；**测试记账解析真实 usage**；测试运行中禁用「运行测试」；测试结果合并不确定+失败为「未通过」；TTFT 单位 s + 性能测试轮数 3→1；统计/日志页删刷新键进页自动刷新；竞争统计只统计 Race 请求；Key 选择器只显示名称。
+- ✅ v0.8.6：**Vision 测试图 BMP → PNG**（手写 PNG 编码器，修复 DeepSeek 等 API 的 HTTP 400）；**思考强度多选下拉**（none~xhigh）；**TokenSpeed 复用 TTFT 测量数据**；识图模型选择可靠性（mcp-debug.log 记录实际模型 + 配置失效自动清除回退自动）。
+- ✅ v0.8.7：**多币种成本统一按 CNY 统计**（固定 `1 USD = 6.8 CNY`；USD/CNY 混合成本与缓存节省可聚合；原始价格快照仍保留）；未知货币不擅自换算。
+- ✅ v0.8.8：**程序注册名改为 LLMGateway**（exe/进程/任务管理器从 `LLMGateway.App` 改为 `LLMGateway`）；开机自启 Run 键自愈迁移；publish 清理旧入口残留。
+- ✅ v0.8.9：**成本「未知」双根因修复**——`CostCalculator` 改 SumOrUnknown 部分累加（OpenAI usage 恒缺 cache_write 不再一票否决）；缓存节省跳过缺价格快照的尝试；总览/统计四卡片 1 位小数；侧边导航支持拖动排序（`Nav.ItemOrder` 持久化）。
+- ✅ v0.8.10：统计展示精修——缓存节省 1 位小数；「输入/输出」卡片数值去 `token` 后缀；「平均 TTFT / 耗时」1 位小数；请求日志行未知段整段跳过。
+- ✅ v0.8.11：请求日志失败请求（上游 4xx/5xx 无 usage）标注「失败，无用量」，与「成本未知」区分；日志行成本改 2 位小数。
+- ✅ v0.8.12：侧边导航拖动排序改编程式启动（陷阱 19）；失败日志卡片淡红底 +「失败」；用量标签中文（缓存/输入/输出）+ 时间 1 位小数。
+- ⏳ 已知可推进项：
+  - 竞争池在 Responses 协议下 501 → 可支持（透传第一个成员或完整实现）
+  - MCP 视频/音频识别（`Mcp.VideoModel`/`Mcp.AudioModel` + 工具类 + 能力卡片，v0.8 已留扩展点）
+  - 请求日志正文查看 UI（已有落盘开关，无查看入口）
+  - 真实多 Provider 竞争压测、能力"测试结论"来源区分（P2）
+  - **改动后版本号必须递增**（App 与 Server 两个 csproj 同步 `<Version>`，`GET /` 读程序集版本）
+
+## 接手第一步（推荐顺序）
+
+1. `dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false` + `dotnet test` 确认基线绿
+2. 读 `设计指标.md` §63 完成标准清单，对照 `HANDOFF.md` 最新版本段落确认现状
+3. 小步推进：每改一个切片跑相关测试，完成时全量 build + test + 递增版本
+
+## v0.6.4 响应边界、目录冲突与桌面设置修复（2026-08-12）
+
+- 上游非流式、SSE 和 Responses 透传统一限制响应体为 20 MiB；超限返回稳定的 `upstream_response_too_large`，Race 候选超限会作为失败并允许其他候选获胜。
+- Race 赢家现在沿用详细请求日志开关记录请求/响应摘要；日志仍默认关闭，并保留 1 MiB 正文截断与现有隐私边界。
+- 天然模型 ID 冲突改为稳定后缀，不再静默丢模型；`GetEnabledModels` 与 `FindEnabledByPublicModelId` 共用同一生成顺序。
+- App 供应商拉取 HttpClient 显式禁用代理；开机自启注册表失败会反馈 UI，只有注册表成功后才持久化开关。
+- 版本已同步提升为 0.6.4；交付目录需重新 publish，并确认 `App.xbf`、`MainPage.xbf`、`MainWindow.xbf`、`LLMGateway.App.pri` 存在且无 `LLMGateway.Server.exe`。
+
+## v0.6.3 测试、竞争池和模型目录补充（2026-08-12）
+
+- 模型测试中心已支持 Video：使用 `Server/Testing/VideoTestAsset.cs` 内置确定性 MP4，不读取本地文件、不调用摄像头、不下载用户素材。
+- `ModelTestService` 通过 OpenAI-compatible Chat Completions `video_url` data URL 发送测试；明确返回 `VIDEO_FRAME_READ` 才判定 Passed，拒绝协议、无法读取、超时或语义不明确均为 Inconclusive，异常请求/JSON 才为 Failed。
+- `MetricJson` 仅保存 `assetBytes`、HTTP 状态和 judge，不保存视频、prompt 或 response 正文；回归测试包含 MP4 原子结构校验。
+- 版本已同步提升为 0.6.3；交付目录需重新 publish，并确认 `App.xbf`、`MainPage.xbf`、`MainWindow.xbf`、`LLMGateway.App.pri` 存在且无 `LLMGateway.Server.exe`。
+- 测试入口统一为"基础测试/详细测试"两档；单模型测试结果按项目使用 Expander 展开显示接口返回的 Detail、Source、时间、耗时和 MetricJson。
+- 竞争池页按成员模型拆分为独立卡片；编辑/启停/删除仍作用于所属竞争池。
+- `ModelCatalogPresets` 提供主流模型架构展示；模型价格和运行时价格均支持 `ModelPricePresets` 回退，因此已有但未保存 PricingJson 的 DeepSeek V4 Flash 也能显示内置价格。

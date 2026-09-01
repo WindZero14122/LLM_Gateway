@@ -1,0 +1,48 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+
+# IDE and user state
+.vs/
+*.user
+*.suo
+
+# Local tool/template cache used by the sandboxed build environment
+.dotnet-cli/
+
+# Local runtime data, logs, and secrets
+data/
+logs/
+*.db
+*.db-shm
+*.db-wal
+
+# Publish output
+publish/
+
+# Delivery artifacts (large self-contained publish outputs)
+artifacts/
+
+# Local build experiments and isolated copies
+build/
+.isolated-*/
+.deploy-*/
+.bridge/
+tmp/
+
+# Third-party tool runtime state (not project files)
+.tokeny/
+NVIDIA Corporation/
+tool-images/
+
+# Accidentally created Windows reserved-device-name file
+nul
+
+# Ad-hoc screenshots / scratch images dropped in the root
+image*.png
+
+# Agent/session scratch directories
+.isolated-*/
+.deploy-*/
+.bridge/
+tmp/

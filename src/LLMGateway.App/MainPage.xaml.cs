@@ -1,0 +1,4224 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Core.Search;
+using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server.Testing;
+using LLMGateway.Server;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+
+namespace LLMGateway.App;
+
+/// <summary>
+/// Local configuration UI. The raw provider and local API keys are deliberately
+/// never copied into a card, list item, or diagnostic string.
+/// </summary>
+public sealed partial class MainPage : Page
+{
+    private readonly IDataDirectoryProvider _dataDirectories = new LocalAppDataDirectoryProvider();
+    private readonly IReversibleSecretProtector _secretProtector = new WindowsDpapiSecretProtector();
+    private readonly ILocalApiKeyService _localApiKeyService = new LocalApiKeyService();
+    private readonly SqliteGatewayConfigurationRepository _repository;
+    private readonly SqliteUsageLedger _usageLedger;
+    private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        AllowAutoRedirect = false
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(30)
+    };
+    private StoredGatewaySnapshot? _snapshot;
+    private ModelTestService? _testService;
+    private bool _isLoaded;
+    private bool _updatingDetailedLogging;
+    private bool _updatingWindowSettings;
+    private bool _updatingVisionModel;
+    private bool _updatingMcpEnabled;
+    private string _currentProviderId = string.Empty;
+    private StoredProvider? _currentProvider;
+    private bool _updatingGatewaySwitch;
+    private bool _modelTestRunning;
+    private string _usageRangeKey = "today";
+    // 页面加载版本号守卫：快速切页/多次触发时丢弃过期加载，避免叠加的全量
+    // SQLite 读取与 UI 重建拖慢界面。
+    private int _usageLoadVersion;
+    private int _logsLoadVersion;
+    // 会话内缓存已解密的 Local API Key；持久化副本始终是当前 Windows
+    // 用户 DPAPI 密文，不把明文写入数据库。
+    private readonly Dictionary<string, string> _rawKeysById = new(StringComparer.Ordinal);
+
+    public ObservableCollection<ProviderCard> Providers { get; } = new();
+    public ObservableCollection<ProviderModelCard> ProviderModels { get; } = new();
+    public ObservableCollection<RacePoolCard> RacePools { get; } = new();
+    public ObservableCollection<LocalApiKeyCard> LocalApiKeys { get; } = new();
+    public ObservableCollection<RequestLogEntry> RecentRequests { get; } = new();
+    public ObservableCollection<RequestLogEntry> Logs { get; } = new();
+    public ObservableCollection<UsageGroupRow> UsageGroups { get; } = new();
+    public ObservableCollection<RaceStatRow> RaceStats { get; } = new();
+    public ObservableCollection<SearchProviderCard> _searchProviderCards { get; } = new();
+    private bool _updatingSearchProxySwitch;
+    private bool _updatingSearchStrategy;
+
+public MainPage()
+    {
+        _repository = new SqliteGatewayConfigurationRepository(_dataDirectories);
+        _usageLedger = new SqliteUsageLedger(_dataDirectories);
+        InitializeComponent();
+        // 关于页版本号：读取程序集 InformationalVersion（如 0.8.17）。
+        var versionAttr = typeof(MainPage).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), inherit: false)
+            .FirstOrDefault() as System.Reflection.AssemblyInformationalVersionAttribute;
+        AboutVersionText.Text = "版本 " + (string.IsNullOrWhiteSpace(versionAttr?.InformationalVersion) ? "v0.8.19" : "v" + versionAttr!.InformationalVersion);
+        UsageRangeCombo.Items.Add("今天");
+        UsageRangeCombo.Items.Add("昨日");
+        UsageRangeCombo.Items.Add("最近 7 天");
+        UsageRangeCombo.Items.Add("最近 30 天");
+        UsageRangeCombo.Items.Add("本月");
+        UsageRangeCombo.Items.Add("全部");
+        // 默认「最近 7 天」：今日可能没有请求，避免用户误以为统计失效。
+        UsageRangeCombo.SelectedIndex = 2;
+        UsageGroupCombo.Items.Add("按日期");
+        UsageGroupCombo.Items.Add("按供应商");
+        UsageGroupCombo.Items.Add("按模型");
+        UsageGroupCombo.SelectedIndex = 0;
+        ApplySectionVisibility("home");
+        ApplyResponsiveLayout(ActualWidth);
+    }
+
+    private void MainPage_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ApplyResponsiveLayout(e.NewSize.Width);
+    }
+
+    private void ApplyResponsiveLayout(double width)
+    {
+        // NavigationView 与窗口边距会共同压缩内容区，使用 effective px 判断，
+        // 避免详情页在窄窗口下继续维持不可用的双栏布局。
+        var narrow = width < 900;
+        var compact = width < 700;
+
+        MainContentStackPanel.Margin = narrow
+            ? new Thickness(16, 20, 16, 32)
+            : new Thickness(36, 28, 36, 48);
+
+        ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
+        ProviderDetailGrid.RowSpacing = narrow ? 12 : 20;
+        ProviderDetailGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+        ProviderDetailGrid.ColumnDefinitions[1].Width = narrow
+            ? new GridLength(0)
+            : new GridLength(1, GridUnitType.Star);
+        Grid.SetRow(ProviderDetailModelsPanel, narrow ? 1 : 0);
+        Grid.SetColumn(ProviderDetailModelsPanel, narrow ? 0 : 1);
+
+        ProviderKeyRow.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+        DetailKeyBox.Width = compact ? double.NaN : 280;
+        DetailKeyBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+        DetailKeyToggleButton.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        ProviderModelsHeader.MinHeight = compact ? 0 : 44;
+        ProviderModelsActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+        ProviderModelsActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+    }
+
+    private async void Page_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (_isLoaded)
+        {
+            return;
+        }
+
+        _isLoaded = true;
+        ((App)Application.Current).GatewayStatusChanged += OnGatewayStatusChanged;
+        try
+        {
+            await ((App)Application.Current).StartGatewayAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("网关启动失败", "内嵌网关未能启动。常见原因：端口 8317 被占用，或仍有旧版网关进程在运行。请关闭旧网关后重新打开本程序。", exception);
+        }
+
+        UpdateGatewayUrls();
+        UpdateGatewayStatus();
+        // 首次启动兜底：重新应用当前选中项的区块可见性，防止 NavigationView
+        // 首帧渲染时内容区空白（用户切页再切回才恢复的历史问题）。
+        ApplySectionVisibility((RootNavView.SelectedItem as NavigationViewItem)?.Tag?.ToString());
+        await RestoreNavOrderAsync();
+        await ReloadAsync();
+        await LoadUsageAsync();
+        await LoadLogsAsync();
+    }
+
+private void UpdateGatewayStatus()
+    {
+        var app = (App)Application.Current;
+        var running = app.GatewayRunning;
+        _updatingGatewaySwitch = true;
+        GatewaySwitch.IsOn = running;
+        _updatingGatewaySwitch = false;
+        if (running)
+        {
+            GatewayStatusText.Text = "● Running";
+            GatewayInfoBar.Severity = InfoBarSeverity.Success;
+            GatewayInfoBar.Title = "网关已启动";
+            GatewayInfoBar.Message = "OpenAI Compatible API 与本管理窗口在同一进程内运行；配置保存后自动热重载。";
+        }
+        else
+        {
+            GatewayStatusText.Text = "● 未启动";
+            GatewayInfoBar.Severity = InfoBarSeverity.Error;
+            GatewayInfoBar.Title = "网关未启动";
+            GatewayInfoBar.Message = $"网关服务已停止。打开「网关服务」开关可重新启动；端口 {app.GatewayPort} 被占用或旧版进程残留时请先关闭旧进程。";
+        }
+    }
+
+    private void UpdateGatewayUrls()
+    {
+        var port = ((App)Application.Current).GatewayPort;
+        var apiBaseUrl = GatewayHost.BuildApiBaseUrl(port);
+        GatewayAddressText.Text = apiBaseUrl;
+        McpEndpointText.Text = $"MCP 端点：{GatewayHost.BuildMcpEndpointUrl(port)}（Bearer Local API Key）";
+        LocalApiUsageHint.Text = $"客户端统一填写：Base URL {apiBaseUrl}，API Key sk-local-xxxx。Key 使用当前 Windows 用户 DPAPI 加密保存。";
+        SettingsApiBaseUrlText.Text = apiBaseUrl;
+LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新。客户端（Agent）向 {apiBaseUrl} 发起请求后，这里会显示请求记录。";
+        AboutApiBaseText.Text = $"本地 API 端点：{apiBaseUrl}";
+        // 搜索中转页：动态刷新下游搜索接口地址提示。
+        SearchProxyEndpointHintText.Text = $"HTTP: {GatewayHost.BuildListenUrl(port)}/v1/search · MCP: web_search";
+    }
+
+
+    private void CopyApiBaseUrlButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(GatewayAddressText.Text);
+            Clipboard.SetContent(package);
+            CopyApiBaseUrlButtonFeedback(sender as Button);
+        }
+        catch (Exception exception)
+        {
+            _ = ShowMessageAsync("复制失败", "API Base URL 暂时无法复制，请重试。", exception);
+        }
+    }
+
+    private static void CopyApiBaseUrlButtonFeedback(Button? button)
+    {
+        if (button is null)
+        {
+            return;
+        }
+
+        var original = button.Content;
+        button.Content = "已复制 ✓";
+        _ = Task.Delay(1200).ContinueWith(_ => button.DispatcherQueue.TryEnqueue(() => button.Content = original));
+    }
+
+    private async void ChangeGatewayPortButton_Click(object sender, RoutedEventArgs e)
+    {
+        var app = (App)Application.Current;
+        var portBox = new NumberBox
+        {
+            Header = "本地监听端口（1-65535）",
+            Value = app.GatewayPort,
+            Minimum = 1,
+            Maximum = 65_535,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+            Description = "修改后会自动重启网关；端口被占用时会回滚到原端口。"
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "修改网关端口",
+            PrimaryButtonText = "保存并重启",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = portBox
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary ||
+            double.IsNaN(portBox.Value) ||
+            portBox.Value < 1 ||
+            portBox.Value > 65_535 ||
+            portBox.Value != Math.Truncate(portBox.Value))
+        {
+            return;
+        }
+
+        var oldPort = app.GatewayPort;
+        var newPort = (int)portBox.Value;
+        if (newPort == oldPort)
+        {
+            return;
+        }
+
+        var wasRunning = app.GatewayRunning;
+        try
+        {
+            await _repository.SetAppSettingAsync(GatewayHost.PortSettingKey, newPort.ToString(CultureInfo.InvariantCulture));
+            app.SetGatewayPort(newPort);
+            if (wasRunning)
+            {
+                await app.StopGatewayAsync();
+                await app.StartGatewayAsync();
+                if (!app.GatewayRunning)
+                {
+                    throw new InvalidOperationException("新端口无法监听，可能已被其他程序占用。");
+                }
+            }
+
+            UpdateGatewayUrls();
+            UpdateGatewayStatus();
+        }
+        catch (Exception exception)
+        {
+            app.SetGatewayPort(oldPort);
+            await _repository.SetAppSettingAsync(GatewayHost.PortSettingKey, oldPort.ToString(CultureInfo.InvariantCulture));
+            if (wasRunning && !app.GatewayRunning)
+            {
+                await app.StartGatewayAsync();
+            }
+
+            UpdateGatewayUrls();
+            UpdateGatewayStatus();
+            await ShowMessageAsync("端口修改失败", $"端口 {newPort} 无法使用，已恢复为 {oldPort}。", exception);
+        }
+    }
+
+    private async void GatewaySwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingGatewaySwitch)
+        {
+            return;
+        }
+
+        try
+        {
+            if (GatewaySwitch.IsOn)
+            {
+                await ((App)Application.Current).StartGatewayAsync();
+            }
+            else
+            {
+                await ((App)Application.Current).StopGatewayAsync();
+            }
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("网关操作失败", "网关未能切换状态。详见 %TEMP%\\LLMGateway-app.log。", exception);
+        }
+        finally
+        {
+            UpdateGatewayStatus();
+        }
+    }
+
+    private async void ResponsesProtocolSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingWindowSettings)
+        {
+            return;
+        }
+
+        try
+        {
+            // 开关持久化到 app_settings，运行中的网关热重载后立即生效。
+            await _repository.SetAppSettingAsync("ResponsesProtocol", ResponsesProtocolSwitch.IsOn ? "true" : "false");
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存设置", "协议开关未保存，请重试。", exception);
+        }
+    }
+
+    private void OnGatewayStatusChanged()
+    {
+        DispatcherQueue.TryEnqueue(UpdateGatewayStatus);
+    }
+
+    private void NavigationView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        ApplySectionVisibility((args.SelectedItem as NavigationViewItem)?.Tag?.ToString());
+        // 进入页面自动刷新（v0.8.5：已移除手动刷新按钮）。
+        var tag = (args.SelectedItem as NavigationViewItem)?.Tag?.ToString();
+        if (tag == "usage")
+        {
+            _ = LoadUsageAsync();
+        }
+        else if (tag == "logs")
+        {
+            _ = LoadLogsAsync();
+        }
+    }
+
+    private void ApplySectionVisibility(string? tag)
+    {
+        // 菜单重排或首次加载时，NavigationView 可能短暂产生 SelectedItem=null；
+        // 默认保持首页可见，避免所有区块被折叠后只能切页才能恢复。
+        var selectedTag = string.IsNullOrWhiteSpace(tag) ? "home" : tag;
+        HomeSection.Visibility = selectedTag == "home" ? Visibility.Visible : Visibility.Collapsed;
+        ProvidersSection.Visibility = selectedTag == "providers" ? Visibility.Visible : Visibility.Collapsed;
+        ModelSelectorSection.Visibility = selectedTag == "racepools" ? Visibility.Visible : Visibility.Collapsed;
+        UsageSection.Visibility = selectedTag == "usage" ? Visibility.Visible : Visibility.Collapsed;
+        LogsSection.Visibility = selectedTag == "logs" ? Visibility.Visible : Visibility.Collapsed;
+        KeysSection.Visibility = selectedTag == "keys" ? Visibility.Visible : Visibility.Collapsed;
+        SearchSection.Visibility = selectedTag == "search" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsSection.Visibility = selectedTag == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        AboutSection.Visibility = selectedTag == "about" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ---------- 侧边导航拖动排序（v0.8.9；v0.8.12 改编程式启动） ----------
+
+    private const string NavOrderSettingKey = "Nav.ItemOrder";
+    private NavigationViewItem? _draggingNavItem;
+    private NavigationViewItem? _navPressItem;
+    private Windows.Foundation.Point _navPressPosition;
+    private bool _navDragStarted;
+
+    // NavigationView 内部容器会吞掉 CanDrag 的拖拽手势（v0.8.9~0.8.11 实测拖不动），
+    // 这里手动检测按下后的位移阈值，再通过 StartDragAsync 编程式启动 OLE 拖拽；
+    // 后续 DragStarting/DragOver/Drop 逻辑保持不变。
+    private void NavItem_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not NavigationViewItem item)
+        {
+            return;
+        }
+
+        var point = e.GetCurrentPoint(item);
+        if (point.Properties.IsLeftButtonPressed)
+        {
+            _navPressItem = item;
+            _navPressPosition = point.Position;
+            _navDragStarted = false;
+        }
+    }
+
+    private async void NavItem_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_navDragStarted ||
+            sender is not NavigationViewItem item ||
+            !ReferenceEquals(item, _navPressItem) ||
+            !e.GetCurrentPoint(item).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        var position = e.GetCurrentPoint(item).Position;
+        var dx = position.X - _navPressPosition.X;
+        var dy = position.Y - _navPressPosition.Y;
+        if ((dx * dx) + (dy * dy) < 64) // 8px 拖动阈值，避免误触
+        {
+            return;
+        }
+
+        _navDragStarted = true;
+        try
+        {
+            await item.StartDragAsync(e.GetCurrentPoint(item));
+        }
+        catch (Exception exception)
+        {
+            // 启动失败只影响本次拖拽，不干扰点击导航。
+            System.Diagnostics.Debug.WriteLine($"导航拖拽启动失败: {exception.Message}");
+        }
+        finally
+        {
+            _navPressItem = null;
+        }
+    }
+
+    private void NavItem_DragStarting(object sender, DragStartingEventArgs e)
+    {
+        if (sender is NavigationViewItem item)
+        {
+            _draggingNavItem = item;
+            e.Data.SetText(item.Tag?.ToString() ?? string.Empty);
+            e.AllowedOperations = DataPackageOperation.Move;
+        }
+    }
+
+    private void NavItem_DragOver(object sender, DragEventArgs e)
+    {
+        // 只有真正拖动其他项时才接受放置；点击导航不受影响。
+        if (_draggingNavItem is not null && !ReferenceEquals(sender, _draggingNavItem))
+        {
+            e.AcceptedOperation = DataPackageOperation.Move;
+        }
+    }
+
+    private async void NavItem_Drop(object sender, DragEventArgs e)
+    {
+        if (_draggingNavItem is not { } dragged ||
+            sender is not NavigationViewItem target ||
+            ReferenceEquals(dragged, target))
+        {
+            return;
+        }
+
+        var items = RootNavView.MenuItems;
+        var fromIndex = items.IndexOf(dragged);
+        var toIndex = items.IndexOf(target);
+        if (fromIndex < 0 || toIndex < 0)
+        {
+            return;
+        }
+
+        items.RemoveAt(fromIndex);
+        items.Insert(toIndex, dragged);
+        _draggingNavItem = null;
+
+        try
+        {
+            await SaveNavOrderAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("导航排序未保存", "排序已生效但保存失败，重启后会恢复原顺序。", exception);
+        }
+    }
+
+    private async Task SaveNavOrderAsync()
+    {
+        var tags = RootNavView.MenuItems
+            .OfType<NavigationViewItem>()
+            .Select(static item => item.Tag?.ToString() ?? string.Empty);
+        await _repository.SetAppSettingAsync(NavOrderSettingKey, string.Join("|", tags));
+    }
+
+    private async Task RestoreNavOrderAsync()
+    {
+        try
+        {
+            var saved = await _repository.GetAppSettingAsync(NavOrderSettingKey);
+            if (string.IsNullOrWhiteSpace(saved))
+            {
+                return;
+            }
+
+            var items = RootNavView.MenuItems;
+            var byTag = items.OfType<NavigationViewItem>()
+                .GroupBy(static item => item.Tag?.ToString() ?? string.Empty)
+                .ToDictionary(static group => group.Key, static group => group.First());
+            if (byTag.Count != items.Count)
+            {
+                return;
+            }
+
+            var selected = RootNavView.SelectedItem as NavigationViewItem;
+            items.Clear();
+            foreach (var tag in saved.Split('|', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (byTag.Remove(tag, out var item))
+                {
+                    items.Add(item);
+                }
+            }
+
+            // 版本升级新增的导航项按默认顺序补在末尾，避免丢失入口。
+            foreach (var item in byTag.Values)
+            {
+                items.Add(item);
+            }
+
+            // 菜单重建会清空选择触发 SelectionChanged（全部区块隐藏），恢复原选中项。
+            if (selected is not null && items.Contains(selected))
+            {
+                RootNavView.SelectedItem = selected;
+            }
+        }
+        catch (Exception)
+        {
+            // 首次启动/DB 未就绪时保持默认顺序即可，不打断页面加载。
+        }
+    }
+
+    private async void RefreshButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ReloadAsync();
+        await LoadUsageAsync();
+        await LoadLogsAsync();
+    }
+
+    private async void RefreshUsageButton_Click(object sender, RoutedEventArgs e) => await LoadUsageAsync();
+
+    private async void RefreshLogsButton_Click(object sender, RoutedEventArgs e) => await LoadLogsAsync();
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            await _repository.InitializeAsync();
+            var snapshot = await _repository.LoadAsync();
+            _snapshot = snapshot;
+            var namesByProviderId = snapshot.Providers.ToDictionary(
+                static provider => provider.Id,
+                static provider => provider.Name,
+                StringComparer.OrdinalIgnoreCase);
+            var modelNamesById = snapshot.ProviderModels.ToDictionary(
+                static model => model.Id,
+                static model => model.DisplayName,
+                StringComparer.OrdinalIgnoreCase);
+
+            Providers.Clear();
+            foreach (var provider in snapshot.Providers)
+            {
+                Providers.Add(new ProviderCard(provider));
+            }
+
+            // 若当前停留在供应商详情页，同步刷新编辑表单与模型列表。
+            if (_currentProvider is not null)
+            {
+                _currentProvider = snapshot.Providers.FirstOrDefault(candidate => candidate.Id == _currentProvider.Id);
+            }
+
+            ReloadModelCards(snapshot, namesByProviderId, modelNamesById);
+
+            RacePools.Clear();
+            foreach (var exposedModel in snapshot.ExposedModels)
+            {
+                if (!string.Equals(exposedModel.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
+                {
+                    continue; // 旧版 Direct 映射不再展示（供应商模型天然公开）。
+                }
+
+                if (GetPool(snapshot, exposedModel.RacePoolId) is { } pool)
+                {
+                    if (pool.Members.Count == 0)
+                    {
+                        RacePools.Add(new RacePoolCard(exposedModel, pool, modelNamesById, null));
+                    }
+                    else
+                    {
+                        foreach (var member in pool.Members.OrderBy(static member => member.Priority))
+                        {
+                            RacePools.Add(new RacePoolCard(exposedModel, pool, modelNamesById, member));
+                        }
+                    }
+                }
+            }
+
+            // 竞争池为空时显示引导提示，避免用户困惑"下游为什么没有竞争模型"。
+            RacePoolEmptyHint.Visibility = RacePools.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            LocalApiKeys.Clear();
+            foreach (var key in snapshot.LocalApiKeys)
+            {
+                LocalApiKeys.Add(new LocalApiKeyCard(key));
+            }
+
+            var enabledProviders = snapshot.Providers.Count(static provider => provider.Enabled);
+            var enabledModels = snapshot.ProviderModels.Count(static model => model.Enabled);
+            EnabledProviderCountText.Text = enabledProviders.ToString();
+            EnabledModelCountText.Text = enabledModels.ToString();
+
+            // 设置：详细请求记录开关（§49）。
+            _updatingDetailedLogging = true;
+            try
+            {
+                var detailedLogging = await _repository.GetAppSettingAsync("DetailedRequestLogging");
+                DetailedLoggingSwitch.IsOn = string.Equals(detailedLogging, "true", StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                _updatingDetailedLogging = false;
+            }
+
+            // 设置：关闭最小化到托盘 + 开机自启动。
+            _updatingWindowSettings = true;
+            try
+            {
+                var closeToTray = await _repository.GetAppSettingAsync("CloseToTray");
+                var closeToTrayEnabled = !string.Equals(closeToTray, "false", StringComparison.OrdinalIgnoreCase);
+                CloseToTraySwitch.IsOn = closeToTrayEnabled;
+                App.CloseToTrayEnabled = closeToTrayEnabled;
+                var autoStart = await _repository.GetAppSettingAsync("AutoStart");
+                AutoStartSwitch.IsOn = string.Equals(autoStart, "true", StringComparison.OrdinalIgnoreCase);
+                if (AutoStartSwitch.IsOn)
+                {
+                    // 自愈迁移：v0.8.8 起 exe 改名为 LLMGateway.exe，旧 Run 键值仍指向
+                    // LLMGateway.App.exe（已随发布清理删除）。重写为当前 exe 路径，
+                    // 失败仅记录不阻断启动（用户下次切换开关时可再修复）。
+                    App.SetAutoStart(true);
+                }
+
+                var responsesProtocol = await _repository.GetAppSettingAsync("ResponsesProtocol");
+                ResponsesProtocolSwitch.IsOn = string.Equals(responsesProtocol, "true", StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                _updatingWindowSettings = false;
+            }
+
+            // 模型选择器：MCP 总开关回填（默认开，显式 false 才关）。
+            _updatingMcpEnabled = true;
+            try
+            {
+                var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled");
+                McpEnabledSwitch.IsOn = !string.Equals(mcpEnabled, "false", StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                _updatingMcpEnabled = false;
+            }
+
+            // 搜索中转：加载已配置上游搜索源与配额
+            _searchProviderCards.Clear();
+            var quotaMap = (snapshot.SearchQuotas ?? []).ToDictionary(static q => q.ProviderId, StringComparer.OrdinalIgnoreCase);
+            if (snapshot.SearchProviders is { Count: > 0 } searchProviders)
+            {
+                foreach (var sp in searchProviders)
+                {
+                    quotaMap.TryGetValue(sp.Id, out var sq);
+                    _searchProviderCards.Add(new SearchProviderCard(sp, sq));
+                }
+            }
+
+            _updatingSearchProxySwitch = true;
+            try
+            {
+                var searchEnabled = await _repository.GetAppSettingAsync("Search.Enabled");
+                SearchProxySwitch.IsOn = !string.Equals(searchEnabled, "false", StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                _updatingSearchProxySwitch = false;
+            }
+
+            _updatingSearchStrategy = true;
+            try
+            {
+                var strategyStr = await _repository.GetAppSettingAsync("Search.Strategy");
+                var selectIdx = strategyStr switch
+                {
+                    "QuotaRollover" => 1,
+                    "WeightedRandom" => 2,
+                    "CostFirst" => 3,
+                    "RaceSpeed" => 4,
+                    _ => 0
+                };
+                SearchStrategyComboBox.SelectedIndex = selectIdx;
+            }
+            finally
+            {
+                _updatingSearchStrategy = false;
+            }
+
+            await RefreshVisionModelComboAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("无法加载配置", "本机配置数据库暂时无法读取。请确认没有其他程序正在独占该文件，然后重试。", exception);
+        }
+    }
+
+    /// <summary>刷新「识图模型」下拉：已启用且支持 Vision 的模型 + 自动选项，回填 Mcp.VisionModel。</summary>
+    private async Task RefreshVisionModelComboAsync()
+    {
+        var snapshot = _snapshot;
+        if (snapshot is null)
+        {
+            return;
+        }
+
+        var providerNames = snapshot.Providers
+            .Where(static provider => provider.Enabled)
+            .ToDictionary(static provider => provider.Id, static provider => provider.Name, StringComparer.OrdinalIgnoreCase);
+        var visionModels = new List<VisionModelOption>();
+        foreach (var model in snapshot.ProviderModels.Where(static model => model.Enabled))
+        {
+            if (!providerNames.TryGetValue(model.ProviderId, out var providerName))
+            {
+                continue;
+            }
+
+            if (!GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson).Supports(Capability.Vision))
+            {
+                continue;
+            }
+
+            var publicModelId = $"{providerName}/{model.DisplayName}";
+            visionModels.Add(new VisionModelOption(publicModelId, $"{providerName}/{model.DisplayName}"));
+        }
+
+        _updatingVisionModel = true;
+        try
+        {
+            VisionModelCombo.Items.Clear();
+            VisionModelCombo.Items.Add(new VisionModelOption(string.Empty, "自动（第一个已启用的 Vision 模型）"));
+            foreach (var option in visionModels.OrderBy(static option => option.PublicModelId, StringComparer.OrdinalIgnoreCase))
+            {
+                VisionModelCombo.Items.Add(option);
+            }
+
+            var configured = await _repository.GetAppSettingAsync("Mcp.VisionModel");
+            var selected = VisionModelCombo.Items
+                .OfType<VisionModelOption>()
+                .FirstOrDefault(option => string.Equals(option.PublicModelId, configured, StringComparison.OrdinalIgnoreCase));
+            if (selected is null && !string.IsNullOrWhiteSpace(configured))
+            {
+                // 配置的识图模型已不可用（供应商被删/禁用、DisplayName 变化）：
+                // 清除无效配置回退自动，并提示（v0.8.6 修复"设置 Seed2.1 却用了别的模型"类问题）。
+                await _repository.SetAppSettingAsync("Mcp.VisionModel", string.Empty);
+                VisionModelHint.Text = "⚠ 之前配置的识图模型已不可用（供应商/模型被删除或停用），已重置为「自动」。请重新选择。";
+            }
+
+            VisionModelCombo.SelectedItem = selected ?? VisionModelCombo.Items[0];
+
+            if (visionModels.Count == 0)
+            {
+                VisionModelHint.Text = "⚠ 当前没有任何「已启用供应商 + 已启用模型 + 支持 Vision」的模型。请在供应商页开启带 Vision 能力的模型，describe_image 才能工作。";
+                VisionModelCombo.IsEnabled = false;
+            }
+            else
+            {
+                VisionModelHint.Text = $"共 {visionModels.Count} 个可用 Vision 模型；选择后立即热重载，MCP 调用即时生效。";
+                VisionModelCombo.IsEnabled = true;
+            }
+        }
+        finally
+        {
+            _updatingVisionModel = false;
+        }
+    }
+
+    private async void VisionModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingVisionModel)
+        {
+            return;
+        }
+
+        try
+        {
+            var option = VisionModelCombo.SelectedItem as VisionModelOption;
+            await _repository.SetAppSettingAsync("Mcp.VisionModel", option?.PublicModelId ?? string.Empty);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存设置", "识图模型选择未保存，请重试。", exception);
+        }
+    }
+
+    private async void McpEnabledSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingMcpEnabled)
+        {
+            return;
+        }
+
+        try
+        {
+            await _repository.SetAppSettingAsync("Mcp.Enabled", McpEnabledSwitch.IsOn ? "true" : "false");
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存设置", "MCP Server 开关未保存，请重试。", exception);
+        }
+    }
+
+    private async void VisionModelCard_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    {
+        // 点击「识图模型」卡片：先选一个 Local API Key，再用它生成 MCP 客户端配置（v0.8.3）。
+        // 注意：点击内部控件（开关/下拉）不会冒泡 Tapped 到 Border（控件自身处理事件）。
+        var selectedKey = await PickLocalApiKeyAsync();
+        if (selectedKey is null)
+        {
+            // 取消或没有可用 Key（已提示）。
+            return;
+        }
+
+        var json = BuildMcpConfigJson(selectedKey);
+        // 用 TextBlock 展示（ContentDialog 内只读 TextBox 存在 Text 渲染 bug：只显示首字符）。
+        var textBlock = new TextBlock
+        {
+            Text = json,
+            TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 12,
+            LineHeight = 18
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "MCP 客户端配置（服务名：Image-Recognition）",
+            PrimaryButtonText = "复制",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer { MaxHeight = 420, Content = textBlock }
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var package = new DataPackage();
+            package.SetText(json);
+            Clipboard.SetContent(package);
+        }
+    }
+
+    /// <summary>弹出 Key 选择对话框（仅已启用 Key），返回选中 Key 的明文；取消或无 Key 返回 null。</summary>
+    private async Task<string?> PickLocalApiKeyAsync()
+    {
+        var snapshot = _snapshot;
+        var enabledKeys = snapshot?.LocalApiKeys.Where(static item => item.Enabled).ToArray() ?? [];
+        if (enabledKeys.Length == 0)
+        {
+            await ShowMessageAsync("没有可用的 Local API Key", "请先在「API Key」页创建一个 Local API Key 并启用，MCP 客户端才能鉴权。", null);
+            return null;
+        }
+
+        // 逐个解析明文（缓存优先，DPAPI 密文可恢复；无法恢复的 Key 不提供选择）。
+        var options = new List<(StoredLocalApiKey Key, string Raw)>();
+        foreach (var key in enabledKeys)
+        {
+            if (TryGetRawLocalApiKey(key, out var raw))
+            {
+                options.Add((key, raw));
+            }
+        }
+
+        if (options.Count == 0)
+        {
+            await ShowMessageAsync("没有可用的 Local API Key 明文",
+                "所有已启用 Key 均无法恢复明文（旧哈希-only Key 或解密失败）。请重新生成一个 Key。", null);
+            return null;
+        }
+
+        var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 320 };
+        foreach (var (key, _) in options)
+        {
+            // 只显示 Key 名称（v0.8.5：不展示 Key 本身，避免截图/误读泄露）。
+            combo.Items.Add(key.Name);
+        }
+
+        combo.SelectedIndex = 0;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "选择 MCP 客户端使用的 Local API Key",
+            PrimaryButtonText = "下一步",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = "MCP 客户端将使用该 Key 鉴权（写入配置 JSON 的 Authorization 头）。", TextWrapping = TextWrapping.Wrap, Opacity = 0.68 },
+                    combo
+                }
+            }
+        };
+
+        return await dialog.ShowAsync() == ContentDialogResult.Primary && combo.SelectedIndex >= 0
+            ? options[combo.SelectedIndex].Raw
+            : null;
+    }
+
+    /// <summary>用指定 Key 明文生成 MCP 客户端配置 JSON（服务名含连字符，用 Dictionary 构造）。</summary>
+    private string BuildMcpConfigJson(string apiKey)
+    {
+        var port = ((App)Application.Current).GatewayPort;
+        return JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["mcpServers"] = new Dictionary<string, object?>
+            {
+                ["Image-Recognition"] = new Dictionary<string, object?>
+                {
+                    ["type"] = "streamable_http",
+                    ["url"] = GatewayHost.BuildMcpEndpointUrl(port),
+                    ["headers"] = new Dictionary<string, string> { ["Authorization"] = "Bearer " + apiKey }
+                }
+            }
+        }, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    /// <summary>取第一个已启用的 Local API Key 明文：会话缓存优先，否则解密 DPAPI 密文。</summary>
+    private string? ResolveLocalApiKeyForDisplay()
+    {
+        var snapshot = _snapshot;
+        var key = snapshot?.LocalApiKeys.FirstOrDefault(static item => item.Enabled);
+        if (key is null)
+        {
+            return null;
+        }
+
+        if (_rawKeysById.TryGetValue(key.Id, out var cached))
+        {
+            return cached;
+        }
+
+        // 旧版哈希-only Key 无 DPAPI 密文，无法恢复明文（需重新生成）。
+        if (string.IsNullOrWhiteSpace(key.ProtectedRawKey))
+        {
+            return null;
+        }
+
+        try
+        {
+            return _secretProtector.Unprotect(key.ProtectedRawKey);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private sealed class VisionModelOption(string publicModelId, string displayText)
+    {
+        public string PublicModelId { get; } = publicModelId;
+
+        public override string ToString() => displayText;
+    }
+
+    private void ReloadModelCards(StoredGatewaySnapshot snapshot, IReadOnlyDictionary<string, string> namesByProviderId, IReadOnlyDictionary<string, string> modelNamesById)
+    {
+        ProviderModels.Clear();
+        foreach (var providerModel in snapshot.ProviderModels)
+        {
+            if (_currentProviderId.Length > 0 && !string.Equals(providerModel.ProviderId, _currentProviderId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            ProviderModels.Add(new ProviderModelCard(
+                providerModel,
+                namesByProviderId.GetValueOrDefault(providerModel.ProviderId, "已删除的供应商")));
+        }
+    }
+
+    private ModelTestService GetTestService()
+    {
+        if (_testService is null)
+        {
+            // 注入 usage ledger：测试请求计入统计（v0.8.3）。
+            _testService = new ModelTestService(new TestConcurrencyGate(), new SnapshotCredentialResolver(this), _usageLedger);
+        }
+
+        return _testService;
+    }
+
+    private sealed class SnapshotCredentialResolver(MainPage owner) : IProviderCredentialResolver
+    {
+        public string GetProviderApiKey(string providerId)
+        {
+            var provider = owner._snapshot?.Providers.FirstOrDefault(candidate => string.Equals(candidate.Id, providerId, StringComparison.OrdinalIgnoreCase));
+            if (provider is null)
+            {
+                throw new KeyNotFoundException($"Provider {providerId} 不存在。");
+            }
+
+            return owner._secretProtector.Unprotect(provider.ProtectedApiKey);
+        }
+    }
+
+    // ---------- 统计与日志 ----------
+
+    private DateTimeOffset? UsageRangeFrom()
+        => _usageRangeKey switch
+        {
+            "yesterday" => DateTimeOffset.UtcNow.Date.AddDays(-1),
+            "week" => DateTimeOffset.UtcNow.Date.AddDays(-6),
+            "month30" => DateTimeOffset.UtcNow.Date.AddDays(-29),
+            "month" => new DateTimeOffset(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, TimeSpan.Zero),
+            "all" => null,
+            _ => DateTimeOffset.UtcNow.Date
+        };
+
+    private async Task LoadUsageAsync()
+    {
+        var version = ++_usageLoadVersion;
+        try
+        {
+            var from = UsageRangeFrom();
+            var groupBy = UsageGroupCombo.SelectedIndex switch
+            {
+                1 => UsageGroupBy.Provider,
+                2 => UsageGroupBy.ProviderModel,
+                _ => UsageGroupBy.Day
+            };
+            // 汇总与分组共用一次数据库读取（SQLite 只扫一遍窗口）。
+            var (summary, groups) = await _usageLedger.GetUsageSnapshotAsync(groupBy, from);
+            if (version != _usageLoadVersion)
+            {
+                return;
+            }
+
+            UsageRequestCountText.Text = summary.RequestCount.ToString("N0");
+            UsageSuccessCountText.Text = summary.SuccessfulRequestCount.ToString("N0");
+            UsageTokensText.Text = FormatTokens(summary.InputTokens, summary.OutputTokens, 1);
+            UsageCostText.Text = DisplayFormatters.FormatCost(summary.EstimatedCost, 1);
+            var cacheHit = summary.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
+            var savings = DisplayFormatters.FormatCost(summary.CacheSavings, 1);
+            UsageCacheText.Text = $"{cacheHit} / 节省 {savings}";
+            var duration = DisplayFormatters.FormatDurationMilliseconds(summary.AverageDurationMilliseconds, 1);
+            var ttft = DisplayFormatters.FormatDurationMilliseconds(summary.AverageTimeToFirstMeaningfulOutputMilliseconds, 1);
+            UsageDurationText.Text = $"{ttft} / {duration}";
+
+            UsageGroups.Clear();
+            // 按日期聚合时最新日期在上（Key 为 ISO 日期串，Ordinal 倒序即最新在前）。
+            IEnumerable<UsageGroup> orderedGroups = groupBy == UsageGroupBy.Day
+                ? groups.OrderByDescending(static group => group.Key, StringComparer.Ordinal)
+                : groups;
+            foreach (var group in orderedGroups)
+            {
+                UsageGroups.Add(new UsageGroupRow(group));
+            }
+
+            await LoadRaceStatsAsync(from, version);
+            if (version != _usageLoadVersion)
+            {
+                return;
+            }
+
+            await LoadHomeStatsAsync(version);
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("无法加载使用统计", "统计暂时无法读取。请确认网关数据库没有被其他程序独占。", exception);
+        }
+    }
+
+    private async Task LoadHomeStatsAsync(int version)
+    {
+        var today = await _usageLedger.GetSummaryAsync(DateTimeOffset.UtcNow.Date);
+        if (version != _usageLoadVersion)
+        {
+            return;
+        }
+
+        TodayRequestCountText.Text = today.RequestCount.ToString("N0");
+        TodayTokenText.Text = FormatTokens(today.InputTokens, today.OutputTokens, 1);
+        TodayCostText.Text = DisplayFormatters.FormatCost(today.EstimatedCost, 1);
+        TodayCacheHitRateText.Text = today.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
+        TodayCacheSavingsText.Text = DisplayFormatters.FormatCost(today.CacheSavings, 1);
+        TodaySuccessRateText.Text = today.RequestCount > 0 ? $"{(double)today.SuccessfulRequestCount / today.RequestCount:P1}" : "未知";
+        TodayAverageTtftText.Text = DisplayFormatters.FormatDurationMilliseconds(today.AverageTimeToFirstMeaningfulOutputMilliseconds, 1);
+    }
+
+    private async Task LoadRaceStatsAsync(DateTimeOffset? from, int version)
+    {
+        if (version != _usageLoadVersion)
+        {
+            return;
+        }
+
+        RaceStats.Clear();
+        // 只统计竞争池请求（v0.8.5）：Direct 固定映射请求的 winner attempt 不是竞争调用。
+        var racePoolIds = _snapshot?.ExposedModels
+            .Where(static model => string.Equals(model.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
+            .Select(static model => model.PublicModelId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase)
+            ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // 没有竞争池时无需拉取任何记录（旧实现即使无池也会全量取 10_000 条）。
+        if (racePoolIds.Count == 0)
+        {
+            return;
+        }
+
+        // 按当前统计窗口过滤后再取上限，避免每次进页都拉全部历史；
+        // 上限沿用旧逻辑的 10_000，语义不变。
+        var recent = await _usageLedger.GetRecentAsync(10_000, from);
+        if (version != _usageLoadVersion)
+        {
+            return;
+        }
+
+        var relevant = recent
+            .Where(record => (from is null || record.StartedAt >= from.Value) && racePoolIds.Contains(record.PublicModelId))
+            .ToArray();
+        var attempts = relevant
+            .Where(static record => record.Attempts.Any(static attempt => attempt.IsWinner))
+            .SelectMany(static record => record.Attempts)
+            .ToArray();
+        var modelNames = _snapshot?.ProviderModels.ToDictionary(
+            static model => model.Id,
+            static model => model.DisplayName,
+            StringComparer.OrdinalIgnoreCase) ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var group in attempts.GroupBy(static attempt => attempt.ProviderModelId))
+        {
+            var all = group.ToArray();
+            var wins = all.Count(static attempt => attempt.IsWinner);
+            var totalCost = UsageCostConversion.SumToReportingCny(all);
+            var winnerTtft = all.Where(static attempt => attempt.IsWinner && attempt.TimeToFirstMeaningfulOutputMilliseconds is not null)
+                .Select(static attempt => attempt.TimeToFirstMeaningfulOutputMilliseconds!.Value)
+                .ToArray();
+            RaceStats.Add(new RaceStatRow(
+                modelNames.GetValueOrDefault(group.Key, group.Key),
+                all.Length,
+                wins,
+                wins > 0 ? (double)wins / all.Length : 0,
+                winnerTtft.Length == 0 ? null : winnerTtft.Average(),
+                totalCost));
+        }
+    }
+
+    private async Task LoadLogsAsync()
+    {
+        var version = ++_logsLoadVersion;
+        try
+        {
+            var recent = await _usageLedger.GetRecentAsync(200);
+            if (version != _logsLoadVersion)
+            {
+                return;
+            }
+
+            Logs.Clear();
+            foreach (var record in recent)
+            {
+                Logs.Add(new RequestLogEntry(record, _snapshot));
+            }
+
+            RecentRequests.Clear();
+            foreach (var entry in Logs.Take(20))
+            {
+                RecentRequests.Add(entry);
+            }
+
+            LogsEmptyHint.Visibility = Logs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("无法加载请求日志", "日志暂时无法读取。", exception);
+        }
+    }
+
+    private void UsageRangeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        _usageRangeKey = UsageRangeCombo.SelectedIndex switch
+        {
+            1 => "yesterday",
+            2 => "week",
+            3 => "month30",
+            4 => "month",
+            5 => "all",
+            _ => "today"
+        };
+        _ = LoadUsageAsync();
+    }
+
+    private void UsageGroupCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = LoadUsageAsync();
+
+    private static string FormatTokens(long? input, long? output, int decimals = 3)
+        => $"{DisplayFormatters.FormatTokens(input, decimals, unit: "")} / {DisplayFormatters.FormatTokens(output, decimals, unit: "")}";
+
+
+    // ---------- 供应商操作 ----------
+
+    private async void AddProviderButton_Click(object sender, RoutedEventArgs e)
+    {
+        var nameBox = new TextBox { PlaceholderText = "例如：OpenAI Official" };
+        var urlBox = new TextBox { PlaceholderText = "https://api.example.com/v1" };
+        var keyBox = new PasswordBox { PlaceholderText = "仅加密保存到本机" };
+        var concurrencyBox = new NumberBox { Header = "测试最大并发", Value = 4, Minimum = 1, Maximum = 128, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var timeoutBox = new NumberBox { Header = "超时设置（秒，留空为无）", Minimum = 0, Maximum = 600, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        timeoutBox.ValueChanged += (_, _) => { if (timeoutBox.Value <= 0) timeoutBox.Value = double.NaN; };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "添加供应商",
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer
+            {
+                MaxHeight = 480,
+                Content = new StackPanel
+                {
+                    Spacing = 8,
+                    Children =
+                    {
+                        new TextBlock { Text = "供应商名称" }, nameBox,
+                        new TextBlock { Text = "OpenAI Compatible Base URL" }, urlBox,
+                        new TextBlock { Text = "Provider API Key" }, keyBox,
+                        concurrencyBox, timeoutBox,
+                        new TextBlock { Text = "保存后点击供应商卡片进入详情，可为该供应商添加模型。", TextWrapping = TextWrapping.Wrap, Opacity = 0.68 }
+                    }
+                }
+            }
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        var name = nameBox.Text.Trim();
+        var baseUrl = urlBox.Text.Trim();
+        var key = keyBox.Password;
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(key) ||
+            !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
+        {
+            await ShowMessageAsync("请检查输入", "名称、有效的 Base URL 和 API Key 都是必填项。", null);
+            return;
+        }
+
+        try
+        {
+            var snapshot = await _repository.LoadAsync();
+            var concurrency = double.IsNaN(concurrencyBox.Value) ? 4 : (int)concurrencyBox.Value;
+            var timeout = double.IsNaN(timeoutBox.Value) ? (int?)null : (int)timeoutBox.Value;
+            await _repository.UpsertProviderAsync(new StoredProvider(
+                "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, _secretProtector.Protect(key), true,
+                snapshot.Providers.Count * 10, concurrency, timeout));
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存供应商", "配置未保存。请检查 Base URL 和本机数据目录后重试。", exception);
+        }
+    }
+
+    private async void ProviderList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not ProviderCard card)
+        {
+            return;
+        }
+
+        await ShowProviderDetailAsync(card.Source);
+    }
+
+    private void ProviderDetailBack_Click(object sender, RoutedEventArgs e)
+    {
+        _currentProvider = null;
+        _currentProviderId = string.Empty;
+        AddProviderButton.Visibility = Visibility.Visible; // 返回列表恢复全局添加入口（v0.8.1 修复：此前只删供应商路径恢复）。
+        ProviderListPanel.Visibility = Visibility.Visible;
+        ProviderDetailPanel.Visibility = Visibility.Collapsed;
+        if (_snapshot is not null)
+        {
+            ReloadModelCards(_snapshot,
+                _snapshot.Providers.ToDictionary(static provider => provider.Id, static provider => provider.Name, StringComparer.OrdinalIgnoreCase),
+                _snapshot.ProviderModels.ToDictionary(static model => model.Id, static model => model.DisplayName, StringComparer.OrdinalIgnoreCase));
+        }
+    }
+
+    private async Task ShowProviderDetailAsync(StoredProvider provider)
+    {
+        _currentProvider = provider;
+        _currentProviderId = provider.Id;
+        DetailNameBox.Text = provider.Name;
+        DetailUrlBox.Text = provider.BaseUrl;
+        try
+        {
+            // 解密当前 Key 填入 PasswordBox：默认密文（掩码）显示，点眼睛可看明文。
+            DetailKeyBox.Password = _secretProtector.Unprotect(provider.ProtectedApiKey);
+        }
+        catch
+        {
+            DetailKeyBox.Password = string.Empty;
+        }
+
+        DetailEnabledBox.IsOn = provider.Enabled;
+        DetailConcurrencyBox.Value = provider.TestConcurrency;
+        DetailTimeoutBox.Value = provider.TimeoutSeconds ?? double.NaN;
+        DetailKeyBox.PasswordRevealMode = PasswordRevealMode.Hidden;
+        DetailKeyToggleButton.Content = "显示";
+        AddProviderButton.Visibility = Visibility.Collapsed; // 详情页聚焦当前供应商，隐藏全局添加入口。
+        ProviderListPanel.Visibility = Visibility.Collapsed;
+        ProviderDetailPanel.Visibility = Visibility.Visible;
+        if (_snapshot is not null)
+        {
+            ReloadModelCards(_snapshot,
+                _snapshot.Providers.ToDictionary(static p => p.Id, static p => p.Name, StringComparer.OrdinalIgnoreCase),
+                _snapshot.ProviderModels.ToDictionary(static model => model.Id, static model => model.DisplayName, StringComparer.OrdinalIgnoreCase));
+        }
+    }
+
+    private void DetailKeyToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        // 在密文与明文之间切换：PasswordRevealMode 在部分主题下不显示内置眼睛，用显式按钮替代。
+        var reveal = DetailKeyBox.PasswordRevealMode != PasswordRevealMode.Visible;
+        DetailKeyBox.PasswordRevealMode = reveal ? PasswordRevealMode.Visible : PasswordRevealMode.Hidden;
+        DetailKeyToggleButton.Content = reveal ? "隐藏" : "显示";
+    }
+
+    private async void ProviderDetailSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProvider is null)
+        {
+            return;
+        }
+
+        var name = DetailNameBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(name) || !Uri.TryCreate(DetailUrlBox.Text.Trim(), UriKind.Absolute, out _))
+        {
+            await ShowMessageAsync("请检查输入", "名称和有效的 Base URL 是必填项。", null);
+            return;
+        }
+
+        try
+        {
+            var updated = _currentProvider with
+            {
+                Name = name,
+                BaseUrl = DetailUrlBox.Text.Trim(),
+                Enabled = DetailEnabledBox.IsOn,
+                TestConcurrency = double.IsNaN(DetailConcurrencyBox.Value) ? 4 : (int)DetailConcurrencyBox.Value,
+                TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value) ? null : (int)DetailTimeoutBox.Value
+            };
+            // Key 与解密后的当前值不同才重新加密存储。
+            var currentKey = _secretProtector.Unprotect(_currentProvider.ProtectedApiKey);
+            if (!string.IsNullOrWhiteSpace(DetailKeyBox.Password) && !string.Equals(DetailKeyBox.Password, currentKey, StringComparison.Ordinal))
+            {
+                updated = updated with { ProtectedApiKey = _secretProtector.Protect(DetailKeyBox.Password) };
+            }
+
+            await _repository.UpsertProviderAsync(updated);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存供应商", "配置未保存，请重试。", exception);
+        }
+    }
+
+    private async void ProviderDetailDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProvider is null)
+        {
+            return;
+        }
+
+        var provider = _currentProvider;
+        try
+        {
+            var snapshot = await _repository.LoadAsync();
+            var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
+            var detail = affectedModels.Length > 0
+                ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
+                : "此操作不可撤销。";
+            if (!await ConfirmDeleteAsync($"删除供应商“{provider.Name}”？", detail))
+            {
+                return;
+            }
+
+            await _repository.DeleteProviderAsync(provider.Id);
+            _currentProvider = null;
+            _currentProviderId = string.Empty;
+            AddProviderButton.Visibility = Visibility.Visible;
+            ProviderListPanel.Visibility = Visibility.Visible;
+            ProviderDetailPanel.Visibility = Visibility.Collapsed;
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能删除供应商", "删除未完成，请重试。", exception);
+        }
+    }
+
+
+    private void ProviderToggleSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch toggle || toggle.Tag is not StoredProvider providerAtEvent)
+        {
+            return;
+        }
+
+        var enabledAtEvent = toggle.IsOn;
+        // 延迟到下一帧再处理（v0.8.5）：ListView 容器回收/重建时 x:Bind 批量更新
+        // 属性，Tag 与 IsOn 切换不在同一时刻；若事件源于绑定切换（Tag 已换数据源，
+        // ReferenceEquals 失败）而非用户操作，直接跳过写库——修复"刷新模型页后
+        // 最后一个供应商被停用"（旧 Tag + 新 IsOn 写库致错）。
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (toggle.Tag is not StoredProvider provider || !ReferenceEquals(provider, providerAtEvent))
+            {
+                return;
+            }
+
+            var enabled = toggle.IsOn;
+            // 幂等保护：状态未变（初始化/绑定同源）跳过写库。
+            if (provider.Enabled == enabled)
+            {
+                Providers.FirstOrDefault(card => card.Source.Id == provider.Id)?.ApplyEnabled(enabled);
+                return;
+            }
+
+            try
+            {
+                // 只写库 + 同步内存快照 + 更新卡片视觉 + 通知网关热重载；禁止在此全量
+                // ReloadAsync —— 在 Toggled 处理期间重建 ItemsSource 会销毁正在交互的
+                // ToggleSwitch 容器，WinUI 原生层访问违例闪退（0xc0000005，v0.7.1 实测）。
+                await _repository.UpsertProviderAsync(provider with { Enabled = enabled });
+                if (_snapshot is not null)
+                {
+                    _snapshot = _snapshot with
+                    {
+                        Providers = _snapshot.Providers
+                            .Select(item => item.Id == provider.Id ? item with { Enabled = enabled } : item)
+                            .ToArray()
+                    };
+                    EnabledProviderCountText.Text = _snapshot.Providers.Count(static item => item.Enabled).ToString();
+                }
+
+                Providers.FirstOrDefault(card => card.Source.Id == provider.Id)?.ApplyEnabled(enabled);
+                RequestGatewayReload();
+            }
+            catch (Exception exception)
+            {
+                // 写库失败把开关拨回原状态；先摘除 Tag 让 Toggled 处理器早退，避免回拨重入。
+                toggle.Tag = null;
+                toggle.IsOn = !enabled;
+                toggle.Tag = provider;
+                await ShowMessageAsync("未能更新供应商状态", "状态未保存，请重试。", exception);
+            }
+        });
+    }
+
+    private async void ProviderDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredProvider provider)
+        {
+            return;
+        }
+
+        try
+        {
+            var snapshot = await _repository.LoadAsync();
+            var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
+            var detail = affectedModels.Length > 0
+                ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
+                : "此操作不可撤销。";
+            if (!await ConfirmDeleteAsync($"删除供应商“{provider.Name}”？", detail))
+            {
+                return;
+            }
+
+            await _repository.DeleteProviderAsync(provider.Id);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能删除供应商", "删除未完成，请重试。", exception);
+        }
+    }
+
+    private async void ProviderList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    {
+        try
+        {
+            foreach (var (card, index) in Providers.Select(static (card, index) => (card, index)))
+            {
+                await _repository.UpsertProviderAsync(card.Source with { SortOrder = index * 10 });
+            }
+
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存排序", "供应商排序没有保存，请重试。", exception);
+        }
+    }
+
+    // ---------- 供应商测试 ----------
+
+    private async void ProviderTest_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredProvider provider)
+        {
+            return;
+        }
+
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        button.Content = "测试中…";
+        try
+        {
+            await TestProviderConnectionAsync(provider);
+        }
+        finally
+        {
+            button.IsEnabled = true;
+            button.Content = "测试连接";
+        }
+    }
+
+    /// <summary>测试连接：GET /models 鉴权 + 最小文本请求。失败不影响模型测试状态。</summary>
+    private async Task TestProviderConnectionAsync(StoredProvider provider)
+    {
+        try
+        {
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var models = await FetchProviderModelsAsync(provider);
+            stopwatch.Stop();
+            await ShowMessageAsync(
+                "供应商测试通过",
+                $"{provider.Name} 连通正常（{DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}），GET /models 返回 {models.Length} 个模型。",
+                null);
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("供应商测试失败", exception.Message + "\n（模型保持「未测试」状态，不会标记为不支持。）", null);
+        }
+    }
+
+    private async void ProviderTestAllModels_Click(object sender, RoutedEventArgs e)
+    {
+        var provider = ((sender as Button)?.Tag as StoredProvider) ?? _currentProvider;
+        if (provider is null)
+        {
+            return;
+        }
+
+        var button = sender as Button;
+        if (button is not null)
+        {
+            button.IsEnabled = false;
+            button.Content = "测试中…";
+        }
+
+        try
+        {
+            var keys = await ChooseTestSuiteAsync($"选择 {provider.Name} 的测试范围");
+            if (keys is not null)
+            {
+                await RunBatchModelTestsAsync(provider, keys);
+            }
+        }
+        finally
+        {
+            if (button is not null)
+            {
+                button.IsEnabled = true;
+                button.Content = "测试所有模型";
+            }
+        }
+    }
+
+    /// <summary>批量测试该供应商所有已启用模型（基础套件：文本/流式/推理/工具）。</summary>
+    private async Task<string[]?> ChooseTestSuiteAsync(string title)
+    {
+        var basic = new RadioButton
+        {
+            Content = "基础测试（文本、流式、Reasoning、Tools）",
+            IsChecked = true,
+            GroupName = "TestSuite"
+        };
+        var detailed = new RadioButton
+        {
+            Content = "详细测试（基础 + Vision、Video、上下文、缓存、性能）",
+            GroupName = "TestSuite"
+        };
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "基础测试适合日常快速检查；详细测试会产生更多请求和 Token 消耗。",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.72
+        });
+        panel.Children.Add(basic);
+        panel.Children.Add(detailed);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = title,
+            PrimaryButtonText = "开始测试",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = panel
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary
+            ? (detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray()
+            : null;
+    }
+
+    private static readonly string[] BasicTestKeys =
+    [
+        TestCapabilityKeys.Text,
+        TestCapabilityKeys.Streaming,
+        TestCapabilityKeys.Reasoning,
+        TestCapabilityKeys.ToolCalling
+    ];
+
+    private async Task RunBatchModelTestsAsync(StoredProvider provider, IReadOnlyCollection<string> keys)
+    {
+        if (_snapshot is null)
+        {
+            await ReloadAsync();
+        }
+
+        var models = _snapshot?.ProviderModels
+            .Where(model => model.ProviderId == provider.Id && model.Enabled)
+            .ToArray() ?? [];
+        if (models.Length == 0)
+        {
+            await ShowMessageAsync("没有可测试的模型", $"供应商“{provider.Name}”没有已启用的模型。", null);
+            return;
+        }
+
+        var statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.72 };
+        var resultDetails = new StackPanel { Spacing = 6 };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"批量测试：{provider.Name}",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Close,
+            Content = new ScrollViewer
+            {
+                MaxHeight = 480,
+                Content = new StackPanel { Spacing = 8, Children = { statusText, resultDetails } }
+            }
+        };
+        var showTask = dialog.ShowAsync();
+        var lines = new List<string>();
+        try
+        {
+            var domainProvider = ToDomain(provider);
+            foreach (var model in models)
+            {
+                statusText.Text = $"正在测试：{model.DisplayName} …";
+                var domainModel = ToDomain(model);
+                var results = await GetTestService().RunAsync(domainProvider, domainModel, keys, CancellationToken.None);
+                foreach (var (resultKey, result) in results)
+                {
+                    resultDetails.Children.Add(new Expander
+                    {
+                        Header = $"{model.DisplayName} · {resultKey} · {StatusText(result.Status)}",
+                        Content = new StackPanel
+                        {
+                            Spacing = 3,
+                            Children =
+                            {
+                                new TextBlock { Text = "Detail: " + result.Detail, TextWrapping = TextWrapping.Wrap },
+                                new TextBlock { Text = "Source: " + result.Source },
+                                new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O") },
+                                new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null") },
+                                new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap }
+                            }
+                        }
+                    });
+                }
+                var summary = string.Join("，", results.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}: {StatusText(pair.Value.Status)}"));
+                lines.Add($"{(results.Values.Any(static r => r.Status == TestStatus.Failed) ? "✗" : "✓")} {model.DisplayName} — {summary}");
+                // 批量测试对话框（ContentDialog）打开期间保存结果：冲突不弹第二个对话框（WinUI 限制），保留现有能力值。
+                await SaveTestResultsAsync(model, results, askOnConflict: false);
+                statusText.Text = string.Join(Environment.NewLine, lines);
+            }
+
+            lines.Add($"完成：{models.Length} 个模型已测试。");
+            statusText.Text = string.Join(Environment.NewLine, lines);
+        }
+        catch (Exception exception)
+        {
+            lines.Add("测试中断：" + exception.Message);
+            statusText.Text = string.Join(Environment.NewLine, lines);
+        }
+
+        await showTask;
+        await ReloadAsync();
+    }
+
+    // ---------- 模型操作 ----------
+
+    private async void AddProviderModelButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProvider is null)
+        {
+            await ShowMessageAsync("请先进入供应商详情", "请先在「供应商」页点击一个供应商卡片进入详情，再为其添加模型。", null);
+            return;
+        }
+
+        await AddProviderModelsFromProviderAsync(_currentProvider);
+    }
+
+    /// <summary>同步模型：调用供应商 GET /models 拉取列表，勾选后导入；也可在此手动输入。</summary>
+    private async Task AddProviderModelsFromProviderAsync(StoredProvider provider)
+    {
+        var manualBox = new TextBox { Header = "手动添加（可多个，逗号分隔；留空则从下方列表导入）", PlaceholderText = "model-a, model-b" };
+        var fetchButton = new Button { Content = "重新获取", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var statusText = new TextBlock { Opacity = 0.72, TextWrapping = TextWrapping.Wrap };
+        var modelList = new ListView
+        {
+            SelectionMode = ListViewSelectionMode.Multiple,
+            MinHeight = 160,
+            MaxHeight = 300
+        };
+
+        async Task FetchIntoListAsync()
+        {
+            fetchButton.IsEnabled = false;
+            statusText.Text = $"正在获取“{provider.Name}”的模型列表…";
+            modelList.Items.Clear();
+            try
+            {
+                var models = await FetchProviderModelsAsync(provider);
+                foreach (var modelId in models)
+                {
+                    modelList.Items.Add(modelId);
+                }
+
+                statusText.Text = models.Length == 0
+                    ? "未获取到模型。请确认 Base URL 正确、API Key 有效，供应商需提供 OpenAI 兼容的 GET /models 接口。"
+                    : $"共 {models.Length} 个模型，勾选后点「导入并完成」；或在手动输入中直接填写。";
+            }
+            catch (Exception exception)
+            {
+                statusText.Text = "获取失败：" + exception.Message;
+            }
+            finally
+            {
+                fetchButton.IsEnabled = true;
+            }
+        }
+
+        fetchButton.Click += async (_, _) => await FetchIntoListAsync();
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"同步模型：{provider.Name}",
+            PrimaryButtonText = "导入并完成",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer
+            {
+                MaxHeight = 540,
+                Content = new StackPanel
+                {
+                    Spacing = 8,
+                    Children = { fetchButton, statusText, modelList, manualBox }
+                }
+            }
+        };
+
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            try
+            {
+            var selectedModels = modelList.SelectedItems.Cast<string>().ToList();
+            var manual = manualBox.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            selectedModels.AddRange(manual);
+            selectedModels = selectedModels.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (selectedModels.Count == 0)
+            {
+                args.Cancel = true;
+                statusText.Text = "请先勾选要导入的模型，或在手动输入中填写模型 ID。";
+                return;
+            }
+
+                var snapshot = await _repository.LoadAsync();
+                var existingIds = snapshot.ProviderModels
+                    .Where(model => model.ProviderId == provider.Id)
+                    .Select(static model => model.UpstreamModelId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var sortOrder = snapshot.ProviderModels.Count(model => model.ProviderId == provider.Id) * 10;
+                var imported = 0;
+                foreach (var modelId in selectedModels)
+                {
+                    if (existingIds.Contains(modelId))
+                    {
+                        continue;
+                    }
+
+                    await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+                        "provider-model-" + Guid.NewGuid().ToString("N"),
+                        provider.Id,
+                        modelId,
+                        modelId,
+                        GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
+                        true,
+                        sortOrder,
+                        ModelPricePresets.TryGet(modelId) is { } preset
+                            ? GatewayConfigurationJson.SerializePricing(preset)
+                            : null));
+                    sortOrder += 10;
+                    imported++;
+                }
+
+                statusText.Text = imported == 0 ? "所选模型已全部存在，未重复导入。" : $"已导入 {imported} 个模型（重复项已跳过）。";
+                await AfterSaveAsync();
+            }
+            catch (Exception exception)
+            {
+                args.Cancel = true;
+                statusText.Text = "导入失败：" + exception.Message;
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        };
+
+        var showTask = dialog.ShowAsync();
+        await FetchIntoListAsync();
+        await showTask;
+    }
+    private async void ProviderModelEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredProviderModel model)
+        {
+            return;
+        }
+
+        var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+        var displayNameBox = new TextBox { Text = model.DisplayName, Header = "显示名称" };
+        var upstreamBox = new TextBox { Text = model.UpstreamModelId, Header = "上游模型 ID", IsEnabled = false };
+        var publicModelBox = new TextBox { Text = model.PublicModelId ?? string.Empty, Header = "公开模型 ID（可选）", PlaceholderText = "留空则使用上游模型 ID" };
+        var enabledBox = new ToggleSwitch { Header = "启用", IsOn = model.Enabled };
+        var capabilityPanel = BuildCapabilityEditor(model);
+        var pricingPanel = BuildPricingEditor(model);
+        // 支持的思考强度：多选下拉（v0.8.6，覆盖 none/minimal/low/medium/high/xhigh）。
+        var effortOptions = new (ReasoningEffort Effort, string Label)[]
+        {
+            (ReasoningEffort.None, "none"),
+            (ReasoningEffort.Minimal, "minimal"),
+            (ReasoningEffort.Low, "low"),
+            (ReasoningEffort.Medium, "medium"),
+            (ReasoningEffort.High, "high"),
+            (ReasoningEffort.XHigh, "xhigh")
+        };
+        var existingEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
+        var effortFlyout = new MenuFlyout();
+        var effortButton = new DropDownButton { HorizontalAlignment = HorizontalAlignment.Stretch };
+        void UpdateEffortButtonText()
+        {
+            var selected = effortFlyout.Items.OfType<ToggleMenuFlyoutItem>().Where(static item => item.IsChecked).Select(static item => item.Text).ToArray();
+            effortButton.Content = selected.Length == 0 ? "支持的思考强度：未指定" : "支持的思考强度：" + string.Join(" / ", selected);
+        }
+
+        foreach (var (effort, label) in effortOptions)
+        {
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = label,
+                IsChecked = existingEfforts?.Contains(effort) == true,
+                Tag = effort
+            };
+            item.Click += (_, _) => UpdateEffortButtonText();
+            effortFlyout.Items.Add(item);
+        }
+
+        UpdateEffortButtonText();
+        effortButton.Flyout = effortFlyout;
+        var reasoningPolicyCombo = new ComboBox { Header = "Reasoning 参数处理", HorizontalAlignment = HorizontalAlignment.Stretch };
+        reasoningPolicyCombo.Items.Add("透传（客户端发什么就发什么）");
+        reasoningPolicyCombo.Items.Add("缺省补充（客户端未指定时加默认档）");
+        reasoningPolicyCombo.Items.Add("强制覆盖（总是用配置档）");
+        reasoningPolicyCombo.SelectedIndex = (int)GatewayConfigurationJson.DeserializeReasoningHandling(model.ReasoningHandlingJson).Policy;
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "编辑模型",
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer
+            {
+                MaxHeight = 620,
+                Content = new StackPanel
+                {
+                    Spacing = 8,
+                    Children =
+                    {
+                        displayNameBox, upstreamBox, publicModelBox, enabledBox,
+                        new TextBlock { Text = "能力声明（未知 = 请求时不假定支持）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
+                        capabilityPanel,
+                        new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
+                        pricingPanel,
+                        effortButton, reasoningPolicyCombo
+                    }
+                }
+            }
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        var displayName = displayNameBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(displayName))
+        {
+            await ShowMessageAsync("请检查输入", "显示名称是必填项。", null);
+            return;
+        }
+
+        try
+        {
+            // 多选下拉：勾选的思考强度（v0.8.6）；未勾选 = 不声明（null）。
+            var efforts = effortFlyout.Items.OfType<ToggleMenuFlyoutItem>()
+                .Where(static item => item.IsChecked)
+                .Select(static item => (ReasoningEffort)item.Tag!)
+                .Distinct()
+                .ToArray();
+            var policy = reasoningPolicyCombo.SelectedIndex switch
+            {
+                1 => ReasoningHandlingPolicy.DefaultIfMissing,
+                2 => ReasoningHandlingPolicy.ForceOverride,
+                _ => ReasoningHandlingPolicy.Passthrough
+            };
+            var defaultEffort = policy == ReasoningHandlingPolicy.Passthrough ? (ReasoningEffort?)null : ReasoningEffort.Medium;
+            var updated = model with
+            {
+                DisplayName = displayName,
+                PublicModelId = string.IsNullOrWhiteSpace(publicModelBox.Text) ? null : publicModelBox.Text.Trim(),
+                Enabled = enabledBox.IsOn,
+                CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(ReadCapabilityEditor(capabilityPanel)),
+                PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
+                ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
+                ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort)
+            };
+            await _repository.UpsertProviderModelAsync(updated);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存模型", "配置未保存，请重试。" + exception.Message, null);
+        }
+    }
+
+    private void ProviderModelToggleSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch toggle || toggle.Tag is not StoredProviderModel modelAtEvent)
+        {
+            return;
+        }
+
+        var enabledAtEvent = toggle.IsOn;
+        // 延迟到下一帧再处理（v0.8.5）：同供应商开关——容器回收/重建时 Tag 可能
+        // 尚未切换到新数据源；ReferenceEquals 失败（绑定切换）跳过写库。
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (toggle.Tag is not StoredProviderModel model || !ReferenceEquals(model, modelAtEvent))
+            {
+                return;
+            }
+
+            var enabled = toggle.IsOn;
+            // 幂等保护：状态未变（初始化/容器回收绑定）跳过写库。
+            if (model.Enabled == enabled)
+            {
+                ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyEnabled(enabled);
+                return;
+            }
+
+            try
+            {
+                // 同供应商开关：只写库 + 同步快照 + 更新卡片视觉 + 热重载信号，
+                // 不在 Toggled 处理期间全量重建集合。
+                await _repository.UpsertProviderModelAsync(model with { Enabled = enabled });
+                if (_snapshot is not null)
+                {
+                    _snapshot = _snapshot with
+                    {
+                        ProviderModels = _snapshot.ProviderModels
+                            .Select(item => item.Id == model.Id ? item with { Enabled = enabled } : item)
+                            .ToArray()
+                    };
+                    EnabledModelCountText.Text = _snapshot.ProviderModels.Count(static item => item.Enabled).ToString();
+                }
+
+                ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyEnabled(enabled);
+                RequestGatewayReload();
+            }
+            catch (Exception exception)
+            {
+                // 失败回拨开关；先摘除 Tag 让 Toggled 处理器早退，避免回拨重入。
+                toggle.Tag = null;
+                toggle.IsOn = !enabled;
+                toggle.Tag = model;
+                await ShowMessageAsync("未能更新模型状态", "状态未保存，请重试。", exception);
+            }
+        });
+    }
+
+    private async void ProviderModelDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredProviderModel model)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!await ConfirmDeleteAsync($"删除模型“{model.DisplayName}”？", "此操作不可撤销。引用它的映射模型将一并处理。"))
+            {
+                return;
+            }
+
+            await _repository.DeleteProviderModelAsync(model.Id);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能删除模型", "删除未完成，请重试。", exception);
+        }
+    }
+
+    private async void ProviderModelTest_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredProviderModel model)
+        {
+            return;
+        }
+
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        button.Content = "测试中…";
+        try
+        {
+            await ShowModelTestCenterAsync(model);
+        }
+        finally
+        {
+            button.IsEnabled = true;
+            button.Content = "测试";
+        }
+    }
+
+    /// <summary>模型测试中心：选择测试项运行，结果写回模型（冲突时让用户选择）。</summary>
+    private async Task ShowModelTestCenterAsync(StoredProviderModel model)
+    {
+        if (_snapshot is null)
+        {
+            await ReloadAsync();
+        }
+
+        var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+        if (provider is null)
+        {
+            await ShowMessageAsync("无法测试", "所属供应商不存在。", null);
+            return;
+        }
+
+        var checks = new Dictionary<string, CheckBox>
+        {
+            [TestCapabilityKeys.Text] = new() { Content = "纯文本", IsChecked = true },
+            [TestCapabilityKeys.Streaming] = new() { Content = "流式输出", IsChecked = true },
+            [TestCapabilityKeys.Reasoning] = new() { Content = "Reasoning（协议）", IsChecked = true },
+            [TestCapabilityKeys.ToolCalling] = new() { Content = "Tool Calling", IsChecked = true },
+            [TestCapabilityKeys.Vision] = new() { Content = "Vision（内置测试图）", IsChecked = false },
+            [TestCapabilityKeys.Video] = new() { Content = "Video（内置 MP4 视频帧读取测试）", IsChecked = false },
+            [TestCapabilityKeys.ContextLimit] = new() { Content = "Context Limit（产生大 Token 消耗）", IsChecked = false },
+            [TestCapabilityKeys.ContextAttention] = new() { Content = "Context Attention（长上下文 5 位置检索，约 32K tokens）", IsChecked = false },
+            [TestCapabilityKeys.PromptCache] = new() { Content = "Prompt Cache", IsChecked = false },
+            [TestCapabilityKeys.Ttft] = new() { Content = "TTFT", IsChecked = false },
+            [TestCapabilityKeys.TokenSpeed] = new() { Content = "Token Speed", IsChecked = false }
+        };
+        var resultText = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.72, Text = "选择测试项后点「运行测试」。" };
+        var panel = new StackPanel { Spacing = 6 };
+        var resultDetails = new StackPanel { Spacing = 6 };
+        foreach (var check in checks.Values)
+        {
+            check.Visibility = Visibility.Collapsed;
+            panel.Children.Add(check);
+        }
+
+        var basicSuite = new RadioButton
+        {
+            Content = "基础测试（文本、流式、Reasoning、Tools）",
+            IsChecked = true,
+            GroupName = "SingleModelTestSuite"
+        };
+        var detailedSuite = new RadioButton
+        {
+            Content = "详细测试（基础 + Vision、Video、上下文、缓存、性能）",
+            GroupName = "SingleModelTestSuite"
+        };
+        panel.Children.Insert(panel.Children.Count - 1, basicSuite);
+        panel.Children.Insert(panel.Children.Count - 1, detailedSuite);
+
+        panel.Children.Add(resultText);
+        panel.Children.Add(resultDetails);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"模型测试中心：{model.DisplayName}",
+            PrimaryButtonText = "运行测试",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer { MaxHeight = 560, Content = panel }
+        };
+
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            if (_modelTestRunning)
+            {
+                args.Cancel = true;
+                resultText.Text = "正在测试中，请等待当前流程完成。";
+                return;
+            }
+
+            var keys = (detailedSuite.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray();
+            if (keys.Length == 0)
+            {
+                args.Cancel = true;
+                resultText.Text = "请至少选择一个测试项。";
+                return;
+            }
+
+            args.Cancel = true;
+            resultText.Text = "准备测试…";
+            _modelTestRunning = true;
+            // 测试进行中禁用「运行测试」按钮，避免误触重复测试（v0.8.5）。
+            dialog.IsPrimaryButtonEnabled = false;
+            var lines = new List<string>();
+            var allResults = new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
+            resultDetails.Children.Clear();
+            try
+            {
+                var domainProvider = ToDomain(provider);
+                var domainModel = ToDomain(model);
+                foreach (var key in keys)
+                {
+                    resultText.Text = string.Join(Environment.NewLine, lines.Concat([$"正在测试：{key} …"]));
+                    var results = await GetTestService().RunAsync(domainProvider, domainModel, new[] { key }, CancellationToken.None);
+                    foreach (var (resultKey, result) in results)
+                    {
+                        allResults[resultKey] = result;
+                        resultDetails.Children.Add(new Expander
+                        {
+                            Header = $"{resultKey} · {StatusText(result.Status)}",
+                            Content = new StackPanel
+                            {
+                                Spacing = 3,
+                                Children =
+                                {
+                                    new TextBlock { Text = "Detail: " + result.Detail, TextWrapping = TextWrapping.Wrap },
+                                    new TextBlock { Text = "Source: " + result.Source },
+                                    new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O") },
+                                    new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null") },
+                                    new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap }
+                                }
+                            }
+                        });
+                        lines.Add($"{resultKey}: {StatusText(result.Status)} — {result.Detail}");
+                    }
+                }
+
+                // 测试中心对话框打开期间保存结果：冲突不弹第二个对话框（WinUI 限制），保留现有能力值。
+                await SaveTestResultsAsync(model, allResults, askOnConflict: false);
+                resultText.Text = string.Join(Environment.NewLine, lines);
+            }
+            catch (Exception exception)
+            {
+                resultText.Text = string.Join(Environment.NewLine, lines.Append("测试失败：" + exception.Message));
+            }
+            finally
+            {
+                _modelTestRunning = false;
+                dialog.IsPrimaryButtonEnabled = true;
+            }
+        };
+
+        await dialog.ShowAsync();
+        await ReloadAsync();
+    }
+
+    /// <summary>保存测试结果到模型，并在能力冲突时让用户选择保留或采用测试结论。</summary>
+    /// <param name="askOnConflict">
+    /// 是否在能力冲突时弹窗询问。测试中心/批量测试在 ContentDialog 打开期间执行，
+    /// 再弹第二个 ContentDialog 会抛 "Only a single ContentDialog can be open at any time."
+    /// （v0.7.3 实测）→ 这些调用点传 false，冲突时保留现有能力值。
+    /// </param>
+    private async Task SaveTestResultsAsync(StoredProviderModel model, IReadOnlyDictionary<string, ModelTestResult> results, bool askOnConflict = true)
+    {
+        var existing = GatewayConfigurationJson.DeserializeTestResults(model.TestResultsJson);
+        var merged = new Dictionary<string, ModelTestResult>(existing, StringComparer.Ordinal);
+        foreach (var (key, result) in results)
+        {
+            merged[key] = result;
+        }
+
+        var capabilities = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
+        var capabilityMap = new Dictionary<string, Capability>(StringComparer.OrdinalIgnoreCase)
+        {
+            [TestCapabilityKeys.Text] = Capability.TextGeneration,
+            [TestCapabilityKeys.Streaming] = Capability.Streaming,
+            [TestCapabilityKeys.Reasoning] = Capability.Reasoning,
+            [TestCapabilityKeys.ToolCalling] = Capability.ToolCalling,
+            [TestCapabilityKeys.Vision] = Capability.Vision,
+            [TestCapabilityKeys.Video] = Capability.Video
+        };
+        foreach (var (key, result) in results)
+        {
+            if (!capabilityMap.TryGetValue(key, out var capability) || result.Status is not (TestStatus.Passed or TestStatus.Failed))
+            {
+                continue;
+            }
+
+            var currentState = capabilities.GetState(capability);
+            var testState = result.Status == TestStatus.Passed ? CapabilityState.Supported : CapabilityState.Unsupported;
+            if (currentState == CapabilityState.Unknown)
+            {
+                capabilities = capabilities.With(capability, testState);
+            }
+            else if (currentState != testState)
+            {
+                if (askOnConflict)
+                {
+                    var keep = await AskKeepExistingValueAsync(capability, currentState, testState);
+                    if (!keep)
+                    {
+                        capabilities = capabilities.With(capability, testState);
+                    }
+                }
+                // askOnConflict=false：测试在 ContentDialog 打开期间执行，不能弹第二个
+                // ContentDialog（会抛 "Only a single ContentDialog can be open at any time."），
+                // 冲突时保留现有能力值，测试结果照常保存。
+            }
+        }
+
+        await _repository.UpsertProviderModelAsync(model with
+        {
+            CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(capabilities),
+            TestResultsJson = GatewayConfigurationJson.SerializeTestResults(merged)
+        });
+        await AfterSaveAsync();
+    }
+
+    private async Task<bool> AskKeepExistingValueAsync(Capability capability, CapabilityState current, CapabilityState tested)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "测试结果与现有配置冲突",
+            PrimaryButtonText = "使用测试结果",
+            CloseButtonText = "保留现有值",
+            DefaultButton = ContentDialogButton.Close,
+            Content = new TextBlock
+            {
+                Text = $"{capability}：现有值 {current}，测试结果 {tested}。",
+                TextWrapping = TextWrapping.Wrap
+            }
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private async void ProviderModelList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    {
+        try
+        {
+            if (_snapshot is null)
+            {
+                return;
+            }
+
+            // 详情页内模型列表只属于当前供应商，直接重写其排序。
+            var providerId = _currentProviderId.Length > 0 ? _currentProviderId : ProviderModels.FirstOrDefault()?.Source.ProviderId;
+            if (providerId is null)
+            {
+                return;
+            }
+
+            var index = 0;
+            foreach (var card in ProviderModels.Where(card => card.Source.ProviderId == providerId))
+            {
+                await _repository.UpsertProviderModelAsync(card.Source with { SortOrder = index * 10 });
+                index++;
+            }
+
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存排序", "模型排序没有保存，请重试。", exception);
+        }
+    }
+
+    private async void RacePoolList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    {
+        if (_snapshot is null || RacePools.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var updatedPools = new Dictionary<string, StoredRacePool>(StringComparer.Ordinal);
+            foreach (var group in RacePools
+                         .Where(static card => card.Member is not null)
+                         .GroupBy(static card => card.PoolId, StringComparer.Ordinal))
+            {
+                var pool = _snapshot.RacePools.FirstOrDefault(candidate => candidate.Id == group.Key);
+                if (pool is null)
+                {
+                    continue;
+                }
+
+                var members = group
+                    .Select((card, index) =>
+                    {
+                        card.UpdatePriority(index);
+                        return card.Member! with { Priority = index * 10 };
+                    })
+                    .ToArray();
+                var updated = pool with { Members = members };
+                await _repository.UpsertRacePoolAsync(updated);
+                updatedPools[group.Key] = updated;
+            }
+
+            // Do not rebuild the ItemsSource while WinUI is finishing its native
+            // drag operation. Rebuilding containers here is what leaves a stale
+            // card-shaped drag image behind; update the snapshot and signal the
+            // gateway instead.
+            _snapshot = _snapshot with
+            {
+                RacePools = _snapshot.RacePools
+                    .Select(pool => updatedPools.TryGetValue(pool.Id, out var updated) ? updated : pool)
+                    .ToArray()
+            };
+            RequestGatewayReload();
+        }
+        catch (Exception exception)
+        {
+            await ReloadAsync();
+            await ShowMessageAsync("未能保存排序", "竞争池模型排序没有保存，请重试。", exception);
+        }
+    }
+
+    // ---------- 映射模型（Direct / Auto Fast） ----------
+
+    private async void AddRacePoolButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var snapshot = await _repository.LoadAsync();
+            if (await ShowRacePoolEditorAsync(snapshot, null))
+            {
+                await AfterSaveAsync();
+            }
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能添加竞争模型", "配置未保存，请重试。", exception);
+        }
+    }
+
+    private void RacePoolToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        // 竞争池卡片开关（v0.8.1：原「停用/启用」按钮改为右侧 ToggleSwitch，停用时卡片变红）。
+        if (sender is not ToggleSwitch toggle || toggle.Tag is not RacePoolCard cardAtEvent)
+        {
+            return;
+        }
+
+        var enabledAtEvent = toggle.IsOn;
+        // 延迟到下一帧（v0.8.5）：容器回收/重建时 Tag 可能尚未切换到新数据源；
+        // ReferenceEquals 失败（绑定切换）跳过写库。
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (toggle.Tag is not RacePoolCard card || !ReferenceEquals(card, cardAtEvent))
+            {
+                return;
+            }
+
+            var enabled = toggle.IsOn;
+            // 幂等保护：初始化/容器回收绑定（Tag 与 IsOn 同源）时状态一致，跳过写库。
+            if (card.Source.Enabled == enabled)
+            {
+                card.ApplyEnabled(enabled);
+                return;
+            }
+
+            var exposed = card.Source;
+            try
+            {
+                await _repository.UpsertExposedModelAsync(exposed with { Enabled = enabled });
+                if (_snapshot is not null)
+                {
+                    _snapshot = _snapshot with
+                    {
+                        ExposedModels = _snapshot.ExposedModels
+                            .Select(item => item.Id == exposed.Id ? item with { Enabled = enabled } : item)
+                            .ToArray()
+                    };
+                }
+
+                card.ApplyEnabled(enabled);
+                RequestGatewayReload();
+            }
+            catch (Exception exception)
+            {
+                // 失败回拨开关；先摘除 Tag 让 Toggled 处理器早退，避免回拨重入。
+                toggle.Tag = null;
+                toggle.IsOn = !enabled;
+                toggle.Tag = card;
+                await ShowMessageAsync("未能更新竞争模型状态", "状态未保存，请重试。", exception);
+            }
+        });
+    }
+
+    private async void RacePoolDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredExposedModel exposed)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!await ConfirmDeleteAsync($"删除竞争模型“{exposed.PublicModelId}”？", "竞争池及其成员配置将一并删除。此操作不可撤销。"))
+            {
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(exposed.RacePoolId))
+            {
+                await _repository.DeleteRacePoolAsync(exposed.RacePoolId);
+            }
+
+            await _repository.DeleteExposedModelAsync(exposed.Id);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能删除竞争模型", "删除未完成，请重试。", exception);
+        }
+    }
+
+    /// <summary>竞争模型编辑器（简化版）：公开 ID + 直接多选已启用供应商模型，无其他自定义项。</summary>
+    private async Task<bool> ShowRacePoolEditorAsync(StoredGatewaySnapshot snapshot, StoredExposedModel? existing)
+    {
+        var isNew = existing is null;
+        var suggestedPublicModelId = isNew
+            ? RacePoolIdRules.SuggestPublicModelId(snapshot.ExposedModels.Select(static model => model.PublicModelId))
+            : existing!.PublicModelId;
+        var publicModelBox = new TextBox { Text = suggestedPublicModelId, Header = "公开模型 ID（客户端使用的名字）", IsEnabled = isNew };
+
+        // 已启用的供应商模型（供应商与模型都要启用），直接以多选列表展示。
+        var enabledModels = snapshot.ProviderModels
+            .Where(model => model.Enabled &&
+                            snapshot.Providers.Any(provider => provider.Id == model.ProviderId && provider.Enabled))
+            .OrderBy(model => model.ProviderId).ThenBy(model => model.DisplayName)
+            .ToArray();
+        var selectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (existing is not null && GetPool(snapshot, existing.RacePoolId) is { } currentPool)
+        {
+            foreach (var member in currentPool.Members)
+            {
+                if (member.IsEnabled)
+                {
+                    selectedIds.Add(member.ProviderModelId);
+                }
+            }
+        }
+
+        var namesByProviderId = snapshot.Providers.ToDictionary(
+            static provider => provider.Id,
+            static provider => provider.Name,
+            StringComparer.OrdinalIgnoreCase);
+        var modelList = new ListView
+        {
+            SelectionMode = ListViewSelectionMode.Multiple,
+            MinHeight = 180,
+            MaxHeight = 360
+        };
+        foreach (var model in enabledModels)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            row.Children.Add(new TextBlock { Text = namesByProviderId.GetValueOrDefault(model.ProviderId, model.ProviderId), Opacity = 0.72, Width = 140, TextTrimming = TextTrimming.CharacterEllipsis });
+            row.Children.Add(new TextBlock { Text = model.DisplayName, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            var item = new ListViewItem { Content = row, Tag = model };
+            modelList.Items.Add(item);
+            if (selectedIds.Contains(model.Id))
+            {
+                modelList.SelectedItems.Add(item);
+            }
+        }
+
+        var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(publicModelBox);
+        panel.Children.Add(new TextBlock
+        {
+            Text = enabledModels.Length == 0
+                ? "没有已启用的供应商模型。请先在「供应商」页启用供应商并添加/启用模型，再来创建竞争模型。"
+                : "参与竞争的模型（顺序即优先级，可 Ctrl/Shift 多选）：",
+            Opacity = 0.68,
+            TextWrapping = TextWrapping.Wrap
+        });
+        panel.Children.Add(modelList);
+        panel.Children.Add(new TextBlock { Text = "Auto Fast Model 会降低 Prompt Cache 命中率并可能产生额外费用。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap });
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = isNew ? "添加竞争模型" : "编辑竞争模型",
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer { MaxHeight = 620, Content = panel }
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return false;
+        }
+
+        var publicModelId = publicModelBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(publicModelId))
+        {
+            await ShowMessageAsync("请检查输入", "公开模型 ID 是必填项。", null);
+            return false;
+        }
+
+        if (RacePoolIdRules.IsUsedByAnother(
+                publicModelId,
+                snapshot.ExposedModels.Select(static model => (model.Id, model.PublicModelId)),
+                existing?.Id))
+        {
+            await ShowMessageAsync(
+                "公开模型 ID 已存在",
+                $"“{publicModelId}”已经被其他模型占用，请换一个公开模型 ID。",
+                null);
+            return false;
+        }
+
+        var selectedMembers = modelList.SelectedItems.Cast<ListViewItem>()
+            .Select(item => item.Tag as StoredProviderModel)
+            .Where(model => model is not null)
+            .Cast<StoredProviderModel>()
+            .ToArray();
+        if (selectedMembers.Length == 0)
+        {
+            await ShowMessageAsync("请至少选择一个参与模型", "竞争池必须至少有一个参与模型。", null);
+            return false;
+        }
+
+        var id = existing?.Id ?? "exposed-model-" + Guid.NewGuid().ToString("N");
+        var poolId = existing?.RacePoolId ?? "race-pool-" + Guid.NewGuid().ToString("N");
+        var sortOrder = existing?.SortOrder ?? snapshot.ExposedModels.Count * 10;
+        var storedMembers = selectedMembers
+            .Select((model, index) => new StoredRacePoolMember(
+                "race-pool-member-" + Guid.NewGuid().ToString("N"), poolId, model.Id, index, true))
+            .ToArray();
+        try
+        {
+            await _repository.UpsertRacePoolAsync(new StoredRacePool(poolId, publicModelId + "-pool", false, storedMembers));
+            await _repository.UpsertExposedModelAsync(new StoredExposedModel(
+                id, publicModelId, publicModelId, ExposedModelKind.Race.ToString(), null, null, true, sortOrder, poolId));
+        }
+        catch
+        {
+            // A new pool must not survive a failed exposed-model insert (for
+            // example, a duplicate public id). Existing pools remain intact.
+            if (existing is null)
+            {
+                try { await _repository.DeleteRacePoolAsync(poolId); }
+                catch { /* preserve the original validation/storage error */ }
+            }
+
+            throw;
+        }
+        return true;
+    }
+
+
+    private static StoredRacePool? GetPool(StoredGatewaySnapshot snapshot, string? poolId)
+        => string.IsNullOrWhiteSpace(poolId) ? null : snapshot.RacePools.FirstOrDefault(pool => pool.Id == poolId);
+
+    // ---------- Local API Key ----------
+
+    private async void GenerateLocalApiKeyButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var rawKey = _localApiKeyService.GenerateKey();
+            var keyId = "local-key-" + Guid.NewGuid().ToString("N");
+            var nameBox = new TextBox { Text = "Desktop Key", Header = "Key 名称" };
+            // 先命名再落库：名称在弹窗内可改，确认时若有变化则更新。
+            await _repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+                keyId,
+                nameBox.Text.Trim(),
+                _localApiKeyService.HashKey(rawKey),
+                true,
+                DateTime.UtcNow,
+                null,
+                _secretProtector.Protect(rawKey)));
+            // 会话内缓存用于避免重复解密；重启后从 DPAPI 密文按需恢复。
+            _rawKeysById[keyId] = rawKey;
+            await AfterSaveAsync();
+
+            // TextBlock 展示（ContentDialog 内只读 TextBox 有 Text 渲染 bug）。
+            var keyText = new TextBlock { Text = rawKey, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontFamily = new FontFamily("Consolas"), FontSize = 13 };
+            var copyButton = new Button { Content = "一键复制", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+            copyButton.Click += (_, _) =>
+            {
+                try
+                {
+                    var package = new DataPackage();
+                    package.SetText(rawKey);
+                    Clipboard.SetContent(package);
+                    copyButton.Content = "已复制 ✓";
+                }
+                catch (Exception)
+                {
+                    copyButton.Content = "Clipboard unavailable";
+                }
+            };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "请立即保存 Local API Key",
+                PrimaryButtonText = "我已保存",
+                DefaultButton = ContentDialogButton.Primary,
+                Content = new StackPanel
+                {
+                    Spacing = 8,
+                    Children =
+                    {
+                        nameBox,
+                        new TextBlock { Text = "Key 已用当前 Windows 用户 DPAPI 加密保存；重启应用后仍可在列表中显示或复制。请勿将 Key 分享给他人。", TextWrapping = TextWrapping.Wrap },
+                        keyText,
+                        copyButton
+                    }
+                }
+            };
+            var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.Primary)
+            {
+                var finalName = nameBox.Text.Trim();
+                if (finalName.Length > 0 && !string.Equals(finalName, "Desktop Key", StringComparison.Ordinal))
+                {
+                    // 名称变更时更新（Key 明文/哈希不变）。
+                    var snapshot = await _repository.LoadAsync();
+                    var stored = snapshot.LocalApiKeys.FirstOrDefault(item => item.Id == keyId);
+                    if (stored is not null)
+                    {
+                        await _repository.UpsertLocalApiKeyAsync(stored with { Name = finalName });
+                        await AfterSaveAsync();
+                    }
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能生成 Local API Key", "请检查本机数据目录后重试。", exception);
+        }
+    }
+
+    private void ApiKeyToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        // Key 卡片右侧开关（v0.8.2：原「停用/启用」按钮移除）。Tag 绑定卡片自身。
+        if (sender is not ToggleSwitch toggle || toggle.Tag is not LocalApiKeyCard cardAtEvent)
+        {
+            return;
+        }
+
+        var enabledAtEvent = toggle.IsOn;
+        // 延迟到下一帧（v0.8.5）：容器回收/重建时 Tag 可能尚未切换到新数据源；
+        // ReferenceEquals 失败（绑定切换）跳过写库。
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (toggle.Tag is not LocalApiKeyCard card || !ReferenceEquals(card, cardAtEvent))
+            {
+                return;
+            }
+
+            var enabled = toggle.IsOn;
+            // 幂等保护：初始化/容器回收绑定（Tag 与 IsOn 同源）时状态一致，跳过写库。
+            if (card.Source.Enabled == enabled)
+            {
+                card.ApplyEnabled(enabled);
+                return;
+            }
+
+            var key = card.Source;
+            try
+            {
+                // 只写库 + 同步内存快照 + 更新卡片视觉 + 热重载信号，不在此全量重建集合（陷阱 12）。
+                await _repository.UpsertLocalApiKeyAsync(key with { Enabled = enabled });
+                if (_snapshot is not null)
+                {
+                    _snapshot = _snapshot with
+                    {
+                        LocalApiKeys = _snapshot.LocalApiKeys
+                            .Select(item => item.Id == key.Id ? item with { Enabled = enabled } : item)
+                            .ToArray()
+                    };
+                }
+
+                card.ApplyEnabled(enabled);
+                RequestGatewayReload();
+            }
+            catch (Exception exception)
+            {
+                // 失败回拨开关；先摘除 Tag 让 Toggled 处理器早退，避免回拨重入。
+                toggle.Tag = null;
+                toggle.IsOn = !enabled;
+                toggle.Tag = card;
+                await ShowMessageAsync("未能更新 Key 状态", "状态未保存，请重试。", exception);
+            }
+        });
+    }
+
+    private async void ApiKeyDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredLocalApiKey key)
+        {
+            return;
+        }
+
+        if (!await ConfirmDeleteAsync($"删除 API Key“{key.Name}”？", "使用此 Key 的客户端将立即无法访问网关。"))
+        {
+            return;
+        }
+
+        try
+        {
+            await _repository.DeleteLocalApiKeyAsync(key.Id);
+            _rawKeysById.Remove(key.Id);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能删除 Key", "删除未完成，请重试。", exception);
+        }
+    }
+
+    private async void ApiKeyRename_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredLocalApiKey key)
+        {
+            return;
+        }
+
+        var nameBox = new TextBox { Text = key.Name, Header = "Key 名称", MaxLength = 64 };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "重命名 API Key",
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = "仅修改本地显示名称，Key 本身与哈希不变。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap }, nameBox } }
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        var newName = nameBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(newName))
+        {
+            await ShowMessageAsync("请检查输入", "Key 名称不能为空。", null);
+            return;
+        }
+
+        try
+        {
+            await _repository.UpsertLocalApiKeyAsync(key with { Name = newName });
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能重命名 Key", "名称未保存，请重试。", exception);
+        }
+    }
+
+    private bool TryGetRawLocalApiKey(StoredLocalApiKey key, out string rawKey)
+    {
+        if (_rawKeysById.TryGetValue(key.Id, out rawKey!))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(key.ProtectedRawKey))
+        {
+            rawKey = string.Empty;
+            return false;
+        }
+
+        try
+        {
+            rawKey = _secretProtector.Unprotect(key.ProtectedRawKey);
+            if (string.IsNullOrWhiteSpace(rawKey))
+            {
+                rawKey = string.Empty;
+                return false;
+            }
+
+            _rawKeysById[key.Id] = rawKey;
+            return true;
+        }
+        catch (CryptographicException)
+        {
+            rawKey = string.Empty;
+            return false;
+        }
+        catch (FormatException)
+        {
+            rawKey = string.Empty;
+            return false;
+        }
+    }
+
+    private async void ApiKeyShow_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredLocalApiKey key)
+        {
+            return;
+        }
+
+        if (!TryGetRawLocalApiKey(key, out var rawKey))
+        {
+            await ShowMessageAsync("无法显示 Key 明文",
+                "该 Key 没有可恢复的 DPAPI 密文，或当前 Windows 用户无法解密。请重新生成一个 Key。", null);
+            return;
+        }
+
+        var keyText = new TextBlock { Text = rawKey, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontFamily = new FontFamily("Consolas"), FontSize = 13 };
+        var copyButton = new Button { Content = "一键复制", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        copyButton.Click += (_, _) =>
+        {
+            try
+            {
+                var package = new DataPackage();
+                package.SetText(rawKey);
+                Clipboard.SetContent(package);
+                copyButton.Content = "已复制 ✓";
+            }
+            catch (Exception)
+            {
+                copyButton.Content = "Clipboard unavailable";
+            }
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"Local API Key：{key.Name}",
+            PrimaryButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = "明文仅在显示或复制时短暂进入进程内存；数据库保存的是 DPAPI 密文和哈希。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
+                    keyText,
+                    copyButton
+                }
+            }
+        };
+        await dialog.ShowAsync();
+    }
+
+    private async void ApiKeyCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredLocalApiKey key)
+        {
+            return;
+        }
+
+        if (!TryGetRawLocalApiKey(key, out var rawKey))
+        {
+            await ShowMessageAsync("无法复制 Key 明文",
+                "该 Key 没有可恢复的 DPAPI 密文，或当前 Windows 用户无法解密。请重新生成一个 Key。", null);
+            return;
+        }
+
+        try
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(rawKey);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+            if (sender is Button button)
+            {
+                button.Content = "已复制 ✓";
+            }
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("复制失败", "剪贴板暂时不可用。", exception);
+        }
+    }
+
+    // ---------- 设置 ----------
+
+    private async void DetailedLoggingSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingDetailedLogging)
+        {
+            return;
+        }
+
+        try
+        {
+            // 开关持久化到 app_settings，运行中的网关热重载后立即生效。
+            await _repository.SetAppSettingAsync("DetailedRequestLogging", DetailedLoggingSwitch.IsOn ? "true" : "false");
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存设置", "详细请求记录开关未保存，请重试。", exception);
+        }
+    }
+
+    private async void CloseToTraySwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingWindowSettings)
+        {
+            return;
+        }
+
+        try
+        {
+            await _repository.SetAppSettingAsync("CloseToTray", CloseToTraySwitch.IsOn ? "true" : "false");
+            App.CloseToTrayEnabled = CloseToTraySwitch.IsOn;
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存设置", "关闭行为设置未保存，请重试。", exception);
+        }
+    }
+
+    private async void AutoStartSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingWindowSettings)
+        {
+            return;
+        }
+
+        try
+        {
+            var requested = AutoStartSwitch.IsOn;
+            var previous = !requested;
+            if (!App.SetAutoStart(requested))
+            {
+                _updatingWindowSettings = true;
+                AutoStartSwitch.IsOn = previous;
+                _updatingWindowSettings = false;
+                await ShowMessageAsync("未能保存设置", "无法更新 Windows 开机自启动注册表项，请检查当前用户权限后重试。", null);
+                return;
+            }
+
+            try
+            {
+                await _repository.SetAppSettingAsync("AutoStart", requested ? "true" : "false");
+            }
+            catch
+            {
+                // Keep the registry and the persisted UI setting consistent if the database write fails.
+                App.SetAutoStart(previous);
+                throw;
+            }
+        }
+        catch (Exception exception)
+        {
+            _updatingWindowSettings = true;
+            AutoStartSwitch.IsOn = !AutoStartSwitch.IsOn;
+            _updatingWindowSettings = false;
+            await ShowMessageAsync("未能保存设置", "开机自启动设置未保存，请重试。", exception);
+        }
+    }
+
+    // ---------- 搜索中转管理与测试 ----------
+
+    private void CopySearchEndpointButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var port = ((App)Application.Current).GatewayPort;
+            var searchUrl = GatewayHost.BuildListenUrl(port) + "/v1/search";
+            var package = new DataPackage();
+            package.SetText(searchUrl);
+            Clipboard.SetContent(package);
+            CopyApiBaseUrlButtonFeedback(sender as Button);
+        }
+        catch (Exception exception)
+        {
+            _ = ShowMessageAsync("复制失败", "搜索接口地址暂时无法复制，请重试。", exception);
+        }
+    }
+
+    private async void SearchProxySwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingSearchProxySwitch)
+        {
+            return;
+        }
+
+        try
+        {
+            var enabled = SearchProxySwitch.IsOn;
+            await _repository.SetAppSettingAsync("Search.Enabled", enabled ? "true" : "false");
+            RequestGatewayReload();
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("保存失败", "无法更新搜索中转开关状态: " + ex.Message, ex);
+        }
+    }
+
+    private async void SearchStrategyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingSearchStrategy)
+        {
+            return;
+        }
+
+        try
+        {
+            var tag = (SearchStrategyComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "PriorityFailover";
+            await _repository.SetAppSettingAsync("Search.Strategy", tag);
+            RequestGatewayReload();
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("保存失败", "无法更新搜索调度策略: " + ex.Message, ex);
+        }
+    }
+
+    private void SearchProviderSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch toggle || toggle.Tag is not SearchProviderCard cardAtEvent)
+        {
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (toggle.Tag is not SearchProviderCard card || !ReferenceEquals(card, cardAtEvent))
+            {
+                return;
+            }
+
+            var enabled = toggle.IsOn;
+            if (card.IsEnabled == enabled)
+            {
+                return;
+            }
+
+            try
+            {
+                var updated = card.Source with { Enabled = enabled };
+                await _repository.UpsertSearchProviderAsync(updated);
+                card.ApplyEnabled(enabled);
+                RequestGatewayReload();
+            }
+            catch (Exception ex)
+            {
+                toggle.Tag = null;
+                toggle.IsOn = !enabled;
+                toggle.Tag = card;
+                card.ApplyEnabled(!enabled);
+                await ShowMessageAsync("更新状态失败", "未能更新搜索源启用状态: " + ex.Message, ex);
+            }
+        });
+    }
+
+    private async void AddSearchProviderButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ShowSearchProviderEditDialogAsync(null);
+    }
+
+    private async void EditSearchProviderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: StoredSearchProvider sp })
+        {
+            await ShowSearchProviderEditDialogAsync(sp);
+        }
+    }
+
+    private async void DeleteSearchProviderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: StoredSearchProvider sp })
+        {
+            return;
+        }
+
+        var confirmDialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "删除搜索源",
+            Content = $"确定要删除搜索源「{sp.Name}」吗？",
+            PrimaryButtonText = "删除",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+
+        if (await confirmDialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            try
+            {
+                await _repository.DeleteSearchProviderAsync(sp.Id);
+                var card = _searchProviderCards.FirstOrDefault(c => c.Id == sp.Id);
+                if (card is not null)
+                {
+                    _searchProviderCards.Remove(card);
+                }
+                RequestGatewayReload();
+            }
+            catch (Exception ex)
+            {
+                await ShowMessageAsync("删除失败", "删除搜索源失败: " + ex.Message, ex);
+            }
+        }
+    }
+
+    private async void TestSearchProviderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: StoredSearchProvider sp })
+        {
+            return;
+        }
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"测试搜索源连接性 - {sp.Name}",
+            Content = new ProgressRing { IsActive = true, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 20, 0, 20) },
+            CloseButtonText = "取消"
+        };
+
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var testTask = Task.Run(async () =>
+        {
+            try
+            {
+                string? apiKey = null;
+                if (!string.IsNullOrWhiteSpace(sp.ProtectedApiKey))
+                {
+                    apiKey = _secretProtector.Unprotect(sp.ProtectedApiKey);
+                }
+
+                var adapter = LLMGateway.Providers.Search.SearchAdapterFactory.Create(
+                    new LLMGateway.Core.Search.SearchProviderConfig(
+                        sp.Id, sp.Name,
+                        Enum.TryParse<LLMGateway.Core.Search.SearchProviderKind>(sp.Kind, out var k) ? k : LLMGateway.Core.Search.SearchProviderKind.CustomHttp,
+                        sp.EndpointUrl,
+                        CustomJsonConfig: sp.CustomJsonConfig),
+                    apiKey,
+                    new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
+
+                var res = await adapter.SearchAsync(new LLMGateway.Core.Search.SearchQuery("ping", MaxResults: 1), cts.Token);
+                return (Success: true, Message: $"测试成功！耗时: {res.ElapsedMilliseconds}ms，返回结果: {res.Results.Count} 条");
+            }
+            catch (Exception ex)
+            {
+                return (Success: false, Message: $"测试失败: {ex.Message}");
+            }
+        });
+
+        _ = dialog.ShowAsync();
+        var result = await testTask;
+        dialog.Hide();
+
+        await ShowMessageAsync(result.Success ? "连接成功" : "连接失败", result.Message, null);
+    }
+
+    private async void ViewSearchMcpConfigButton_Click(object sender, RoutedEventArgs e)
+    {
+        var rawKey = await PickLocalApiKeyAsync();
+        if (string.IsNullOrWhiteSpace(rawKey))
+        {
+            return;
+        }
+
+        var listenPort = ((App)Application.Current).GatewayPort;
+        var mcpUrl = GatewayHost.BuildMcpEndpointUrl(listenPort);
+
+        var configObj = new Dictionary<string, object>
+        {
+            ["mcpServers"] = new Dictionary<string, object>
+            {
+                ["llm-gateway-search"] = new Dictionary<string, object>
+                {
+                    ["url"] = mcpUrl,
+                    ["headers"] = new Dictionary<string, string>
+                    {
+                        ["Authorization"] = $"Bearer {rawKey}"
+                    }
+                }
+            }
+        };
+
+        var json = JsonSerializer.Serialize(configObj, new JsonSerializerOptions { WriteIndented = true });
+        var textBlock = new TextBlock
+        {
+            Text = json,
+            TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 12,
+            LineHeight = 18
+        };
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "MCP 搜索工具配置（/mcp -> web_search）",
+            PrimaryButtonText = "复制",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer { MaxHeight = 420, Content = textBlock }
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(json);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        }
+    }
+
+    private async void SearchTestButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ExecuteSearchTestAsync();
+    }
+
+    private async void SearchTestQueryBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Enter)
+        {
+            await ExecuteSearchTestAsync();
+        }
+    }
+
+    private async Task ExecuteSearchTestAsync()
+    {
+        var query = SearchTestQueryBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            SearchTestStatusText.Text = "请输入搜索关键词。";
+            return;
+        }
+
+        SearchTestButton.IsEnabled = false;
+        SearchTestStatusText.Text = "正在执行多源聚合搜索测试…";
+        SearchTestResultBorder.Visibility = Visibility.Collapsed;
+
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var listenPort = ((App)Application.Current).GatewayPort;
+            var searchUrl = GatewayHost.BuildListenUrl(listenPort) + "/v1/search";
+
+            string? effectiveKey = null;
+            if (_snapshot?.LocalApiKeys is { Count: > 0 } keys)
+            {
+                foreach (var k in keys.Where(k => k.Enabled))
+                {
+                    if (!string.IsNullOrWhiteSpace(k.ProtectedRawKey))
+                    {
+                        try { effectiveKey = _secretProtector.Unprotect(k.ProtectedRawKey); break; } catch { }
+                    }
+                }
+            }
+
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            var req = new HttpRequestMessage(HttpMethod.Post, searchUrl)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(new { query = query, max_results = 5 }),
+                    Encoding.UTF8,
+                    new MediaTypeHeaderValue("application/json"))
+            };
+            if (!string.IsNullOrWhiteSpace(effectiveKey))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", effectiveKey);
+            }
+
+            var resp = await http.SendAsync(req);
+            var body = await resp.Content.ReadAsStringAsync();
+            sw.Stop();
+
+            if (resp.IsSuccessStatusCode)
+            {
+                SearchTestStatusText.Text = $"✓ 搜索成功！耗时: {sw.ElapsedMilliseconds}ms (HTTP {(int)resp.StatusCode})";
+                SearchTestResultText.Text = FormatJson(body);
+            }
+            else
+            {
+                SearchTestStatusText.Text = $"✗ 搜索失败 (HTTP {(int)resp.StatusCode}): {body}";
+                SearchTestResultText.Text = body;
+            }
+            SearchTestResultBorder.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            SearchTestStatusText.Text = $"✗ 请求异常: {ex.Message}";
+            SearchTestResultText.Text = ex.ToString();
+            SearchTestResultBorder.Visibility = Visibility.Visible;
+        }
+        finally
+        {
+            SearchTestButton.IsEnabled = true;
+        }
+    }
+
+    private static string FormatJson(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return JsonSerializer.Serialize(doc.RootElement, new JsonSerializerOptions { WriteIndented = true });
+        }
+        catch
+        {
+            return json;
+        }
+    }
+
+    private async Task ShowSearchProviderEditDialogAsync(StoredSearchProvider? existing)
+    {
+        var isNew = existing is null;
+        var nameBox = new TextBox { Header = "搜索源显示名称", Text = existing?.Name ?? "", PlaceholderText = "例如：百炼免费 WebSearch" };
+        var kindCombo = new ComboBox { Header = "上游类型", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var kinds = new[] { "Tavily", "Bailian", "Metaso", "Serper", "Brave", "SearXNG", "CustomHttp", "Mcp" };
+        var kindLabels = new[] { "Tavily Search API", "阿里云百炼 WebSearch", "秘塔 AI 搜索", "Serper (Google Search)", "Brave Search API", "SearXNG 自建引擎", "通用自定义 HTTP API", "外部 MCP 搜索服务" };
+        for (var i = 0; i < kinds.Length; i++)
+        {
+            kindCombo.Items.Add(new ComboBoxItem { Content = kindLabels[i], Tag = kinds[i] });
+        }
+        kindCombo.SelectedIndex = existing is not null ? Array.IndexOf(kinds, existing.Kind) : 0;
+        if (kindCombo.SelectedIndex < 0) kindCombo.SelectedIndex = 0;
+
+        var urlBox = new TextBox { Header = "请求接口 URL", Text = existing?.EndpointUrl ?? "https://api.tavily.com/search" };
+        kindCombo.SelectionChanged += (s, e) =>
+        {
+            var selectedKind = (kindCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+            urlBox.Text = selectedKind switch
+            {
+                "Tavily" => "https://api.tavily.com/search",
+                "Bailian" => "https://dashscope.aliyuncs.com/api/v1/apps/web-search/completion",
+                "Metaso" => "https://metaso.cn/api/v1/search",
+                "Serper" => "https://google.serper.dev/search",
+                "Brave" => "https://api.search.brave.com/res/v1/web/search",
+                "SearXNG" => "http://127.0.0.1:8080/search",
+                "Mcp" => "http://127.0.0.1:3000/mcp",
+                _ => urlBox.Text
+            };
+        };
+
+        string initialKey = string.Empty;
+        if (existing is not null && !string.IsNullOrWhiteSpace(existing.ProtectedApiKey))
+        {
+            try
+            {
+                initialKey = _secretProtector.Unprotect(existing.ProtectedApiKey);
+            }
+            catch
+            {
+                initialKey = string.Empty;
+            }
+        }
+
+        var keyBox = new PasswordBox
+        {
+            Header = "API Key / Token",
+            Password = initialKey,
+            PlaceholderText = isNew ? "输入上游 API Key / Token" : "留空则无鉴权",
+            PasswordRevealMode = PasswordRevealMode.Hidden,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+
+        var keyToggleBtn = new Button
+        {
+            Content = "显示",
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 1)
+        };
+        keyToggleBtn.Click += (s, e) =>
+        {
+            if (keyBox.PasswordRevealMode == PasswordRevealMode.Visible)
+            {
+                keyBox.PasswordRevealMode = PasswordRevealMode.Hidden;
+                keyToggleBtn.Content = "显示";
+            }
+            else
+            {
+                keyBox.PasswordRevealMode = PasswordRevealMode.Visible;
+                keyToggleBtn.Content = "隐藏";
+            }
+        };
+
+        var keyGrid = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto }
+            },
+            ColumnSpacing = 8
+        };
+        keyGrid.Children.Add(keyBox);
+        keyGrid.Children.Add(keyToggleBtn);
+        Grid.SetColumn(keyBox, 0);
+        Grid.SetColumn(keyToggleBtn, 1);
+
+        var priorityBox = new TextBox { Header = "优先级 (数字越小越优先，默认 1)", Text = (existing?.Priority ?? 1).ToString() };
+        var weightBox = new TextBox { Header = "权重 (用于权重比例分配，默认 1)", Text = (existing?.Weight ?? 1).ToString() };
+        var dailyLimitBox = new TextBox { Header = "每日调用上限 (次，留空不限制)", Text = existing?.DailyLimit?.ToString() ?? "" };
+        var monthlyLimitBox = new TextBox { Header = "每月调用上限 (次，留空不限制)", Text = existing?.MonthlyLimit?.ToString() ?? "" };
+        var costBox = new TextBox { Header = "单次预估费用 (¥/次，留空或 0 为免费/包月)", Text = existing?.CostPerSearch?.ToString("G") ?? "" };
+        var customConfigBox = new TextBox { Header = "自定义配置 JSON (可选)", Text = existing?.CustomJsonConfig ?? "", PlaceholderText = "例如 MCP 工具名: {\"toolName\": \"web_search\"}" };
+
+        var panel = new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                nameBox,
+                kindCombo,
+                urlBox,
+                keyGrid,
+                new Grid
+                {
+                    ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) } },
+                    ColumnSpacing = 8,
+                    Children = { priorityBox, weightBox }
+                },
+                new Grid
+                {
+                    ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) } },
+                    ColumnSpacing = 8,
+                    Children = { dailyLimitBox, monthlyLimitBox }
+                },
+                costBox,
+                customConfigBox
+            }
+        };
+
+        Grid.SetColumn(priorityBox, 0);
+        Grid.SetColumn(weightBox, 1);
+        Grid.SetColumn(dailyLimitBox, 0);
+        Grid.SetColumn(monthlyLimitBox, 1);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = isNew ? "添加搜索源" : "编辑搜索源",
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer { MaxHeight = 520, Content = panel }
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var name = nameBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                await ShowMessageAsync("保存失败", "搜索源名称不能为空。", null);
+                return;
+            }
+
+            var kind = (kindCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "CustomHttp";
+            var url = urlBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                await ShowMessageAsync("保存失败", "接口 URL 不能为空。", null);
+                return;
+            }
+
+            string protectedKey;
+            if (!string.IsNullOrWhiteSpace(keyBox.Password))
+            {
+                protectedKey = _secretProtector.Protect(keyBox.Password.Trim());
+            }
+            else
+            {
+                protectedKey = _secretProtector.Protect(string.Empty);
+            }
+
+            int.TryParse(priorityBox.Text.Trim(), out var priority);
+            if (priority <= 0) priority = 1;
+            int.TryParse(weightBox.Text.Trim(), out var weight);
+            if (weight <= 0) weight = 1;
+
+            int? dailyLimit = int.TryParse(dailyLimitBox.Text.Trim(), out var dl) && dl > 0 ? dl : null;
+            int? monthlyLimit = int.TryParse(monthlyLimitBox.Text.Trim(), out var ml) && ml > 0 ? ml : null;
+            decimal? cost = decimal.TryParse(costBox.Text.Trim(), out var c) && c >= 0 ? c : null;
+            var customConfig = string.IsNullOrWhiteSpace(customConfigBox.Text) ? null : customConfigBox.Text.Trim();
+
+            var id = existing?.Id ?? ("search_" + Guid.NewGuid().ToString("N")[..8]);
+            var provider = new StoredSearchProvider(
+                id,
+                name,
+                kind,
+                url,
+                protectedKey,
+                priority,
+                weight,
+                cost,
+                dailyLimit,
+                monthlyLimit,
+                null,
+                null,
+                customConfig,
+                existing?.Enabled ?? true,
+                existing?.SortOrder ?? (_searchProviderCards.Count * 10));
+
+            try
+            {
+                await _repository.UpsertSearchProviderAsync(provider);
+                await ReloadAsync();
+                RequestGatewayReload();
+            }
+            catch (Exception ex)
+            {
+                await ShowMessageAsync("保存失败", "未能保存搜索源配置: " + ex.Message, ex);
+            }
+        }
+    }
+
+    // ---------- 辅助 ----------
+
+    private async Task<string[]> FetchProviderModelsAsync(StoredProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
+        var baseUrl = provider.BaseUrl.TrimEnd('/');
+        var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+            ? new[] { baseUrl + "/models" }
+            : new[] { baseUrl + "/models", baseUrl + "/v1/models" };
+        HttpResponseMessage? response = null;
+        foreach (var candidate in candidates)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, candidate);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                break;
+            }
+
+            response.Dispose();
+            response = null;
+        }
+
+        if (response is null || !response.IsSuccessStatusCode)
+        {
+            var detail = response is null ? "请求失败" : $"HTTP {(int)response.StatusCode}（{response.ReasonPhrase}）";
+            throw new InvalidOperationException($"供应商返回 {detail}。请确认 Base URL 与 API Key 有效，且供应商提供 OpenAI 兼容的 /models 接口。");
+        }
+
+        using (response)
+        {
+            var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using var document = JsonDocument.Parse(json);
+            if (!document.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            return data.EnumerateArray()
+                .Select(static element => element.TryGetProperty("id", out var id) ? id.GetString() : null)
+                .Where(static id => !string.IsNullOrWhiteSpace(id))
+                .Select(static id => id!)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(static id => id, StringComparer.Ordinal)
+                .ToArray();
+        }
+    }
+
+    private static Provider ToDomain(StoredProvider provider)
+        => new(provider.Id, provider.Name, provider.BaseUrl, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds);
+
+    private static ProviderModel ToDomain(StoredProviderModel model)
+    {
+        var (policy, defaultEffort) = GatewayConfigurationJson.DeserializeReasoningHandling(model.ReasoningHandlingJson);
+        return new ProviderModel(
+            model.Id,
+            model.ProviderId,
+            model.UpstreamModelId,
+            GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson),
+            model.Enabled,
+            model.DisplayName,
+            GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? ModelPricePresets.TryGet(model.UpstreamModelId),
+            model.PublicModelId,
+            GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson),
+            policy,
+            defaultEffort);
+    }
+
+    private static string StatusText(TestStatus status)
+        => status switch
+        {
+            TestStatus.Passed => "通过",
+            // 用户要求合并展示：不确定与失败统一显示「未通过」（v0.8.5）；内部状态仍区分。
+            TestStatus.Failed => "未通过",
+            TestStatus.Inconclusive => "未通过",
+            _ => "未测试"
+        };
+
+    private async Task AfterSaveAsync()
+    {
+        await ReloadAsync();
+        RequestGatewayReload();
+    }
+
+    private void RequestGatewayReload()
+    {
+        // 通知运行中的网关热重载（同进程信号文件机制）。
+        try
+        {
+            var dataDirectories = _dataDirectories;
+            File.WriteAllText(dataDirectories.GetFilePath("reload.requested"), DateTimeOffset.UtcNow.ToString("O"));
+        }
+        catch
+        {
+            // 信号失败不阻塞保存；下次启动会重新加载。
+        }
+    }
+
+    private async Task<bool> ConfirmDeleteAsync(string title, string detail)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = title,
+            PrimaryButtonText = "删除",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap }
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private async Task ShowMessageAsync(string title, string message, Exception? exception)
+    {
+        var detail = exception is null ? message : message + "\n\n" + exception.Message;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = title,
+            CloseButtonText = "关闭",
+            Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap }
+        };
+        await dialog.ShowAsync();
+    }
+
+    // ---------- 能力与价格编辑器 ----------
+
+    private static readonly (Capability Capability, string Label)[] CapabilityLabels =
+    [
+        (Capability.TextGeneration, "文本"),
+        (Capability.Streaming, "流式"),
+        (Capability.Reasoning, "推理"),
+        (Capability.ToolCalling, "工具调用"),
+        (Capability.Vision, "视觉（图片输入）"),
+        (Capability.Video, "视频输入"),
+        (Capability.StructuredOutput, "结构化输出")
+    ];
+
+    private static StackPanel BuildCapabilityEditor(StoredProviderModel model)
+    {
+        var profile = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
+        var panel = new StackPanel { Spacing = 4 };
+        foreach (var (capability, label) in CapabilityLabels)
+        {
+            var combo = new ComboBox
+            {
+                Header = label,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Tag = capability,
+                SelectedIndex = profile.GetState(capability) switch
+                {
+                    CapabilityState.Supported => 1,
+                    CapabilityState.Unsupported => 2,
+                    _ => 0
+                }
+            };
+            combo.Items.Add("未知");
+            combo.Items.Add("支持");
+            combo.Items.Add("不支持");
+            panel.Children.Add(combo);
+        }
+
+        return panel;
+    }
+
+    private static CapabilityProfile ReadCapabilityEditor(Panel panel)
+    {
+        var states = new Dictionary<Capability, CapabilityState>();
+        foreach (var child in panel.Children)
+        {
+            if (child is ComboBox { Tag: Capability capability } combo)
+            {
+                states[capability] = combo.SelectedIndex switch
+                {
+                    1 => CapabilityState.Supported,
+                    2 => CapabilityState.Unsupported,
+                    _ => CapabilityState.Unknown
+                };
+            }
+        }
+
+        return new CapabilityProfile(states);
+    }
+
+    private static StackPanel BuildPricingEditor(StoredProviderModel model)
+    {
+        var pricing = GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? ModelPricePresets.TryGet(model.UpstreamModelId);
+        var panel = new StackPanel { Spacing = 4 };
+        var inputBox = new NumberBox { Header = "Input Price（/1M）", Minimum = 0, Value = pricing?.InputPerMillionTokens is { } v ? (double)v : double.NaN };
+        var cachedBox = new NumberBox { Header = "Cached Input Price（/1M）", Minimum = 0, Value = pricing?.CachedReadPerMillionTokens is { } c ? (double)c : double.NaN };
+        var outputBox = new NumberBox { Header = "Output Price（/1M）", Minimum = 0, Value = pricing?.OutputPerMillionTokens is { } o ? (double)o : double.NaN };
+        // 货币固定 RMB / USD 两档，默认 RMB（v0.8.1：由文本框改为下拉，删除 Cache Write 价格字段）。
+        var currencyCombo = new ComboBox { Header = "货币", HorizontalAlignment = HorizontalAlignment.Stretch };
+        currencyCombo.Items.Add("RMB");
+        currencyCombo.Items.Add("USD");
+        currencyCombo.SelectedIndex = string.Equals(pricing?.Currency, "USD", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        foreach (var box in new[] { inputBox, cachedBox, outputBox })
+        {
+            box.SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact;
+            box.ValueChanged += (_, _) => { if (box.Value < 0) box.Value = double.NaN; };
+        }
+
+        panel.Children.Add(inputBox);
+        panel.Children.Add(cachedBox);
+        panel.Children.Add(outputBox);
+        panel.Children.Add(currencyCombo);
+        return panel;
+    }
+
+    private static ProviderModelPricing? ReadPricingEditor(Panel panel)
+    {
+        decimal?[] values = new decimal?[3];
+        var index = 0;
+        string? currency = null;
+        foreach (var child in panel.Children)
+        {
+            if (child is NumberBox { Header: { } header } box)
+            {
+                values[index++] = double.IsNaN(box.Value) ? null : (decimal)box.Value;
+            }
+            else if (child is ComboBox { Header: "货币" } currencyCombo)
+            {
+                currency = currencyCombo.SelectedIndex == 1 ? "USD" : "RMB";
+            }
+        }
+
+        if (values.All(static value => value is null))
+        {
+            return null;
+        }
+
+        // Cache Write 价格字段已从 UI 移除，始终保存 null（未知不伪造 0）。
+        return new ProviderModelPricing(values[0], values[1], null, values[2], currency);
+    }
+
+    private static DataTemplate BuildRaceMemberTemplate()
+    {
+        const string templateXaml = """
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Detail}" FontSize="11" Opacity="0.7" />
+                    </StackPanel>
+                    <CheckBox Grid.Column="1" Content="启用" IsChecked="{Binding IsEnabled, Mode=TwoWay}" VerticalAlignment="Center" />
+                </Grid>
+            </DataTemplate>
+            """;
+        return (DataTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(templateXaml);
+    }
+}
+
+// ---------- 卡片模型 ----------
+
+public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
+{
+    private StoredProvider _source;
+
+    public ProviderCard(StoredProvider source)
+    {
+        _source = source;
+    }
+
+    public StoredProvider Source => _source;
+    public string Name => _source.Name;
+    public string BaseUrl => _source.BaseUrl;
+    public string DetailText => $"测试并发 {_source.TestConcurrency}" + (_source.TimeoutSeconds is { } timeout ? $" · 超时 {timeout} 秒" : "");
+    public string StateText => _source.Enabled ? "已启用" : "已停用";
+    public string ToggleText => _source.Enabled ? "停用" : "启用";
+    public Brush CardBackground => _source.Enabled
+        ? (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
+        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 92, 26, 26));
+    public Brush StateBrush => _source.Enabled
+        ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 96, 190, 120))
+        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 128, 128));
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>开关切换后更新状态并通知视觉绑定（卡片变红/恢复），不重建集合。</summary>
+    public void ApplyEnabled(bool enabled)
+    {
+        _source = _source with { Enabled = enabled };
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateBrush)));
+    }
+}
+
+public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyChanged
+{
+    private readonly string _providerName;
+    private StoredProviderModel _source;
+
+    public ProviderModelCard(StoredProviderModel source, string providerName)
+    {
+        _source = source;
+        _providerName = providerName;
+    }
+
+    public StoredProviderModel Source => _source;
+    public string DisplayName => _source.DisplayName;
+    public string PublicModelId => "〔" + (string.IsNullOrWhiteSpace(_source.PublicModelId) ? _source.UpstreamModelId : _source.PublicModelId) + "〕";
+    public string DetailText => _providerName + " · " + _source.UpstreamModelId;
+    public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
+        ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"
+        : "架构：暂无内置资料";
+    public string PriceText => (GatewayConfigurationJson.DeserializePricing(_source.PricingJson) ?? ModelPricePresets.TryGet(_source.UpstreamModelId)) is { } price
+        ? $"内置价格：输入 {price.InputPerMillionTokens?.ToString() ?? "未知"} / 缓存 {price.CachedReadPerMillionTokens?.ToString() ?? "未知"} / 输出 {price.OutputPerMillionTokens?.ToString() ?? "未知"} {price.Currency ?? ""} / 1M"
+        : "内置价格：未知";
+    public string StateText => _source.Enabled ? "已启用" : "已停用";
+    public string ToggleText => _source.Enabled ? "停用" : "启用";
+    public Brush CardBackground => _source.Enabled
+        ? (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
+        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 92, 26, 26));
+    public Brush StateBrush => _source.Enabled
+        ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 96, 190, 120))
+        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 128, 128));
+    public string TestSummaryText
+    {
+        get
+        {
+            var results = GatewayConfigurationJson.DeserializeTestResults(_source.TestResultsJson);
+            if (results.Count == 0)
+            {
+                return "测试：未测试";
+            }
+
+            var parts = results.OrderBy(pair => pair.Key)
+                .Select(pair => $"{pair.Key}:{pair.Value.Status switch { TestStatus.Passed => "✓", TestStatus.Failed => "✗", TestStatus.Inconclusive => "?", _ => "–" }}");
+            return "测试：" + string.Join(" ", parts);
+        }
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>开关切换后更新状态并通知视觉绑定（卡片变红/恢复），不重建集合。</summary>
+    public void ApplyEnabled(bool enabled)
+    {
+        _source = _source with { Enabled = enabled };
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateBrush)));
+    }
+}
+
+public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
+{
+    private StoredExposedModel _exposed;
+    private readonly StoredRacePool _pool;
+    private readonly IReadOnlyDictionary<string, string> _modelNamesById;
+    private readonly StoredRacePoolMember? _member;
+    private int _displayPriority;
+
+    public RacePoolCard(StoredExposedModel exposed, StoredRacePool pool, IReadOnlyDictionary<string, string> modelNamesById, StoredRacePoolMember? member = null)
+    {
+        _exposed = exposed;
+        _pool = pool;
+        _modelNamesById = modelNamesById;
+        _member = member;
+        _displayPriority = member?.Priority ?? 0;
+    }
+
+    public StoredExposedModel Source => _exposed;
+    public string PoolId => _pool.Id;
+    public StoredRacePoolMember? Member => _member;
+    public string PublicModelId => _exposed.PublicModelId;
+    public bool IsEnabled => _exposed.Enabled;
+    public string MemberText => _member is null
+        ? "池内暂无模型"
+        : $"优先级 {_displayPriority + 1} · {(_member.IsEnabled ? "已启用" : "已停用")}";
+    public string StateText => _exposed.Enabled ? "已启用" : "已停用";
+    public string DetailText => _member is null
+        ? "（池内暂无模型）"
+        : _modelNamesById.GetValueOrDefault(_member.ProviderModelId, "（已删除的模型）");
+
+    public Microsoft.UI.Xaml.Media.Brush CardBackground => _exposed.Enabled
+        ? (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
+        : new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 92, 26, 26));
+
+    public void ApplyEnabled(bool enabled)
+    {
+        _exposed = _exposed with { Enabled = enabled };
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabled)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
+    }
+
+    public void UpdatePriority(int priority)
+    {
+        if (_displayPriority == priority)
+        {
+            return;
+        }
+
+        _displayPriority = priority;
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(MemberText)));
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+}
+
+public sealed class LocalApiKeyCard : System.ComponentModel.INotifyPropertyChanged
+{
+    private StoredLocalApiKey _source;
+
+    public LocalApiKeyCard(StoredLocalApiKey source)
+    {
+        _source = source;
+    }
+
+    public StoredLocalApiKey Source => _source;
+    public string Name => _source.Name;
+    public bool IsEnabled => _source.Enabled;
+    public string KeyHashPrefix => "sk-local-" + (_source.KeyHash.Length > 12 ? _source.KeyHash[..12] : _source.KeyHash);
+    public string DetailText => "创建 " + _source.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") +
+                                (_source.LastUsedAtUtc is { } last ? " · 最近使用 " + last.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : " · 未使用") +
+                                " · " + (_source.Enabled ? "已启用" : "已停用");
+
+    /// <summary>开关切换后更新状态并通知视觉绑定（不重建集合）。</summary>
+    public void ApplyEnabled(bool enabled)
+    {
+        _source = _source with { Enabled = enabled };
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabled)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(DetailText)));
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+}
+
+public sealed class RequestLogEntry(UsageRecord record, StoredGatewaySnapshot? snapshot)
+{
+    private static readonly Dictionary<string, string> ProviderNames = new(StringComparer.OrdinalIgnoreCase);
+
+public string TimeText => record.StartedAt.ToLocalTime().ToString("HH:mm:ss");
+    public string StatusText => record.FinalStatusCode switch
+    {
+        >= 200 and < 300 => $"✓{record.FinalStatusCode}",
+        499 => "✓取消",
+        _ => $"✗{record.FinalStatusCode}"
+    };
+    public string ModelText => record.PublicModelId;
+
+    /// <summary>用量与耗时明细（缓存·输入·输出·TTFT·耗时·流式），首页卡片第二行使用。</summary>
+    public string UsageText => string.Join(" · ", BuildDetailParts());
+
+/// <summary>从缓存开始的用量段：缓存·输入(非缓存)·输出·TTFT·耗时·流式。未知段整段跳过。</summary>
+private IEnumerable<string> BuildDetailParts()
+    {
+        var winner = record.Attempts.FirstOrDefault(static attempt => attempt.IsWinner) ?? record.Attempts.FirstOrDefault();
+        if (winner is null)
+        {
+            var fallbackParts = new List<string> { "无上游尝试" };
+            if (record.DurationMilliseconds is { } noWinnerDuration)
+            {
+                fallbackParts.Add(DisplayFormatters.FormatDurationMilliseconds(noWinnerDuration, 1));
+            }
+
+            return fallbackParts;
+        }
+
+        var parts = new List<string>();
+        if (winner.Tokens.CachedReadTokens is { } cachedRead)
+        {
+            parts.Add($"缓存 {DisplayFormatters.FormatTokens(cachedRead)}");
+        }
+
+        if (winner.Tokens.InputTokens is { } input)
+        {
+            // OpenAI 风格 prompt_tokens 包含 cached_tokens：输入只显示非缓存命中部分。
+            var freshInput = winner.Tokens.CachedReadTokens is { } cached ? Math.Max(0, input - cached) : input;
+            parts.Add($"输入 {DisplayFormatters.FormatTokens(freshInput)}");
+        }
+
+        if (winner.Tokens.OutputTokens is { } output)
+        {
+            parts.Add($"输出 {DisplayFormatters.FormatTokens(output)}");
+        }
+
+        if (winner.TimeToFirstMeaningfulOutputMilliseconds is { } ttft)
+        {
+            parts.Add($"TTFT {DisplayFormatters.FormatDurationMilliseconds(ttft, 1)}");
+        }
+
+        if (record.DurationMilliseconds is { } duration)
+        {
+            parts.Add(DisplayFormatters.FormatDurationMilliseconds(duration, 1));
+        }
+
+        parts.Add(record.IsStreaming ? "流式" : "非流式");
+        return parts;
+    }
+    public string CostText
+    {
+        get
+        {
+            var cost = UsageCostConversion.SumToReportingCny(record.Attempts);
+            if (cost is { } value)
+            {
+                return DisplayFormatters.FormatCost(value, 2);
+            }
+
+            // 失败请求（上游 4xx/5xx）没有 usage，成本无从计算——与「已标价但缺数据」区分开。
+            var succeeded = record.FinalStatusCode is >= 200 and < 300;
+            return succeeded ? "成本未知" : "失败";
+        }
+    }
+
+    /// <summary>失败请求整卡淡红底（15% 语义红，深浅主题下都可辨识）。</summary>
+    public Microsoft.UI.Xaml.Media.Brush CardBackground
+    {
+        get
+        {
+            if (record.FinalStatusCode is >= 200 and < 300)
+            {
+                return (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+            }
+
+            return new Microsoft.UI.Xaml.Media.SolidColorBrush(new Windows.UI.Color { A = 0x26, R = 0xC4, G = 0x2B, B = 0x1C });
+        }
+    }
+}
+
+public sealed class UsageGroupRow(UsageGroup group)
+{
+    public string Key { get; } = group.Key;
+    public string RequestText => $"{group.Summary.RequestCount} 请求 · 成功 {group.Summary.SuccessfulRequestCount}";
+    public string TokenText => $"输入 {DisplayFormatters.FormatTokens(group.Summary.InputTokens, 1)} · 输出 {DisplayFormatters.FormatTokens(group.Summary.OutputTokens, 1)}";
+    public string CostText => DisplayFormatters.FormatCost(group.Summary.EstimatedCost, 1);
+}
+
+public sealed class RaceStatRow(string modelText, int participation, int wins, double winRate, double? averageWinnerTtft, decimal? totalCost)
+{
+    public string ModelText { get; } = modelText;
+    public string ParticipationText => $"参与 {participation} · 获胜 {wins}";
+    public string WinRateText => $"胜率 {winRate:P1}" + (averageWinnerTtft is { } ttft ? $" · 平均 TTFT {DisplayFormatters.FormatDurationMilliseconds(ttft, 1)}" : "");
+    public string CostText => totalCost is { } cost ? $"成本 {DisplayFormatters.FormatCost(cost, 1)}" : "成本未知";
+}
+
+public sealed class RaceMemberRow(StoredProviderModel model, bool isEnabled) : System.ComponentModel.INotifyPropertyChanged
+{
+    private bool _isEnabled = isEnabled;
+
+    public StoredProviderModel Model { get; } = model;
+    public string DisplayName => Model.DisplayName;
+    public string Detail => Model.ProviderId + " · " + Model.UpstreamModelId;
+
+    public bool IsEnabled
+    {
+        get => _isEnabled;
+        set
+        {
+            if (_isEnabled != value)
+            {
+                _isEnabled = value;
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabled)));
+            }
+        }
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+}
+
+public sealed class SearchProviderCard : System.ComponentModel.INotifyPropertyChanged
+{
+    private StoredSearchProvider _source;
+    private StoredSearchQuota? _quota;
+
+    public SearchProviderCard(StoredSearchProvider source, StoredSearchQuota? quota = null)
+    {
+        _source = source;
+        _quota = quota;
+    }
+
+    public StoredSearchProvider Source => _source;
+    public string Id => _source.Id;
+    public string Name => _source.Name;
+    public string Kind => _source.Kind;
+    public string EndpointUrl => _source.EndpointUrl;
+    public bool IsEnabled => _source.Enabled;
+    public int Priority => _source.Priority;
+    public int Weight => _source.Weight;
+
+    public string KindBadge => _source.Kind switch
+    {
+        "Tavily" => "Tavily",
+        "Bailian" => "百炼",
+        "Metaso" => "秘塔",
+        "Serper" => "Serper",
+        "Brave" => "Brave",
+        "SearXNG" => "SearXNG",
+        "Mcp" => "MCP 上游",
+        _ => "自定义 HTTP"
+    };
+
+    public string DetailText
+    {
+        get
+        {
+            var parts = new List<string> { $"类型: {KindBadge}", $"优先级: {_source.Priority}", $"权重: {_source.Weight}" };
+            if (_source.DailyLimit.HasValue)
+            {
+                var usedToday = _quota?.UsedToday ?? 0;
+                parts.Add($"今日: {usedToday}/{_source.DailyLimit.Value}");
+            }
+            if (_source.MonthlyLimit.HasValue)
+            {
+                var usedMonth = _quota?.UsedThisMonth ?? 0;
+                parts.Add($"本月: {usedMonth}/{_source.MonthlyLimit.Value}");
+            }
+            if (_source.CostPerSearch.HasValue && _source.CostPerSearch.Value > 0)
+            {
+                parts.Add($"单次: ¥{_source.CostPerSearch.Value:F3}");
+            }
+            else
+            {
+                parts.Add("免费/包月");
+            }
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public void ApplyEnabled(bool enabled)
+    {
+        _source = _source with { Enabled = enabled };
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabled)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(DetailText)));
+    }
+
+    public void ApplyQuota(StoredSearchQuota quota)
+    {
+        _quota = quota;
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(DetailText)));
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+}

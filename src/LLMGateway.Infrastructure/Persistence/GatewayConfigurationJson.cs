@@ -1,0 +1,268 @@
+using System.Text.Json;
+using LLMGateway.Core;
+
+namespace LLMGateway.Infrastructure.Persistence;
+
+/// <summary>
+/// Stable JSON representation for settings that belong to a persisted gateway
+/// configuration. It serializes enum names, rather than numeric values, so a
+/// future enum reordering cannot reinterpret a user's configuration.
+/// </summary>
+public static class GatewayConfigurationJson
+{
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false,
+    };
+
+    public static string SerializeCapabilities(CapabilityProfile capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(capabilities);
+        var values = capabilities.States.ToDictionary(
+            static pair => pair.Key.ToString(),
+            static pair => pair.Value.ToString(),
+            StringComparer.Ordinal);
+        return JsonSerializer.Serialize(values, Options);
+    }
+
+    public static CapabilityProfile DeserializeCapabilities(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return CapabilityProfile.Empty;
+        }
+
+        try
+        {
+            var values = JsonSerializer.Deserialize<Dictionary<string, string>>(json, Options);
+            if (values is null)
+            {
+                return CapabilityProfile.Empty;
+            }
+
+            var states = new Dictionary<Capability, CapabilityState>();
+            foreach (var (capabilityName, stateName) in values)
+            {
+                if (Enum.TryParse<Capability>(capabilityName, ignoreCase: true, out var capability) &&
+                    Enum.TryParse<CapabilityState>(stateName, ignoreCase: true, out var state))
+                {
+                    states[capability] = state;
+                }
+            }
+
+            return new CapabilityProfile(states);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("The stored capability configuration is not valid JSON.");
+        }
+    }
+
+    public static string SerializeRace(RaceModelConfig configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        var persisted = new PersistedRaceConfiguration(
+            configuration.AllowUnknownCapabilities,
+            configuration.Members.Select(static member => new PersistedRaceMember(
+                member.ProviderModelId,
+                member.Priority,
+                member.IsEnabled,
+                member.Name)).ToArray());
+        return JsonSerializer.Serialize(persisted, Options);
+    }
+
+    public static RaceModelConfig DeserializeRace(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new InvalidDataException("A race model requires a configuration.");
+        }
+
+        try
+        {
+            var persisted = JsonSerializer.Deserialize<PersistedRaceConfiguration>(json, Options)
+                ?? throw new InvalidDataException("The stored race configuration is empty.");
+            var members = persisted.Members?.Select(static member => new RaceModelMember(
+                member.ProviderModelId,
+                member.Priority,
+                member.IsEnabled,
+                member.Name))
+                ?? throw new InvalidDataException("The stored race configuration has no members.");
+            return new RaceModelConfig(members, persisted.AllowUnknownCapabilities);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("The stored race configuration is not valid JSON.");
+        }
+    }
+
+    public static string? SerializePricing(ProviderModelPricing? pricing)
+    {
+        if (pricing is null)
+        {
+            return null;
+        }
+
+        var persisted = new PersistedPricing(
+            pricing.InputPerMillionTokens,
+            pricing.CachedReadPerMillionTokens,
+            pricing.CacheWritePerMillionTokens,
+            pricing.OutputPerMillionTokens,
+            pricing.Currency);
+        return JsonSerializer.Serialize(persisted, Options);
+    }
+
+    public static ProviderModelPricing? DeserializePricing(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            var persisted = JsonSerializer.Deserialize<PersistedPricing>(json, Options);
+            if (persisted is null)
+            {
+                return null;
+            }
+
+            return new ProviderModelPricing(
+                persisted.InputPerMillionTokens,
+                persisted.CachedReadPerMillionTokens,
+                persisted.CacheWritePerMillionTokens,
+                persisted.OutputPerMillionTokens,
+                string.IsNullOrWhiteSpace(persisted.Currency) ? null : persisted.Currency.Trim());
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("The stored pricing configuration is not valid JSON.");
+        }
+    }
+
+    private sealed record PersistedRaceConfiguration(bool AllowUnknownCapabilities, PersistedRaceMember[]? Members);
+    private sealed record PersistedRaceMember(string ProviderModelId, int Priority, bool IsEnabled, string? Name);
+    private sealed record PersistedPricing(decimal? InputPerMillionTokens, decimal? CachedReadPerMillionTokens, decimal? CacheWritePerMillionTokens, decimal? OutputPerMillionTokens, string? Currency);
+    private sealed record PersistedTestResult(string Status, string Detail, string Source, DateTimeOffset TestedAtUtc, long? DurationMilliseconds, string? MetricJson);
+    private sealed record PersistedReasoningHandling(string Policy, string? DefaultEffort);
+
+    public static string? SerializeReasoningHandling(ReasoningHandlingPolicy policy, ReasoningEffort? defaultEffort)
+        => JsonSerializer.Serialize(new PersistedReasoningHandling(policy.ToString(), defaultEffort?.ToString()), Options);
+
+    public static (ReasoningHandlingPolicy Policy, ReasoningEffort? DefaultEffort) DeserializeReasoningHandling(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return (ReasoningHandlingPolicy.Passthrough, null);
+        }
+
+        try
+        {
+            var persisted = JsonSerializer.Deserialize<PersistedReasoningHandling>(json, Options);
+            if (persisted is null ||
+                !Enum.TryParse<ReasoningHandlingPolicy>(persisted.Policy, ignoreCase: true, out var policy))
+            {
+                return (ReasoningHandlingPolicy.Passthrough, null);
+            }
+
+            var effort = Enum.TryParse<ReasoningEffort>(persisted.DefaultEffort, ignoreCase: true, out var parsed) ? parsed : (ReasoningEffort?)null;
+            return (policy, effort);
+        }
+        catch (JsonException)
+        {
+            return (ReasoningHandlingPolicy.Passthrough, null);
+        }
+    }
+
+    public static string? SerializeReasoningEfforts(IReadOnlyList<ReasoningEffort>? efforts)
+    {
+        if (efforts is null or { Count: 0 })
+        {
+            return null;
+        }
+
+        return JsonSerializer.Serialize(efforts.Select(static effort => effort.ToString()).ToArray(), Options);
+    }
+
+    public static IReadOnlyList<ReasoningEffort> DeserializeReasoningEfforts(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return Array.Empty<ReasoningEffort>();
+        }
+
+        try
+        {
+            var names = JsonSerializer.Deserialize<string[]>(json, Options);
+            return names is null
+                ? Array.Empty<ReasoningEffort>()
+                : Array.AsReadOnly(names
+                    .Select(static name => Enum.TryParse<ReasoningEffort>(name, ignoreCase: true, out var effort) ? effort : (ReasoningEffort?)null)
+                    .Where(static effort => effort is not null)
+                    .Select(static effort => effort!.Value)
+                    .Distinct()
+                    .ToArray());
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("The stored reasoning effort configuration is not valid JSON.");
+        }
+    }
+
+    /// <summary>Serializes the latest test result per capability (capability name → result).</summary>
+    public static string? SerializeTestResults(IReadOnlyDictionary<string, ModelTestResult>? results)
+    {
+        if (results is null or { Count: 0 })
+        {
+            return null;
+        }
+
+        var persisted = results.ToDictionary(
+            static pair => pair.Key,
+            static pair => new PersistedTestResult(
+                pair.Value.Status.ToString(),
+                pair.Value.Detail,
+                pair.Value.Source,
+                pair.Value.TestedAtUtc,
+                pair.Value.DurationMilliseconds,
+                pair.Value.MetricJson),
+            StringComparer.Ordinal);
+        return JsonSerializer.Serialize(persisted, Options);
+    }
+
+    public static IReadOnlyDictionary<string, ModelTestResult> DeserializeTestResults(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
+        }
+
+        try
+        {
+            var persisted = JsonSerializer.Deserialize<Dictionary<string, PersistedTestResult>>(json, Options);
+            if (persisted is null)
+            {
+                return new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
+            }
+
+            return persisted
+                .Where(static pair => Enum.TryParse<TestStatus>(pair.Value.Status, ignoreCase: true, out _))
+                .ToDictionary(
+                    static pair => pair.Key,
+                    static pair => new ModelTestResult(
+                        pair.Key,
+                        Enum.Parse<TestStatus>(pair.Value.Status, ignoreCase: true),
+                        pair.Value.Detail,
+                        pair.Value.Source,
+                        pair.Value.TestedAtUtc,
+                        pair.Value.DurationMilliseconds,
+                        pair.Value.MetricJson),
+                    StringComparer.Ordinal);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("The stored test results are not valid JSON.");
+        }
+    }
+}

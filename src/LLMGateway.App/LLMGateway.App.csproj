@@ -1,0 +1,133 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>LLMGateway.App</RootNamespace>
+    <!-- 用户可见的程序名：exe/进程/任务管理器均显示 LLMGateway（v0.8.11 起不再带 .App 后缀）。 -->
+    <AssemblyName>LLMGateway</AssemblyName>
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</RuntimeIdentifier>
+    <PublishProfile Condition="Exists('Properties\PublishProfiles\win-$(Platform).pubxml')">win-$(Platform).pubxml</PublishProfile>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- 版本号：从 0.1 开始，每次更新递增（如 0.1 → 0.2 → 0.3 …） -->
+    <Version>0.9.4</Version>
+    <AssemblyVersion>0.9.4.0</AssemblyVersion>
+    <FileVersion>0.9.4.0</FileVersion>
+    <InformationalVersion>0.9.4</InformationalVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\SplashScreen.scale-200.png" />
+    <Content Include="Assets\LockScreenLogo.scale-200.png" />
+    <Content Include="Assets\Square150x150Logo.scale-200.png" />
+    <Content Include="Assets\Square44x44Logo.scale-200.png" />
+    <Content Include="Assets\Square44x44Logo.targetsize-24_altform-unplated.png" />
+    <Content Include="Assets\Square44x44Logo.targetsize-48_altform-lightunplated.png" />
+    <Content Include="Assets\StoreLogo.png" />
+    <Content Include="Assets\AppIcon.ico" />
+    <Content Include="Assets\Wide310x150Logo.scale-200.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Manifest Include="$(ApplicationManifest)" />
+  </ItemGroup>
+
+  <!--
+    Defining the "Msix" ProjectCapability here allows the Single-project MSIX Packaging
+    Tools extension to be activated for this project even if the Windows App SDK Nuget
+    package has not yet been restored.
+  -->
+  <ItemGroup Condition="'$(DisableMsixProjectCapabilityAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+    <ProjectCapability Include="Msix" />
+  </ItemGroup>
+
+  <!--
+    Microsoft.Windows.SDK.BuildTools.WinApp adds first-class support for
+    `dotnet run` on packaged WinUI apps: it hooks the .NET CLI Run target to
+    register a debug identity via the winapp CLI and launch the app with
+    package identity (AUMID).
+    Set <EnableWinAppRunSupport>false</EnableWinAppRunSupport> in a
+    <PropertyGroup> above to opt out.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.3.1" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinApp" Version="0.5.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LLMGateway.Core\LLMGateway.Core.csproj" />
+    <ProjectReference Include="..\LLMGateway.Infrastructure\LLMGateway.Infrastructure.csproj" />
+    <ProjectReference Include="..\LLMGateway.Server\LLMGateway.Server.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+
+  <!--
+    Defining the "HasPackageAndPublishMenuAddedByProject" property here allows the Solution
+    Explorer "Package and Publish" context menu entry to be enabled for this project even if
+    the Windows App SDK Nuget package has not yet been restored.
+  -->
+  <PropertyGroup Condition="'$(DisableHasPackageAndPublishMenuAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+    <HasPackageAndPublishMenu>true</HasPackageAndPublishMenu>
+  </PropertyGroup>
+
+  <!-- Publish Properties -->
+  <PropertyGroup>
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
+    <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
+    <!--
+      Trim 会破坏 WinRT 投影与 EF Core 的运行时反射（IL2104），导致
+      ListView.ItemsSource 绑定时 WinRT NRE / 0xc000027b 启动崩溃。
+      自包含包体积 ~300MB 可接受，换取可靠启动。
+    -->
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+
+  <!--
+    With EnableMsixTooling=false the WinUI XAML resources (*.xbf / *.pri) are
+    compiled into $(TargetDir) but not copied into the publish output, which
+    makes the unpackaged app crash at startup (0xc000027b in Microsoft.UI.Xaml).
+    Copy them explicitly so a published All-in-One exe opens reliably.
+  -->
+  <Target Name="CopyWinUiXamlResourcesToPublish" AfterTargets="Publish" Condition="'$(EnableMsixTooling)' == 'false'">
+    <ItemGroup>
+      <_WinUiXamlResource Include="$(TargetDir)*.xbf;$(TargetDir)$(TargetName).pri" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_WinUiXamlResource)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!--
+    self-contained publish 时，某些 NuGet 包/流程会用错误的 .NET 运行时库覆盖
+    $(PublishDir)：System.Runtime.InteropServices.dll 只剩 40KB（缺 CsWinRT 的
+    ComInterfaceEntry → 0.8.740154 / 0xc000027b）、Microsoft.AspNetCore.Http.
+    Abstractions.dll 缺失 UseExtensions（TypeLoadException）等。
+    用 $(TargetDir)（构建输出的正确版本）统一覆盖回来，保证启动可靠。
+  -->
+  <Target Name="FixRuntimeLibrariesAfterPublish" AfterTargets="Publish" Condition="'$(EnableMsixTooling)' == 'false'">
+    <ItemGroup>
+      <_RuntimeLibrary Include="$(TargetDir)System*.dll;$(TargetDir)WinRT.Runtime.dll;$(TargetDir)Microsoft.Windows.SDK.NET.dll;$(TargetDir)Microsoft.AspNetCore*.dll;$(TargetDir)Microsoft.Extensions*.dll;$(TargetDir)Microsoft.Data.Sqlite.dll;$(TargetDir)SQLitePCLRaw*.dll;$(TargetDir)e_sqlite3.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_RuntimeLibrary)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- The All-in-One delivery has one user-facing entry point. The Server
+       assembly remains available to the embedded host, but its standalone
+       apphost must not be left beside LLMGateway.exe where it can be
+       launched accidentally and bind the same port a second time.
+       Legacy launch artifacts of the pre-0.8.11 name (LLMGateway.App.*) are
+       removed as well so an overwritten delivery directory cannot keep a
+       stale entry exe alive (its DLLs are gone, startup would fail). -->
+  <Target Name="RemoveEmbeddedServerAppHostFromPublish" AfterTargets="Publish">
+    <Delete Files="$(PublishDir)LLMGateway.Server.exe;$(PublishDir)LLMGateway.App.exe;$(PublishDir)LLMGateway.App.dll;$(PublishDir)LLMGateway.App.pri" />
+  </Target>
+</Project>

@@ -1,0 +1,152 @@
+using System.Collections.Concurrent;
+using LLMGateway.Core;
+
+namespace LLMGateway.Server.OAuth;
+
+/// <summary>Coordinates one refresh operation at a time for each OAuth account.</summary>
+public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
+{
+    private static readonly TimeSpan RefreshWindow = TimeSpan.FromMinutes(5);
+    private readonly IOAuthCredentialRepository _repository;
+    private readonly IOAuthTokenProtector _protector;
+    private readonly IReadOnlyDictionary<OAuthProviderKind, IOAuthProvider> _providers;
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _forceRefresh = new(StringComparer.Ordinal);
+
+    public OAuthTokenCoordinator(
+        IOAuthCredentialRepository repository,
+        IOAuthTokenProtector protector,
+        IEnumerable<IOAuthProvider> providers)
+    {
+        _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+        _protector = protector ?? throw new ArgumentNullException(nameof(protector));
+        ArgumentNullException.ThrowIfNull(providers);
+        _providers = providers.ToDictionary(provider => provider.Kind);
+    }
+
+    public async Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+        var account = await _repository.FindAccountAsync(accountId, cancellationToken).ConfigureAwait(false)
+            ?? throw new OAuthTokenException("oauth_account_missing", "The OAuth account was not found.");
+        EnsureUsable(account);
+
+        var credential = await _repository.GetCredentialAsync(accountId, cancellationToken).ConfigureAwait(false)
+            ?? throw new OAuthTokenException("oauth_credential_missing", "The OAuth credential is not configured.");
+        if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId))
+        {
+            return new OAuthAccessTokenLease(accountId, _protector.Unprotect(credential.ProtectedAccessToken), credential.ExpiresAtUtc);
+        }
+
+        var gate = _locks.GetOrAdd(accountId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            account = await _repository.FindAccountAsync(accountId, cancellationToken).ConfigureAwait(false)
+                ?? throw new OAuthTokenException("oauth_account_missing", "The OAuth account was not found.");
+            EnsureUsable(account);
+            credential = await _repository.GetCredentialAsync(accountId, cancellationToken).ConfigureAwait(false)
+                ?? throw new OAuthTokenException("oauth_credential_missing", "The OAuth credential is not configured.");
+            if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId))
+            {
+                return new OAuthAccessTokenLease(accountId, _protector.Unprotect(credential.ProtectedAccessToken), credential.ExpiresAtUtc);
+            }
+
+            if (string.IsNullOrWhiteSpace(credential.ProtectedRefreshToken))
+            {
+                await _repository.UpdateAccountStateAsync(accountId, OAuthAccountState.LoginRequired, "oauth_refresh_token_missing", cancellationToken: cancellationToken).ConfigureAwait(false);
+                throw new OAuthTokenException("oauth_refresh_token_missing", "The OAuth account requires login again.");
+            }
+
+            if (!_providers.TryGetValue(account.Kind, out var provider))
+            {
+                throw new OAuthTokenException("oauth_provider_unsupported", "The OAuth provider is not registered.");
+            }
+
+            try
+            {
+                var refreshed = await provider.RefreshAsync(
+                    new OAuthRefreshContext(accountId, _protector.Unprotect(credential.ProtectedRefreshToken), credential.Scope, ParseMetadata(account.MetadataJson)),
+                    cancellationToken).ConfigureAwait(false);
+                var next = credential with
+                {
+                    ProtectedAccessToken = _protector.Protect(refreshed.AccessToken),
+                    ProtectedRefreshToken = refreshed.RefreshToken is null ? credential.ProtectedRefreshToken : _protector.Protect(refreshed.RefreshToken),
+                    ProtectedIdToken = refreshed.IdToken is null ? credential.ProtectedIdToken : _protector.Protect(refreshed.IdToken),
+                    TokenType = refreshed.TokenType,
+                    ExpiresAtUtc = refreshed.ExpiresAtUtc,
+                    Scope = refreshed.Scope ?? credential.Scope,
+                    Revision = checked(credential.Revision + 1)
+                };
+                await _repository.UpdateCredentialAsync(next, credential.Revision, cancellationToken).ConfigureAwait(false);
+                _forceRefresh.TryRemove(accountId, out _);
+                await _repository.UpdateAccountStateAsync(accountId, OAuthAccountState.Ready, cancellationToken: cancellationToken).ConfigureAwait(false);
+                return new OAuthAccessTokenLease(accountId, _protector.Unprotect(next.ProtectedAccessToken), next.ExpiresAtUtc);
+            }
+            catch (OAuthTokenException exception)
+            {
+                var state = exception.Code is "invalid_grant" or "oauth_refresh_token_rejected"
+                    ? OAuthAccountState.LoginRequired
+                    : OAuthAccountState.TemporarilyUnavailable;
+                await _repository.UpdateAccountStateAsync(accountId, state, exception.Code, cancellationToken: cancellationToken).ConfigureAwait(false);
+                throw;
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+        if (reason == OAuthInvalidationReason.AccessTokenRejected || reason == OAuthInvalidationReason.AccessTokenExpired)
+        {
+            _forceRefresh[accountId] = 0;
+        }
+        var state = reason switch
+        {
+            OAuthInvalidationReason.UserSignedOut => OAuthAccountState.LoginRequired,
+            OAuthInvalidationReason.ProviderRevoked or OAuthInvalidationReason.RefreshTokenRejected => OAuthAccountState.LoginRequired,
+            OAuthInvalidationReason.CredentialCorrupted => OAuthAccountState.Invalid,
+            OAuthInvalidationReason.ProviderUnavailable or OAuthInvalidationReason.RefreshFailed => OAuthAccountState.TemporarilyUnavailable,
+            _ => OAuthAccountState.Expiring
+        };
+        return _repository.UpdateAccountStateAsync(accountId, state, reason.ToString(), cancellationToken: cancellationToken);
+    }
+
+    private static bool NeedsRefresh(DateTimeOffset expiresAtUtc)
+        => expiresAtUtc <= DateTimeOffset.UtcNow.Add(RefreshWindow);
+
+    private static void EnsureUsable(OAuthAccount account)
+    {
+        if (!account.IsUsable(DateTimeOffset.UtcNow))
+        {
+            throw new OAuthTokenException(account.State switch
+            {
+                OAuthAccountState.LoginRequired => "oauth_login_required",
+                OAuthAccountState.Disabled => "oauth_account_disabled",
+                OAuthAccountState.Revoked => "oauth_access_revoked",
+                OAuthAccountState.Invalid => "oauth_credential_invalid",
+                _ => "oauth_account_unavailable"
+            }, "The OAuth account is not available.");
+        }
+    }
+
+    private static IReadOnlyDictionary<string, string> ParseMetadata(string json)
+    {
+        // Metadata is deliberately not interpreted by the generic coordinator yet;
+        // provider adapters can add a typed bootstrap layer without exposing tokens.
+        return new Dictionary<string, string>(StringComparer.Ordinal);
+    }
+}
+
+public interface IOAuthTokenCoordinator
+{
+    Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default);
+    Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default);
+}
+
+public sealed record OAuthAccessTokenLease(string AccountId, string AccessToken, DateTimeOffset ExpiresAtUtc);
+

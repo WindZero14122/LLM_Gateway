@@ -1,0 +1,446 @@
+using LLMGateway.Core;
+using LLMGateway.Core.Search;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server.Search;
+
+namespace LLMGateway.Server;
+
+/// <summary>
+/// Read-optimized runtime view of persisted gateway settings. Provider
+/// credentials stay outside <see cref="GatewayCatalog"/>, whose only concern
+/// is explicit route metadata.
+/// </summary>
+public sealed class GatewayRuntimeConfiguration(
+    IStoredGatewayConfigurationRepository repository,
+    GatewayCatalog catalog,
+    ILocalApiKeyService localApiKeyService,
+    IReversibleSecretProtector secretProtector,
+    ILogger<GatewayRuntimeConfiguration> logger,
+    JsonFileDevelopmentConfigurationStore legacyConfigurationStore,
+    SearchExecutionService searchExecutionService,
+    SearchQuotaManager searchQuotaManager) : IProviderCredentialResolver
+{
+    private readonly IStoredGatewayConfigurationRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+    private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+    private readonly ILocalApiKeyService _localApiKeyService = localApiKeyService ?? throw new ArgumentNullException(nameof(localApiKeyService));
+    private readonly IReversibleSecretProtector _secretProtector = secretProtector ?? throw new ArgumentNullException(nameof(secretProtector));
+    private readonly ILogger<GatewayRuntimeConfiguration> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    private readonly JsonFileDevelopmentConfigurationStore _legacyConfigurationStore = legacyConfigurationStore ?? throw new ArgumentNullException(nameof(legacyConfigurationStore));
+    private readonly SearchExecutionService _searchExecutionService = searchExecutionService ?? throw new ArgumentNullException(nameof(searchExecutionService));
+    private readonly SearchQuotaManager _searchQuotaManager = searchQuotaManager ?? throw new ArgumentNullException(nameof(searchQuotaManager));
+    private readonly object _sync = new();
+    private Dictionary<string, string> _protectedProviderKeys = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<StoredLocalApiKey> _localApiKeys = Array.Empty<StoredLocalApiKey>();
+    private bool _detailedRequestLoggingEnabled;
+    private bool _responsesProtocolEnabled;
+    private bool _mcpEnabled = true;
+    private string? _mcpVisionModelPublicId;
+    private bool _searchEnabled = true;
+    private SearchRoutingStrategy _searchStrategy = SearchRoutingStrategy.PriorityFailover;
+
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    {
+        await _repository.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
+        if (snapshot.Providers.Count == 0 && snapshot.LocalApiKeys.Count == 0)
+        {
+            await ImportLegacyDevelopmentConfigurationAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await ReloadAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Reloads settings atomically after an App-side save.</summary>
+    public async Task ReloadAsync(CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var providers = snapshot.Providers
+            .Select(static provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds))
+            .ToArray();
+        var providerIds = providers.Select(static provider => provider.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var providerModels = new List<ProviderModel>();
+        foreach (var stored in snapshot.ProviderModels)
+        {
+            if (!providerIds.Contains(stored.ProviderId))
+            {
+                _logger.LogWarning("Ignoring provider model {ProviderModelId} because provider {ProviderId} no longer exists.", stored.Id, stored.ProviderId);
+                continue;
+            }
+
+            try
+            {
+                var (reasoningHandling, defaultEffort) = GatewayConfigurationJson.DeserializeReasoningHandling(stored.ReasoningHandlingJson);
+                providerModels.Add(new ProviderModel(
+                    stored.Id,
+                    stored.ProviderId,
+                    stored.UpstreamModelId,
+                    GatewayConfigurationJson.DeserializeCapabilities(stored.CapabilitiesJson),
+                    stored.Enabled,
+                    stored.DisplayName,
+                    GatewayConfigurationJson.DeserializePricing(stored.PricingJson) ?? ModelPricePresets.TryGet(stored.UpstreamModelId),
+                    stored.PublicModelId,
+                    GatewayConfigurationJson.DeserializeReasoningEfforts(stored.ReasoningEffortsJson),
+                    reasoningHandling,
+                    defaultEffort));
+            }
+            catch (Exception exception) when (exception is ArgumentException or InvalidDataException)
+            {
+                _logger.LogWarning(exception, "Ignoring invalid provider model configuration {ProviderModelId}.", stored.Id);
+            }
+        }
+
+        var providerModelIds = providerModels.Select(static model => model.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // 竞争池：把池成员展开成 RaceModelConfig，供 Race 公开模型引用。
+        var poolConfigs = new Dictionary<string, RaceModelConfig>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pool in snapshot.RacePools)
+        {
+            try
+            {
+                var members = pool.Members
+                    .Select(member => new RaceModelMember(
+                        member.ProviderModelId,
+                        member.Priority,
+                        member.IsEnabled))
+                    .ToArray();
+                poolConfigs[pool.Id] = new RaceModelConfig(members, pool.AllowUnknownCapabilities);
+            }
+            catch (Exception exception) when (exception is ArgumentException)
+            {
+                _logger.LogWarning(exception, "Ignoring invalid race pool {RacePoolId}.", pool.Id);
+            }
+        }
+
+        var exposedModels = new List<ExposedModel>();
+        foreach (var stored in snapshot.ExposedModels)
+        {
+            try
+            {
+                if (string.Equals(stored.Kind, ExposedModelKind.Direct.ToString(), StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.IsNullOrWhiteSpace(stored.DirectProviderModelId) || !providerModelIds.Contains(stored.DirectProviderModelId))
+                    {
+                        _logger.LogWarning("Ignoring direct exposed model {PublicModelId} because its target is not configured.", stored.PublicModelId);
+                        continue;
+                    }
+
+                    exposedModels.Add(ExposedModel.Direct(
+                        stored.PublicModelId,
+                        stored.DisplayName,
+                        new DirectModelMapping(stored.DirectProviderModelId),
+                        stored.Enabled));
+                }
+                else if (string.Equals(stored.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
+                {
+                    RaceModelConfig? config = null;
+                    if (!string.IsNullOrWhiteSpace(stored.RacePoolId) && poolConfigs.TryGetValue(stored.RacePoolId, out var poolConfig))
+                    {
+                        config = poolConfig;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(stored.RaceConfigJson))
+                    {
+                        config = GatewayConfigurationJson.DeserializeRace(stored.RaceConfigJson);
+                    }
+
+                    if (config is null)
+                    {
+                        _logger.LogWarning("Ignoring race exposed model {PublicModelId} because its pool is not configured.", stored.PublicModelId);
+                        continue;
+                    }
+
+                    exposedModels.Add(ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled));
+                }
+                else
+                {
+                    _logger.LogWarning("Ignoring exposed model {PublicModelId} with unknown kind {Kind}.", stored.PublicModelId, stored.Kind);
+                }
+            }
+            catch (Exception exception) when (exception is ArgumentException or InvalidDataException)
+            {
+                _logger.LogWarning(exception, "Ignoring invalid exposed model configuration {PublicModelId}.", stored.PublicModelId);
+            }
+        }
+
+        var protectedKeys = snapshot.Providers.ToDictionary(
+            static provider => provider.Id,
+            static provider => provider.ProtectedApiKey,
+            StringComparer.OrdinalIgnoreCase);
+        var detailedLogging = await _repository.GetAppSettingAsync("DetailedRequestLogging", cancellationToken).ConfigureAwait(false);
+        var responsesProtocol = await _repository.GetAppSettingAsync("ResponsesProtocol", cancellationToken).ConfigureAwait(false);
+        var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled", cancellationToken).ConfigureAwait(false);
+        var mcpVisionModel = await _repository.GetAppSettingAsync("Mcp.VisionModel", cancellationToken).ConfigureAwait(false);
+        var searchEnabledSetting = await _repository.GetAppSettingAsync("Search.Enabled", cancellationToken).ConfigureAwait(false);
+        var searchStrategySetting = await _repository.GetAppSettingAsync("Search.Strategy", cancellationToken).ConfigureAwait(false);
+
+        var searchStrategy = SearchRoutingStrategy.PriorityFailover;
+        if (!string.IsNullOrWhiteSpace(searchStrategySetting) &&
+            Enum.TryParse<SearchRoutingStrategy>(searchStrategySetting, ignoreCase: true, out var parsedStrategy))
+        {
+            searchStrategy = parsedStrategy;
+        }
+
+        var searchProviders = new List<SearchProviderConfig>();
+        var searchApiKeys = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        if (snapshot.SearchProviders is { Count: > 0 } storedSearchProviders)
+        {
+            foreach (var stored in storedSearchProviders)
+            {
+                if (!Enum.TryParse<SearchProviderKind>(stored.Kind, ignoreCase: true, out var kind))
+                {
+                    kind = SearchProviderKind.CustomHttp;
+                }
+
+                string? decryptedKey = null;
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(stored.ProtectedApiKey))
+                    {
+                        decryptedKey = _secretProtector.Unprotect(stored.ProtectedApiKey);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to decrypt API key for search provider {ProviderId}.", stored.Id);
+                }
+
+                searchApiKeys[stored.Id] = decryptedKey;
+
+                var quota = (stored.DailyLimit.HasValue || stored.MonthlyLimit.HasValue || stored.TotalLimit.HasValue || stored.RequestsPerMinute.HasValue)
+                    ? new SearchQuotaConfig(stored.DailyLimit, stored.MonthlyLimit, stored.TotalLimit, stored.RequestsPerMinute)
+                    : null;
+
+                searchProviders.Add(new SearchProviderConfig(
+                    stored.Id,
+                    stored.Name,
+                    kind,
+                    stored.EndpointUrl,
+                    stored.Priority,
+                    stored.Weight,
+                    stored.CostPerSearch,
+                    stored.Enabled,
+                    quota,
+                    stored.CustomJsonConfig));
+            }
+        }
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (snapshot.SearchQuotas is { Count: > 0 } storedQuotas)
+        {
+            var quotaUsages = storedQuotas.Select(sq =>
+            {
+                DateOnly.TryParse(sq.LastResetDate, out var resetDate);
+                if (resetDate == default) resetDate = today;
+                return new SearchQuotaUsage(
+                    sq.ProviderId,
+                    sq.UsedToday,
+                    sq.UsedThisMonth,
+                    sq.TotalUsed,
+                    resetDate,
+                    sq.ConsecutiveFailures,
+                    sq.CircuitBreakerUntilUtc.HasValue ? new DateTimeOffset(sq.CircuitBreakerUntilUtc.Value, TimeSpan.Zero) : null);
+            });
+            _searchQuotaManager.LoadInitial(quotaUsages, today);
+        }
+
+        _searchExecutionService.UpdateConfiguration(searchProviders, searchApiKeys, searchStrategy);
+
+        lock (_sync)
+        {
+            _catalog.ReplaceAll(providers, providerModels, exposedModels);
+            _protectedProviderKeys = protectedKeys;
+            _localApiKeys = snapshot.LocalApiKeys.ToArray();
+            _detailedRequestLoggingEnabled = string.Equals(detailedLogging, "true", StringComparison.OrdinalIgnoreCase);
+            _responsesProtocolEnabled = string.Equals(responsesProtocol, "true", StringComparison.OrdinalIgnoreCase);
+            // MCP 默认启用；显式 "false" 才关闭。
+            _mcpEnabled = !string.Equals(mcpEnabled, "false", StringComparison.OrdinalIgnoreCase);
+            _mcpVisionModelPublicId = string.IsNullOrWhiteSpace(mcpVisionModel) ? null : mcpVisionModel.Trim();
+            _searchEnabled = !string.Equals(searchEnabledSetting, "false", StringComparison.OrdinalIgnoreCase);
+            _searchStrategy = searchStrategy;
+        }
+    }
+
+    /// <summary>Whether the gateway appends request/response bodies to request-bodies.log（默认关闭，临时排查用）。</summary>
+    public bool DetailedRequestLoggingEnabled
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _detailedRequestLoggingEnabled;
+            }
+        }
+    }
+
+    /// <summary>Whether the OpenAI Responses API endpoint (/v1/responses) is enabled（默认关闭，走 Chat Completions）。</summary>
+    public bool ResponsesProtocolEnabled
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _responsesProtocolEnabled;
+            }
+        }
+    }
+
+    /// <summary>Whether the MCP endpoint (/mcp) is enabled（app_settings "Mcp.Enabled"，默认开）。</summary>
+    public bool McpEnabled
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _mcpEnabled;
+            }
+        }
+    }
+
+    /// <summary>Whether the search proxy (/v1/search and MCP web_search) is enabled（app_settings "Search.Enabled"，默认开）。</summary>
+    public bool SearchEnabled
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _searchEnabled;
+            }
+        }
+    }
+
+    /// <summary>Current search routing and quota allocation strategy（app_settings "Search.Strategy"）。</summary>
+    public SearchRoutingStrategy SearchStrategy
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _searchStrategy;
+            }
+        }
+    }
+
+    /// <summary>
+    /// MCP 识图模型 public model id（app_settings "Mcp.VisionModel"，空 = 自动选第一个
+    /// 已启用的 Vision 模型）。UI 选择后热重载立即生效。
+    /// </summary>
+    public string? McpVisionModelPublicId
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _mcpVisionModelPublicId;
+            }
+        }
+    }
+
+    /// <summary>Persists the detailed body-logging switch and hot-reloads it.</summary>
+    public async Task SetDetailedRequestLoggingAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        await _repository.SetAppSettingAsync("DetailedRequestLogging", enabled ? "true" : "false", cancellationToken).ConfigureAwait(false);
+        await ReloadAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public StoredLocalApiKey? VerifyLocalApiKey(string rawApiKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rawApiKey);
+        IReadOnlyList<StoredLocalApiKey> localApiKeys;
+        lock (_sync)
+        {
+            localApiKeys = _localApiKeys;
+        }
+
+        return localApiKeys.FirstOrDefault(key => key.Enabled && _localApiKeyService.VerifyKey(rawApiKey, key.KeyHash));
+    }
+
+    public bool HasEnabledLocalApiKey()
+    {
+        lock (_sync)
+        {
+            return _localApiKeys.Any(static key => key.Enabled);
+        }
+    }
+
+    public Task RecordLocalApiKeyUseAsync(string localApiKeyId, CancellationToken cancellationToken = default)
+        => _repository.RecordLocalApiKeyUseAsync(localApiKeyId, DateTime.UtcNow, cancellationToken);
+
+    /// <summary>Decrypts a provider key only at the moment an upstream request is sent.</summary>
+    public string GetProviderApiKey(string providerId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        lock (_sync)
+        {
+            return _protectedProviderKeys.TryGetValue(providerId, out var protectedKey)
+                ? _secretProtector.Unprotect(protectedKey)
+                : throw new KeyNotFoundException("The requested provider is not configured.");
+        }
+    }
+
+    private async Task ImportLegacyDevelopmentConfigurationAsync(CancellationToken cancellationToken)
+    {
+        var legacy = _legacyConfigurationStore.Load();
+        if (legacy.Providers.Count == 0 && string.IsNullOrWhiteSpace(legacy.LocalApiKeyHash))
+        {
+            return;
+        }
+
+        var providerIndex = 0;
+        var publicModelIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var legacyProvider in legacy.Providers)
+        {
+            if (string.IsNullOrWhiteSpace(legacyProvider.ProviderId) ||
+                string.IsNullOrWhiteSpace(legacyProvider.BaseUrl) ||
+                string.IsNullOrWhiteSpace(legacyProvider.ProtectedApiKey))
+            {
+                continue;
+            }
+
+            var providerId = legacyProvider.ProviderId.Trim();
+            await _repository.UpsertProviderAsync(
+                new StoredProvider(providerId, providerId, legacyProvider.BaseUrl, legacyProvider.ProtectedApiKey, legacyProvider.Enabled, providerIndex++ * 10),
+                cancellationToken).ConfigureAwait(false);
+
+            if (string.IsNullOrWhiteSpace(legacyProvider.DefaultModel))
+            {
+                continue;
+            }
+
+            var providerModelId = providerId + ":default";
+            await _repository.UpsertProviderModelAsync(
+                new StoredProviderModel(providerModelId, providerId, legacyProvider.DefaultModel, legacyProvider.DefaultModel, GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.Empty), legacyProvider.Enabled, 0),
+                cancellationToken).ConfigureAwait(false);
+
+            var publicModelId = legacyProvider.DefaultModel;
+            if (!publicModelIds.Add(publicModelId))
+            {
+                publicModelId = legacyProvider.DefaultModel + "-" + providerId;
+                publicModelIds.Add(publicModelId);
+            }
+
+            await _repository.UpsertExposedModelAsync(
+                new StoredExposedModel(providerModelId, publicModelId, publicModelId, ExposedModelKind.Direct.ToString(), providerModelId, null, legacyProvider.Enabled, publicModelIds.Count * 10),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(legacy.LocalApiKeyHash))
+        {
+            await _repository.UpsertLocalApiKeyAsync(
+                new StoredLocalApiKey("legacy-default", "Imported Local API Key", legacy.LocalApiKeyHash, true, DateTime.UtcNow, null),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        _logger.LogInformation("Imported existing development settings into the SQLite gateway database.");
+    }
+}
+
+/// <summary>Initializes the local database before the server accepts requests.</summary>
+public sealed class GatewayRuntimeInitializer(GatewayRuntimeConfiguration configuration) : IHostedService
+{
+    private readonly GatewayRuntimeConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
+
+    public Task StartAsync(CancellationToken cancellationToken) => _configuration.InitializeAsync(cancellationToken);
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}

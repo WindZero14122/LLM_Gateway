@@ -1,0 +1,283 @@
+using System.Diagnostics;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using LLMGateway.Providers;
+using ModelContextProtocol.Server;
+
+namespace LLMGateway.Server.Mcp;
+
+/// <summary>
+/// MCP 识图工具集（describe_image）。工具方法由 MCP SDK 反射注册，
+/// 返回值为结构化 JSON 字符串（image_summary/texts/elements/...）。
+/// </summary>
+[McpServerToolType]
+public sealed class ImageRecognitionTools(
+    GatewayRuntimeConfiguration configuration,
+    GatewayCatalog catalog,
+    IUpstreamClient upstreamClient,
+    IUsageLedger usageLedger,
+    IHttpClientFactory httpClientFactory)
+{
+    private const int DefaultMaxTokens = 512;
+
+    /// <summary>识别图片并返回结构化 JSON 描述。image 支持 data URL / http(s) URL / 本地绝对路径。</summary>
+    [McpServerTool]
+    public async Task<string> DescribeImageAsync(
+        string image,
+        string? prompt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(image);
+        WriteMcpDebug($"describe_image start image={image}");
+
+        try
+        {
+            var (exposed, model, provider, publicModelId, upstreamModelId) = ResolveVisionModel();
+            // 记录实际使用的识图模型（v0.8.6：验证 Mcp.VisionModel 配置是否生效）。
+            WriteMcpDebug($"vision model resolved: {publicModelId} (upstream={upstreamModelId}, configured={configuration.McpVisionModelPublicId ?? "(auto)"})");
+            var capabilityMatch = CapabilityMatchResult.Evaluate(model.Capabilities, new CapabilityRequirements(Capability.Vision));
+            if (!capabilityMatch.IsMatch)
+            {
+                throw new InvalidOperationException("provider_model_capability_mismatch");
+            }
+
+            using var httpClient = httpClientFactory.CreateClient("McpMediaDownload");
+            var (mime, bytes) = await MediaInput.ResolveAsync(image, httpClient, cancellationToken).ConfigureAwait(false);
+            WriteMcpDebug($"image resolved bytes={bytes.Length} mime={mime}");
+            var template = VisionPromptTemplate.Template.Replace("{message}", prompt ?? string.Empty, StringComparison.Ordinal);
+            var payload = JsonSerializer.Serialize(new
+            {
+                model = upstreamModelId,
+                messages = new object[]
+                {
+                    new
+                    {
+                        role = "user",
+                        content = new object[]
+                        {
+                            new { type = "text", text = template },
+                            new { type = "image_url", image_url = new { url = MediaInput.ToDataUrl(mime, bytes) } }
+                        }
+                    }
+                },
+                max_tokens = DefaultMaxTokens,
+                stream = false
+            });
+
+        var stopwatch = Stopwatch.StartNew();
+        var apiKey = configuration.GetProviderApiKey(provider.Id);
+        var upstreamRequest = new UpstreamRequest(
+            BuildChatCompletionsEndpoint(provider.EndpointUri),
+            apiKey,
+            payload,
+            IsStreaming: false);
+
+        string body;
+        int statusCode;
+        using (var timeout = provider.TimeoutSeconds is int seconds
+                   ? new CancellationTokenSource(TimeSpan.FromSeconds(seconds))
+                   : null)
+        {
+            using var linked = timeout is null
+                ? null
+                : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+            try
+            {
+                await using var upstreamResponse = await upstreamClient.SendAsync(upstreamRequest, linked?.Token ?? cancellationToken).ConfigureAwait(false);
+                statusCode = upstreamResponse.StatusCode;
+                body = await upstreamResponse.Content.ReadAsStringAsync(linked?.Token ?? cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeout is not null && !cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException("upstream_timeout");
+            }
+        }
+
+        var durationMs = stopwatch.ElapsedMilliseconds;
+        var tokens = OpenAiUsageParser.Parse(body);
+        var cost = CostCalculator.Calculate(tokens, model.Pricing);
+        var priceSnapshot = cost is null
+            ? null
+            : new UsagePriceSnapshot(
+                model.Pricing?.InputPerMillionTokens,
+                model.Pricing?.CachedReadPerMillionTokens,
+                model.Pricing?.CacheWritePerMillionTokens,
+                model.Pricing?.OutputPerMillionTokens,
+                model.Pricing?.Currency);
+        await usageLedger.RecordAsync(new UsageRecord(
+            "mcp-" + Guid.NewGuid().ToString("N"),
+            DateTimeOffset.UtcNow,
+            publicModelId,
+            IsStreaming: false,
+            statusCode,
+            durationMs,
+            new[]
+            {
+                new UsageAttempt(
+                    provider.Id,
+                    model.Id,
+                    upstreamModelId,
+                    statusCode,
+                    IsWinner: true,
+                    WasCancelled: false,
+                    tokens,
+                    TimeToFirstMeaningfulOutputMilliseconds: null,
+                    durationMs,
+                    cost?.CalculatedCost,
+                    priceSnapshot,
+                    cost?.CostSource)
+            }),
+            cancellationToken).ConfigureAwait(false);
+
+        if (statusCode is < 200 or >= 300)
+        {
+            WriteMcpDebug($"describe_image upstream http {statusCode} after {stopwatch.ElapsedMilliseconds}ms");
+            throw new InvalidOperationException("upstream_http_" + statusCode);
+        }
+
+        WriteMcpDebug($"describe_image upstream ok {durationMs}ms tokens={tokens.TotalTokens}");
+        var output = ExtractJsonOutput(body);
+        WriteMcpDebug($"describe_image done outputLen={output.Length}");
+        return output;
+        }
+        catch (Exception exception)
+        {
+            WriteMcpDebug($"describe_image FAILED {exception}");
+            throw;
+        }
+    }
+
+    /// <summary>写 MCP 诊断日志（%TEMP%\mcp-debug.log），排查识图调用慢/失败用。</summary>
+    private static void WriteMcpDebug(string message)
+    {
+        try
+        {
+            File.AppendAllText(
+                Path.Combine(Path.GetTempPath(), "mcp-debug.log"),
+                DateTimeOffset.UtcNow.ToString("O") + " " + message + Environment.NewLine);
+        }
+        catch
+        {
+            // 诊断日志失败不影响工具执行。
+        }
+    }
+
+    /// <summary>解析识图模型：Mcp.VisionModel 配置 &gt; 自动选第一个已启用 Vision 模型。</summary>
+    private (ExposedModel Exposed, ProviderModel Model, Provider Provider, string PublicModelId, string UpstreamModelId) ResolveVisionModel()
+    {
+        var configured = configuration.McpVisionModelPublicId;
+        ExposedModel? exposed = null;
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            exposed = catalog.FindEnabledByPublicModelId(configured);
+        }
+        else
+        {
+            // 排序与 GetEnabledModels 一致：先显式暴露模型，再隐式（供应商名/模型名）。
+            foreach (var candidate in catalog.GetEnabledModels())
+            {
+                if (candidate.IsRace || candidate.DirectMapping is null)
+                {
+                    continue;
+                }
+
+                var candidateModel = catalog.FindById(candidate.DirectMapping.ProviderModelId);
+                if (candidateModel is null || !candidateModel.IsEnabled || !candidateModel.Capabilities.Supports(Capability.Vision))
+                {
+                    continue;
+                }
+
+                var candidateProvider = catalog.FindProviderById(candidateModel.ProviderId);
+                if (candidateProvider is null || !candidateProvider.IsEnabled)
+                {
+                    continue;
+                }
+
+                exposed = candidate;
+                break;
+            }
+        }
+
+        if (exposed is null || exposed.IsRace || exposed.DirectMapping is null)
+        {
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(configured) ? "no_vision_model_configured" : "vision_model_not_found_or_invalid");
+        }
+
+        var model = catalog.FindById(exposed.DirectMapping.ProviderModelId);
+        if (model is null || !model.IsEnabled)
+        {
+            throw new InvalidOperationException("vision_model_unavailable");
+        }
+
+        var provider = catalog.FindProviderById(model.ProviderId);
+        if (provider is null || !provider.IsEnabled)
+        {
+            throw new InvalidOperationException("vision_provider_unavailable");
+        }
+
+        return (exposed, model, provider, exposed.PublicModelId, exposed.DirectMapping.ResolveModelId(model));
+    }
+
+    /// <summary>提取并校验模型输出中的 JSON：剥离 ```json 围栏 → 必须是合法 JSON 对象。</summary>
+    private static string ExtractJsonOutput(string body)
+    {
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        if (!root.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0)
+        {
+            throw new InvalidOperationException("upstream_missing_choices");
+        }
+
+        var content = choices[0].TryGetProperty("message", out var message) &&
+                      message.TryGetProperty("content", out var contentElement)
+            ? contentElement.GetString()
+            : null;
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            throw new InvalidOperationException("upstream_empty_output");
+        }
+
+        var json = content.Trim();
+        if (json.StartsWith("```", StringComparison.Ordinal))
+        {
+            var firstNewline = json.IndexOf('\n');
+            var lastFence = json.LastIndexOf("```", StringComparison.Ordinal);
+            if (firstNewline >= 0 && lastFence > firstNewline)
+            {
+                json = json[(firstNewline + 1)..lastFence].Trim();
+            }
+        }
+
+        try
+        {
+            using var parsed = JsonDocument.Parse(json);
+            if (parsed.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException("invalid_model_output");
+            }
+
+            if (parsed.RootElement.TryGetProperty("image_summary", out var summary) && summary.ValueKind != JsonValueKind.String)
+            {
+                throw new InvalidOperationException("invalid_model_output");
+            }
+        }
+        catch (JsonException)
+        {
+            var snippet = json.Length > 200 ? json[..200] + "…" : json;
+            throw new InvalidOperationException("invalid_model_output: " + snippet);
+        }
+
+        return json;
+    }
+
+    private static Uri BuildChatCompletionsEndpoint(Uri baseUri)
+    {
+        var builder = new UriBuilder(baseUri);
+        var path = builder.Path.TrimEnd('/');
+        builder.Path = path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
+            ? path
+            : path + "/chat/completions";
+        return builder.Uri;
+    }
+}

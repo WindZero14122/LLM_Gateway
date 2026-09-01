@@ -1,0 +1,199 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers;
+using LLMGateway.Server;
+using LLMGateway.Server.Mcp;
+using LLMGateway.Server.Search;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace LLMGateway.Tests;
+
+/// <summary>describe_image 业务逻辑：模型解析、payload、JSON 校验、记账（不启完整 MCP client）。</summary>
+public sealed class ImageRecognitionToolsTests
+{
+    private const string TinyPngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    private const string ValidJsonAnswer = """
+        ```json
+        {"image_summary":"蓝底圆形","texts":[],"elements":[],"relationships":[],"metadata":[]}
+        ```
+        """;
+
+    [Fact]
+    public async Task DescribeImage_WithoutVisionModel_ThrowsNoVisionModel()
+    {
+        await using var fixture = await TestFixture.CreateAsync(includeVision: false);
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Tools.DescribeImageAsync(TinyPngDataUrl));
+        Assert.Equal("no_vision_model_configured", exception.Message);
+    }
+
+    [Fact]
+    public async Task DescribeImage_AutoSelectsFirstVisionModel()
+    {
+        await using var fixture = await TestFixture.CreateAsync(includeVision: true);
+        fixture.UpstreamClient.ResponseBody = SuccessBody(ValidJsonAnswer, usage: "{\"prompt_tokens\":12,\"completion_tokens\":8,\"total_tokens\":20}");
+        var result = await fixture.Tools.DescribeImageAsync(TinyPngDataUrl);
+        Assert.Contains("\"image_summary\"", result, StringComparison.Ordinal);
+        // payload 里 model 是上游模型 ID（非 public id），且含图片 data URL。
+        Assert.Contains("\"model\":\"vision-upstream\"", fixture.UpstreamClient.LastRequest!.RawJson, StringComparison.Ordinal);
+        Assert.Contains("\"image_url\"", fixture.UpstreamClient.LastRequest!.RawJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DescribeImage_ConfiguredPublicId_IsUsed()
+    {
+        await using var fixture = await TestFixture.CreateAsync(includeVision: true, configurePublicId: "vision-pub");
+        fixture.UpstreamClient.ResponseBody = SuccessBody(ValidJsonAnswer);
+        var result = await fixture.Tools.DescribeImageAsync(TinyPngDataUrl);
+        Assert.Contains("\"image_summary\"", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DescribeImage_ConfiguredNonVisionModel_ThrowsCapabilityMismatch()
+    {
+        await using var fixture = await TestFixture.CreateAsync(includeVision: true, configurePublicId: "text-pub");
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Tools.DescribeImageAsync(TinyPngDataUrl));
+        Assert.Equal("provider_model_capability_mismatch", exception.Message);
+    }
+
+    [Fact]
+    public async Task DescribeImage_InvalidModelOutput_Throws()
+    {
+        await using var fixture = await TestFixture.CreateAsync(includeVision: true);
+        fixture.UpstreamClient.ResponseBody = SuccessBody("这不是 JSON");
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Tools.DescribeImageAsync(TinyPngDataUrl));
+        Assert.StartsWith("invalid_model_output", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DescribeImage_RecordsUsageWithMcpRequestId()
+    {
+        await using var fixture = await TestFixture.CreateAsync(includeVision: true);
+        fixture.UpstreamClient.ResponseBody = SuccessBody(ValidJsonAnswer, usage: "{\"prompt_tokens\":12,\"completion_tokens\":8,\"total_tokens\":20}");
+        await fixture.Tools.DescribeImageAsync(TinyPngDataUrl);
+        var record = Assert.Single(await fixture.Ledger.GetRecentAsync());
+        Assert.StartsWith("mcp-", record.RequestId, StringComparison.Ordinal);
+        Assert.Equal("Vision Provider/Vision Model", record.PublicModelId);
+        Assert.Equal(200, record.FinalStatusCode);
+        Assert.Equal(20, record.Attempts.Single().Tokens.TotalTokens);
+        Assert.Equal(12, record.Attempts.Single().Tokens.InputTokens);
+        Assert.Equal(8, record.Attempts.Single().Tokens.OutputTokens);
+    }
+
+    private static string SuccessBody(string content, string? usage = null)
+        => "{\"choices\":[{\"message\":{\"content\":" + JsonSerializer.Serialize(content) + "}}]"
+           + (usage is null ? "" : ",\"usage\":" + usage)
+           + "}";
+
+    private sealed class TestFixture : IAsyncDisposable
+    {
+        private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "llm-tools-test-" + Guid.NewGuid().ToString("N"));
+
+        public GatewayCatalog Catalog { get; } = new();
+        public InMemoryUsageLedger Ledger { get; } = new();
+        public StubUpstreamClient UpstreamClient { get; } = new();
+        public ImageRecognitionTools Tools { get; private set; } = null!;
+
+        public static async Task<TestFixture> CreateAsync(bool includeVision, string? configurePublicId = null)
+        {
+            var fixture = new TestFixture();
+            var protector = new TestProtector();
+            var dataDirectories = new LocalAppDataDirectoryProvider("LLMGateway", fixture._tempDir);
+            var repository = new SqliteGatewayConfigurationRepository(dataDirectories);
+            await repository.InitializeAsync();
+
+            if (includeVision)
+            {
+                await repository.UpsertProviderAsync(new StoredProvider("vision-provider", "Vision Provider", "https://vision.example/v1", protector.Protect("vision-secret"), true, 0));
+                await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                    "vision-model", "vision-provider", "vision-upstream", "Vision Model",
+                    GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.Vision)),
+                    true, 0, PublicModelId: "vision-pub"));
+            }
+
+            await repository.UpsertProviderAsync(new StoredProvider("text-provider", "Text Provider", "https://text.example/v1", protector.Protect("text-secret"), true, 1));
+            await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                "text-model", "text-provider", "text-upstream", "Text Model",
+                GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
+                true, 0, PublicModelId: "text-pub"));
+
+            if (configurePublicId is not null)
+            {
+                await repository.SetAppSettingAsync("Mcp.VisionModel", configurePublicId);
+            }
+
+            var quotaManager = new SearchQuotaManager();
+            var searchService = new SearchExecutionService(quotaManager, new StubHttpClientFactory(), NullLogger<SearchExecutionService>.Instance);
+            var configuration = new GatewayRuntimeConfiguration(
+                repository,
+                fixture.Catalog,
+                new LocalApiKeyService(),
+                protector,
+                NullLogger<GatewayRuntimeConfiguration>.Instance,
+                new JsonFileDevelopmentConfigurationStore(Path.Combine(fixture._tempDir, "legacy.json"), protector),
+                searchService,
+                quotaManager);
+            await configuration.ReloadAsync();
+
+            fixture.Tools = new ImageRecognitionTools(
+                configuration,
+                fixture.Catalog,
+                fixture.UpstreamClient,
+                fixture.Ledger,
+                new StubHttpClientFactory());
+            return fixture;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            try
+            {
+                Directory.Delete(_tempDir, recursive: true);
+            }
+            catch
+            {
+                // 临时目录清理失败不影响测试结论。
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class StubUpstreamClient : IUpstreamClient
+    {
+        public string ResponseBody { get; set; } = "{}";
+        public UpstreamRequest? LastRequest { get; private set; }
+
+        public Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
+        {
+            LastRequest = request;
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(ResponseBody, Encoding.UTF8, "application/json")
+            };
+            return Task.FromResult(new UpstreamResponse(response));
+        }
+    }
+
+    private sealed class StubHttpClientFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(new SocketsHttpHandler { UseProxy = false });
+    }
+
+    private sealed class TestProtector : IReversibleSecretProtector
+    {
+        public string Protect(string plaintext) => "dpapi:v1:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(plaintext));
+
+        public string Unprotect(string protectedValue)
+            => protectedValue.StartsWith("dpapi:v1:", StringComparison.Ordinal)
+                ? Encoding.UTF8.GetString(Convert.FromBase64String(protectedValue["dpapi:v1:".Length..]))
+                : throw new InvalidOperationException("Unexpected protected value format.");
+    }
+}

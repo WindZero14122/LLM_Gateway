@@ -1,0 +1,354 @@
+using LLMGateway.Core;
+using Microsoft.EntityFrameworkCore;
+
+namespace LLMGateway.Infrastructure.Persistence;
+
+public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options) : DbContext(options)
+{
+    public DbSet<ProviderRow> Providers => Set<ProviderRow>();
+    public DbSet<ProviderModelRow> ProviderModels => Set<ProviderModelRow>();
+    public DbSet<ExposedModelRow> ExposedModels => Set<ExposedModelRow>();
+    public DbSet<LocalApiKeyRow> LocalApiKeys => Set<LocalApiKeyRow>();
+    public DbSet<LogicalRequestRow> LogicalRequests => Set<LogicalRequestRow>();
+    public DbSet<UpstreamAttemptRow> UpstreamAttempts => Set<UpstreamAttemptRow>();
+    public DbSet<RacePoolRow> RacePools => Set<RacePoolRow>();
+    public DbSet<RacePoolMemberRow> RacePoolMembers => Set<RacePoolMemberRow>();
+    public DbSet<AppSettingRow> AppSettings => Set<AppSettingRow>();
+    public DbSet<SearchProviderRow> SearchProviders => Set<SearchProviderRow>();
+    public DbSet<SearchQuotaUsageRow> SearchQuotas => Set<SearchQuotaUsageRow>();
+    public DbSet<OAuthAccountRow> OAuthAccounts => Set<OAuthAccountRow>();
+    public DbSet<OAuthCredentialRow> OAuthCredentials => Set<OAuthCredentialRow>();
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ProviderRow>(entity =>
+        {
+            entity.ToTable("providers");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.Name).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.BaseUrl).HasMaxLength(2048).IsRequired();
+            entity.Property(row => row.ProtectedApiKey).HasMaxLength(8192).IsRequired();
+            entity.Property(row => row.Kind).HasConversion<string>().HasMaxLength(64).IsRequired();
+            entity.HasIndex(row => row.SortOrder);
+        });
+
+        modelBuilder.Entity<ProviderModelRow>(entity =>
+        {
+            entity.ToTable("provider_models");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProviderId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.UpstreamModelId).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.DisplayName).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.PublicModelId).HasMaxLength(256);
+            entity.Property(row => row.CapabilitiesJson).HasMaxLength(8192).IsRequired();
+            entity.Property(row => row.PricingJson).HasMaxLength(8192);
+            entity.Property(row => row.TestResultsJson).HasMaxLength(16384);
+            entity.Property(row => row.ReasoningEffortsJson).HasMaxLength(1024);
+            entity.Property(row => row.ReasoningHandlingJson).HasMaxLength(1024);
+            entity.HasIndex(row => new { row.ProviderId, row.SortOrder });
+            entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ExposedModelRow>(entity =>
+        {
+            entity.ToTable("exposed_models");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.PublicModelId).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.DisplayName).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.Kind).HasMaxLength(32).IsRequired();
+            entity.Property(row => row.RacePoolId).HasMaxLength(128);
+            entity.HasIndex(row => row.PublicModelId).IsUnique();
+            entity.HasIndex(row => row.SortOrder);
+        });
+
+        modelBuilder.Entity<RacePoolRow>(entity =>
+        {
+            entity.ToTable("race_pools");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.Name).HasMaxLength(256).IsRequired();
+        });
+
+        modelBuilder.Entity<RacePoolMemberRow>(entity =>
+        {
+            entity.ToTable("race_pool_members");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.PoolId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ProviderModelId).HasMaxLength(128).IsRequired();
+            entity.HasIndex(row => row.PoolId);
+            entity.HasIndex(row => row.ProviderModelId);
+            entity.HasOne<RacePoolRow>().WithMany().HasForeignKey(row => row.PoolId).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<LocalApiKeyRow>(entity =>
+        {
+            entity.ToTable("local_api_keys");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.Name).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.KeyHash).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.ProtectedRawKey).HasMaxLength(8192);
+            entity.HasIndex(row => row.KeyHash).IsUnique();
+        });
+
+        modelBuilder.Entity<AppSettingRow>(entity =>
+        {
+            entity.ToTable("app_settings");
+            entity.HasKey(row => row.Key);
+            entity.Property(row => row.Key).HasMaxLength(128);
+            entity.Property(row => row.Value).HasMaxLength(4096).IsRequired();
+            entity.Property(row => row.UpdatedAtUtc).IsRequired();
+        });
+
+        modelBuilder.Entity<LogicalRequestRow>(entity =>
+        {
+            entity.ToTable("logical_requests");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.PublicModelId).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.FinalStatus).HasMaxLength(32).IsRequired();
+            entity.HasIndex(row => row.StartedAtUtc);
+            entity.HasIndex(row => row.PublicModelId);
+            // 竞争统计/窗口查询：WHERE StartedAtUtc >= ? AND PublicModelId IN (...) 复合走此索引。
+            entity.HasIndex(row => new { row.StartedAtUtc, row.PublicModelId });
+        });
+
+        modelBuilder.Entity<UpstreamAttemptRow>(entity =>
+        {
+            entity.ToTable("upstream_attempts");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.LogicalRequestId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ProviderId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ProviderModelId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.UpstreamModelId).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.Status).HasMaxLength(32).IsRequired();
+            entity.Property(row => row.Currency).HasMaxLength(16);
+            entity.Property(row => row.CostSource).HasMaxLength(32);
+            entity.HasIndex(row => row.LogicalRequestId);
+            entity.HasIndex(row => row.ProviderId);
+            entity.HasIndex(row => row.ProviderModelId);
+            entity.HasOne<LogicalRequestRow>().WithMany().HasForeignKey(row => row.LogicalRequestId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SearchProviderRow>(entity =>
+        {
+            entity.ToTable("search_providers");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.Name).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.Kind).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.EndpointUrl).HasMaxLength(2048).IsRequired();
+            entity.Property(row => row.ProtectedApiKey).HasMaxLength(8192).IsRequired();
+            entity.Property(row => row.CustomJsonConfig).HasMaxLength(8192);
+            entity.HasIndex(row => row.SortOrder);
+            entity.HasIndex(row => row.Priority);
+        });
+
+        modelBuilder.Entity<SearchQuotaUsageRow>(entity =>
+        {
+            entity.ToTable("search_quotas");
+            entity.HasKey(row => row.ProviderId);
+            entity.Property(row => row.ProviderId).HasMaxLength(128);
+            entity.Property(row => row.LastResetDate).HasMaxLength(16).IsRequired();
+            entity.HasOne<SearchProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<OAuthAccountRow>(entity =>
+        {
+            entity.ToTable("oauth_accounts");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProviderId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.Kind).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.DisplayName).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.Email).HasMaxLength(320);
+            entity.Property(row => row.SubjectId).HasMaxLength(512);
+            entity.Property(row => row.State).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.LastErrorCode).HasMaxLength(128);
+            entity.Property(row => row.MetadataJson).HasMaxLength(16384).IsRequired();
+            entity.HasIndex(row => new { row.ProviderId, row.Enabled });
+            entity.HasIndex(row => new { row.ProviderId, row.SubjectId }).IsUnique().HasFilter("SubjectId IS NOT NULL");
+            entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<OAuthCredentialRow>(entity =>
+        {
+            entity.ToTable("oauth_credentials");
+            entity.HasKey(row => row.AccountId);
+            entity.Property(row => row.AccountId).HasMaxLength(128);
+            entity.Property(row => row.ProtectedAccessToken).HasMaxLength(16384).IsRequired();
+            entity.Property(row => row.ProtectedRefreshToken).HasMaxLength(16384);
+            entity.Property(row => row.ProtectedIdToken).HasMaxLength(16384);
+            entity.Property(row => row.TokenType).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.Scope).HasMaxLength(4096);
+            entity.HasOne<OAuthAccountRow>().WithOne().HasForeignKey<OAuthCredentialRow>(row => row.AccountId).OnDelete(DeleteBehavior.Cascade);
+        });
+    }
+}
+
+public sealed class ProviderRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string BaseUrl { get; set; } = string.Empty;
+    public string ProtectedApiKey { get; set; } = string.Empty;
+    public ProviderKind Kind { get; set; } = ProviderKind.OpenAiCompatibleApiKey;
+    public bool Enabled { get; set; } = true;
+    public int TestConcurrency { get; set; } = 4;
+    public int? TimeoutSeconds { get; set; }
+    public int SortOrder { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+}
+
+public sealed class ProviderModelRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string ProviderId { get; set; } = string.Empty;
+    public string UpstreamModelId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string? PublicModelId { get; set; }
+    public string CapabilitiesJson { get; set; } = "{}";
+    public string? PricingJson { get; set; }
+    public string? TestResultsJson { get; set; }
+    public string? ReasoningEffortsJson { get; set; }
+    public string? ReasoningHandlingJson { get; set; }
+    public bool Enabled { get; set; } = true;
+    public int SortOrder { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+}
+
+public sealed class ExposedModelRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string PublicModelId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string Kind { get; set; } = "Direct";
+    public string? DirectProviderModelId { get; set; }
+    public string? RaceConfigJson { get; set; }
+    public string? RacePoolId { get; set; }
+    public bool Enabled { get; set; } = true;
+    public int SortOrder { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+}
+
+/// <summary>A named race pool. Members are stored in race_pool_members; a pool is shared by exposed models.</summary>
+public sealed class RacePoolRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public bool AllowUnknownCapabilities { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+}
+
+public sealed class RacePoolMemberRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string PoolId { get; set; } = string.Empty;
+    public string ProviderModelId { get; set; } = string.Empty;
+    public int Priority { get; set; }
+    public bool IsEnabled { get; set; } = true;
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+}
+
+public sealed class LocalApiKeyRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string KeyHash { get; set; } = string.Empty;
+    public string? ProtectedRawKey { get; set; }
+    public bool Enabled { get; set; } = true;
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime? LastUsedAtUtc { get; set; }
+}
+
+/// <summary>A simple key/value application setting (e.g. detailed request body logging).</summary>
+public sealed class AppSettingRow
+{
+    public string Key { get; set; } = string.Empty;
+    public string Value { get; set; } = string.Empty;
+    public DateTime UpdatedAtUtc { get; set; }
+}
+
+/// <summary>One logical gateway request persisted for usage accounting. Never contains prompt or response bodies.</summary>
+public sealed class LogicalRequestRow
+{
+    public string Id { get; set; } = string.Empty;
+    public DateTime StartedAtUtc { get; set; }
+    public string PublicModelId { get; set; } = string.Empty;
+    public bool IsStreaming { get; set; }
+    public string FinalStatus { get; set; } = "Succeeded";
+    public int FinalStatusCode { get; set; }
+    public long DurationMilliseconds { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+}
+
+/// <summary>One upstream attempt persisted for usage accounting. Metadata only; never contains response bodies.</summary>
+public sealed class UpstreamAttemptRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string LogicalRequestId { get; set; } = string.Empty;
+    public string ProviderId { get; set; } = string.Empty;
+    public string ProviderModelId { get; set; } = string.Empty;
+    public string UpstreamModelId { get; set; } = string.Empty;
+    public string Status { get; set; } = "Succeeded";
+    public int AttemptNumber { get; set; }
+    public int StatusCode { get; set; }
+    public bool IsWinner { get; set; }
+    public bool WasCancelled { get; set; }
+    public long? InputTokens { get; set; }
+    public long? CachedReadTokens { get; set; }
+    public long? CacheWriteTokens { get; set; }
+    public long? OutputTokens { get; set; }
+    public long? ReasoningTokens { get; set; }
+    public long? TotalTokens { get; set; }
+    public long? TimeToFirstMeaningfulOutputMilliseconds { get; set; }
+    public long DurationMilliseconds { get; set; }
+    public decimal? InputPricePerMillionTokens { get; set; }
+    public decimal? CachedReadPricePerMillionTokens { get; set; }
+    public decimal? CacheWritePricePerMillionTokens { get; set; }
+    public decimal? OutputPricePerMillionTokens { get; set; }
+    public string? Currency { get; set; }
+    public decimal? CalculatedCost { get; set; }
+    public string? CostSource { get; set; }
+}
+
+public sealed class SearchProviderRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Kind { get; set; } = "Tavily";
+    public string EndpointUrl { get; set; } = string.Empty;
+    public string ProtectedApiKey { get; set; } = string.Empty;
+    public int Priority { get; set; } = 1;
+    public int Weight { get; set; } = 1;
+    public decimal? CostPerSearch { get; set; }
+    public int? DailyLimit { get; set; }
+    public int? MonthlyLimit { get; set; }
+    public long? TotalLimit { get; set; }
+    public int? RequestsPerMinute { get; set; }
+    public string? CustomJsonConfig { get; set; }
+    public bool Enabled { get; set; } = true;
+    public int SortOrder { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+}
+
+public sealed class SearchQuotaUsageRow
+{
+    public string ProviderId { get; set; } = string.Empty;
+    public int UsedToday { get; set; }
+    public int UsedThisMonth { get; set; }
+    public long TotalUsed { get; set; }
+    public string LastResetDate { get; set; } = string.Empty;
+    public int ConsecutiveFailures { get; set; }
+    public DateTime? CircuitBreakerUntilUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+}

@@ -1,0 +1,306 @@
+using LLMGateway.Core;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+
+namespace LLMGateway.Tests;
+
+public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
+{
+    private readonly string _temporaryRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task Migration_persists_sorted_configuration_without_plaintext_provider_keys()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+
+        await repository.UpsertProviderAsync(new StoredProvider("slow", "Slow Provider", "https://slow.example/v1", "dpapi:v1:slow", true, 20));
+        await repository.UpsertProviderAsync(new StoredProvider("fast", "Fast Provider", "https://fast.example/v1", "dpapi:v1:fast", true, 10));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "fast-model", "fast", "upstream-fast", "Fast model",
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Streaming)), true, 0));
+
+        var race = new RaceModelConfig(new RaceModelMember("fast-model", priority: 0));
+        await repository.UpsertExposedModelAsync(new StoredExposedModel(
+            "race", "auto-fast", "Auto Fast", ExposedModelKind.Race.ToString(), null,
+            GatewayConfigurationJson.SerializeRace(race), true, 0));
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "key-1", "Desktop", LocalApiKey.ComputeSecretHash("sk-local-test"), true,
+            DateTime.UtcNow.AddMinutes(-1), null, "dpapi:v1:c2stbG9jYWwtdGVzdA=="));
+
+        var snapshot = await repository.LoadAsync();
+
+        Assert.Collection(snapshot.Providers,
+            provider => Assert.Equal("fast", provider.Id),
+            provider => Assert.Equal("slow", provider.Id));
+        Assert.Equal("dpapi:v1:fast", snapshot.Providers[0].ProtectedApiKey);
+        Assert.Equal("dpapi:v1:c2stbG9jYWwtdGVzdA==", snapshot.LocalApiKeys.Single().ProtectedRawKey);
+        Assert.Equal(CapabilityState.Supported,
+            GatewayConfigurationJson.DeserializeCapabilities(snapshot.ProviderModels.Single().CapabilitiesJson).GetState(Capability.Streaming));
+        Assert.Equal("fast-model", Assert.Single(GatewayConfigurationJson.DeserializeRace(snapshot.ExposedModels.Single().RaceConfigJson!).Members).ProviderModelId);
+
+        await repository.RecordLocalApiKeyUseAsync("key-1", DateTime.UtcNow);
+        Assert.NotNull((await repository.LoadAsync()).LocalApiKeys.Single().LastUsedAtUtc);
+    }
+
+    [Fact]
+    public async Task Provider_rejects_unprotected_api_key()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.UpsertProviderAsync(
+            new StoredProvider("provider", "Provider", "https://example.invalid", "plaintext-key", true, 0)));
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.UpsertProviderAsync(
+            new StoredProvider("provider", "Provider", "https://example.invalid", "dpapi:v1:not-base64!", true, 0)));
+    }
+
+    [Fact]
+    public async Task Race_pool_persists_with_members_across_instances()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new StoredProvider("p1", "P1", "https://p1.example/v1", "dpapi:v1:a2V5", true, 0));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("m1", "p1", "model-a", "Model A", GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.Empty), true, 0));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("m2", "p1", "model-b", "Model B", GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.Empty), true, 10));
+        await repository.UpsertRacePoolAsync(new StoredRacePool(
+            "pool-1",
+            "Fast Pool",
+            AllowUnknownCapabilities: true,
+            new[]
+            {
+                new StoredRacePoolMember("rm1", "pool-1", "m1", 0, true),
+                new StoredRacePoolMember("rm2", "pool-1", "m2", 1, false)
+            }));
+        await repository.UpsertExposedModelAsync(new StoredExposedModel("e1", "auto-fast", "Auto Fast", ExposedModelKind.Race.ToString(), null, null, true, 0, "pool-1"));
+
+        var fresh = new SqliteGatewayConfigurationRepository(directories);
+        var snapshot = await fresh.LoadAsync();
+        var pool = Assert.Single(snapshot.RacePools);
+        Assert.Equal("Fast Pool", pool.Name);
+        Assert.Equal(2, pool.Members.Count);
+        Assert.True(pool.AllowUnknownCapabilities);
+        Assert.False(pool.Members.First(member => member.ProviderModelId == "m2").IsEnabled);
+        Assert.Equal("pool-1", Assert.Single(snapshot.ExposedModels).RacePoolId);
+    }
+
+    [Fact]
+    public async Task App_settings_persist_across_instances()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+
+        Assert.Null(await repository.GetAppSettingAsync("DetailedRequestLogging"));
+        await repository.SetAppSettingAsync("DetailedRequestLogging", "true");
+        await repository.SetAppSettingAsync("DetailedRequestLogging", "false");
+        await repository.SetAppSettingAsync("OtherKey", "value");
+
+        var fresh = new SqliteGatewayConfigurationRepository(directories);
+        Assert.Equal("false", await fresh.GetAppSettingAsync("DetailedRequestLogging"));
+        Assert.Equal("value", await fresh.GetAppSettingAsync("OtherKey"));
+        Assert.Null(await fresh.GetAppSettingAsync("Missing"));
+    }
+
+    [Fact]
+    public async Task Local_api_key_rejects_values_that_are_not_sha256_hashes()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.UpsertLocalApiKeyAsync(
+            new StoredLocalApiKey("key-1", "Desktop", "plaintext", true, DateTime.UtcNow, null)));
+    }
+
+    [Fact]
+    public async Task Local_api_key_rejects_unprotected_recovery_values()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.UpsertLocalApiKeyAsync(
+            new StoredLocalApiKey(
+                "key-1",
+                "Desktop",
+                LocalApiKey.ComputeSecretHash("sk-local-test"),
+                true,
+                DateTime.UtcNow,
+                null,
+                "plaintext-key")));
+    }
+
+    [Fact]
+    public async Task Deleting_provider_models_cleans_direct_and_empty_shared_race_references()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new StoredProvider("p1", "P1", "https://p1.example/v1", "dpapi:v1:azE=", true, 0));
+        await repository.UpsertProviderAsync(new StoredProvider("p2", "P2", "https://p2.example/v1", "dpapi:v1:azI=", true, 1));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("m1", "p1", "model-a", "Model A", "{}", true, 0));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("m2", "p2", "model-b", "Model B", "{}", true, 0));
+        await repository.UpsertRacePoolAsync(new StoredRacePool(
+            "pool-1", "Shared", false,
+            [
+                new StoredRacePoolMember("rm1", "pool-1", "m1", 0, true),
+                new StoredRacePoolMember("rm2", "pool-1", "m2", 1, true)
+            ]));
+        await repository.UpsertExposedModelAsync(new StoredExposedModel("direct", "direct", "Direct", "Direct", "m1", null, true, 0));
+        await repository.UpsertExposedModelAsync(new StoredExposedModel("race", "race", "Race", "Race", null, null, true, 1, "pool-1"));
+
+        await repository.DeleteProviderModelAsync("m1");
+        var sharedSnapshot = await repository.LoadAsync();
+        Assert.DoesNotContain(sharedSnapshot.ExposedModels, model => model.DirectProviderModelId == "m1");
+        Assert.Equal("pool-1", Assert.Single(sharedSnapshot.ExposedModels, model => model.Id == "race").RacePoolId);
+        Assert.Single(Assert.Single(sharedSnapshot.RacePools).Members);
+
+        await repository.DeleteProviderModelAsync("m2");
+        var emptySnapshot = await repository.LoadAsync();
+        Assert.Empty(emptySnapshot.RacePools);
+        Assert.DoesNotContain(emptySnapshot.ExposedModels, model => model.RacePoolId == "pool-1");
+    }
+
+    [Fact]
+    public async Task Migration_four_rebuilds_non_empty_race_pools_without_losing_members()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var databasePath = directories.GetFilePath("gateway.db");
+        var options = new DbContextOptionsBuilder<GatewayDbContext>()
+            .UseSqlite($"Data Source={databasePath}")
+            .Options;
+
+        await using (var legacy = new GatewayDbContext(options))
+        {
+            await legacy.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE providers (
+                    Id TEXT NOT NULL CONSTRAINT PK_providers PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    BaseUrl TEXT NOT NULL,
+                    ProtectedApiKey TEXT NOT NULL,
+                    Enabled INTEGER NOT NULL,
+                    SortOrder INTEGER NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT NOT NULL);
+                CREATE TABLE provider_models (
+                    Id TEXT NOT NULL CONSTRAINT PK_provider_models PRIMARY KEY,
+                    ProviderId TEXT NOT NULL,
+                    UpstreamModelId TEXT NOT NULL,
+                    DisplayName TEXT NOT NULL,
+                    CapabilitiesJson TEXT NOT NULL,
+                    PricingJson TEXT NULL,
+                    Enabled INTEGER NOT NULL,
+                    SortOrder INTEGER NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT NOT NULL,
+                    CONSTRAINT FK_provider_models_providers_ProviderId FOREIGN KEY (ProviderId) REFERENCES providers (Id) ON DELETE CASCADE);
+                CREATE TABLE exposed_models (
+                    Id TEXT NOT NULL CONSTRAINT PK_exposed_models PRIMARY KEY,
+                    PublicModelId TEXT NOT NULL,
+                    DisplayName TEXT NOT NULL,
+                    Kind TEXT NOT NULL,
+                    DirectProviderModelId TEXT NULL,
+                    RaceConfigJson TEXT NULL,
+                    Enabled INTEGER NOT NULL,
+                    SortOrder INTEGER NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT NOT NULL,
+                    RacePoolId TEXT NULL);
+                CREATE TABLE local_api_keys (
+                    Id TEXT NOT NULL CONSTRAINT PK_local_api_keys PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    KeyHash TEXT NOT NULL,
+                    Enabled INTEGER NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    LastUsedAtUtc TEXT NULL);
+                CREATE TABLE logical_requests (
+                    Id TEXT NOT NULL CONSTRAINT PK_logical_requests PRIMARY KEY,
+                    StartedAtUtc TEXT NOT NULL,
+                    PublicModelId TEXT NOT NULL,
+                    IsStreaming INTEGER NOT NULL,
+                    FinalStatus TEXT NOT NULL,
+                    FinalStatusCode INTEGER NOT NULL,
+                    DurationMilliseconds INTEGER NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL);
+                CREATE TABLE upstream_attempts (
+                    Id TEXT NOT NULL CONSTRAINT PK_upstream_attempts PRIMARY KEY,
+                    LogicalRequestId TEXT NOT NULL,
+                    ProviderId TEXT NOT NULL,
+                    ProviderModelId TEXT NOT NULL,
+                    UpstreamModelId TEXT NOT NULL,
+                    Status TEXT NOT NULL,
+                    AttemptNumber INTEGER NOT NULL,
+                    StatusCode INTEGER NOT NULL,
+                    IsWinner INTEGER NOT NULL,
+                    WasCancelled INTEGER NOT NULL,
+                    InputTokens INTEGER NULL,
+                    CachedReadTokens INTEGER NULL,
+                    CacheWriteTokens INTEGER NULL,
+                    OutputTokens INTEGER NULL,
+                    ReasoningTokens INTEGER NULL,
+                    TotalTokens INTEGER NULL,
+                    TimeToFirstMeaningfulOutputMilliseconds INTEGER NULL,
+                    DurationMilliseconds INTEGER NOT NULL,
+                    InputPricePerMillionTokens TEXT NULL,
+                    CachedReadPricePerMillionTokens TEXT NULL,
+                    CacheWritePricePerMillionTokens TEXT NULL,
+                    OutputPricePerMillionTokens TEXT NULL,
+                    Currency TEXT NULL,
+                    CalculatedCost TEXT NULL,
+                    CostSource TEXT NULL,
+                    CONSTRAINT FK_upstream_attempts_logical_requests_LogicalRequestId FOREIGN KEY (LogicalRequestId) REFERENCES logical_requests (Id) ON DELETE CASCADE);
+                CREATE TABLE race_pools (
+                    Id TEXT NOT NULL CONSTRAINT PK_race_pools PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    AllowUnknownCapabilities INTEGER NOT NULL,
+                    MaxParallelAttempts INTEGER NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT NOT NULL);
+                CREATE TABLE race_pool_members (
+                    Id TEXT NOT NULL CONSTRAINT PK_race_pool_members PRIMARY KEY,
+                    PoolId TEXT NOT NULL,
+                    ProviderModelId TEXT NOT NULL,
+                    Priority INTEGER NOT NULL,
+                    IsEnabled INTEGER NOT NULL,
+                    Weight INTEGER NOT NULL,
+                    UpstreamModelId TEXT NULL,
+                    TimeoutMilliseconds INTEGER NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT NOT NULL,
+                    CONSTRAINT FK_race_pool_members_race_pools_PoolId FOREIGN KEY (PoolId) REFERENCES race_pools (Id) ON DELETE CASCADE);
+                CREATE TABLE __EFMigrationsHistory (
+                    MigrationId TEXT NOT NULL CONSTRAINT PK___EFMigrationsHistory PRIMARY KEY,
+                    ProductVersion TEXT NOT NULL);
+                INSERT INTO __EFMigrationsHistory (MigrationId, ProductVersion) VALUES
+                    ('202608100001_InitialGatewaySchema', '10.0.0'),
+                    ('202608100002_UsageLedgerSchema', '10.0.0'),
+                    ('202608100003_RacePools', '10.0.0');
+                INSERT INTO race_pools (Id, Name, AllowUnknownCapabilities, MaxParallelAttempts, CreatedAtUtc, UpdatedAtUtc)
+                VALUES ('pool-1', 'Legacy pool', 1, 2, '2026-08-10 00:00:00', '2026-08-10 00:00:00');
+                INSERT INTO race_pool_members (Id, PoolId, ProviderModelId, Priority, IsEnabled, Weight, UpstreamModelId, TimeoutMilliseconds, CreatedAtUtc, UpdatedAtUtc)
+                VALUES ('member-1', 'pool-1', 'model-1', 0, 1, 1, 'upstream-1', 1000, '2026-08-10 00:00:00', '2026-08-10 00:00:00');
+                """);
+        }
+
+        await using (var upgraded = new GatewayDbContext(options))
+        {
+            await upgraded.Database.MigrateAsync();
+            var pool = await upgraded.RacePools.SingleAsync();
+            var member = await upgraded.RacePoolMembers.SingleAsync();
+            Assert.Equal("Legacy pool", pool.Name);
+            Assert.Equal("pool-1", member.PoolId);
+            Assert.Equal("model-1", member.ProviderModelId);
+        }
+    }
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        if (Directory.Exists(_temporaryRoot))
+        {
+            Directory.Delete(_temporaryRoot, recursive: true);
+        }
+    }
+}

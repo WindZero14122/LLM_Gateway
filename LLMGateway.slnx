@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LLMGateway.App/LLMGateway.App.csproj" />
+    <Project Path="src/LLMGateway.Core/LLMGateway.Core.csproj" />
+    <Project Path="src/LLMGateway.Infrastructure/LLMGateway.Infrastructure.csproj" />
+    <Project Path="src/LLMGateway.Providers/LLMGateway.Providers.csproj" />
+    <Project Path="src/LLMGateway.Server/LLMGateway.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LLMGateway.Tests/LLMGateway.Tests.csproj" />
+  </Folder>
+</Solution>

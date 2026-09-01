@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "LLMGateway.App (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "LLMGateway.App (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

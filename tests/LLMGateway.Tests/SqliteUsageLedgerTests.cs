@@ -1,0 +1,240 @@
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using Microsoft.Data.Sqlite;
+
+namespace LLMGateway.Tests;
+
+public sealed class SqliteUsageLedgerTests : IDisposable
+{
+    private readonly string _temporaryRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
+
+    private static async Task<SqliteUsageLedger> CreateLedgerAsync(string root)
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        return new SqliteUsageLedger(directories);
+    }
+
+    private static UsageRecord CreateRecord(
+        string requestId,
+        DateTimeOffset startedAt,
+        string publicModelId = "auto-fast",
+        LogicalRequestStatus finalStatus = LogicalRequestStatus.Succeeded,
+        params UsageAttempt[] attempts)
+        => new(requestId, startedAt, publicModelId, false, 200, 900, attempts, finalStatus);
+
+    private static UsageTokens Tokens(long input, long output)
+        => new(input, null, null, output, null, input + output);
+
+    [Fact]
+    public async Task Records_persist_across_new_instances()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(CreateRecord("request-1", DateTimeOffset.UtcNow,
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(50, 10), 180, 800,
+                    0.001m, new UsagePriceSnapshot(1m, null, null, 2m, "USD"), "configured")
+            ]));
+
+        var fresh = new SqliteUsageLedger(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        var summary = await fresh.GetSummaryAsync();
+
+        Assert.Equal(1, summary.RequestCount);
+        Assert.Equal(1, summary.AttemptCount);
+        Assert.Equal(50, summary.InputTokens);
+        Assert.Equal(10, summary.OutputTokens);
+        Assert.Equal(0.0068m, summary.EstimatedCost);
+        Assert.Equal("CNY", summary.CostCurrency);
+    }
+
+    [Fact]
+    public async Task Unknown_tokens_stay_null_after_round_trip()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(CreateRecord("request-1", DateTimeOffset.UtcNow,
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, UsageTokens.Unknown, null, 800)
+            ]));
+
+        var fresh = new SqliteUsageLedger(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        var summary = await fresh.GetSummaryAsync();
+
+        Assert.Null(summary.InputTokens);
+        Assert.Null(summary.OutputTokens);
+        Assert.Null(summary.EstimatedCost);
+    }
+
+    [Fact]
+    public async Task Re_recording_same_request_id_is_idempotent()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var now = DateTimeOffset.UtcNow;
+        await ledger.RecordAsync(CreateRecord("request-1", now,
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(50, 10), 180, 800)
+            ]));
+        await ledger.RecordAsync(CreateRecord("request-1", now.AddSeconds(1),
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(60, 20), 190, 900)
+            ]));
+
+        var fresh = new SqliteUsageLedger(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        var recent = await fresh.GetRecentAsync();
+
+        Assert.Single(recent);
+        Assert.Single(recent[0].Attempts);
+        Assert.Equal(60, recent[0].Attempts[0].Tokens.InputTokens);
+    }
+
+    [Fact]
+    public async Task Persisted_attempt_numbers_start_at_one()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(CreateRecord("request-1", DateTimeOffset.UtcNow,
+            attempts:
+            [
+                new UsageAttempt("slow", "slow-model", "slow", 499, false, true, UsageTokens.Unknown, null, 500),
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(10, 5), 100, 700)
+            ]));
+
+        await using var connection = new SqliteConnection($"Data Source={Path.Combine(_temporaryRoot, "GatewayData", "gateway.db")}");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT AttemptNumber FROM upstream_attempts WHERE LogicalRequestId = $requestId ORDER BY AttemptNumber";
+        command.Parameters.AddWithValue("$requestId", "request-1");
+        await using var reader = await command.ExecuteReaderAsync();
+        var numbers = new List<int>();
+        while (await reader.ReadAsync())
+        {
+            numbers.Add(reader.GetInt32(0));
+        }
+
+        Assert.Equal([1, 2], numbers);
+    }
+
+    [Fact]
+    public async Task Groups_by_day_provider_provider_model_and_exposed_model()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var now = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
+        await ledger.RecordAsync(CreateRecord("request-1", now, "exposed-a",
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(50, 10), 180, 800)
+            ]));
+        await ledger.RecordAsync(CreateRecord("request-2", now.AddHours(2), "exposed-b",
+            attempts:
+            [
+                new UsageAttempt("slow", "slow-model", "slow", 200, true, false, Tokens(10, 5), 200, 900)
+            ]));
+        await ledger.RecordAsync(CreateRecord("request-3", now.AddDays(-1), "exposed-a",
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(1, 1), 100, 700)
+            ]));
+
+        var byDay = await ledger.GetGroupsAsync(UsageGroupBy.Day);
+        Assert.Collection(byDay,
+            group => { Assert.Equal("2026-08-09", group.Key); Assert.Equal(1, group.Summary.RequestCount); },
+            group => { Assert.Equal("2026-08-10", group.Key); Assert.Equal(2, group.Summary.RequestCount); });
+
+        var byProvider = await ledger.GetGroupsAsync(UsageGroupBy.Provider);
+        Assert.Collection(byProvider,
+            group => { Assert.Equal("fast", group.Key); Assert.Equal(2, group.Summary.RequestCount); },
+            group => { Assert.Equal("slow", group.Key); Assert.Equal(1, group.Summary.RequestCount); });
+
+        var byProviderModel = await ledger.GetGroupsAsync(UsageGroupBy.ProviderModel);
+        Assert.Collection(byProviderModel,
+            group => Assert.Equal("fast-model", group.Key),
+            group => Assert.Equal("slow-model", group.Key));
+
+        var byExposedModel = await ledger.GetGroupsAsync(UsageGroupBy.ExposedModel);
+        Assert.Collection(byExposedModel,
+            group => { Assert.Equal("exposed-a", group.Key); Assert.Equal(2, group.Summary.RequestCount); },
+            group => { Assert.Equal("exposed-b", group.Key); Assert.Equal(1, group.Summary.RequestCount); });
+    }
+
+    [Fact]
+    public async Task From_filter_limits_summary_and_groups()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var now = DateTimeOffset.UtcNow;
+        await ledger.RecordAsync(CreateRecord("request-1", now.AddDays(-2),
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(10, 5), 100, 700)
+            ]));
+        await ledger.RecordAsync(CreateRecord("request-2", now,
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(50, 10), 180, 800)
+            ]));
+
+        var summary = await ledger.GetSummaryAsync(from: now.AddDays(-1));
+        Assert.Equal(1, summary.RequestCount);
+        Assert.Equal(50, summary.InputTokens);
+
+        var groups = await ledger.GetGroupsAsync(UsageGroupBy.Provider, from: now.AddDays(-1));
+        Assert.Single(groups);
+    }
+
+    [Fact]
+    public async Task Migration_two_keeps_legacy_configuration_tables_readable()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new StoredProvider("fast", "Fast Provider", "https://fast.example/v1", "dpapi:v1:fast", true, 10));
+
+        var ledger = new SqliteUsageLedger(directories);
+        await ledger.RecordAsync(CreateRecord("request-1", DateTimeOffset.UtcNow,
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(50, 10), 180, 800)
+            ]));
+
+        var fresh = new SqliteGatewayConfigurationRepository(directories);
+        var snapshot = await fresh.LoadAsync();
+        Assert.Equal("fast", Assert.Single(snapshot.Providers).Id);
+        Assert.Equal(1, (await new SqliteUsageLedger(directories).GetSummaryAsync()).RequestCount);
+    }
+
+    [Fact]
+    public async Task Get_recent_orders_newest_first_and_validates_maximum()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var now = DateTimeOffset.UtcNow;
+        await ledger.RecordAsync(CreateRecord("request-1", now.AddMinutes(-2),
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(10, 5), 100, 700)
+            ]));
+        await ledger.RecordAsync(CreateRecord("request-2", now.AddMinutes(-1),
+            attempts:
+            [
+                new UsageAttempt("fast", "fast-model", "fast", 200, true, false, Tokens(20, 6), 110, 750)
+            ]));
+
+        var recent = await ledger.GetRecentAsync(1);
+        Assert.Single(recent);
+        Assert.Equal("request-2", recent[0].RequestId);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => ledger.GetRecentAsync(0));
+    }
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        if (Directory.Exists(_temporaryRoot))
+        {
+            Directory.Delete(_temporaryRoot, recursive: true);
+        }
+    }
+}
