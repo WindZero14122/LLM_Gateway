@@ -77,7 +77,9 @@ dotnet publish src/LLMGateway.App -c Release -r win-x64 `
 20. **modify_file 不指定 operation 默认 write（整体覆盖）**（v0.8.15 栽过、v0.8.16 再栽）：想改 `<Version>` 时漏传 `operation: replace_all`，工具把整个 csproj 写成一行纯文本；覆盖 AGENTS.md 同理。**铁律**：凡对已有文件做局部修改，必须显式传 `operation`（replace/replace_all/replace_lines）；只新建文件或完全重写才用 write；发现误覆盖后立即用最近读过的完整内容重写恢复，并立刻 `dotnet build` 验证项目文件完整（XML 结构 + 引用都在）。21. **insert_after_line / replace_lines 行号会因同文件前一次插入而漂移**（v0.8.17 栽过）：先给导航插了 1 行（行号整体 +1），再用旧行号插「关于」区块 → AboutSection 被嵌进 SettingsSection 内部（父容器 Collapsed 隐藏子项）→ 点击「关于」页面空白；SelectionChanged 里的行替换同理残留旧代码（`else if` 后接重复 `if`）。**铁律**：同一文件多次行号类修改必须**顺序执行，每插入/替换一次后重新 read 确认最新行号**再动下一次；大段插入优先用文本锚点（insert_after_text/replace 按内容定位）；替换后立即 read 验证结构（结束标签闭合、嵌套关系、方法括号配对）。
 22. **增量编译会掩盖源码错误（obj 缓存「假绿」）**（v0.9.1 实测）：`MetasoSearchAdapter.cs` 存在 2 处真实 CS1503，但源码未变时 `CoreCompile` 被 up-to-date 检查跳过、复用旧 obj 产物 → `dotnet build` 显示 0 错误「成功」，直到某次触发真实重编译（如测试链路默认输出路径构建）才爆出来。**铁律**：看到与历史基线矛盾的编译结果（0 错误但测试链路报错）时，用 `--no-incremental` 强制全量重编译甄别「真错误 vs 脏缓存」；修完源码错误后也必须全量 Rebuild + 测试确认无其他被掩盖的问题。
 
-## 当前状态（v0.9.3，2026-09-01）
+## 当前状态（v0.9.5 开发中，2026-09-02）
+
+- ⏳ v0.9.5：**DSH 原生搜索兼容入口开发中**——在保留 v0.9.4 全部功能的基础上，新增 `POST /v1/search/messages`，将 DSH Anthropic Messages 搜索请求转换为统一 SearchQuery，并将搜索结果转换为 `web_search_tool_result` + citations；兼容 Bearer/x-api-key、query 前缀、max_uses、URL 去重和稳定错误码。当前隔离副本源码/测试项目编译 0 错误；测试宿主连接受本机限制；尚未部署运行网关，也未修改 127.0.0.1:3080。
 
 - ✅ 完成：8 页 UI + **「搜索中转」管理页**、供应商/模型/竞争池管理、模型测试中心（Text~Context Attention 全项）、统计（缓存命中/节省）、
   请求日志、Local API Key（显示/复制/改名）、系统托盘、开机自启、价格预设（30+ 模型）、Responses 协议、热重载、

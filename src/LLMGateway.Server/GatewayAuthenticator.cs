@@ -27,24 +27,38 @@ public sealed class GatewayAuthenticator(
     private readonly GatewayRuntimeConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     private readonly ILogger<GatewayAuthenticator>? _logger = logger;
 
-    public async Task<GatewayAuthenticationResult> AuthenticateAsync(HttpRequest request, CancellationToken cancellationToken = default)
+    public Task<GatewayAuthenticationResult> AuthenticateAsync(HttpRequest request, CancellationToken cancellationToken = default)
+        => AuthenticateCoreAsync(request, allowApiKeyHeader: false, cancellationToken);
+
+    /// <summary>
+    /// Authentication variant for DSH's Anthropic-compatible web-search provider.
+    /// It accepts either Authorization: Bearer or x-api-key; when both are present,
+    /// they must contain the same value.
+    /// </summary>
+    public Task<GatewayAuthenticationResult> AuthenticateSearchCompatibilityAsync(HttpRequest request, CancellationToken cancellationToken = default)
+        => AuthenticateCoreAsync(request, allowApiKeyHeader: true, cancellationToken);
+
+    private async Task<GatewayAuthenticationResult> AuthenticateCoreAsync(HttpRequest request, bool allowApiKeyHeader, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var bearer = request.Headers.Authorization.ToString();
-        if (!bearer.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        var bearerHeader = request.Headers.Authorization.ToString();
+        var bearer = bearerHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            ? bearerHeader["Bearer ".Length..].Trim()
+            : string.Empty;
+        var apiKeyHeader = allowApiKeyHeader ? request.Headers["x-api-key"].ToString().Trim() : string.Empty;
+
+        if (bearer.Length > 0 && apiKeyHeader.Length > 0 && !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                System.Text.Encoding.UTF8.GetBytes(bearer),
+                System.Text.Encoding.UTF8.GetBytes(apiKeyHeader)))
         {
-            return new GatewayAuthenticationResult(GatewayAuthenticationStatus.MissingKey);
+            return new GatewayAuthenticationResult(GatewayAuthenticationStatus.InvalidKey);
         }
 
-        var apiKey = bearer["Bearer ".Length..].Trim();
-        // Treat an empty Bearer value as a missing credential. In particular,
-        // do not pass it to the hash verifier, which expects a non-empty key
-        // and can otherwise surface an ArgumentException as HTTP 500.
+        var apiKey = bearer.Length > 0 ? bearer : apiKeyHeader;
         if (apiKey.Length == 0)
         {
             return new GatewayAuthenticationResult(GatewayAuthenticationStatus.MissingKey);
         }
-
         var matchedKey = _configuration.VerifyLocalApiKey(apiKey);
         if (matchedKey is not null)
         {

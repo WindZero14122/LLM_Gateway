@@ -3,9 +3,11 @@
 更新时间：2026-09-01  
 项目目录：`E:\07Code\LLM gateway`
 
-## 当前交付状态（2026-09-01，v0.9.3）
+## 当前交付状态（2026-09-02，v0.9.5 开发中）
 
 以下是当前代码状态；本文后面的版本段落保留历史排障记录，遇到冲突时以本节、根目录 `AGENTS.md` 和源码为准。
+
+- **v0.9.5（开发中）DSH 原生搜索兼容入口**：在完整保留 v0.9.4 全部功能的基础上，新增纯转换器 `LLMGateway.Core.Search.AnthropicSearchCompatibility`，将 DSH `dsh-web-search-deepseek` 的 Anthropic Messages 搜索请求提取为统一 `SearchQuery`，并将统一搜索结果转换为 `web_search_tool_result` + citations 响应；新增 `POST /v1/search/messages`，复用 `SearchExecutionService`，支持 `Authorization: Bearer` 或 `x-api-key`（两者同时存在必须一致）。覆盖 query 前缀提取、字符串/数组 content、`max_uses` 限幅、URL 去重、空结果与稳定错误映射。当前隔离副本全量源码/测试项目编译 0 错误；测试宿主受本机 OpenProcess/连接限制尚未成功运行。尚未部署到运行中的网关，未修改当前 DSH `127.0.0.1:3080`。
 
 - **v0.9.3 修复「关闭窗口后不留托盘」回归**（用户反馈：新版本点窗口关闭按钮后软件直接退出，不再驻留托盘）：
   - **根因**：托盘驻留依赖 `TrayIcon` 对主窗口 HWND 的 `SetWindowSubclass` 拦截 `WM_CLOSE`（返回 1 阻止默认关闭并 `SW_HIDE`）。WinUI 3 标题栏关闭按钮在部分运行时路径下不产生该 HWND 消息，而是直接触发 `AppWindow.Closing` → `Window.Closed`；`App.OnWindowClosed` 因此把「用户只是想关窗口」误判为真实退出（`_isExiting=true`）→ 托盘 Dispose、网关随进程终止。
