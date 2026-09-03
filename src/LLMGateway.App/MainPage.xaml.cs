@@ -105,14 +105,18 @@ public MainPage()
 
     private void ProviderDetailGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        ApplyResponsiveLayout(MainContentStackPanel.ActualWidth);
+        ApplyResponsiveLayout(e.NewSize.Width);
     }
 
     private void ApplyResponsiveLayout(double width)
     {
         // 使用详情内容区的实际宽度，而不是窗口总宽度；NavigationView 展开/收起后，
         // 页面可用宽度会发生变化。双栏至少需要两张约 360px 的卡片。
-        var detailWidth = ProviderDetailGrid.ActualWidth > 0 ? ProviderDetailGrid.ActualWidth : width;
+        var detailWidth = width > 0 ? width : ProviderDetailGrid.ActualWidth;
+        if (detailWidth <= 0)
+        {
+            return;
+        }
         var narrow = detailWidth < 820;
         var compact = detailWidth < 560;
 
