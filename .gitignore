@@ -46,3 +46,7 @@ image*.png
 .deploy-*/
 .bridge/
 tmp/
+
+# DSH cross-session collaboration state & git worktrees
+.dsh-collab/
+.worktrees/

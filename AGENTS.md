@@ -149,3 +149,16 @@ dotnet publish src/LLMGateway.App -c Release -r win-x64 `
 - 测试入口统一为"基础测试/详细测试"两档；单模型测试结果按项目使用 Expander 展开显示接口返回的 Detail、Source、时间、耗时和 MetricJson。
 - 竞争池页按成员模型拆分为独立卡片；编辑/启停/删除仍作用于所属竞争池。
 - `ModelCatalogPresets` 提供主流模型架构展示；模型价格和运行时价格均支持 `ModelPricePresets` 回退，因此已有但未保存 PricingJson 的 DeepSeek V4 Flash 也能显示内置价格。
+
+## Git 并行开发协议（2026-09-02 起，硬约束）
+
+- **分支模型**：`main` = 集成/发布线（只进已验证的版本）；`feat/<主题>` = 工作流分支；并行任务优先用 git worktree（`.worktrees/<主题>/`，已 ignore）。
+- **角色分工**：
+  - **主开发/集成窗口**（root 目录 checkout）：拥有 `main` 合并权；负责合并功能分支、隔离构建+测试、**统一递增版本号**、隔离 publish、部署默认 bin。
+  - **并行会话**：在自己的 worktree 或 `feat/<主题>` 分支上开发；**禁止直接提交 main；禁止递增版本号**（版本号只由主窗口在集成时统一 bump，避免 csproj 必然冲突）。
+- **纪律**：
+  - 只提交源码/测试/文档/配置；`bin/obj`、`artifacts/`、`.isolated-*/`、`.deploy-*/`、`.bridge/`、`.dsh-collab/`、`tmp/` 均已 ignore。
+  - 功能分支**勤 merge main**；热点冲突文件：`MainPage.xaml.cs`（UI 万物皆碰它）、两个 csproj、`AGENTS.md`/`HANDOFF.md`。
+  - `AGENTS.md`/`HANDOFF.md` 只**追加**自己的段落/版本记录，禁止重写他人内容（防整体覆盖互删）。
+  - 任何分支构建都不得触碰运行中的网关（8317）与默认 bin；部署只走主窗口「隔离 publish → 验证 → 同步 bin」流程。
+  - 当前 root 目录 checkout 在哪个分支以 `git branch --show-current` 为准（主窗口维护；2026-09-02 起为 `feat/search-messages`，集成后回 `main`）。
