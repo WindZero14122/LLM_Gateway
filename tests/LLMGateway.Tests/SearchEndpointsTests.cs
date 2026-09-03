@@ -49,6 +49,42 @@ public sealed class SearchEndpointsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SearchMessages_WithoutKey_Returns401()
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/v1/search/messages")
+        {
+            Content = new StringContent("{\"messages\":[]}", Encoding.UTF8, "application/json")
+        };
+        var response = await _client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task SearchMessages_WithMismatchedHeaders_Returns401()
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/v1/search/messages")
+        {
+            Content = new StringContent("{\"messages\":[]}", Encoding.UTF8, "application/json")
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "sk-local-test");
+        req.Headers.Add("x-api-key", "another-key");
+        var response = await _client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task SearchMessages_WithValidKeyAndNoProviders_Returns503()
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/v1/search/messages")
+        {
+            Content = new StringContent("{\"model\":\"deepseek-v4-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"Perform a web search for the query: test\"}]}", Encoding.UTF8, "application/json")
+        };
+        req.Headers.Add("x-api-key", "sk-local-test");
+        var response = await _client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Search_WithoutKey_Returns401()
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, "/v1/search")
