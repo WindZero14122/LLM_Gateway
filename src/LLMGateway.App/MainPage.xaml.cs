@@ -1349,6 +1349,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         AddProviderButton.Visibility = Visibility.Collapsed; // 详情页聚焦当前供应商，隐藏全局添加入口。
         ProviderListPanel.Visibility = Visibility.Collapsed;
         ProviderDetailPanel.Visibility = Visibility.Visible;
+        // 详情页原先处于 Collapsed，首次布局时 ActualWidth 可能为 0；
+        // 可见后一帧重新测量，确保宽窗口恢复双栏。
+        DispatcherQueue.TryEnqueue(() => ApplyResponsiveLayout(ProviderDetailGrid.ActualWidth));
         if (_snapshot is not null)
         {
             ReloadModelCards(_snapshot,
