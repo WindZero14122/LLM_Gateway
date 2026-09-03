@@ -152,13 +152,15 @@ dotnet publish src/LLMGateway.App -c Release -r win-x64 `
 
 ## Git 并行开发协议（2026-09-02 起，硬约束）
 
-- **分支模型**：`main` = 集成/发布线（只进已验证的版本）；`feat/<主题>` = 工作流分支；并行任务优先用 git worktree（`.worktrees/<主题>/`，已 ignore）。
+- **并行机制（既成事实，勿另起炉灶）**：多会话并行用 DSH 协作任务——`dsh-collab/task-*` 分支 + 兄弟目录 worktree（`E:\07Code\LLM gateway.worktrees\task-*`），任务登记在 `.dsh-collab/tasks.json`（运行时状态，已 ignore）。
+- **分支模型**：`main` = 集成/发布线（只进已验证版本）；`dsh-collab/task-*` 与 `feat/<主题>` = 工作流分支。
 - **角色分工**：
-  - **主开发/集成窗口**（root 目录 checkout）：拥有 `main` 合并权；负责合并功能分支、隔离构建+测试、**统一递增版本号**、隔离 publish、部署默认 bin。
-  - **并行会话**：在自己的 worktree 或 `feat/<主题>` 分支上开发；**禁止直接提交 main；禁止递增版本号**（版本号只由主窗口在集成时统一 bump，避免 csproj 必然冲突）。
+  - **主开发/集成窗口**（root 目录 checkout）：拥有 `main` 合并权；负责合并所有任务分支、隔离构建+测试、**统一递增/校准版本号**、隔离 publish、部署默认 bin。
+  - **并行会话**：只在登记的 task 分支/worktree 内开发；**禁止直接提交 main**；csproj 版本号并行期不各自 bump（必然冲突），集成时由主窗口统一 reconcile。
 - **纪律**：
-  - 只提交源码/测试/文档/配置；`bin/obj`、`artifacts/`、`.isolated-*/`、`.deploy-*/`、`.bridge/`、`.dsh-collab/`、`tmp/` 均已 ignore。
-  - 功能分支**勤 merge main**；热点冲突文件：`MainPage.xaml.cs`（UI 万物皆碰它）、两个 csproj、`AGENTS.md`/`HANDOFF.md`。
+  - 只提交源码/测试/文档/配置；`bin/obj`、`artifacts/`、`.isolated-*/`、`.deploy-*/`、`.bridge/`、`.dsh-collab/`、`.worktrees/`、`tmp/` 均已 ignore。
+  - 任务分支开工前与合并前先 merge 最新 main（热点冲突文件：`MainPage.xaml.cs`、两个 csproj、`AGENTS.md`/`HANDOFF.md`）。
   - `AGENTS.md`/`HANDOFF.md` 只**追加**自己的段落/版本记录，禁止重写他人内容（防整体覆盖互删）。
   - 任何分支构建都不得触碰运行中的网关（8317）与默认 bin；部署只走主窗口「隔离 publish → 验证 → 同步 bin」流程。
-  - 当前 root 目录 checkout 在哪个分支以 `git branch --show-current` 为准（主窗口维护；2026-09-02 起为 `feat/search-messages`，集成后回 `main`）。
+  - root 目录当前 checkout 以 `git branch --show-current` 为准（主窗口维护；现为 `feat/search-messages` = v0.9.5 搜索兼容入口工作流，集成后回 `main`）。
+  - **基线注意（2026-09-03）**：4 个 collab 任务（Main/搜索中转/OAuth 登录/UI）基于 `main@cfbe8ea`，不含 `feat/search-messages` 的 v0.9.5 改动；集成顺序 = 先把 feat/search-messages 验证合并进 main，各任务分支 merge main 后再逐个合并。
