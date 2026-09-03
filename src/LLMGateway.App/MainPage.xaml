@@ -215,7 +215,7 @@
                         <!-- 详情视图：左 = 供应商编辑，右 = 已添加的模型 -->
                         <StackPanel x:Name="ProviderDetailPanel" Spacing="8" Visibility="Collapsed">
                             <Button Content="← 返回供应商列表" Click="ProviderDetailBack_Click" />
-                            <Grid x:Name="ProviderDetailGrid" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20">
+                            <Grid x:Name="ProviderDetailGrid" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition x:Name="ProviderDetailEditColumn" Width="*" />
                                     <ColumnDefinition x:Name="ProviderDetailModelsColumn" Width="*" />
@@ -244,9 +244,17 @@
                                     </StackPanel>
                                 </Border>
                                 <StackPanel x:Name="ProviderDetailModelsPanel" Grid.Column="1" Spacing="8">
-                                    <Grid x:Name="ProviderModelsHeader">
-                                        <TextBlock Text="已添加的模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                        <StackPanel x:Name="ProviderModelsActions" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                    <Grid x:Name="ProviderModelsHeader" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="已添加的模型" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <StackPanel x:Name="ProviderModelsActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                                             <Button Content="添加模型" Click="AddProviderModelButton_Click" />
                                             <Button Content="测试所有模型" Click="ProviderTestAllModels_Click" />
                                         </StackPanel>

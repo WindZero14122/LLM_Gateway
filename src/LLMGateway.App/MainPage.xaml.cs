@@ -103,14 +103,20 @@ public MainPage()
         ApplyResponsiveLayout(e.NewSize.Width);
     }
 
+    private void ProviderDetailGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ApplyResponsiveLayout(MainContentStackPanel.ActualWidth);
+    }
+
     private void ApplyResponsiveLayout(double width)
     {
-        // NavigationView 与窗口边距会共同压缩内容区，使用 effective px 判断，
-        // 避免详情页在窄窗口下继续维持不可用的双栏布局。
-        var narrow = width < 900;
-        var compact = width < 700;
+        // 使用详情内容区的实际宽度，而不是窗口总宽度；NavigationView 展开/收起后，
+        // 页面可用宽度会发生变化。双栏至少需要两张约 360px 的卡片。
+        var detailWidth = ProviderDetailGrid.ActualWidth > 0 ? ProviderDetailGrid.ActualWidth : width;
+        var narrow = detailWidth < 820;
+        var compact = detailWidth < 560;
 
-        MainContentStackPanel.Margin = narrow
+        MainContentStackPanel.Margin = width < 900
             ? new Thickness(16, 20, 16, 32)
             : new Thickness(36, 28, 36, 48);
 
@@ -120,16 +126,20 @@ public MainPage()
         ProviderDetailGrid.ColumnDefinitions[1].Width = narrow
             ? new GridLength(0)
             : new GridLength(1, GridUnitType.Star);
+        Grid.SetRow(ProviderEditPanel, 0);
+        Grid.SetColumn(ProviderEditPanel, 0);
         Grid.SetRow(ProviderDetailModelsPanel, narrow ? 1 : 0);
         Grid.SetColumn(ProviderDetailModelsPanel, narrow ? 0 : 1);
 
         ProviderKeyRow.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
         DetailKeyBox.Width = compact ? double.NaN : 280;
         DetailKeyBox.HorizontalAlignment = HorizontalAlignment.Stretch;
-        DetailKeyToggleButton.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        ProviderModelsHeader.MinHeight = compact ? 0 : 44;
+        DetailKeyToggleButton.HorizontalAlignment = HorizontalAlignment.Left;
         ProviderModelsActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
         ProviderModelsActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        Grid.SetRow(ProviderModelsActions, compact ? 1 : 0);
+        Grid.SetColumn(ProviderModelsActions, compact ? 0 : 1);
+        ProviderModelsHeader.MinHeight = compact ? 0 : 44;
     }
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
