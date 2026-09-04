@@ -7,7 +7,8 @@
     xmlns:local="using:LLMGateway.App"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d"
-    Loaded="Page_Loaded">
+    Loaded="Page_Loaded"
+    Unloaded="Page_Unloaded">
 
     <NavigationView x:Name="RootNavView"
                     PaneTitle="LLM Gateway"
@@ -45,11 +46,9 @@
                                     <Button Content="复制 API Base URL" Click="CopyApiBaseUrlButton_Click" Padding="10,5" />
                                     <Button Content="修改端口" Click="ChangeGatewayPortButton_Click" Padding="10,5" />
                                 </StackPanel>
-                                <TextBlock x:Name="McpEndpointText" Text="MCP 端点：http://127.0.0.1:8317/mcp（Bearer Local API Key）" Opacity="0.55" FontSize="11" HorizontalAlignment="Right" />
                                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                                     <ToggleSwitch x:Name="GatewaySwitch" Header="网关服务" MinWidth="120" Toggled="GatewaySwitch_Toggled" />
                                     <ToggleSwitch x:Name="ResponsesProtocolSwitch" Header="OpenAI Responses 协议" MinWidth="150" Toggled="ResponsesProtocolSwitch_Toggled" />
-                                    <Button Content="刷新" Click="RefreshButton_Click" VerticalAlignment="Center" />
                                 </StackPanel>
                             </StackPanel>
                         </Grid>

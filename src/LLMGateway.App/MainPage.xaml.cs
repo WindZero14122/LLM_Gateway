@@ -56,6 +56,10 @@ public sealed partial class MainPage : Page
     // SQLite 读取与 UI 重建拖慢界面。
     private int _usageLoadVersion;
     private int _logsLoadVersion;
+    private int _homeLoadVersion;
+    private bool _homeRefreshRunning;
+    private readonly DispatcherTimer _homeRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
+    private readonly DispatcherTimer _gatewayInfoBarHideTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     // 会话内缓存已解密的 Local API Key；持久化副本始终是当前 Windows
     // 用户 DPAPI 密文，不把明文写入数据库。
     private readonly Dictionary<string, string> _rawKeysById = new(StringComparer.Ordinal);
@@ -77,6 +81,8 @@ public MainPage()
         _repository = new SqliteGatewayConfigurationRepository(_dataDirectories);
         _usageLedger = new SqliteUsageLedger(_dataDirectories);
         InitializeComponent();
+        _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
+        _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
         // 关于页版本号：读取程序集 InformationalVersion（如 0.8.17）。
         var versionAttr = typeof(MainPage).Assembly
             .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), inherit: false)
@@ -171,8 +177,45 @@ public MainPage()
         ApplySectionVisibility((RootNavView.SelectedItem as NavigationViewItem)?.Tag?.ToString());
         await RestoreNavOrderAsync();
         await ReloadAsync();
-        await LoadUsageAsync();
-        await LoadLogsAsync();
+        await RefreshHomeAsync();
+        StartHomeRefreshTimerIfVisible();
+    }
+
+    private void Page_Unloaded(object sender, RoutedEventArgs e)
+    {
+        _homeRefreshTimer.Stop();
+        _gatewayInfoBarHideTimer.Stop();
+        ((App)Application.Current).GatewayStatusChanged -= OnGatewayStatusChanged;
+        _isLoaded = false;
+    }
+
+    private async void HomeRefreshTimer_Tick(object? sender, object e)
+    {
+        if (HomeSection.Visibility == Visibility.Visible)
+        {
+            await RefreshHomeAsync();
+        }
+    }
+
+    private void GatewayInfoBarHideTimer_Tick(object? sender, object e)
+    {
+        _gatewayInfoBarHideTimer.Stop();
+        if (((App)Application.Current).GatewayRunning)
+        {
+            GatewayInfoBar.IsOpen = false;
+        }
+    }
+
+    private void StartHomeRefreshTimerIfVisible()
+    {
+        if (!_isLoaded || HomeSection.Visibility != Visibility.Visible)
+        {
+            _homeRefreshTimer.Stop();
+            return;
+        }
+
+        _homeRefreshTimer.Stop();
+        _homeRefreshTimer.Start();
     }
 
 private void UpdateGatewayStatus()
@@ -188,13 +231,18 @@ private void UpdateGatewayStatus()
             GatewayInfoBar.Severity = InfoBarSeverity.Success;
             GatewayInfoBar.Title = "网关已启动";
             GatewayInfoBar.Message = "OpenAI Compatible API 与本管理窗口在同一进程内运行；配置保存后自动热重载。";
+            GatewayInfoBar.IsOpen = true;
+            _gatewayInfoBarHideTimer.Stop();
+            _gatewayInfoBarHideTimer.Start();
         }
         else
         {
+            _gatewayInfoBarHideTimer.Stop();
             GatewayStatusText.Text = "● 未启动";
             GatewayInfoBar.Severity = InfoBarSeverity.Error;
             GatewayInfoBar.Title = "网关未启动";
             GatewayInfoBar.Message = $"网关服务已停止。打开「网关服务」开关可重新启动；端口 {app.GatewayPort} 被占用或旧版进程残留时请先关闭旧进程。";
+            GatewayInfoBar.IsOpen = true;
         }
     }
 
@@ -203,7 +251,6 @@ private void UpdateGatewayStatus()
         var port = ((App)Application.Current).GatewayPort;
         var apiBaseUrl = GatewayHost.BuildApiBaseUrl(port);
         GatewayAddressText.Text = apiBaseUrl;
-        McpEndpointText.Text = $"MCP 端点：{GatewayHost.BuildMcpEndpointUrl(port)}（Bearer Local API Key）";
         LocalApiUsageHint.Text = $"客户端统一填写：Base URL {apiBaseUrl}，API Key sk-local-xxxx。Key 使用当前 Windows 用户 DPAPI 加密保存。";
         SettingsApiBaseUrlText.Text = apiBaseUrl;
 LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新。客户端（Agent）向 {apiBaseUrl} 发起请求后，这里会显示请求记录。";
@@ -368,13 +415,22 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ApplySectionVisibility((args.SelectedItem as NavigationViewItem)?.Tag?.ToString());
         // 进入页面自动刷新（v0.8.5：已移除手动刷新按钮）。
         var tag = (args.SelectedItem as NavigationViewItem)?.Tag?.ToString();
-        if (tag == "usage")
+        if (tag == "home")
         {
-            _ = LoadUsageAsync();
+            StartHomeRefreshTimerIfVisible();
+            _ = RefreshHomeAsync();
         }
-        else if (tag == "logs")
+        else
         {
-            _ = LoadLogsAsync();
+            _homeRefreshTimer.Stop();
+            if (tag == "usage")
+            {
+                _ = LoadUsageAsync();
+            }
+            else if (tag == "logs")
+            {
+                _ = LoadLogsAsync();
+            }
         }
     }
 
@@ -1042,7 +1098,53 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    // ---------- 统计与日志 ----------
+    // ---------- 首页、统计与日志 ----------
+
+    private async Task RefreshHomeAsync()
+    {
+        if (_homeRefreshRunning)
+        {
+            return;
+        }
+
+        _homeRefreshRunning = true;
+        var version = ++_homeLoadVersion;
+        try
+        {
+            await _repository.InitializeAsync();
+            var snapshot = await _repository.LoadAsync();
+            var today = await _usageLedger.GetSummaryAsync(DateTimeOffset.UtcNow.Date);
+            var recent = await _usageLedger.GetRecentAsync(20);
+            if (version != _homeLoadVersion)
+            {
+                return;
+            }
+
+            EnabledProviderCountText.Text = snapshot.Providers.Count(static provider => provider.Enabled).ToString();
+            EnabledModelCountText.Text = snapshot.ProviderModels.Count(static model => model.Enabled).ToString();
+            TodayRequestCountText.Text = today.RequestCount.ToString("N0");
+            TodayTokenText.Text = FormatTokens(today.InputTokens, today.OutputTokens, 1);
+            TodayCostText.Text = DisplayFormatters.FormatCost(today.EstimatedCost, 1);
+            TodayCacheHitRateText.Text = today.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
+            TodayCacheSavingsText.Text = DisplayFormatters.FormatCost(today.CacheSavings, 1);
+            TodaySuccessRateText.Text = today.RequestCount > 0 ? $"{(double)today.SuccessfulRequestCount / today.RequestCount:P1}" : "未知";
+            TodayAverageTtftText.Text = DisplayFormatters.FormatDurationMilliseconds(today.AverageTimeToFirstMeaningfulOutputMilliseconds, 1);
+
+            RecentRequests.Clear();
+            foreach (var record in recent)
+            {
+                RecentRequests.Add(new RequestLogEntry(record, snapshot));
+            }
+        }
+        catch (Exception exception)
+        {
+            Debug.WriteLine($"首页自动刷新失败: {exception.Message}");
+        }
+        finally
+        {
+            _homeRefreshRunning = false;
+        }
+    }
 
     private DateTimeOffset? UsageRangeFrom()
         => _usageRangeKey switch
@@ -1096,34 +1198,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             await LoadRaceStatsAsync(from, version);
-            if (version != _usageLoadVersion)
-            {
-                return;
-            }
-
-            await LoadHomeStatsAsync(version);
         }
         catch (Exception exception)
         {
             await ShowMessageAsync("无法加载使用统计", "统计暂时无法读取。请确认网关数据库没有被其他程序独占。", exception);
         }
-    }
-
-    private async Task LoadHomeStatsAsync(int version)
-    {
-        var today = await _usageLedger.GetSummaryAsync(DateTimeOffset.UtcNow.Date);
-        if (version != _usageLoadVersion)
-        {
-            return;
-        }
-
-        TodayRequestCountText.Text = today.RequestCount.ToString("N0");
-        TodayTokenText.Text = FormatTokens(today.InputTokens, today.OutputTokens, 1);
-        TodayCostText.Text = DisplayFormatters.FormatCost(today.EstimatedCost, 1);
-        TodayCacheHitRateText.Text = today.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
-        TodayCacheSavingsText.Text = DisplayFormatters.FormatCost(today.CacheSavings, 1);
-        TodaySuccessRateText.Text = today.RequestCount > 0 ? $"{(double)today.SuccessfulRequestCount / today.RequestCount:P1}" : "未知";
-        TodayAverageTtftText.Text = DisplayFormatters.FormatDurationMilliseconds(today.AverageTimeToFirstMeaningfulOutputMilliseconds, 1);
     }
 
     private async Task LoadRaceStatsAsync(DateTimeOffset? from, int version)
