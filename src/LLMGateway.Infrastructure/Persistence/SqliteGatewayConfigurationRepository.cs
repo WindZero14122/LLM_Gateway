@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
 
-public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 4, int? TimeoutSeconds = null, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey);
+public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 4, int? TimeoutSeconds = null, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey, string? QuotaReferenceJson = null);
 public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null);
 public sealed record StoredExposedModel(string Id, string PublicModelId, string DisplayName, string Kind, string? DirectProviderModelId, string? RaceConfigJson, bool Enabled, int SortOrder, string? RacePoolId = null);
 public sealed record StoredLocalApiKey(
@@ -37,6 +37,7 @@ public interface IStoredGatewayConfigurationRepository
     Task UpsertLocalApiKeyAsync(StoredLocalApiKey localApiKey, CancellationToken cancellationToken = default);
     Task UpsertRacePoolAsync(StoredRacePool racePool, CancellationToken cancellationToken = default);
     Task RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default);
+    Task UpdateProviderQuotaReferenceAsync(string providerId, string? quotaReferenceJson, CancellationToken cancellationToken = default);
     Task DeleteProviderAsync(string providerId, CancellationToken cancellationToken = default);
     Task DeleteProviderModelAsync(string providerModelId, CancellationToken cancellationToken = default);
     Task DeleteExposedModelAsync(string exposedModelId, CancellationToken cancellationToken = default);
@@ -96,7 +97,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         if (!WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey)) throw new ArgumentException("Provider keys must be a valid DPAPI envelope.", nameof(provider));
         await using var db = new GatewayDbContext(_options);
         var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
-        row.Name = Required(provider.Name); row.BaseUrl = Required(provider.BaseUrl); row.ProtectedApiKey = provider.ProtectedApiKey; row.Kind = provider.Kind; row.Enabled = provider.Enabled; row.TestConcurrency = provider.TestConcurrency; row.TimeoutSeconds = provider.TimeoutSeconds; row.SortOrder = provider.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
+        row.Name = Required(provider.Name); row.BaseUrl = Required(provider.BaseUrl); row.ProtectedApiKey = provider.ProtectedApiKey; row.Kind = provider.Kind; row.Enabled = provider.Enabled; row.TestConcurrency = provider.TestConcurrency; row.TimeoutSeconds = provider.TimeoutSeconds; row.QuotaReferenceJson = provider.QuotaReferenceJson; row.SortOrder = provider.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -135,6 +136,25 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             .Where(row => row.Id == localApiKeyId)
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(row => row.LastUsedAtUtc, usedAtUtc.ToUniversalTime()),
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 定向更新限额参考配置（校准入口）：只改 providers.QuotaReferenceJson，
+    /// 不触碰名称、Base URL、Key 等其他列，也不会覆盖用户尚未保存的表单内容。
+    /// 限额配置不被网关运行时读取，因此不需要热重载信号。
+    /// </summary>
+    public async Task UpdateProviderQuotaReferenceAsync(string providerId, string? quotaReferenceJson, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        await using var db = new GatewayDbContext(_options);
+        await db.Providers
+            .Where(row => row.Id == providerId)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(row => row.QuotaReferenceJson, quotaReferenceJson)
+                    .SetProperty(row => row.UpdatedAtUtc, DateTime.UtcNow),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -385,7 +405,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static StoredProvider ToStored(ProviderRow row) => new(row.Id, row.Name, row.BaseUrl, row.ProtectedApiKey, row.Enabled, row.SortOrder, row.TestConcurrency, row.TimeoutSeconds, row.Kind);
+    private static StoredProvider ToStored(ProviderRow row) => new(row.Id, row.Name, row.BaseUrl, row.ProtectedApiKey, row.Enabled, row.SortOrder, row.TestConcurrency, row.TimeoutSeconds, row.Kind, row.QuotaReferenceJson);
     private static StoredProviderModel ToStored(ProviderModelRow row) => new(row.Id, row.ProviderId, row.UpstreamModelId, row.DisplayName, row.CapabilitiesJson, row.Enabled, row.SortOrder, row.PricingJson, row.PublicModelId, row.TestResultsJson, row.ReasoningEffortsJson, row.ReasoningHandlingJson);
     private static StoredExposedModel ToStored(ExposedModelRow row) => new(row.Id, row.PublicModelId, row.DisplayName, row.Kind, row.DirectProviderModelId, row.RaceConfigJson, row.Enabled, row.SortOrder, row.RacePoolId);
     private static StoredLocalApiKey ToStored(LocalApiKeyRow row) => new(row.Id, row.Name, row.KeyHash, row.Enabled, row.CreatedAtUtc, row.LastUsedAtUtc, row.ProtectedRawKey);

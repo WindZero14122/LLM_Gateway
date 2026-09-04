@@ -29,6 +29,8 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.BaseUrl).HasMaxLength(2048).IsRequired();
             entity.Property(row => row.ProtectedApiKey).HasMaxLength(8192).IsRequired();
             entity.Property(row => row.Kind).HasConversion<string>().HasMaxLength(64).IsRequired();
+            // 限额参考配置（v0.9.10）：纯展示功能，网关运行时（GatewayCatalog/路由）永不读取。
+            entity.Property(row => row.QuotaReferenceJson).HasMaxLength(8192);
             entity.HasIndex(row => row.SortOrder);
         });
 
@@ -199,6 +201,7 @@ public sealed class ProviderRow
     public bool Enabled { get; set; } = true;
     public int TestConcurrency { get; set; } = 4;
     public int? TimeoutSeconds { get; set; }
+    public string? QuotaReferenceJson { get; set; }
     public int SortOrder { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }

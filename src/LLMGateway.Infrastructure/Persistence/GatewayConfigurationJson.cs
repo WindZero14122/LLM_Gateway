@@ -1,5 +1,6 @@
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.Quota;
 
 namespace LLMGateway.Infrastructure.Persistence;
 
@@ -146,6 +147,86 @@ public static class GatewayConfigurationJson
     private sealed record PersistedPricing(decimal? InputPerMillionTokens, decimal? CachedReadPerMillionTokens, decimal? CacheWritePerMillionTokens, decimal? OutputPerMillionTokens, string? Currency);
     private sealed record PersistedTestResult(string Status, string Detail, string Source, DateTimeOffset TestedAtUtc, long? DurationMilliseconds, string? MetricJson);
     private sealed record PersistedReasoningHandling(string Policy, string? DefaultEffort);
+
+    // ---------- 供应商限额参考（v0.9.10） ----------
+
+    private sealed record PersistedQuotaReference(int Version, bool Enabled, PersistedQuotaPlanSet Plans);
+    private sealed record PersistedQuotaPlanSet(PersistedQuotaPlan? FiveHour, PersistedQuotaPlan? Weekly, PersistedQuotaPlan? Monthly);
+    private sealed record PersistedQuotaPlan(bool Enabled, string Mode, decimal? LimitCny, DateTimeOffset? CycleAnchorUtc, PersistedQuotaBaseline? Baseline);
+    private sealed record PersistedQuotaBaseline(DateTimeOffset StartedAtUtc, decimal InitialUsedCny);
+
+    public static string SerializeQuotaReference(ProviderQuotaReference reference)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        var persisted = new PersistedQuotaReference(
+            reference.Version,
+            reference.Enabled,
+            new PersistedQuotaPlanSet(
+                ToPersisted(reference.Plans.FiveHour),
+                ToPersisted(reference.Plans.Weekly),
+                ToPersisted(reference.Plans.Monthly)));
+        return JsonSerializer.Serialize(persisted, Options);
+    }
+
+    /// <summary>
+    /// 反序列化限额参考配置。展示型配置读取失败时返回默认值（总开关关闭），
+    /// 绝不让损坏的 JSON 打断供应商详情页。
+    /// </summary>
+    public static ProviderQuotaReference DeserializeQuotaReference(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return ProviderQuotaReference.Default;
+        }
+
+        try
+        {
+            var persisted = JsonSerializer.Deserialize<PersistedQuotaReference>(json, Options);
+            if (persisted is null)
+            {
+                return ProviderQuotaReference.Default;
+            }
+
+            var plans = persisted.Plans ?? new PersistedQuotaPlanSet(null, null, null);
+            return new ProviderQuotaReference(
+                persisted.Version,
+                persisted.Enabled,
+                new ProviderQuotaPlanSet(
+                    FromPersisted(plans.FiveHour),
+                    FromPersisted(plans.Weekly),
+                    FromPersisted(plans.Monthly)));
+        }
+        catch (JsonException)
+        {
+            return ProviderQuotaReference.Default;
+        }
+    }
+
+    private static PersistedQuotaPlan ToPersisted(ProviderQuotaPlan plan)
+        => new(
+            plan.Enabled,
+            plan.Mode.ToString(),
+            plan.LimitCny,
+            plan.CycleAnchorUtc,
+            plan.Baseline is { } baseline ? new PersistedQuotaBaseline(baseline.StartedAtUtc, baseline.InitialUsedCny) : null);
+
+    private static ProviderQuotaPlan FromPersisted(PersistedQuotaPlan? persisted)
+    {
+        if (persisted is null)
+        {
+            return ProviderQuotaPlan.Disabled;
+        }
+
+        var baseline = persisted.Baseline is { } savedBaseline
+            ? new ProviderQuotaBaseline(savedBaseline.StartedAtUtc, savedBaseline.InitialUsedCny)
+            : null;
+        return new ProviderQuotaPlan(
+            persisted.Enabled,
+            Enum.TryParse<ProviderQuotaWindowMode>(persisted.Mode, ignoreCase: true, out var mode) ? mode : ProviderQuotaWindowMode.Fixed,
+            persisted.LimitCny,
+            persisted.CycleAnchorUtc,
+            baseline);
+    }
 
     public static string? SerializeReasoningHandling(ReasoningHandlingPolicy policy, ReasoningEffort? defaultEffort)
         => JsonSerializer.Serialize(new PersistedReasoningHandling(policy.ToString(), defaultEffort?.ToString()), Options);

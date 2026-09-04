@@ -236,6 +236,141 @@
                                         <ToggleSwitch x:Name="DetailEnabledBox" Header="启用" />
                                         <NumberBox x:Name="DetailConcurrencyBox" Header="测试最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Compact" />
                                         <NumberBox x:Name="DetailTimeoutBox" Header="超时（秒，留空为无）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Compact" />
+                                        <!-- 限额参考（v0.9.10）：纯展示与提醒，不参与路由/鉴权/启停，不影响下游调用 -->
+                                        <StackPanel x:Name="QuotaReferenceSection" Spacing="8" Margin="0,8,0,0">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Spacing="0">
+                                                    <TextBlock Text="限额参考" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                    <TextBlock Text="按网关请求记录估算供应商额度使用情况；仅用于展示和提醒，达到或超过限额不会阻止下游调用。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                </StackPanel>
+                                                <ToggleSwitch x:Name="QuotaMasterToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaMasterToggle_Toggled" Margin="0,-6,0,0" />
+                                            </Grid>
+                                            <StackPanel x:Name="QuotaPlansPanel" Spacing="12" Visibility="Collapsed">
+                                                <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                    <StackPanel Spacing="8">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="5 小时限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            <ToggleSwitch x:Name="QuotaFiveHourToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
+                                                        </Grid>
+                                                        <StackPanel x:Name="QuotaFiveHourBody" Spacing="8" Visibility="Collapsed">
+                                                            <Grid ColumnSpacing="16">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <local:QuotaRing x:Name="QuotaFiveHourRing" Width="76" Height="76" VerticalAlignment="Top" />
+                                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                                    <TextBlock x:Name="QuotaFiveHourUsedText" Text="已用：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaFiveHourRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaFiveHourWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                                    <TextBlock x:Name="QuotaFiveHourBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：统计当前周期内的网关记录" />
+                                                                </StackPanel>
+                                                            </Grid>
+                                                            <NumberBox x:Name="QuotaFiveHourLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" />
+                                                            <ComboBox x:Name="QuotaFiveHourModeCombo" Header="周期方式" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="QuotaModeCombo_SelectionChanged">
+                                                                <ComboBoxItem Content="固定周期" />
+                                                                <ComboBoxItem Content="滚动窗口" />
+                                                            </ComboBox>
+                                                            <StackPanel x:Name="QuotaFiveHourAnchorRow" Orientation="Horizontal" Spacing="8">
+                                                                <DatePicker x:Name="QuotaFiveHourAnchorDate" Header="基准时间" />
+                                                                <TimePicker x:Name="QuotaFiveHourAnchorTime" Header=" " ClockIdentifier="24HourClock" />
+                                                            </StackPanel>
+                                                            <Button x:Name="QuotaFiveHourCalibrateButton" Content="校准" Tag="FiveHours" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                    <StackPanel Spacing="8">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="周限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            <ToggleSwitch x:Name="QuotaWeekToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
+                                                        </Grid>
+                                                        <StackPanel x:Name="QuotaWeekBody" Spacing="8" Visibility="Collapsed">
+                                                            <Grid ColumnSpacing="16">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <local:QuotaRing x:Name="QuotaWeekRing" Width="76" Height="76" VerticalAlignment="Top" />
+                                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                                    <TextBlock x:Name="QuotaWeekUsedText" Text="已用：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaWeekRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaWeekWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                                    <TextBlock x:Name="QuotaWeekBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：统计当前周期内的网关记录" />
+                                                                </StackPanel>
+                                                            </Grid>
+                                                            <NumberBox x:Name="QuotaWeekLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" />
+                                                            <ComboBox x:Name="QuotaWeekModeCombo" Header="周期方式" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="QuotaModeCombo_SelectionChanged">
+                                                                <ComboBoxItem Content="固定周期" />
+                                                                <ComboBoxItem Content="滚动窗口" />
+                                                            </ComboBox>
+                                                            <StackPanel x:Name="QuotaWeekAnchorRow" Orientation="Horizontal" Spacing="8">
+                                                                <DatePicker x:Name="QuotaWeekAnchorDate" Header="基准时间" />
+                                                                <TimePicker x:Name="QuotaWeekAnchorTime" Header=" " ClockIdentifier="24HourClock" />
+                                                            </StackPanel>
+                                                            <Button x:Name="QuotaWeekCalibrateButton" Content="校准" Tag="Weekly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                    <StackPanel Spacing="8">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="月限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            <ToggleSwitch x:Name="QuotaMonthToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
+                                                        </Grid>
+                                                        <StackPanel x:Name="QuotaMonthBody" Spacing="8" Visibility="Collapsed">
+                                                            <Grid ColumnSpacing="16">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <local:QuotaRing x:Name="QuotaMonthRing" Width="76" Height="76" VerticalAlignment="Top" />
+                                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                                    <TextBlock x:Name="QuotaMonthUsedText" Text="已用：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaMonthRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaMonthWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                                    <TextBlock x:Name="QuotaMonthBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：统计当前周期内的网关记录" />
+                                                                </StackPanel>
+                                                            </Grid>
+                                                            <NumberBox x:Name="QuotaMonthLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" />
+                                                            <ComboBox x:Name="QuotaMonthModeCombo" Header="周期方式" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="QuotaModeCombo_SelectionChanged">
+                                                                <ComboBoxItem Content="固定周期" />
+                                                                <ComboBoxItem Content="滚动窗口" />
+                                                            </ComboBox>
+                                                            <StackPanel x:Name="QuotaMonthAnchorRow" Orientation="Horizontal" Spacing="8">
+                                                                <DatePicker x:Name="QuotaMonthAnchorDate" Header="基准时间" />
+                                                                <TimePicker x:Name="QuotaMonthAnchorTime" Header=" " ClockIdentifier="24HourClock" />
+                                                            </StackPanel>
+                                                            <Button x:Name="QuotaMonthCalibrateButton" Content="校准" Tag="Monthly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" MinWidth="0" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                    <Button x:Name="QuotaRefreshButton" Grid.Column="1" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" />
+                                                </Grid>
+                                            </StackPanel>
+                                        </StackPanel>
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" />
                                             <Button Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" />
