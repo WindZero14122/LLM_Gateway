@@ -114,43 +114,98 @@ public MainPage()
         ApplyResponsiveLayout(e.NewSize.Width);
     }
 
+    // ---------- 供应商详情响应式布局 ----------
+    // 阈值以详情内容区宽度（DIU）为准，而不是窗口总宽度：NavigationView 展开/收起
+    // 会改变页面可用宽度。低于 720 改为上下布局，低于 480 再压缩 Key 表单与模型操作按钮。
+    private const double StackedLayoutThreshold = 720;
+    private const double CompactLayoutThreshold = 480;
+    private const double WidePageMarginThreshold = 900;
+
+    private bool _responsiveLayoutScheduled;
+    private bool _responsiveNarrow;
+    private bool _responsiveCompact;
+    private bool _responsiveWideMargin;
+    private bool? _responsiveAppliedNarrow;
+    private bool _responsiveAppliedCompact;
+    private bool _responsiveAppliedWideMargin;
+
     private void ApplyResponsiveLayout(double width)
     {
-        // 使用详情内容区的实际宽度，而不是窗口总宽度；NavigationView 展开/收起后，
-        // 页面可用宽度会发生变化。低于 720px 改为上下布局，低于 480px
-        // 再压缩 Key 表单和模型操作按钮。
         var detailWidth = width > 0 ? width : ProviderDetailGrid.ActualWidth;
         if (detailWidth <= 0)
         {
             return;
         }
-        var narrow = detailWidth < 720;
-        var compact = detailWidth < 480;
 
-        MainContentStackPanel.Margin = width < 900
-            ? new Thickness(16, 20, 16, 32)
-            : new Thickness(36, 28, 36, 48);
+        _responsiveNarrow = detailWidth < StackedLayoutThreshold;
+        _responsiveCompact = detailWidth < CompactLayoutThreshold;
+        _responsiveWideMargin = width >= WidePageMarginThreshold;
 
-        ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
-        ProviderDetailGrid.RowSpacing = narrow ? 12 : 20;
-        ProviderDetailGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
-        ProviderDetailGrid.ColumnDefinitions[1].Width = narrow
-            ? new GridLength(0)
-            : new GridLength(1, GridUnitType.Star);
-        Grid.SetRow(ProviderEditPanel, 0);
-        Grid.SetColumn(ProviderEditPanel, 0);
-        Grid.SetRow(ProviderDetailModelsPanel, narrow ? 1 : 0);
-        Grid.SetColumn(ProviderDetailModelsPanel, narrow ? 0 : 1);
+        // 拖拽缩放会在一次布局遍历内高频触发 SizeChanged；此时直接改 Grid 的行列定义、
+        // 并把子元素在行/列之间重新挂接，会让 Microsoft.UI.Xaml.dll 抛 0xc000027b
+        // 直接崩溃（0.9.8 实测复现：详情页可见时连续缩放约 0.3 秒即崩）。
+        // 因此把变更合并到布局遍历之外的一帧执行，并且只在模式真正变化时才动视觉树。
+        if (_responsiveLayoutScheduled)
+        {
+            return;
+        }
 
-        ProviderKeyRow.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
-        DetailKeyBox.Width = compact ? double.NaN : 280;
-        DetailKeyBox.HorizontalAlignment = HorizontalAlignment.Stretch;
-        DetailKeyToggleButton.HorizontalAlignment = HorizontalAlignment.Left;
-        ProviderModelsActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
-        ProviderModelsActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        Grid.SetRow(ProviderModelsActions, compact ? 1 : 0);
-        Grid.SetColumn(ProviderModelsActions, compact ? 0 : 1);
-        ProviderModelsHeader.MinHeight = compact ? 0 : 44;
+        _responsiveLayoutScheduled = true;
+        if (!DispatcherQueue.TryEnqueue(CommitResponsiveLayout))
+        {
+            _responsiveLayoutScheduled = false;
+        }
+    }
+
+    private void CommitResponsiveLayout()
+    {
+        _responsiveLayoutScheduled = false;
+        if (_responsiveAppliedNarrow == _responsiveNarrow &&
+            _responsiveAppliedCompact == _responsiveCompact &&
+            _responsiveAppliedWideMargin == _responsiveWideMargin)
+        {
+            return;
+        }
+
+        try
+        {
+            var narrow = _responsiveNarrow;
+            var compact = _responsiveCompact;
+
+            MainContentStackPanel.Margin = _responsiveWideMargin
+                ? new Thickness(36, 28, 36, 48)
+                : new Thickness(16, 20, 16, 32);
+
+            ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
+            ProviderDetailGrid.RowSpacing = narrow ? 12 : 20;
+            ProviderDetailGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            ProviderDetailGrid.ColumnDefinitions[1].Width = narrow
+                ? new GridLength(0)
+                : new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(ProviderEditPanel, 0);
+            Grid.SetColumn(ProviderEditPanel, 0);
+            Grid.SetRow(ProviderDetailModelsPanel, narrow ? 1 : 0);
+            Grid.SetColumn(ProviderDetailModelsPanel, narrow ? 0 : 1);
+
+            ProviderKeyRow.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+            DetailKeyBox.Width = compact ? double.NaN : 280;
+            DetailKeyBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+            DetailKeyToggleButton.HorizontalAlignment = HorizontalAlignment.Left;
+            ProviderModelsActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+            ProviderModelsActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            Grid.SetRow(ProviderModelsActions, compact ? 1 : 0);
+            Grid.SetColumn(ProviderModelsActions, compact ? 0 : 1);
+            ProviderModelsHeader.MinHeight = compact ? 0 : 44;
+
+            _responsiveAppliedNarrow = narrow;
+            _responsiveAppliedCompact = compact;
+            _responsiveAppliedWideMargin = _responsiveWideMargin;
+        }
+        catch (Exception exception)
+        {
+            // 布局调整失败不该拖垮整个进程；不记录已应用状态，下次尺寸变化会再试。
+            Debug.WriteLine($"响应式布局调整失败: {exception.Message}");
+        }
     }
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
