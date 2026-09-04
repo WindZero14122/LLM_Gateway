@@ -1793,13 +1793,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         // ContentDialog 在 UI 线程创建（陷阱 5），且不在其他对话框内（陷阱 15）。
         var nowLocal = DateTime.Now;
         // 等宽数字列：月/日固定两位，三列宽度一致（修复「月」列过宽）。
+        // 注意：代码里设置格式模板不能带 XAML 的 "{}" 转义前缀，否则 DateTimeFormatter
+        // 抛 E_INVALIDARG 直接崩进程（0.9.12 实测，combase 80070057）。
         var dateBox = new DatePicker
         {
             Header = "统计起始日期",
             Date = new DateTimeOffset(nowLocal),
-            YearFormat = "{}{year.full}",
-            MonthFormat = "{}{month.integer(2)}",
-            DayFormat = "{}{day.integer(2)}"
+            YearFormat = "{year.full}",
+            MonthFormat = "{month.integer(2)}",
+            DayFormat = "{day.integer(2)}"
         };
         var timeBox = new TimePicker { Header = "统计起始时间", ClockIdentifier = "24HourClock", Time = nowLocal.TimeOfDay };
         var modeCombo = new ComboBox
@@ -1838,7 +1840,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 usedBox.Header = "统计开始时已用额度（CNY）";
                 usedBox.Minimum = 0;
-                usedBox.Maximum = double.PositiveInfinity;
+                usedBox.Maximum = double.MaxValue;
             }
         };
 
