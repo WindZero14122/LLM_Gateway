@@ -3987,9 +3987,17 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
         ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"
         : "架构：暂无内置资料";
-    public string PriceText => (GatewayConfigurationJson.DeserializePricing(_source.PricingJson) ?? ModelPricePresets.TryGet(_source.UpstreamModelId)) is { } price
-        ? $"内置价格：输入 {price.InputPerMillionTokens?.ToString() ?? "未知"} / 缓存 {price.CachedReadPerMillionTokens?.ToString() ?? "未知"} / 输出 {price.OutputPerMillionTokens?.ToString() ?? "未知"} {price.Currency ?? ""} / 1M"
-        : "内置价格：未知";
+    public string PriceText
+    {
+        get
+        {
+            var pricing = GatewayConfigurationJson.DeserializePricing(_source.PricingJson) ?? ModelPricePresets.TryGet(_source.UpstreamModelId);
+            var compositeCost = CompositeModelCost.CalculateCnyPerHundredMillionTokens(pricing);
+            return compositeCost is { } cost
+                ? $"综合成本：¥{cost.ToString("N2", CultureInfo.CurrentCulture)} / 亿 Token"
+                : "综合成本：未知";
+        }
+    }
     public string StateText => _source.Enabled ? "已启用" : "已停用";
     public string ToggleText => _source.Enabled ? "停用" : "启用";
     public Brush CardBackground => _source.Enabled
