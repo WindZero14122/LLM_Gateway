@@ -14,25 +14,25 @@ public static class ProviderQuotaWindowCalculator
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "月限额使用自然月锚点，没有固定时长。")
     };
 
-    /// <summary>计算包含 <paramref name="nowUtc"/> 的统计窗口。<see cref="ProviderQuotaWindow.ToUtc"/> 恒为当前时刻。</summary>
+    /// <summary>计算包含 <paramref name="nowUtc"/> 的固定周期窗口。<see cref="ProviderQuotaWindow.ToUtc"/> 恒为当前时刻。</summary>
     public static ProviderQuotaWindow GetWindow(ProviderQuotaPlan plan, ProviderQuotaPeriodKind kind, DateTimeOffset nowUtc)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        return plan.Mode == ProviderQuotaWindowMode.Rolling
-            ? GetRollingWindow(kind, nowUtc)
-            : GetFixedWindow(plan, kind, nowUtc);
+        return kind == ProviderQuotaPeriodKind.Monthly
+            ? GetFixedMonthlyWindow(plan, nowUtc)
+            : GetFixedLengthWindow(plan, kind, nowUtc);
     }
 
     /// <summary>
     /// 校准起点是否仍在当前窗口内生效：
-    /// 起点早于窗口开始（周期已重置 / 已移出滚动窗口）或晚于当前时刻（尚未生效）都视为不生效。
+    /// 起点早于窗口开始（周期已重置）或晚于当前时刻（尚未生效）都视为不生效。
     /// </summary>
     public static bool IsBaselineActive(ProviderQuotaPlan plan, ProviderQuotaWindow window, DateTimeOffset nowUtc)
         => plan.Baseline is { } baseline
             && baseline.StartedAtUtc >= window.FromUtc
             && baseline.StartedAtUtc <= nowUtc;
 
-    private static ProviderQuotaWindow GetFixedWindow(ProviderQuotaPlan plan, ProviderQuotaPeriodKind kind, DateTimeOffset nowUtc)
+    private static ProviderQuotaWindow GetFixedLengthWindow(ProviderQuotaPlan plan, ProviderQuotaPeriodKind kind, DateTimeOffset nowUtc)
     {
         if (kind == ProviderQuotaPeriodKind.Monthly)
         {
@@ -78,17 +78,6 @@ public static class ProviderQuotaWindowCalculator
         return date + timeOfDay;
     }
 
-    private static ProviderQuotaWindow GetRollingWindow(ProviderQuotaPeriodKind kind, DateTimeOffset nowUtc)
-        => kind switch
-        {
-            ProviderQuotaPeriodKind.FiveHours => new(nowUtc - TimeSpan.FromHours(5), nowUtc, null),
-            ProviderQuotaPeriodKind.Weekly => new(nowUtc - TimeSpan.FromDays(7), nowUtc, null),
-            // 滚动月按「向前一个自然月」计算而不是固定 30 天：3 月 31 日的窗口起点是 2 月 28/29 日。
-            ProviderQuotaPeriodKind.Monthly => new(
-                ProviderQuotaTime.ToUtc(ProviderQuotaTime.ToLocal(nowUtc).AddMonths(-1)), nowUtc, null),
-            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
-        };
-
     /// <summary>向负无穷取整的除法：C# 整数除法向零截断，负数步数必须用 floor 才能得到正确的上一窗口。</summary>
     private static long FloorDiv(long value, long divisor)
     {
@@ -102,7 +91,7 @@ public static class ProviderQuotaWindowCalculator
     }
 }
 
-/// <summary>一个统计窗口。<see cref="NextResetUtc"/> 仅固定周期有值。</summary>
+/// <summary>一个固定周期统计窗口。<see cref="NextResetUtc"/> 为下一次周期重置时刻。</summary>
 public sealed record ProviderQuotaWindow(DateTimeOffset FromUtc, DateTimeOffset ToUtc, DateTimeOffset? NextResetUtc);
 
 /// <summary>本地墙上时间与 UTC 的转换。UI 与窗口计算统一使用系统本地时区，时区本身不进入 UI。</summary>

@@ -8,16 +8,6 @@ public enum ProviderQuotaPeriodKind
     Monthly = 2
 }
 
-/// <summary>
-/// 周期模式：Fixed = 以基准时间为锚点的固定周期（到期重置）；
-/// Rolling = 始终统计当前时刻向前一个周期长度的滚动窗口。
-/// </summary>
-public enum ProviderQuotaWindowMode
-{
-    Fixed = 0,
-    Rolling = 1
-}
-
 /// <summary>圆环颜色状态：&lt;50% 绿、50-80% 黄、≥80% 红、无法估算灰。</summary>
 public enum QuotaRingState
 {
@@ -34,16 +24,19 @@ public enum QuotaRingState
 /// </summary>
 public sealed record ProviderQuotaBaseline(DateTimeOffset StartedAtUtc, decimal InitialUsedCny);
 
-/// <summary>单个限额方案配置。全部字段只属于「限额参考」展示功能，网关运行时永不读取。</summary>
+/// <summary>
+/// 单个限额方案配置（固定周期，以基准时间为锚点到期重置）。
+/// 全部字段只属于「限额参考」展示功能，网关运行时永不读取。
+/// v0.9.11 起移除滚动窗口模式：所有方案都是固定周期。
+/// </summary>
 public sealed record ProviderQuotaPlan(
     bool Enabled,
-    ProviderQuotaWindowMode Mode,
     decimal? LimitCny,
     DateTimeOffset? CycleAnchorUtc,
     ProviderQuotaBaseline? Baseline)
 {
     public static ProviderQuotaPlan Disabled { get; }
-        = new(false, ProviderQuotaWindowMode.Fixed, null, null, null);
+        = new(false, null, null, null);
 }
 
 /// <summary>三种限额方案的集合。</summary>

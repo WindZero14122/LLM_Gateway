@@ -245,7 +245,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Spacing="0">
                                                     <TextBlock Text="限额参考" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                                    <TextBlock Text="按网关请求记录估算供应商额度使用情况；仅用于展示和提醒，达到或超过限额不会阻止下游调用。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                    <TextBlock Text="改动自动保存；按网关请求记录估算供应商额度使用情况，仅用于展示和提醒，不会阻止下游调用。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
                                                 </StackPanel>
                                                 <ToggleSwitch x:Name="QuotaMasterToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaMasterToggle_Toggled" Margin="0,-6,0,0" />
                                             </Grid>
@@ -274,15 +274,15 @@
                                                                     <TextBlock x:Name="QuotaFiveHourBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：统计当前周期内的网关记录" />
                                                                 </StackPanel>
                                                             </Grid>
-                                                            <NumberBox x:Name="QuotaFiveHourLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" />
-                                                            <ComboBox x:Name="QuotaFiveHourModeCombo" Header="周期方式" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="QuotaModeCombo_SelectionChanged">
-                                                                <ComboBoxItem Content="固定周期" />
-                                                                <ComboBoxItem Content="滚动窗口" />
-                                                            </ComboBox>
-                                                            <StackPanel x:Name="QuotaFiveHourAnchorRow" Orientation="Horizontal" Spacing="8">
-                                                                <DatePicker x:Name="QuotaFiveHourAnchorDate" Header="基准时间" />
-                                                                <TimePicker x:Name="QuotaFiveHourAnchorTime" Header=" " ClockIdentifier="24HourClock" />
-                                                            </StackPanel>
+                                                            <NumberBox x:Name="QuotaFiveHourLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                            <Grid ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <DatePicker x:Name="QuotaFiveHourAnchorDate" Header="基准时间" HorizontalAlignment="Stretch" />
+                                                                <TimePicker x:Name="QuotaFiveHourAnchorTime" Grid.Column="1" Header=" " ClockIdentifier="24HourClock" MinWidth="160" VerticalAlignment="Bottom" />
+                                                            </Grid>
                                                             <Button x:Name="QuotaFiveHourCalibrateButton" Content="校准" Tag="FiveHours" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
                                                         </StackPanel>
                                                     </StackPanel>
@@ -311,15 +311,15 @@
                                                                     <TextBlock x:Name="QuotaWeekBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：统计当前周期内的网关记录" />
                                                                 </StackPanel>
                                                             </Grid>
-                                                            <NumberBox x:Name="QuotaWeekLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" />
-                                                            <ComboBox x:Name="QuotaWeekModeCombo" Header="周期方式" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="QuotaModeCombo_SelectionChanged">
-                                                                <ComboBoxItem Content="固定周期" />
-                                                                <ComboBoxItem Content="滚动窗口" />
-                                                            </ComboBox>
-                                                            <StackPanel x:Name="QuotaWeekAnchorRow" Orientation="Horizontal" Spacing="8">
-                                                                <DatePicker x:Name="QuotaWeekAnchorDate" Header="基准时间" />
-                                                                <TimePicker x:Name="QuotaWeekAnchorTime" Header=" " ClockIdentifier="24HourClock" />
-                                                            </StackPanel>
+                                                            <NumberBox x:Name="QuotaWeekLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                            <Grid ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <DatePicker x:Name="QuotaWeekAnchorDate" Header="基准时间" HorizontalAlignment="Stretch" />
+                                                                <TimePicker x:Name="QuotaWeekAnchorTime" Grid.Column="1" Header=" " ClockIdentifier="24HourClock" MinWidth="160" VerticalAlignment="Bottom" />
+                                                            </Grid>
                                                             <Button x:Name="QuotaWeekCalibrateButton" Content="校准" Tag="Weekly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
                                                         </StackPanel>
                                                     </StackPanel>
@@ -348,15 +348,15 @@
                                                                     <TextBlock x:Name="QuotaMonthBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：统计当前周期内的网关记录" />
                                                                 </StackPanel>
                                                             </Grid>
-                                                            <NumberBox x:Name="QuotaMonthLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" />
-                                                            <ComboBox x:Name="QuotaMonthModeCombo" Header="周期方式" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="QuotaModeCombo_SelectionChanged">
-                                                                <ComboBoxItem Content="固定周期" />
-                                                                <ComboBoxItem Content="滚动窗口" />
-                                                            </ComboBox>
-                                                            <StackPanel x:Name="QuotaMonthAnchorRow" Orientation="Horizontal" Spacing="8">
-                                                                <DatePicker x:Name="QuotaMonthAnchorDate" Header="基准时间" />
-                                                                <TimePicker x:Name="QuotaMonthAnchorTime" Header=" " ClockIdentifier="24HourClock" />
-                                                            </StackPanel>
+                                                            <NumberBox x:Name="QuotaMonthLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                            <Grid ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <DatePicker x:Name="QuotaMonthAnchorDate" Header="基准时间" HorizontalAlignment="Stretch" />
+                                                                <TimePicker x:Name="QuotaMonthAnchorTime" Grid.Column="1" Header=" " ClockIdentifier="24HourClock" MinWidth="160" VerticalAlignment="Bottom" />
+                                                            </Grid>
                                                             <Button x:Name="QuotaMonthCalibrateButton" Content="校准" Tag="Monthly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
                                                         </StackPanel>
                                                     </StackPanel>

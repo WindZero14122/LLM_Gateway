@@ -148,11 +148,12 @@ public static class GatewayConfigurationJson
     private sealed record PersistedTestResult(string Status, string Detail, string Source, DateTimeOffset TestedAtUtc, long? DurationMilliseconds, string? MetricJson);
     private sealed record PersistedReasoningHandling(string Policy, string? DefaultEffort);
 
-    // ---------- 供应商限额参考（v0.9.10） ----------
+    // ---------- 供应商限额参考（v0.9.10，v0.9.11 移除滚动窗口） ----------
 
     private sealed record PersistedQuotaReference(int Version, bool Enabled, PersistedQuotaPlanSet Plans);
     private sealed record PersistedQuotaPlanSet(PersistedQuotaPlan? FiveHour, PersistedQuotaPlan? Weekly, PersistedQuotaPlan? Monthly);
-    private sealed record PersistedQuotaPlan(bool Enabled, string Mode, decimal? LimitCny, DateTimeOffset? CycleAnchorUtc, PersistedQuotaBaseline? Baseline);
+    // v0.9.11 起不再序列化 mode；旧 JSON 里的 mode 字段会被反序列化自动忽略，天然兼容。
+    private sealed record PersistedQuotaPlan(bool Enabled, decimal? LimitCny, DateTimeOffset? CycleAnchorUtc, PersistedQuotaBaseline? Baseline);
     private sealed record PersistedQuotaBaseline(DateTimeOffset StartedAtUtc, decimal InitialUsedCny);
 
     public static string SerializeQuotaReference(ProviderQuotaReference reference)
@@ -205,7 +206,6 @@ public static class GatewayConfigurationJson
     private static PersistedQuotaPlan ToPersisted(ProviderQuotaPlan plan)
         => new(
             plan.Enabled,
-            plan.Mode.ToString(),
             plan.LimitCny,
             plan.CycleAnchorUtc,
             plan.Baseline is { } baseline ? new PersistedQuotaBaseline(baseline.StartedAtUtc, baseline.InitialUsedCny) : null);
@@ -222,7 +222,6 @@ public static class GatewayConfigurationJson
             : null;
         return new ProviderQuotaPlan(
             persisted.Enabled,
-            Enum.TryParse<ProviderQuotaWindowMode>(persisted.Mode, ignoreCase: true, out var mode) ? mode : ProviderQuotaWindowMode.Fixed,
             persisted.LimitCny,
             persisted.CycleAnchorUtc,
             baseline);

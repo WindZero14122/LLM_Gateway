@@ -13,7 +13,7 @@ public sealed class ProviderQuotaUsageCalculatorTests
     [Fact]
     public void Without_baseline_uses_window_cost()
     {
-        var plan = new ProviderQuotaPlan(true, ProviderQuotaWindowMode.Fixed, 100m, Anchor, null);
+        var plan = new ProviderQuotaPlan(true, 100m, Anchor, null);
         var window = Window(plan);
 
         var compute = ProviderQuotaUsageCalculator.Compute(
@@ -29,7 +29,7 @@ public sealed class ProviderQuotaUsageCalculatorTests
     public void Baseline_inside_window_replaces_history_with_initial_value()
     {
         var baselineStart = Anchor.AddHours(1);
-        var plan = new ProviderQuotaPlan(true, ProviderQuotaWindowMode.Fixed, 100m, Anchor,
+        var plan = new ProviderQuotaPlan(true, 100m, Anchor,
             new ProviderQuotaBaseline(baselineStart, 35m));
         var window = Window(plan);
 
@@ -46,7 +46,7 @@ public sealed class ProviderQuotaUsageCalculatorTests
     [Fact]
     public void Expired_baseline_is_ignored_after_period_reset()
     {
-        var plan = new ProviderQuotaPlan(true, ProviderQuotaWindowMode.Fixed, 100m, Anchor,
+        var plan = new ProviderQuotaPlan(true, 100m, Anchor,
             new ProviderQuotaBaseline(Anchor.AddHours(-1), 35m));
 
         var compute = ProviderQuotaUsageCalculator.Compute(
@@ -59,7 +59,7 @@ public sealed class ProviderQuotaUsageCalculatorTests
     [Fact]
     public void Future_baseline_is_ignored_until_reached()
     {
-        var plan = new ProviderQuotaPlan(true, ProviderQuotaWindowMode.Fixed, 100m, Anchor,
+        var plan = new ProviderQuotaPlan(true, 100m, Anchor,
             new ProviderQuotaBaseline(Now.AddMinutes(10), 35m));
 
         var compute = ProviderQuotaUsageCalculator.Compute(
@@ -72,7 +72,7 @@ public sealed class ProviderQuotaUsageCalculatorTests
     [Fact]
     public void Baseline_with_no_known_tail_keeps_initial_as_known()
     {
-        var plan = new ProviderQuotaPlan(true, ProviderQuotaWindowMode.Rolling, 100m, null,
+        var plan = new ProviderQuotaPlan(true, 100m, Anchor,
             new ProviderQuotaBaseline(Now.AddMinutes(-30), 20m));
 
         var compute = ProviderQuotaUsageCalculator.Compute(

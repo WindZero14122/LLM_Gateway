@@ -12,11 +12,11 @@ public sealed class ProviderQuotaJsonTests
             ProviderQuotaReference.CurrentVersion,
             true,
             new ProviderQuotaPlanSet(
-                new ProviderQuotaPlan(true, ProviderQuotaWindowMode.Fixed, 100.5m,
+                new ProviderQuotaPlan(true, 100.5m,
                     new DateTimeOffset(2026, 9, 4, 5, 0, 0, TimeSpan.Zero),
                     new ProviderQuotaBaseline(new DateTimeOffset(2026, 9, 4, 8, 0, 0, TimeSpan.Zero), 35.2m)),
-                new ProviderQuotaPlan(true, ProviderQuotaWindowMode.Rolling, 500m, null, null),
-                new ProviderQuotaPlan(false, ProviderQuotaWindowMode.Fixed, null, null, null)));
+                new ProviderQuotaPlan(true, 500m, null, null),
+                new ProviderQuotaPlan(false, null, null, null)));
 
         var json = GatewayConfigurationJson.SerializeQuotaReference(reference);
         var restored = GatewayConfigurationJson.DeserializeQuotaReference(json);
@@ -45,22 +45,24 @@ public sealed class ProviderQuotaJsonTests
     public void Missing_plans_are_filled_with_disabled_defaults()
     {
         var reference = GatewayConfigurationJson.DeserializeQuotaReference(
-            """{"version":1,"enabled":true,"plans":{"fiveHour":{"enabled":true,"mode":"Fixed","limitCny":100.0,"cycleAnchorUtc":"2026-09-04T05:00:00Z","baseline":null}}}""");
+            """{"version":1,"enabled":true,"plans":{"fiveHour":{"enabled":true,"limitCny":100.0,"cycleAnchorUtc":"2026-09-04T05:00:00Z","baseline":null}}}""");
 
         Assert.True(reference.Enabled);
         Assert.True(reference.Plans.FiveHour.Enabled);
         Assert.Equal(100.0m, reference.Plans.FiveHour.LimitCny);
-        Assert.Equal(ProviderQuotaWindowMode.Fixed, reference.Plans.FiveHour.Mode);
         Assert.False(reference.Plans.Weekly.Enabled);
         Assert.False(reference.Plans.Monthly.Enabled);
     }
 
     [Fact]
-    public void Unknown_mode_falls_back_to_fixed()
+    public void Legacy_json_with_mode_field_still_loads_as_fixed()
     {
+        // v0.9.10 的旧配置带有 mode 字段；反序列化自动忽略未知字段，周期一律按固定窗口计算。
         var reference = GatewayConfigurationJson.DeserializeQuotaReference(
-            """{"version":1,"enabled":true,"plans":{"weekly":{"enabled":true,"mode":"Whatever","limitCny":1}}}""");
+            """{"version":1,"enabled":true,"plans":{"weekly":{"enabled":true,"mode":"Rolling","limitCny":300,"cycleAnchorUtc":null,"baseline":null}}}""");
 
-        Assert.Equal(ProviderQuotaWindowMode.Fixed, reference.Plans.Weekly.Mode);
+        Assert.True(reference.Plans.Weekly.Enabled);
+        Assert.Equal(300m, reference.Plans.Weekly.LimitCny);
+        Assert.Null(reference.Plans.Weekly.CycleAnchorUtc);
     }
 }

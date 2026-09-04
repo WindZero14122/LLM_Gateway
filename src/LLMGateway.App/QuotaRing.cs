@@ -25,6 +25,7 @@ public sealed class QuotaRing : Grid
     {
         _track.StrokeThickness = StrokeThickness;
         _track.Opacity = 0.32;
+        _track.Stroke = ResolveTrackBrush();
         _progress.StrokeThickness = StrokeThickness;
         _progress.StrokeStartLineCap = PenLineCap.Round;
         _progress.StrokeEndLineCap = PenLineCap.Round;
@@ -32,10 +33,13 @@ public sealed class QuotaRing : Grid
         _center.VerticalAlignment = VerticalAlignment.Center;
         _center.FontSize = 13;
         _center.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        _center.Text = "—";
         Children.Add(_track);
         Children.Add(_progress);
         Children.Add(_center);
+        // 构造即绘制灰态轨道，避免「刚启用方案、尚未刷新用量」时圆环完全不可见。
         SizeChanged += (_, _) => Redraw();
+        Redraw();
     }
 
     /// <summary>更新圆环。fraction ∈ [0,1]（>1 按满圈绘制），centerText 显示在圆心。</summary>
