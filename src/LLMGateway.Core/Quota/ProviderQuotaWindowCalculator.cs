@@ -24,8 +24,8 @@ public static class ProviderQuotaWindowCalculator
     }
 
     /// <summary>
-    /// 校准起点是否仍在当前窗口内生效：
-    /// 起点早于窗口开始（周期已重置）或晚于当前时刻（尚未生效）都视为不生效。
+    /// 校准起点是否生效：起点不晚于当前时刻，且当前窗口正是由它锚定的那个周期
+    /// （周期重置后起点落在窗口之外，初始额度自动失效）。
     /// </summary>
     public static bool IsBaselineActive(ProviderQuotaPlan plan, ProviderQuotaWindow window, DateTimeOffset nowUtc)
         => plan.Baseline is { } baseline
@@ -34,13 +34,8 @@ public static class ProviderQuotaWindowCalculator
 
     private static ProviderQuotaWindow GetFixedLengthWindow(ProviderQuotaPlan plan, ProviderQuotaPeriodKind kind, DateTimeOffset nowUtc)
     {
-        if (kind == ProviderQuotaPeriodKind.Monthly)
-        {
-            return GetFixedMonthlyWindow(plan, nowUtc);
-        }
-
-        // 锚点缺失时用 Unix 纪元兜底：任何时刻都能得到一个确定的 5 小时 / 7 天窗口。
-        var anchor = plan.CycleAnchorUtc ?? DateTimeOffset.UnixEpoch;
+        // 校准起点兼任周期锚点：未校准时用 Unix 纪元兜底，任何时刻都有确定窗口。
+        var anchor = plan.Baseline?.StartedAtUtc ?? DateTimeOffset.UnixEpoch;
         var period = GetPeriod(kind);
         var steps = FloorDiv(nowUtc.UtcTicks - anchor.UtcTicks, period.Ticks);
         var start = anchor + TimeSpan.FromTicks(steps * period.Ticks);
@@ -50,8 +45,9 @@ public static class ProviderQuotaWindowCalculator
     private static ProviderQuotaWindow GetFixedMonthlyWindow(ProviderQuotaPlan plan, DateTimeOffset nowUtc)
     {
         var localNow = ProviderQuotaTime.ToLocal(nowUtc);
-        var (anchorDay, anchorTime) = plan.CycleAnchorUtc is { } anchorUtc
-            ? (ProviderQuotaTime.ToLocal(anchorUtc).Day, ProviderQuotaTime.ToLocal(anchorUtc).TimeOfDay)
+        // 未校准的月限额按自然月（每月 1 日 00:00）循环；校准后按校准日的「日 + 时刻」循环。
+        var (anchorDay, anchorTime) = plan.Baseline is { } baseline
+            ? (ProviderQuotaTime.ToLocal(baseline.StartedAtUtc).Day, ProviderQuotaTime.ToLocal(baseline.StartedAtUtc).TimeOfDay)
             : (1, TimeSpan.Zero);
 
         var startLocal = AnchorInMonth(localNow.Year, localNow.Month, anchorDay, anchorTime);

@@ -21,22 +21,23 @@ public enum QuotaRingState
 /// 校准产生的统计起点：从 <see cref="StartedAtUtc"/> 起以 <see cref="InitialUsedCny"/>
 /// 作为初始已用额度继续统计。校准是「重新设定起点」，不是对既有统计结果加减偏移量；
 /// 再次校准会整体替换旧起点。
+/// v0.9.12 起 <see cref="StartedAtUtc"/> 同时是固定周期的锚点：周期边界按它循环推算，
+/// 周期重置后初始额度自动失效。
 /// </summary>
 public sealed record ProviderQuotaBaseline(DateTimeOffset StartedAtUtc, decimal InitialUsedCny);
 
 /// <summary>
-/// 单个限额方案配置（固定周期，以基准时间为锚点到期重置）。
+/// 单个限额方案配置（固定周期）。
+/// 未校准时窗口按默认锚点（Unix 纪元 / 自然月 1 日）推算；校准后按校准起点循环。
 /// 全部字段只属于「限额参考」展示功能，网关运行时永不读取。
-/// v0.9.11 起移除滚动窗口模式：所有方案都是固定周期。
 /// </summary>
 public sealed record ProviderQuotaPlan(
     bool Enabled,
     decimal? LimitCny,
-    DateTimeOffset? CycleAnchorUtc,
     ProviderQuotaBaseline? Baseline)
 {
     public static ProviderQuotaPlan Disabled { get; }
-        = new(false, null, null, null);
+        = new(false, null, null);
 }
 
 /// <summary>三种限额方案的集合。</summary>

@@ -36,24 +36,22 @@ public static class ProviderQuotaUsageCalculator
         ProviderQuotaPlan plan,
         ProviderQuotaWindow window,
         ProviderCostAggregate windowCost,
-        ProviderCostAggregate baselineTailCost,
         DateTimeOffset nowUtc)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(windowCost);
-        ArgumentNullException.ThrowIfNull(baselineTailCost);
 
-        // 校准起点仍在当前窗口内：以校准额度为初始值，只累计起点之后的新增成本。
-        // 起点早于窗口开始 = 周期已重置 / 已移出滚动窗口，校准整体失效；
-        // 起点晚于当前时刻 = 尚未生效，暂按周期自动统计。
+        // v0.9.12：校准起点兼任周期锚点。起点生效时窗口起点 == 起点，
+        // windowCost 已经是「起点之后」的新增成本，直接以其为增量。
+        // 周期重置后起点落在窗口之外 → 初始额度自动失效；起点在未来 → 尚未生效。
         if (ProviderQuotaWindowCalculator.IsBaselineActive(plan, window, nowUtc))
         {
             var baseline = plan.Baseline!;
-            var tailKnown = baselineTailCost.KnownCostCny ?? 0m;
+            var tailKnown = windowCost.KnownCostCny ?? 0m;
             return new(
                 baseline.InitialUsedCny + tailKnown,
-                baselineTailCost.UnknownAttemptCount,
+                windowCost.UnknownAttemptCount,
                 true,
                 baseline.StartedAtUtc);
         }

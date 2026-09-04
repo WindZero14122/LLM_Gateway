@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using LLMGateway.Core;
 using LLMGateway.Core.Quota;
 
@@ -148,12 +149,17 @@ public static class GatewayConfigurationJson
     private sealed record PersistedTestResult(string Status, string Detail, string Source, DateTimeOffset TestedAtUtc, long? DurationMilliseconds, string? MetricJson);
     private sealed record PersistedReasoningHandling(string Policy, string? DefaultEffort);
 
-    // ---------- 供应商限额参考（v0.9.10，v0.9.11 移除滚动窗口） ----------
+    // ---------- 供应商限额参考（v0.9.10；v0.9.11 移除滚动窗口；v0.9.12 校准起点兼任锚点） ----------
 
     private sealed record PersistedQuotaReference(int Version, bool Enabled, PersistedQuotaPlanSet Plans);
     private sealed record PersistedQuotaPlanSet(PersistedQuotaPlan? FiveHour, PersistedQuotaPlan? Weekly, PersistedQuotaPlan? Monthly);
-    // v0.9.11 起不再序列化 mode；旧 JSON 里的 mode 字段会被反序列化自动忽略，天然兼容。
-    private sealed record PersistedQuotaPlan(bool Enabled, decimal? LimitCny, DateTimeOffset? CycleAnchorUtc, PersistedQuotaBaseline? Baseline);
+    // v0.9.11 起不序列化 mode；v0.9.12 起不序列化 cycleAnchorUtc（读取时映射为 Baseline）。
+    // 旧 JSON 里的未知字段由反序列化自动忽略，天然兼容。
+    private sealed record PersistedQuotaPlan(
+        bool Enabled,
+        decimal? LimitCny,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CycleAnchorUtc,
+        PersistedQuotaBaseline? Baseline);
     private sealed record PersistedQuotaBaseline(DateTimeOffset StartedAtUtc, decimal InitialUsedCny);
 
     public static string SerializeQuotaReference(ProviderQuotaReference reference)
@@ -207,7 +213,7 @@ public static class GatewayConfigurationJson
         => new(
             plan.Enabled,
             plan.LimitCny,
-            plan.CycleAnchorUtc,
+            null,
             plan.Baseline is { } baseline ? new PersistedQuotaBaseline(baseline.StartedAtUtc, baseline.InitialUsedCny) : null);
 
     private static ProviderQuotaPlan FromPersisted(PersistedQuotaPlan? persisted)
@@ -217,13 +223,16 @@ public static class GatewayConfigurationJson
             return ProviderQuotaPlan.Disabled;
         }
 
+        // v0.9.12 语义合并：校准起点兼任周期锚点。旧配置只有 cycleAnchorUtc（无 baseline）时
+        // 映射为「起点 = 旧锚点、初始额度 0」，保持既有窗口边界与统计行为完全不变。
         var baseline = persisted.Baseline is { } savedBaseline
             ? new ProviderQuotaBaseline(savedBaseline.StartedAtUtc, savedBaseline.InitialUsedCny)
-            : null;
+            : persisted.CycleAnchorUtc is { } legacyAnchor
+                ? new ProviderQuotaBaseline(legacyAnchor, 0m)
+                : null;
         return new ProviderQuotaPlan(
             persisted.Enabled,
             persisted.LimitCny,
-            persisted.CycleAnchorUtc,
             baseline);
     }
 

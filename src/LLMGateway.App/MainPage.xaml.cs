@@ -95,7 +95,6 @@ public MainPage()
         _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
         _quotaRefreshTimer.Tick += QuotaRefreshTimer_Tick;
         _quotaAutoSaveTimer.Tick += QuotaAutoSaveTimer_Tick;
-        WireQuotaAnchorChangedHandlers();
         // 关于页版本号：读取程序集 InformationalVersion（如 0.8.17）。
         var versionAttr = typeof(MainPage).Assembly
             .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), inherit: false)
@@ -1660,18 +1659,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private void QuotaLimit_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
         => ScheduleQuotaAutoSave();
 
-    // DatePicker/TimeChanged 的事件参数类型在 WinUI 3 投影下名称不稳定（CS0246），
-    // 用 lambda 订阅由编译器推断签名，行为不变：任何基准时间改动都触发自动保存。
-    private void WireQuotaAnchorChangedHandlers()
-    {
-        QuotaFiveHourAnchorDate.DateChanged += (_, _) => ScheduleQuotaAutoSave();
-        QuotaFiveHourAnchorTime.TimeChanged += (_, _) => ScheduleQuotaAutoSave();
-        QuotaWeekAnchorDate.DateChanged += (_, _) => ScheduleQuotaAutoSave();
-        QuotaWeekAnchorTime.TimeChanged += (_, _) => ScheduleQuotaAutoSave();
-        QuotaMonthAnchorDate.DateChanged += (_, _) => ScheduleQuotaAutoSave();
-        QuotaMonthAnchorTime.TimeChanged += (_, _) => ScheduleQuotaAutoSave();
-    }
-
     private void ScheduleQuotaAutoSave()
     {
         if (_quotaEditorLoading || _currentProvider is null)
@@ -1734,11 +1721,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         try
         {
             var reference = GatewayConfigurationJson.DeserializeQuotaReference(provider.QuotaReferenceJson);
-            // 设置 IsOn/Value/Date 会同步触发事件处理器完成可见性联动；加载期间抑制自动保存。
+            // 设置 IsOn/Value 会同步触发事件处理器完成可见性联动；加载期间抑制自动保存。
             QuotaMasterToggle.IsOn = reference.Enabled;
-            LoadQuotaPlanEditor(reference.Plans.FiveHour, QuotaFiveHourToggle, QuotaFiveHourLimitBox, QuotaFiveHourAnchorDate, QuotaFiveHourAnchorTime, QuotaFiveHourBaselineText);
-            LoadQuotaPlanEditor(reference.Plans.Weekly, QuotaWeekToggle, QuotaWeekLimitBox, QuotaWeekAnchorDate, QuotaWeekAnchorTime, QuotaWeekBaselineText);
-            LoadQuotaPlanEditor(reference.Plans.Monthly, QuotaMonthToggle, QuotaMonthLimitBox, QuotaMonthAnchorDate, QuotaMonthAnchorTime, QuotaMonthBaselineText);
+            LoadQuotaPlanEditor(reference.Plans.FiveHour, QuotaFiveHourToggle, QuotaFiveHourLimitBox, QuotaFiveHourBaselineText);
+            LoadQuotaPlanEditor(reference.Plans.Weekly, QuotaWeekToggle, QuotaWeekLimitBox, QuotaWeekBaselineText);
+            LoadQuotaPlanEditor(reference.Plans.Monthly, QuotaMonthToggle, QuotaMonthLimitBox, QuotaMonthBaselineText);
         }
         finally
         {
@@ -1753,19 +1740,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ProviderQuotaPlan plan,
         ToggleSwitch toggle,
         NumberBox limitBox,
-        DatePicker anchorDate,
-        TimePicker anchorTime,
         TextBlock baselineText)
     {
         toggle.IsOn = plan.Enabled;
         limitBox.Value = plan.LimitCny is { } limit ? (double)limit : double.NaN;
-        // UI 不展示时区：日期时间按系统本地时间编辑，存储统一转 UTC。
-        var anchorLocal = plan.CycleAnchorUtc is { } anchor ? ProviderQuotaTime.ToLocal(anchor) : DateTime.Today;
-        anchorDate.Date = new DateTimeOffset(anchorLocal.Year, anchorLocal.Month, anchorLocal.Day, 0, 0, 0, TimeSpan.Zero);
-        anchorTime.Time = new TimeSpan(anchorLocal.Hour, anchorLocal.Minute, 0);
+        // 校准起点（兼任周期锚点）只在「校准」弹窗中设置；卡片仅展示当前状态。
         baselineText.Text = plan.Baseline is { } baseline
             ? $"统计起点 {ProviderQuotaTime.ToLocal(baseline.StartedAtUtc):MM-dd HH:mm}，初始 {FormatQuotaCny(baseline.InitialUsedCny)}"
-            : "未校准：统计当前周期内的网关记录";
+            : "未校准：按默认周期边界统计网关记录；校准可重设起点与初始用量";
     }
 
     private ProviderQuotaReference BuildQuotaReferenceFromEditor()
@@ -1774,26 +1756,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var current = _currentProvider is null
             ? ProviderQuotaReference.Default
             : GatewayConfigurationJson.DeserializeQuotaReference(_currentProvider.QuotaReferenceJson);
-        var fiveHour = BuildQuotaPlanFromEditor(current.Plans.FiveHour, QuotaFiveHourToggle.IsOn, QuotaFiveHourLimitBox, QuotaFiveHourAnchorDate, QuotaFiveHourAnchorTime);
-        var weekly = BuildQuotaPlanFromEditor(current.Plans.Weekly, QuotaWeekToggle.IsOn, QuotaWeekLimitBox, QuotaWeekAnchorDate, QuotaWeekAnchorTime);
-        var monthly = BuildQuotaPlanFromEditor(current.Plans.Monthly, QuotaMonthToggle.IsOn, QuotaMonthLimitBox, QuotaMonthAnchorDate, QuotaMonthAnchorTime);
+        var fiveHour = BuildQuotaPlanFromEditor(current.Plans.FiveHour, QuotaFiveHourToggle.IsOn, QuotaFiveHourLimitBox);
+        var weekly = BuildQuotaPlanFromEditor(current.Plans.Weekly, QuotaWeekToggle.IsOn, QuotaWeekLimitBox);
+        var monthly = BuildQuotaPlanFromEditor(current.Plans.Monthly, QuotaMonthToggle.IsOn, QuotaMonthLimitBox);
         return new(ProviderQuotaReference.CurrentVersion, QuotaMasterToggle.IsOn, new ProviderQuotaPlanSet(fiveHour, weekly, monthly));
     }
 
     private static ProviderQuotaPlan BuildQuotaPlanFromEditor(
         ProviderQuotaPlan existing,
         bool enabled,
-        NumberBox limitBox,
-        DatePicker anchorDate,
-        TimePicker anchorTime)
+        NumberBox limitBox)
     {
         decimal? limit = double.IsNaN(limitBox.Value)
             ? null
             : decimal.Round((decimal)limitBox.Value, 2, MidpointRounding.AwayFromZero);
-        var date = anchorDate.Date.LocalDateTime;
-        var time = anchorTime.Time;
-        var anchor = ProviderQuotaTime.ToUtc(new DateTime(date.Year, date.Month, date.Day, time.Hours, time.Minutes, 0));
-        return existing with { Enabled = enabled, LimitCny = limit, CycleAnchorUtc = anchor };
+        return existing with { Enabled = enabled, LimitCny = limit };
     }
 
     private async void QuotaCalibrate_Click(object sender, RoutedEventArgs e)
@@ -1805,7 +1782,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        // 编辑器改动已自动保存，这里直接以当前编辑器状态（含刚保存的额度/基准时间）为基线。
+        // 编辑器改动已自动保存，这里直接以当前编辑器状态为基线。
         var reference = BuildQuotaReferenceFromEditor();
         var plan = reference.Plans.GetPlan(kind);
         if (!reference.Enabled || !plan.Enabled)
@@ -1815,8 +1792,24 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         // ContentDialog 在 UI 线程创建（陷阱 5），且不在其他对话框内（陷阱 15）。
         var nowLocal = DateTime.Now;
-        var dateBox = new DatePicker { Header = "统计起始日期", Date = new DateTimeOffset(nowLocal) };
+        // 等宽数字列：月/日固定两位，三列宽度一致（修复「月」列过宽）。
+        var dateBox = new DatePicker
+        {
+            Header = "统计起始日期",
+            Date = new DateTimeOffset(nowLocal),
+            YearFormat = "{}{year.full}",
+            MonthFormat = "{}{month.integer(2)}",
+            DayFormat = "{}{day.integer(2)}"
+        };
         var timeBox = new TimePicker { Header = "统计起始时间", ClockIdentifier = "24HourClock", Time = nowLocal.TimeOfDay };
+        var modeCombo = new ComboBox
+        {
+            Header = "已用额度输入方式",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            SelectedIndex = 0
+        };
+        modeCombo.Items.Add("金额（CNY）");
+        modeCombo.Items.Add("当前周期额度的百分比");
         var usedBox = new NumberBox
         {
             Header = "统计开始时已用额度（CNY）",
@@ -1824,15 +1817,41 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Value = 0,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
         };
+        modeCombo.SelectionChanged += (_, _) =>
+        {
+            // 百分比模式：按「额度 × 百分比」换算初始用量；无额度时退回金额模式。
+            if (modeCombo.SelectedIndex == 1)
+            {
+                if (plan.LimitCny is { } limit && limit > 0m)
+                {
+                    usedBox.Header = "统计开始时已用百分比（%）";
+                    usedBox.Minimum = 0;
+                    usedBox.Maximum = 100;
+                }
+                else
+                {
+                    modeCombo.SelectedIndex = 0;
+                    _ = ShowMessageAsync("无法按百分比校准", "当前方案未设置额度，请先填写额度，或改用金额输入。", null);
+                }
+            }
+            else
+            {
+                usedBox.Header = "统计开始时已用额度（CNY）";
+                usedBox.Minimum = 0;
+                usedBox.Maximum = double.PositiveInfinity;
+            }
+        };
+
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new TextBlock
         {
-            Text = "校准会重新设定统计起点和该时刻的已用额度，不会在当前统计结果上增加偏移量；再次校准将整体替换旧起点。",
+            Text = "校准会重新设定周期起点和该时刻的已用额度，不会在当前统计结果上增加偏移量；周期将按新起点循环重置。再次校准将整体替换旧起点。",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.75
         });
         panel.Children.Add(dateBox);
         panel.Children.Add(timeBox);
+        panel.Children.Add(modeCombo);
         panel.Children.Add(usedBox);
 
         var dialog = new ContentDialog
@@ -1854,9 +1873,26 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var localDate = dateBox.Date.LocalDateTime;
             var time = timeBox.Time;
             var startedAtUtc = ProviderQuotaTime.ToUtc(new DateTime(localDate.Year, localDate.Month, localDate.Day, time.Hours, time.Minutes, 0));
-            var initialUsed = double.IsNaN(usedBox.Value)
-                ? 0m
-                : decimal.Round((decimal)usedBox.Value, 2, MidpointRounding.AwayFromZero);
+            decimal initialUsed;
+            if (modeCombo.SelectedIndex == 1)
+            {
+                // 百分比模式：初始额度 = 额度 × 百分比。
+                if (plan.LimitCny is not { } limit || limit <= 0m)
+                {
+                    await ShowMessageAsync("无法按百分比校准", "当前方案未设置额度，请先填写额度，或改用金额输入。", null);
+                    return;
+                }
+
+                var percent = double.IsNaN(usedBox.Value) ? 0m : (decimal)usedBox.Value;
+                initialUsed = decimal.Round(limit * percent / 100m, 2, MidpointRounding.AwayFromZero);
+            }
+            else
+            {
+                initialUsed = double.IsNaN(usedBox.Value)
+                    ? 0m
+                    : decimal.Round((decimal)usedBox.Value, 2, MidpointRounding.AwayFromZero);
+            }
+
             var calibrated = reference with
             {
                 Plans = reference.Plans.WithPlan(kind, plan with { Baseline = new ProviderQuotaBaseline(startedAtUtc, initialUsed) })
@@ -1919,13 +1955,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
                 var window = ProviderQuotaWindowCalculator.GetWindow(plan, kind, now);
                 var windowCost = await _quotaUsageReader.GetCostAsync(provider.Id, window.FromUtc, now);
-                ProviderCostAggregate baselineTail = ProviderCostAggregate.Empty;
-                if (ProviderQuotaWindowCalculator.IsBaselineActive(plan, window, now))
-                {
-                    baselineTail = await _quotaUsageReader.GetCostAsync(provider.Id, plan.Baseline!.StartedAtUtc, now);
-                }
-
-                var compute = ProviderQuotaUsageCalculator.Compute(plan, window, windowCost, baselineTail, now);
+                // 校准起点兼任周期锚点：生效时窗口起点 == 起点，单次聚合即可。
+                var compute = ProviderQuotaUsageCalculator.Compute(plan, window, windowCost, now);
                 presentations[kind] = BuildQuotaUsagePresentation(plan, compute, window, now);
             }
 
