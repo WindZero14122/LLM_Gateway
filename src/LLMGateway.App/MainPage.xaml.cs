@@ -117,14 +117,15 @@ public MainPage()
     private void ApplyResponsiveLayout(double width)
     {
         // 使用详情内容区的实际宽度，而不是窗口总宽度；NavigationView 展开/收起后，
-        // 页面可用宽度会发生变化。双栏至少需要两张约 360px 的卡片。
+        // 页面可用宽度会发生变化。低于 720px 改为上下布局，低于 480px
+        // 再压缩 Key 表单和模型操作按钮。
         var detailWidth = width > 0 ? width : ProviderDetailGrid.ActualWidth;
         if (detailWidth <= 0)
         {
             return;
         }
-        var narrow = detailWidth < 820;
-        var compact = detailWidth < 560;
+        var narrow = detailWidth < 720;
+        var compact = detailWidth < 480;
 
         MainContentStackPanel.Margin = width < 900
             ? new Thickness(16, 20, 16, 32)
