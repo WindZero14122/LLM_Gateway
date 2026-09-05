@@ -1715,6 +1715,73 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    /// <summary>把指定的限额 JSON 定向写入数据库并同步内存状态；同时清除待保存标记（写入内容已含全部编辑器状态）。</summary>
+    private async Task PersistQuotaReferenceJsonAsync(StoredProvider provider, string json)
+    {
+        await _repository.UpdateProviderQuotaReferenceAsync(provider.Id, json);
+        _currentProvider = provider with { QuotaReferenceJson = json };
+        if (_snapshot is not null)
+        {
+            // 同步内存快照（陷阱 13）。限额配置不被网关读取，无需热重载信号。
+            _snapshot = _snapshot with
+            {
+                Providers = _snapshot.Providers
+                    .Select(item => item.Id == _currentProvider.Id ? _currentProvider : item)
+                    .ToArray()
+            };
+        }
+
+        _quotaAutoSavePending = false;
+        _quotaAutoSaveTimer.Stop();
+    }
+
+    /// <summary>
+    /// 「调用启动」开关（仅 5 小时/周限额）：立即定向持久化开关转换
+    /// （启用 = 武装当前时刻；关闭 = 等待状态以当前时刻启动固定周期），然后刷新展示。
+    /// </summary>
+    private async void QuotaCallActivationToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_quotaEditorLoading || _currentProvider is null)
+        {
+            return;
+        }
+
+        if (sender is not ToggleSwitch { Tag: string kindName } ||
+            !Enum.TryParse<ProviderQuotaPeriodKind>(kindName, out var kind))
+        {
+            return;
+        }
+
+        var provider = _currentProvider;
+        try
+        {
+            var enable = kind switch
+            {
+                ProviderQuotaPeriodKind.FiveHours => QuotaFiveHourCallActivationToggle.IsOn,
+                ProviderQuotaPeriodKind.Weekly => QuotaWeekCallActivationToggle.IsOn,
+                _ => false
+            };
+            var reference = BuildQuotaReferenceFromEditor();
+            var plan = reference.Plans.GetPlan(kind);
+            var updated = ProviderQuotaCycleActivation.SetCallActivation(plan, kind, enable, DateTimeOffset.UtcNow);
+            var calibrated = reference with { Plans = reference.Plans.WithPlan(kind, updated) };
+            await PersistQuotaReferenceJsonAsync(provider, GatewayConfigurationJson.SerializeQuotaReference(calibrated));
+            await RefreshQuotaUsageAsync();
+        }
+        catch (Exception exception)
+        {
+            // 写库失败回拨开关：先摘 Tag 防重入（陷阱 12 模式），再恢复状态。
+            if (sender is ToggleSwitch toggle)
+            {
+                toggle.Tag = null;
+                toggle.IsOn = !toggle.IsOn;
+                toggle.Tag = kindName;
+            }
+
+            await ShowMessageAsync("未能更新调用启动", "设置未保存，请重试。", exception);
+        }
+    }
+
     private void LoadQuotaEditor(StoredProvider provider)
     {
         _quotaEditorLoading = true;
@@ -1723,9 +1790,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var reference = GatewayConfigurationJson.DeserializeQuotaReference(provider.QuotaReferenceJson);
             // 设置 IsOn/Value 会同步触发事件处理器完成可见性联动；加载期间抑制自动保存。
             QuotaMasterToggle.IsOn = reference.Enabled;
-            LoadQuotaPlanEditor(reference.Plans.FiveHour, QuotaFiveHourToggle, QuotaFiveHourLimitBox, QuotaFiveHourBaselineText);
-            LoadQuotaPlanEditor(reference.Plans.Weekly, QuotaWeekToggle, QuotaWeekLimitBox, QuotaWeekBaselineText);
-            LoadQuotaPlanEditor(reference.Plans.Monthly, QuotaMonthToggle, QuotaMonthLimitBox, QuotaMonthBaselineText);
+            LoadQuotaPlanEditor(reference.Plans.FiveHour, QuotaFiveHourToggle, QuotaFiveHourLimitBox, QuotaFiveHourCallActivationToggle, QuotaFiveHourBaselineText);
+            LoadQuotaPlanEditor(reference.Plans.Weekly, QuotaWeekToggle, QuotaWeekLimitBox, QuotaWeekCallActivationToggle, QuotaWeekBaselineText);
+            LoadQuotaPlanEditor(reference.Plans.Monthly, QuotaMonthToggle, QuotaMonthLimitBox, null, QuotaMonthBaselineText);
         }
         finally
         {
@@ -1740,10 +1807,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ProviderQuotaPlan plan,
         ToggleSwitch toggle,
         NumberBox limitBox,
+        ToggleSwitch? callActivationToggle,
         TextBlock baselineText)
     {
         toggle.IsOn = plan.Enabled;
         limitBox.Value = plan.LimitCny is { } limit ? (double)limit : double.NaN;
+        if (callActivationToggle is not null)
+        {
+            // 月限额不传此开关（不支持调用启动）。
+            callActivationToggle.IsOn = plan.CallActivation is { Enabled: true };
+        }
+
         // 校准起点（兼任周期锚点）只在「校准」弹窗中设置；卡片仅展示当前状态。
         baselineText.Text = plan.Baseline is { } baseline
             ? $"统计起点 {ProviderQuotaTime.ToLocal(baseline.StartedAtUtc):MM-dd HH:mm}，初始 {FormatQuotaCny(baseline.InitialUsedCny)}"
@@ -1899,21 +1973,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 Plans = reference.Plans.WithPlan(kind, plan with { Baseline = new ProviderQuotaBaseline(startedAtUtc, initialUsed) })
             };
-            var json = GatewayConfigurationJson.SerializeQuotaReference(calibrated);
             // 定向更新：只改 QuotaReferenceJson，不触碰表单里其他未保存内容。
-            await _repository.UpdateProviderQuotaReferenceAsync(_currentProvider.Id, json);
-            _currentProvider = _currentProvider with { QuotaReferenceJson = json };
-            if (_snapshot is not null)
-            {
-                // 同步内存快照（陷阱 13）。限额配置不被网关读取，无需热重载信号。
-                _snapshot = _snapshot with
-                {
-                    Providers = _snapshot.Providers
-                        .Select(item => item.Id == _currentProvider.Id ? _currentProvider : item)
-                        .ToArray()
-                };
-            }
-
+            await PersistQuotaReferenceJsonAsync(_currentProvider, GatewayConfigurationJson.SerializeQuotaReference(calibrated));
             await RefreshQuotaUsageAsync();
         }
         catch (Exception exception)
@@ -1930,8 +1991,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        var reference = GatewayConfigurationJson.DeserializeQuotaReference(provider.QuotaReferenceJson);
-        if (!reference.Enabled)
+        // 以编辑器状态为底版（含尚未落库的额度改动），避免恢复落库时丢失用户输入。
+        var workingReference = BuildQuotaReferenceFromEditor();
+        if (!workingReference.Enabled)
         {
             QuotaUpdatedText.Text = string.Empty;
             return;
@@ -1942,6 +2004,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             var now = DateTimeOffset.UtcNow;
             var presentations = new Dictionary<ProviderQuotaPeriodKind, QuotaUsagePresentation>();
+            var referenceChanged = false;
             foreach (var kind in new[]
             {
                 ProviderQuotaPeriodKind.FiveHours,
@@ -1949,10 +2012,33 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 ProviderQuotaPeriodKind.Monthly
             })
             {
-                var plan = reference.Plans.GetPlan(kind);
+                var plan = workingReference.Plans.GetPlan(kind);
                 if (!plan.Enabled)
                 {
                     continue;
+                }
+
+                // 调用启动：恢复周期状态（可能以真实首调时间启动新周期，稍后统一落库）。
+                if (plan.CallActivation is { Enabled: true } && kind != ProviderQuotaPeriodKind.Monthly)
+                {
+                    var recovery = await ProviderQuotaCycleActivation.RecoverAsync(
+                        plan,
+                        kind,
+                        now,
+                        fromUtc => _quotaUsageReader.GetFirstAttemptAtOrAfterAsync(provider.Id, fromUtc, now));
+                    if (recovery.Changed)
+                    {
+                        plan = recovery.Plan;
+                        workingReference = workingReference with { Plans = workingReference.Plans.WithPlan(kind, plan) };
+                        referenceChanged = true;
+                    }
+
+                    if (recovery.Waiting)
+                    {
+                        // 等待首次调用：0% 绿环，不计用量，无倒计时。
+                        presentations[kind] = BuildWaitingPresentation(plan, kind);
+                        continue;
+                    }
                 }
 
                 var window = ProviderQuotaWindowCalculator.GetWindow(plan, kind, now);
@@ -1960,6 +2046,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 // 校准起点兼任周期锚点：生效时窗口起点 == 起点，单次聚合即可。
                 var compute = ProviderQuotaUsageCalculator.Compute(plan, window, windowCost, now);
                 presentations[kind] = BuildQuotaUsagePresentation(plan, compute, window, now);
+            }
+
+            // 版本守卫前先落库恢复结果：恢复按真实调用时间计算，即使刷新已过期也正确。
+            // PersistQuotaReferenceJsonAsync 会清除待保存标记——恢复参考已包含编辑器全部待保存内容，不丢失。
+            if (referenceChanged)
+            {
+                await PersistQuotaReferenceJsonAsync(provider, GatewayConfigurationJson.SerializeQuotaReference(workingReference));
             }
 
             // 版本守卫：快速切换供应商/离开详情页时丢弃过期结果。
@@ -1974,6 +2067,27 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             // 展示型功能：用量读取失败不打断编辑，等待下个刷新周期重试。
         }
+    }
+
+    /// <summary>「调用启动」等待态：周期尚未开始，0% 绿环，剩余全额，无倒计时。</summary>
+    private static QuotaUsagePresentation BuildWaitingPresentation(ProviderQuotaPlan plan, ProviderQuotaPeriodKind kind)
+    {
+        var remainingText = plan.LimitCny is { } limit
+            ? $"剩余 {FormatQuotaCny(limit)} (100.0%)"
+            : "剩余：未知";
+        var periodName = kind switch
+        {
+            ProviderQuotaPeriodKind.FiveHours => "5 小时",
+            _ => "7 天"
+        };
+        return new QuotaUsagePresentation(
+            0d,
+            QuotaRingState.Green,
+            "0.0%",
+            "已用 ¥0.00 (0.0%)",
+            remainingText,
+            "等待首次调用；首次供应商调用将启动 " + periodName + "计时",
+            "周期未开始，不进行用量统计");
     }
 
     private static QuotaUsagePresentation BuildQuotaUsagePresentation(

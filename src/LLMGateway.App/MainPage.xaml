@@ -275,6 +275,17 @@
                                                                 </StackPanel>
                                                             </Grid>
                                                             <NumberBox x:Name="QuotaFiveHourLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                            <Grid ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Spacing="0" VerticalAlignment="Center">
+                                                                    <TextBlock Text="调用启动" />
+                                                                    <TextBlock Text="周期结束后不立即计时，等首次供应商调用再开始" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                                </StackPanel>
+                                                                <ToggleSwitch x:Name="QuotaFiveHourCallActivationToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Tag="FiveHours" Toggled="QuotaCallActivationToggle_Toggled" Margin="0,-6,0,0" />
+                                                            </Grid>
                                                             <Button x:Name="QuotaFiveHourCalibrateButton" Content="校准" Tag="FiveHours" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
                                                         </StackPanel>
                                                     </StackPanel>
@@ -304,6 +315,17 @@
                                                                 </StackPanel>
                                                             </Grid>
                                                             <NumberBox x:Name="QuotaWeekLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                            <Grid ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Spacing="0" VerticalAlignment="Center">
+                                                                    <TextBlock Text="调用启动" />
+                                                                    <TextBlock Text="周期结束后不立即计时，等首次供应商调用再开始" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                                </StackPanel>
+                                                                <ToggleSwitch x:Name="QuotaWeekCallActivationToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Tag="Weekly" Toggled="QuotaCallActivationToggle_Toggled" Margin="0,-6,0,0" />
+                                                            </Grid>
                                                             <Button x:Name="QuotaWeekCalibrateButton" Content="校准" Tag="Weekly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
                                                         </StackPanel>
                                                     </StackPanel>

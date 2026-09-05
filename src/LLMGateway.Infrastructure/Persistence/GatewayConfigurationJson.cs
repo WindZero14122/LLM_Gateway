@@ -149,7 +149,7 @@ public static class GatewayConfigurationJson
     private sealed record PersistedTestResult(string Status, string Detail, string Source, DateTimeOffset TestedAtUtc, long? DurationMilliseconds, string? MetricJson);
     private sealed record PersistedReasoningHandling(string Policy, string? DefaultEffort);
 
-    // ---------- 供应商限额参考（v0.9.10；v0.9.11 移除滚动窗口；v0.9.12 校准起点兼任锚点） ----------
+    // ---------- 供应商限额参考（v0.9.10；v0.9.11 移除滚动窗口；v0.9.12 校准起点兼任锚点；v0.9.14 调用启动） ----------
 
     private sealed record PersistedQuotaReference(int Version, bool Enabled, PersistedQuotaPlanSet Plans);
     private sealed record PersistedQuotaPlanSet(PersistedQuotaPlan? FiveHour, PersistedQuotaPlan? Weekly, PersistedQuotaPlan? Monthly);
@@ -159,8 +159,10 @@ public static class GatewayConfigurationJson
         bool Enabled,
         decimal? LimitCny,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CycleAnchorUtc,
-        PersistedQuotaBaseline? Baseline);
+        PersistedQuotaBaseline? Baseline,
+        PersistedQuotaCallActivation? CallActivation);
     private sealed record PersistedQuotaBaseline(DateTimeOffset StartedAtUtc, decimal InitialUsedCny);
+    private sealed record PersistedQuotaCallActivation(bool Enabled, DateTimeOffset? ArmedAtUtc);
 
     public static string SerializeQuotaReference(ProviderQuotaReference reference)
     {
@@ -214,7 +216,8 @@ public static class GatewayConfigurationJson
             plan.Enabled,
             plan.LimitCny,
             null,
-            plan.Baseline is { } baseline ? new PersistedQuotaBaseline(baseline.StartedAtUtc, baseline.InitialUsedCny) : null);
+            plan.Baseline is { } baseline ? new PersistedQuotaBaseline(baseline.StartedAtUtc, baseline.InitialUsedCny) : null,
+            plan.CallActivation is { } callActivation ? new PersistedQuotaCallActivation(callActivation.Enabled, callActivation.ArmedAtUtc) : null);
 
     private static ProviderQuotaPlan FromPersisted(PersistedQuotaPlan? persisted)
     {
@@ -230,10 +233,15 @@ public static class GatewayConfigurationJson
             : persisted.CycleAnchorUtc is { } legacyAnchor
                 ? new ProviderQuotaBaseline(legacyAnchor, 0m)
                 : null;
+        // 月限额不支持调用启动：读取时强制关闭。
+        var callActivation = persisted.CallActivation is { } savedCallActivation
+            ? new ProviderQuotaCallActivation(savedCallActivation.Enabled, savedCallActivation.ArmedAtUtc)
+            : null;
         return new ProviderQuotaPlan(
             persisted.Enabled,
             persisted.LimitCny,
-            baseline);
+            baseline,
+            callActivation);
     }
 
     public static string? SerializeReasoningHandling(ReasoningHandlingPolicy policy, ReasoningEffort? defaultEffort)

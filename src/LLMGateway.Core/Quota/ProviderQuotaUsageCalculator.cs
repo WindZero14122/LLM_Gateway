@@ -17,6 +17,16 @@ public interface IProviderQuotaUsageReader
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 「调用启动」用：该供应商在 [fromUtc, toUtc) 内第一笔上游尝试的真实请求时间；
+    /// 没有则为 null。同一逻辑请求的多次尝试只计最早时间。
+    /// </summary>
+    Task<DateTimeOffset?> GetFirstAttemptAtOrAfterAsync(
+        string providerId,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>单个限额方案在当前窗口的用量计算结果。</summary>

@@ -75,4 +75,32 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             knownAttemptCount,
             unknownAttemptCount);
     }
+
+    /// <inheritdoc />
+    public async Task<DateTimeOffset?> GetFirstAttemptAtOrAfterAsync(
+        string providerId,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        await using var db = new GatewayDbContext(_options);
+
+        // SQL 内 MIN 聚合：同一逻辑请求的多次尝试天然合并为最早时间；
+        // 与成本聚合相同的 join/过滤，只返回一个时间点。
+        // StartedAtUtc 以 UTC DateTime 文本存储（EF 可排序），读回后标注 UTC。
+        var first = await db.UpstreamAttempts
+            .AsNoTracking()
+            .Where(attempt => attempt.ProviderId == providerId)
+            .Join(
+                db.LogicalRequests.AsNoTracking(),
+                attempt => attempt.LogicalRequestId,
+                request => request.Id,
+                (attempt, request) => new { request.StartedAtUtc })
+            .Where(row => row.StartedAtUtc >= fromUtc.UtcDateTime && row.StartedAtUtc < toUtc.UtcDateTime)
+            .MinAsync(row => (DateTime?)row.StartedAtUtc, cancellationToken)
+            .ConfigureAwait(false);
+
+        return first is { } value ? new DateTimeOffset(value.Ticks, TimeSpan.Zero) : null;
+    }
 }

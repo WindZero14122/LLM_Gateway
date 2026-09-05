@@ -13,7 +13,8 @@ public sealed class ProviderQuotaJsonTests
             true,
             new ProviderQuotaPlanSet(
                 new ProviderQuotaPlan(true, 100.5m,
-                    new ProviderQuotaBaseline(new DateTimeOffset(2026, 9, 4, 8, 0, 0, TimeSpan.Zero), 35.2m)),
+                    new ProviderQuotaBaseline(new DateTimeOffset(2026, 9, 4, 8, 0, 0, TimeSpan.Zero), 35.2m),
+                    new ProviderQuotaCallActivation(true, new DateTimeOffset(2026, 9, 4, 7, 0, 0, TimeSpan.Zero))),
                 new ProviderQuotaPlan(true, 500m, null),
                 new ProviderQuotaPlan(false, null, null)));
 

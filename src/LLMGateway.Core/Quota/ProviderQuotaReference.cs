@@ -27,14 +27,24 @@ public enum QuotaRingState
 public sealed record ProviderQuotaBaseline(DateTimeOffset StartedAtUtc, decimal InitialUsedCny);
 
 /// <summary>
+/// 「调用启动」配置（v0.9.14，仅 5 小时/周限额）：周期结束后不立即开始计时，
+/// 等到本供应商下一笔上游调用再启动新周期。
+/// <see cref="ArmedAtUtc"/> 表示从什么时刻之后开始寻找第一笔调用（启用开关的时间），
+/// 防止启用之前的旧请求误启动周期。
+/// </summary>
+public sealed record ProviderQuotaCallActivation(bool Enabled, DateTimeOffset? ArmedAtUtc);
+
+/// <summary>
 /// 单个限额方案配置（固定周期）。
 /// 未校准时窗口按默认锚点（Unix 纪元 / 自然月 1 日）推算；校准后按校准起点循环。
+/// <see cref="CallActivation"/> 仅 5 小时/周限额使用，月限额恒为 null（不支持调用启动）。
 /// 全部字段只属于「限额参考」展示功能，网关运行时永不读取。
 /// </summary>
 public sealed record ProviderQuotaPlan(
     bool Enabled,
     decimal? LimitCny,
-    ProviderQuotaBaseline? Baseline)
+    ProviderQuotaBaseline? Baseline,
+    ProviderQuotaCallActivation? CallActivation = null)
 {
     public static ProviderQuotaPlan Disabled { get; }
         = new(false, null, null);
