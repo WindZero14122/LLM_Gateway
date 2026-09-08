@@ -1277,17 +1277,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 static provider => provider.Name,
                 StringComparer.OrdinalIgnoreCase)
                 ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var modelNames = snapshot?.ProviderModels.ToDictionary(
+            var modelsById = snapshot?.ProviderModels.ToDictionary(
                 static model => model.Id,
-                static model => model.DisplayName,
                 StringComparer.OrdinalIgnoreCase)
-                ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                ?? new Dictionary<string, StoredProviderModel>(StringComparer.OrdinalIgnoreCase);
             foreach (var group in orderedGroups)
             {
                 var displayName = groupBy switch
                 {
                     UsageGroupBy.Provider => providerNames.GetValueOrDefault(group.Key, "已删除的供应商"),
-                    UsageGroupBy.ProviderModel => modelNames.GetValueOrDefault(group.Key, "已删除的模型"),
+                    UsageGroupBy.ProviderModel => ResolveUsageModelDisplayName(group.Key, modelsById, providerNames),
                     _ => group.Key
                 };
                 UsageGroups.Add(new UsageGroupRow(group, displayName));
@@ -1299,6 +1298,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             await ShowMessageAsync("无法加载使用统计", "统计暂时无法读取。请确认网关数据库没有被其他程序独占。", exception);
         }
+    }
+
+    private static string ResolveUsageModelDisplayName(
+        string providerModelId,
+        IReadOnlyDictionary<string, StoredProviderModel> modelsById,
+        IReadOnlyDictionary<string, string> providerNames)
+    {
+        if (!modelsById.TryGetValue(providerModelId, out var model))
+        {
+            return "已删除的模型";
+        }
+
+        var providerName = providerNames.GetValueOrDefault(model.ProviderId, "已删除的供应商");
+        var modelName = string.IsNullOrWhiteSpace(model.DisplayName) ? "未命名模型" : model.DisplayName;
+        return $"{providerName}/{modelName}";
     }
 
     private async Task LoadRaceStatsAsync(DateTimeOffset? from, int version)
