@@ -38,7 +38,8 @@ public sealed record QuotaUsageComputation(
 
 /// <summary>
 /// 限额参考用量计算：纯函数，UI 与存储无关，所有周期/校准边界都可独立测试。
-/// 校准语义 = 重新设定统计起点与该时刻的已用额度，不是对既有结果加减偏移量。
+/// 校准输入是「校准当下已使用额度」：周期刷新时间只负责定义窗口锚点，
+/// 已知用量只从校准时刻之后继续累加，避免重复计算历史调用。
 /// </summary>
 public static class ProviderQuotaUsageCalculator
 {
@@ -46,24 +47,23 @@ public static class ProviderQuotaUsageCalculator
         ProviderQuotaPlan plan,
         ProviderQuotaWindow window,
         ProviderCostAggregate windowCost,
+        ProviderCostAggregate calibrationTailCost,
         DateTimeOffset nowUtc)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(windowCost);
+        ArgumentNullException.ThrowIfNull(calibrationTailCost);
 
-        // v0.9.12：校准起点兼任周期锚点。起点生效时窗口起点 == 起点，
-        // windowCost 已经是「起点之后」的新增成本，直接以其为增量。
-        // 周期重置后起点落在窗口之外 → 初始额度自动失效；起点在未来 → 尚未生效。
         if (ProviderQuotaWindowCalculator.IsBaselineActive(plan, window, nowUtc))
         {
             var baseline = plan.Baseline!;
-            var tailKnown = windowCost.KnownCostCny ?? 0m;
+            var tailKnown = calibrationTailCost.KnownCostCny ?? 0m;
             return new(
                 baseline.InitialUsedCny + tailKnown,
-                windowCost.UnknownAttemptCount,
+                calibrationTailCost.UnknownAttemptCount,
                 true,
-                baseline.StartedAtUtc);
+                baseline.EffectiveCalibratedAtUtc);
         }
 
         return new(windowCost.KnownCostCny, windowCost.UnknownAttemptCount, false, window.FromUtc);

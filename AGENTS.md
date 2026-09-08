@@ -26,7 +26,7 @@ dotnet publish src/LLMGateway.App -c Release -r win-x64 `
   -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-AllInOne   # 交付
 ```
 
-冒烟：启动后 `curl http://127.0.0.1:8317/` 应返回 `{"version":"0.9.14"}`（版本号随发布递增）；`/v1/models` 与 `/mcp` 无 Key 应 401。
+冒烟：启动后 `curl http://127.0.0.1:8317/` 应返回当前发布版本（版本号随发布递增；当前目标 0.9.16）；`/v1/models` 与 `/mcp` 无 Key 应 401。
 
 ## 架构要点（改动前必读）
 
@@ -80,9 +80,10 @@ dotnet publish src/LLMGateway.App -c Release -r win-x64 `
 24. **WinUI 3 DatePicker/TimePicker 的事件参数类型在 C# 中不可引用**（v0.9.11 实锤 CS0246）：`DatePickerDateChangedEventArgs`/`TimePickerTimeChangedEventArgs` 在 WinUI 3 投影下不存在，XAML `DateChanged="..."` 属性写法连带处理器签名一起编译失败。**做法**：不在 XAML 挂事件，代码里用 lambda 订阅让编译器推断签名：`picker.DateChanged += (_, _) => ...;`。
 25. **UIA `set_value` 不提交 WinUI NumberBox.Value**（v0.9.10 自动化实测）：computer-use 的 set_value 只写入编辑框文本，`NumberBox.Value` 要焦点离开才提交 → 脚本随后 Invoke 按钮会读到旧值/NaN（表现为校验弹窗误弹）。真实用户点别处即正常提交，不是产品缺陷。脚本场景先触发一次焦点切换（开/关任一对话框）再点按钮。
 
-## 当前状态（v0.9.14 已部署，2026-09-05）
+## 当前状态（v0.9.16 开发中，2026-09-05）
 
-- ✅ v0.9.5~v0.9.14 已全部集成进 `main` 并部署（root checkout 现为 `main`）：v0.9.5 DSH 搜索兼容入口（`/v1/search/messages`）已落库；collab 任务合入（迁移 `009_OAuthAccounts`、`010_ProviderKind`）；v0.9.6~0.9.9 供应商详情响应式两列（720/480 断点）、首页自动刷新、综合成本卡、拖拽缩放崩溃修复；v0.9.10~0.9.14 供应商「限额参考」全量（5h/周/月圆环 + 校准（起点兼任周期锚点、金额/百分比双模式）+ 全改动自动保存 + 5h/周「调用启动」懒启动；纯展示，网关运行时零引用，见 `Core/Quota/`）。
+- ✅ v0.9.5~v0.9.15 已全部集成进 `main` 并部署（root checkout 现为 `main`）：v0.9.5 DSH 搜索兼容入口（`/v1/search/messages`）已落库；collab 任务合入（迁移 `009_OAuthAccounts`、`010_ProviderKind`）；v0.9.6~0.9.9 供应商详情响应式两列（720/480 断点）、首页自动刷新、综合成本卡、拖拽缩放崩溃修复；v0.9.10~0.9.15 供应商「限额参考」全量（5h/周/月圆环 + 校准（周期刷新锚点、目前已使用额度金额/百分比双模式）+ 全改动自动保存 + 5h/周「调用启动」懒启动 + 跨供应商写入竞态加固）；纯展示，网关运行时零引用，见 `Core/Quota/`）。
+- ⏳ v0.9.16：校准弹窗保留额度刷新日期/时间作为周期重置点，输入金额/百分比表示校准当下供应商的已使用额度；新增校准时刻记录，之后只累加新调用，避免重复累计历史成本。
 - 测试基线 **176 个** `[Fact]/[Theory]`（沙箱内 testhost 受 OpenProcess 限制无法运行时，用等价断言控制台验证：`build/quota-verify/verifyconsole` 45/45 + 隔离副本 `--no-incremental` 全量编译 0 错误）。
 - 下条 v0.9.5 段落为当时快照，保留作历史；与上方冲突以本段为准。
 

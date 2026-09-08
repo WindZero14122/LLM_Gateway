@@ -13,7 +13,10 @@ public sealed class ProviderQuotaJsonTests
             true,
             new ProviderQuotaPlanSet(
                 new ProviderQuotaPlan(true, 100.5m,
-                    new ProviderQuotaBaseline(new DateTimeOffset(2026, 9, 4, 8, 0, 0, TimeSpan.Zero), 35.2m),
+                    new ProviderQuotaBaseline(
+                        new DateTimeOffset(2026, 9, 4, 8, 0, 0, TimeSpan.Zero),
+                        35.2m,
+                        new DateTimeOffset(2026, 9, 4, 9, 30, 0, TimeSpan.Zero)),
                     new ProviderQuotaCallActivation(true, new DateTimeOffset(2026, 9, 4, 7, 0, 0, TimeSpan.Zero))),
                 new ProviderQuotaPlan(true, 500m, null),
                 new ProviderQuotaPlan(false, null, null)));
@@ -26,6 +29,7 @@ public sealed class ProviderQuotaJsonTests
         Assert.Equal(reference.Plans.FiveHour, restored.Plans.FiveHour);
         Assert.Equal(reference.Plans.Weekly, restored.Plans.Weekly);
         Assert.Equal(reference.Plans.Monthly, restored.Plans.Monthly);
+        Assert.Equal(new DateTimeOffset(2026, 9, 4, 9, 30, 0, TimeSpan.Zero), restored.Plans.FiveHour.Baseline!.CalibratedAtUtc);
         // v0.9.12 起新 JSON 不再包含 cycleAnchorUtc。
         Assert.DoesNotContain("cycleAnchorUtc", json);
     }
@@ -69,6 +73,7 @@ public sealed class ProviderQuotaJsonTests
         var baseline = Assert.IsType<ProviderQuotaBaseline>(reference.Plans.Weekly.Baseline);
         Assert.Equal(new DateTimeOffset(2026, 9, 3, 8, 0, 0, TimeSpan.Zero), baseline.StartedAtUtc);
         Assert.Equal(0m, baseline.InitialUsedCny);
+        Assert.Equal(baseline.StartedAtUtc, baseline.EffectiveCalibratedAtUtc);
     }
 
     [Fact]

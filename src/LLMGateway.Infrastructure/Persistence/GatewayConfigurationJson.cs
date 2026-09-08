@@ -154,6 +154,7 @@ public static class GatewayConfigurationJson
     private sealed record PersistedQuotaReference(int Version, bool Enabled, PersistedQuotaPlanSet Plans);
     private sealed record PersistedQuotaPlanSet(PersistedQuotaPlan? FiveHour, PersistedQuotaPlan? Weekly, PersistedQuotaPlan? Monthly);
     // v0.9.11 起不序列化 mode；v0.9.12 起不序列化 cycleAnchorUtc（读取时映射为 Baseline）。
+    // v0.9.16 新增 calibratedAtUtc：记录当前已用额度对应的校准时刻。
     // 旧 JSON 里的未知字段由反序列化自动忽略，天然兼容。
     private sealed record PersistedQuotaPlan(
         bool Enabled,
@@ -161,7 +162,10 @@ public static class GatewayConfigurationJson
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CycleAnchorUtc,
         PersistedQuotaBaseline? Baseline,
         PersistedQuotaCallActivation? CallActivation);
-    private sealed record PersistedQuotaBaseline(DateTimeOffset StartedAtUtc, decimal InitialUsedCny);
+    private sealed record PersistedQuotaBaseline(
+        DateTimeOffset StartedAtUtc,
+        decimal InitialUsedCny,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CalibratedAtUtc);
     private sealed record PersistedQuotaCallActivation(bool Enabled, DateTimeOffset? ArmedAtUtc);
 
     public static string SerializeQuotaReference(ProviderQuotaReference reference)
@@ -216,7 +220,7 @@ public static class GatewayConfigurationJson
             plan.Enabled,
             plan.LimitCny,
             null,
-            plan.Baseline is { } baseline ? new PersistedQuotaBaseline(baseline.StartedAtUtc, baseline.InitialUsedCny) : null,
+            plan.Baseline is { } baseline ? new PersistedQuotaBaseline(baseline.StartedAtUtc, baseline.InitialUsedCny, baseline.CalibratedAtUtc) : null,
             plan.CallActivation is { } callActivation ? new PersistedQuotaCallActivation(callActivation.Enabled, callActivation.ArmedAtUtc) : null);
 
     private static ProviderQuotaPlan FromPersisted(PersistedQuotaPlan? persisted)
@@ -229,7 +233,7 @@ public static class GatewayConfigurationJson
         // v0.9.12 语义合并：校准起点兼任周期锚点。旧配置只有 cycleAnchorUtc（无 baseline）时
         // 映射为「起点 = 旧锚点、初始额度 0」，保持既有窗口边界与统计行为完全不变。
         var baseline = persisted.Baseline is { } savedBaseline
-            ? new ProviderQuotaBaseline(savedBaseline.StartedAtUtc, savedBaseline.InitialUsedCny)
+            ? new ProviderQuotaBaseline(savedBaseline.StartedAtUtc, savedBaseline.InitialUsedCny, savedBaseline.CalibratedAtUtc)
             : persisted.CycleAnchorUtc is { } legacyAnchor
                 ? new ProviderQuotaBaseline(legacyAnchor, 0m)
                 : null;

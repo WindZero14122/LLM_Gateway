@@ -271,7 +271,7 @@
                                                                     <TextBlock x:Name="QuotaFiveHourUsedText" Text="已用：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaFiveHourRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaFiveHourWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                                    <TextBlock x:Name="QuotaFiveHourBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期边界统计网关记录；校准可重设起点与初始用量" />
+                                                                    <TextBlock x:Name="QuotaFiveHourBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期边界统计网关记录；校准可设置目前已使用额度" />
                                                                 </StackPanel>
                                                             </Grid>
                                                             <NumberBox x:Name="QuotaFiveHourLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
@@ -311,7 +311,7 @@
                                                                     <TextBlock x:Name="QuotaWeekUsedText" Text="已用：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaWeekRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaWeekWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                                    <TextBlock x:Name="QuotaWeekBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期边界统计网关记录；校准可重设起点与初始用量" />
+                                                                    <TextBlock x:Name="QuotaWeekBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期边界统计网关记录；校准可设置目前已使用额度" />
                                                                 </StackPanel>
                                                             </Grid>
                                                             <NumberBox x:Name="QuotaWeekLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
@@ -351,7 +351,7 @@
                                                                     <TextBlock x:Name="QuotaMonthUsedText" Text="已用：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaMonthRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaMonthWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                                    <TextBlock x:Name="QuotaMonthBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期边界统计网关记录；校准可重设起点与初始用量" />
+                                                                    <TextBlock x:Name="QuotaMonthBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期边界统计网关记录；校准可设置目前已使用额度" />
                                                                 </StackPanel>
                                                             </Grid>
                                                             <NumberBox x:Name="QuotaMonthLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />

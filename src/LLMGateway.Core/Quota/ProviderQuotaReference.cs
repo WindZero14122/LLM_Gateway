@@ -18,13 +18,20 @@ public enum QuotaRingState
 }
 
 /// <summary>
-/// 校准产生的统计起点：从 <see cref="StartedAtUtc"/> 起以 <see cref="InitialUsedCny"/>
-/// 作为初始已用额度继续统计。校准是「重新设定起点」，不是对既有统计结果加减偏移量；
-/// 再次校准会整体替换旧起点。
-/// v0.9.12 起 <see cref="StartedAtUtc"/> 同时是固定周期的锚点：周期边界按它循环推算，
-/// 周期重置后初始额度自动失效。
+/// 额度校准状态。
+/// <see cref="StartedAtUtc"/> 是额度刷新/周期重置时间；刷新时额度视为 100% 可用。
+/// <see cref="InitialUsedCny"/> 保留旧名称以兼容已有 JSON，但当前语义是校准发生时供应商当前已使用的额度，
+/// 不是周期开始时的初始额度。
+/// <see cref="CalibratedAtUtc"/> 记录该当前用量对应的实际校准时刻；校准后只累计它之后的新调用。
+/// 旧配置没有该字段时回退为 <see cref="StartedAtUtc"/>，保持旧版行为。
 /// </summary>
-public sealed record ProviderQuotaBaseline(DateTimeOffset StartedAtUtc, decimal InitialUsedCny);
+public sealed record ProviderQuotaBaseline(
+    DateTimeOffset StartedAtUtc,
+    decimal InitialUsedCny,
+    DateTimeOffset? CalibratedAtUtc = null)
+{
+    public DateTimeOffset EffectiveCalibratedAtUtc => CalibratedAtUtc ?? StartedAtUtc;
+}
 
 /// <summary>
 /// 「调用启动」配置（v0.9.14，仅 5 小时/周限额）：周期结束后不立即开始计时，

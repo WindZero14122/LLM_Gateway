@@ -14,7 +14,7 @@ public sealed class ProviderQuotaUsageCalculatorTests
         var window = ProviderQuotaWindowCalculator.GetWindow(plan, ProviderQuotaPeriodKind.FiveHours, Now);
 
         var compute = ProviderQuotaUsageCalculator.Compute(
-            plan, window, new ProviderCostAggregate(62.35m, 2, 1), Now);
+            plan, window, new ProviderCostAggregate(62.35m, 2, 1), ProviderCostAggregate.Empty, Now);
 
         Assert.Equal(62.35m, compute.KnownUsedCny);
         Assert.Equal(1, compute.UnknownAttemptCount);
@@ -23,34 +23,38 @@ public sealed class ProviderQuotaUsageCalculatorTests
     }
 
     [Fact]
-    public void Baseline_anchors_window_and_adds_initial_value()
+    public void Current_usage_calibration_does_not_recount_history_before_calibration()
     {
-        var baselineStart = Anchor.AddHours(1);
-        var plan = new ProviderQuotaPlan(true, 100m, new ProviderQuotaBaseline(baselineStart, 35m));
-        // 校准起点兼任锚点：窗口从起点开始，windowCost 就是起点之后的新增成本。
+        var calibrationAt = Now.AddHours(-1);
+        var plan = new ProviderQuotaPlan(true, 100m,
+            new ProviderQuotaBaseline(Anchor, 35m, calibrationAt));
         var window = ProviderQuotaWindowCalculator.GetWindow(plan, ProviderQuotaPeriodKind.FiveHours, Now);
-        Assert.Equal(baselineStart, window.FromUtc);
+        Assert.Equal(Anchor, window.FromUtc);
 
+        // windowCost 包含整期历史；calibrationTailCost 只包含校准时刻之后的新增 ¥8.50。
         var compute = ProviderQuotaUsageCalculator.Compute(
-            plan, window, new ProviderCostAggregate(8.5m, 2, 1), Now);
+            plan,
+            window,
+            new ProviderCostAggregate(999m, 9, 9),
+            new ProviderCostAggregate(8.5m, 2, 1),
+            Now);
 
-        // 校准 = 设定统计起点：¥35.00 + 起点之后的新增 ¥8.50。
         Assert.Equal(43.5m, compute.KnownUsedCny);
         Assert.Equal(1, compute.UnknownAttemptCount);
         Assert.True(compute.BaselineApplied);
-        Assert.Equal(baselineStart, compute.EffectiveWindowStartUtc);
+        Assert.Equal(calibrationAt, compute.EffectiveWindowStartUtc);
     }
 
     [Fact]
     public void Expired_baseline_is_ignored_after_period_reset()
     {
-        // 起点 5.5 小时前：第一个 5 小时窗口已结束，进入第二个窗口 → 初始额度失效。
+        // 起点 5.5 小时前：第一个 5 小时窗口已结束，进入第二个窗口 → 校准值失效。
         var plan = new ProviderQuotaPlan(true, 100m, new ProviderQuotaBaseline(Now.AddHours(-5.5), 35m));
         var window = ProviderQuotaWindowCalculator.GetWindow(plan, ProviderQuotaPeriodKind.FiveHours, Now);
 
         Assert.Equal(Now.AddHours(-0.5), window.FromUtc);
         var compute = ProviderQuotaUsageCalculator.Compute(
-            plan, window, new ProviderCostAggregate(12m, 1, 0), Now);
+            plan, window, new ProviderCostAggregate(12m, 1, 0), ProviderCostAggregate.Empty, Now);
 
         Assert.Equal(12m, compute.KnownUsedCny);
         Assert.False(compute.BaselineApplied);
@@ -59,24 +63,26 @@ public sealed class ProviderQuotaUsageCalculatorTests
     [Fact]
     public void Future_baseline_is_ignored_until_reached()
     {
-        var plan = new ProviderQuotaPlan(true, 100m, new ProviderQuotaBaseline(Now.AddMinutes(10), 35m));
+        var future = Now.AddMinutes(10);
+        var plan = new ProviderQuotaPlan(true, 100m, new ProviderQuotaBaseline(future, 35m, future));
         var window = ProviderQuotaWindowCalculator.GetWindow(plan, ProviderQuotaPeriodKind.FiveHours, Now);
 
         var compute = ProviderQuotaUsageCalculator.Compute(
-            plan, window, new ProviderCostAggregate(7m, 1, 0), Now);
+            plan, window, new ProviderCostAggregate(7m, 1, 0), ProviderCostAggregate.Empty, Now);
 
         Assert.Equal(7m, compute.KnownUsedCny);
         Assert.False(compute.BaselineApplied);
     }
 
     [Fact]
-    public void Baseline_with_no_known_tail_keeps_initial_as_known()
+    public void Current_usage_calibration_with_unknown_tail_keeps_known_value()
     {
-        var plan = new ProviderQuotaPlan(true, 100m, new ProviderQuotaBaseline(Now.AddMinutes(-30), 20m));
+        var plan = new ProviderQuotaPlan(true, 100m,
+            new ProviderQuotaBaseline(Now.AddMinutes(-30), 20m, Now.AddMinutes(-30)));
         var window = ProviderQuotaWindowCalculator.GetWindow(plan, ProviderQuotaPeriodKind.FiveHours, Now);
 
         var compute = ProviderQuotaUsageCalculator.Compute(
-            plan, window, new ProviderCostAggregate(null, 0, 4), Now);
+            plan, window, new ProviderCostAggregate(999m, 9, 9), new ProviderCostAggregate(null, 0, 4), Now);
 
         Assert.Equal(20m, compute.KnownUsedCny);
         Assert.Equal(4, compute.UnknownAttemptCount);

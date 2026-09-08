@@ -29,8 +29,8 @@ public static class ProviderQuotaWindowCalculator
     /// </summary>
     public static bool IsBaselineActive(ProviderQuotaPlan plan, ProviderQuotaWindow window, DateTimeOffset nowUtc)
         => plan.Baseline is { } baseline
-            && baseline.StartedAtUtc >= window.FromUtc
-            && baseline.StartedAtUtc <= nowUtc;
+            && baseline.EffectiveCalibratedAtUtc >= window.FromUtc
+            && baseline.EffectiveCalibratedAtUtc <= nowUtc;
 
     private static ProviderQuotaWindow GetFixedLengthWindow(ProviderQuotaPlan plan, ProviderQuotaPeriodKind kind, DateTimeOffset nowUtc)
     {
