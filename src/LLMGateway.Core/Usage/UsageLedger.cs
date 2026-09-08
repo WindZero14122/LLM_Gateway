@@ -369,9 +369,11 @@ public static class UsageAggregator
 }
 
 /// <summary>
-/// Calculates cost from usage tokens and a configured price snapshot. A price
-/// dimension without a reported token count makes the whole cost unknown so we
-/// never under-report billing. Unknown cost stays null.
+/// Calculates cost from usage tokens and a configured price snapshot.
+/// OpenAI-style <c>prompt_tokens</c> includes cached read/write tokens, so the
+/// input price applies only to the non-cached remainder. Each priced dimension
+/// is accumulated independently; missing dimensions stay omitted as a lower
+/// bound rather than causing the whole cost to become unknown.
 /// </summary>
 public static class CostCalculator
 {
@@ -385,38 +387,36 @@ public static class CostCalculator
             return null;
         }
 
-        var prices = new[]
-        {
-            pricing.InputPerMillionTokens,
-            pricing.CachedReadPerMillionTokens,
-            pricing.CacheWritePerMillionTokens,
-            pricing.OutputPerMillionTokens
-        };
-        if (prices.All(static price => price is null))
-        {
-            return null;
-        }
-
-        var tokenCounts = new long?[]
-        {
-            tokens.InputTokens,
-            tokens.CachedReadTokens,
-            tokens.CacheWriteTokens,
-            tokens.OutputTokens
-        };
-
         decimal total = 0m;
         var computedAny = false;
-        // 只累加「标了价且 token 已上报」的字段（SumOrUnknown 语义）。OpenAI
-        // 风格 usage 恒缺 cache_write_tokens，此前一票否决会让只标输入/输出
-        // 价的模型整次成本变成未知；部分成本（下界）优于完全未知。
-        for (var index = 0; index < prices.Length; index++)
+
+        // prompt_tokens/input_tokens 是总输入量；缓存读写是其子集，必须先扣除，
+        // 否则会把缓存 Token 同时按普通输入价和缓存价计费。
+        if (pricing.InputPerMillionTokens is { } inputPrice && tokens.InputTokens is { } inputTokens)
         {
-            if (prices[index] is { } price && tokenCounts[index] is { } count)
-            {
-                total += count * price / PerMillion;
-                computedAny = true;
-            }
+            var nonCachedInputTokens = Math.Max(
+                0L,
+                inputTokens - (tokens.CachedReadTokens ?? 0L) - (tokens.CacheWriteTokens ?? 0L));
+            total += nonCachedInputTokens * inputPrice / PerMillion;
+            computedAny = true;
+        }
+
+        if (pricing.CachedReadPerMillionTokens is { } cachedReadPrice && tokens.CachedReadTokens is { } cachedReadTokens)
+        {
+            total += cachedReadTokens * cachedReadPrice / PerMillion;
+            computedAny = true;
+        }
+
+        if (pricing.CacheWritePerMillionTokens is { } cacheWritePrice && tokens.CacheWriteTokens is { } cacheWriteTokens)
+        {
+            total += cacheWriteTokens * cacheWritePrice / PerMillion;
+            computedAny = true;
+        }
+
+        if (pricing.OutputPerMillionTokens is { } outputPrice && tokens.OutputTokens is { } outputTokens)
+        {
+            total += outputTokens * outputPrice / PerMillion;
+            computedAny = true;
         }
 
         return computedAny

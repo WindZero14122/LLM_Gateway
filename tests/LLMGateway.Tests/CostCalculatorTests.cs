@@ -25,9 +25,28 @@ public sealed class CostCalculatorTests
         var cost = CostCalculator.Calculate(tokens, pricing);
 
         Assert.NotNull(cost);
-        Assert.Equal(5.00m + 0.05m + 0.10m + 3.00m, cost.CalculatedCost);
+        // prompt_tokens 是总输入：普通输入只剩 850K，缓存读/写分别按各自价格计费。
+        Assert.Equal(4.25m + 0.05m + 0.10m + 3.00m, cost.CalculatedCost);
         Assert.Equal("USD", cost.Currency);
         Assert.Equal("configured", cost.CostSource);
+    }
+
+    [Fact]
+    public void Does_not_charge_cached_tokens_again_at_input_price()
+    {
+        var pricing = new ProviderModelPricing(1.00m, 0.10m, null, null, "CNY");
+        var tokens = new UsageTokens(
+            InputTokens: 1_000_000,
+            CachedReadTokens: 900_000,
+            CacheWriteTokens: null,
+            OutputTokens: null,
+            ReasoningTokens: null,
+            TotalTokens: 1_000_000);
+
+        var cost = CostCalculator.Calculate(tokens, pricing);
+
+        Assert.NotNull(cost);
+        Assert.Equal(0.01m + 0.09m, cost.CalculatedCost);
     }
 
     [Fact]

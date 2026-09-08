@@ -2,6 +2,19 @@
 
 版本号从 0.1 起步，每次更新递增（0.1 → 0.2 → 0.3 …）。对应 `src/LLMGateway.App` 与 `src/LLMGateway.Server` 的 csproj `Version`。
 
+## 0.9.20（计费缓存 Token 重复计算修复）
+
+### 修复
+
+- 修正 OpenAI 风格 `prompt_tokens` 与 `cached_tokens` 的计费关系：普通输入价格只应用于扣除缓存读/写 Token 后的非缓存输入，缓存读/写分别按各自标价计费。
+- 新增迁移 `202609080012_FixCachedInputCost`，利用历史账本中保存的 Token 与价格快照重算已有 `CalculatedCost`；不重新调用供应商。
+- 新增回归断言覆盖缓存 Token 不得按普通输入价格重复计费，并验证历史重算公式。
+
+### 验证
+
+- 隔离控制台 47/47 通过；Tests/App 全量编译 0 错误。
+- 发布包保留自包含、3 个 xbf、5 个 pri、无 `LLMGateway.Server.exe` 门禁。
+
 ## 0.9.2（使用统计/请求日志性能优化）
 
 ### 优化
