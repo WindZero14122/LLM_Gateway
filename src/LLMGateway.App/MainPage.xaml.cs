@@ -1271,9 +1271,26 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             IEnumerable<UsageGroup> orderedGroups = groupBy == UsageGroupBy.Day
                 ? groups.OrderByDescending(static group => group.Key, StringComparer.Ordinal)
                 : groups;
+            var snapshot = _snapshot;
+            var providerNames = snapshot?.Providers.ToDictionary(
+                static provider => provider.Id,
+                static provider => provider.Name,
+                StringComparer.OrdinalIgnoreCase)
+                ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var modelNames = snapshot?.ProviderModels.ToDictionary(
+                static model => model.Id,
+                static model => model.DisplayName,
+                StringComparer.OrdinalIgnoreCase)
+                ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var group in orderedGroups)
             {
-                UsageGroups.Add(new UsageGroupRow(group));
+                var displayName = groupBy switch
+                {
+                    UsageGroupBy.Provider => providerNames.GetValueOrDefault(group.Key, "已删除的供应商"),
+                    UsageGroupBy.ProviderModel => modelNames.GetValueOrDefault(group.Key, "已删除的模型"),
+                    _ => group.Key
+                };
+                UsageGroups.Add(new UsageGroupRow(group, displayName));
             }
 
             await LoadRaceStatsAsync(from, version);
@@ -4925,12 +4942,20 @@ private IEnumerable<string> BuildDetailParts()
     }
 }
 
-public sealed class UsageGroupRow(UsageGroup group)
+public sealed class UsageGroupRow
 {
-    public string Key { get; } = group.Key;
-    public string RequestText => $"{group.Summary.RequestCount} 请求 · 成功 {group.Summary.SuccessfulRequestCount}";
-    public string TokenText => $"输入 {DisplayFormatters.FormatTokens(group.Summary.InputTokens, 1)} · 输出 {DisplayFormatters.FormatTokens(group.Summary.OutputTokens, 1)}";
-    public string CostText => DisplayFormatters.FormatCost(group.Summary.EstimatedCost, 1);
+    private readonly UsageGroup _group;
+
+    public UsageGroupRow(UsageGroup group, string displayName)
+    {
+        _group = group;
+        Key = displayName;
+    }
+
+    public string Key { get; }
+    public string RequestText => $"{_group.Summary.RequestCount} 请求 · 成功 {_group.Summary.SuccessfulRequestCount}";
+    public string TokenText => $"输入 {DisplayFormatters.FormatTokens(_group.Summary.InputTokens, 1)} · 输出 {DisplayFormatters.FormatTokens(_group.Summary.OutputTokens, 1)}";
+    public string CostText => DisplayFormatters.FormatCost(_group.Summary.EstimatedCost, 1);
 }
 
 public sealed class RaceStatRow(string modelText, int participation, int wins, double winRate, double? averageWinnerTtft, decimal? totalCost)
