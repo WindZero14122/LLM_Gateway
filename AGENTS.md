@@ -19,14 +19,14 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 
 ```powershell
 dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false        # 全量构建（0 警告 0 错误为目标）
-dotnet test tests/LLMGateway.Tests -c Release                            # 当前 98 个测试
+dotnet test tests/LLMGateway.Tests -c Release                            # 当前 176 个测试
 dotnet run --project src/LLMGateway.Server                               # 仅跑网关（无 UI，调试 API 用）
 dotnet publish src/LLMGateway.App -c Release -r win-x64 `
   -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true `
   -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-AllInOne   # 交付
 ```
 
-冒烟：启动后 `curl http://127.0.0.1:8317/` 应返回 `{"version":"0.8.22"}`；`/v1/models` 与 `/mcp` 无 Key 应 401。
+冒烟：启动后 `curl http://127.0.0.1:8317/` 应返回 `{"version":"0.9.14"}`（版本号随发布递增）；`/v1/models` 与 `/mcp` 无 Key 应 401。
 
 ## 架构要点（改动前必读）
 
@@ -46,7 +46,7 @@ dotnet publish src/LLMGateway.App -c Release -r win-x64 `
 
 ## 数据与安全（硬约束）
 
-- SQLite `%LOCALAPPDATA%\LLMGateway\gateway.db`，**只用 EF Migrations**（现有 6 个：`202608100001`~`006_LocalApiKeyRecovery`），
+- SQLite `%LOCALAPPDATA%\LLMGateway\gateway.db`，**只用 EF Migrations**（现有 11 个：`202608100001`~`202609040011_ProviderQuotaReferenceJson`），
   禁止回退 `EnsureCreated`；**SQLite 不支持 DROP COLUMN** → 删列必须重建表（migration 4 先例）。
 - Provider API Key：DPAPI CurrentUser 加密（`dpapi:v1:` 前缀），**永不落明文**。
 - Local API Key：始终保留 SHA-256 哈希用于网关鉴权；为支持已创建 Key 的显示，新增 `ProtectedRawKey`，仅保存当前 Windows 用户 DPAPI 密文，明文只在显示/复制时进入 App 内存。
@@ -76,10 +76,17 @@ dotnet publish src/LLMGateway.App -c Release -r win-x64 `
 19. **NavigationViewItem 的 CanDrag 手势不可用，拖拽排序必须编程式启动**（v0.8.9~v0.8.11 三版实测）：给 NavigationViewItem 挂 `CanDrag="True"` + DragStarting，事件永远不触发——NavigationView 内部容器吞掉拖拽手势，非官方 bug 修复不了。**唯一可靠做法**：挂 PointerPressed/PointerMoved，手动检测按下后位移 >8px，调 `item.StartDragAsync(e.GetCurrentPoint(item))` 编程式启动 OLE 拖拽；DragStarting 会正常触发，后续 DragOver/Drop 照常。PointerPressed **不要设 e.Handled**（会打断点击导航）。
 20. **modify_file 不指定 operation 默认 write（整体覆盖）**（v0.8.15 栽过、v0.8.16 再栽）：想改 `<Version>` 时漏传 `operation: replace_all`，工具把整个 csproj 写成一行纯文本；覆盖 AGENTS.md 同理。**铁律**：凡对已有文件做局部修改，必须显式传 `operation`（replace/replace_all/replace_lines）；只新建文件或完全重写才用 write；发现误覆盖后立即用最近读过的完整内容重写恢复，并立刻 `dotnet build` 验证项目文件完整（XML 结构 + 引用都在）。21. **insert_after_line / replace_lines 行号会因同文件前一次插入而漂移**（v0.8.17 栽过）：先给导航插了 1 行（行号整体 +1），再用旧行号插「关于」区块 → AboutSection 被嵌进 SettingsSection 内部（父容器 Collapsed 隐藏子项）→ 点击「关于」页面空白；SelectionChanged 里的行替换同理残留旧代码（`else if` 后接重复 `if`）。**铁律**：同一文件多次行号类修改必须**顺序执行，每插入/替换一次后重新 read 确认最新行号**再动下一次；大段插入优先用文本锚点（insert_after_text/replace 按内容定位）；替换后立即 read 验证结构（结束标签闭合、嵌套关系、方法括号配对）。
 22. **增量编译会掩盖源码错误（obj 缓存「假绿」）**（v0.9.1 实测）：`MetasoSearchAdapter.cs` 存在 2 处真实 CS1503，但源码未变时 `CoreCompile` 被 up-to-date 检查跳过、复用旧 obj 产物 → `dotnet build` 显示 0 错误「成功」，直到某次触发真实重编译（如测试链路默认输出路径构建）才爆出来。**铁律**：看到与历史基线矛盾的编译结果（0 错误但测试链路报错）时，用 `--no-incremental` 强制全量重编译甄别「真错误 vs 脏缓存」；修完源码错误后也必须全量 Rebuild + 测试确认无其他被掩盖的问题。
+23. **WinUI 3 日期/时间格式模板：代码里禁止带 XAML 的 `{}` 转义前缀**（v0.9.12 实锤崩溃）：XAML 属性里 `YearFormat="{}{year.full}"` 合法（`{}` 是 XAML markup 转义），但 C# 代码里 `dateBox.YearFormat = "{}{year.full}"` 会让底层 `DateTimeFormatter` 抛 E_INVALIDARG（WER 特征 combase.dll + 80070057，模块 Microsoft.UI.Xaml.dll 0xc000027b）——发生在事件处理器/async void 中即**直接崩进程**。代码正确写法不带前缀：`"{year.full}"`、`"{month.integer(2)}"`（两位填充合法，输出 `09`）。**验证模板合法性**：验证控制台临时切 `net10.0-windows10.0.26100.0` TFM，直接 `new Windows.Globalization.DateTimeFormatting.DateTimeFormatter(template)` 逐个探测（PowerShell 加载 WinRT 类型不可靠）。
+24. **WinUI 3 DatePicker/TimePicker 的事件参数类型在 C# 中不可引用**（v0.9.11 实锤 CS0246）：`DatePickerDateChangedEventArgs`/`TimePickerTimeChangedEventArgs` 在 WinUI 3 投影下不存在，XAML `DateChanged="..."` 属性写法连带处理器签名一起编译失败。**做法**：不在 XAML 挂事件，代码里用 lambda 订阅让编译器推断签名：`picker.DateChanged += (_, _) => ...;`。
+25. **UIA `set_value` 不提交 WinUI NumberBox.Value**（v0.9.10 自动化实测）：computer-use 的 set_value 只写入编辑框文本，`NumberBox.Value` 要焦点离开才提交 → 脚本随后 Invoke 按钮会读到旧值/NaN（表现为校验弹窗误弹）。真实用户点别处即正常提交，不是产品缺陷。脚本场景先触发一次焦点切换（开/关任一对话框）再点按钮。
 
-## 当前状态（v0.9.5 开发中，2026-09-02）
+## 当前状态（v0.9.14 已部署，2026-09-05）
 
-- ⏳ v0.9.5：**DSH 原生搜索兼容入口开发中**——在保留 v0.9.4 全部功能的基础上，新增 `POST /v1/search/messages`，将 DSH Anthropic Messages 搜索请求转换为统一 SearchQuery，并将搜索结果转换为 `web_search_tool_result` + citations；兼容 Bearer/x-api-key、query 前缀、max_uses、URL 去重和稳定错误码。当前隔离副本源码/测试项目编译 0 错误；测试宿主连接受本机限制；尚未部署运行网关，也未修改 127.0.0.1:3080。
+- ✅ v0.9.5~v0.9.14 已全部集成进 `main` 并部署（root checkout 现为 `main`）：v0.9.5 DSH 搜索兼容入口（`/v1/search/messages`）已落库；collab 任务合入（迁移 `009_OAuthAccounts`、`010_ProviderKind`）；v0.9.6~0.9.9 供应商详情响应式两列（720/480 断点）、首页自动刷新、综合成本卡、拖拽缩放崩溃修复；v0.9.10~0.9.14 供应商「限额参考」全量（5h/周/月圆环 + 校准（起点兼任周期锚点、金额/百分比双模式）+ 全改动自动保存 + 5h/周「调用启动」懒启动；纯展示，网关运行时零引用，见 `Core/Quota/`）。
+- 测试基线 **176 个** `[Fact]/[Theory]`（沙箱内 testhost 受 OpenProcess 限制无法运行时，用等价断言控制台验证：`build/quota-verify/verifyconsole` 45/45 + 隔离副本 `--no-incremental` 全量编译 0 错误）。
+- 下条 v0.9.5 段落为当时快照，保留作历史；与上方冲突以本段为准。
+
+- ⏳ v0.9.5：**DSH 原生搜索兼容入口开发中**（历史快照，现已集成部署）——在保留 v0.9.4 全部功能的基础上，新增 `POST /v1/search/messages`，将 DSH Anthropic Messages 搜索请求转换为统一 SearchQuery，并将搜索结果转换为 `web_search_tool_result` + citations；兼容 Bearer/x-api-key、query 前缀、max_uses、URL 去重和稳定错误码。当前隔离副本源码/测试项目编译 0 错误；测试宿主连接受本机限制；尚未部署运行网关，也未修改 127.0.0.1:3080。
 
 - ✅ 完成：8 页 UI + **「搜索中转」管理页**、供应商/模型/竞争池管理、模型测试中心（Text~Context Attention 全项）、统计（缓存命中/节省）、
   请求日志、Local API Key（显示/复制/改名）、系统托盘、开机自启、价格预设（30+ 模型）、Responses 协议、热重载、
@@ -162,5 +169,5 @@ dotnet publish src/LLMGateway.App -c Release -r win-x64 `
   - 任务分支开工前与合并前先 merge 最新 main（热点冲突文件：`MainPage.xaml.cs`、两个 csproj、`AGENTS.md`/`HANDOFF.md`）。
   - `AGENTS.md`/`HANDOFF.md` 只**追加**自己的段落/版本记录，禁止重写他人内容（防整体覆盖互删）。
   - 任何分支构建都不得触碰运行中的网关（8317）与默认 bin；部署只走主窗口「隔离 publish → 验证 → 同步 bin」流程。
-  - root 目录当前 checkout 以 `git branch --show-current` 为准（主窗口维护；现为 `feat/search-messages` = v0.9.5 搜索兼容入口工作流，集成后回 `main`）。
+  - root 目录当前 checkout 以 `git branch --show-current` 为准（主窗口维护；现为 `main`——`feat/search-messages` v0.9.5 工作流与 collab 任务均已集成）。
   - **基线注意（2026-09-03）**：4 个 collab 任务（Main/搜索中转/OAuth 登录/UI）基于 `main@cfbe8ea`，不含 `feat/search-messages` 的 v0.9.5 改动；集成顺序 = 先把 feat/search-messages 验证合并进 main，各任务分支 merge main 后再逐个合并。

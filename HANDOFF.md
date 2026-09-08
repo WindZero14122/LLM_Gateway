@@ -417,3 +417,15 @@ CalculatedCost / Currency / CostSource
 3. 每个功能切片运行相关单测，完成时运行全量 build + test。
 4. 不得为了“先跑通”而存明文 Key、把未知价格写成 0，或添加自动路由。
 5. 每次交付说明：修改文件、已验证行为、仍未验证部分。
+
+## v0.9.6 ~ v0.9.15 供应商限额参考与响应式详情（2026-09-04~05，追加）
+
+- ✅ v0.9.6~0.9.9：供应商详情响应式两列（断点 720/480，SizeChanged 重算 + 测量后重应用）；首页自动刷新（60s DispatcherTimer + 版本号守卫）；「今日估算成本」复合卡（输入/输出/缓存明细）；**拖拽窗口缩放崩溃修复**（布局重算触发的 x:Bind 级联在容器回收期抛原生异常——恢复为仅宽度跨断点时重算）。
+- ✅ v0.9.10：**供应商「限额参考」首版**——5h/周/月三圆环（`QuotaRing` Path 几何自绘：<50% 绿、50-80% 黄、≥80% 红、未知灰；用未取整百分比判色）；校准 = 设定统计起点 + 初始已用额度（非偏移量，重复校准整体替换）；统一估算成本 CNY 口径（1 USD = 6.8，未知不伪造 0，`SumOrUnknown`）；`providers.QuotaReferenceJson` 列（迁移 `202609040011`）；**硬边界：网关运行时零引用该配置，不影响路由/鉴权/启停/下游调用**（Server 项目 grep 0 命中，有断言守护）。
+- ✅ v0.9.11：删除滚动窗口模式（只留固定周期，旧 JSON `mode` 字段自动忽略）；**全改动自动保存**（600ms 去抖 + 加载抑制 + 离开页/删除前冲刷，定向 `UpdateProviderQuotaReferenceAsync` 单列写、不触发网关热重载）；圆环构造即灰态（修「刚启用不可见」）；基准时间行 Grid 布局（修「分」被顶出）。
+- ✅ v0.9.12：校准起点兼任周期锚点（删除卡片基准时间选择器，`ProviderQuotaPlan.CycleAnchorUtc` 移除，旧配置 `cycleAnchorUtc` 读取时映射为 `Baseline(anchor, 0)` 无损迁移）；校准弹窗支持**金额/百分比双模式**（百分比 = 额度 × %，无额度时拒绝）；DatePicker 数字等宽列。**本版本发布后点校准即崩（见 v0.9.13），网关短暂停机。**
+- ✅ v0.9.13：**修复 v0.9.12 校准弹窗崩溃**——根因：C# 里给 `DatePicker.YearFormat` 等赋了带 XAML `{}` 转义前缀的模板，`DateTimeFormatter` 抛 E_INVALIDARG（陷阱 23）。用 `net10.0-windows` 控制台直测 WinRT 模板合法性定位；正确写法 `"{month.integer(2)}"`（输出 09，等宽达成）。
+- ✅ v0.9.14：**「调用启动」懒启动（5h/周，月限额不支持）**——周期重置后不立即计时，等本供应商下一笔上游尝试（含失败/落选/测试/MCP，口径=已产生计费风险的全部 attempt）再启动新周期；起点 = 首笔调用真实 `StartedAtUtc`（非 UI 检测时间）；`ProviderQuotaCycleActivation`（Core 纯状态机：启用武装 `ArmedAtUtc` 防旧请求误启动、关闭时等待态以当前时刻重启固定周期、`RecoverAsync` 注入查询多轮追赶 ≤64 轮）；等待态绿环 0% +「等待首次调用」；恢复经 `GetFirstAttemptAtOrAfterAsync`（SQL MIN，`upstream_attempts.ProviderId` 有索引）读账本**反推**，不接入请求执行链；旧配置无 `callActivation` 字段 = 默认关闭。
+- ✅ v0.9.15：**项目审查修复**——① 限额刷新/自动保存的**跨供应商串写竞态**：恢复落库移到版本守卫之后，`PersistQuotaReferenceJsonAsync`/`SaveQuotaReferenceAsync` 回写 `_currentProvider` 与清待保存标记前校验 `_currentProvider?.Id == provider.Id`（写库 await 期间用户切换详情页不再覆盖新供应商编辑状态）；② 自动保存失败退避 600ms→5s（防持续故障热循环，下次编辑恢复 600ms）；③ 文档同步（AGENTS.md 测试/迁移计数、当前状态、陷阱 23/24/25；设计指标.md 补限额参考节）。
+- 验证方式：沙箱 testhost 受 OpenProcess 限制 → 等价断言控制台 `build/quota-verify/verifyconsole`（45/45）+ 隔离副本 `--no-incremental` 编译 + git archive 发布包门禁（511 文件/3 xbf/5 pri/自包含/无 Server.exe）+ robocopy 镜像部署 + 详情页无障碍树实测（真实数据：5h 周期由 12:48 首调自动启动）。
+- 已知边界/可推进：调用启动的追赶循环在「UI 关闭数周 + 5h 周期」下最多 64 次 MIN 查询/刷新（收敛后归零）；限额刷新依赖详情页每分钟定时器，网关进程重启后等待态在下一次打开详情页时收敛；月限额刻意不支持调用启动（自然月语义）。

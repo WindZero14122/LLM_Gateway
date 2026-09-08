@@ -233,7 +233,8 @@ public static class GatewayConfigurationJson
             : persisted.CycleAnchorUtc is { } legacyAnchor
                 ? new ProviderQuotaBaseline(legacyAnchor, 0m)
                 : null;
-        // 月限额不支持调用启动：读取时强制关闭。
+        // 调用启动仅 5 小时/周限额使用：月限额 UI 无开关、刷新流程也跳过月限额，
+        // 即使旧 JSON 给月限额带了该字段也不会参与周期恢复。
         var callActivation = persisted.CallActivation is { } savedCallActivation
             ? new ProviderQuotaCallActivation(savedCallActivation.Enabled, savedCallActivation.ArmedAtUtc)
             : null;

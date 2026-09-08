@@ -1668,6 +1668,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         // 去抖：连续编辑（如逐键输入额度）合并为一次写库。
         _quotaAutoSavePending = true;
+        _quotaAutoSaveTimer.Interval = TimeSpan.FromMilliseconds(600);
         _quotaAutoSaveTimer.Stop();
         _quotaAutoSaveTimer.Start();
     }
@@ -1692,16 +1693,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             var json = GatewayConfigurationJson.SerializeQuotaReference(BuildQuotaReferenceFromEditor());
             await _repository.UpdateProviderQuotaReferenceAsync(provider.Id, json);
-            _currentProvider = provider with { QuotaReferenceJson = json };
             if (_snapshot is not null)
             {
                 // 同步内存快照（陷阱 13）。限额配置不被网关读取，无需热重载信号。
                 _snapshot = _snapshot with
                 {
                     Providers = _snapshot.Providers
-                        .Select(item => item.Id == _currentProvider.Id ? _currentProvider : item)
+                        .Select(item => item.Id == provider.Id ? item with { QuotaReferenceJson = json } : item)
                         .ToArray()
                 };
+            }
+
+            // 写库期间用户可能已切换供应商：只在详情页仍是同一供应商时回写编辑基线。
+            if (_currentProvider?.Id == provider.Id)
+            {
+                _currentProvider = provider with { QuotaReferenceJson = json };
             }
 
             await RefreshQuotaUsageAsync();
@@ -1709,7 +1715,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         catch
         {
             // 自动保存失败不打断编辑：保持待保存标记并稍后重试。
+            // 退避到 5 秒：持续故障（如数据库被锁）时避免 600ms 热循环；下次用户编辑恢复 600ms。
             _quotaAutoSavePending = true;
+            _quotaAutoSaveTimer.Interval = TimeSpan.FromSeconds(5);
             _quotaAutoSaveTimer.Stop();
             _quotaAutoSaveTimer.Start();
         }
@@ -1719,20 +1727,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private async Task PersistQuotaReferenceJsonAsync(StoredProvider provider, string json)
     {
         await _repository.UpdateProviderQuotaReferenceAsync(provider.Id, json);
-        _currentProvider = provider with { QuotaReferenceJson = json };
         if (_snapshot is not null)
         {
             // 同步内存快照（陷阱 13）。限额配置不被网关读取，无需热重载信号。
             _snapshot = _snapshot with
             {
                 Providers = _snapshot.Providers
-                    .Select(item => item.Id == _currentProvider.Id ? _currentProvider : item)
+                    .Select(item => item.Id == provider.Id ? item with { QuotaReferenceJson = json } : item)
                     .ToArray()
             };
         }
 
-        _quotaAutoSavePending = false;
-        _quotaAutoSaveTimer.Stop();
+        // 写库期间用户可能已切换到其他供应商：只有详情页仍是同一供应商时才回写
+        // _currentProvider 并清除待保存标记，否则会覆盖新供应商的编辑状态。
+        if (_currentProvider?.Id == provider.Id)
+        {
+            _currentProvider = provider with { QuotaReferenceJson = json };
+            _quotaAutoSavePending = false;
+            _quotaAutoSaveTimer.Stop();
+        }
     }
 
     /// <summary>
@@ -2048,17 +2061,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 presentations[kind] = BuildQuotaUsagePresentation(plan, compute, window, now);
             }
 
-            // 版本守卫前先落库恢复结果：恢复按真实调用时间计算，即使刷新已过期也正确。
-            // PersistQuotaReferenceJsonAsync 会清除待保存标记——恢复参考已包含编辑器全部待保存内容，不丢失。
-            if (referenceChanged)
-            {
-                await PersistQuotaReferenceJsonAsync(provider, GatewayConfigurationJson.SerializeQuotaReference(workingReference));
-            }
-
             // 版本守卫：快速切换供应商/离开详情页时丢弃过期结果。
+            // 恢复落库同样放在守卫之后：过期刷新直接跳过（恢复是幂等的，下次刷新重新收敛），
+            // 避免把旧供应商的编辑器快照写回 _currentProvider 造成跨供应商串写。
             if (version != _quotaLoadVersion)
             {
                 return;
+            }
+
+            if (referenceChanged)
+            {
+                await PersistQuotaReferenceJsonAsync(provider, GatewayConfigurationJson.SerializeQuotaReference(workingReference));
             }
 
             ApplyQuotaUsage(presentations, now);
