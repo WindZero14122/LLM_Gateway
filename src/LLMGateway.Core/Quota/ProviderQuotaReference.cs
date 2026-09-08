@@ -8,7 +8,7 @@ public enum ProviderQuotaPeriodKind
     Monthly = 2
 }
 
-/// <summary>圆环颜色状态：&lt;50% 绿、50-80% 黄、≥80% 红、无法估算灰。</summary>
+/// <summary>圆环颜色状态：按当前显示口径表达，绿色/黄色/红色/未知灰。</summary>
 public enum QuotaRingState
 {
     Green = 0,

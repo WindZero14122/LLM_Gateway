@@ -90,33 +90,42 @@ public sealed class ProviderQuotaUsageCalculatorTests
     }
 
     [Fact]
-    public void Ring_state_boundaries_follow_design()
+    public void Remaining_ring_state_boundaries_follow_design()
     {
-        Assert.Equal(QuotaRingState.Green, ProviderQuotaUsageCalculator.GetRingState(49.99m, 100m));
-        Assert.Equal(QuotaRingState.Yellow, ProviderQuotaUsageCalculator.GetRingState(50m, 100m));
-        Assert.Equal(QuotaRingState.Yellow, ProviderQuotaUsageCalculator.GetRingState(79.9m, 100m));
-        Assert.Equal(QuotaRingState.Red, ProviderQuotaUsageCalculator.GetRingState(80m, 100m));
-        Assert.Equal(QuotaRingState.Red, ProviderQuotaUsageCalculator.GetRingState(128.4m, 100m));
-        Assert.Equal(QuotaRingState.Unknown, ProviderQuotaUsageCalculator.GetRingState(null, 100m));
-        Assert.Equal(QuotaRingState.Unknown, ProviderQuotaUsageCalculator.GetRingState(62.35m, null));
+        Assert.Equal(QuotaRingState.Green, ProviderQuotaUsageCalculator.GetRemainingRingState(0m, 100m));
+        Assert.Equal(QuotaRingState.Green, ProviderQuotaUsageCalculator.GetRemainingRingState(49m, 100m));
+        Assert.Equal(QuotaRingState.Yellow, ProviderQuotaUsageCalculator.GetRemainingRingState(50m, 100m));
+        Assert.Equal(QuotaRingState.Yellow, ProviderQuotaUsageCalculator.GetRemainingRingState(79m, 100m));
+        Assert.Equal(QuotaRingState.Red, ProviderQuotaUsageCalculator.GetRemainingRingState(80m, 100m));
+        Assert.Equal(QuotaRingState.Red, ProviderQuotaUsageCalculator.GetRemainingRingState(128.4m, 100m));
+        Assert.Equal(QuotaRingState.Unknown, ProviderQuotaUsageCalculator.GetRemainingRingState(null, 100m));
+        Assert.Equal(QuotaRingState.Unknown, ProviderQuotaUsageCalculator.GetRemainingRingState(62.35m, null));
     }
 
     [Fact]
-    public void Sweep_fraction_clamps_over_limit_to_full_ring()
+    public void Remaining_sweep_fraction_clamps_to_zero_and_full_ring()
     {
-        Assert.Equal(0.6235d, ProviderQuotaUsageCalculator.GetSweepFraction(62.35m, 100m), 6);
-        Assert.Equal(1d, ProviderQuotaUsageCalculator.GetSweepFraction(128.4m, 100m), 6);
-        Assert.Equal(0d, ProviderQuotaUsageCalculator.GetSweepFraction(null, 100m), 6);
+        Assert.Equal(1d, ProviderQuotaUsageCalculator.GetRemainingSweepFraction(0m, 100m), 6);
+        Assert.Equal(0.3765d, ProviderQuotaUsageCalculator.GetRemainingSweepFraction(62.35m, 100m), 6);
+        Assert.Equal(0d, ProviderQuotaUsageCalculator.GetRemainingSweepFraction(128.4m, 100m), 6);
+        Assert.Equal(0d, ProviderQuotaUsageCalculator.GetRemainingSweepFraction(null, 100m), 6);
     }
 
     [Fact]
-    public void Used_percent_matches_display_convention()
+    public void Remaining_percent_matches_display_convention()
     {
-        // 展示约定：¥62.35 / ¥100 → 62.4%，剩余 37.6%；ToEven 与示例一致。
+        // 圆环改为剩余口径：¥62.35 / ¥100 → 剩余 37.6%。
+        Assert.Equal(37.6m, ProviderQuotaUsageCalculator.GetRemainingPercent(62.35m, 100m));
+        Assert.Equal(0m, ProviderQuotaUsageCalculator.GetRemainingPercent(128.4m, 100m));
+        Assert.Equal(100m, ProviderQuotaUsageCalculator.GetRemainingPercent(0m, 100m));
+        Assert.Null(ProviderQuotaUsageCalculator.GetRemainingPercent(null, 100m));
+        Assert.Null(ProviderQuotaUsageCalculator.GetRemainingPercent(10m, 0m));
+    }
+
+    [Fact]
+    public void Used_percent_remains_available_for_text_display()
+    {
         Assert.Equal(62.4m, ProviderQuotaUsageCalculator.GetUsedPercent(62.35m, 100m));
         Assert.Equal(37.6m, ProviderQuotaUsageCalculator.GetUsedPercent(37.65m, 100m));
-        Assert.Equal(128.4m, ProviderQuotaUsageCalculator.GetUsedPercent(128.4m, 100m));
-        Assert.Null(ProviderQuotaUsageCalculator.GetUsedPercent(null, 100m));
-        Assert.Null(ProviderQuotaUsageCalculator.GetUsedPercent(10m, 0m));
     }
 }

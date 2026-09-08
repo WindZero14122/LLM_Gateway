@@ -69,7 +69,35 @@ public static class ProviderQuotaUsageCalculator
         return new(windowCost.KnownCostCny, windowCost.UnknownAttemptCount, false, window.FromUtc);
     }
 
-    /// <summary>圆环颜色：&lt;50% 绿、50-80% 黄、≥80% 红；无法估算为灰。用未取整百分比判断，避免 49.96% 因取整提前变黄。</summary>
+    /// <summary>剩余量圆环颜色：剩余 &gt;50% 绿、&gt;20%-50% 黄、≤20% 红；无法估算为灰。</summary>
+    public static QuotaRingState GetRemainingRingState(decimal? knownUsedCny, decimal? limitCny)
+    {
+        if (knownUsedCny is not { } used || limitCny is not { } limit || limit <= 0m)
+        {
+            return QuotaRingState.Unknown;
+        }
+
+        var remainingPercent = (limit - used) * 100m / limit;
+        return remainingPercent switch
+        {
+            > 50m => QuotaRingState.Green,
+            > 20m => QuotaRingState.Yellow,
+            _ => QuotaRingState.Red
+        };
+    }
+
+    /// <summary>剩余量圆环扫过比例（0-1）；超出额度时按空环绘制。</summary>
+    public static double GetRemainingSweepFraction(decimal? knownUsedCny, decimal? limitCny)
+    {
+        if (knownUsedCny is not { } used || limitCny is not { } limit || limit <= 0m)
+        {
+            return 0d;
+        }
+
+        return Math.Clamp((double)((limit - used) / limit), 0d, 1d);
+    }
+
+    /// <summary>兼容旧调用方：返回按已用量判断的颜色。</summary>
     public static QuotaRingState GetRingState(decimal? knownUsedCny, decimal? limitCny)
     {
         if (knownUsedCny is not { } used || limitCny is not { } limit || limit <= 0m)
@@ -86,7 +114,7 @@ public static class ProviderQuotaUsageCalculator
         };
     }
 
-    /// <summary>圆环扫过比例（0-1）；超过 100% 按满圈绘制，真实百分比仍单独展示。</summary>
+    /// <summary>兼容旧调用方：返回已用量圆环比例。</summary>
     public static double GetSweepFraction(decimal? knownUsedCny, decimal? limitCny)
     {
         if (knownUsedCny is not { } used || limitCny is not { } limit || limit <= 0m)
@@ -107,5 +135,17 @@ public static class ProviderQuotaUsageCalculator
 
         // ToEven 与「62.35% → 62.4%、37.65% → 37.6%」的展示约定一致。
         return decimal.Round(used * 100m / limit, 1, MidpointRounding.ToEven);
+    }
+
+    /// <summary>剩余百分比（1 位小数），结果限制在 0%-100%。</summary>
+    public static decimal? GetRemainingPercent(decimal? knownUsedCny, decimal? limitCny)
+    {
+        if (knownUsedCny is not { } used || limitCny is not { } limit || limit <= 0m)
+        {
+            return null;
+        }
+
+        var remaining = Math.Clamp(limit - used, 0m, limit);
+        return decimal.Round(remaining * 100m / limit, 1, MidpointRounding.ToEven);
     }
 }

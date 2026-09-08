@@ -2128,7 +2128,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    /// <summary>「调用启动」等待态：周期尚未开始，0% 绿环，剩余全额，无倒计时。</summary>
+    /// <summary>「调用启动」等待态：周期尚未开始，100% 剩余的绿环，无倒计时。</summary>
     private static QuotaUsagePresentation BuildWaitingPresentation(ProviderQuotaPlan plan, ProviderQuotaPeriodKind kind)
     {
         var remainingText = plan.LimitCny is { } limit
@@ -2140,9 +2140,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             _ => "7 天"
         };
         return new QuotaUsagePresentation(
-            0d,
+            1d,
             QuotaRingState.Green,
-            "0.0%",
+            "100.0%",
             "已用 ¥0.00 (0.0%)",
             remainingText,
             "等待首次调用；首次供应商调用将启动 " + periodName + "计时",
@@ -2155,10 +2155,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ProviderQuotaWindow window,
         DateTimeOffset now)
     {
-        var state = ProviderQuotaUsageCalculator.GetRingState(compute.KnownUsedCny, plan.LimitCny);
-        var sweep = ProviderQuotaUsageCalculator.GetSweepFraction(compute.KnownUsedCny, plan.LimitCny);
+        var state = ProviderQuotaUsageCalculator.GetRemainingRingState(compute.KnownUsedCny, plan.LimitCny);
+        var sweep = ProviderQuotaUsageCalculator.GetRemainingSweepFraction(compute.KnownUsedCny, plan.LimitCny);
         var percent = ProviderQuotaUsageCalculator.GetUsedPercent(compute.KnownUsedCny, plan.LimitCny);
-        var centerText = percent is { } percentValue ? FormatQuotaPercent(percentValue) : "—";
+        var remainingPercent = ProviderQuotaUsageCalculator.GetRemainingPercent(compute.KnownUsedCny, plan.LimitCny);
+        var centerText = remainingPercent is { } percentValue ? FormatQuotaPercent(percentValue) : "—";
 
         string usedText;
         string remainingText;
