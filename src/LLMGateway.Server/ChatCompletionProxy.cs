@@ -95,11 +95,16 @@ public sealed class ChatCompletionProxy(
                 return;
             }
 
-            var capabilityMatch = CapabilityMatchResult.Evaluate(providerModel.Capabilities, requirements);
+            // 能力未知（没测过/没配）不等于能力不支持：旧行为把 Unknown 与 Unsupported 同等拒绝，
+            // 于是任何带图（含历史消息里的截图）的请求对「Vision 未测」的模型都会被直接 422——
+            // 实测 DeepSeek 官方 deepseek-flash 是支持图片的，只是网关没测过 → 成功率为 0。
+            // 因此这里只对「显式 Unsupported」拒绝，Unknown 一律放行交给上游裁决（上游会说真话）。
+            var capabilityMatch = CapabilityMatchResult.Evaluate(providerModel.Capabilities, requirements, allowUnknownCapabilities: true);
             if (!capabilityMatch.IsMatch)
             {
+                var unsupported = string.Join(", ", capabilityMatch.Unsupported.Select(static capability => capability.ToString()));
                 await RecordRejectedAsync(StatusCodes.Status422UnprocessableEntity).ConfigureAwait(false);
-                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "The mapped provider model does not support this request's required capabilities.", "provider_model_capability_mismatch").ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, $"The mapped provider model does not support this request's required capabilities: {unsupported}.", "provider_model_capability_mismatch").ConfigureAwait(false);
                 return;
             }
 

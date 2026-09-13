@@ -54,12 +54,23 @@ public sealed class ImageRecognitionToolsTests
     }
 
     [Fact]
-    public async Task DescribeImage_ConfiguredNonVisionModel_ThrowsCapabilityMismatch()
+    public async Task DescribeImage_ConfiguredModelWithUnsupportedVision_ThrowsCapabilityMismatch()
     {
-        await using var fixture = await TestFixture.CreateAsync(includeVision: true, configurePublicId: "text-pub");
+        await using var fixture = await TestFixture.CreateAsync(includeVision: true, configurePublicId: "no-vision-pub");
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             fixture.Tools.DescribeImageAsync(TinyPngDataUrl));
         Assert.Equal("provider_model_capability_mismatch", exception.Message);
+    }
+
+    [Fact]
+    public async Task DescribeImage_ConfiguredModelWithUnknownVision_ForwardsToUpstream()
+    {
+        // Vision 未测（Unknown）不再在网关侧直接失败：交给上游裁决，否则未测模型永远无法识图。
+        await using var fixture = await TestFixture.CreateAsync(includeVision: true, configurePublicId: "text-pub");
+        fixture.UpstreamClient.ResponseBody = SuccessBody(ValidJsonAnswer);
+        var result = await fixture.Tools.DescribeImageAsync(TinyPngDataUrl);
+        Assert.Contains("\"image_summary\"", result, StringComparison.Ordinal);
+        Assert.Contains("\"model\":\"text-upstream\"", fixture.UpstreamClient.LastRequest!.RawJson, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -123,6 +134,17 @@ public sealed class ImageRecognitionToolsTests
                 "text-model", "text-provider", "text-upstream", "Text Model",
                 GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
                 true, 0, PublicModelId: "text-pub"));
+
+            // 显式声明「不支持视觉」：只有这种明确结论才允许在网关侧拒绝。
+            await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                "no-vision-model", "text-provider", "no-vision-upstream", "No Vision Model",
+                GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                    new Dictionary<Capability, CapabilityState>
+                    {
+                        [Capability.TextGeneration] = CapabilityState.Supported,
+                        [Capability.Vision] = CapabilityState.Unsupported,
+                    })),
+                true, 1, PublicModelId: "no-vision-pub"));
 
             if (configurePublicId is not null)
             {

@@ -36,7 +36,9 @@ public sealed class ImageRecognitionTools(
             var (exposed, model, provider, publicModelId, upstreamModelId) = ResolveVisionModel();
             // 记录实际使用的识图模型（v0.8.6：验证 Mcp.VisionModel 配置是否生效）。
             WriteMcpDebug($"vision model resolved: {publicModelId} (upstream={upstreamModelId}, configured={configuration.McpVisionModelPublicId ?? "(auto)"})");
-            var capabilityMatch = CapabilityMatchResult.Evaluate(model.Capabilities, new CapabilityRequirements(Capability.Vision));
+            // 与 Direct 路径同口径：Vision 未知（没测过）不代表不支持，放行交给上游裁决；
+            // 只有显式 Unsupported 才在网关侧拒绝。
+            var capabilityMatch = CapabilityMatchResult.Evaluate(model.Capabilities, new CapabilityRequirements(Capability.Vision), allowUnknownCapabilities: true);
             if (!capabilityMatch.IsMatch)
             {
                 throw new InvalidOperationException("provider_model_capability_mismatch");

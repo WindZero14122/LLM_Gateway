@@ -2,6 +2,23 @@
 
 版本号从 0.1 起步，每次更新递增（0.1 → 0.2 → 0.3 …）。对应 `src/LLMGateway.App` 与 `src/LLMGateway.Server` 的 csproj `Version`。
 
+## 0.10.1（能力未知不再误拒请求）
+
+### 修复
+
+- **根因**：`/v1/chat/completions` 直连路径的能力门把 `Unknown`（没测过/没配）与 `Unsupported` 一起拒绝。只要请求里出现图片（用户粘贴的截图，或 tool 结果里的截图）而模型的 `Vision` 是 `Unknown`，网关就**在到达上游之前**直接返回 `422 provider_model_capability_mismatch`。实测 DeepSeek 官方源 `deepseek-flash` 本身支持图片输入（直连上游 HTTP 200 并正确描述图像），因此「通过网关使用 DeepSeek 官方源」的成功率被网关自己打成 0，客户端的重试把一次失败放大成 5~8 次失败。
+- **修复**：`ChatCompletionProxy` 直连路径改用 `allowUnknownCapabilities: true` —— 只有**显式 `Unsupported`** 才在网关侧拒绝，`Unknown` 放行交给上游裁决（与竞投池的 `AllowUnknownCapabilities` 语义、以及「未知不伪造」的项目原则一致）。
+- **错误信息**：能力不匹配时点名具体能力（`... required capabilities: Vision.`），不再是一句无法自查的笼统提示。
+- **同类修复**：MCP `describe_image` 的 Vision 门同样改为只拒绝显式 `Unsupported`（配置的识图模型 Vision 为 `Unknown` 时不再直接失败）。
+
+### 验证
+
+- 新增 `ChatCompletionCapabilityGateTests`（临时数据目录 + 本地假上游 + 真 Kestrel，端到端打 `/v1/chat/completions`）：`Unknown` + 图片 → 200 且上游收到 `image_url`；显式 `Unsupported` + 图片 → 422 且错误信息含 `Vision`；显式 `Unsupported` + 纯文本 → 200。
+- `ImageRecognitionToolsTests`：新增「配置模型 Vision=Unknown → 转发上游」，原「非视觉模型 → 能力不匹配」用例改为使用显式 `Unsupported` 模型。
+- 全套测试 212 项：199 通过、13 失败；13 个失败与 `HEAD` 基线**完全一致**（Codex/Cost/Quota/OAuth 等环境相关用例），本次改动新增的 4 项全部通过。
+- 隔离实例（独立端口 8399 + 独立数据目录，未触碰运行中的 8317）打真实 DeepSeek 上游：修复前 `image content` → 422，修复后 → 200；`response_format json_schema` → 由网关 422 变为上游真实 400 `This response_format type is unavailable now`。
+- 自包含发布门禁：685 文件、3 xbf、5 pri、无 `LLMGateway.Server.exe`、`FileVersion 0.10.1.0`。
+
 ## 0.10.0（搜索请求统计）
 
 ### 新增
