@@ -33,6 +33,7 @@ public sealed partial class MainPage : Page
     private readonly ILocalApiKeyService _localApiKeyService = new LocalApiKeyService();
     private readonly SqliteGatewayConfigurationRepository _repository;
     private readonly SqliteUsageLedger _usageLedger;
+    private readonly SqliteSearchUsageStore _searchUsageStore;
     private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
     {
         UseProxy = false,
@@ -80,6 +81,7 @@ public sealed partial class MainPage : Page
     public ObservableCollection<RequestLogEntry> RecentRequests { get; } = new();
     public ObservableCollection<RequestLogEntry> Logs { get; } = new();
     public ObservableCollection<UsageGroupRow> UsageGroups { get; } = new();
+    public ObservableCollection<SearchRequestGroupRow> SearchUsageGroups { get; } = new();
     public ObservableCollection<RaceStatRow> RaceStats { get; } = new();
     public ObservableCollection<SearchProviderCard> _searchProviderCards { get; } = new();
     private bool _updatingSearchProxySwitch;
@@ -89,6 +91,7 @@ public MainPage()
     {
         _repository = new SqliteGatewayConfigurationRepository(_dataDirectories);
         _usageLedger = new SqliteUsageLedger(_dataDirectories);
+        _searchUsageStore = new SqliteSearchUsageStore(_dataDirectories);
         _quotaUsageReader = new SqliteProviderQuotaUsageReader(_dataDirectories);
         InitializeComponent();
         _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
@@ -112,6 +115,9 @@ public MainPage()
         UsageGroupCombo.Items.Add("按供应商");
         UsageGroupCombo.Items.Add("按模型");
         UsageGroupCombo.SelectedIndex = 0;
+        SearchUsageGroupCombo.Items.Add("按日期");
+        SearchUsageGroupCombo.Items.Add("按搜索供应商");
+        SearchUsageGroupCombo.SelectedIndex = 0;
         ApplySectionVisibility("home");
         ApplyResponsiveLayout(ActualWidth);
     }
@@ -1293,6 +1299,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             await LoadRaceStatsAsync(from, version);
+            await LoadSearchUsageAsync(from, version);
         }
         catch (Exception exception)
         {
@@ -1372,6 +1379,40 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private async Task LoadSearchUsageAsync(DateTimeOffset? from, int version)
+    {
+        try
+        {
+            var groupBy = SearchUsageGroupCombo.SelectedIndex == 1
+                ? SearchRequestGroupBy.Provider
+                : SearchRequestGroupBy.Day;
+            var (summary, groups) = await _searchUsageStore.GetSnapshotAsync(groupBy, from);
+            if (version != _usageLoadVersion)
+            {
+                return;
+            }
+
+            SearchRequestCountText.Text = summary.RequestCount.ToString("N0");
+            SearchSuccessRateText.Text = $"{summary.SuccessRate:P1}";
+            SearchAverageDurationText.Text = DisplayFormatters.FormatDurationMilliseconds(summary.AverageElapsedMilliseconds, 1);
+            SearchResultCountText.Text = summary.TotalResultCount.ToString("N0");
+
+            SearchUsageGroups.Clear();
+            IEnumerable<SearchRequestGroup> orderedGroups = groupBy == SearchRequestGroupBy.Day
+                ? groups.OrderByDescending(static group => group.Key, StringComparer.Ordinal)
+                : groups;
+            foreach (var group in orderedGroups)
+            {
+                SearchUsageGroups.Add(new SearchRequestGroupRow(group));
+            }
+        }
+        catch (Exception exception)
+        {
+            // 搜索统计是辅助展示：读取失败不打断现有 LLM 统计页面。
+            Debug.WriteLine($"搜索使用统计加载失败: {exception.Message}");
+        }
+    }
+
     private async Task LoadLogsAsync()
     {
         var version = ++_logsLoadVersion;
@@ -1418,6 +1459,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     private void UsageGroupCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = LoadUsageAsync();
+
+    private void SearchUsageGroupCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        => _ = LoadUsageAsync();
 
     private static string FormatTokens(long? input, long? output, int decimals = 3)
         => $"{DisplayFormatters.FormatTokens(input, decimals, unit: "")} / {DisplayFormatters.FormatTokens(output, decimals, unit: "")}";
@@ -4971,6 +5015,15 @@ public sealed class UsageGroupRow
     public string RequestText => $"{_group.Summary.RequestCount} 请求 · 成功 {_group.Summary.SuccessfulRequestCount}";
     public string TokenText => $"输入 {DisplayFormatters.FormatTokens(_group.Summary.InputTokens, 1)} · 输出 {DisplayFormatters.FormatTokens(_group.Summary.OutputTokens, 1)}";
     public string CostText => DisplayFormatters.FormatCost(_group.Summary.EstimatedCost, 1);
+}
+
+public sealed class SearchRequestGroupRow(SearchRequestGroup group)
+{
+    public string Key { get; } = string.IsNullOrWhiteSpace(group.ProviderName) ? group.Key : group.ProviderName;
+    public string RequestText => $"{group.Summary.RequestCount} 请求";
+    public string SuccessText => $"成功 {group.Summary.SucceededCount + group.Summary.EmptyCount} · 失败 {group.Summary.FailedCount} · 成功率 {group.Summary.SuccessRate:P1}";
+    public string DurationText => $"平均 {DisplayFormatters.FormatDurationMilliseconds(group.Summary.AverageElapsedMilliseconds, 1)}";
+    public string ResultText => $"结果 {group.Summary.TotalResultCount:N0}";
 }
 
 public sealed class RaceStatRow(string modelText, int participation, int wins, double winRate, double? averageWinnerTtft, decimal? totalCost)

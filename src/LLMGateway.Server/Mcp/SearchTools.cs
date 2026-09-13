@@ -52,7 +52,7 @@ public sealed class SearchTools(
 
         try
         {
-            var response = await searchService.ExecuteSearchAsync(searchQuery, cancellationToken).ConfigureAwait(false);
+            var response = await searchService.ExecuteSearchAsync(searchQuery, cancellationToken, SearchRequestChannel.Mcp).ConfigureAwait(false);
             return JsonSerializer.Serialize(response, JsonOpts);
         }
         catch (InvalidOperationException ex) when (ex.Message == "no_search_providers_available")

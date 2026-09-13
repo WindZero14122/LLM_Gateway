@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using LLMGateway.Core;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Providers.OAuth;
+using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Tests;
 

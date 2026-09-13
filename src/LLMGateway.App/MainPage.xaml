@@ -620,6 +620,70 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+
+                        <!-- ============ 搜索请求统计 ============ -->
+                        <StackPanel x:Name="SearchUsageSection" Spacing="12">
+                            <TextBlock Text="搜索请求" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                            <TextBlock Text="经过网关的搜索请求元数据统计；不保存搜索关键词正文。" Opacity="0.68" TextWrapping="Wrap" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="搜索请求数" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="SearchRequestCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="1" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="成功率" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="SearchSuccessRateText" Text="0.0%" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="2" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="平均耗时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="SearchAverageDurationText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="3" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="结果数" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="SearchResultCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                            <ComboBox x:Name="SearchUsageGroupCombo" MinWidth="180" SelectionChanged="SearchUsageGroupCombo_SelectionChanged" />
+                            <ItemsControl x:Name="SearchUsageGroupList"
+                                          ItemsSource="{x:Bind SearchUsageGroups}"
+                                          HorizontalContentAlignment="Stretch"
+                                          MinHeight="60">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="local:SearchRequestGroupRow">
+                                        <Border Padding="12" Margin="0,0,0,6" HorizontalAlignment="Stretch" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                            <Grid ColumnSpacing="8" HorizontalAlignment="Stretch">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{x:Bind Key}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Top" />
+                                                <TextBlock Grid.Column="1" Text="{x:Bind RequestText}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Top" />
+                                                <TextBlock Grid.Column="2" Text="{x:Bind SuccessText}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Top" />
+                                                <TextBlock Grid.Column="3" Text="{x:Bind DurationText}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Top" />
+                                                <TextBlock Grid.Column="4" Text="{x:Bind ResultText}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" TextAlignment="Right" VerticalAlignment="Top" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- ============ 请求日志 ============ -->

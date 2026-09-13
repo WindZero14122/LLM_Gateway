@@ -16,6 +16,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<AppSettingRow> AppSettings => Set<AppSettingRow>();
     public DbSet<SearchProviderRow> SearchProviders => Set<SearchProviderRow>();
     public DbSet<SearchQuotaUsageRow> SearchQuotas => Set<SearchQuotaUsageRow>();
+    public DbSet<SearchRequestRow> SearchRequests => Set<SearchRequestRow>();
     public DbSet<OAuthAccountRow> OAuthAccounts => Set<OAuthAccountRow>();
     public DbSet<OAuthCredentialRow> OAuthCredentials => Set<OAuthCredentialRow>();
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -156,6 +157,19 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.ProviderId).HasMaxLength(128);
             entity.Property(row => row.LastResetDate).HasMaxLength(16).IsRequired();
             entity.HasOne<SearchProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SearchRequestRow>(entity =>
+        {
+            entity.ToTable("search_requests");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.Channel).HasMaxLength(16).IsRequired();
+            entity.Property(row => row.ProviderId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ProviderName).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.Status).HasMaxLength(32).IsRequired();
+            entity.HasIndex(row => row.StartedAtUtc);
+            entity.HasIndex(row => row.ProviderId);
         });
 
         modelBuilder.Entity<OAuthAccountRow>(entity =>
@@ -321,6 +335,18 @@ public sealed class UpstreamAttemptRow
     public string? Currency { get; set; }
     public decimal? CalculatedCost { get; set; }
     public string? CostSource { get; set; }
+}
+
+public sealed class SearchRequestRow
+{
+    public string Id { get; set; } = string.Empty;
+    public DateTime StartedAtUtc { get; set; }
+    public string Channel { get; set; } = string.Empty;
+    public string ProviderId { get; set; } = string.Empty;
+    public string ProviderName { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public long ElapsedMilliseconds { get; set; }
+    public int ResultCount { get; set; }
 }
 
 public sealed class SearchProviderRow

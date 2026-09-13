@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
@@ -163,6 +164,7 @@ public static class GatewayHost
             });
         builder.Services.AddSingleton<IMeaningfulOutputDetector, MeaningfulOutputDetector>();
         builder.Services.AddSingleton<IUsageLedger, SqliteUsageLedger>();
+        builder.Services.AddSingleton<ISearchUsageStore, SqliteSearchUsageStore>();
         builder.Services.AddSingleton<RaceExecutionService>();
         builder.Services.AddSingleton<ChatCompletionProxy>();
         builder.Services.AddSingleton<LLMGateway.Server.Testing.TestConcurrencyGate>();

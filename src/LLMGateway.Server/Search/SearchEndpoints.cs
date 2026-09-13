@@ -58,7 +58,7 @@ public static class SearchEndpoints
 
             try
             {
-                var response = await searchService.ExecuteSearchAsync(query, cancellationToken).ConfigureAwait(false);
+                var response = await searchService.ExecuteSearchAsync(query, cancellationToken, SearchRequestChannel.Messages).ConfigureAwait(false);
                 var anthropic = AnthropicSearchCompatibility.CreateResponse(
                     response,
                     requestBody.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String ? model.GetString() : null);
