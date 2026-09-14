@@ -2,6 +2,22 @@
 
 版本号从 0.1 起步，每次更新递增（0.1 → 0.2 → 0.3 …）。对应 `src/LLMGateway.App` 与 `src/LLMGateway.Server` 的 csproj `Version`。
 
+## 0.10.2（DeepSeek 思考模式 reasoning_content 回传兼容）
+
+### 修复
+
+- **根因**：DeepSeek 官方规则（`api-docs.deepseek.com/guides/thinking_mode`）——请求带 `tools` 时，工具循环里的每条 `assistant`（含 `tool_calls`）消息**必须把上一轮的 `reasoning_content` 原样回传**，否则上游直接返回
+  `400 The reasoning_content in the thinking mode must be passed back to the API.`，多轮工具调用整条链路不可用。客户端（DSH 的 pi-ai 适配器、Cursor、JetBrains 等）在序列化历史时普遍丢弃该字段。
+- **实测触发条件（逐条二分验证）**：请求末尾是 `tool` 消息（工具循环中段）且存在「带 `tool_calls` 但 `reasoning_content` 缺失 / 为 null / 非字符串」的 assistant 消息 → 400；补 `reasoning_content: ""` 或原样回传 → 200；请求末尾是 `user` 消息时不强制。特别注意：**历史里混入其它厂商签发的 tool_call id（切换模型后残留的工具调用）时上游不会用服务端缓存兜底，必然 400**——这正是 DSH 会话「切模型后继续对话」踩到的场景。
+- **网关侧修复**：新增 `DeepSeekThinkingReplay` / `DeepSeekReasoningCache`——直连与竞投路径在转发前判断目标上游是否为 DeepSeek 官方（`api.deepseek.com` 及其子域，可用 `app_settings: Upstream.ThinkingReplayHosts` 追加自建/镜像主机），是则把「带 `tool_calls` 缺 `reasoning_content`」的 assistant 消息补齐：上游刚返回的推理文本按 `tool_call id` 记在内存（2 小时 TTL、4096 条上限、按供应商隔离），命中就用**真实推理**，否则补空串；同时清掉同样会被拒绝的空 `reasoning_details`。
+- 直连 DSH 内置 `deepseek-official`（不经网关）不在网关能力范围内，DSH 侧改法见 `HANDOFF.md` 的 v0.10.2 段落。
+
+### 验证
+
+- 新增 `tests/LLMGateway.Tests/DeepSeekThinkingReplayTests.cs`（14 项）：JSON 改写（补缓存推理 / 补空串 / null 归一 / 丢弃空 `reasoning_details` / 无工具调用时零改写）、主机判定、缓存按供应商隔离、流式与非流式读取器，以及真 Kestrel 端到端用例（网关记住第 1 轮推理 → 第 2 轮客户端丢字段 → 转发体里被补成真实推理）。
+- 全套 226 项：213 通过 / 13 失败；13 项与 `HEAD` 基线（208 项 / 13 失败）逐条一致，为环境相关旧失败。
+- 隔离实例（独立端口 8399 + 独立数据目录 + DB 快照，未触碰运行中的 8317）打真实 DeepSeek 上游 A/B：旧构建 `R3 外来 tool_call id + 丢 reasoning_content`、`R4 reasoning_content=null` 均 **400**（复现用户报错），新构建同样请求 **200**。
+
 ## 0.10.1（能力未知不再误拒请求）
 
 ### 修复

@@ -23,7 +23,8 @@ public sealed class ChatCompletionProxy(
     IMeaningfulOutputDetector meaningfulOutputDetector,
     IUsageLedger usageLedger,
     RaceExecutionService raceExecutionService,
-    GatewayRuntimeConfiguration runtimeConfiguration)
+    GatewayRuntimeConfiguration runtimeConfiguration,
+    DeepSeekReasoningCache? deepSeekReasoningCache = null)
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
 
@@ -36,6 +37,7 @@ public sealed class ChatCompletionProxy(
     private readonly IUsageLedger _usageLedger = usageLedger ?? throw new ArgumentNullException(nameof(usageLedger));
     private readonly RaceExecutionService _raceExecutionService = raceExecutionService ?? throw new ArgumentNullException(nameof(raceExecutionService));
     private readonly GatewayRuntimeConfiguration _runtimeConfiguration = runtimeConfiguration ?? throw new ArgumentNullException(nameof(runtimeConfiguration));
+    private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
 
     public async Task ForwardAsync(HttpContext context)
     {
@@ -122,6 +124,16 @@ public sealed class ChatCompletionProxy(
             var providerKey = _configuration.GetProviderApiKey(provider.Id);
             upstreamModelId = route.Target.Mapping.ResolveModelId(providerModel);
             var upstreamJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
+            // DeepSeek 思考模式的工具循环要求每条 assistant(tool_calls) 都回传 reasoning_content；
+            // 客户端序列化时普遍会丢，网关在这里补齐（缓存命中用真实推理，否则空串）。
+            var thinkingReplay = DeepSeekThinkingReplay.IsDeepSeekHost(provider.BaseUrl, _runtimeConfiguration.ThinkingReplayHosts);
+            if (thinkingReplay && DeepSeekThinkingReplay.NeedsReplay(upstreamJson))
+            {
+                var providerIdForReplay = provider.Id;
+                upstreamJson = DeepSeekThinkingReplay.Apply(
+                    upstreamJson,
+                    toolCallId => _deepSeekReasoningCache.TryGetReasoning(providerIdForReplay, toolCallId));
+            }
             var isStreaming = OpenAiRequestJson.IsStreamingRequest(rawJson);
             requestWasStreaming = isStreaming;
             var upstreamCancellationToken = context.RequestAborted;
@@ -145,7 +157,9 @@ public sealed class ChatCompletionProxy(
                 isStreaming,
                 _meaningfulOutputDetector,
                 stopwatch,
-                upstreamCancellationToken).ConfigureAwait(false);
+                upstreamCancellationToken,
+                thinkingReplay ? provider.Id : null,
+                _deepSeekReasoningCache).ConfigureAwait(false);
             captured = capture;
             var usage = capture.Tokens;
             var cost = CostCalculator.Calculate(usage, providerModel.Pricing);
@@ -376,13 +390,23 @@ public sealed class ChatCompletionProxy(
         bool isStreaming,
         IMeaningfulOutputDetector meaningfulOutputDetector,
         Stopwatch stopwatch,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? reasoningProviderId = null,
+        DeepSeekReasoningCache? reasoningCache = null)
     {
         context.Response.StatusCode = upstreamResponse.StatusCode;
         context.Response.ContentType = upstreamResponse.Message.Content.Headers.ContentType?.ToString() ?? "application/json";
         if (!isStreaming)
         {
             var body = await UpstreamResponseReader.ReadUtf8StringAsync(upstreamResponse.Content, cancellationToken).ConfigureAwait(false);
+            if (reasoningProviderId is not null && reasoningCache is not null)
+            {
+                var reasoning = new StringBuilder();
+                var toolCallIds = new List<string>();
+                DeepSeekReasoningReader.ReadMessage(body, reasoning, toolCallIds);
+                reasoningCache.Remember(reasoningProviderId, toolCallIds, reasoning.ToString());
+            }
+
             await context.Response.WriteAsync(body, cancellationToken).ConfigureAwait(false);
             return (new ResponseUsageCapture(OpenAiUsageParser.Parse(body), null), body);
         }
@@ -394,10 +418,17 @@ public sealed class ChatCompletionProxy(
         var tokens = UsageTokens.Unknown;
         long? timeToFirstMeaningfulOutput = null;
         var bodyLog = new StringBuilder(64 * 1024);
+        var reasoningText = reasoningProviderId is not null ? new StringBuilder() : null;
+        var reasoningToolCallIds = reasoningProviderId is not null ? new List<string>() : null;
         try
         {
             await foreach (var @event in ServerSentEvents.ReadAsync(stream, cancellationToken))
             {
+                if (reasoningText is not null && reasoningToolCallIds is not null)
+                {
+                    DeepSeekReasoningReader.ReadChunk(@event.Data, reasoningText, reasoningToolCallIds);
+                }
+
                 if (timeToFirstMeaningfulOutput is null && meaningfulOutputDetector.Detect(@event.Data, OutputFormat.Json).IsMeaningful)
                 {
                     timeToFirstMeaningfulOutput = stopwatch.ElapsedMilliseconds;
@@ -426,6 +457,11 @@ public sealed class ChatCompletionProxy(
         {
             // 客户端断开/上游超时：已收到的事件里可能带最终 usage，
             // 返回部分捕获让账本记下已产生的 token，而不是整单 Unknown。
+        }
+
+        if (reasoningProviderId is not null && reasoningCache is not null && reasoningText is not null && reasoningToolCallIds is not null)
+        {
+            reasoningCache.Remember(reasoningProviderId, reasoningToolCallIds, reasoningText.ToString());
         }
 
         return (new ResponseUsageCapture(tokens, timeToFirstMeaningfulOutput), bodyLog.ToString());

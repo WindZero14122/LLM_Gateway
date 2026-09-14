@@ -38,6 +38,7 @@ public sealed class GatewayRuntimeConfiguration(
     private string? _mcpVisionModelPublicId;
     private bool _searchEnabled = true;
     private SearchRoutingStrategy _searchStrategy = SearchRoutingStrategy.PriorityFailover;
+    private IReadOnlyList<string> _thinkingReplayHosts = Array.Empty<string>();
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
@@ -172,6 +173,8 @@ public sealed class GatewayRuntimeConfiguration(
         var mcpVisionModel = await _repository.GetAppSettingAsync("Mcp.VisionModel", cancellationToken).ConfigureAwait(false);
         var searchEnabledSetting = await _repository.GetAppSettingAsync("Search.Enabled", cancellationToken).ConfigureAwait(false);
         var searchStrategySetting = await _repository.GetAppSettingAsync("Search.Strategy", cancellationToken).ConfigureAwait(false);
+        // 额外的「需要 reasoning_content 回传」上游主机（逗号分隔）；默认只认 DeepSeek 官方 api.deepseek.com。
+        var thinkingReplayHostsSetting = await _repository.GetAppSettingAsync("Upstream.ThinkingReplayHosts", cancellationToken).ConfigureAwait(false);
 
         var searchStrategy = SearchRoutingStrategy.PriorityFailover;
         if (!string.IsNullOrWhiteSpace(searchStrategySetting) &&
@@ -258,6 +261,7 @@ public sealed class GatewayRuntimeConfiguration(
             _mcpVisionModelPublicId = string.IsNullOrWhiteSpace(mcpVisionModel) ? null : mcpVisionModel.Trim();
             _searchEnabled = !string.Equals(searchEnabledSetting, "false", StringComparison.OrdinalIgnoreCase);
             _searchStrategy = searchStrategy;
+            _thinkingReplayHosts = ParseHosts(thinkingReplayHostsSetting);
         }
     }
 
@@ -307,6 +311,43 @@ public sealed class GatewayRuntimeConfiguration(
                 return _searchEnabled;
             }
         }
+    }
+
+    /// <summary>
+    /// 额外的「需要 reasoning_content 回传」上游主机（app_settings "Upstream.ThinkingReplayHosts"，
+    /// 逗号/分号分隔）。默认只认 DeepSeek 官方 <c>api.deepseek.com</c> 及其子域；
+    /// 自建/镜像的 DeepSeek 兼容端点可在此追加。
+    /// </summary>
+    public IReadOnlyList<string> ThinkingReplayHosts
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _thinkingReplayHosts;
+            }
+        }
+    }
+
+    private static IReadOnlyList<string> ParseHosts(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return Array.Empty<string>();
+        }
+
+        var hosts = new List<string>();
+        foreach (var part in value.Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Uri.TryCreate(part.Contains("://", StringComparison.Ordinal) ? part : "https://" + part, UriKind.Absolute, out var uri) &&
+                !string.IsNullOrWhiteSpace(uri.Host) &&
+                !hosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase))
+            {
+                hosts.Add(uri.Host);
+            }
+        }
+
+        return hosts;
     }
 
     /// <summary>Current search routing and quota allocation strategy（app_settings "Search.Strategy"）。</summary>

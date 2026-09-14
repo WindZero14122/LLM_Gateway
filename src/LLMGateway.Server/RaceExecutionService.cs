@@ -21,7 +21,8 @@ public sealed class RaceExecutionService(
     IAuditSink auditSink,
     IUsageLedger usageLedger,
     TestConcurrencyGate concurrencyGate,
-    GatewayRuntimeConfiguration? runtimeConfiguration = null)
+    GatewayRuntimeConfiguration? runtimeConfiguration = null,
+    DeepSeekReasoningCache? deepSeekReasoningCache = null)
 {
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly IProviderCredentialResolver _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
@@ -32,6 +33,7 @@ public sealed class RaceExecutionService(
     // 竞争候选复用按 Provider 的并发闸门（与测试中心同一套），防止大池 + 高 QPS 打爆上游。
     private readonly TestConcurrencyGate _concurrencyGate = concurrencyGate ?? throw new ArgumentNullException(nameof(concurrencyGate));
     private readonly GatewayRuntimeConfiguration? _runtimeConfiguration = runtimeConfiguration;
+    private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
 
     public async Task ForwardAsync(HttpContext context, ExposedModel raceModel, string rawJson, CapabilityRequirements requirements)
     {
@@ -346,6 +348,18 @@ public sealed class RaceExecutionService(
             {
                 var apiKey = _configuration.GetProviderApiKey(provider.Id);
                 var requestJson = OpenAiRequestJson.ReplaceModelId(rawJson, candidate.UpstreamModelId);
+                // 竞投成员同样可能是 DeepSeek 官方源：工具循环的 reasoning_content 也要补齐，
+                // 否则该成员必然 400，等于白占一个候选位。
+                if (_runtimeConfiguration is { } runtime &&
+                    DeepSeekThinkingReplay.IsDeepSeekHost(provider.BaseUrl, runtime.ThinkingReplayHosts) &&
+                    DeepSeekThinkingReplay.NeedsReplay(requestJson))
+                {
+                    var providerId = provider.Id;
+                    requestJson = DeepSeekThinkingReplay.Apply(
+                        requestJson,
+                        toolCallId => _deepSeekReasoningCache.TryGetReasoning(providerId, toolCallId));
+                }
+
                 prepared.Add(new PreparedCandidate(candidate, provider, apiKey, requestJson));
             }
             catch (Exception)
