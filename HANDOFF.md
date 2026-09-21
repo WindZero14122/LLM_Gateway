@@ -2,9 +2,9 @@
 
 更新时间：2026-09-21
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.10.8**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.10.9**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.10.8 源码主线）
+## 当前交付状态（v0.10.9 源码主线）
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
 
@@ -14,8 +14,10 @@
 - 已完成 OAuth 供应商模型测试：详情页单模型/批量测试通过 loopback + Local API Key 调用 `/admin/oauth/codex/test`，Server 使用 OAuth 凭据调用 Responses；基础套件覆盖文本、流式、Reasoning、Tool Calling，高级无等价探针时明确返回未判定。
 - 已修复 OAuth Responses 测试请求体：Codex 后端要求结构化 `input` 消息、`input_text` 内容块和 `store:false`；测试失败摘要现在保留安全的上游错误码/消息。
 - 已修复 OAuth Responses 模型探针的实时请求形状：基础探针统一使用 `stream:true`，移除 Codex 当前拒绝的 `max_output_tokens`；定向回归覆盖四项基础测试。
+- 已修复 OAuth 下游 Responses 转发：`CodexResponsesExecutor` 在首次请求和 401 重试前移除 Codex 不接受的根级 `max_output_tokens`，API Key 供应商路径不受影响。
+- v0.10.9 定向回归新增 OAuth 上游请求捕获测试，确认归一化后的 JSON 不包含 `max_output_tokens`。
 - v0.10.8 验证：`CodexOAuth*` 定向测试 **37/37 通过**；完整测试 **267 项，258 通过、9 项既有基线/环境失败**，失败清单与修复前基线一致。
-- v0.10.8 尚未重新生成自包含发布包；正式交付应从对应版本的发布目录启动 `LLMGateway.exe`，不能直接启动 `bin/Release` 下的 framework-dependent 开发输出。
+- v0.10.9 尚未重新生成自包含发布包；正式交付应从对应版本的发布目录启动 `LLMGateway.exe`，不能直接启动 `bin/Release` 下的 framework-dependent 开发输出。
 - 已完成 OAuth Provider 第四阶段：内置 OpenAI/Codex 官方浏览器授权参数（Authorization/Token/Responses 地址、client_id、scope、PKCE 附加参数），不再要求用户手填 OAuth 信息；浏览器回调已对齐 Codex 注册 URI `http://localhost:1455/auth/callback`，1455 占用时回退 1457；ID token 可直接解析账号身份，Responses 请求带 `ChatGPT-Account-Id`（若 token 提供）；供应商页新增「GPT OAuth」入口，没有 OAuth 供应商时自动创建本机账号供应商，卡片提供「获取模型」并通过受保护的管理端点读取 Codex 模型目录。OAuth 卡片沿用供应商页主题但不复用 API Key 表单，只管理本机账号状态、登录/重新登录、获取模型、启用/停用和移除。内置参数默认优先并忽略旧手填覆盖，只有高级对话框主动关闭内置模式才启用自定义值；未读取浏览器 Cookie 或 Codex `auth.json`。
 - 审查修复定向回归：搜索配额、DSH 转换、DeepSeek replay、Race、MediaInput、MCP 识图共 **50/50 通过**。
 - 最近完整测试：**267 项，258 通过、9 项环境/既有基线失败**。失败项仍为 ProviderQuota 2、Cost 1、CompositeModelCost 5、OAuthFlow HttpListener 1；OAuth 登录、模型目录、模型测试服务与管理端点定向测试 **26/26 通过**。App 隔离输出编译 **0 错误、3 个既有 WinUI/未读参数警告**。

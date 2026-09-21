@@ -42,10 +42,11 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             throw new InvalidOperationException("The Codex Responses executor requires a CodexOAuth provider.");
         }
 
+        var normalizedJson = CodexResponsesRequestNormalizer.Normalize(rawJson);
         var lease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
         var response = await _client.SendAsync(
             lease.AccessToken,
-            rawJson,
+            normalizedJson,
             streaming,
             cancellationToken,
             lease.ChatGptAccountId).ConfigureAwait(false);
@@ -59,7 +60,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         var retryLease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
         return await _client.SendAsync(
             retryLease.AccessToken,
-            rawJson,
+            normalizedJson,
             streaming,
             cancellationToken,
             retryLease.ChatGptAccountId).ConfigureAwait(false);

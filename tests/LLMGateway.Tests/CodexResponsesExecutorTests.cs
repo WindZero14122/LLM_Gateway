@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
@@ -44,6 +45,34 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(2, calls);
         Assert.Equal(2, tokens.AcquireCount);
         Assert.Equal(1, tokens.InvalidateCount);
+    }
+
+    [Fact]
+    public async Task Removes_codex_unsupported_max_output_tokens_before_sending()
+    {
+        string? sent = null;
+        var handler = new Handler(request =>
+        {
+            sent = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(new FakeTokens(), client);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\",\"max_output_tokens\":128,\"stream\":true,\"input\":[]}",
+            true);
+
+        using var document = JsonDocument.Parse(sent!);
+        Assert.False(document.RootElement.TryGetProperty("max_output_tokens", out _));
+        Assert.True(document.RootElement.GetProperty("stream").GetBoolean());
+        Assert.Equal("m", document.RootElement.GetProperty("model").GetString());
     }
 
     private sealed class FakeTokens : IOAuthTokenCoordinator

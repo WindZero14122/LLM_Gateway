@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.10.9（修复 OAuth 下游 Responses 参数兼容）
+
+### 修复
+
+- 修复下游调用 `/v1/responses` 时，OAuth 请求将 `max_output_tokens` 原样转发到 Codex 上游并返回 `Unsupported parameter: max_output_tokens`。
+- 在 OAuth Responses 执行器边界统一移除 Codex 不接受的根级 `max_output_tokens`，首次请求和 401 重试使用同一归一化请求体；API Key 供应商不受影响。
+- 新增真实 HTTP 请求捕获测试，确认发送给 OAuth 上游的 JSON 不包含该参数。
+- 版本按小修改规则从 `0.10.8` 提升为 `0.10.9`。
+
 ## 0.10.8（修复 OAuth Responses 探针请求形状）
 
 ### 修复
