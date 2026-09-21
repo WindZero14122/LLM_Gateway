@@ -59,6 +59,20 @@ public sealed class OAuthTokenCoordinatorTests
         Assert.Equal(OAuthAccountState.LoginRequired, repository.Account!.State);
     }
 
+    [Fact]
+    public async Task Transient_refresh_failure_enters_a_bounded_cooldown()
+    {
+        var repository = new FakeRepository(Account(), Credential(DateTimeOffset.UtcNow.AddMinutes(1)));
+        var provider = new FakeProvider { Exception = new OAuthTokenException("upstream_unavailable", "temporarily unavailable") };
+        var coordinator = new OAuthTokenCoordinator(repository, new PassthroughProtector(), [provider]);
+
+        await Assert.ThrowsAsync<OAuthTokenException>(() => coordinator.AcquireAsync("account"));
+
+        Assert.Equal(OAuthAccountState.TemporarilyUnavailable, repository.Account!.State);
+        Assert.NotNull(repository.Account.CooldownUntilUtc);
+        Assert.InRange(repository.Account.CooldownUntilUtc.Value, DateTimeOffset.UtcNow.AddSeconds(1), DateTimeOffset.UtcNow.AddMinutes(1));
+    }
+
     private static OAuthAccount Account()
         => new("account", "provider", OAuthProviderKind.Codex, "Codex", "user@example.test", "subject", true, OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}");
 

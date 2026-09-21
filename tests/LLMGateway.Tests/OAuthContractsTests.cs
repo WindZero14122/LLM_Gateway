@@ -26,6 +26,16 @@ public sealed class OAuthContractsTests
     }
 
     [Fact]
+    public void Codex_provider_can_leave_api_key_endpoint_empty()
+    {
+        var provider = new Provider("codex", "Codex", string.Empty, ProviderKind.CodexOAuth);
+
+        Assert.Equal(string.Empty, provider.BaseUrl);
+        var exception = Assert.Throws<InvalidOperationException>(() => provider.EndpointUri);
+        Assert.Contains("OAuth-backed", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Sensitive_authorization_values_are_not_exposed_by_to_string()
     {
         var apiKey = new ProviderAuthorization.ApiKey("api-secret");

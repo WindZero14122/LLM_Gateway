@@ -22,7 +22,8 @@ public sealed class AnthropicSearchCompatibilityTests
         var query = AnthropicSearchCompatibility.ParseRequest(document.RootElement);
 
         Assert.Equal("DeepSeek V4 release news", query.Query);
-        Assert.Equal(7, query.MaxResults);
+        Assert.Equal(5, query.MaxResults);
+        Assert.Equal(7, query.MaxProviderAttempts);
         Assert.Equal("basic", query.SearchDepth);
     }
 
@@ -39,7 +40,8 @@ public sealed class AnthropicSearchCompatibilityTests
         var query = AnthropicSearchCompatibility.ParseRequest(document.RootElement);
 
         Assert.Equal("latest AI news", query.Query);
-        Assert.Equal(50, query.MaxResults);
+        Assert.Equal(5, query.MaxResults);
+        Assert.Equal(50, query.MaxProviderAttempts);
     }
 
     [Fact]

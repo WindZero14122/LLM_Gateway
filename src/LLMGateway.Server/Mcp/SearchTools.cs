@@ -59,9 +59,13 @@ public sealed class SearchTools(
         {
             throw new InvalidOperationException("no_search_providers_available");
         }
+        catch (InvalidOperationException ex) when (ex.Message == "search_rate_limited")
+        {
+            throw new InvalidOperationException("search_rate_limited");
+        }
         catch (Exception ex)
         {
-            throw new InvalidOperationException($"search_upstream_error: {ex.Message}", ex);
+            throw new InvalidOperationException("search_upstream_error", ex);
         }
     }
 }

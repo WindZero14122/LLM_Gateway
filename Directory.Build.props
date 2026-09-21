@@ -4,5 +4,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
+
+    <!-- Single product version source for the desktop app and embedded server. -->
+    <ProductVersion>0.10.8</ProductVersion>
+    <ProductVersionFourPart>0.10.8.0</ProductVersionFourPart>
+    <Version Condition="'$(Version)' == ''">$(ProductVersion)</Version>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">$(ProductVersionFourPart)</AssemblyVersion>
+    <FileVersion Condition="'$(FileVersion)' == ''">$(ProductVersionFourPart)</FileVersion>
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(ProductVersion)</InformationalVersion>
   </PropertyGroup>
 </Project>

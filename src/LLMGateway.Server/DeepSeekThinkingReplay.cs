@@ -102,7 +102,8 @@ public sealed class DeepSeekReasoningCache
         }
     }
 
-    private static string Key(string providerId, string toolCallId) => providerId + "|" + toolCallId;
+    private static string Key(string providerId, string toolCallId)
+        => providerId.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + providerId + toolCallId.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + toolCallId;
 }
 
 /// <summary>DeepSeek reasoning_content 回传的判定与请求改写（纯函数，便于单测）。</summary>
@@ -255,11 +256,12 @@ public static class DeepSeekThinkingReplay
                 continue;
             }
 
-            if (property.NameEquals("reasoning_details") &&
+            if (needsReplay &&
+                property.NameEquals("reasoning_details") &&
                 property.Value.ValueKind == JsonValueKind.Array &&
                 property.Value.GetArrayLength() == 0)
             {
-                // 空数组是 pi-ai 一类客户端的残留形状，保留会让上游报同一个 400。
+                // 仅在当前 assistant 需要 replay 时移除残留空数组，普通消息保持原始形状。
                 continue;
             }
 

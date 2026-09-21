@@ -47,6 +47,91 @@ public sealed class CodexOAuthLoginServiceTests
         Assert.Equal(0, browser.OpenCount);
     }
 
+    [Fact]
+    public async Task Start_browser_login_returns_pkce_authorization_instructions_and_completes()
+    {
+        var repository = new FakeRepository();
+        var protector = new FakeProtector();
+        var browser = new CapturingBrowser();
+        var listener = new FakeListener(browser);
+        var handler = new Handler(request => request.RequestUri!.AbsolutePath.EndsWith("/userinfo", StringComparison.Ordinal)
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { sub = "subject", email = "user@example.test", name = "Codex User" }) }
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { access_token = "access-secret", refresh_token = "refresh-secret", expires_in = 3600 }) });
+        var options = CodexOAuthOptions.Create(new Uri("https://auth.example/authorize"), new Uri("https://auth.example/token"), "client", userInfoEndpoint: new Uri("https://auth.example/userinfo"));
+        var provider = new CodexOAuthProvider(new CodexOAuthClient(new HttpClient(handler), options), listener.Store);
+        var service = new CodexOAuthLoginService(provider, repository, protector, listener, browser);
+        var configuredProvider = new Provider("codex", "Codex", "https://codex.example", ProviderKind.CodexOAuth);
+
+        await using var session = await service.StartBrowserLoginAsync(configuredProvider, TimeSpan.FromSeconds(5));
+        var account = await session.Completion;
+
+        Assert.False(string.IsNullOrWhiteSpace(session.Instructions.TransactionId));
+        Assert.Equal(new Uri("https://auth.example/authorize"), new Uri(session.Instructions.AuthorizationUri.GetLeftPart(UriPartial.Path)));
+        Assert.Equal(listener.RedirectUri, session.Instructions.RedirectUri);
+        Assert.Equal("subject", account.SubjectId);
+        Assert.Equal("{\"authMethod\":\"browser_pkce\"}", account.MetadataJson);
+    }
+
+    [Fact]
+    public async Task Device_code_login_opens_verification_uri_and_persists_account()
+    {
+        var repository = new FakeRepository();
+        var protector = new FakeProtector();
+        var browser = new CapturingBrowser();
+        var listener = new FakeListener(browser);
+        var handler = new Handler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/device", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        device_code = "device-secret",
+                        user_code = "ABCD-1234",
+                        verification_uri = "https://auth.example/device",
+                        expires_in = 30,
+                        interval = 0
+                    })
+                };
+            }
+
+            if (request.RequestUri.AbsolutePath.EndsWith("/userinfo", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new { sub = "subject", email = "user@example.test", name = "Codex User" })
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { access_token = "access-secret", refresh_token = "refresh-secret", expires_in = 3600 })
+            };
+        });
+        var options = CodexOAuthOptions.Create(
+            new Uri("https://auth.example/authorize"),
+            new Uri("https://auth.example/token"),
+            "client",
+            userInfoEndpoint: new Uri("https://auth.example/userinfo"),
+            deviceAuthorizationEndpoint: new Uri("https://auth.example/device"));
+        var provider = new CodexOAuthProvider(new CodexOAuthClient(new HttpClient(handler), options), listener.Store);
+        var service = new CodexOAuthLoginService(provider, repository, protector, listener, browser);
+        OAuthDeviceCodeLoginInstructions? instructions = null;
+        var configuredProvider = new Provider("codex", "Codex", "https://codex.example", ProviderKind.CodexOAuth);
+
+        var account = await service.LoginWithDeviceCodeAsync(
+            configuredProvider,
+            TimeSpan.FromSeconds(5),
+            value => instructions = value);
+
+        Assert.Equal("ABCD-1234", instructions!.UserCode);
+        Assert.Equal(new Uri("https://auth.example/device"), browser.Uri);
+        Assert.Equal("subject", account.SubjectId);
+        Assert.Equal("protected:access-secret", repository.Credential!.ProtectedAccessToken);
+        Assert.Equal("{\"authMethod\":\"device_code\"}", account.MetadataJson);
+    }
+
     private sealed class FakeRepository : IOAuthCredentialRepository
     {
         public OAuthAccount? Account { get; private set; }
@@ -78,7 +163,7 @@ public sealed class CodexOAuthLoginServiceTests
         private CapturingBrowser Browser { get; }
         private string? TransactionId { get; set; }
         public InMemoryOAuthLoginTransactionStore Store { get; } = new();
-        public Uri RedirectUri { get; } = new("http://127.0.0.1:43127/oauth/callback/");
+        public Uri RedirectUri { get; } = CodexOAuthDefaults.CreateBrowserCallbackUri(CodexOAuthDefaults.BrowserCallbackPort);
         public IOAuthCallbackListener Start(string transactionId) { TransactionId = transactionId; return this; }
         public async Task<OAuthCallback> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
         {
@@ -98,4 +183,3 @@ public sealed class CodexOAuthLoginServiceTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(callback(request));
     }
 }
-

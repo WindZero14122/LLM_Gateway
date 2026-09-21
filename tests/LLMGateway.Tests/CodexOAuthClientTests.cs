@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using LLMGateway.Core;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Providers.OAuth;
@@ -13,12 +14,52 @@ public sealed class CodexOAuthClientTests
     {
         var options = CodexOAuthOptions.Create(new Uri("https://auth.example/authorize"), new Uri("https://auth.example/token"), "client-id", scope: "openid");
         var client = new CodexOAuthClient(new HttpClient(), options);
-        var uri = client.BuildAuthorizationUri("state-value", "challenge-value", new Uri("http://127.0.0.1:1234/oauth/callback/"));
+        var uri = client.BuildAuthorizationUri("state-value", "challenge-value", CodexOAuthDefaults.CreateBrowserCallbackUri(CodexOAuthDefaults.BrowserCallbackPort));
 
         Assert.Contains("code_challenge=challenge-value", uri.Query);
         Assert.Contains("state=state-value", uri.Query);
         Assert.Contains("code_challenge_method=S256", uri.Query);
+        Assert.Contains("redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback", uri.Query);
+        Assert.Contains("id_token_add_organizations=true", uri.Query);
+        Assert.Contains("codex_cli_simplified_flow=true", uri.Query);
+        Assert.Contains("originator=codex_cli_rs", uri.Query);
         Assert.DoesNotContain("client-secret", uri.Query);
+    }
+
+    [Fact]
+    public void Browser_callback_uri_matches_the_registered_codex_shape()
+    {
+        var uri = CodexOAuthDefaults.CreateBrowserCallbackUri(CodexOAuthDefaults.BrowserCallbackPort);
+
+        Assert.Equal("http", uri.Scheme);
+        Assert.Equal("localhost", uri.Host);
+        Assert.Equal(1455, uri.Port);
+        Assert.Equal("/auth/callback", uri.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task Identity_is_read_from_codex_id_token_without_user_info_endpoint()
+    {
+        var options = CodexOAuthOptions.Create(
+            CodexOAuthDefaults.AuthorizationEndpoint,
+            CodexOAuthDefaults.TokenEndpoint,
+            CodexOAuthDefaults.ClientId);
+        var client = new CodexOAuthClient(new HttpClient(), options);
+        var idToken = Jwt("{\"sub\":\"subject\",\"email\":\"user@example.test\",\"name\":\"Codex User\",\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"acct-123\"}}");
+        var tokens = new OAuthTokenSet(
+            "not-a-jwt",
+            "refresh",
+            idToken,
+            "Bearer",
+            DateTimeOffset.UtcNow.AddHours(1),
+            CodexOAuthDefaults.Scope);
+
+        var identity = await client.GetIdentityAsync(tokens);
+
+        Assert.Equal("subject", identity.SubjectId);
+        Assert.Equal("user@example.test", identity.Email);
+        Assert.Equal("Codex User", identity.DisplayName);
+        Assert.Equal("acct-123", identity.AccountId);
     }
 
     [Fact]
@@ -56,9 +97,233 @@ public sealed class CodexOAuthClientTests
         Assert.DoesNotContain("do-not-leak", exception.Message);
     }
 
+    [Fact]
+    public async Task Discover_models_uses_codex_catalog_endpoint_and_filters_unavailable_models()
+    {
+        HttpRequestMessage? captured = null;
+        var handler = new StubHandler(request =>
+        {
+            captured = request;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new
+                {
+                    models = new object[]
+                    {
+                        new
+                        {
+                            slug = "gpt-codex",
+                            display_name = "GPT Codex",
+                            supported_in_api = true,
+                            visibility = "list",
+                            supported_reasoning_levels = new[] { new { effort = "low" }, new { effort = "high" } }
+                        },
+                        new
+                        {
+                            slug = "hidden-model",
+                            display_name = "Hidden",
+                            supported_in_api = false
+                        },
+                        new
+                        {
+                            slug = "private-model",
+                            display_name = "Private",
+                            visibility = "hide",
+                            supported_in_api = true
+                        }
+                    }
+                })
+            };
+        });
+        var options = CodexOAuthOptions.Create(CodexOAuthDefaults.AuthorizationEndpoint, CodexOAuthDefaults.TokenEndpoint, CodexOAuthDefaults.ClientId);
+        var profile = CodexCompatibilityProfile.Create(
+            CodexOAuthDefaults.ResponsesEndpoint,
+            CodexOAuthDefaults.Originator,
+            CodexOAuthDefaults.UserAgent,
+            clientVersion: "0.153.3");
+        var client = new CodexOAuthClient(
+            new HttpClient(handler),
+            new FixedCodexConfigurationAccessor(options, profile));
+
+        var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
+            "account-id",
+            null,
+            "access-token",
+            new Dictionary<string, string> { ["chatgptAccountId"] = "chatgpt-account" }));
+
+        Assert.Single(models);
+        Assert.Equal("gpt-codex", models[0].UpstreamModelId);
+        Assert.Equal("GPT Codex", models[0].DisplayName);
+        Assert.Equal(CapabilityState.Supported, models[0].Capabilities[Capability.Reasoning]);
+        Assert.Contains(ReasoningEffort.Low, models[0].ReasoningEfforts!);
+        Assert.Contains(ReasoningEffort.High, models[0].ReasoningEfforts!);
+        Assert.NotNull(captured);
+        Assert.Equal("/backend-api/codex/models", captured!.RequestUri!.AbsolutePath);
+        Assert.Contains("client_version=0.153.3", captured.RequestUri.Query, StringComparison.Ordinal);
+        Assert.Equal("Bearer", captured.Headers.Authorization!.Scheme);
+        Assert.Equal("access-token", captured.Headers.Authorization.Parameter);
+        Assert.Contains(captured.Headers.Accept, header => header.MediaType == "application/json");
+        Assert.True(captured.Headers.Contains("x-client-request-id"));
+        Assert.Contains("chatgpt-account", captured.Headers.GetValues("ChatGPT-Account-Id"));
+    }
+
+    [Fact]
+    public async Task Discover_models_recovers_chatgpt_account_id_from_access_token_when_metadata_is_missing()
+    {
+        HttpRequestMessage? captured = null;
+        var handler = new StubHandler(request =>
+        {
+            captured = request;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new
+                {
+                    models = new[]
+                    {
+                        new
+                        {
+                            slug = "gpt-codex",
+                            display_name = "GPT Codex",
+                            supported_in_api = true,
+                            supported_reasoning_efforts = new[] { "medium" }
+                        }
+                    }
+                })
+            };
+        });
+        var options = CodexOAuthOptions.Create(CodexOAuthDefaults.AuthorizationEndpoint, CodexOAuthDefaults.TokenEndpoint, CodexOAuthDefaults.ClientId);
+        var profile = CodexCompatibilityProfile.Create(
+            CodexOAuthDefaults.ResponsesEndpoint,
+            CodexOAuthDefaults.Originator,
+            CodexOAuthDefaults.UserAgent);
+        var client = new CodexOAuthClient(new HttpClient(handler), new FixedCodexConfigurationAccessor(options, profile));
+
+        await client.DiscoverModelsAsync(new OAuthAccountContext(
+            "account-id",
+            null,
+            Jwt("{\"sub\":\"subject\",\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"acct-from-token\"}}")));
+
+        Assert.NotNull(captured);
+        Assert.Contains("acct-from-token", captured!.Headers.GetValues("ChatGPT-Account-Id"));
+    }
+
+    [Fact]
+    public async Task Discover_models_maps_non_success_to_sanitized_oauth_error()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+        {
+            Content = JsonContent.Create(new { error = "token-secret-must-not-leak" })
+        });
+        var options = CodexOAuthOptions.Create(CodexOAuthDefaults.AuthorizationEndpoint, CodexOAuthDefaults.TokenEndpoint, CodexOAuthDefaults.ClientId);
+        var profile = CodexCompatibilityProfile.Create(
+            CodexOAuthDefaults.ResponsesEndpoint,
+            CodexOAuthDefaults.Originator,
+            CodexOAuthDefaults.UserAgent);
+        var client = new CodexOAuthClient(new HttpClient(handler), new FixedCodexConfigurationAccessor(options, profile));
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() => client.DiscoverModelsAsync(
+            new OAuthAccountContext("account-id", null, "access-token")));
+
+        Assert.Equal("codex_models_http_401", exception.Code);
+        Assert.DoesNotContain("token-secret-must-not-leak", exception.Message);
+    }
+
+    [Fact]
+    public async Task Device_code_flow_parses_instructions_and_polls_until_authorized()
+    {
+        var tokenPolls = 0;
+        var handler = new StubHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/device", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        device_code = "device-secret",
+                        user_code = "ABCD-1234",
+                        verification_uri = "https://auth.example/device",
+                        verification_uri_complete = "https://auth.example/device?user_code=ABCD-1234",
+                        expires_in = 30,
+                        interval = 1
+                    })
+                };
+            }
+
+            tokenPolls++;
+            return tokenPolls == 1
+                ? new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = JsonContent.Create(new { error = "authorization_pending" }) }
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { access_token = "access", refresh_token = "refresh", expires_in = 3600 }) };
+        });
+        var options = CodexOAuthOptions.Create(
+            new Uri("https://auth.example/authorize"),
+            new Uri("https://auth.example/token"),
+            "client-id",
+            deviceAuthorizationEndpoint: new Uri("https://auth.example/device"));
+        var client = new CodexOAuthClient(new HttpClient(handler), options);
+
+        var instructions = await client.StartDeviceAuthorizationAsync();
+        var tokens = await client.PollDeviceCodeAsync(instructions);
+
+        Assert.Equal("ABCD-1234", instructions.UserCode);
+        Assert.Equal(new Uri("https://auth.example/device"), instructions.VerificationUri);
+        Assert.Equal(new Uri("https://auth.example/device?user_code=ABCD-1234"), instructions.VerificationUriComplete);
+        Assert.Equal("access", tokens.AccessToken);
+        Assert.Equal(2, tokenPolls);
+    }
+
+    [Fact]
+    public async Task Device_code_slow_down_is_retried_with_backoff_without_leaking_device_code()
+    {
+        var tokenPolls = 0;
+        var handler = new StubHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/device", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        device_code = "device-secret",
+                        user_code = "ABCD-1234",
+                        verification_uri = "https://auth.example/device",
+                        expires_in = 30,
+                        interval = 0
+                    })
+                };
+            }
+
+            tokenPolls++;
+            return tokenPolls == 1
+                ? new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = JsonContent.Create(new { error = "slow_down" }) }
+                : new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = JsonContent.Create(new { error = "access_denied", device_code = "device-secret" }) };
+        });
+        var options = CodexOAuthOptions.Create(
+            new Uri("https://auth.example/authorize"),
+            new Uri("https://auth.example/token"),
+            "client-id",
+            deviceAuthorizationEndpoint: new Uri("https://auth.example/device"));
+        var client = new CodexOAuthClient(new HttpClient(handler), options);
+        var instructions = await client.StartDeviceAuthorizationAsync();
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() => client.PollDeviceCodeAsync(instructions));
+
+        Assert.Equal("access_denied", exception.Code);
+        Assert.DoesNotContain("device-secret", exception.Message);
+        Assert.Equal(2, tokenPolls);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(handler(request));
     }
+
+    private static string Jwt(string payload)
+        => "eyJhbGciOiJub25lIn0." +
+           Convert.ToBase64String(Encoding.UTF8.GetBytes(payload))
+               .TrimEnd('=')
+               .Replace('+', '-')
+               .Replace('/', '_') +
+           ".signature";
 }

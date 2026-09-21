@@ -56,6 +56,29 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
             new StoredProvider("provider", "Provider", "https://example.invalid", "plaintext-key", true, 0)));
         await Assert.ThrowsAsync<ArgumentException>(() => repository.UpsertProviderAsync(
             new StoredProvider("provider", "Provider", "https://example.invalid", "dpapi:v1:not-base64!", true, 0)));
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.UpsertProviderAsync(
+            new StoredProvider("provider", "Provider", "https://example.invalid", string.Empty, true, 0)));
+    }
+
+    [Fact]
+    public async Task Codex_oauth_provider_can_persist_without_api_key_endpoint()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex",
+            "OpenAI account",
+            string.Empty,
+            string.Empty,
+            true,
+            0,
+            Kind: ProviderKind.CodexOAuth));
+
+        var provider = Assert.Single((await repository.LoadAsync()).Providers);
+        Assert.Equal(ProviderKind.CodexOAuth, provider.Kind);
+        Assert.Equal(string.Empty, provider.BaseUrl);
+        Assert.Equal(string.Empty, provider.ProtectedApiKey);
     }
 
     [Fact]

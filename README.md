@@ -1,25 +1,89 @@
 # LLM Gateway
 
-Windows 本地 LLM API Gateway：统一管理上游 Provider，并为 Agent 客户端提供一个 OpenAI Compatible 本地入口。
+Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-## 当前原则
+当前源码版本：**0.10.8**。
 
-- **Explicit over Automatic**：Direct 模型只固定绑定一个 ProviderModel；不做轮询、最低延迟路由或自动故障切换。
-- **Transparent First**：OpenAI Compatible 请求除公开模型 ID 与用户显式覆盖字段外，保持原始 JSON 不变。
-- **Gateway, not Agent**：负责 Provider、模型、协议、密钥与统计，不管理 Skills、MCP、Memory 或 Agent 工作流。
+## 核心原则
 
-## 解决方案
+- **Explicit over Automatic**：Direct 模型只固定绑定一个 ProviderModel；不做隐式轮询、最低延迟路由或自动故障切换。
+- **Race 必须显式配置**：竞争池只对用户创建的 Race 模型生效，首个产生有效结果的候选获胜。
+- **Transparent First**：除公开模型 ID 与必要的兼容修复外，尽量保持下游请求 JSON 形状。
+- **Privacy by Default**：Provider API Key 使用 Windows DPAPI 加密；Prompt/Response 正文默认不保存；搜索统计不保存查询词正文。
 
-- `LLMGateway.App`：WinUI 3 Windows 桌面端。
-- `LLMGateway.Core`：无依赖领域模型、路由与能力规则。
-- `LLMGateway.Server`：本地 Kestrel OpenAI Compatible API。
-- `LLMGateway.Providers`：上游协议与流式传输适配。
-- `LLMGateway.Infrastructure`：密钥保护、配置、审计和持久化边界。
-- `LLMGateway.Tests`：单元与集成测试。
+## 项目结构
 
-## 首版 API
+- `LLMGateway.App`：WinUI 3 Windows 桌面端和内嵌网关宿主。
+- `LLMGateway.Server`：本地 ASP.NET Core/Kestrel API 与 MCP 端点。
+- `LLMGateway.Core`：领域模型、路由、搜索协议和能力规则。
+- `LLMGateway.Providers`：OpenAI-compatible、搜索与 OAuth 上游适配器。
+- `LLMGateway.Infrastructure`：SQLite EF migrations、DPAPI、账本和配置仓储。
+- `LLMGateway.Tests`：单元、Kestrel 集成和协议回归测试。
 
-- `GET /v1/models`
-- `POST /v1/chat/completions`，同时支持普通返回和 SSE stream。
+## API
 
-Provider API Key 绝不以明文写入数据库、配置或日志；请求和响应正文默认不保存。
+所有受保护接口使用 Local API Key：
+
+```text
+Authorization: Bearer <local-api-key>
+```
+
+搜索兼容入口也支持 `x-api-key`；同时提供两种 header 时值必须一致。
+
+- `GET /`：版本和网关元数据。
+- `GET /healthz`：健康状态。
+- `GET /v1/models`：启用的模型目录。
+- `POST /v1/chat/completions`：OpenAI Chat Completions，支持非流式、SSE、Direct 与显式 Race。
+- `POST /v1/responses`：OpenAI Responses 透传；首页开关关闭时返回 404，Race 模型目前固定返回 501。
+- `POST /v1/search`、`GET /v1/search`：统一搜索中转入口。
+- `POST /v1/search/messages`：DSH Anthropic Messages `web_search` 兼容入口，返回 `web_search_tool_result`、结果摘要和 citations。
+- `/mcp`：Streamable HTTP MCP Server，包含 `describe_image` 和 `web_search` 工具。
+- `GET /admin/oauth/codex/configuration`：仅接受 loopback + Local API Key，返回脱敏的 OAuth/Device Code/身份/Responses 配置布尔状态，不返回端点、client_id 或 secret。
+- `GET /admin/oauth/codex/models`：仅接受 loopback + Local API Key，使用已登录的 Codex OAuth 账号自动刷新凭据并获取可用模型目录；不返回 access token 或上游原始错误正文。
+- `POST /admin/oauth/codex/test`：仅接受 loopback + Local API Key，使用已登录 OAuth 账号通过 Responses 执行模型测试；桌面端只提交供应商/模型/测试项并接收脱敏测试结果。
+- `/admin/oauth/codex/browser/start`、`GET/DELETE /admin/oauth/codex/browser/{transactionId}`：仅接受 loopback + Local API Key 的浏览器授权码 + PKCE 登录管理接口。启动后自动打开系统浏览器，OpenAI 回调固定使用 `http://localhost:1455/auth/callback`（1455 被占用时回退 1457），UI 轮询事务状态并保存加密凭据。
+- `/admin/oauth/codex/device/start`、`GET/DELETE /admin/oauth/codex/device/{transactionId}`：仅接受 loopback + Local API Key 的 Codex Device Code 备用登录管理接口；设备码端点作为可选高级覆盖，浏览器登录不依赖它。未配置、上游不可达等情况返回稳定 OAuth 错误码，不伪装成未分类 500。
+
+`/v1/search/messages` 的 Anthropic `max_uses` 用作最多尝试搜索源的调度提示，不会错误地限制每个上游返回的结果数量。搜索源支持优先级、配额轮换、权重、成本优先和竞速策略；每个源可配置每日、每月、总量及每分钟请求限制。
+
+### Codex OAuth 配置
+
+正常使用不需要填写 OAuth 信息。在 WinUI「供应商」页点击右上角「GPT OAuth」，网关会创建或复用一个本机 GPT OAuth 账号供应商，使用内置的 OpenAI/Codex 授权地址、公开 client_id、PKCE、官方 scope 和 Codex Responses 参数打开系统浏览器；登录完成后通过本机 loopback 回调自动换取并 DPAPI 加密保存凭据。点击 OAuth 供应商卡片进入详情页后，可在详情页统一管理模型获取、手动添加、启用/停用、编辑和删除；列表卡片只保留账号状态、登录、账号管理和移除入口。OAuth 不要求填写 Base URL 或 API Key。详情页点击“获取模型”时，网关使用已保存的 OAuth 凭据请求 Codex 模型目录，模型选择后仍按普通供应商模型方式去重保存。账号身份优先从 ID token 解析，不要求额外的 User-info 端点。
+
+OAuth 模型详情页的“测试”和“测试所有模型”现在也可直接使用 Responses 测试链路；基础测试支持文本、流式、reasoning 和工具调用，Responses 没有等价探针的高级项目会明确标记为“未判定”，不会伪装成不支持。OAuth/Responses 参数仍可在「高级 OAuth 覆盖（可选）」中调整；高级对话框默认勾选「使用内置 OpenAI/Codex 参数」，因此旧版本遗留的手填值也不会劫持正常登录。只有主动取消该勾选并保存后，才会启用自定义覆盖。配置保存到 SQLite `app_settings`，网关通过现有 `reload.requested` 信号无重启热更新；`client_secret` 只以当前 Windows 用户 DPAPI 密文保存。应用不会读取浏览器 Cookie、Codex `auth.json` 或其他外部凭据文件；当前版本仍需真实 OpenAI 账号登录和 Responses 额度请求做最终验收。
+
+## 构建、测试和发布
+
+需要 .NET SDK `10.0.302`（见 `global.json`）。本机或 CI 建议禁用 MSBuild 节点复用并使用非增量构建：
+
+```powershell
+$env:MSBUILDDISABLENODEREUSE = '1'
+$env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
+
+dotnet restore LLMGateway.slnx -p:EnableMsixTooling=false
+dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false
+dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
+```
+
+可复现的 win-x64 All-in-One 发布：
+
+```powershell
+pwsh -File eng/Publish-App.ps1
+```
+
+脚本会固定 self-contained、`PublishTrimmed=false`、非 MSIX 和 `EnableMsixTooling=false`，并检查版本、XBF/PRI、旧入口和嵌套构建产物。发布完成后应启动发布目录中的 `LLMGateway.exe`；不要直接双击 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会弹出运行时缺失提示。为避免误删源码或其他数据，`-Output` 只接受仓库 `artifacts` 下的子目录。
+
+## 数据与安全边界
+
+- Provider API Key 只以 DPAPI CurrentUser 密文落库，永不保存明文。
+- Local API Key 以 SHA-256 哈希鉴权；可显示/复制的原始 Key 仅保存为当前用户 DPAPI 密文。
+- 详细请求正文日志默认关闭；MCP 识图诊断日志只记录输入类型和元数据，不记录图片 data URL、base64、prompt 或完整路径/URL。
+- 成本、Token 和价格未知时保持未知，不伪造为 0；聚合遵循部分已知可累加、全部未知才返回未知的规则。
+- SQLite 只使用 EF migrations，禁止在生产代码中回退 `EnsureCreated`。
+
+## 当前非目标
+
+- Responses 协议下的 Race 完整执行器。
+- MCP 视频/音频识别。
+- 真实 OpenAI 账号登录、刷新、Responses 上游与额度验收；浏览器 PKCE 管理 API、「GPT OAuth」本机账号入口和内置 Codex OAuth 参数已完成，但尚未在本机进行生产账号登录与额度验收。
+- Direct 模型的隐式自动 Failover、Round Robin 或最低成本路由。

@@ -50,3 +50,6 @@ tmp/
 # DSH cross-session collaboration state & git worktrees
 .dsh-collab/
 .worktrees/
+
+# ZCode session planning metadata
+.zcode/

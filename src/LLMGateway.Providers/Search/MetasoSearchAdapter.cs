@@ -46,7 +46,7 @@ public sealed class MetasoSearchAdapter(
 
         if (!response.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"Metaso search upstream returned HTTP {(int)response.StatusCode}: {body}", null, response.StatusCode);
+            throw new HttpRequestException($"Metaso search upstream returned HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         }
 
         var results = new List<SearchResultItem>();

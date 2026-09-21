@@ -82,7 +82,7 @@ public sealed class McpSearchUpstreamAdapter(
 
         if (!response.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"Upstream MCP server returned HTTP {(int)response.StatusCode}: {body}", null, response.StatusCode);
+            throw new HttpRequestException($"Upstream MCP server returned HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         }
 
         var results = new List<SearchResultItem>();

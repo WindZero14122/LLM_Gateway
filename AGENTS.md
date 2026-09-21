@@ -15,18 +15,27 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
+## 当前状态（v0.10.8，源码主线）
+
+- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.10.8`。后续分支状态以 `git branch --show-current` 为准。
+- 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
+- 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
+- 当前完整测试结果应以命令输出为准；本机最近一次为 **267 项：258 通过、9 个既有基线/环境失败**。失败清单为 ProviderQuota 2、Cost 1、CompositeModelCost 5、OAuthFlow HttpListener 1；不能只用通过总数判断回归。
+
 ## 命令速查（全部在 `E:\07Code\LLM gateway`）
 
 ```powershell
-dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false        # 全量构建（0 警告 0 错误为目标）
-dotnet test tests/LLMGateway.Tests -c Release                            # 当前 186 个测试
-dotnet run --project src/LLMGateway.Server                               # 仅跑网关（无 UI，调试 API 用）
-dotnet publish src/LLMGateway.App -c Release -r win-x64 `
-  -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true `
-  -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-AllInOne   # 交付
+$env:MSBUILDDISABLENODEREUSE = '1'
+$env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
+dotnet restore LLMGateway.slnx -p:EnableMsixTooling=false
+dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false
+dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
+dotnet run --project src/LLMGateway.Server
+dotnet publish src/LLMGateway.App -c Release -r win-x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-0.10.8
+pwsh -File eng/Publish-App.ps1
 ```
 
-冒烟：启动后 `curl http://127.0.0.1:8317/` 应返回当前发布版本（版本号随发布递增；当前目标 0.10.0）；`/v1/models` 与 `/mcp` 无 Key 应 401。
+冒烟：隔离启动后 `GET /` 应返回当前版本；`/v1/models`、`/mcp` 无 Key 应返回 401。不要用开发探针直接触碰正在运行的 8317/3080，除非明确进行线上验收。
 
 ## 架构要点（改动前必读）
 
@@ -83,8 +92,11 @@ dotnet publish src/LLMGateway.App -c Release -r win-x64 `
 27. **本机沙箱里 dotnet 构建/测试的正确姿势**（2026-09-13 实测，省排查时间）：`dotnet build` 在 workspace-write 下可能**无任何输出直接 exit 1**（实为 MSBuild 复用节点/命名管道被沙箱拒），加 `MSBUILDDISABLENODEREUSE=1` + `DOTNET_CLI_USE_MSBUILD_SERVER=0` + `-m:1 -nodeReuse:false` 即可在隔离副本正常 restore/build；`dotnet test` 仍需 `danger-full-access`（testhost 与 vstest.console 建链被拒，报 "vstest.console 进程未能在 90 秒后连接到 testhost"）。**基线注意**：本机全套 212 项中恒有 13 项环境相关失败（CodexResponsesClient / CostCalculator / CompositeModelCost / ProviderQuota / OAuthCredentialRepository 等，与改动无关），判断是否引入回归必须与 `HEAD` 基线**逐条比对失败清单**，不能只看通过数。
 28. **端到端验证不必碰运行中的 8317**：`GatewayHost.CreateHost(listenUrl, IDataDirectoryProvider)` 支持注入独立端口 + 独立数据目录；再用 `sqlite3 <live>.db ".backup '<probe>/gateway.db'"` 复制一份含真实供应商配置的库（DPAPI 密钥同用户可解密），即可用新构建在 8399 等端口打真实上游做前后对比。注意：沙箱内该子进程出网 TLS 会被拦（日志 `SSL connection could not be established` → 网关侧 502 `upstream_request_failed`），需要 `danger-full-access`；且 `Start-Process` 起的进程会在该次 pwsh 调用结束时被回收，长驻验证要用受管后台作业（并在结束后 kill + 删除探针数据目录）。另：`src\LLMGateway.App\artifacts\` 是历史隔离发布的残留目录（已 gitignore），publish 会被当成内容带进输出，交付前需删除以免污染发布包。
 29. **DeepSeek 思考模式：工具循环必须回传 `reasoning_content`（网关已兜底）**（v0.10.2 实锤）：请求带 `tools` 时，工具循环里的每条 `assistant`（含 `tool_calls`）都必须把上一轮 `reasoning_content` 回传，否则 DeepSeek 直接 `400 The reasoning_content in the thinking mode must be passed back to the API.`；末尾是 `user` 消息时不强制。**分水岭**：DeepSeek 自己签发的 `tool_call id` 缺该字段仍可能 200（服务端有兜底缓存），但**外来 tool_call id（切换模型后残留的其它厂商工具调用）必然 400**，且 `reasoning_content: null` / 空 `reasoning_details: []` / assistant 完全没有 `content` 字段同样 400（空串反而被接受）。**网关侧已修**：`Server/DeepSeekThinkingReplay.cs` 在转发前补齐（缓存命中用真实推理，否则空串），直连与竞投路径都接入，主机判定默认 `api.deepseek.com` 及子域，`app_settings: Upstream.ThinkingReplayHosts` 可追加镜像主机。**排查手法**：先用最小形状在真上游二分（改一个字段重发），不要猜；每轮实验只动一个变量。**注意**：不经网关的直连客户端（DSH 内置 `deepseek-official`）网关管不到，需要客户端自己带该字段——DSH 侧三种改法见 `HANDOFF.md` v0.10.2 段落。
+30. **Codex OAuth 浏览器回调必须使用注册 URI**：授权 URL 的 `redirect_uri` 必须是 `http://localhost:1455/auth/callback`，1455 被占用时只允许回退到 `http://localhost:1457/auth/callback`；不得改回随机端口、`127.0.0.1` 主机或 `/oauth/callback/` 路径，否则 OpenAI 授权页会直接返回 `invalid_authorize_request`。token exchange 必须复用同一个 canonical redirect URI；本机监听仍只绑定 localhost/127.0.0.1 回环地址。
 
-## 当前状态（v0.10.2 已构建待部署；线上运行 0.10.0，2026-09-14）
+30. **不要直接启动 `bin\Release` 下的 WinUI apphost 作为交付程序**（2026-09-21 实测）：普通 `dotnet build` 输出的 `LLMGateway.exe` 默认 `SelfContained=false`，在未安装 .NET Desktop Runtime 的机器上会弹出“you must install .NET Desktop Runtime”；正式运行必须使用 `eng\Publish-App.ps1` 生成的 self-contained 目录，并确认目录包含 `coreclr.dll`、`hostfxr.dll`、`hostpolicy.dll`、`*.xbf` 和 `*.pri`。发布包验证通过后，启动发布目录的 `LLMGateway.exe`；不要以安装运行时代替修复错误发布路径。
+
+## 历史版本状态（部署状态需以实际端口版本为准）
 
 - ✅ v0.10.2：**DeepSeek 思考模式 reasoning_content 回传兼容**（详见陷阱 29）——新增 `DeepSeekThinkingReplay` / `DeepSeekReasoningCache`，直连与竞投路径转发前给「带 tool_calls 缺 reasoning_content」的 assistant 消息补齐（缓存命中用真实推理，否则空串）；`tests/LLMGateway.Tests/DeepSeekThinkingReplayTests.cs` 14 项；隔离实例打真实 DeepSeek A/B：旧构建 400 → 新构建 200。同一交付包含 v0.10.1 的能力门修复，**v0.10.1 交付目录已被 v0.10.2 取代**。
 - ✅ v0.10.1：**能力未知不再误拒请求**（详见陷阱 26）——`ChatCompletionProxy` 直连路径与 MCP `describe_image` 的能力门改为只拒绝显式 `Unsupported`，`Unknown` 放行交上游裁决；422 错误信息点名具体能力。新增 `tests/LLMGateway.Tests/ChatCompletionCapabilityGateTests.cs`（3 项，含真 Kestrel 端到端）；隔离实例打真实 DeepSeek 上游验证图片请求 422 → 200。交付包 staged 于 `artifacts/LLMGateway-App-0.10.1`（685 文件 / 3 xbf / 5 pri / `FileVersion 0.10.1.0`），同步默认 bin 后即生效（运行中进程锁 bin，需先退出托盘）。

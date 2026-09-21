@@ -8,30 +8,48 @@ namespace LLMGateway.Providers.Codex;
 public sealed class CodexResponsesClient
 {
     private readonly HttpClient _httpClient;
-    private readonly CodexCompatibilityProfile _profile;
+    private readonly ICodexConfigurationAccessor _configuration;
 
     public CodexResponsesClient(HttpClient httpClient, CodexCompatibilityProfile profile)
+        : this(httpClient, new FixedCodexConfigurationAccessor(CodexOAuthOptions.Unconfigured(), profile))
+    {
+    }
+
+    public CodexResponsesClient(HttpClient httpClient, ICodexConfigurationAccessor configuration)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _profile = profile ?? throw new ArgumentNullException(nameof(profile));
+        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     }
 
     public async Task<UpstreamResponse> SendAsync(
         string accessToken,
         string rawJson,
         bool streaming,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? chatGptAccountId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
+        var profile = _configuration.CompatibilityProfile;
+        if (!profile.Enabled)
+        {
+            throw new OAuthTokenException("codex_protocol_profile_unconfigured", "The Codex execution protocol profile is not configured.");
+        }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, _profile.ResponsesEndpoint)
+        using var request = new HttpRequestMessage(HttpMethod.Post, profile.ResponsesEndpoint)
         {
             Content = new StringContent(rawJson, Encoding.UTF8, "application/json")
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Headers.TryAddWithoutValidation("originator", _profile.Originator);
-        request.Headers.TryAddWithoutValidation("User-Agent", _profile.UserAgent);
+        request.Headers.TryAddWithoutValidation("originator", profile.Originator);
+        request.Headers.TryAddWithoutValidation("User-Agent", profile.UserAgent);
+        request.Headers.TryAddWithoutValidation("Version", profile.ClientVersion);
+        request.Headers.TryAddWithoutValidation("OpenAI-Beta", CodexOAuthDefaults.ResponsesBeta);
+        request.Headers.TryAddWithoutValidation("session_id", Guid.NewGuid().ToString("D"));
+        if (!string.IsNullOrWhiteSpace(chatGptAccountId))
+        {
+            request.Headers.TryAddWithoutValidation("ChatGPT-Account-Id", chatGptAccountId);
+        }
         if (streaming)
         {
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));

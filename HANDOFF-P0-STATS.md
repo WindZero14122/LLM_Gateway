@@ -1,4 +1,6 @@
-# P0 统计闭环 · 开发交接文档
+# [历史归档] P0 统计闭环 · 开发交接文档
+
+> 本文是 2026-08-10 的历史设计与执行记录，不代表当前实现、测试基线或交付状态。当前状态请以根目录 `HANDOFF.md`、`AGENTS.md`、`README.md` 和源码为准。
 
 更新时间：2026-08-10（**P0 已由 Agent 完成，本页为完成后的记录**）
 项目目录：`E:\07Code\LLM gateway`
@@ -28,7 +30,7 @@
 统计行至少应有（文档字段清单，已全部纳入下述 schema）：
 `RequestId / StartedAt / PublicModelId / Streaming / FinalStatus / ProviderId / ProviderModelId / UpstreamModelId / Winner / Cancelled / InputTokens / CachedReadTokens / CacheWriteTokens / OutputTokens / ReasoningTokens / TTFT / Duration / StatusCode / 四维价格快照 / CalculatedCost / Currency / CostSource`。
 
-## 2. 当前进度快照（重要：项目无 Git，以下改动已写入工作区但**未编译验证**）
+## 2. 历史进度快照（仅供追溯；项目当前已纳入 Git）
 
 已完成（已写入，未验证）：
 

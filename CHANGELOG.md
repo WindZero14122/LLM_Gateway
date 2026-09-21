@@ -1,6 +1,94 @@
 # Changelog
 
-版本号从 0.1 起步，每次更新递增（0.1 → 0.2 → 0.3 …）。对应 `src/LLMGateway.App` 与 `src/LLMGateway.Server` 的 csproj `Version`。
+版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
+
+## 0.10.8（修复 OAuth Responses 探针请求形状）
+
+### 修复
+
+- 修复 OAuth 模型测试文本、Reasoning 和 Tool Calling 探针仍发送 `stream:false`，导致 Codex Responses 返回 `Stream must be set to true`。
+- OAuth 基础测试统一按 Codex Responses 流式协议发送请求，并让执行器使用流式响应头读取 SSE 内容。
+- 移除 Codex Responses 当前不接受的 `max_output_tokens` 探针参数，避免流式测试返回 `Unsupported parameter: max_output_tokens`。
+- 新增请求形状回归断言，确保基础探针始终带 `stream:true` 且不携带 `max_output_tokens`。
+- 验证：`CodexOAuth*` 定向测试 **37/37 通过**；完整测试 **267 项，258 通过、9 项既有基线/环境失败**。
+- 版本按小修改规则从 `0.10.7` 提升为 `0.10.8`。
+
+## 0.10.7（修复 OAuth Responses 模型测试）
+
+### 修复
+
+- 修复 OAuth 模型测试向 Codex Responses 发送纯字符串 `input` 导致所有基础测试 HTTP 400 的问题。
+- 测试请求改为 Responses/Codex 要求的结构化消息：`input[]`、`content[]`、`type=input_text`，并显式设置 `store:false`。
+- 测试失败结果增加脱敏的上游错误码/消息摘要，便于区分请求格式、账号鉴权和额度问题。
+- OAuth 定向测试提升至 28/28 通过；完整测试 267 项中 258 通过、9 项既有基线/环境失败；v0.10.7 自包含包通过 685 文件、3 XBF、5 PRI 和运行时文件门禁；版本按小修改规则从 `0.10.6` 提升为 `0.10.7`。
+
+## 0.10.6（OAuth 模型测试）
+
+### 新增
+
+- OAuth 供应商详情页的单模型“测试”和“测试所有模型”改为通过网关后台安全调用 Codex Responses，不再弹出“OAuth 供应商暂不支持本地模型测试”。
+- 基础测试支持文本、流式、Reasoning 和 Tool Calling；高级测试项没有 Responses 等价探针时标记为“未判定”，不会伪造能力结论。
+- 新增 loopback + Local API Key 保护的 `POST /admin/oauth/codex/test`，OAuth access token 始终留在 Server，UI 只传模型标识和测试项并接收脱敏结果。
+- 新增 OAuth Responses 测试服务与 3 项服务测试，覆盖基础探针、SSE 结果、未判定高级项目和参数校验。
+- 验证：OAuth 定向测试 26/26 通过；完整测试 267 项，258 通过、9 个既有基线/环境失败；自包含发布包 `artifacts/LLMGateway-App-0.10.6` 通过 685 文件、3 XBF、5 PRI 与 .NET runtime 文件门禁。
+- 版本按小修改规则从 `0.10.5` 提升为 `0.10.6`。
+
+## 0.10.5（OAuth 供应商详情页模型管理）
+
+### 修复
+
+- OAuth 供应商列表卡片恢复点击进入供应商详情页的行为。
+- OAuth 模型获取、手动添加、启用/停用、编辑和删除统一在供应商详情页的模型区域完成；列表卡片只保留账号状态、登录、账号管理和移除入口。
+- 版本按小修改规则从 `0.10.4` 提升为 `0.10.5`。
+
+## 0.10.4（OAuth 模型目录兼容性修复）
+
+### 修复
+
+- 修复 OAuth 模型同步仍显示旧版“手动填写 Responses 模型 ID”逻辑的问题；新版本从本机网关管理端点获取 Codex 模型目录。
+- Codex OAuth/Responses 上游请求遵循系统默认代理，补齐 Codex/CPA 兼容请求头、账号 ID 回退和模型目录字段解析。
+- 版本按小修改规则从 `0.10.3` 提升为 `0.10.4`。
+
+## 0.10.3（搜索配额、隐私边界与可复现交付整理）
+
+### 修复
+
+- 修复一键 OpenAI 登录创建 OAuth 供应商时误调用空 API Key 加密器导致 `A provider API key cannot be empty`；OAuth 供应商现在真正不保存 API Key，普通 API Key 供应商仍强制使用 DPAPI 密文。
+- 修复浏览器 OAuth 使用随机 `127.0.0.1/.../oauth/callback/` 导致 OpenAI 返回 `invalid_authorize_request`；回调改为 Codex 注册的 `localhost:1455/auth/callback`，端口占用时回退 `1457`，授权和 token exchange 复用同一 URI。
+- OAuth/Codex 登录改为真正的一键浏览器流程：内置 OpenAI 官方授权地址、Codex client_id、scope 与 PKCE 附加参数；登录回调后从 ID token 解析账号身份并将 ChatGPT 账号 ID带入 Responses 请求，不再要求用户填写 OAuth 端点、client_id 或 User-info 端点。
+- 供应商页新增「GPT OAuth」入口；OAuth 供应商改为专用本机账号卡片，只展示账号/授权状态并提供登录、重新登录、启用/停用和移除，不再套用 API Key 供应商的 Base URL、API Key 和连接测试表单。原 OAuth 参数编辑器降为「高级 OAuth 覆盖（可选）」，仍支持开发/协议迁移场景。
+- GPT OAuth 卡片新增「获取模型」：网关通过已登录 OAuth 凭据访问 Codex 模型目录，UI 复用现有模型导入与去重流程，不让桌面端接触 access token。
+- 修复 OAuth 模型目录在需要代理的网络环境下无法连接的问题；请求遵循系统默认代理，补齐 Codex/CPA 兼容请求头，并兼容账号 ID 回退与更多模型目录字段。
+- 搜索 Provider 的 `RequestsPerMinute` 从仅存配置改为线程安全的一分钟滑动窗口预占；请求成功、失败和熔断状态通过现有配置仓储旁路持久化，重启后不再回退到旧额度。
+- Search Race 只有拿到非空有效结果才获胜；快速空结果会继续等待其他候选，全部为空时才返回空响应。
+- DSH `/v1/search/messages` 的 `max_uses` 改为 Provider 尝试数提示，不再错误地覆盖 `SearchQuery.MaxResults`。
+- 搜索 HTTP/MCP 错误响应和各搜索适配器不再回传上游完整正文、URL 或内部异常消息。
+- Race 路径补齐 DeepSeek reasoning 读取与缓存；流式赢家完成转发后才写入缓存，避免输家污染；缓存 key 消除分隔符碰撞，普通 assistant 的空 `reasoning_details` 保持原形状。
+- 流式 Race 赢家在发布给等待方前完成 reasoning 状态初始化，消除偶发漏采集/漏缓存；搜索配额快照改为原子刷新，不再覆盖并发成功/失败计数。
+- MCP `describe_image` 诊断日志不再落盘 data URL/base64、prompt、本地绝对路径、远程主机或模型输出片段；媒体输入改为解码前长度检查和有界流式读取；Responses usage 落账失败改为可观测 warning，但不影响 API 响应。
+
+### 工程整理
+
+- 产品版本集中到 `Directory.Build.props`，当前为 `0.10.3`；同步 App/Server、app.manifest、Package.appxmanifest 和 API 元数据。
+- 新增 `global.json`、`eng/Publish-App.ps1`、`eng/Validate-Project.ps1`，固定 SDK、win-x64 self-contained 发布参数和 XBF/PRI/旧入口/嵌套产物门禁；发布脚本只允许清理 `artifacts` 的子目录。
+- EF Core SQLite 升级到 10.0.12，实际解析 SQLitePCLRaw 2.1.12，移除 2.1.11 的 `NU1903` 高危依赖警告。
+- README、AGENTS、HANDOFF 和 P0 统计文档已区分当前状态与历史记录。
+- OAuth Provider 第二阶段：新增 Codex Device Code 登录管理端点（Local API Key、loopback 限制、状态查询、取消和事务 TTL 清理）；WinUI 添加「OpenAI 账号（Codex OAuth）」供应商类型、设备码登录对话框和轮询反馈。OAuth 供应商不再要求伪造 API Key 或 Base URL。
+- OAuth Provider 第三阶段：新增 `CodexOAuthRuntimeConfiguration`，让 `app_settings` 覆盖启动配置并在既有 reload 信号下热更新 OAuth/Responses 客户端；WinUI 设置页保留高级 HTTPS 端点、client_id、协议参数校验与 DPAPI client_secret 保存/清除流程。
+- OAuth 管理边界补强：新增 loopback + Local API Key 保护的脱敏配置状态接口；设备码启动将未配置、上游不可达等可预期故障映射为稳定 OAuth 错误码，避免 UI 只能看到未分类 500。
+- OAuth 浏览器登录主路径：新增浏览器授权码 + PKCE 登录会话及 `/admin/oauth/codex/browser/start`、状态查询、取消接口；WinUI 登录按钮默认跳转系统浏览器到授权页，回调完成后自动轮询并加密保存账号，设备码保留为对话框内的备用入口。未读取浏览器 Cookie 或 Codex 凭据文件。
+
+### 验证
+
+- 审查修复定向回归：50/50 通过。
+- 完整测试：234 项中 220 通过、14 项既有基线失败；失败集中在 Cost/ProviderQuota/Codex/OAuth，清单与本轮修复前一致，未出现本轮搜索、DeepSeek、MCP 识图或发布安全回归。
+- Release 非增量 build：0 错误；`NU1903` 已消失，仍有既有 WinUI `CS9113`/`WMC1506` 警告。
+- 本轮回归：OAuth 相关定向测试 **30/30 通过**；完整测试 **246 项，237 通过、9 项基线/环境失败**，未进行真实厂商登录或生产额度验收。
+- 增量验证：OAuth 配置热重载、脱敏状态和错误边界新增 2 项定向测试，OAuth 相关定向组 **35/35 通过**；完整测试 **251 项，242 通过、9 项既有基线/环境失败**，失败清单与此前基线一致。WinUI 隔离编译 0 错误、3 个既有警告；未进行真实厂商登录或生产额度验收。
+- 本轮浏览器 OAuth 变更：OAuth 登录服务/管理端点定向测试 **10/10 通过**；完整测试 **254 项，245 通过、9 项既有基线/环境失败**，未新增失败；WinUI 隔离编译 0 错误、3 个既有警告。当前未进行真实浏览器回调、生产账号登录或额度验收。
+- 本轮一键 OpenAI/Codex OAuth 变更：OAuth/Responses/TokenCoordinator 定向测试 **35/35 通过**；完整测试 **256 项，247 通过、9 项既有基线/环境失败**，失败清单与此前基线一致；自包含发布包 `artifacts/LLMGateway-App-0.10.3-oauth` 通过 685 文件、3 XBF、5 PRI 和运行时文件门禁。当前未进行真实浏览器回调、生产账号登录或额度验收。
+- 本轮 OAuth 回调兼容修复：授权 URL/回调监听/测试已对齐 Codex 注册 URI；完整测试 **257 项，248 通过、9 项既有基线/环境失败**，新增协议测试通过，唯一 OAuth 失败仍是当前环境的 HttpListener 句柄限制；尚未进行真实浏览器回调、生产账号登录或额度验收。
+
 
 ## 0.10.2（DeepSeek 思考模式 reasoning_content 回传兼容）
 

@@ -27,9 +27,13 @@ public static class AnthropicSearchCompatibility
             throw new ArgumentException("Unable to extract a non-empty search query.", nameof(request));
         }
 
-        var maxResults = ExtractMaxUses(request);
+        var maxProviderAttempts = ExtractMaxUses(request);
         var searchDepth = ExtractSearchDepth(request);
-        return new SearchQuery(query, maxResults, searchDepth);
+        return new SearchQuery(
+            Query: query,
+            MaxResults: 5,
+            SearchDepth: searchDepth,
+            MaxProviderAttempts: maxProviderAttempts);
     }
 
     /// <summary>

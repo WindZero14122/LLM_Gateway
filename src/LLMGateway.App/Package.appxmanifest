@@ -11,12 +11,12 @@
   <Identity
     Name="832414AF-CF85-4425-98B3-EB8D51BBE89E"
     Publisher="CN=AppPublisher"
-    Version="1.0.0.0" />
+    Version="0.10.8.0" />
 
   <mp:PhoneIdentity PhoneProductId="832414AF-CF85-4425-98B3-EB8D51BBE89E" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
   <Properties>
-    <DisplayName>LLMGateway.App</DisplayName>
+    <DisplayName>LLM Gateway</DisplayName>
     <PublisherDisplayName>AppPublisher</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -35,8 +35,8 @@
       Executable="$targetnametoken$.exe"
       EntryPoint="$targetentrypoint$">
       <uap:VisualElements
-        DisplayName="LLMGateway.App"
-        Description="LLMGateway.App"
+        DisplayName="LLM Gateway"
+        Description="本地 LLM 供应商聚合与 OpenAI 兼容 API 网关"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

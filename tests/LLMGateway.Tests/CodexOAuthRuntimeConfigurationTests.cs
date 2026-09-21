@@ -1,0 +1,190 @@
+using System.Net;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers.Codex;
+using LLMGateway.Server.OAuth;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace LLMGateway.Tests;
+
+public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
+{
+    private readonly string _temporaryRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task Persisted_settings_override_static_configuration_and_decrypt_client_secret()
+    {
+        var protector = new TestSecretProtector();
+        var repository = await CreateRepositoryAsync();
+        var configuration = BuildConfiguration(clientId: "static-client", authorizationHost: "static-auth.example");
+        var runtime = CreateRuntime(configuration, repository, protector);
+
+        await runtime.ReloadAsync();
+
+        Assert.True(runtime.IsOAuthConfigured);
+        Assert.Equal("static-client", runtime.OAuthOptions.ClientId);
+        Assert.Equal(new Uri("https://static-auth.example/authorize"), runtime.OAuthOptions.AuthorizationEndpoint);
+        Assert.Equal("static-secret", runtime.OAuthOptions.ClientSecret);
+
+        await repository.SetAppSettingAsync(
+            CodexOAuthSettingKeys.AuthorizationEndpoint,
+            "https://persisted-auth.example/authorize");
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientId, "persisted-client");
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientSecret, protector.Protect("persisted-secret"));
+        await runtime.ReloadAsync();
+
+        Assert.Equal("persisted-client", runtime.OAuthOptions.ClientId);
+        Assert.Equal(new Uri("https://persisted-auth.example/authorize"), runtime.OAuthOptions.AuthorizationEndpoint);
+        Assert.Equal("persisted-secret", runtime.OAuthOptions.ClientSecret);
+    }
+
+    [Fact]
+    public async Task Plaintext_persisted_client_secret_is_not_used()
+    {
+        var repository = await CreateRepositoryAsync();
+        var runtime = CreateRuntime(
+            BuildConfiguration(clientId: "client", authorizationHost: "auth.example"),
+            repository,
+            new TestSecretProtector());
+
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientSecret, "plaintext-secret");
+        await runtime.ReloadAsync();
+
+        Assert.True(runtime.IsOAuthConfigured);
+        Assert.Null(runtime.OAuthOptions.ClientSecret);
+    }
+
+    [Fact]
+    public async Task Built_in_mode_ignores_legacy_manual_overrides_until_advanced_mode_is_enabled()
+    {
+        var repository = await CreateRepositoryAsync();
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientId, "legacy-client");
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.AuthorizationEndpoint, "https://legacy.example/authorize");
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ResponsesEndpoint, "https://legacy.example/responses");
+
+        var runtime = CreateRuntime(new ConfigurationBuilder().Build(), repository, new TestSecretProtector());
+        await runtime.ReloadAsync();
+
+        Assert.True(runtime.IsOAuthConfigured);
+        Assert.Equal(CodexOAuthDefaults.ClientId, runtime.OAuthOptions.ClientId);
+        Assert.Equal(CodexOAuthDefaults.AuthorizationEndpoint, runtime.OAuthOptions.AuthorizationEndpoint);
+        Assert.Equal(CodexOAuthDefaults.ResponsesEndpoint, runtime.CompatibilityProfile.ResponsesEndpoint);
+    }
+
+    [Fact]
+    public async Task Dynamic_clients_read_the_new_snapshot_after_reload()
+    {
+        var protector = new TestSecretProtector();
+        var repository = await CreateRepositoryAsync();
+        var runtime = CreateRuntime(
+            BuildConfiguration(clientId: "first-client", authorizationHost: "first-auth.example"),
+            repository,
+            protector);
+        await runtime.ReloadAsync();
+
+        var oauthClient = new CodexOAuthClient(new HttpClient(), runtime);
+        var first = oauthClient.BuildAuthorizationUri("state", "challenge", new Uri("http://127.0.0.1:1455/callback"));
+        Assert.Contains("first-client", first.Query, StringComparison.Ordinal);
+        Assert.Contains("first-auth.example", first.Host, StringComparison.Ordinal);
+
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientId, "second-client");
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.AuthorizationEndpoint, "https://second-auth.example/authorize");
+        await runtime.ReloadAsync();
+
+        var second = oauthClient.BuildAuthorizationUri("state", "challenge", new Uri("http://127.0.0.1:1455/callback"));
+        Assert.Contains("second-client", second.Query, StringComparison.Ordinal);
+        Assert.Contains("second-auth.example", second.Host, StringComparison.Ordinal);
+
+        var handler = new CapturingHandler();
+        var responsesClient = new CodexResponsesClient(new HttpClient(handler), runtime);
+        await using (await responsesClient.SendAsync("access-token", "{}", streaming: false)) { }
+        Assert.Equal("https://codex.example/responses", handler.LastRequestUri?.ToString());
+        Assert.Equal("llm-gateway-test", handler.LastOriginator);
+
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ResponsesEndpoint, "https://second-codex.example/responses");
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.Originator, "second-originator");
+        await runtime.ReloadAsync();
+
+        await using (await responsesClient.SendAsync("access-token", "{}", streaming: false)) { }
+        Assert.Equal("https://second-codex.example/responses", handler.LastRequestUri?.ToString());
+        Assert.Equal("second-originator", handler.LastOriginator);
+    }
+
+    private async Task<SqliteGatewayConfigurationRepository> CreateRepositoryAsync()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        return repository;
+    }
+
+    private static CodexOAuthRuntimeConfiguration CreateRuntime(
+        IConfiguration configuration,
+        IStoredGatewayConfigurationRepository repository,
+        IReversibleSecretProtector protector)
+        => new(configuration, repository, protector, NullLogger<CodexOAuthRuntimeConfiguration>.Instance);
+
+    private static IConfiguration BuildConfiguration(string clientId, string authorizationHost)
+        => new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+             {
+                ["OAuth:Codex:UseBuiltInDefaults"] = "false",
+                ["OAuth:Codex:AuthorizationEndpoint"] = $"https://{authorizationHost}/authorize",
+                ["OAuth:Codex:TokenEndpoint"] = "https://token.example/token",
+                ["OAuth:Codex:ClientId"] = clientId,
+                ["OAuth:Codex:ClientSecret"] = "static-secret",
+                ["OAuth:Codex:UserInfoEndpoint"] = "https://identity.example/userinfo",
+                ["OAuth:Codex:DeviceAuthorizationEndpoint"] = "https://auth.example/device",
+                ["OAuth:Codex:Scope"] = "openid offline_access",
+                ["OAuth:Codex:ResponsesEndpoint"] = "https://codex.example/responses",
+                ["OAuth:Codex:Originator"] = "llm-gateway-test",
+                ["OAuth:Codex:UserAgent"] = "LLMGateway-Test/1.0",
+                ["OAuth:Codex:ProtocolRevision"] = "2",
+                ["OAuth:Codex:ProtocolProfileId"] = "test-profile"
+            })
+            .Build();
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_temporaryRoot, recursive: true);
+        }
+        catch
+        {
+            // Test cleanup failure must not hide the assertion result.
+        }
+    }
+
+    private sealed class TestSecretProtector : IReversibleSecretProtector
+    {
+        public string Protect(string plaintext) => "protected:" + plaintext;
+
+        public string Unprotect(string protectedValue)
+        {
+            if (!protectedValue.StartsWith("protected:", StringComparison.Ordinal))
+            {
+                throw new FormatException("The test secret is not protected.");
+            }
+
+            return protectedValue["protected:".Length..];
+        }
+    }
+
+    private sealed class CapturingHandler : HttpMessageHandler
+    {
+        public Uri? LastRequestUri { get; private set; }
+
+        public string? LastOriginator { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            LastRequestUri = request.RequestUri;
+            LastOriginator = request.Headers.TryGetValues("originator", out var values) ? values.SingleOrDefault() : null;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            });
+        }
+    }
+}

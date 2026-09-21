@@ -14,7 +14,7 @@ public sealed record Provider
     /// <summary>Implementation family used to execute requests for this provider.</summary>
     public ProviderKind Kind { get; }
 
-    /// <summary>Absolute endpoint used by the provider adapter.</summary>
+    /// <summary>Absolute endpoint used by API-key providers; OAuth-backed providers may leave it empty.</summary>
     public string BaseUrl { get; }
 
     public string Endpoint => BaseUrl;
@@ -37,8 +37,15 @@ public sealed record Provider
         Id = DomainGuard.Required(id, nameof(id));
         Name = DomainGuard.Required(name, nameof(name));
         Kind = Enum.IsDefined(kind) ? kind : throw new ArgumentOutOfRangeException(nameof(kind));
-        BaseUrl = DomainGuard.OptionalUri(baseUrl, nameof(baseUrl))?.ToString()
-            ?? throw new ArgumentException("A provider endpoint is required.", nameof(baseUrl));
+        if (string.IsNullOrWhiteSpace(baseUrl) && kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth)
+        {
+            BaseUrl = string.Empty;
+        }
+        else
+        {
+            BaseUrl = DomainGuard.OptionalUri(baseUrl, nameof(baseUrl))?.ToString()
+                ?? throw new ArgumentException("A provider endpoint is required.", nameof(baseUrl));
+        }
         IsEnabled = isEnabled;
         TestConcurrency = testConcurrency is >= 1 and <= 128 ? testConcurrency : throw new ArgumentOutOfRangeException(nameof(testConcurrency));
         TimeoutSeconds = timeoutSeconds is > 0 ? timeoutSeconds : null;
@@ -54,7 +61,10 @@ public sealed record Provider
     {
     }
 
-    public Uri EndpointUri => new(BaseUrl, UriKind.Absolute);
+    public Uri EndpointUri
+        => string.IsNullOrWhiteSpace(BaseUrl)
+            ? throw new InvalidOperationException("This OAuth-backed provider does not expose an API-key endpoint.")
+            : new Uri(BaseUrl, UriKind.Absolute);
 }
 
 /// <summary>Optional per-million-token pricing for a provider model. Null price means unknown.</summary>

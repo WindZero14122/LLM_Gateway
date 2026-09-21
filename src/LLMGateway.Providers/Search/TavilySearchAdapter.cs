@@ -62,7 +62,7 @@ public sealed class TavilySearchAdapter(
 
         if (!response.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"Tavily search upstream returned HTTP {(int)response.StatusCode}: {body}", null, response.StatusCode);
+            throw new HttpRequestException($"Tavily search upstream returned HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         }
 
         var results = new List<SearchResultItem>();

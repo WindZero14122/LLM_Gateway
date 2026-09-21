@@ -142,6 +142,18 @@ public sealed class DeepSeekThinkingReplayTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Apply_preserves_empty_reasoning_details_on_assistant_without_replay()
+    {
+        const string body = """
+            {"messages":[{"role":"assistant","content":"hello","reasoning_details":[]}]}
+            """;
+
+        using var document = JsonDocument.Parse(DeepSeekThinkingReplay.Apply(body));
+        Assert.True(document.RootElement.GetProperty("messages")[0].TryGetProperty("reasoning_details", out var details));
+        Assert.Equal(JsonValueKind.Array, details.ValueKind);
+    }
+
+    [Fact]
     public void NeedsReplay_is_false_when_reasoning_content_is_already_a_string()
     {
         const string body = """
@@ -173,6 +185,17 @@ public sealed class DeepSeekThinkingReplayTests : IAsyncLifetime
         Assert.Equal("THINK", cache.TryGetReasoning("p1", "c2"));
         Assert.Null(cache.TryGetReasoning("p2", "c1"));
         Assert.Null(cache.TryGetReasoning("p1", "unknown"));
+    }
+
+    [Fact]
+    public void ReasoningCache_does_not_collide_when_parts_contain_separator_like_text()
+    {
+        var cache = new DeepSeekReasoningCache();
+        cache.Remember("a|b", ["c"], "first");
+        cache.Remember("a", ["b|c"], "second");
+
+        Assert.Equal("first", cache.TryGetReasoning("a|b", "c"));
+        Assert.Equal("second", cache.TryGetReasoning("a", "b|c"));
     }
 
     [Fact]

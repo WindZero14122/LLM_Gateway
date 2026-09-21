@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using LLMGateway.Core;
 
 namespace LLMGateway.Server.OAuth;
@@ -7,6 +8,7 @@ namespace LLMGateway.Server.OAuth;
 public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
 {
     private static readonly TimeSpan RefreshWindow = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan TransientFailureCooldown = TimeSpan.FromSeconds(30);
     private readonly IOAuthCredentialRepository _repository;
     private readonly IOAuthTokenProtector _protector;
     private readonly IReadOnlyDictionary<OAuthProviderKind, IOAuthProvider> _providers;
@@ -35,7 +37,11 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
             ?? throw new OAuthTokenException("oauth_credential_missing", "The OAuth credential is not configured.");
         if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId))
         {
-            return new OAuthAccessTokenLease(accountId, _protector.Unprotect(credential.ProtectedAccessToken), credential.ExpiresAtUtc);
+            return new OAuthAccessTokenLease(
+                accountId,
+                _protector.Unprotect(credential.ProtectedAccessToken),
+                credential.ExpiresAtUtc,
+                ReadChatGptAccountId(account.MetadataJson));
         }
 
         var gate = _locks.GetOrAdd(accountId, static _ => new SemaphoreSlim(1, 1));
@@ -49,7 +55,11 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                 ?? throw new OAuthTokenException("oauth_credential_missing", "The OAuth credential is not configured.");
             if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId))
             {
-                return new OAuthAccessTokenLease(accountId, _protector.Unprotect(credential.ProtectedAccessToken), credential.ExpiresAtUtc);
+                return new OAuthAccessTokenLease(
+                    accountId,
+                    _protector.Unprotect(credential.ProtectedAccessToken),
+                    credential.ExpiresAtUtc,
+                    ReadChatGptAccountId(account.MetadataJson));
             }
 
             if (string.IsNullOrWhiteSpace(credential.ProtectedRefreshToken))
@@ -81,14 +91,21 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                 await _repository.UpdateCredentialAsync(next, credential.Revision, cancellationToken).ConfigureAwait(false);
                 _forceRefresh.TryRemove(accountId, out _);
                 await _repository.UpdateAccountStateAsync(accountId, OAuthAccountState.Ready, cancellationToken: cancellationToken).ConfigureAwait(false);
-                return new OAuthAccessTokenLease(accountId, _protector.Unprotect(next.ProtectedAccessToken), next.ExpiresAtUtc);
+                return new OAuthAccessTokenLease(
+                    accountId,
+                    _protector.Unprotect(next.ProtectedAccessToken),
+                    next.ExpiresAtUtc,
+                    ReadChatGptAccountId(account.MetadataJson));
             }
             catch (OAuthTokenException exception)
             {
                 var state = exception.Code is "invalid_grant" or "oauth_refresh_token_rejected"
                     ? OAuthAccountState.LoginRequired
                     : OAuthAccountState.TemporarilyUnavailable;
-                await _repository.UpdateAccountStateAsync(accountId, state, exception.Code, cancellationToken: cancellationToken).ConfigureAwait(false);
+                DateTimeOffset? cooldownUntilUtc = state == OAuthAccountState.TemporarilyUnavailable
+                    ? DateTimeOffset.UtcNow.Add(TransientFailureCooldown)
+                    : null;
+                await _repository.UpdateAccountStateAsync(accountId, state, exception.Code, cooldownUntilUtc, cancellationToken).ConfigureAwait(false);
                 throw;
             }
         }
@@ -113,7 +130,10 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
             OAuthInvalidationReason.ProviderUnavailable or OAuthInvalidationReason.RefreshFailed => OAuthAccountState.TemporarilyUnavailable,
             _ => OAuthAccountState.Expiring
         };
-        return _repository.UpdateAccountStateAsync(accountId, state, reason.ToString(), cancellationToken: cancellationToken);
+        DateTimeOffset? cooldownUntilUtc = state == OAuthAccountState.TemporarilyUnavailable
+            ? DateTimeOffset.UtcNow.Add(TransientFailureCooldown)
+            : null;
+        return _repository.UpdateAccountStateAsync(accountId, state, reason.ToString(), cooldownUntilUtc, cancellationToken);
     }
 
     private static bool NeedsRefresh(DateTimeOffset expiresAtUtc)
@@ -140,6 +160,28 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
         // provider adapters can add a typed bootstrap layer without exposing tokens.
         return new Dictionary<string, string>(StringComparer.Ordinal);
     }
+
+    private static string? ReadChatGptAccountId(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.TryGetProperty("chatgptAccountId", out var value) &&
+                   value.ValueKind == JsonValueKind.String &&
+                   !string.IsNullOrWhiteSpace(value.GetString())
+                ? value.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 }
 
 public interface IOAuthTokenCoordinator
@@ -148,5 +190,8 @@ public interface IOAuthTokenCoordinator
     Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default);
 }
 
-public sealed record OAuthAccessTokenLease(string AccountId, string AccessToken, DateTimeOffset ExpiresAtUtc);
-
+public sealed record OAuthAccessTokenLease(
+    string AccountId,
+    string AccessToken,
+    DateTimeOffset ExpiresAtUtc,
+    string? ChatGptAccountId = null);

@@ -73,6 +73,11 @@ public static class MediaInput
             throw new ArgumentException("unsupported_media_type");
         }
 
+        if (IsBase64PayloadTooLarge(payload.Length, MaxImageBytes))
+        {
+            throw new ArgumentException("image_too_large");
+        }
+
         byte[] bytes;
         try
         {
@@ -114,11 +119,8 @@ public static class MediaInput
             throw new ArgumentException("unsupported_media_type");
         }
 
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        if (bytes.Length > MaxImageBytes)
-        {
-            throw new ArgumentException("image_too_large");
-        }
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        var bytes = await ReadAtMostAsync(stream, MaxImageBytes, cancellationToken).ConfigureAwait(false);
 
         return (mime, bytes);
     }
@@ -145,7 +147,55 @@ public static class MediaInput
         }
 
         var bytes = await File.ReadAllBytesAsync(image, cancellationToken).ConfigureAwait(false);
+        if (bytes.Length > MaxImageBytes)
+        {
+            throw new ArgumentException("image_too_large");
+        }
+
         return (MimeFromExtension(extension), bytes);
+    }
+
+    internal static bool IsBase64PayloadTooLarge(int payloadLength, long maxBytes)
+    {
+        if (payloadLength < 0 || maxBytes < 0)
+        {
+            return true;
+        }
+
+        var maximumEncodedLength = checked(((maxBytes + 2) / 3) * 4);
+        return payloadLength > maximumEncodedLength;
+    }
+
+    internal static async Task<byte[]> ReadAtMostAsync(
+        Stream source,
+        long maxBytes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (maxBytes < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        }
+
+        using var output = new MemoryStream((int)Math.Min(maxBytes, 64 * 1024L));
+        var buffer = new byte[64 * 1024];
+        long total = 0;
+        while (true)
+        {
+            var read = await source.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return output.ToArray();
+            }
+
+            total = checked(total + read);
+            if (total > maxBytes)
+            {
+                throw new ArgumentException("image_too_large");
+            }
+
+            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static string MimeFromExtension(string extension) => extension.ToLowerInvariant() switch

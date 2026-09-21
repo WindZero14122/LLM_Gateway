@@ -119,6 +119,14 @@ public sealed class RaceExecutionService(
             }
             else
             {
+                if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
+                {
+                    _deepSeekReasoningCache.Remember(
+                        winner.Candidate.Provider.Id,
+                        winner.ReasoningToolCallIds,
+                        winner.ReasoningText.ToString());
+                }
+
                 context.Response.StatusCode = StatusCodes.Status200OK;
                 context.Response.ContentType = "application/json";
                 await context.Response.WriteAsync(winner.CompletedBody!, context.RequestAborted).ConfigureAwait(false);
@@ -412,6 +420,8 @@ public sealed class RaceExecutionService(
             }
 
             session.Outcome.StatusCode = StatusCodes.Status200OK;
+            var reasoningEnabled = _runtimeConfiguration is { } runtimeConfiguration &&
+                                    DeepSeekThinkingReplay.IsDeepSeekHost(session.Candidate.Provider.BaseUrl, runtimeConfiguration.ThinkingReplayHosts);
             if (!isStreaming)
             {
                 var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, requestCancellationToken).ConfigureAwait(false);
@@ -419,7 +429,15 @@ public sealed class RaceExecutionService(
                 if (_meaningfulOutputDetector.Detect(body, OutputFormat.Json).IsMeaningful)
                 {
                     session.Outcome.TimeToFirstMeaningfulOutputMilliseconds = session.Stopwatch.ElapsedMilliseconds;
-                    winnerSource.TrySetResult(RaceWinner.ForComplete(session.Candidate, body, session.Outcome, session.Stopwatch));
+                    var completeWinner = RaceWinner.ForComplete(session.Candidate, body, session.Outcome, session.Stopwatch);
+                    if (reasoningEnabled)
+                    {
+                        completeWinner.ReasoningText = new StringBuilder();
+                        completeWinner.ReasoningToolCallIds = [];
+                        DeepSeekReasoningReader.ReadMessage(body, completeWinner.ReasoningText, completeWinner.ReasoningToolCallIds);
+                    }
+
+                    winnerSource.TrySetResult(completeWinner);
                 }
 
                 return;
@@ -428,10 +446,17 @@ public sealed class RaceExecutionService(
             var stream = await response.OpenStreamAsync(requestCancellationToken).ConfigureAwait(false);
             enumerator = ServerSentEvents.ReadAsync(stream, requestCancellationToken).GetAsyncEnumerator(requestCancellationToken);
             var buffered = new List<ServerSentEvent>();
+            var reasoningText = reasoningEnabled ? new StringBuilder() : null;
+            var reasoningToolCallIds = reasoningEnabled ? new List<string>() : null;
             while (await enumerator.MoveNextAsync().ConfigureAwait(false))
             {
                 var @event = enumerator.Current;
                 buffered.Add(@event);
+                if (reasoningText is not null && reasoningToolCallIds is not null)
+                {
+                    DeepSeekReasoningReader.ReadChunk(@event.Data, reasoningText, reasoningToolCallIds);
+                }
+
                 var candidateTokens = OpenAiUsageParser.Parse(@event.Data);
                 if (HasUsage(candidateTokens))
                 {
@@ -445,6 +470,14 @@ public sealed class RaceExecutionService(
 
                 session.Outcome.TimeToFirstMeaningfulOutputMilliseconds ??= session.Stopwatch.ElapsedMilliseconds;
                 var winner = RaceWinner.ForStream(session.Candidate, response, enumerator, buffered, session.Outcome, session.Stopwatch);
+                if (reasoningText is not null && reasoningToolCallIds is not null)
+                {
+                    // Fully initialize the winner before publishing it through the
+                    // TaskCompletionSource. Writes after TrySetResult are racy.
+                    winner.ReasoningText = reasoningText;
+                    winner.ReasoningToolCallIds = reasoningToolCallIds;
+                }
+
                 if (winnerSource.TrySetResult(winner))
                 {
                     response = null;
@@ -524,6 +557,11 @@ public sealed class RaceExecutionService(
         while (await enumerator.MoveNextAsync().ConfigureAwait(false))
         {
             var @event = enumerator.Current;
+            if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
+            {
+                DeepSeekReasoningReader.ReadChunk(@event.Data, winner.ReasoningText, winner.ReasoningToolCallIds);
+            }
+
             var candidateTokens = OpenAiUsageParser.Parse(@event.Data);
             if (HasUsage(candidateTokens))
             {
@@ -532,6 +570,14 @@ public sealed class RaceExecutionService(
 
             AppendBodyLog(bodyLog, @event);
             await WriteEventAsync(writer, @event, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
+        {
+            _deepSeekReasoningCache.Remember(
+                winner.Candidate.Provider.Id,
+                winner.ReasoningToolCallIds,
+                winner.ReasoningText.ToString());
         }
 
         return bodyLog.ToString();
@@ -662,6 +708,10 @@ public sealed class RaceExecutionService(
         public CandidateOutcome Outcome { get; }
 
         public Stopwatch Stopwatch { get; }
+
+        public StringBuilder? ReasoningText { get; set; }
+
+        public List<string>? ReasoningToolCallIds { get; set; }
 
         public static RaceWinner ForComplete(PreparedCandidate candidate, string body, CandidateOutcome outcome, Stopwatch stopwatch)
             => new(candidate, false, body, null, null, null, outcome, stopwatch);

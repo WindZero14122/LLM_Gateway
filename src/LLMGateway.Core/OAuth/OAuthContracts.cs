@@ -43,7 +43,8 @@ public sealed record OAuthTokenSet(
 public sealed record OAuthIdentity(
     string SubjectId,
     string? Email,
-    string? DisplayName)
+    string? DisplayName,
+    string? AccountId = null)
 {
     public string EffectiveDisplayName =>
         string.IsNullOrWhiteSpace(DisplayName)
@@ -83,7 +84,9 @@ public sealed record OAuthAccount(
     /// <summary>Enforces the single source of truth for user-disabled accounts.</summary>
     public bool IsUsable(DateTimeOffset nowUtc)
         => Enabled &&
-           State is OAuthAccountState.Ready or OAuthAccountState.Expiring &&
+           (State is OAuthAccountState.Ready or OAuthAccountState.Expiring ||
+            State == OAuthAccountState.TemporarilyUnavailable &&
+            CooldownUntilUtc is not null && CooldownUntilUtc <= nowUtc) &&
            (CooldownUntilUtc is null || CooldownUntilUtc <= nowUtc);
 }
 
@@ -146,6 +149,13 @@ public sealed record OAuthLoginStartResult(
     Uri RedirectUri,
     DateTimeOffset ExpiresAtUtc,
     bool RequiresManualCallback);
+
+/// <summary>Non-secret instructions shown to a user during a device-code login.</summary>
+public sealed record OAuthDeviceCodeLoginInstructions(
+    string TransactionId,
+    Uri VerificationUri,
+    string UserCode,
+    DateTimeOffset ExpiresAtUtc);
 
 public sealed record OAuthCallback(
     string TransactionId,

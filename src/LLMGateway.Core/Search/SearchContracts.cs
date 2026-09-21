@@ -13,7 +13,10 @@ public sealed record SearchQuery(
     [property: JsonPropertyName("include_raw_content")] bool IncludeRawContent = false,
     [property: JsonPropertyName("include_images")] bool IncludeImages = false,
     [property: JsonPropertyName("include_domains")] IReadOnlyList<string>? IncludeDomains = null,
-    [property: JsonPropertyName("exclude_domains")] IReadOnlyList<string>? ExcludeDomains = null);
+    [property: JsonPropertyName("exclude_domains")] IReadOnlyList<string>? ExcludeDomains = null,
+    // Internal scheduling hint used by the Anthropic/DSH compatibility adapter;
+    // it must never be confused with the number of returned search results.
+    [property: JsonIgnore] int? MaxProviderAttempts = null);
 
 /// <summary>
 /// 单条搜索结果项。

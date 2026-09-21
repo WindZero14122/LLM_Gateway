@@ -26,9 +26,10 @@ public sealed class CodexOAuthProvider : IOAuthProvider
     public Task<OAuthLoginStartResult> StartLoginAsync(OAuthLoginOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
+        EnsureConfigured();
         if (options.PreferDeviceCode)
         {
-            throw new OAuthTokenException("codex_device_code_not_implemented", "Codex device-code login is not enabled in this slice.");
+            throw new OAuthTokenException("codex_device_code_use_dedicated_flow", "Codex device-code login must use the dedicated device-code flow.");
         }
         if (string.IsNullOrWhiteSpace(options.CodeVerifier))
         {
@@ -72,22 +73,58 @@ public sealed class CodexOAuthProvider : IOAuthProvider
         }
 
         var tokens = await _client.ExchangeCodeAsync(callback.Code, transaction.CodeVerifier, transaction.RedirectUri, cancellationToken).ConfigureAwait(false);
-        var identity = await _client.GetIdentityAsync(tokens.AccessToken, cancellationToken).ConfigureAwait(false);
+        var identity = await _client.GetIdentityAsync(tokens, cancellationToken).ConfigureAwait(false);
         return new OAuthLoginResult(identity, tokens, new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["authMethod"] = "browser_pkce"
         });
     }
 
+    public Task<CodexDeviceCodeAuthorization> StartDeviceCodeLoginAsync(CancellationToken cancellationToken = default)
+    {
+        EnsureConfigured();
+        return _client.StartDeviceAuthorizationAsync(cancellationToken);
+    }
+
+    public async Task<OAuthLoginResult> CompleteDeviceCodeLoginAsync(
+        CodexDeviceCodeAuthorization authorization,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(authorization);
+        EnsureConfigured();
+        var tokens = await _client.PollDeviceCodeAsync(authorization, cancellationToken).ConfigureAwait(false);
+        var identity = await _client.GetIdentityAsync(tokens, cancellationToken).ConfigureAwait(false);
+        return new OAuthLoginResult(identity, tokens, new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["authMethod"] = "device_code"
+        });
+    }
+
     public Task<OAuthTokenSet> RefreshAsync(OAuthRefreshContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
+        EnsureConfigured();
         return _client.RefreshAsync(context.RefreshToken, context.Scope, cancellationToken);
     }
 
     public Task<OAuthIdentity> GetIdentityAsync(string accessToken, CancellationToken cancellationToken = default)
-        => _client.GetIdentityAsync(accessToken, cancellationToken);
+    {
+        EnsureConfigured();
+        return _client.GetIdentityAsync(accessToken, cancellationToken);
+    }
 
     public Task<IReadOnlyList<DiscoveredOAuthModel>> DiscoverModelsAsync(OAuthAccountContext account, CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<DiscoveredOAuthModel>>(Array.Empty<DiscoveredOAuthModel>());
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        EnsureConfigured();
+        return _client.DiscoverModelsAsync(account, cancellationToken);
+    }
+
+    private void EnsureConfigured()
+    {
+        if (!_client.Options.IsConfigured)
+        {
+            throw new OAuthTokenException("codex_oauth_not_configured", "Codex OAuth is not configured for this gateway.");
+        }
+    }
 }

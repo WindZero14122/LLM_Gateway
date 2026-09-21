@@ -1,6 +1,7 @@
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Tests;
@@ -21,6 +22,7 @@ public sealed class OAuthCredentialRepositoryTests
         {
             var configuration = new SqliteGatewayConfigurationRepository(directories);
             await configuration.InitializeAsync();
+            await EnsureProviderAsync(directories);
             await repository.SaveAsync(account, credential);
 
             var loadedAccount = await repository.FindAccountAsync(account.Id);
@@ -33,6 +35,7 @@ public sealed class OAuthCredentialRepositoryTests
         }
         finally
         {
+            SqliteConnection.ClearAllPools();
             Directory.Delete(root, recursive: true);
         }
     }
@@ -50,6 +53,7 @@ public sealed class OAuthCredentialRepositoryTests
         try
         {
             await configuration.InitializeAsync();
+            await EnsureProviderAsync(directories);
             await repository.SaveAsync(account, credential);
             await repository.UpdateCredentialAsync(credential with { ProtectedAccessToken = "access-v2", Revision = 2 }, 1);
 
@@ -58,6 +62,7 @@ public sealed class OAuthCredentialRepositoryTests
         }
         finally
         {
+            SqliteConnection.ClearAllPools();
             Directory.Delete(root, recursive: true);
         }
     }
@@ -74,6 +79,7 @@ public sealed class OAuthCredentialRepositoryTests
         try
         {
             await configuration.InitializeAsync();
+            await EnsureProviderAsync(directories);
             await repository.SaveAsync(account, new OAuthCredential(account.Id, "access", null, null, "Bearer", DateTimeOffset.UtcNow.AddHours(1), null, 1));
             await repository.DeleteAsync(account.Id);
 
@@ -82,6 +88,7 @@ public sealed class OAuthCredentialRepositoryTests
         }
         finally
         {
+            SqliteConnection.ClearAllPools();
             Directory.Delete(root, recursive: true);
         }
     }
@@ -89,6 +96,26 @@ public sealed class OAuthCredentialRepositoryTests
     private static OAuthAccount Account()
         => new("oauth-account", "provider", OAuthProviderKind.Codex, "Codex", "user@example.test", "subject", true, OAuthAccountState.Ready,
             DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}");
+
+    private static async Task EnsureProviderAsync(LocalDataDirectoryProvider directories)
+    {
+        var options = new DbContextOptionsBuilder<GatewayDbContext>()
+            .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}")
+            .Options;
+        await using var db = new GatewayDbContext(options);
+        db.Providers.Add(new ProviderRow
+        {
+            Id = "provider",
+            Name = "OAuth test provider",
+            BaseUrl = "https://provider.example.test",
+            ProtectedApiKey = "dpapi:v1:test",
+            Kind = ProviderKind.CodexOAuth,
+            Enabled = true,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+    }
 
     private sealed class TestSecretProtector : IBytesSecretProtector
     {

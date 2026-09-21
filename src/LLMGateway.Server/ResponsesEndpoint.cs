@@ -14,8 +14,9 @@ namespace LLMGateway.Server;
 /// <summary>
 /// OpenAI Responses API 端点（POST /v1/responses）。
 /// 首页协议切换键控制是否启用：关闭时返回 404（默认走 Chat Completions）。
-/// 第一版为透传实现：认证 + 模型路由后，把请求体原样转发到上游 /responses
-/// （兼容 /v1/responses），响应（含 SSE 流式）逐字节透传，不做用量统计。
+/// 当前实现为 Direct 透传：认证 + 模型路由后，把请求体转发到上游 /responses
+/// （兼容 /v1/responses），响应（含 SSE 流式）透传，并旁路记录 usage/cost；
+/// Race 模型暂不支持 Responses，返回稳定的 501 错误。
 /// </summary>
 public static class ResponsesEndpoint
 {
@@ -47,6 +48,7 @@ public static class ResponsesEndpoint
         GatewayCatalog catalog,
         IHttpClientFactory httpClientFactory,
         IUsageLedger usageLedger,
+        ILoggerFactory loggerFactory,
         CodexResponsesExecutor codexResponsesExecutor,
         CodexAccountResolver codexAccountResolver)
     {
@@ -56,6 +58,7 @@ public static class ResponsesEndpoint
         var publicModelId = "unknown_model";
         var requestWasStreaming = false;
         var upstreamResponseTooLarge = false;
+        var logger = loggerFactory.CreateLogger("LLMGateway.Server.Responses");
         Provider? selectedProvider = null;
         ProviderModel? selectedProviderModel = null;
         // 透传的同时镜像响应文本用于提取 usage（上限内）；失败不影响转发。
@@ -301,9 +304,16 @@ public static class ResponsesEndpoint
                     attempts,
                     finalStatus), CancellationToken.None).ConfigureAwait(false);
             }
-            catch
+            catch (Exception exception)
             {
-                // Usage persistence must never replace the API response.
+                // Usage persistence must never replace the API response, but it must remain observable.
+                logger.LogWarning(
+                    exception,
+                    "Failed to persist Responses usage for request {RequestId}, provider {ProviderId}, model {ModelId}, status {StatusCode}.",
+                    requestId,
+                    selectedProvider?.Id ?? "unknown",
+                    selectedProviderModel?.Id ?? "unknown",
+                    statusCode);
             }
         }
     }

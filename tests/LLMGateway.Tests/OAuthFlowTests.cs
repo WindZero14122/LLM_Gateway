@@ -51,7 +51,10 @@ public sealed class OAuthFlowTests
     public async Task Loopback_listener_returns_callback_and_only_binds_loopback()
     {
         await using var listener = LoopbackOAuthCallbackListener.Start("tx");
-        Assert.Equal(IPAddress.Loopback, (await Dns.GetHostAddressesAsync(listener.RedirectUri.Host)).Single());
+        Assert.Contains(await Dns.GetHostAddressesAsync(listener.RedirectUri.Host), IPAddress.IsLoopback);
+        Assert.Equal("localhost", listener.RedirectUri.Host);
+        Assert.Equal("/auth/callback", listener.RedirectUri.AbsolutePath);
+        Assert.Contains(listener.RedirectUri.Port, new[] { 1455, 1457 });
 
         using var client = new HttpClient();
         var callbackTask = listener.WaitAsync(TimeSpan.FromSeconds(5));

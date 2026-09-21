@@ -1,13 +1,26 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-09-01  
+更新时间：2026-09-21
 项目目录：`E:\07Code\LLM gateway`
+当前源码版本：**v0.10.8**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（2026-09-02，v0.9.5 开发中）
+## 当前交付状态（v0.10.8 源码主线）
 
-以下是当前代码状态；本文后面的版本段落保留历史排障记录，遇到冲突时以本节、根目录 `AGENTS.md` 和源码为准。
+以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
 
-- **v0.9.5（开发中）DSH 原生搜索兼容入口**：在完整保留 v0.9.4 全部功能的基础上，新增纯转换器 `LLMGateway.Core.Search.AnthropicSearchCompatibility`，将 DSH `dsh-web-search-deepseek` 的 Anthropic Messages 搜索请求提取为统一 `SearchQuery`，并将统一搜索结果转换为 `web_search_tool_result` + citations 响应；新增 `POST /v1/search/messages`，复用 `SearchExecutionService`，支持 `Authorization: Bearer` 或 `x-api-key`（两者同时存在必须一致）。覆盖 query 前缀提取、字符串/数组 content、`max_uses` 限幅、URL 去重、空结果与稳定错误映射。当前隔离副本全量源码/测试项目编译 0 错误；测试宿主受本机 OpenProcess/连接限制尚未成功运行。尚未部署到运行中的网关，未修改当前 DSH `127.0.0.1:3080`。
+- 已完成：搜索请求每分钟限制、搜索配额旁路持久化与并发防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示与搜索错误脱敏。
+- 已完成：DeepSeek Direct/Race reasoning replay（流式赢家发布前完整初始化）、MCP 识图有界读取与诊断日志脱敏、Responses usage 旁路失败可观测性。
+- 已完成：App/Server 版本集中管理、manifest 版本同步、固定 SDK、受限于 `artifacts` 子目录的可复现 win-x64 发布脚本与产物门禁；EF Core SQLite 升至 10.0.12，解析 SQLitePCLRaw 2.1.12。
+- 已完成 OAuth 供应商模型测试：详情页单模型/批量测试通过 loopback + Local API Key 调用 `/admin/oauth/codex/test`，Server 使用 OAuth 凭据调用 Responses；基础套件覆盖文本、流式、Reasoning、Tool Calling，高级无等价探针时明确返回未判定。
+- 已修复 OAuth Responses 测试请求体：Codex 后端要求结构化 `input` 消息、`input_text` 内容块和 `store:false`；测试失败摘要现在保留安全的上游错误码/消息。
+- 已修复 OAuth Responses 模型探针的实时请求形状：基础探针统一使用 `stream:true`，移除 Codex 当前拒绝的 `max_output_tokens`；定向回归覆盖四项基础测试。
+- v0.10.8 验证：`CodexOAuth*` 定向测试 **37/37 通过**；完整测试 **267 项，258 通过、9 项既有基线/环境失败**，失败清单与修复前基线一致。
+- v0.10.8 尚未重新生成自包含发布包；正式交付应从对应版本的发布目录启动 `LLMGateway.exe`，不能直接启动 `bin/Release` 下的 framework-dependent 开发输出。
+- 已完成 OAuth Provider 第四阶段：内置 OpenAI/Codex 官方浏览器授权参数（Authorization/Token/Responses 地址、client_id、scope、PKCE 附加参数），不再要求用户手填 OAuth 信息；浏览器回调已对齐 Codex 注册 URI `http://localhost:1455/auth/callback`，1455 占用时回退 1457；ID token 可直接解析账号身份，Responses 请求带 `ChatGPT-Account-Id`（若 token 提供）；供应商页新增「GPT OAuth」入口，没有 OAuth 供应商时自动创建本机账号供应商，卡片提供「获取模型」并通过受保护的管理端点读取 Codex 模型目录。OAuth 卡片沿用供应商页主题但不复用 API Key 表单，只管理本机账号状态、登录/重新登录、获取模型、启用/停用和移除。内置参数默认优先并忽略旧手填覆盖，只有高级对话框主动关闭内置模式才启用自定义值；未读取浏览器 Cookie 或 Codex `auth.json`。
+- 审查修复定向回归：搜索配额、DSH 转换、DeepSeek replay、Race、MediaInput、MCP 识图共 **50/50 通过**。
+- 最近完整测试：**267 项，258 通过、9 项环境/既有基线失败**。失败项仍为 ProviderQuota 2、Cost 1、CompositeModelCost 5、OAuthFlow HttpListener 1；OAuth 登录、模型目录、模型测试服务与管理端点定向测试 **26/26 通过**。App 隔离输出编译 **0 错误、3 个既有 WinUI/未读参数警告**。
+- 当前仍明确未实现：Responses 协议下 Race 完整执行器、MCP 视频/音频识别、真实 OpenAI 账号登录/刷新/Responses 上游额度验收，以及未授权的 DSH 直连核心包修改。内置 OAuth 参数来源已按 OpenAI Codex 官方公开实现核对，但不得把离线测试写成已完成真实 OpenAI 登录。
+
 
 - **v0.10.2 DeepSeek 思考模式 reasoning_content 回传兼容（2026-09-14）**：用户报「DSH 调 DeepSeek-V4.1-Flash，不论直连还是走网关都报 `The reasoning_content in the thinking mode must be passed back to the API`」。
   - **官方规则**（`api-docs.deepseek.com/guides/thinking_mode`）：请求带 `tools` 时，工具循环里的每条 `assistant`（含 `tool_calls`）必须把上一轮 `reasoning_content` 原样回传，否则 400；请求末尾是 `user` 消息时不强制。
@@ -77,7 +90,7 @@
 - 天然供应商模型 ID 在 `供应商名称/模型名称` 冲突时追加稳定的 `[供应商 ID/模型 ID]` 后缀；显式公开 ID 优先占用同名空间，旧模型 ID 仍兼容查找。
 - Chat Completions 直连、Race 和 Responses 透传均限制上游响应体为 20 MiB；超限使用 `upstream_response_too_large`，Race 失败候选不会阻止其他候选获胜。
 - Race 赢家已接入详细请求日志开关；该开关默认关闭，日志正文仍最多保存 1 MiB。
-- App 上游模型目录请求使用显式 `UseProxy=false`；开机自启动只有注册表写入成功后才保存 UI 开关，失败会恢复开关并提示用户。
+- Codex OAuth/Responses 上游请求遵循系统/环境默认代理并启用自动解压；模型目录会补发 JSON Accept、请求 ID，并在缺少持久化账号 ID时从 OAuth identity/JWT 回退恢复。开机自启动只有注册表写入成功后才保存 UI 开关，失败会恢复开关并提示用户。
 
 最近验证命令：
 
@@ -215,7 +228,7 @@ tests/LLMGateway.Tests/        xUnit 测试
 
 - `Core`、`Infrastructure`、`Providers`、`Server`：`net10.0`
 - `App`：WinUI 3，`net10.0-windows10.0.26100.0`
-- SQLite：`Microsoft.EntityFrameworkCore.Sqlite` `10.0.0`
+- SQLite：`Microsoft.EntityFrameworkCore.Sqlite` `10.0.12`（解析 `SQLitePCLRaw.lib.e_sqlite3` `2.1.12`）
 - 当前目录**没有初始化 Git**；不要依赖提交历史、`git diff` 或回滚恢复文件。
 
 ## 已实现模块

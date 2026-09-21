@@ -2,6 +2,8 @@ using LLMGateway.Core;
 using LLMGateway.Core.Search;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers.Codex;
+using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Search;
 
 namespace LLMGateway.Server;
@@ -19,7 +21,8 @@ public sealed class GatewayRuntimeConfiguration(
     ILogger<GatewayRuntimeConfiguration> logger,
     JsonFileDevelopmentConfigurationStore legacyConfigurationStore,
     SearchExecutionService searchExecutionService,
-    SearchQuotaManager searchQuotaManager) : IProviderCredentialResolver
+    SearchQuotaManager searchQuotaManager,
+    CodexOAuthRuntimeConfiguration codexOAuthConfiguration) : IProviderCredentialResolver
 {
     private readonly IStoredGatewayConfigurationRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
@@ -29,6 +32,7 @@ public sealed class GatewayRuntimeConfiguration(
     private readonly JsonFileDevelopmentConfigurationStore _legacyConfigurationStore = legacyConfigurationStore ?? throw new ArgumentNullException(nameof(legacyConfigurationStore));
     private readonly SearchExecutionService _searchExecutionService = searchExecutionService ?? throw new ArgumentNullException(nameof(searchExecutionService));
     private readonly SearchQuotaManager _searchQuotaManager = searchQuotaManager ?? throw new ArgumentNullException(nameof(searchQuotaManager));
+    private readonly CodexOAuthRuntimeConfiguration _codexOAuthConfiguration = codexOAuthConfiguration ?? throw new ArgumentNullException(nameof(codexOAuthConfiguration));
     private readonly object _sync = new();
     private Dictionary<string, string> _protectedProviderKeys = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<StoredLocalApiKey> _localApiKeys = Array.Empty<StoredLocalApiKey>();
@@ -55,6 +59,7 @@ public sealed class GatewayRuntimeConfiguration(
     /// <summary>Reloads settings atomically after an App-side save.</summary>
     public async Task ReloadAsync(CancellationToken cancellationToken = default)
     {
+        await _codexOAuthConfiguration.ReloadAsync(cancellationToken).ConfigureAwait(false);
         var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
         var providers = snapshot.Providers
             .Select(static provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds))

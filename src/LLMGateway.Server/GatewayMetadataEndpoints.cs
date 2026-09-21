@@ -10,7 +10,9 @@ public static class GatewayMetadataEndpoints
         {
             name = "LLM Gateway",
             api = "OpenAI Compatible",
-            version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.1.0"
+            version = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                      ?? Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                      ?? "unknown"
         }));
 
         endpoints.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));

@@ -94,10 +94,26 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     public async Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        if (!WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey)) throw new ArgumentException("Provider keys must be a valid DPAPI envelope.", nameof(provider));
+        var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+            && string.IsNullOrEmpty(provider.ProtectedApiKey);
+        if (!oauthWithoutApiKey && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
+        {
+            throw new ArgumentException("API-key provider credentials must be a valid DPAPI envelope; OAuth providers may omit the API key.", nameof(provider));
+        }
         await using var db = new GatewayDbContext(_options);
         var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
-        row.Name = Required(provider.Name); row.BaseUrl = Required(provider.BaseUrl); row.ProtectedApiKey = provider.ProtectedApiKey; row.Kind = provider.Kind; row.Enabled = provider.Enabled; row.TestConcurrency = provider.TestConcurrency; row.TimeoutSeconds = provider.TimeoutSeconds; row.QuotaReferenceJson = provider.QuotaReferenceJson; row.SortOrder = provider.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
+        row.Name = Required(provider.Name);
+        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+            ? provider.BaseUrl.Trim()
+            : Required(provider.BaseUrl);
+        row.ProtectedApiKey = provider.ProtectedApiKey;
+        row.Kind = provider.Kind;
+        row.Enabled = provider.Enabled;
+        row.TestConcurrency = provider.TestConcurrency;
+        row.TimeoutSeconds = provider.TimeoutSeconds;
+        row.QuotaReferenceJson = provider.QuotaReferenceJson;
+        row.SortOrder = provider.SortOrder;
+        row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }

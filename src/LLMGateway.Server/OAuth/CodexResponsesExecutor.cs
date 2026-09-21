@@ -6,7 +6,17 @@ using LLMGateway.Providers.Codex;
 namespace LLMGateway.Server.OAuth;
 
 /// <summary>Explicit Codex Responses execution path. It is never selected for API-key providers.</summary>
-public sealed class CodexResponsesExecutor
+public interface ICodexResponsesExecutor
+{
+    Task<UpstreamResponse> ExecuteAsync(
+        Provider provider,
+        string accountId,
+        string rawJson,
+        bool streaming,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 {
     private readonly IOAuthTokenCoordinator _tokens;
     private readonly CodexResponsesClient _client;
@@ -33,7 +43,12 @@ public sealed class CodexResponsesExecutor
         }
 
         var lease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
-        var response = await _client.SendAsync(lease.AccessToken, rawJson, streaming, cancellationToken).ConfigureAwait(false);
+        var response = await _client.SendAsync(
+            lease.AccessToken,
+            rawJson,
+            streaming,
+            cancellationToken,
+            lease.ChatGptAccountId).ConfigureAwait(false);
         if (response.StatusCode != (int)HttpStatusCode.Unauthorized)
         {
             return response;
@@ -42,6 +57,11 @@ public sealed class CodexResponsesExecutor
         response.Dispose();
         await _tokens.InvalidateAsync(accountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
         var retryLease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
-        return await _client.SendAsync(retryLease.AccessToken, rawJson, streaming, cancellationToken).ConfigureAwait(false);
+        return await _client.SendAsync(
+            retryLease.AccessToken,
+            rawJson,
+            streaming,
+            cancellationToken,
+            retryLease.ChatGptAccountId).ConfigureAwait(false);
     }
 }

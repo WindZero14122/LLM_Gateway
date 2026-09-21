@@ -1,0 +1,671 @@
+using System.Net;
+using LLMGateway.Core;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server.Testing;
+
+namespace LLMGateway.Server.OAuth;
+
+public sealed record CodexOAuthModelTestRequest(
+    string? ProviderId,
+    string? ProviderModelId,
+    string[]? TestKeys);
+
+public static class CodexOAuthEndpoints
+{
+    public static IEndpointRouteBuilder MapCodexOAuthEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        endpoints.MapGet("/admin/oauth/codex/configuration", GetConfigurationStatusAsync);
+        endpoints.MapGet("/admin/oauth/codex/models", GetModelsAsync);
+        endpoints.MapPost("/admin/oauth/codex/test", TestModelAsync);
+        endpoints.MapPost("/admin/oauth/codex/browser/start", StartBrowserLoginAsync);
+        endpoints.MapGet("/admin/oauth/codex/browser/{transactionId}", GetBrowserLoginStatusAsync);
+        endpoints.MapDelete("/admin/oauth/codex/browser/{transactionId}", CancelBrowserLoginAsync);
+        endpoints.MapPost("/admin/oauth/codex/device/start", StartDeviceLoginAsync);
+        endpoints.MapGet("/admin/oauth/codex/device/{transactionId}", GetDeviceLoginStatusAsync);
+        endpoints.MapDelete("/admin/oauth/codex/device/{transactionId}", CancelDeviceLoginAsync);
+        return endpoints;
+    }
+
+    private static async Task<IResult> GetConfigurationStatusAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        CodexOAuthRuntimeConfiguration configuration)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        return Results.Ok(configuration.GetStatus());
+    }
+
+    private static async Task<IResult> GetModelsAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        IStoredGatewayConfigurationRepository configuration,
+        IOAuthCredentialRepository credentials,
+        IOAuthTokenCoordinator tokenCoordinator,
+        IEnumerable<IOAuthProvider> oauthProviders,
+        CancellationToken cancellationToken)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        var requestedProviderId = context.Request.Query["providerId"].ToString();
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var provider = snapshot.Providers.FirstOrDefault(candidate =>
+            candidate.Kind == ProviderKind.CodexOAuth &&
+            candidate.Enabled &&
+            (string.IsNullOrWhiteSpace(requestedProviderId) ||
+             string.Equals(candidate.Id, requestedProviderId, StringComparison.OrdinalIgnoreCase)));
+        if (provider is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "An enabled Codex OAuth provider is not configured.",
+                "oauth_provider_missing",
+                "invalid_request"));
+        }
+
+        var account = await credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
+        if (account is null || !string.Equals(account.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth account has not completed login.",
+                "oauth_account_missing",
+                "invalid_request"));
+        }
+
+        var oauthProvider = oauthProviders.FirstOrDefault(candidate => candidate.Kind == account.Kind);
+        if (oauthProvider is null)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth provider is not registered.",
+                "oauth_provider_unsupported",
+                "invalid_request"));
+        }
+
+        try
+        {
+            var lease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
+            var metadata = string.IsNullOrWhiteSpace(lease.ChatGptAccountId)
+                ? null
+                : new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["chatgptAccountId"] = lease.ChatGptAccountId
+                };
+            var identity = new OAuthIdentity(
+                account.SubjectId ?? account.Id,
+                account.Email,
+                account.DisplayName,
+                lease.ChatGptAccountId);
+            var discovered = await oauthProvider.DiscoverModelsAsync(
+                new OAuthAccountContext(account.Id, identity, lease.AccessToken, metadata),
+                cancellationToken).ConfigureAwait(false);
+            return Results.Ok(new
+            {
+                models = discovered.Select(model => new
+                {
+                    id = model.UpstreamModelId,
+                    displayName = model.DisplayName,
+                    reasoningEfforts = model.ReasoningEfforts?.Select(static effort => effort.ToString()).ToArray()
+                }).ToArray()
+            });
+        }
+        catch (OAuthTokenException exception)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                exception.Message,
+                exception.Code,
+                "invalid_request"));
+        }
+        catch (HttpRequestException)
+        {
+            return Results.Json(OpenAiApiErrorResponse.Create(
+                "The Codex model catalog could not be reached.",
+                "oauth_models_unreachable",
+                "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    private static async Task<IResult> TestModelAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        IStoredGatewayConfigurationRepository configuration,
+        CodexAccountResolver accountResolver,
+        CodexOAuthModelTestService testService,
+        CodexOAuthModelTestRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        var requestedProviderId = request.ProviderId?.Trim();
+        var requestedModelId = request.ProviderModelId?.Trim();
+        if (string.IsNullOrWhiteSpace(requestedProviderId) || string.IsNullOrWhiteSpace(requestedModelId))
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "providerId and providerModelId are required.",
+                "oauth_test_request_invalid",
+                "invalid_request"));
+        }
+
+        var testKeys = request.TestKeys ?? [];
+        var unknownKeys = testKeys
+            .Where(static key => !string.IsNullOrWhiteSpace(key))
+            .Select(static key => key.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .Where(key => !ModelTestService.AllTestKeys.Contains(key, StringComparer.Ordinal))
+            .ToArray();
+        if (unknownKeys.Length > 0 || testKeys.Length == 0)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                unknownKeys.Length > 0
+                    ? "Unknown model test key: " + string.Join(", ", unknownKeys)
+                    : "At least one model test key is required.",
+                "oauth_test_keys_invalid",
+                "invalid_request"));
+        }
+
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var storedProvider = snapshot.Providers.FirstOrDefault(provider =>
+            provider.Kind == ProviderKind.CodexOAuth &&
+            string.Equals(provider.Id, requestedProviderId, StringComparison.OrdinalIgnoreCase));
+        if (storedProvider is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The requested Codex OAuth provider was not found.",
+                "oauth_provider_missing",
+                "invalid_request"));
+        }
+
+        if (!storedProvider.Enabled)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "The requested Codex OAuth provider is disabled.",
+                "oauth_provider_disabled",
+                "invalid_request"));
+        }
+
+        var storedModel = snapshot.ProviderModels.FirstOrDefault(model =>
+            string.Equals(model.Id, requestedModelId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(model.ProviderId, storedProvider.Id, StringComparison.OrdinalIgnoreCase));
+        if (storedModel is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The requested OAuth provider model was not found.",
+                "oauth_model_missing",
+                "invalid_request"));
+        }
+
+        var accountId = await accountResolver.ResolveAsync(
+            new Provider(storedProvider.Id, storedProvider.Name, storedProvider.BaseUrl, storedProvider.Kind,
+                storedProvider.Enabled, storedProvider.TestConcurrency, storedProvider.TimeoutSeconds),
+            cancellationToken).ConfigureAwait(false);
+        if (accountId is null)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth account has not completed login.",
+                "oauth_account_missing",
+                "invalid_request"));
+        }
+
+        var provider = new Provider(
+            storedProvider.Id,
+            storedProvider.Name,
+            storedProvider.BaseUrl,
+            storedProvider.Kind,
+            storedProvider.Enabled,
+            storedProvider.TestConcurrency,
+            storedProvider.TimeoutSeconds);
+        var model = new ProviderModel(
+            storedModel.Id,
+            storedModel.ProviderId,
+            storedModel.UpstreamModelId,
+            isEnabled: storedModel.Enabled,
+            displayName: storedModel.DisplayName);
+
+        try
+        {
+            var results = await testService.RunAsync(provider, model, accountId, testKeys, cancellationToken).ConfigureAwait(false);
+            return Results.Ok(new
+            {
+                providerId = provider.Id,
+                providerModelId = model.Id,
+                results = results.ToDictionary(
+                    pair => pair.Key,
+                    pair => new
+                    {
+                        capabilityName = pair.Value.CapabilityName,
+                        status = pair.Value.Status.ToString(),
+                        detail = pair.Value.Detail,
+                        source = pair.Value.Source,
+                        testedAtUtc = pair.Value.TestedAtUtc,
+                        durationMilliseconds = pair.Value.DurationMilliseconds,
+                        metricJson = pair.Value.MetricJson
+                    },
+                    StringComparer.Ordinal)
+            });
+        }
+        catch (OAuthTokenException exception)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                exception.Message,
+                exception.Code,
+                "invalid_request"));
+        }
+    }
+
+    private static async Task<IResult> StartBrowserLoginAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        IStoredGatewayConfigurationRepository configuration,
+        CodexOAuthLoginService loginService,
+        CodexOAuthBrowserLoginSessionStore sessions,
+        CancellationToken cancellationToken)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        var timeout = ParseTimeout(context.Request.Query["timeoutSeconds"]);
+        var requestedProviderId = context.Request.Query["providerId"].ToString();
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var storedProvider = snapshot.Providers.FirstOrDefault(provider =>
+            provider.Kind == ProviderKind.CodexOAuth && provider.Enabled &&
+            (string.IsNullOrWhiteSpace(requestedProviderId) ||
+             string.Equals(provider.Id, requestedProviderId, StringComparison.OrdinalIgnoreCase)));
+        if (storedProvider is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "An enabled Codex OAuth provider is not configured.",
+                "oauth_provider_missing",
+                "invalid_request"));
+        }
+
+        var provider = new Provider(
+            storedProvider.Id,
+            storedProvider.Name,
+            storedProvider.BaseUrl,
+            storedProvider.Kind,
+            storedProvider.Enabled,
+            storedProvider.TestConcurrency,
+            storedProvider.TimeoutSeconds);
+        CodexOAuthBrowserLoginSession session;
+        try
+        {
+            session = await loginService.StartBrowserLoginAsync(provider, timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OAuthTokenException exception)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                exception.Message,
+                exception.Code,
+                "invalid_request"));
+        }
+        catch (HttpRequestException)
+        {
+            return Results.Json(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth provider could not be reached.",
+                "oauth_provider_unreachable",
+                "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return Results.Json(OpenAiApiErrorResponse.Create(
+                "The system browser could not be opened.",
+                "oauth_browser_unavailable",
+                "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (!sessions.TryAdd(session))
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            return Results.Conflict(OpenAiApiErrorResponse.Create(
+                "A browser OAuth login transaction with the same ID already exists.",
+                "oauth_login_transaction_exists",
+                "invalid_request"));
+        }
+
+        var transactionId = session.Instructions.TransactionId;
+        return Results.Accepted(
+            $"/admin/oauth/codex/browser/{Uri.EscapeDataString(transactionId)}",
+            new
+            {
+                transactionId,
+                authorizationUri = session.Instructions.AuthorizationUri,
+                redirectUri = session.Instructions.RedirectUri,
+                expiresAtUtc = session.Instructions.ExpiresAtUtc,
+                status = "pending"
+            });
+    }
+
+    private static async Task<IResult> GetBrowserLoginStatusAsync(
+        string transactionId,
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        CodexOAuthBrowserLoginSessionStore sessions)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        if (!sessions.TryGet(transactionId, out var session) || session is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The OAuth login transaction was not found.",
+                "oauth_login_transaction_missing",
+                "invalid_request"));
+        }
+
+        return Results.Ok(ReadStatus(session));
+    }
+
+    private static async Task<IResult> CancelBrowserLoginAsync(
+        string transactionId,
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        CodexOAuthBrowserLoginSessionStore sessions)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        if (!sessions.TryRemove(transactionId, out var session) || session is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The OAuth login transaction was not found.",
+                "oauth_login_transaction_missing",
+                "invalid_request"));
+        }
+
+        session.Cancel();
+        await session.DisposeAsync().ConfigureAwait(false);
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> StartDeviceLoginAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        IStoredGatewayConfigurationRepository configuration,
+        CodexOAuthLoginService loginService,
+        CodexOAuthDeviceCodeSessionStore sessions,
+        CancellationToken cancellationToken)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        var timeout = ParseTimeout(context.Request.Query["timeoutSeconds"]);
+        var requestedProviderId = context.Request.Query["providerId"].ToString();
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var storedProvider = snapshot.Providers.FirstOrDefault(provider =>
+            provider.Kind == ProviderKind.CodexOAuth && provider.Enabled &&
+            (string.IsNullOrWhiteSpace(requestedProviderId) ||
+             string.Equals(provider.Id, requestedProviderId, StringComparison.OrdinalIgnoreCase)));
+        if (storedProvider is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "An enabled Codex OAuth provider is not configured.",
+                "oauth_provider_missing",
+                "invalid_request"));
+        }
+
+        var provider = new Provider(
+            storedProvider.Id,
+            storedProvider.Name,
+            storedProvider.BaseUrl,
+            storedProvider.Kind,
+            storedProvider.Enabled,
+            storedProvider.TestConcurrency,
+            storedProvider.TimeoutSeconds);
+        CodexOAuthDeviceCodeSession session;
+        try
+        {
+            session = await loginService.StartDeviceCodeLoginAsync(provider, timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OAuthTokenException exception)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                exception.Message,
+                exception.Code,
+                "invalid_request"));
+        }
+        catch (HttpRequestException)
+        {
+            return Results.Json(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth provider could not be reached.",
+                "oauth_provider_unreachable",
+                "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        if (!sessions.TryAdd(session))
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            return Results.Conflict(OpenAiApiErrorResponse.Create(
+                "A device-code login transaction with the same ID already exists.",
+                "oauth_login_transaction_exists",
+                "invalid_request"));
+        }
+
+        var transactionId = session.Instructions.TransactionId;
+        return Results.Accepted(
+            $"/admin/oauth/codex/device/{Uri.EscapeDataString(transactionId)}",
+            new
+            {
+                transactionId,
+                verificationUri = session.Instructions.VerificationUri,
+                userCode = session.Instructions.UserCode,
+                expiresAtUtc = session.Instructions.ExpiresAtUtc,
+                status = "pending"
+            });
+    }
+
+    private static async Task<IResult> GetDeviceLoginStatusAsync(
+        string transactionId,
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        CodexOAuthDeviceCodeSessionStore sessions)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        if (!sessions.TryGet(transactionId, out var session) || session is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The OAuth login transaction was not found.",
+                "oauth_login_transaction_missing",
+                "invalid_request"));
+        }
+
+        return Results.Ok(ReadStatus(session));
+    }
+
+    private static async Task<IResult> CancelDeviceLoginAsync(
+        string transactionId,
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        CodexOAuthDeviceCodeSessionStore sessions)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        if (!sessions.TryRemove(transactionId, out var session) || session is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The OAuth login transaction was not found.",
+                "oauth_login_transaction_missing",
+                "invalid_request"));
+        }
+
+        session.Cancel();
+        await session.DisposeAsync().ConfigureAwait(false);
+        return Results.NoContent();
+    }
+
+    private static object ReadStatus(CodexOAuthDeviceCodeSession session)
+    {
+        if (!session.Completion.IsCompleted)
+        {
+            return new
+            {
+                transactionId = session.Instructions.TransactionId,
+                status = "pending",
+                expiresAtUtc = session.Instructions.ExpiresAtUtc
+            };
+        }
+
+        if (session.Completion.Status == TaskStatus.RanToCompletion)
+        {
+            var account = session.Completion.Result;
+            return new
+            {
+                transactionId = session.Instructions.TransactionId,
+                status = "succeeded",
+                accountId = account.Id,
+                displayName = account.EffectiveDisplayName,
+                email = account.Email,
+                subjectId = account.SubjectId
+            };
+        }
+
+        if (session.Completion.IsCanceled)
+        {
+            return new
+            {
+                transactionId = session.Instructions.TransactionId,
+                status = "cancelled"
+            };
+        }
+
+        var exception = session.Completion.Exception?.GetBaseException();
+        var code = exception is OAuthTokenException oauthException
+            ? oauthException.Code
+            : "oauth_login_failed";
+        return new
+        {
+            transactionId = session.Instructions.TransactionId,
+            status = "failed",
+            errorCode = code
+        };
+    }
+
+    private static object ReadStatus(CodexOAuthBrowserLoginSession session)
+    {
+        if (!session.Completion.IsCompleted)
+        {
+            return new
+            {
+                transactionId = session.Instructions.TransactionId,
+                status = "pending",
+                expiresAtUtc = session.Instructions.ExpiresAtUtc
+            };
+        }
+
+        if (session.Completion.Status == TaskStatus.RanToCompletion)
+        {
+            var account = session.Completion.Result;
+            return new
+            {
+                transactionId = session.Instructions.TransactionId,
+                status = "succeeded",
+                accountId = account.Id,
+                displayName = account.EffectiveDisplayName,
+                email = account.Email,
+                subjectId = account.SubjectId
+            };
+        }
+
+        if (session.Completion.IsCanceled)
+        {
+            return new
+            {
+                transactionId = session.Instructions.TransactionId,
+                status = "cancelled"
+            };
+        }
+
+        var exception = session.Completion.Exception?.GetBaseException();
+        var code = exception switch
+        {
+            OAuthTokenException oauthException => oauthException.Code,
+            TimeoutException => "oauth_login_timeout",
+            _ => "oauth_login_failed"
+        };
+        return new
+        {
+            transactionId = session.Instructions.TransactionId,
+            status = "failed",
+            errorCode = code
+        };
+    }
+
+    private static TimeSpan ParseTimeout(string? value)
+        => int.TryParse(value, out var seconds) && seconds is >= 30 and <= 900
+            ? TimeSpan.FromSeconds(seconds)
+            : TimeSpan.FromMinutes(10);
+
+    private static async Task<bool> RejectNonLoopbackAsync(HttpContext context)
+    {
+        var address = context.Connection.RemoteIpAddress;
+        if (address is not null && IPAddress.IsLoopback(address))
+        {
+            return false;
+        }
+
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await Results.Json(OpenAiApiErrorResponse.Create(
+            "OAuth management endpoints accept loopback clients only.",
+            "oauth_admin_loopback_only",
+            "authentication_error"), statusCode: StatusCodes.Status403Forbidden)
+            .ExecuteAsync(context)
+            .ConfigureAwait(false);
+        return true;
+    }
+}

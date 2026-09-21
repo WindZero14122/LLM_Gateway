@@ -52,7 +52,7 @@ public sealed class SearXngSearchAdapter(
 
         if (!response.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"SearXNG search upstream returned HTTP {(int)response.StatusCode}: {body}", null, response.StatusCode);
+            throw new HttpRequestException($"SearXNG search upstream returned HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         }
 
         var results = new List<SearchResultItem>();

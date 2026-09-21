@@ -124,9 +124,70 @@ public sealed class MediaInputTests
         Assert.Equal("relative_path_not_allowed", exception.Message);
     }
 
+    [Fact]
+    public void Base64LengthCheck_RejectsBeforeDecodingOversizedPayload()
+    {
+        Assert.False(MediaInput.IsBase64PayloadTooLarge(payloadLength: 4, maxBytes: 3));
+        Assert.True(MediaInput.IsBase64PayloadTooLarge(payloadLength: 5, maxBytes: 3));
+    }
+
+    [Fact]
+    public async Task BoundedReader_RejectsChunkedContentPastLimit()
+    {
+        await using var source = new NonSeekableRepeatingStream(length: 5);
+
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() =>
+            MediaInput.ReadAtMostAsync(source, maxBytes: 4));
+
+        Assert.Equal("image_too_large", exception.Message);
+    }
+
     private sealed class StubHandler(HttpResponseMessage response) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(response);
+    }
+
+    private sealed class NonSeekableRepeatingStream(long length) : Stream
+    {
+        private long _position;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = (int)Math.Min(count, length - _position);
+            if (read <= 0)
+            {
+                return 0;
+            }
+
+            Array.Fill(buffer, (byte)0x41, offset, read);
+            _position += read;
+            return read;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var read = (int)Math.Min(buffer.Length, length - _position);
+            if (read <= 0)
+            {
+                return ValueTask.FromResult(0);
+            }
+
+            buffer.Span[..read].Fill(0x41);
+            _position += read;
+            return ValueTask.FromResult(read);
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

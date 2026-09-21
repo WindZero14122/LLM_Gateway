@@ -29,7 +29,7 @@ public sealed class ImageRecognitionTools(
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(image);
-        WriteMcpDebug($"describe_image start image={image}");
+        WriteMcpDebug($"describe_image start input={DescribeInput(image)}");
 
         try
         {
@@ -46,7 +46,7 @@ public sealed class ImageRecognitionTools(
 
             using var httpClient = httpClientFactory.CreateClient("McpMediaDownload");
             var (mime, bytes) = await MediaInput.ResolveAsync(image, httpClient, cancellationToken).ConfigureAwait(false);
-            WriteMcpDebug($"image resolved bytes={bytes.Length} mime={mime}");
+            WriteMcpDebug($"image resolved bytes={bytes.Length} mime={mime} input={DescribeInput(image)}");
             var template = VisionPromptTemplate.Template.Replace("{message}", prompt ?? string.Empty, StringComparison.Ordinal);
             var payload = JsonSerializer.Serialize(new
             {
@@ -145,9 +145,90 @@ public sealed class ImageRecognitionTools(
         }
         catch (Exception exception)
         {
-            WriteMcpDebug($"describe_image FAILED {exception}");
+            WriteMcpDebug($"describe_image FAILED code={DescribeError(exception)} type={exception.GetType().Name}");
             throw;
         }
+    }
+
+    private static string DescribeInput(string image)
+    {
+        if (image.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            return "data-url";
+        }
+
+        if (Uri.TryCreate(image, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            return "remote-url";
+        }
+
+        if (Path.IsPathRooted(image))
+        {
+            return "local-file";
+        }
+
+        return "other";
+    }
+
+    internal static string DescribeError(Exception exception)
+        => exception switch
+        {
+            ArgumentException argument => SafeMachineCode(argument.Message, "invalid_input"),
+            InvalidOperationException operation => SafeMachineCode(operation.Message, "operation_failed"),
+            TimeoutException => "upstream_timeout",
+            _ => "unexpected_error"
+        };
+
+    private static string SafeMachineCode(string message, string fallback)
+    {
+        if (message.StartsWith("invalid_model_output", StringComparison.Ordinal))
+        {
+            return "invalid_model_output";
+        }
+
+        if (HasNumericSuffix(message, "upstream_http_") ||
+            HasNumericSuffix(message, "download_failed_http_"))
+        {
+            return message;
+        }
+
+        return message is
+            "relative_path_not_allowed" or
+            "invalid_data_url" or
+            "unsupported_data_url" or
+            "unsupported_media_type" or
+            "invalid_base64" or
+            "image_too_large" or
+            "unsupported_file_extension" or
+            "file_not_found" or
+            "provider_model_capability_mismatch" or
+            "no_vision_model_configured" or
+            "vision_model_not_found_or_invalid" or
+            "vision_model_unavailable" or
+            "vision_provider_unavailable" or
+            "upstream_missing_choices" or
+            "upstream_empty_output"
+            ? message
+            : fallback;
+    }
+
+    private static bool HasNumericSuffix(string message, string prefix)
+    {
+        if (!message.StartsWith(prefix, StringComparison.Ordinal) || message.Length == prefix.Length)
+        {
+            return false;
+        }
+
+        foreach (var character in message.AsSpan(prefix.Length))
+        {
+            if (character is < '0' or > '9')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>写 MCP 诊断日志（%TEMP%\mcp-debug.log），排查识图调用慢/失败用。</summary>

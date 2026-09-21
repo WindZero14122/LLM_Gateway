@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using LLMGateway.Core;
+using LLMGateway.Providers.Codex;
 using LLMGateway.Providers.OAuth;
 
 namespace LLMGateway.Server.OAuth;
@@ -29,14 +30,42 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
             throw new ArgumentOutOfRangeException(nameof(port));
         }
 
-        // HttpListener cannot bind port 0 portably. Use a temporary TCP listener
-        // to reserve a dynamic port, then release it before HttpListener starts.
-        var selectedPort = port == 0 ? ReservePort() : port;
-        var prefix = $"http://127.0.0.1:{selectedPort}/oauth/callback/";
-        var listener = new HttpListener();
-        listener.Prefixes.Add(prefix);
-        listener.Start();
-        return new LoopbackOAuthCallbackListener(listener, new Uri(prefix), transactionId);
+        // OpenAI's Codex client only accepts its registered localhost callback
+        // ports and path. 1457 is the official fallback when 1455 is busy.
+        var candidatePorts = port == 0
+            ? new[] { CodexOAuthDefaults.BrowserCallbackPort, CodexOAuthDefaults.BrowserCallbackFallbackPort }
+            : new[] { port };
+        Exception? lastException = null;
+        foreach (var selectedPort in candidatePorts)
+        {
+            var listener = new HttpListener();
+            try
+            {
+                // Bind only loopback names. The canonical redirect remains
+                // localhost so it matches the registered OAuth URI exactly.
+                listener.Prefixes.Add($"http://localhost:{selectedPort}/");
+                listener.Prefixes.Add($"http://127.0.0.1:{selectedPort}/");
+                listener.Start();
+                return new LoopbackOAuthCallbackListener(
+                    listener,
+                    CodexOAuthDefaults.CreateBrowserCallbackUri(selectedPort),
+                    transactionId);
+            }
+            catch (HttpListenerException exception)
+            {
+                lastException = exception;
+                listener.Close();
+            }
+            catch (InvalidOperationException exception)
+            {
+                lastException = exception;
+                listener.Close();
+            }
+        }
+
+        throw new InvalidOperationException(
+            "Unable to start the local Codex OAuth callback listener on the registered ports 1455 or 1457.",
+            lastException);
     }
 
     public async Task<OAuthCallback> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -49,35 +78,45 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
 
         using var timeoutCts = new CancellationTokenSource(timeout);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-        HttpListenerContext context;
-        try
+        while (true)
         {
-            context = await _listener.GetContextAsync().WaitAsync(linkedCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            throw new TimeoutException("The OAuth callback timed out.");
-        }
+            HttpListenerContext context;
+            try
+            {
+                context = await _listener.GetContextAsync().WaitAsync(linkedCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException("The OAuth callback timed out.");
+            }
 
-        var query = context.Request.QueryString;
-        var callback = new OAuthCallback(
-            _transactionId,
-            query["code"],
-            query["state"],
-            query["error"],
-            query["error_description"]);
+            if (!string.Equals(context.Request.Url?.AbsolutePath, CodexOAuthDefaults.BrowserCallbackPath, StringComparison.Ordinal))
+            {
+                context.Response.StatusCode = 404;
+                context.Response.Close();
+                continue;
+            }
 
-        var succeeded = string.IsNullOrWhiteSpace(callback.Error) && !string.IsNullOrWhiteSpace(callback.Code);
-        var body = succeeded
-            ? "<html><body>登录成功。你可以关闭此窗口并返回 LLM Gateway。</body></html>"
-            : "<html><body>登录未完成。请返回 LLM Gateway 查看错误。</body></html>";
-        var bytes = Encoding.UTF8.GetBytes(body);
-        context.Response.StatusCode = succeeded ? 200 : 400;
-        context.Response.ContentType = "text/html; charset=utf-8";
-        context.Response.ContentLength64 = bytes.Length;
-        await context.Response.OutputStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-        context.Response.Close();
-        return callback;
+            var query = context.Request.QueryString;
+            var callback = new OAuthCallback(
+                _transactionId,
+                query["code"],
+                query["state"],
+                query["error"],
+                query["error_description"]);
+
+            var succeeded = string.IsNullOrWhiteSpace(callback.Error) && !string.IsNullOrWhiteSpace(callback.Code);
+            var body = succeeded
+                ? "<html><body>登录成功。你可以关闭此窗口并返回 LLM Gateway。</body></html>"
+                : "<html><body>登录未完成。请返回 LLM Gateway 查看错误。</body></html>";
+            var bytes = Encoding.UTF8.GetBytes(body);
+            context.Response.StatusCode = succeeded ? 200 : 400;
+            context.Response.ContentType = "text/html; charset=utf-8";
+            context.Response.ContentLength64 = bytes.Length;
+            await context.Response.OutputStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            context.Response.Close();
+            return callback;
+        }
     }
 
     public ValueTask DisposeAsync()
@@ -90,10 +129,4 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
         return ValueTask.CompletedTask;
     }
 
-    private static int ReservePort()
-    {
-        using var tcp = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-        tcp.Start();
-        return ((IPEndPoint)tcp.LocalEndpoint).Port;
-    }
 }

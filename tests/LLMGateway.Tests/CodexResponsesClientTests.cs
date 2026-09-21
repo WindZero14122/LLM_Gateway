@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using LLMGateway.Core;
 using LLMGateway.Providers.Codex;
 
 namespace LLMGateway.Tests;
@@ -7,12 +8,25 @@ namespace LLMGateway.Tests;
 public sealed class CodexResponsesClientTests
 {
     [Fact]
+    public async Task Unconfigured_profile_fails_closed_before_network_request()
+    {
+        var handler = new CaptureHandler(_ => throw new InvalidOperationException("network must not be called"));
+        var client = new CodexResponsesClient(new HttpClient(handler), CodexCompatibilityProfile.Unconfigured());
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() => client.SendAsync("access-secret", "{}", false));
+
+        Assert.Equal("codex_protocol_profile_unconfigured", exception.Code);
+    }
+
+    [Fact]
     public async Task Sends_raw_json_with_codex_authorization_headers()
     {
         HttpRequestMessage? captured = null;
+        string? sent = null;
         var handler = new CaptureHandler(request =>
         {
             captured = request;
+            sent = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("data: done\n\n")
@@ -22,16 +36,24 @@ public sealed class CodexResponsesClientTests
         var client = new CodexResponsesClient(new HttpClient(handler), profile);
         const string payload = "{\"model\":\"gpt-codex\",\"future_field\":true}";
 
-        await using var response = await client.SendAsync("access-secret", payload, true);
-        var sent = await captured!.Content!.ReadAsStringAsync();
+        await using var response = await client.SendAsync(
+            "access-secret",
+            payload,
+            true,
+            chatGptAccountId: "acct-123");
+        var request = Assert.IsType<HttpRequestMessage>(captured);
 
-        Assert.Equal(HttpMethod.Post, captured.Method);
-        Assert.Equal(profile.ResponsesEndpoint, captured.RequestUri);
-        Assert.Equal("Bearer", captured.Headers.Authorization!.Scheme);
-        Assert.Equal("access-secret", captured.Headers.Authorization.Parameter);
-        Assert.Equal("codex-client", captured.Headers.GetValues("originator").Single());
-        Assert.Contains("text/event-stream", captured.Headers.Accept.ToString());
-        using var document = JsonDocument.Parse(sent);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal(profile.ResponsesEndpoint, request.RequestUri);
+        Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
+        Assert.Equal("access-secret", request.Headers.Authorization.Parameter);
+        Assert.Equal("codex-client", request.Headers.GetValues("originator").Single());
+        Assert.Equal(CodexOAuthDefaults.ClientVersion, request.Headers.GetValues("Version").Single());
+        Assert.Equal(CodexOAuthDefaults.ResponsesBeta, request.Headers.GetValues("OpenAI-Beta").Single());
+        Assert.True(Guid.TryParse(request.Headers.GetValues("session_id").Single(), out _));
+        Assert.Equal("acct-123", request.Headers.GetValues("ChatGPT-Account-Id").Single());
+        Assert.Contains("text/event-stream", request.Headers.Accept.ToString());
+        using var document = JsonDocument.Parse(sent!);
         Assert.True(document.RootElement.GetProperty("future_field").GetBoolean());
     }
 

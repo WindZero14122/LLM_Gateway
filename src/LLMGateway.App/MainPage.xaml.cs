@@ -12,8 +12,10 @@ using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers.Codex;
 using LLMGateway.Server.Testing;
 using LLMGateway.Server;
+using LLMGateway.Server.OAuth;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -32,6 +34,7 @@ public sealed partial class MainPage : Page
     private readonly IReversibleSecretProtector _secretProtector = new WindowsDpapiSecretProtector();
     private readonly ILocalApiKeyService _localApiKeyService = new LocalApiKeyService();
     private readonly SqliteGatewayConfigurationRepository _repository;
+    private readonly SqliteOAuthCredentialRepository _oauthRepository;
     private readonly SqliteUsageLedger _usageLedger;
     private readonly SqliteSearchUsageStore _searchUsageStore;
     private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
@@ -87,9 +90,26 @@ public sealed partial class MainPage : Page
     private bool _updatingSearchProxySwitch;
     private bool _updatingSearchStrategy;
 
+    private sealed record CodexOAuthSettingsForm(
+        string? AuthorizationEndpoint,
+        string? TokenEndpoint,
+        string? ClientId,
+        string? UserInfoEndpoint,
+        string? DeviceAuthorizationEndpoint,
+        string? Scope,
+        string? ResponsesEndpoint,
+        string? Originator,
+        string? UserAgent,
+        string? ProtocolRevision,
+        string? ProtocolProfileId,
+        bool UseBuiltInDefaults,
+        bool HasClientSecret,
+        bool ClientSecretUsable);
+
 public MainPage()
     {
         _repository = new SqliteGatewayConfigurationRepository(_dataDirectories);
+        _oauthRepository = new SqliteOAuthCredentialRepository(_dataDirectories);
         _usageLedger = new SqliteUsageLedger(_dataDirectories);
         _searchUsageStore = new SqliteSearchUsageStore(_dataDirectories);
         _quotaUsageReader = new SqliteProviderQuotaUsageReader(_dataDirectories);
@@ -102,7 +122,7 @@ public MainPage()
         var versionAttr = typeof(MainPage).Assembly
             .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), inherit: false)
             .FirstOrDefault() as System.Reflection.AssemblyInformationalVersionAttribute;
-        AboutVersionText.Text = "版本 " + (string.IsNullOrWhiteSpace(versionAttr?.InformationalVersion) ? "v0.8.19" : "v" + versionAttr!.InformationalVersion);
+        AboutVersionText.Text = "版本 " + (string.IsNullOrWhiteSpace(versionAttr?.InformationalVersion) ? "未知" : "v" + versionAttr!.InformationalVersion);
         UsageRangeCombo.Items.Add("今天");
         UsageRangeCombo.Items.Add("昨日");
         UsageRangeCombo.Items.Add("最近 7 天");
@@ -727,11 +747,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 static model => model.Id,
                 static model => model.DisplayName,
                 StringComparer.OrdinalIgnoreCase);
+            var oauthAccounts = new Dictionary<string, OAuthAccount?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var provider in snapshot.Providers.Where(static provider => provider.Kind == ProviderKind.CodexOAuth))
+            {
+                oauthAccounts[provider.Id] = await _oauthRepository.FindAccountAsync(provider.Id);
+            }
 
             Providers.Clear();
             foreach (var provider in snapshot.Providers)
             {
-                Providers.Add(new ProviderCard(provider));
+                Providers.Add(new ProviderCard(provider, oauthAccounts.GetValueOrDefault(provider.Id)));
             }
 
             // 若当前停留在供应商详情页，同步刷新编辑表单与模型列表。
@@ -873,6 +898,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             await RefreshVisionModelComboAsync();
+            await RefreshCodexOAuthStatusAsync();
         }
         catch (Exception exception)
         {
@@ -1168,6 +1194,134 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         return _testService;
     }
+
+    private Task<IReadOnlyDictionary<string, ModelTestResult>> RunModelTestsAsync(
+        Provider provider,
+        ProviderModel model,
+        IReadOnlyCollection<string> testKeys)
+        => provider.Kind == ProviderKind.CodexOAuth
+            ? RunOAuthModelTestsAsync(provider, model, testKeys)
+            : GetTestService().RunAsync(provider, model, testKeys, CancellationToken.None);
+
+    private async Task<IReadOnlyDictionary<string, ModelTestResult>> RunOAuthModelTestsAsync(
+        Provider provider,
+        ProviderModel model,
+        IReadOnlyCollection<string> testKeys)
+    {
+        var app = (App)Application.Current;
+        if (!app.GatewayRunning)
+        {
+            throw new InvalidOperationException("网关未运行，请先启动网关服务。");
+        }
+
+        var localApiKey = ResolveLocalApiKeyForDisplay();
+        if (string.IsNullOrWhiteSpace(localApiKey))
+        {
+            throw new InvalidOperationException("没有可用的 Local API Key，请先创建并启用一个可恢复明文的 Local API Key。");
+        }
+
+        var url = GatewayHost.BuildListenUrl(app.GatewayPort) + "/admin/oauth/codex/test";
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    providerId = provider.Id,
+                    providerModelId = model.Id,
+                    testKeys = testKeys.ToArray()
+                }),
+                System.Text.Encoding.UTF8,
+                "application/json")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+        using var response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
+            throw new InvalidOperationException(DescribeOAuthModelTestError(code));
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (!document.RootElement.TryGetProperty("results", out var resultsElement) ||
+                resultsElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException("网关返回的 OAuth 模型测试结果格式无效。");
+            }
+
+            var results = new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
+            foreach (var property in resultsElement.EnumerateObject())
+            {
+                results[property.Name] = ParseOAuthModelTestResult(property.Name, property.Value);
+            }
+
+            return results;
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidOperationException("网关返回的 OAuth 模型测试结果格式无效。", exception);
+        }
+    }
+
+    private static ModelTestResult ParseOAuthModelTestResult(string fallbackKey, JsonElement element)
+    {
+        var capabilityName = element.TryGetProperty("capabilityName", out var capability) && capability.ValueKind == JsonValueKind.String
+            ? capability.GetString() ?? fallbackKey
+            : fallbackKey;
+        var status = ParseOAuthTestStatus(element.TryGetProperty("status", out var statusElement) ? statusElement : default);
+        var detail = element.TryGetProperty("detail", out var detailElement) && detailElement.ValueKind == JsonValueKind.String
+            ? detailElement.GetString() ?? string.Empty
+            : string.Empty;
+        var source = element.TryGetProperty("source", out var sourceElement) && sourceElement.ValueKind == JsonValueKind.String
+            ? sourceElement.GetString() ?? TestSource.AutoTest
+            : TestSource.AutoTest;
+        var testedAtUtc = element.TryGetProperty("testedAtUtc", out var testedAtElement) &&
+                          testedAtElement.ValueKind == JsonValueKind.String &&
+                          DateTimeOffset.TryParse(testedAtElement.GetString(), out var parsedTestedAt)
+            ? parsedTestedAt
+            : DateTimeOffset.UtcNow;
+        long? duration = element.TryGetProperty("durationMilliseconds", out var durationElement) &&
+                         durationElement.ValueKind == JsonValueKind.Number &&
+                         durationElement.TryGetInt64(out var parsedDuration)
+            ? parsedDuration
+            : null;
+        var metricJson = element.TryGetProperty("metricJson", out var metricElement) && metricElement.ValueKind == JsonValueKind.String
+            ? metricElement.GetString()
+            : null;
+        return new ModelTestResult(capabilityName, status, detail, source, testedAtUtc, duration, metricJson);
+    }
+
+    private static TestStatus ParseOAuthTestStatus(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.String &&
+            Enum.TryParse<TestStatus>(element.GetString(), ignoreCase: true, out var parsed))
+        {
+            return parsed;
+        }
+
+        if (element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var number) &&
+            Enum.IsDefined(typeof(TestStatus), number))
+        {
+            return (TestStatus)number;
+        }
+
+        return TestStatus.Inconclusive;
+    }
+
+    private static string DescribeOAuthModelTestError(string code)
+        => code switch
+        {
+            "oauth_account_missing" or "oauth_login_required" => "GPT OAuth 尚未完成登录，请先登录 OpenAI 账号。",
+            "oauth_account_disabled" => "GPT OAuth 本机账号已停用，请先启用账号。",
+            "oauth_provider_missing" => "GPT OAuth 供应商不存在或已停用。",
+            "oauth_provider_disabled" => "GPT OAuth 供应商已停用，请先启用供应商。",
+            "oauth_model_missing" => "要测试的 OAuth 模型不存在，请先重新获取模型列表。",
+            "oauth_test_keys_invalid" or "oauth_test_request_invalid" => "OAuth 模型测试请求无效。",
+            "gateway_not_initialized" or "local_api_key_required" or "invalid_local_api_key" => "请先创建并启用一个可恢复明文的 Local API Key。",
+            _ => "OAuth 模型测试失败（" + code + "）。"
+        };
 
     private sealed class SnapshotCredentialResolver(MainPage owner) : IProviderCredentialResolver
     {
@@ -1477,10 +1631,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var concurrencyBox = new NumberBox { Header = "测试最大并发", Value = 4, Minimum = 1, Maximum = 128, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
         var timeoutBox = new NumberBox { Header = "超时设置（秒，留空为无）", Minimum = 0, Maximum = 600, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
         timeoutBox.ValueChanged += (_, _) => { if (timeoutBox.Value <= 0) timeoutBox.Value = double.NaN; };
+
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "添加供应商",
+            Title = "添加 API 供应商",
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
@@ -1496,7 +1651,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                         new TextBlock { Text = "OpenAI Compatible Base URL" }, urlBox,
                         new TextBlock { Text = "Provider API Key" }, keyBox,
                         concurrencyBox, timeoutBox,
-                        new TextBlock { Text = "保存后点击供应商卡片进入详情，可为该供应商添加模型。", TextWrapping = TextWrapping.Wrap, Opacity = 0.68 }
+                        new TextBlock { Text = "GPT OAuth 是独立的本地账号入口，请使用供应商页右上角“GPT OAuth”按钮。", TextWrapping = TextWrapping.Wrap, Opacity = 0.68 }
                     }
                 }
             }
@@ -1509,11 +1664,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         var name = nameBox.Text.Trim();
         var baseUrl = urlBox.Text.Trim();
-        var key = keyBox.Password;
-        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(key) ||
-            !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
+        var key = keyBox.Password.Trim();
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(key) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
         {
-            await ShowMessageAsync("请检查输入", "名称、有效的 Base URL 和 API Key 都是必填项。", null);
+            await ShowMessageAsync("请检查输入", "名称、有效的 Base URL 和 API Key 都是必填项。GPT OAuth 请从供应商页右上角单独登录。", null);
             return;
         }
 
@@ -1522,14 +1676,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var snapshot = await _repository.LoadAsync();
             var concurrency = double.IsNaN(concurrencyBox.Value) ? 4 : (int)concurrencyBox.Value;
             var timeout = double.IsNaN(timeoutBox.Value) ? (int?)null : (int)timeoutBox.Value;
-            await _repository.UpsertProviderAsync(new StoredProvider(
-                "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, _secretProtector.Protect(key), true,
-                snapshot.Providers.Count * 10, concurrency, timeout));
+            var protectedKey = _secretProtector.Protect(key);
+            var provider = new StoredProvider(
+                "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, true,
+                snapshot.Providers.Count * 10, concurrency, timeout, ProviderKind.OpenAiCompatibleApiKey);
+            await _repository.UpsertProviderAsync(provider);
             await AfterSaveAsync();
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存供应商", "配置未保存。请检查 Base URL 和本机数据目录后重试。", exception);
+            await ShowMessageAsync("未能保存 API 供应商", "配置未保存。请检查 Base URL 和本机数据目录后重试。", exception);
         }
     }
 
@@ -1543,6 +1699,807 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         await ShowProviderDetailAsync(card.Source);
     }
 
+    private async void GptOAuthButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var provider = await PrepareCodexOAuthProviderAsync();
+            if (provider is not null)
+            {
+                await StartCodexBrowserLoginAsync(provider);
+            }
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("无法开始 GPT OAuth", "未能准备本机 OpenAI 账号供应商。", exception);
+        }
+    }
+
+    private async Task<StoredProvider?> PrepareCodexOAuthProviderAsync()
+    {
+        var snapshot = await _repository.LoadAsync();
+        var existing = snapshot.Providers.FirstOrDefault(static provider => provider.Kind == ProviderKind.CodexOAuth);
+        if (existing is not null)
+        {
+            if (!existing.Enabled)
+            {
+                await ShowMessageAsync("GPT OAuth 已停用", "请先在 GPT OAuth 卡片中启用本机账号，再开始登录。", null);
+                return null;
+            }
+
+            return existing;
+        }
+
+        var created = new StoredProvider(
+            "provider-" + Guid.NewGuid().ToString("N"),
+            "GPT OAuth",
+            string.Empty,
+            string.Empty,
+            true,
+            snapshot.Providers.Count * 10,
+            4,
+            null,
+            ProviderKind.CodexOAuth);
+        await _repository.UpsertProviderAsync(created);
+        await AfterSaveAsync();
+        return _snapshot?.Providers.FirstOrDefault(provider => provider.Id == created.Id) ?? created;
+    }
+
+    private static string FormatOAuthAccountText(OAuthAccount? account)
+    {
+        if (account is null)
+        {
+            return "尚未登录 OpenAI 账号";
+        }
+
+        return string.IsNullOrWhiteSpace(account.Email)
+            ? "账号：" + account.EffectiveDisplayName
+            : $"账号：{account.EffectiveDisplayName} · {account.Email}";
+    }
+
+    private static string FormatOAuthStateText(OAuthAccount? account, bool providerEnabled)
+    {
+        if (!providerEnabled)
+        {
+            return "本地状态：已停用（不会参与网关路由）";
+        }
+
+        return account?.State switch
+        {
+            null => "授权状态：尚未登录",
+            OAuthAccountState.Ready => "授权状态：已就绪 · 网关会自动刷新凭据",
+            OAuthAccountState.Expiring => "授权状态：即将过期 · 网关会尝试刷新凭据",
+            OAuthAccountState.LoginRequired => "授权状态：需要重新登录",
+            OAuthAccountState.TemporarilyUnavailable => "授权状态：暂时不可用 · 网关会稍后重试",
+            OAuthAccountState.Revoked => "授权状态：已撤销 · 需要重新登录",
+            OAuthAccountState.Invalid => "授权状态：凭据无效 · 需要重新登录",
+            OAuthAccountState.Disabled => "授权状态：本机账号已停用",
+            OAuthAccountState.Refreshing => "授权状态：正在刷新凭据",
+            _ => "授权状态：未知"
+        };
+    }
+
+    private async void ProviderOAuthManage_Click(object sender, RoutedEventArgs e)
+    {
+        var provider = (sender as Button)?.Tag as StoredProvider ?? _currentProvider;
+        if (provider is not null)
+        {
+            await ShowCodexOAuthManagementAsync(provider);
+        }
+    }
+
+    private async void ProviderDetailOAuthModels_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProvider is { Kind: ProviderKind.CodexOAuth } provider)
+        {
+            await AddProviderModelsFromProviderAsync(provider);
+        }
+    }
+
+    private async Task ShowCodexOAuthManagementAsync(StoredProvider provider)
+    {
+        OAuthAccount? account = null;
+        try
+        {
+            account = await _oauthRepository.FindAccountAsync(provider.Id);
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("无法读取 GPT OAuth 状态", "本机 OAuth 账号记录暂时无法读取。", exception);
+            return;
+        }
+
+        var accountText = new TextBlock
+        {
+            Text = FormatOAuthAccountText(account),
+            TextWrapping = TextWrapping.Wrap
+        };
+        var statusText = new TextBlock
+        {
+            Text = FormatOAuthStateText(account, provider.Enabled),
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.78
+        };
+        var panel = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock { Text = "本机账号供应商", Opacity = 0.72 },
+                accountText,
+                statusText,
+                new TextBlock
+                {
+                    Text = "OAuth 凭据只保存在当前 Windows 用户的本机加密存储中。这里不填写 Base URL 或 API Key；网关运行时使用内置 Codex Responses 配置。",
+                    TextWrapping = TextWrapping.Wrap,
+                    Opacity = 0.68
+                }
+            }
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "GPT OAuth · 本地账号",
+            PrimaryButtonText = account is null ? "登录 GPT OAuth" : "重新登录",
+            SecondaryButtonText = provider.Enabled ? "停用本机账号" : "启用本机账号",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = panel
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            if (provider.Enabled)
+            {
+                await StartCodexBrowserLoginAsync(provider);
+            }
+            else
+            {
+                await ShowMessageAsync("GPT OAuth 已停用", "请先启用本机账号，再开始登录。", null);
+            }
+
+            return;
+        }
+
+        if (result == ContentDialogResult.Secondary)
+        {
+            try
+            {
+                var enabled = !provider.Enabled;
+                await _repository.UpsertProviderAsync(provider with { Enabled = enabled });
+                await AfterSaveAsync();
+            }
+            catch (Exception exception)
+            {
+                await ShowMessageAsync("未能更新 GPT OAuth 状态", "本机账号状态未保存，请重试。", exception);
+            }
+        }
+    }
+
+    private async void ProviderOAuthLogin_Click(object sender, RoutedEventArgs e)
+    {
+        var provider = (sender as Button)?.Tag as StoredProvider ?? _currentProvider;
+        if (provider is null)
+        {
+            return;
+        }
+
+        if (provider.Kind != ProviderKind.CodexOAuth)
+        {
+            return;
+        }
+
+        if (!provider.Enabled)
+        {
+            await ShowMessageAsync("GPT OAuth 已停用", "请先启用本机账号，再开始登录。", null);
+            return;
+        }
+
+        await StartCodexBrowserLoginAsync(provider);
+    }
+
+    /// <summary>Starts the browser-based PKCE management flow through the embedded gateway.</summary>
+    private async Task StartCodexBrowserLoginAsync(StoredProvider provider)
+    {
+        var app = (App)Application.Current;
+        if (!app.GatewayRunning)
+        {
+            await ShowMessageAsync("网关未运行", "请先启动网关服务，再开始 OpenAI 账号登录。", null);
+            return;
+        }
+
+        var localApiKey = ResolveLocalApiKeyForDisplay();
+        if (string.IsNullOrWhiteSpace(localApiKey))
+        {
+            await ShowMessageAsync("没有可用的 Local API Key", "OAuth 管理接口也受 Local API Key 保护。请先在「API Key」页生成并启用一个可恢复明文的 Local API Key。", null);
+            return;
+        }
+
+        var listenUrl = GatewayHost.BuildListenUrl(app.GatewayPort);
+        var startUrl = listenUrl + "/admin/oauth/codex/browser/start?providerId=" + Uri.EscapeDataString(provider.Id) + "&timeoutSeconds=600";
+        try
+        {
+            using var startRequest = new HttpRequestMessage(HttpMethod.Post, startUrl);
+            startRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var startResponse = await SharedHttpClient.SendAsync(startRequest);
+            var startBody = await startResponse.Content.ReadAsStringAsync();
+            if (!startResponse.IsSuccessStatusCode)
+            {
+                await ShowOAuthManagementErrorAsync(startResponse, startBody, "无法开始 OpenAI 账号登录");
+                return;
+            }
+
+            if (!TryParseBrowserLoginStart(startBody, out var start, out var parseError))
+            {
+                await ShowMessageAsync("登录响应无效", parseError, null);
+                return;
+            }
+
+            var statusUrl = listenUrl + "/admin/oauth/codex/browser/" + Uri.EscapeDataString(start.TransactionId);
+            var statusText = new TextBlock
+            {
+                Text = "已打开 OpenAI 登录页面，等待浏览器回调…",
+                TextWrapping = TextWrapping.Wrap
+            };
+            var accountText = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.72 };
+            var authorizationText = new TextBlock
+            {
+                Text = start.AuthorizationUri.ToString(),
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                Opacity = 0.72
+            };
+            var openButton = new Button { Content = "重新打开 OpenAI 登录页面", HorizontalAlignment = HorizontalAlignment.Left };
+            openButton.Click += (_, _) => OpenExternalUri(start.AuthorizationUri, statusText);
+
+            var panel = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock { Text = "请在浏览器中完成 OpenAI 登录和授权。登录成功后可返回此窗口。", TextWrapping = TextWrapping.Wrap },
+                    new TextBlock { Text = "授权地址：", Opacity = 0.72 },
+                    authorizationText,
+                    openButton,
+                    statusText,
+                    accountText
+                }
+            };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "登录 OpenAI 账号（浏览器 OAuth）",
+                PrimaryButtonText = "完成",
+                SecondaryButtonText = "使用设备码",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+                IsPrimaryButtonEnabled = false,
+                Content = panel
+            };
+
+            using var pollingCancellation = new CancellationTokenSource();
+            var pollingTask = PollCodexBrowserLoginAsync(
+                statusUrl,
+                localApiKey,
+                statusText,
+                accountText,
+                dialog,
+                pollingCancellation.Token);
+            var dialogResult = await dialog.ShowAsync();
+
+            if (!pollingTask.IsCompleted)
+            {
+                pollingCancellation.Cancel();
+                await CancelCodexBrowserLoginAsync(statusUrl, localApiKey);
+                try
+                {
+                    await pollingTask;
+                }
+                catch (OperationCanceledException)
+                {
+                    // 用户主动取消或切换设备码是正常流程。
+                }
+                catch (InvalidOperationException)
+                {
+                    // 对话框关闭后不再重复弹出轮询错误。
+                }
+            }
+
+            if (dialogResult == ContentDialogResult.Secondary)
+            {
+                await StartCodexDeviceLoginAsync(provider);
+                return;
+            }
+
+            CodexBrowserLoginStatus result;
+            try
+            {
+                result = await pollingTask;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (InvalidOperationException exception)
+            {
+                await ShowMessageAsync("OpenAI 账号登录失败", "OAuth 管理接口返回错误代码：" + exception.Message, null);
+                return;
+            }
+
+            if (result.Status == "succeeded")
+            {
+                await ReloadAsync();
+            }
+            else if (dialogResult == ContentDialogResult.Primary)
+            {
+                await ShowMessageAsync("OpenAI 账号尚未登录", "浏览器 OAuth 登录尚未成功，当前登录事务已取消。", null);
+            }
+        }
+        catch (HttpRequestException exception)
+        {
+            await ShowMessageAsync("无法连接网关", "OAuth 管理接口暂时不可用，请确认网关仍在运行。", exception);
+        }
+        catch (TaskCanceledException)
+        {
+            await ShowMessageAsync("登录超时", "浏览器 OAuth 登录请求已超时，请重新开始。", null);
+        }
+        catch (InvalidOperationException exception)
+        {
+            await ShowMessageAsync("OpenAI 账号登录失败", "OAuth 管理接口返回错误代码：" + exception.Message, null);
+        }
+    }
+
+    private async Task<CodexBrowserLoginStatus> PollCodexBrowserLoginAsync(
+        string statusUrl,
+        string localApiKey,
+        TextBlock statusText,
+        TextBlock accountText,
+        ContentDialog dialog,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var request = new HttpRequestMessage(HttpMethod.Get, statusUrl);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var response = await SharedHttpClient.SendAsync(request, cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
+                throw new InvalidOperationException(code);
+            }
+
+            if (!TryParseBrowserLoginStatus(body, out var result))
+            {
+                throw new InvalidOperationException("oauth_status_invalid");
+            }
+
+            if (result.Status == "pending")
+            {
+                statusText.DispatcherQueue.TryEnqueue(() => statusText.Text = "已打开 OpenAI 登录页面，等待浏览器回调…");
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+                continue;
+            }
+
+            statusText.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (result.Status == "succeeded")
+                {
+                    statusText.Text = "登录成功，OAuth 凭据已加密保存到本机。";
+                    accountText.Text = string.IsNullOrWhiteSpace(result.Email)
+                        ? $"账号：{result.DisplayName ?? "OpenAI 账号"}"
+                        : $"账号：{result.DisplayName ?? "OpenAI 账号"} · {result.Email}";
+                }
+                else
+                {
+                    statusText.Text = "登录未完成：" + (result.ErrorCode ?? "oauth_login_failed");
+                }
+
+                dialog.PrimaryButtonText = "关闭";
+                dialog.IsPrimaryButtonEnabled = true;
+            });
+            return result;
+        }
+    }
+
+    private async Task CancelCodexBrowserLoginAsync(string statusUrl, string localApiKey)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Delete, statusUrl);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var response = await SharedHttpClient.SendAsync(request);
+        }
+        catch (HttpRequestException exception)
+        {
+            Debug.WriteLine($"取消浏览器 OAuth 事务失败: {exception.Message}");
+        }
+    }
+
+    /// <summary>Starts the loopback-only device-code management flow through the embedded gateway.</summary>
+    private async Task StartCodexDeviceLoginAsync(StoredProvider provider)
+    {
+        var app = (App)Application.Current;
+        if (!app.GatewayRunning)
+        {
+            await ShowMessageAsync("网关未运行", "请先启动网关服务，再开始 OpenAI 账号登录。", null);
+            return;
+        }
+
+        var localApiKey = ResolveLocalApiKeyForDisplay();
+        if (string.IsNullOrWhiteSpace(localApiKey))
+        {
+            await ShowMessageAsync("没有可用的 Local API Key", "OAuth 管理接口也受 Local API Key 保护。请先在「API Key」页生成并启用一个可恢复明文的 Local API Key。", null);
+            return;
+        }
+
+        var listenUrl = GatewayHost.BuildListenUrl(app.GatewayPort);
+        var startUrl = listenUrl + "/admin/oauth/codex/device/start?providerId=" + Uri.EscapeDataString(provider.Id) + "&timeoutSeconds=600";
+        try
+        {
+            using var startRequest = new HttpRequestMessage(HttpMethod.Post, startUrl);
+            startRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var startResponse = await SharedHttpClient.SendAsync(startRequest);
+            var startBody = await startResponse.Content.ReadAsStringAsync();
+            if (!startResponse.IsSuccessStatusCode)
+            {
+                await ShowOAuthManagementErrorAsync(startResponse, startBody, "无法开始 OpenAI 账号登录");
+                return;
+            }
+
+            if (!TryParseDeviceLoginStart(startBody, out var start, out var parseError))
+            {
+                await ShowMessageAsync("登录响应无效", parseError, null);
+                return;
+            }
+
+            var statusUrl = listenUrl + "/admin/oauth/codex/device/" + Uri.EscapeDataString(start.TransactionId);
+            var statusText = new TextBlock
+            {
+                Text = "等待浏览器中的 OpenAI 登录完成…",
+                TextWrapping = TextWrapping.Wrap
+            };
+            var accountText = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.72 };
+            var codeText = new TextBlock
+            {
+                Text = start.UserCode,
+                FontSize = 28,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                IsTextSelectionEnabled = true,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            var verificationText = new TextBlock
+            {
+                Text = start.VerificationUri.ToString(),
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                Opacity = 0.72
+            };
+            var openButton = new Button { Content = "重新打开验证页面", HorizontalAlignment = HorizontalAlignment.Left };
+            openButton.Click += (_, _) => OpenExternalUri(start.VerificationUri, statusText);
+
+            var panel = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock { Text = "请在浏览器完成 OpenAI 登录；如果页面要求输入设备码，请输入：", TextWrapping = TextWrapping.Wrap },
+                    codeText,
+                    new TextBlock { Text = "验证地址：", Opacity = 0.72 },
+                    verificationText,
+                    openButton,
+                    statusText,
+                    accountText
+                }
+            };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "登录 OpenAI 账号（Codex）",
+                PrimaryButtonText = "完成",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+                IsPrimaryButtonEnabled = false,
+                Content = panel
+            };
+
+            using var pollingCancellation = new CancellationTokenSource();
+            var pollingTask = PollCodexDeviceLoginAsync(
+                statusUrl,
+                localApiKey,
+                statusText,
+                accountText,
+                dialog,
+                pollingCancellation.Token);
+            var dialogResult = await dialog.ShowAsync();
+
+            if (!pollingTask.IsCompleted)
+            {
+                pollingCancellation.Cancel();
+                await CancelCodexDeviceLoginAsync(statusUrl, localApiKey);
+                try
+                {
+                    await pollingTask;
+                }
+                catch (OperationCanceledException)
+                {
+                    // 用户主动取消是正常流程。
+                }
+                return;
+            }
+
+            CodexDeviceLoginStatus result;
+            try
+            {
+                result = await pollingTask;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (result.Status == "succeeded")
+            {
+                await ReloadAsync();
+                return;
+            }
+
+            if (dialogResult == ContentDialogResult.Primary)
+            {
+                await ShowMessageAsync("OpenAI 账号尚未登录", "设备码登录尚未成功，已取消当前登录事务。", null);
+            }
+        }
+        catch (HttpRequestException exception)
+        {
+            await ShowMessageAsync("无法连接网关", "OAuth 管理接口暂时不可用，请确认网关仍在运行。", exception);
+        }
+        catch (TaskCanceledException)
+        {
+            await ShowMessageAsync("登录超时", "设备码登录请求已超时，请重新开始。", null);
+        }
+        catch (InvalidOperationException exception)
+        {
+            await ShowMessageAsync("OpenAI 账号登录失败", "OAuth 管理接口返回错误代码：" + exception.Message, null);
+        }
+    }
+
+    private async Task<CodexDeviceLoginStatus> PollCodexDeviceLoginAsync(
+        string statusUrl,
+        string localApiKey,
+        TextBlock statusText,
+        TextBlock accountText,
+        ContentDialog dialog,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var request = new HttpRequestMessage(HttpMethod.Get, statusUrl);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var response = await SharedHttpClient.SendAsync(request, cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
+                throw new InvalidOperationException(code);
+            }
+
+            if (!TryParseDeviceLoginStatus(body, out var result))
+            {
+                throw new InvalidOperationException("oauth_status_invalid");
+            }
+
+            if (result.Status == "pending")
+            {
+                statusText.DispatcherQueue.TryEnqueue(() => statusText.Text = "等待浏览器中的 OpenAI 登录完成…");
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+                continue;
+            }
+
+            statusText.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (result.Status == "succeeded")
+                {
+                    statusText.Text = "登录成功，OAuth 凭据已加密保存到本机。";
+                    accountText.Text = string.IsNullOrWhiteSpace(result.Email)
+                        ? $"账号：{result.DisplayName ?? "OpenAI 账号"}"
+                        : $"账号：{result.DisplayName ?? "OpenAI 账号"} · {result.Email}";
+                }
+                else
+                {
+                    statusText.Text = "登录未完成：" + (result.ErrorCode ?? "oauth_login_failed");
+                }
+
+                dialog.PrimaryButtonText = "关闭";
+                dialog.IsPrimaryButtonEnabled = true;
+            });
+            return result;
+        }
+    }
+
+    private async Task CancelCodexDeviceLoginAsync(string statusUrl, string localApiKey)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Delete, statusUrl);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var response = await SharedHttpClient.SendAsync(request);
+        }
+        catch (HttpRequestException exception)
+        {
+            Debug.WriteLine($"取消 OAuth 设备码事务失败: {exception.Message}");
+        }
+    }
+
+    private static void OpenExternalUri(Uri uri, TextBlock statusText)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = uri.ToString(), UseShellExecute = true });
+        }
+        catch (Exception exception)
+        {
+            statusText.Text = "无法打开浏览器：" + exception.Message;
+        }
+    }
+
+    private async Task ShowOAuthManagementErrorAsync(HttpResponseMessage response, string body, string title)
+    {
+        var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
+        var detail = code switch
+        {
+            "oauth_provider_missing" => "请先保存并启用一个 OpenAI 账号（Codex OAuth）供应商。",
+            "codex_oauth_not_configured" or "oauth_not_configured" => "内置 OpenAI/Codex OAuth 参数尚未加载，请重启网关后重试。",
+            "oauth_provider_unreachable" => "OpenAI 登录服务暂时无法连接，请检查当前网络和代理。",
+            "oauth_browser_unavailable" => "系统浏览器无法打开，请手动复制授权地址，或改用设备码登录。",
+            "gateway_not_initialized" or "local_api_key_required" or "invalid_local_api_key" => "请先创建并启用一个可恢复明文的 Local API Key。",
+            _ => "管理接口返回错误代码：" + code
+        };
+        await ShowMessageAsync(title, detail, null);
+    }
+
+    private static string? ReadOAuthErrorCode(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.TryGetProperty("error", out var error) &&
+                   error.TryGetProperty("code", out var code) &&
+                   code.ValueKind == JsonValueKind.String
+                ? code.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool TryParseDeviceLoginStart(string body, out CodexDeviceLoginStart result, out string error)
+    {
+        result = default!;
+        error = "OAuth 设备码响应缺少必要字段。";
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            var transactionId = root.TryGetProperty("transactionId", out var transaction) ? transaction.GetString() : null;
+            var verification = root.TryGetProperty("verificationUri", out var uri) ? uri.GetString() : null;
+            var userCode = root.TryGetProperty("userCode", out var code) ? code.GetString() : null;
+            var expiresAt = root.TryGetProperty("expiresAtUtc", out var expires) && expires.TryGetDateTimeOffset(out var parsedExpires)
+                ? parsedExpires
+                : DateTimeOffset.MinValue;
+            if (string.IsNullOrWhiteSpace(transactionId) || string.IsNullOrWhiteSpace(userCode) ||
+                !Uri.TryCreate(verification, UriKind.Absolute, out var verificationUri) ||
+                expiresAt == DateTimeOffset.MinValue)
+            {
+                return false;
+            }
+
+            result = new CodexDeviceLoginStart(transactionId, verificationUri, userCode, expiresAt);
+            error = string.Empty;
+            return true;
+        }
+        catch (JsonException)
+        {
+            error = "OAuth 设备码响应不是有效 JSON。";
+            return false;
+        }
+    }
+
+    private static bool TryParseBrowserLoginStart(string body, out CodexBrowserLoginStart result, out string error)
+    {
+        result = default!;
+        error = "浏览器 OAuth 响应缺少必要字段。";
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            var transactionId = root.TryGetProperty("transactionId", out var transaction) ? transaction.GetString() : null;
+            var authorization = root.TryGetProperty("authorizationUri", out var uri) ? uri.GetString() : null;
+            var expiresAt = root.TryGetProperty("expiresAtUtc", out var expires) && expires.TryGetDateTimeOffset(out var parsedExpires)
+                ? parsedExpires
+                : DateTimeOffset.MinValue;
+            if (string.IsNullOrWhiteSpace(transactionId) ||
+                !Uri.TryCreate(authorization, UriKind.Absolute, out var authorizationUri) ||
+                expiresAt == DateTimeOffset.MinValue)
+            {
+                return false;
+            }
+
+            result = new CodexBrowserLoginStart(transactionId, authorizationUri, expiresAt);
+            error = string.Empty;
+            return true;
+        }
+        catch (JsonException)
+        {
+            error = "浏览器 OAuth 响应不是有效 JSON。";
+            return false;
+        }
+    }
+
+    private static bool TryParseDeviceLoginStatus(string body, out CodexDeviceLoginStatus result)
+    {
+        result = default!;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            var status = root.TryGetProperty("status", out var statusValue) ? statusValue.GetString() : null;
+            if (string.IsNullOrWhiteSpace(status))
+            {
+                return false;
+            }
+
+            result = new CodexDeviceLoginStatus(
+                status,
+                root.TryGetProperty("displayName", out var displayName) ? displayName.GetString() : null,
+                root.TryGetProperty("email", out var email) ? email.GetString() : null,
+                root.TryGetProperty("errorCode", out var errorCode) ? errorCode.GetString() : null);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryParseBrowserLoginStatus(string body, out CodexBrowserLoginStatus result)
+    {
+        result = default!;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            var status = root.TryGetProperty("status", out var statusValue) ? statusValue.GetString() : null;
+            if (string.IsNullOrWhiteSpace(status))
+            {
+                return false;
+            }
+
+            result = new CodexBrowserLoginStatus(
+                status,
+                root.TryGetProperty("displayName", out var displayName) ? displayName.GetString() : null,
+                root.TryGetProperty("email", out var email) ? email.GetString() : null,
+                root.TryGetProperty("errorCode", out var errorCode) ? errorCode.GetString() : null);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private sealed record CodexDeviceLoginStart(string TransactionId, Uri VerificationUri, string UserCode, DateTimeOffset ExpiresAtUtc);
+
+    private sealed record CodexDeviceLoginStatus(string Status, string? DisplayName, string? Email, string? ErrorCode);
+
+    private sealed record CodexBrowserLoginStart(string TransactionId, Uri AuthorizationUri, DateTimeOffset ExpiresAtUtc);
+
+    private sealed record CodexBrowserLoginStatus(string Status, string? DisplayName, string? Email, string? ErrorCode);
+
     private async void ProviderDetailBack_Click(object sender, RoutedEventArgs e)
     {
         // 离开详情前冲刷尚未落库的自动保存（有待保存才写，无则直接返回）。
@@ -1553,6 +2510,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _currentProvider = null;
         _currentProviderId = string.Empty;
         AddProviderButton.Visibility = Visibility.Visible; // 返回列表恢复全局添加入口（v0.8.1 修复：此前只删供应商路径恢复）。
+        GptOAuthButton.Visibility = Visibility.Visible;
         ProviderListPanel.Visibility = Visibility.Visible;
         ProviderDetailPanel.Visibility = Visibility.Collapsed;
         if (_snapshot is not null)
@@ -1567,12 +2525,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     {
         _currentProvider = provider;
         _currentProviderId = provider.Id;
+        var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
         DetailNameBox.Text = provider.Name;
         DetailUrlBox.Text = provider.BaseUrl;
+        DetailUrlBox.Header = isOAuth
+            ? "Codex Responses 地址（可留空，由 OAuth:Codex 配置决定）"
+            : "OpenAI Compatible Base URL";
+        DetailUrlBox.IsEnabled = !isOAuth;
+        ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        ProviderOAuthLoginButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        ProviderOAuthManageButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        ProviderOAuthModelsButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         try
         {
             // 解密当前 Key 填入 PasswordBox：默认密文（掩码）显示，点眼睛可看明文。
-            DetailKeyBox.Password = _secretProtector.Unprotect(provider.ProtectedApiKey);
+            DetailKeyBox.Password = isOAuth ? string.Empty : _secretProtector.Unprotect(provider.ProtectedApiKey);
         }
         catch
         {
@@ -1585,6 +2552,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         DetailKeyBox.PasswordRevealMode = PasswordRevealMode.Hidden;
         DetailKeyToggleButton.Content = "显示";
         AddProviderButton.Visibility = Visibility.Collapsed; // 详情页聚焦当前供应商，隐藏全局添加入口。
+        GptOAuthButton.Visibility = Visibility.Collapsed;
         ProviderListPanel.Visibility = Visibility.Collapsed;
         ProviderDetailPanel.Visibility = Visibility.Visible;
         // 详情页原先处于 Collapsed，首次布局时 ActualWidth 可能为 0；
@@ -1619,9 +2587,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         var name = DetailNameBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(name) || !Uri.TryCreate(DetailUrlBox.Text.Trim(), UriKind.Absolute, out _))
+        var baseUrl = DetailUrlBox.Text.Trim();
+        var isOAuth = _currentProvider.Kind == ProviderKind.CodexOAuth;
+        var validBaseUrl = string.IsNullOrWhiteSpace(baseUrl) || Uri.TryCreate(baseUrl, UriKind.Absolute, out _);
+        if (string.IsNullOrWhiteSpace(name) || (!isOAuth && !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)) || !validBaseUrl)
         {
-            await ShowMessageAsync("请检查输入", "名称和有效的 Base URL 是必填项。", null);
+            await ShowMessageAsync("请检查输入", isOAuth
+                ? "名称必填；Base URL 可留空，但填写时必须是绝对 URI。"
+                : "名称和有效的 Base URL 是必填项。", null);
             return;
         }
 
@@ -1630,14 +2603,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var updated = _currentProvider with
             {
                 Name = name,
-                BaseUrl = DetailUrlBox.Text.Trim(),
+                BaseUrl = baseUrl,
                 Enabled = DetailEnabledBox.IsOn,
                 TestConcurrency = double.IsNaN(DetailConcurrencyBox.Value) ? 4 : (int)DetailConcurrencyBox.Value,
                 TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value) ? null : (int)DetailTimeoutBox.Value
             };
             // Key 与解密后的当前值不同才重新加密存储。
-            var currentKey = _secretProtector.Unprotect(_currentProvider.ProtectedApiKey);
-            if (!string.IsNullOrWhiteSpace(DetailKeyBox.Password) && !string.Equals(DetailKeyBox.Password, currentKey, StringComparison.Ordinal))
+            var currentKey = isOAuth ? string.Empty : _secretProtector.Unprotect(_currentProvider.ProtectedApiKey);
+            if (!isOAuth && !string.IsNullOrWhiteSpace(DetailKeyBox.Password) && !string.Equals(DetailKeyBox.Password, currentKey, StringComparison.Ordinal))
             {
                 updated = updated with { ProtectedApiKey = _secretProtector.Protect(DetailKeyBox.Password) };
             }
@@ -1667,10 +2640,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             var snapshot = await _repository.LoadAsync();
             var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
-            var detail = affectedModels.Length > 0
-                ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
-                : "此操作不可撤销。";
-            if (!await ConfirmDeleteAsync($"删除供应商“{provider.Name}”？", detail))
+            var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
+            var detail = isOAuth
+                ? "将移除本机 GPT OAuth 账号供应商及其本地加密凭据；不会影响 OpenAI 账号本身。此操作不可撤销。"
+                : affectedModels.Length > 0
+                    ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
+                    : "此操作不可撤销。";
+            var title = isOAuth ? $"移除本机 GPT OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
+            if (!await ConfirmDeleteAsync(title, detail))
             {
                 return;
             }
@@ -1681,6 +2658,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             _currentProvider = null;
             _currentProviderId = string.Empty;
             AddProviderButton.Visibility = Visibility.Visible;
+            GptOAuthButton.Visibility = Visibility.Visible;
             ProviderListPanel.Visibility = Visibility.Visible;
             ProviderDetailPanel.Visibility = Visibility.Collapsed;
             await AfterSaveAsync();
@@ -2356,6 +3334,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 }
 
                 Providers.FirstOrDefault(card => card.Source.Id == provider.Id)?.ApplyEnabled(enabled);
+                // Keep the event tag aligned with the card's new state so a second
+                // user toggle is not mistaken for an idempotent binding update.
+                toggle.Tag = provider with { Enabled = enabled };
                 RequestGatewayReload();
             }
             catch (Exception exception)
@@ -2380,10 +3361,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             var snapshot = await _repository.LoadAsync();
             var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
-            var detail = affectedModels.Length > 0
-                ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
-                : "此操作不可撤销。";
-            if (!await ConfirmDeleteAsync($"删除供应商“{provider.Name}”？", detail))
+            var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
+            var detail = isOAuth
+                ? "将移除本机 GPT OAuth 账号供应商及其本地加密凭据；不会影响 OpenAI 账号本身。此操作不可撤销。"
+                : affectedModels.Length > 0
+                    ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
+                    : "此操作不可撤销。";
+            var title = isOAuth ? $"移除本机 GPT OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
+            if (!await ConfirmDeleteAsync(title, detail))
             {
                 return;
             }
@@ -2440,6 +3425,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     /// <summary>测试连接：GET /models 鉴权 + 最小文本请求。失败不影响模型测试状态。</summary>
     private async Task TestProviderConnectionAsync(StoredProvider provider)
     {
+        if (provider.Kind == ProviderKind.CodexOAuth)
+        {
+            await ShowMessageAsync("OAuth 供应商无需 API 探测", "请使用“登录 OpenAI 账号”完成 OAuth 登录；Responses 请求是否可用会在实际调用时验证。", null);
+            return;
+        }
+
         try
         {
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -2573,7 +3564,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 statusText.Text = $"正在测试：{model.DisplayName} …";
                 var domainModel = ToDomain(model);
-                var results = await GetTestService().RunAsync(domainProvider, domainModel, keys, CancellationToken.None);
+                var results = await RunModelTestsAsync(domainProvider, domainModel, keys);
                 foreach (var (resultKey, result) in results)
                 {
                     resultDetails.Children.Add(new Expander
@@ -2639,6 +3630,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             MaxHeight = 300
         };
 
+        var supportsModelDiscovery = true;
+        if (provider.Kind == ProviderKind.CodexOAuth)
+        {
+            statusText.Text = "OAuth 模型目录会通过本机网关使用已登录账号获取，不会把访问令牌交给桌面 UI。";
+        }
+
         async Task FetchIntoListAsync()
         {
             fetchButton.IsEnabled = false;
@@ -2646,14 +3643,18 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             modelList.Items.Clear();
             try
             {
-                var models = await FetchProviderModelsAsync(provider);
+                var models = provider.Kind == ProviderKind.CodexOAuth
+                    ? await FetchOAuthProviderModelsAsync(provider)
+                    : await FetchProviderModelsAsync(provider);
                 foreach (var modelId in models)
                 {
                     modelList.Items.Add(modelId);
                 }
 
                 statusText.Text = models.Length == 0
-                    ? "未获取到模型。请确认 Base URL 正确、API Key 有效，供应商需提供 OpenAI 兼容的 GET /models 接口。"
+                    ? provider.Kind == ProviderKind.CodexOAuth
+                        ? "OAuth 账号返回的可用模型列表为空；请确认账号已登录且当前账号有 Codex 模型权限。"
+                        : "未获取到模型。请确认 Base URL 正确、API Key 有效，供应商需提供 OpenAI 兼容的 GET /models 接口。"
                     : $"共 {models.Length} 个模型，勾选后点「导入并完成」；或在手动输入中直接填写。";
             }
             catch (Exception exception)
@@ -2746,7 +3747,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         };
 
         var showTask = dialog.ShowAsync();
-        await FetchIntoListAsync();
+        if (supportsModelDiscovery)
+        {
+            await FetchIntoListAsync();
+        }
         await showTask;
     }
     private async void ProviderModelEdit_Click(object sender, RoutedEventArgs e)
@@ -3069,7 +4073,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 foreach (var key in keys)
                 {
                     resultText.Text = string.Join(Environment.NewLine, lines.Concat([$"正在测试：{key} …"]));
-                    var results = await GetTestService().RunAsync(domainProvider, domainModel, new[] { key }, CancellationToken.None);
+                    var results = await RunModelTestsAsync(domainProvider, domainModel, new[] { key });
                     foreach (var (resultKey, result) in results)
                     {
                         allResults[resultKey] = result;
@@ -3833,6 +4837,350 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     // ---------- 设置 ----------
 
+    private async Task RefreshCodexOAuthStatusAsync()
+    {
+        try
+        {
+            if (await TryRefreshCodexOAuthRuntimeStatusAsync())
+            {
+                return;
+            }
+
+            var settings = await LoadCodexOAuthSettingsAsync();
+            var oauthReady = IsHttpsEndpoint(settings.AuthorizationEndpoint) &&
+                              IsHttpsEndpoint(settings.TokenEndpoint) &&
+                              !string.IsNullOrWhiteSpace(settings.ClientId);
+            var profileReady = IsHttpsEndpoint(settings.ResponsesEndpoint) &&
+                               !string.IsNullOrWhiteSpace(settings.Originator) &&
+                               !string.IsNullOrWhiteSpace(settings.UserAgent);
+
+            CodexOAuthStatusText.Text = oauthReady && profileReady
+                ? (IsHttpsEndpoint(settings.DeviceAuthorizationEndpoint)
+                    ? "已就绪：一键浏览器登录会自动完成 OpenAI 授权，设备码可作备用。"
+                    : "已就绪：一键浏览器登录会自动完成 OpenAI 授权；设备码备用方式未配置。")
+                : "内置 OpenAI/Codex OAuth 参数尚未加载，请重启网关后重试。";
+            if (settings.HasClientSecret && !settings.ClientSecretUsable)
+            {
+                CodexOAuthStatusText.Text += " 已保存的 client_secret 无法由当前 Windows 用户解密，请重新保存。";
+            }
+        }
+        catch (Exception exception)
+        {
+            CodexOAuthStatusText.Text = "OAuth 配置状态暂时无法读取：" + exception.Message;
+        }
+    }
+
+    private async Task<bool> TryRefreshCodexOAuthRuntimeStatusAsync()
+    {
+        var app = (App)Application.Current;
+        if (!app.GatewayRunning)
+        {
+            return false;
+        }
+
+        var localApiKey = ResolveLocalApiKeyForDisplay();
+        if (string.IsNullOrWhiteSpace(localApiKey))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var request = new HttpRequestMessage(
+                HttpMethod.Get,
+                GatewayHost.BuildListenUrl(app.GatewayPort) + "/admin/oauth/codex/configuration");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var response = await SharedHttpClient.SendAsync(request);
+            if (!response.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var root = document.RootElement;
+            var oauthConfigured = ReadJsonBoolean(root, "oauthClientConfigured");
+            var deviceConfigured = ReadJsonBoolean(root, "deviceCodeConfigured");
+            var identityConfigured = ReadJsonBoolean(root, "identityConfigured");
+            var responsesConfigured = ReadJsonBoolean(root, "responsesConfigured");
+            var clientSecretConfigured = ReadJsonBoolean(root, "clientSecretConfigured");
+            CodexOAuthStatusText.Text = BuildCodexOAuthStatusText(
+                oauthConfigured,
+                deviceConfigured,
+                identityConfigured,
+                responsesConfigured,
+                clientSecretConfigured,
+                runtimeLoaded: true);
+            return true;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or InvalidOperationException)
+        {
+            // The local gateway may be restarting or still waiting for its reload
+            // watcher. Fall back to the persisted UI view instead of showing a
+            // transient network error as a configuration failure.
+            return false;
+        }
+    }
+
+    private static bool ReadJsonBoolean(JsonElement root, string propertyName)
+        => root.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static string BuildCodexOAuthStatusText(
+        bool oauthConfigured,
+        bool deviceConfigured,
+        bool identityConfigured,
+        bool responsesConfigured,
+        bool clientSecretConfigured,
+        bool runtimeLoaded)
+    {
+        var prefix = runtimeLoaded ? "运行时已读取：" : string.Empty;
+        if (!oauthConfigured)
+        {
+            return prefix + "内置 OpenAI/Codex OAuth 客户端尚未加载。";
+        }
+
+        if (!identityConfigured || !responsesConfigured)
+        {
+            var missing = new List<string>();
+            if (!identityConfigured) missing.Add("账号身份解析");
+            if (!responsesConfigured) missing.Add("Responses 端点/协议参数");
+            var detail = prefix + "配置不完整，缺少：" + string.Join("、", missing) + "。";
+            if (!deviceConfigured)
+            {
+                detail += "设备码仅作为备用登录方式，可稍后补充。";
+            }
+
+            return detail;
+        }
+
+        return prefix + "OpenAI/Codex 浏览器 OAuth、账号身份解析和 Responses 均已就绪" +
+               (deviceConfigured ? "，设备码已配置为备用方式" : "，设备码备用方式未配置") +
+               (clientSecretConfigured ? "（client_secret 已加密保存）。" : "。");
+    }
+
+    private async void EditCodexOAuthConfigurationButton_Click(object sender, RoutedEventArgs e)
+    {
+        CodexOAuthSettingsForm settings;
+        try
+        {
+            settings = await LoadCodexOAuthSettingsAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("无法读取 OAuth 配置", "本机配置数据库暂时无法读取。", exception);
+            return;
+        }
+
+        var authorizationBox = CreateOAuthTextBox("Authorization endpoint（HTTPS）", settings.AuthorizationEndpoint, "https://.../authorize");
+        var tokenBox = CreateOAuthTextBox("Token endpoint（HTTPS）", settings.TokenEndpoint, "https://.../token");
+        var userInfoBox = CreateOAuthTextBox("User-info endpoint（HTTPS）", settings.UserInfoEndpoint, "https://.../userinfo");
+        var deviceBox = CreateOAuthTextBox("Device authorization endpoint（HTTPS，可选备用）", settings.DeviceAuthorizationEndpoint, "https://.../device");
+        var clientIdBox = CreateOAuthTextBox("client_id", settings.ClientId, "供应商签发的 OAuth client_id");
+        var clientSecretBox = new PasswordBox
+        {
+            Header = "client_secret（可选）",
+            PlaceholderText = settings.HasClientSecret ? "留空表示保留已保存值" : "如供应商要求则输入",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var clearClientSecretBox = new CheckBox
+        {
+            Content = "清除已保存的 client_secret",
+            IsEnabled = settings.HasClientSecret,
+            IsChecked = false
+        };
+        var scopeBox = CreateOAuthTextBox("scope", settings.Scope ?? "openid profile email offline_access", "openid profile email offline_access");
+        var responsesBox = CreateOAuthTextBox("Codex Responses endpoint（HTTPS）", settings.ResponsesEndpoint, "https://.../responses");
+        var originatorBox = CreateOAuthTextBox("originator", settings.Originator, "客户端标识");
+        var userAgentBox = CreateOAuthTextBox("User-Agent", settings.UserAgent, "LLMGateway-Codex/...");
+        var revisionBox = CreateOAuthTextBox("Protocol revision", settings.ProtocolRevision ?? "1", "1");
+        var profileIdBox = CreateOAuthTextBox("Protocol profile id", settings.ProtocolProfileId ?? "codex-account-v1", "codex-account-v1");
+        var builtInDefaultsBox = new CheckBox
+        {
+            Content = "使用内置 OpenAI/Codex 参数（推荐）",
+            IsChecked = settings.UseBuiltInDefaults
+        };
+
+        var panel = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = "正常使用无需填写这里：网关已内置 OpenAI/Codex 官方浏览器 OAuth 参数。以下内容只是高级覆盖，留空时会继续使用内置值；不要把 access_token、refresh_token 或其他账号凭据填入这些字段。",
+                    TextWrapping = TextWrapping.Wrap,
+                    Opacity = 0.72
+                },
+                builtInDefaultsBox,
+                authorizationBox,
+                tokenBox,
+                userInfoBox,
+                deviceBox,
+                clientIdBox,
+                clientSecretBox,
+                clearClientSecretBox,
+                scopeBox,
+                responsesBox,
+                originatorBox,
+                userAgentBox,
+                revisionBox,
+                profileIdBox
+            }
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "配置 OpenAI 账号额度（Codex OAuth）",
+            PrimaryButtonText = "保存并热重载",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer { MaxHeight = 640, Content = panel }
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        var authorizationEndpoint = authorizationBox.Text.Trim();
+        var tokenEndpoint = tokenBox.Text.Trim();
+        var userInfoEndpoint = userInfoBox.Text.Trim();
+        var deviceAuthorizationEndpoint = deviceBox.Text.Trim();
+        var clientId = clientIdBox.Text.Trim();
+        var scope = scopeBox.Text.Trim();
+        var responsesEndpoint = responsesBox.Text.Trim();
+        var originator = originatorBox.Text.Trim();
+        var userAgent = userAgentBox.Text.Trim();
+        var revision = revisionBox.Text.Trim();
+        var profileId = profileIdBox.Text.Trim();
+        var useBuiltInDefaults = builtInDefaultsBox.IsChecked == true;
+        var validationErrors = new List<string>();
+
+        if (!useBuiltInDefaults)
+        {
+            AddHttpsValidationError(validationErrors, authorizationEndpoint, "Authorization endpoint");
+            AddHttpsValidationError(validationErrors, tokenEndpoint, "Token endpoint");
+            AddHttpsValidationError(validationErrors, userInfoEndpoint, "User-info endpoint");
+            if (!string.IsNullOrWhiteSpace(deviceAuthorizationEndpoint))
+            {
+                AddHttpsValidationError(validationErrors, deviceAuthorizationEndpoint, "Device authorization endpoint");
+            }
+            AddHttpsValidationError(validationErrors, responsesEndpoint, "Codex Responses endpoint");
+            if (string.IsNullOrWhiteSpace(clientId)) validationErrors.Add("client_id 不能为空。");
+            if (string.IsNullOrWhiteSpace(originator)) validationErrors.Add("originator 不能为空。");
+            if (string.IsNullOrWhiteSpace(userAgent)) validationErrors.Add("User-Agent 不能为空。");
+            if (!int.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out var revisionNumber) || revisionNumber < 1)
+            {
+                validationErrors.Add("Protocol revision 必须是大于等于 1 的整数。");
+            }
+        }
+
+        if (validationErrors.Count > 0)
+        {
+            await ShowMessageAsync("请检查 OAuth 配置", string.Join("\n", validationErrors), null);
+            return;
+        }
+
+        try
+        {
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.UseBuiltInDefaults, useBuiltInDefaults ? "true" : "false");
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.AuthorizationEndpoint, authorizationEndpoint);
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.TokenEndpoint, tokenEndpoint);
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientId, clientId);
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.UserInfoEndpoint, userInfoEndpoint);
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.DeviceAuthorizationEndpoint, deviceAuthorizationEndpoint);
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.Scope, string.IsNullOrWhiteSpace(scope) ? CodexOAuthDefaults.Scope : scope);
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.ResponsesEndpoint, responsesEndpoint);
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.Originator, originator);
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.UserAgent, userAgent);
+            await _repository.SetAppSettingAsync(
+                CodexOAuthSettingKeys.ProtocolRevision,
+                useBuiltInDefaults || !int.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out var revisionNumber)
+                    ? CodexOAuthDefaults.ProtocolRevision.ToString(CultureInfo.InvariantCulture)
+                    : revisionNumber.ToString(CultureInfo.InvariantCulture));
+            await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.ProtocolProfileId, string.IsNullOrWhiteSpace(profileId) ? "codex-account-v1" : profileId);
+
+            if (clearClientSecretBox.IsChecked == true)
+            {
+                await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientSecret, string.Empty);
+            }
+            else if (!string.IsNullOrWhiteSpace(clientSecretBox.Password))
+            {
+                await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientSecret, _secretProtector.Protect(clientSecretBox.Password));
+            }
+
+            await AfterSaveAsync();
+            await RefreshCodexOAuthStatusAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存 OAuth 配置", "配置未保存；请检查当前 Windows 用户的 DPAPI 状态和本机数据目录。", exception);
+        }
+    }
+
+    private async Task<CodexOAuthSettingsForm> LoadCodexOAuthSettingsAsync()
+    {
+        var protectedClientSecret = await _repository.GetAppSettingAsync(CodexOAuthSettingKeys.ClientSecret);
+        var hasClientSecret = !string.IsNullOrWhiteSpace(protectedClientSecret);
+        var clientSecretUsable = false;
+        if (hasClientSecret)
+        {
+            try
+            {
+                clientSecretUsable = !string.IsNullOrEmpty(_secretProtector.Unprotect(protectedClientSecret!));
+            }
+            catch
+            {
+                clientSecretUsable = false;
+            }
+        }
+
+        return new CodexOAuthSettingsForm(
+            await ReadCodexSettingOrDefaultAsync(CodexOAuthSettingKeys.AuthorizationEndpoint, CodexOAuthDefaults.AuthorizationEndpoint.ToString()),
+            await ReadCodexSettingOrDefaultAsync(CodexOAuthSettingKeys.TokenEndpoint, CodexOAuthDefaults.TokenEndpoint.ToString()),
+            await ReadCodexSettingOrDefaultAsync(CodexOAuthSettingKeys.ClientId, CodexOAuthDefaults.ClientId),
+            await _repository.GetAppSettingAsync(CodexOAuthSettingKeys.UserInfoEndpoint),
+            await _repository.GetAppSettingAsync(CodexOAuthSettingKeys.DeviceAuthorizationEndpoint),
+            await ReadCodexSettingOrDefaultAsync(CodexOAuthSettingKeys.Scope, CodexOAuthDefaults.Scope),
+            await ReadCodexSettingOrDefaultAsync(CodexOAuthSettingKeys.ResponsesEndpoint, CodexOAuthDefaults.ResponsesEndpoint.ToString()),
+            await ReadCodexSettingOrDefaultAsync(CodexOAuthSettingKeys.Originator, CodexOAuthDefaults.Originator),
+            await ReadCodexSettingOrDefaultAsync(CodexOAuthSettingKeys.UserAgent, CodexOAuthDefaults.UserAgent),
+            await ReadCodexSettingOrDefaultAsync(CodexOAuthSettingKeys.ProtocolRevision, CodexOAuthDefaults.ProtocolRevision.ToString(CultureInfo.InvariantCulture)),
+            await ReadCodexSettingOrDefaultAsync(CodexOAuthSettingKeys.ProtocolProfileId, CodexOAuthDefaults.ProtocolProfileId),
+            await ReadCodexBuiltInDefaultsAsync(),
+            hasClientSecret,
+            clientSecretUsable);
+    }
+
+    private async Task<bool> ReadCodexBuiltInDefaultsAsync()
+    {
+        var value = await _repository.GetAppSettingAsync(CodexOAuthSettingKeys.UseBuiltInDefaults);
+        return !bool.TryParse(value, out var parsed) || parsed;
+    }
+
+    private async Task<string> ReadCodexSettingOrDefaultAsync(string key, string defaultValue)
+        => await _repository.GetAppSettingAsync(key).ConfigureAwait(true) ?? defaultValue;
+
+    private static TextBox CreateOAuthTextBox(string header, string? value, string placeholder)
+        => new()
+        {
+            Header = header,
+            Text = value ?? string.Empty,
+            PlaceholderText = placeholder,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+
+    private static void AddHttpsValidationError(ICollection<string> errors, string value, string label)
+    {
+        if (!IsHttpsEndpoint(value))
+        {
+            errors.Add($"{label} 必须是 HTTPS 绝对 URI。");
+        }
+    }
+
+    private static bool IsHttpsEndpoint(string? value)
+        => Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+           string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+
     private async void DetailedLoggingSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_updatingDetailedLogging)
@@ -4468,6 +5816,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private async Task<string[]> FetchProviderModelsAsync(StoredProvider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        if (provider.Kind == ProviderKind.CodexOAuth)
+        {
+            throw new InvalidOperationException("OAuth 供应商不提供 API-key /models 探测；请手动添加 Responses 模型 ID。");
+        }
+
         var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
         var baseUrl = provider.BaseUrl.TrimEnd('/');
         var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
@@ -4513,8 +5866,68 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private async Task<string[]> FetchOAuthProviderModelsAsync(StoredProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var app = (App)Application.Current;
+        if (!app.GatewayRunning)
+        {
+            throw new InvalidOperationException("网关未运行，请先启动网关服务。");
+        }
+
+        var localApiKey = ResolveLocalApiKeyForDisplay();
+        if (string.IsNullOrWhiteSpace(localApiKey))
+        {
+            throw new InvalidOperationException("没有可用的 Local API Key，请先创建并启用一个可恢复明文的 Local API Key。");
+        }
+
+        var url = GatewayHost.BuildListenUrl(app.GatewayPort) +
+                  "/admin/oauth/codex/models?providerId=" + Uri.EscapeDataString(provider.Id);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+        using var response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
+            var detail = code switch
+            {
+                "oauth_account_missing" or "oauth_login_required" => "GPT OAuth 尚未完成登录，请先点击“登录 GPT OAuth”。",
+                "oauth_account_disabled" => "GPT OAuth 本机账号已停用，请先启用账号。",
+                "oauth_models_unreachable" => "Codex 模型目录暂时无法连接，请检查网络后重试。",
+                "codex_models_http_401" or "codex_models_http_403" => "OpenAI OAuth 凭据未被模型目录接受，请重新登录 GPT OAuth。",
+                "codex_models_http_429" => "OpenAI 模型目录请求过于频繁，请稍后重试。",
+                "codex_models_response_invalid" => "OpenAI 返回的模型目录格式暂不兼容，请稍后重试。",
+                "oauth_provider_missing" => "GPT OAuth 供应商不存在或已停用。",
+                _ => "模型目录获取失败（" + code + "）。"
+            };
+            throw new InvalidOperationException(detail);
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (!document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            return models.EnumerateArray()
+                .Select(static model => model.TryGetProperty("id", out var id) ? id.GetString() : null)
+                .Where(static id => !string.IsNullOrWhiteSpace(id))
+                .Select(static id => id!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(static id => id, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidOperationException("网关返回的 OAuth 模型目录格式无效。", exception);
+        }
+    }
+
     private static Provider ToDomain(StoredProvider provider)
-        => new(provider.Id, provider.Name, provider.BaseUrl, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds);
+        => new(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds);
 
     private static ProviderModel ToDomain(StoredProviderModel model)
     {
@@ -4726,16 +6139,30 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 {
     private StoredProvider _source;
+    private readonly OAuthAccount? _oauthAccount;
 
-    public ProviderCard(StoredProvider source)
+    public ProviderCard(StoredProvider source, OAuthAccount? oauthAccount = null)
     {
         _source = source;
+        _oauthAccount = oauthAccount;
     }
 
     public StoredProvider Source => _source;
-    public string Name => _source.Name;
-    public string BaseUrl => _source.BaseUrl;
-    public string DetailText => $"测试并发 {_source.TestConcurrency}" + (_source.TimeoutSeconds is { } timeout ? $" · 超时 {timeout} 秒" : "");
+    public bool IsOAuth => _source.Kind == ProviderKind.CodexOAuth;
+    public Visibility ApiProviderVisibility => IsOAuth ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility OAuthProviderVisibility => IsOAuth ? Visibility.Visible : Visibility.Collapsed;
+    public string Name => IsOAuth ? "GPT OAuth" : _source.Name;
+    public string EndpointText => _source.Kind == ProviderKind.CodexOAuth
+        ? "OpenAI 账号（Codex OAuth）"
+        : _source.BaseUrl;
+    public string DetailText => _source.Kind == ProviderKind.CodexOAuth
+        ? "OAuth 账号 · Responses 协议" + (_source.TimeoutSeconds is { } oauthTimeout ? $" · 超时 {oauthTimeout} 秒" : "")
+        : $"测试并发 {_source.TestConcurrency}" + (_source.TimeoutSeconds is { } timeout ? $" · 超时 {timeout} 秒" : "");
+    public string OAuthAccountText => FormatOAuthAccountText(_oauthAccount);
+    public string OAuthStateText => FormatOAuthStateText(_oauthAccount, _source.Enabled);
+    public Brush OAuthStateBrush => GetOAuthStateBrush(_oauthAccount, _source.Enabled);
+    public string OAuthLoginButtonText => _oauthAccount is null ? "登录 GPT OAuth" : "重新登录";
+    public bool OAuthLoginEnabled => _source.Enabled;
     public string StateText => _source.Enabled ? "已启用" : "已停用";
     public string ToggleText => _source.Enabled ? "停用" : "启用";
     public Brush CardBackground => _source.Enabled
@@ -4755,6 +6182,53 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateBrush)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(OAuthStateText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(OAuthStateBrush)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(OAuthLoginEnabled)));
+    }
+
+    private static string FormatOAuthAccountText(OAuthAccount? account)
+    {
+        if (account is null)
+        {
+            return "尚未登录 OpenAI 账号";
+        }
+
+        return string.IsNullOrWhiteSpace(account.Email)
+            ? "账号：" + account.EffectiveDisplayName
+            : $"账号：{account.EffectiveDisplayName} · {account.Email}";
+    }
+
+    private static string FormatOAuthStateText(OAuthAccount? account, bool providerEnabled)
+    {
+        if (!providerEnabled)
+        {
+            return "本地状态：已停用（不会参与网关路由）";
+        }
+
+        return account?.State switch
+        {
+            null => "授权状态：尚未登录",
+            OAuthAccountState.Ready => "授权状态：已就绪 · 网关会自动刷新凭据",
+            OAuthAccountState.Expiring => "授权状态：即将过期 · 网关会尝试刷新凭据",
+            OAuthAccountState.LoginRequired => "授权状态：需要重新登录",
+            OAuthAccountState.TemporarilyUnavailable => "授权状态：暂时不可用 · 网关会稍后重试",
+            OAuthAccountState.Revoked => "授权状态：已撤销 · 需要重新登录",
+            OAuthAccountState.Invalid => "授权状态：凭据无效 · 需要重新登录",
+            OAuthAccountState.Disabled => "授权状态：本机账号已停用",
+            OAuthAccountState.Refreshing => "授权状态：正在刷新凭据",
+            _ => "授权状态：未知"
+        };
+    }
+
+    private static Brush GetOAuthStateBrush(OAuthAccount? account, bool providerEnabled)
+    {
+        var color = !providerEnabled || account?.State is OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid or OAuthAccountState.Disabled
+            ? Windows.UI.Color.FromArgb(255, 255, 128, 128)
+            : account?.State is OAuthAccountState.Ready or OAuthAccountState.Expiring
+                ? Windows.UI.Color.FromArgb(255, 96, 190, 120)
+                : Windows.UI.Color.FromArgb(255, 232, 192, 96);
+        return new SolidColorBrush(color);
     }
 }
 

@@ -85,43 +85,41 @@ public static class GatewayHost
         builder.Services.AddSingleton<IOAuthCallbackListenerFactory, LoopbackOAuthCallbackListenerFactory>();
         builder.Services.AddSingleton<IOAuthBrowserLauncher, SystemOAuthBrowserLauncher>();
         builder.Services.AddSingleton<CodexOAuthLoginService>();
-        builder.Services.AddSingleton<CodexOAuthOptions>(services =>
-        {
-            var configuration = services.GetRequiredService<IConfiguration>();
-            var authorization = configuration["OAuth:Codex:AuthorizationEndpoint"];
-            var token = configuration["OAuth:Codex:TokenEndpoint"];
-            var clientId = configuration["OAuth:Codex:ClientId"];
-            if (!Uri.TryCreate(authorization, UriKind.Absolute, out var authorizationUri) ||
-                !Uri.TryCreate(token, UriKind.Absolute, out var tokenUri) ||
-                !string.Equals(authorizationUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(tokenUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-                string.IsNullOrWhiteSpace(clientId))
+        builder.Services.AddSingleton<CodexOAuthBrowserLoginSessionStore>();
+        builder.Services.AddSingleton<CodexOAuthDeviceCodeSessionStore>();
+        builder.Services.AddHttpClient("CodexOAuthClient", static client => client.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
             {
-                // Keep the legacy gateway bootable when Codex OAuth is not configured;
-                // the Codex route will fail closed until an explicit profile is supplied.
-                authorizationUri = new Uri("https://invalid.local/oauth/authorize");
-                tokenUri = new Uri("https://invalid.local/oauth/token");
-                clientId = "unconfigured-codex-client";
-            }
-            return CodexOAuthOptions.Create(authorizationUri, tokenUri, clientId,
-                configuration["OAuth:Codex:ClientSecret"],
-                Uri.TryCreate(configuration["OAuth:Codex:UserInfoEndpoint"], UriKind.Absolute, out var userInfo) && string.Equals(userInfo.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ? userInfo : null,
-                configuration["OAuth:Codex:Scope"] ?? "openid profile email offline_access");
-        });
-        builder.Services.AddHttpClient<CodexOAuthClient>(static client => client.Timeout = TimeSpan.FromSeconds(30))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
-        builder.Services.AddSingleton<CodexCompatibilityProfile>(_ => CodexCompatibilityProfile.Create(
-            new Uri("https://chatgpt.com/backend-api/codex/responses"), "llmgateway", "LLMGateway-Codex/0.1"));
-        builder.Services.AddHttpClient<CodexResponsesClient>(static client => client.Timeout = TimeSpan.FromSeconds(120))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
+                AllowAutoRedirect = false,
+                UseProxy = true,
+                AutomaticDecompression = System.Net.DecompressionMethods.All
+            });
+        builder.Services.AddSingleton<CodexOAuthClient>(services => new CodexOAuthClient(
+            services.GetRequiredService<IHttpClientFactory>().CreateClient("CodexOAuthClient"),
+            services.GetRequiredService<ICodexConfigurationAccessor>()));
+        builder.Services.AddHttpClient("CodexResponsesClient", static client => client.Timeout = TimeSpan.FromSeconds(120))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = true,
+                AutomaticDecompression = System.Net.DecompressionMethods.All
+            });
+        builder.Services.AddSingleton<CodexResponsesClient>(services => new CodexResponsesClient(
+            services.GetRequiredService<IHttpClientFactory>().CreateClient("CodexResponsesClient"),
+            services.GetRequiredService<ICodexConfigurationAccessor>()));
         builder.Services.AddSingleton<CodexOAuthProvider>();
         builder.Services.AddSingleton<IOAuthProvider>(static services => services.GetRequiredService<CodexOAuthProvider>());
         builder.Services.AddSingleton<IOAuthTokenCoordinator, OAuthTokenCoordinator>();
         builder.Services.AddSingleton<CodexResponsesExecutor>();
+        builder.Services.AddSingleton<ICodexResponsesExecutor>(static services => services.GetRequiredService<CodexResponsesExecutor>());
         builder.Services.AddSingleton<CodexAccountResolver>();
+        builder.Services.AddSingleton<CodexOAuthModelTestService>();
         builder.Services.AddHttpClient<AntigravityOAuthProbe>(static client => client.Timeout = TimeSpan.FromSeconds(10))
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
         builder.Services.AddSingleton<IStoredGatewayConfigurationRepository>(static services => services.GetRequiredService<SqliteGatewayConfigurationRepository>());
+        builder.Services.AddSingleton<CodexOAuthRuntimeConfiguration>();
+        builder.Services.AddSingleton<ICodexConfigurationAccessor>(static services =>
+            services.GetRequiredService<CodexOAuthRuntimeConfiguration>());
         // 搜索工具中转：上游客户端（60s 超时、禁用代理）。
         builder.Services.AddHttpClient("SearchUpstreamClient", static client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
@@ -130,7 +128,12 @@ public static class GatewayHost
                 UseProxy = false
             });
         builder.Services.AddSingleton<SearchQuotaManager>();
-        builder.Services.AddSingleton<SearchExecutionService>();
+        builder.Services.AddSingleton<SearchExecutionService>(services => new SearchExecutionService(
+            services.GetRequiredService<SearchQuotaManager>(),
+            services.GetRequiredService<IHttpClientFactory>(),
+            services.GetRequiredService<ILogger<SearchExecutionService>>(),
+            services.GetRequiredService<ISearchUsageStore>(),
+            services.GetRequiredService<IStoredGatewayConfigurationRepository>()));
         builder.Services.AddSingleton<GatewayAuthenticator>();
         builder.Services.AddSingleton<GatewayCatalog>();
         builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
@@ -206,6 +209,7 @@ public static class GatewayHost
         app.MapResponsesEndpoint();
         app.MapUsageEndpoints();
         app.MapSearchEndpoints();
+        app.MapCodexOAuthEndpoints();
         app.MapMcpEndpoint();
         return app;
     }

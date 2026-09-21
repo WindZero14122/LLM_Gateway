@@ -37,9 +37,9 @@ public static class SearchEndpoints
             {
                 requestBody = await JsonSerializer.DeserializeAsync<JsonElement>(context.Request.Body, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
-            catch (JsonException ex)
+            catch (JsonException)
             {
-                return Results.Json(new { type = "error", error = new { type = "invalid_request", message = ex.Message } }, statusCode: StatusCodes.Status400BadRequest);
+                return Results.Json(new { type = "error", error = new { type = "invalid_request", message = "Request body is not valid JSON." } }, statusCode: StatusCodes.Status400BadRequest);
             }
 
             SearchQuery query;
@@ -72,9 +72,16 @@ public static class SearchEndpoints
             {
                 return Results.Json(new { type = "error", error = new { type = "search_timeout", message = "Search upstream timed out." } }, statusCode: StatusCodes.Status504GatewayTimeout);
             }
-            catch (Exception ex)
+            catch (InvalidOperationException ex) when (ex.Message == "search_rate_limited")
             {
-                return Results.Json(new { type = "error", error = new { type = "search_failed", message = ex.Message } }, statusCode: StatusCodes.Status502BadGateway);
+                return Results.Json(new { type = "error", error = new { type = "search_rate_limited", message = "Search provider request limits were reached." } }, statusCode: StatusCodes.Status429TooManyRequests);
+            }
+            catch (Exception exception)
+            {
+                context.RequestServices.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("LLMGateway.Server.Search")
+                    .LogWarning(exception, "Search compatibility request failed.");
+                return Results.Json(new { type = "error", error = new { type = "search_failed", message = "The search upstream request failed." } }, statusCode: StatusCodes.Status502BadGateway);
             }
         });
 
@@ -101,9 +108,9 @@ public static class SearchEndpoints
             {
                 query = await JsonSerializer.DeserializeAsync<SearchQuery>(context.Request.Body, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (JsonException)
             {
-                return Results.Json(new { error = "invalid_request", message = $"Failed to parse search request body: {ex.Message}" }, statusCode: StatusCodes.Status400BadRequest);
+                return Results.Json(new { error = "invalid_request", message = "Request body is not valid JSON." }, statusCode: StatusCodes.Status400BadRequest);
             }
 
             if (query is null || string.IsNullOrWhiteSpace(query.Query))
@@ -120,9 +127,16 @@ public static class SearchEndpoints
             {
                 return Results.Json(new { error = "no_search_providers", message = "No enabled search providers are available." }, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
-            catch (Exception ex)
+            catch (InvalidOperationException ex) when (ex.Message == "search_rate_limited")
             {
-                return Results.Json(new { error = "search_failed", message = ex.Message }, statusCode: StatusCodes.Status502BadGateway);
+                return Results.Json(new { error = "search_rate_limited", message = "Search provider request limits were reached." }, statusCode: StatusCodes.Status429TooManyRequests);
+            }
+            catch (Exception exception)
+            {
+                context.RequestServices.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("LLMGateway.Server.Search")
+                    .LogWarning(exception, "Search request failed.");
+                return Results.Json(new { error = "search_failed", message = "The search upstream request failed." }, statusCode: StatusCodes.Status502BadGateway);
             }
         });
 
@@ -163,9 +177,16 @@ public static class SearchEndpoints
             {
                 return Results.Json(new { error = "no_search_providers", message = "No enabled search providers are available." }, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
-            catch (Exception ex)
+            catch (InvalidOperationException ex) when (ex.Message == "search_rate_limited")
             {
-                return Results.Json(new { error = "search_failed", message = ex.Message }, statusCode: StatusCodes.Status502BadGateway);
+                return Results.Json(new { error = "search_rate_limited", message = "Search provider request limits were reached." }, statusCode: StatusCodes.Status429TooManyRequests);
+            }
+            catch (Exception exception)
+            {
+                context.RequestServices.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("LLMGateway.Server.Search")
+                    .LogWarning(exception, "Search request failed.");
+                return Results.Json(new { error = "search_failed", message = "The search upstream request failed." }, statusCode: StatusCodes.Status502BadGateway);
             }
         });
     }

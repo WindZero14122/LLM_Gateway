@@ -1,3 +1,4 @@
+using LLMGateway.Core.Search;
 using LLMGateway.Server.Search;
 
 namespace LLMGateway.Tests;
@@ -49,5 +50,67 @@ public sealed class SearchQuotaManagerTests
         Assert.Equal(0, usageDay2.UsedToday);
         Assert.Equal(1, usageDay2.UsedThisMonth);
         Assert.Equal(1, usageDay2.TotalUsed);
+    }
+
+    [Fact]
+    public void RequestsPerMinute_UsesSlidingWindowAndAllowsAfterExpiry()
+    {
+        var manager = new SearchQuotaManager();
+        var config = new SearchQuotaConfig(RequestsPerMinute: 1);
+        var start = new DateTimeOffset(2026, 8, 30, 10, 0, 0, TimeSpan.Zero);
+
+        Assert.True(manager.TryAcquireRequest("p1", config, start));
+        Assert.False(manager.TryAcquireRequest("p1", config, start.AddSeconds(30)));
+        Assert.True(manager.TryAcquireRequest("p1", config, start.AddMinutes(1).AddSeconds(1)));
+    }
+
+    [Fact]
+    public void RequestsPerMinute_IsIndependentPerProvider()
+    {
+        var manager = new SearchQuotaManager();
+        var config = new SearchQuotaConfig(RequestsPerMinute: 1);
+        var now = new DateTimeOffset(2026, 8, 30, 10, 0, 0, TimeSpan.Zero);
+
+        Assert.True(manager.TryAcquireRequest("p1", config, now));
+        Assert.True(manager.TryAcquireRequest("p2", config, now));
+    }
+
+    [Fact]
+    public async Task GetAllUsages_DoesNotOverwriteConcurrentSuccesses()
+    {
+        var manager = new SearchQuotaManager();
+        var today = new DateOnly(2026, 8, 30);
+        const int iterations = 50_000;
+        using var start = new ManualResetEventSlim(false);
+
+        var writer = Task.Factory.StartNew(
+            () =>
+            {
+                start.Wait();
+                for (var index = 0; index < iterations; index++)
+                {
+                    manager.RecordSuccess("p1", today);
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+        var reader = Task.Factory.StartNew(
+            () =>
+            {
+                start.Wait();
+                for (var index = 0; index < iterations; index++)
+                {
+                    manager.GetAllUsages(today);
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        start.Set();
+        await Task.WhenAll(writer, reader);
+
+        Assert.Equal(iterations, manager.GetUsage("p1", today).UsedToday);
     }
 }

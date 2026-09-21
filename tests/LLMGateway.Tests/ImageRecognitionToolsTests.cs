@@ -8,7 +8,9 @@ using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers;
 using LLMGateway.Server;
 using LLMGateway.Server.Mcp;
+using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Search;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LLMGateway.Tests;
@@ -81,6 +83,23 @@ public sealed class ImageRecognitionToolsTests
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             fixture.Tools.DescribeImageAsync(TinyPngDataUrl));
         Assert.StartsWith("invalid_model_output", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DescribeError_DoesNotReturnModelOutputOrArbitraryExceptionText()
+    {
+        Assert.Equal(
+            "invalid_model_output",
+            ImageRecognitionTools.DescribeError(new InvalidOperationException("invalid_model_output: private OCR text")));
+        Assert.Equal(
+            "operation_failed",
+            ImageRecognitionTools.DescribeError(new InvalidOperationException("private upstream response")));
+        Assert.Equal(
+            "operation_failed",
+            ImageRecognitionTools.DescribeError(new InvalidOperationException("private_ocr_text")));
+        Assert.Equal(
+            "upstream_http_429",
+            ImageRecognitionTools.DescribeError(new InvalidOperationException("upstream_http_429")));
     }
 
     [Fact]
@@ -161,7 +180,12 @@ public sealed class ImageRecognitionToolsTests
                 NullLogger<GatewayRuntimeConfiguration>.Instance,
                 new JsonFileDevelopmentConfigurationStore(Path.Combine(fixture._tempDir, "legacy.json"), protector),
                 searchService,
-                quotaManager);
+                quotaManager,
+                new CodexOAuthRuntimeConfiguration(
+                    new ConfigurationBuilder().Build(),
+                    repository,
+                    protector,
+                    NullLogger<CodexOAuthRuntimeConfiguration>.Instance));
             await configuration.ReloadAsync();
 
             fixture.Tools = new ImageRecognitionTools(
