@@ -3252,14 +3252,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (days > 0)
         {
             parts.Add(days + "天");
+            parts.Add(hours + "小时");
+            parts.Add(minutes + "分");
         }
-
-        if (hours > 0)
+        else if (hours > 0)
         {
             parts.Add(hours + "小时");
+            parts.Add(minutes + "分");
         }
-
-        if (minutes > 0 || parts.Count == 0)
+        else
         {
             parts.Add(minutes + "分");
         }
