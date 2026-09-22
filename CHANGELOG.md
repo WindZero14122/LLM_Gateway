@@ -2,6 +2,18 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.11.0（Chat Completions → GPT OAuth Responses 适配器）
+
+### 变更
+
+- 新增 Chat Completions → Codex Responses 请求适配器，支持文本、图片、函数工具、工具结果、结构化输出子集和常用生成参数。
+- 新增 Responses JSON → Chat Completions JSON 响应适配器，转换文本、函数调用、完成原因和用量字段。
+- 新增 Responses SSE → Chat Completions SSE 状态机，支持文本增量、函数调用参数增量、中文分块、结束事件和上游错误事件。
+- GPT OAuth 模型现在可以直接接受普通 OpenAI-compatible `/v1/chat/completions` 客户端请求；同协议 API Key 与 `/v1/responses` 直通路径保持不变。
+- 不可安全映射的 Chat 参数返回稳定的 `unsupported_protocol_parameter` 错误，不静默丢弃语义。
+- 新增协议转换、SSE 状态机和 OAuth Chat 适配器测试。
+- 版本按重大协议功能规则从 `0.10.10` 提升为 `0.11.0`。
+
 ## 0.10.10（Responses 端点跟随网关生命周期）
 
 ### 变更

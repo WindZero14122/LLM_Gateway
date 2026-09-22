@@ -6,6 +6,8 @@ using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Protocols;
+using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Server;
 
@@ -24,7 +26,8 @@ public sealed class ChatCompletionProxy(
     IUsageLedger usageLedger,
     RaceExecutionService raceExecutionService,
     GatewayRuntimeConfiguration runtimeConfiguration,
-    DeepSeekReasoningCache? deepSeekReasoningCache = null)
+    DeepSeekReasoningCache? deepSeekReasoningCache = null,
+    CodexChatCompletionsAdapter? codexChatCompletionsAdapter = null)
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
 
@@ -38,6 +41,7 @@ public sealed class ChatCompletionProxy(
     private readonly RaceExecutionService _raceExecutionService = raceExecutionService ?? throw new ArgumentNullException(nameof(raceExecutionService));
     private readonly GatewayRuntimeConfiguration _runtimeConfiguration = runtimeConfiguration ?? throw new ArgumentNullException(nameof(runtimeConfiguration));
     private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
+    private readonly CodexChatCompletionsAdapter _codexChatCompletionsAdapter = codexChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(codexChatCompletionsAdapter));
 
     public async Task ForwardAsync(HttpContext context)
     {
@@ -121,11 +125,60 @@ public sealed class ChatCompletionProxy(
             providerId = provider.Id;
             providerModelId = providerModel.Id;
             routedProviderModel = providerModel;
-            var providerKey = _configuration.GetProviderApiKey(provider.Id);
             upstreamModelId = route.Target.Mapping.ResolveModelId(providerModel);
-            var upstreamJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
+            var isStreaming = OpenAiRequestJson.IsStreamingRequest(rawJson);
+            requestWasStreaming = isStreaming;
             // DeepSeek 思考模式的工具循环要求每条 assistant(tool_calls) 都回传 reasoning_content；
             // 客户端序列化时普遍会丢，网关在这里补齐（缓存命中用真实推理，否则空串）。
+            var upstreamCancellationToken = context.RequestAborted;
+            if (provider.TimeoutSeconds is int timeoutSeconds)
+            {
+                providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                providerTimeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+                upstreamCancellationToken = providerTimeout.Token;
+            }
+
+            if (provider.Kind == ProviderKind.CodexOAuth)
+            {
+                var adapted = await _codexChatCompletionsAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    rawJson,
+                    upstreamModelId,
+                    isStreaming,
+                    upstreamCancellationToken).ConfigureAwait(false);
+                captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
+                var adaptedCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
+                if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
+                {
+                    await DetailedBodyLogger.WriteAsync(
+                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        adapted.StatusCode, isStreaming, adapted.Body,
+                        context.RequestAborted).ConfigureAwait(false);
+                }
+
+                var adaptedStatus = adapted.StatusCode;
+                await _usageLedger.RecordAsync(new UsageRecord(
+                    requestId,
+                    startedAt,
+                    publicModelId,
+                    isStreaming,
+                    adaptedStatus,
+                    stopwatch.ElapsedMilliseconds,
+                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adaptedStatus,
+                        IsWinner: adapted.IsSuccessStatusCode, WasCancelled: false, adapted.Tokens,
+                        adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource)],
+                    adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
+                    CancellationToken.None).ConfigureAwait(false);
+                _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
+                    adapted.IsSuccessStatusCode ? "chat.completions.adapted" : "chat.completions.adapted.failed",
+                    provider.Id, requestId, adaptedStatus, stopwatch.ElapsedMilliseconds, "responses_adapter"));
+                return;
+            }
+
+            var providerKey = _configuration.GetProviderApiKey(provider.Id);
+            var upstreamJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
             var thinkingReplay = DeepSeekThinkingReplay.IsDeepSeekHost(provider.BaseUrl, _runtimeConfiguration.ThinkingReplayHosts);
             if (thinkingReplay && DeepSeekThinkingReplay.NeedsReplay(upstreamJson))
             {
@@ -133,15 +186,6 @@ public sealed class ChatCompletionProxy(
                 upstreamJson = DeepSeekThinkingReplay.Apply(
                     upstreamJson,
                     toolCallId => _deepSeekReasoningCache.TryGetReasoning(providerIdForReplay, toolCallId));
-            }
-            var isStreaming = OpenAiRequestJson.IsStreamingRequest(rawJson);
-            requestWasStreaming = isStreaming;
-            var upstreamCancellationToken = context.RequestAborted;
-            if (provider.TimeoutSeconds is int timeoutSeconds)
-            {
-                providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-                providerTimeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
-                upstreamCancellationToken = providerTimeout.Token;
             }
 
             var upstreamRequest = new UpstreamRequest(
@@ -216,6 +260,18 @@ public sealed class ChatCompletionProxy(
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway, "The upstream provider response exceeds the 20 MiB gateway limit.", "upstream_response_too_large").ConfigureAwait(false);
             }
+        }
+        catch (OAuthTokenException exception) when (!context.Response.HasStarted)
+        {
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status503ServiceUnavailable, wasCancelled: false);
+            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
+                "The OAuth provider credential is unavailable; login may be required.", exception.Code).ConfigureAwait(false);
+        }
+        catch (ProtocolAdapterException exception) when (!context.Response.HasStarted)
+        {
+            await RecordRejectedAsync(StatusCodes.Status422UnprocessableEntity);
+            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is JsonException or DecoderFallbackException or InvalidOperationException)
         {

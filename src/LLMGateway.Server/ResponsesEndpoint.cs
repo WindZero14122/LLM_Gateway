@@ -13,7 +13,7 @@ namespace LLMGateway.Server;
 
 /// <summary>
 /// OpenAI Responses API 端点（POST /v1/responses）。
-/// 首页协议切换键控制是否启用：关闭时返回 404（默认走 Chat Completions）。
+/// 端点是否可用跟随网关进程生命周期，不再由单独的首页开关控制。
 /// 当前实现为 Direct 透传：认证 + 模型路由后，把请求体转发到上游 /responses
 /// （兼容 /v1/responses），响应（含 SSE 流式）透传，并旁路记录 usage/cost；
 /// Race 模型暂不支持 Responses，返回稳定的 501 错误。

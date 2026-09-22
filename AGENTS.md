@@ -15,12 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.10.10，源码主线）
+## 当前状态（v0.11.0，源码主线）
 
-- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.10.10`。后续分支状态以 `git branch --show-current` 为准。
+- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.11.0`。后续分支状态以 `git branch --show-current` 为准。
 - 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
-- 当前完整测试结果应以命令输出为准；本机最近一次为 **269 项：260 通过、9 个既有基线/环境失败**。失败清单为 ProviderQuota 2、Cost 1、CompositeModelCost 5、OAuthFlow HttpListener 1；不能只用通过总数判断回归。
+- 当前完整测试结果应以命令输出为准；本机最近一次为 **277 项：269 通过、8 个既有基线/环境失败**。失败清单为 ProviderQuota 2、Cost 1、CompositeModelCost 5、不能只用通过总数判断回归；OAuth Chat 适配器新增测试已通过。
 
 ## 命令速查（全部在 `E:\07Code\LLM gateway`）
 
@@ -31,7 +31,7 @@ dotnet restore LLMGateway.slnx -p:EnableMsixTooling=false
 dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false
 dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
 dotnet run --project src/LLMGateway.Server
-dotnet publish src/LLMGateway.App -c Release -r win-x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-0.10.10
+dotnet publish src/LLMGateway.App -c Release -r win-x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-0.11.0
 pwsh -File eng/Publish-App.ps1
 ```
 
@@ -46,7 +46,7 @@ pwsh -File eng/Publish-App.ps1
   新设置项 = app_settings 表加 Key + ReloadAsync 里读 + 属性暴露。
 - **模型可见性**：`GatewayCatalog.GetEnabledModels()` 返回「显式映射（Direct/竞争池）+ 所有已启用供应商模型（天然暴露）」。
   天然暴露 ID 首选 **`供应商名称/模型名称`**；若与显式或其他天然 ID 冲突，稳定追加 **`[供应商 ID/模型 ID]`**，旧 ID 仍兼容匹配（`FindEnabledByPublicModelId` 双路径）。
-- **下游协议**：`/v1/chat/completions`（完整统计/竞争/测试）+ `/v1/responses`（0.5.0，透传，首页开关控制）+ **MCP `/mcp`**（0.8.0，Streamable HTTP，`ModelContextProtocol.AspNetCore` 2.2.0；前置鉴权 middleware 复用 `GatewayAuthenticator`；工具类在 `Server/Mcp/`，`GatewayHost` 里 `AddMcpServer().WithHttpTransport().WithTools<T>()` 注册，`WithTools<T>` 要求**实例类**不能是 static）。
+- **下游协议**：`/v1/chat/completions`（完整统计/竞争/测试；GPT OAuth Direct 模型进入 Chat→Responses 适配器）+ `/v1/responses`（0.5.0，透传，跟随网关生命周期）+ **MCP `/mcp`**（0.8.0，Streamable HTTP，`ModelContextProtocol.AspNetCore` 2.2.0；前置鉴权 middleware 复用 `GatewayAuthenticator`；工具类在 `Server/Mcp/`，`GatewayHost` 里 `AddMcpServer().WithHttpTransport().WithTools<T>()` 注册，`WithTools<T>` 要求**实例类**不能是 static）。
 - **MCP 识图**：`describe_image(image, prompt?)` → 结构化 JSON；识图模型 = app_settings `Mcp.VisionModel`（UI「模型选择器」页 ComboBox，空 = 自动第一个已启用 Vision 模型）；图片输入 `MediaInput`（data URL/http URL/本地绝对路径，白名单扩展名 + 20 MiB，相对路径拒绝）；内置提示词内嵌自根目录「辅助视觉模型提示词.md」（`{message}` 由 prompt 替换）；记账 RequestId 前缀 `mcp-`。未来 Video/Audio 能力按同模式扩展（`Mcp.VideoModel`/`Mcp.AudioModel` + 工具类 + 能力卡片）。
 - **统计**：`SqliteUsageLedger` 写 `logical_requests` / `upstream_attempts`；聚合在 Core `UsageAggregator`。
   `SumOrUnknown` 语义：**跳过 null 只求已知部分**（0.5.0 修复，勿改回"任一 null 整体 null"）。

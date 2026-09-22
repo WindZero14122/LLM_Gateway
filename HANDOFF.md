@@ -1,10 +1,10 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-09-21
+更新时间：2026-09-22
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.10.10**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.11.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.10.10 源码主线）
+## 当前交付状态（v0.11.0 源码主线）
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
 
@@ -17,10 +17,10 @@
 - 已修复 OAuth 下游 Responses 转发：`CodexResponsesExecutor` 在首次请求和 401 重试前移除 Codex 不接受的根级 `max_output_tokens`，API Key 供应商路径不受影响。
 - v0.10.9 定向回归新增 OAuth 上游请求捕获测试，确认归一化后的 JSON 不包含 `max_output_tokens`。
 - v0.10.10 删除首页 Responses 独立开关；`/v1/responses` 跟随网关进程生命周期，旧 `ResponsesProtocol` 设置值保留但忽略，并新增端点回归测试。
-- 当前协议边界仍是直通：`/v1/chat/completions` 对接 Compatible 上游，`/v1/responses` 对接 Responses 上游；尚未实现两者互相转换。转换需要独立处理输入/输出结构、SSE 事件、工具调用、Reasoning 和多轮状态，不能作为简单字段改名完成。
-- v0.10.10 验证：Responses 端点回归测试 **1/1 通过**；完整测试 **269 项，260 通过、9 项既有基线/环境失败**，失败清单与此前基线一致。
+- v0.11.0 新增 GPT OAuth 的 Chat→Responses 适配：Chat 请求转换为 Codex Responses 输入，Responses JSON/SSE 转回 Chat Completions；同协议 API Key 和 `/v1/responses` 直通路径保持不变。当前适配器覆盖文本、图片、函数工具、工具结果、常用参数和 SSE 状态机；Responses→Chat 的 API Key 上游路径及 Race 适配仍未实现。
+- v0.11.0 验证：协议转换 4/4、SSE 状态机 2/2、OAuth Chat 适配器 2/2 通过；完整测试 **277 项，269 通过、8 项既有基线/环境失败**。
 - v0.10.8 验证：`CodexOAuth*` 定向测试 **37/37 通过**；完整测试 **267 项，258 通过、9 项既有基线/环境失败**，失败清单与修复前基线一致。
-- v0.10.10 已生成自包含发布包 `artifacts/LLMGateway-App-0.10.10`（685 文件、3 个 `.xbf`、5 个 `.pri`，包含 `coreclr.dll`/`hostfxr.dll`/`hostpolicy.dll`）；正式运行应从该目录启动 `LLMGateway.exe`，不能直接启动 `bin/Release` 下的 framework-dependent 开发输出。
+- v0.11.0 已生成自包含发布包 `artifacts/LLMGateway-App-0.11.0`（685 文件、3 个 `.xbf`、5 个 `.pri`，包含 `coreclr.dll`/`hostfxr.dll`/`hostpolicy.dll`）；正式运行应从该目录启动 `LLMGateway.exe`，不能直接启动 `bin/Release` 下的 framework-dependent 开发输出。
 - 已完成 OAuth Provider 第四阶段：内置 OpenAI/Codex 官方浏览器授权参数（Authorization/Token/Responses 地址、client_id、scope、PKCE 附加参数），不再要求用户手填 OAuth 信息；浏览器回调已对齐 Codex 注册 URI `http://localhost:1455/auth/callback`，1455 占用时回退 1457；ID token 可直接解析账号身份，Responses 请求带 `ChatGPT-Account-Id`（若 token 提供）；供应商页新增「GPT OAuth」入口，没有 OAuth 供应商时自动创建本机账号供应商，卡片提供「获取模型」并通过受保护的管理端点读取 Codex 模型目录。OAuth 卡片沿用供应商页主题但不复用 API Key 表单，只管理本机账号状态、登录/重新登录、获取模型、启用/停用和移除。内置参数默认优先并忽略旧手填覆盖，只有高级对话框主动关闭内置模式才启用自定义值；未读取浏览器 Cookie 或 Codex `auth.json`。
 - 审查修复定向回归：搜索配额、DSH 转换、DeepSeek replay、Race、MediaInput、MCP 识图共 **50/50 通过**。
 - 最近完整测试：**267 项，258 通过、9 项环境/既有基线失败**。失败项仍为 ProviderQuota 2、Cost 1、CompositeModelCost 5、OAuthFlow HttpListener 1；OAuth 登录、模型目录、模型测试服务与管理端点定向测试 **26/26 通过**。App 隔离输出编译 **0 错误、3 个既有 WinUI/未读参数警告**。
@@ -178,7 +178,7 @@ dotnet test tests\LLMGateway.Tests -c Release -p:EnableMsixTooling=false --no-re
 - 验证：全量 build 0 警告 0 错误、31/31 测试、`GET /` 返回 `{"version":"0.4.0"}`、`/v1/models` 新格式冒烟（临时 Key 后清理）。发布 `artifacts/LLMGateway-App-AllInOne/`。
 
 **0.5.0（2026-08-11，协议与修复轮，5 项用户需求）**：
-- **OpenAI Responses 协议（0.5.0 历史记录）**：`Server/ResponsesEndpoint.cs` 新增 `POST /v1/responses`——认证 + 模型路由（Direct/天然暴露；Race → 501）+ `ReplaceModelId` 换成上游 ID + 透传上游 `/responses`（兼容 `/v1/responses`，流式/JSON 逐字节透传，不做用量统计）；当时首页有 `ResponsesProtocolSwitch`（app_settings "ResponsesProtocol"，默认关，热重载生效）。当前 v0.10.10 已移除该独立开关，详见本文顶部状态。**排障**：静态 HttpClient 与 IHttpClientFactory 在沙箱后台进程均报 `SocketException 11001 (undefined:80)`——根因是环境注入代理（栈中 `EstablishProxyTunnelAsync`），`ResponsesProxy` 命名客户端 `UseProxy=false + AllowAutoRedirect=false` 直连解决；实测真实上游（opencode.ai DeepSeek）返回完整 response 对象。App 用户桌面无代理问题但直连更合理。
+- **OpenAI Responses 协议（0.5.0 历史记录）**：`Server/ResponsesEndpoint.cs` 新增 `POST /v1/responses`——认证 + 模型路由（Direct/天然暴露；Race → 501）+ `ReplaceModelId` 换成上游 ID + 透传上游 `/responses`（兼容 `/v1/responses`，流式/JSON 逐字节透传，不做用量统计）；当时首页有 `ResponsesProtocolSwitch`（app_settings "ResponsesProtocol"，默认关，热重载生效）。当前 v0.11.0 已移除该独立开关，详见本文顶部状态。**排障**：静态 HttpClient 与 IHttpClientFactory 在沙箱后台进程均报 `SocketException 11001 (undefined:80)`——根因是环境注入代理（栈中 `EstablishProxyTunnelAsync`），`ResponsesProxy` 命名客户端 `UseProxy=false + AllowAutoRedirect=false` 直连解决；实测真实上游（opencode.ai DeepSeek）返回完整 response 对象。App 用户桌面无代理问题但直连更合理。
 - **Text 测试结果未知修复**：根因 `max_tokens=16` + DeepSeek V4/GLM-5 默认思考模式——推理 token 耗尽配额致 `content` 空 → Inconclusive；改 256 + `reasoning_content` 计为有效输出（`ExtractDeltaReasoning` 流式同理）。
 - **缓存统计根因**：`UsageAggregator.SumOrUnknown` 原实现"任一 null → 整体 null"——取消的候选 attempt token null 拖垮全部统计；改"跳过 null 求已知部分"。实测 summary：input 31046681 / cachedRead 30317824 / cacheHitRate 0.9765。测试同步更新（`Summary_sums_known_token_totals_and_includes_losing_race_attempts`）。
 - **竞争池卡片**：成员模型列表改为主标题（DetailText），公开 ID + 成员数作副标题，避免误读为映射模型。
