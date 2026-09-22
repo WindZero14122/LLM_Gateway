@@ -44,6 +44,16 @@ public static class OpenAiProtocolAdapter
             ["stream"] = OptionalBoolean(root, "stream")
         };
 
+        if (root.TryGetProperty("store", out var store))
+        {
+            if (store.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw Unsupported("store must be a boolean.", "store");
+            }
+
+            output["store"] = Clone(store);
+        }
+
         output["text"] = new JsonObject
         {
             ["format"] = new JsonObject { ["type"] = "text" }
@@ -888,7 +898,7 @@ public static class OpenAiProtocolAdapter
         {
             if (property.Name is "model" or "messages" or "stream" or "max_completion_tokens" or "max_tokens" or
                 "temperature" or "top_p" or "parallel_tool_calls" or "service_tier" or "metadata" or "user" or
-                "reasoning_effort" or "response_format" or "tools" or "tool_choice" or "stream_options")
+                "reasoning_effort" or "response_format" or "tools" or "tool_choice" or "stream_options" or "store")
             {
                 continue;
             }

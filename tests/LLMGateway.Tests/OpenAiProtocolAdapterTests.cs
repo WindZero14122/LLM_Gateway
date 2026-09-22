@@ -35,6 +35,26 @@ public sealed class OpenAiProtocolAdapterTests
     }
 
     [Fact]
+    public void Chat_request_preserves_explicit_store_value()
+    {
+        const string request = "{\"model\":\"public-model\",\"messages\":[],\"store\":true}";
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsToResponses(request, "gpt-oauth-model"));
+
+        Assert.True(document.RootElement.GetProperty("store").GetBoolean());
+    }
+
+    [Fact]
+    public void Chat_request_defaults_store_to_false_when_omitted()
+    {
+        const string request = "{\"model\":\"public-model\",\"messages\":[]}";
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsToResponses(request, "gpt-oauth-model"));
+
+        Assert.False(document.RootElement.GetProperty("store").GetBoolean());
+    }
+
+    [Fact]
     public void Chat_request_maps_images_tools_and_tool_results()
     {
         const string request = """

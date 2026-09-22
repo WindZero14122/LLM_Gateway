@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.12.1（Chat→Responses store 参数兼容修复）
+
+### 修复
+
+- 修复下游 Chat Completions 请求携带合法 `store` 参数时被适配器误判为不支持并返回 422。
+- 显式 `store=true/false` 现在会透传到 Responses；未提供时继续使用网关的无状态默认 `store=false`。
+- 新增显式值与默认值回归测试。
+
 ## 0.12.0（双向 Chat Completions / Responses 协议适配）
 
 ### 变更
