@@ -17,6 +17,7 @@ public sealed class ResponsesChatCompletionStreamAdapter
     private readonly Dictionary<string, int> _toolIndexes = new(StringComparer.Ordinal);
     private readonly Dictionary<int, ToolCallState> _toolCalls = [];
     private readonly Dictionary<int, int> _responseOutputIndexes = [];
+    private readonly HashSet<string> _seenToolEvents = new(StringComparer.Ordinal);
     private string? _responseId;
     private bool _started;
     private bool _hasToolCall;
@@ -77,12 +78,17 @@ public sealed class ResponsesChatCompletionStreamAdapter
 
                     break;
                 case "response.output_item.added":
-                    output.AddRange(ConvertOutputItemAdded(root));
+                    output.AddRange(ConvertOutputItemAdded(root, upstream.Id));
                     break;
                 case "response.function_call_arguments.delta":
                     if (ReadString(root, "delta") is { } argumentsDelta && argumentsDelta.Length > 0)
                     {
                         var toolCall = ResolveToolCall(root, null);
+                        if (!MarkToolEventSeen(type, root, toolCall, upstream.Id))
+                        {
+                            break;
+                        }
+
                         toolCall.Arguments.Append(argumentsDelta);
                         _hasToolCall = true;
                         output.AddRange(EmitReadyToolCall(toolCall));
@@ -125,7 +131,7 @@ public sealed class ResponsesChatCompletionStreamAdapter
         }
     }
 
-    private IEnumerable<ServerSentEvent> ConvertOutputItemAdded(JsonElement root)
+    private IEnumerable<ServerSentEvent> ConvertOutputItemAdded(JsonElement root, string? sseId)
     {
         var item = ReadNestedElement(root, "item");
         if (item is null || !string.Equals(ReadString(item.Value, "type"), "function_call", StringComparison.OrdinalIgnoreCase))
@@ -135,7 +141,8 @@ public sealed class ResponsesChatCompletionStreamAdapter
 
         var toolCall = ResolveToolCall(root, item.Value);
         _hasToolCall = true;
-        if (ReadString(item.Value, "arguments") is { } arguments && arguments.Length > 0)
+        var isNewEvent = MarkToolEventSeen("response.output_item.added", root, toolCall, sseId);
+        if (isNewEvent && ReadString(item.Value, "arguments") is { } arguments && arguments.Length > 0)
         {
             toolCall.Arguments.Append(arguments);
         }
@@ -400,6 +407,35 @@ public sealed class ResponsesChatCompletionStreamAdapter
     private static bool HasToolMetadata(ToolCallState toolCall)
         => !string.IsNullOrWhiteSpace(toolCall.Name) &&
            !string.IsNullOrWhiteSpace(toolCall.CallId ?? toolCall.ItemId);
+
+    private bool MarkToolEventSeen(string type, JsonElement root, ToolCallState toolCall, string? sseId)
+    {
+        var marker = ReadEventMarker(root, sseId)
+            ?? $"payload:{root.GetRawText()}";
+        return _seenToolEvents.Add($"{type}|tool:{toolCall.Index}|{marker}");
+    }
+
+    private static string? ReadEventMarker(JsonElement root, string? sseId)
+    {
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("sequence_number", out var sequence))
+        {
+            if (sequence.ValueKind == JsonValueKind.Number || sequence.ValueKind == JsonValueKind.String)
+            {
+                var value = sequence.GetRawText();
+                if (sequence.ValueKind == JsonValueKind.String)
+                {
+                    value = sequence.GetString() ?? string.Empty;
+                }
+
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    return $"sequence:{value}";
+                }
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(sseId) ? $"sse:{sseId}" : null;
+    }
 
     private static string MissingToolMetadataMessage(ToolCallState toolCall)
         => $"Responses function_call at output index {toolCall.ResponseOutputIndex?.ToString() ?? "unknown"} is missing a non-empty name and call_id/id.";
