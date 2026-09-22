@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.12.3（OAuth 工具调用协议转换修复）
+
+### 修复
+
+- 修复 Responses→Chat 非流式函数调用转换生成空工具名或空 ID 的问题。
+- 修复 Responses SSE 工具调用元数据晚到时提前输出非法 Chat `tool_calls` 的问题。
+- 支持 `response.function_call_arguments.done` 与 `response.output_item.done` 的参数/元数据合并；缺少必要字段时返回可诊断失败，不生成非法工具调用。
+- 新增多工具调用字段和流式元数据时序回归测试。
+
 ## 0.12.2（OAuth 多轮对话协议适配修复）
 
 ### 修复

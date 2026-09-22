@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
@@ -14,6 +15,8 @@ public sealed class ResponsesChatCompletionStreamAdapter
     private readonly string _model;
     private readonly string _fallbackId = "chatcmpl-adapted-" + Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, int> _toolIndexes = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, ToolCallState> _toolCalls = [];
+    private readonly Dictionary<int, int> _responseOutputIndexes = [];
     private string? _responseId;
     private bool _started;
     private bool _hasToolCall;
@@ -79,21 +82,18 @@ public sealed class ResponsesChatCompletionStreamAdapter
                 case "response.function_call_arguments.delta":
                     if (ReadString(root, "delta") is { } argumentsDelta && argumentsDelta.Length > 0)
                     {
-                        var index = EnsureToolIndex(root);
+                        var toolCall = ResolveToolCall(root, null);
+                        toolCall.Arguments.Append(argumentsDelta);
                         _hasToolCall = true;
-                        output.Add(Chunk(new JsonObject
-                        {
-                            ["tool_calls"] = new JsonArray
-                            {
-                                new JsonObject
-                                {
-                                    ["index"] = index,
-                                    ["function"] = new JsonObject { ["arguments"] = argumentsDelta }
-                                }
-                            }
-                        }, null));
+                        output.AddRange(EmitReadyToolCall(toolCall));
                     }
 
+                    break;
+                case "response.function_call_arguments.done":
+                    output.AddRange(ConvertFunctionCallArgumentsDone(root));
+                    break;
+                case "response.output_item.done":
+                    output.AddRange(ConvertOutputItemDone(root));
                     break;
                 case "response.completed":
                     output.AddRange(Finish(ReadNestedElement(root, "response")));
@@ -133,27 +133,73 @@ public sealed class ResponsesChatCompletionStreamAdapter
             yield break;
         }
 
-        var index = EnsureToolIndex(item.Value);
+        var toolCall = ResolveToolCall(root, item.Value);
         _hasToolCall = true;
-        var function = new JsonObject();
-        if (ReadString(item.Value, "name") is { } name)
+        if (ReadString(item.Value, "arguments") is { } arguments && arguments.Length > 0)
         {
-            function["name"] = name;
+            toolCall.Arguments.Append(arguments);
         }
 
-        yield return Chunk(new JsonObject
+        foreach (var @event in EmitReadyToolCall(toolCall))
         {
-            ["tool_calls"] = new JsonArray
+            yield return @event;
+        }
+    }
+
+    private IEnumerable<ServerSentEvent> ConvertFunctionCallArgumentsDone(JsonElement root)
+    {
+        var toolCall = ResolveToolCall(root, null);
+        _hasToolCall = true;
+        if (ReadString(root, "arguments") is { } arguments && !SetFinalArguments(toolCall, arguments, out var error))
+        {
+            foreach (var @event in Failure(error!))
             {
-                new JsonObject
-                {
-                    ["index"] = index,
-                    ["id"] = ReadString(item.Value, "call_id") ?? ReadString(item.Value, "id"),
-                    ["type"] = "function",
-                    ["function"] = function
-                }
+                yield return @event;
             }
-        }, null);
+
+            yield break;
+        }
+
+        foreach (var @event in EmitReadyToolCall(toolCall))
+        {
+            yield return @event;
+        }
+    }
+
+    private IEnumerable<ServerSentEvent> ConvertOutputItemDone(JsonElement root)
+    {
+        var item = ReadNestedElement(root, "item");
+        if (item is null || !string.Equals(ReadString(item.Value, "type"), "function_call", StringComparison.OrdinalIgnoreCase))
+        {
+            yield break;
+        }
+
+        var toolCall = ResolveToolCall(root, item.Value);
+        _hasToolCall = true;
+        if (ReadString(item.Value, "arguments") is { } arguments && !SetFinalArguments(toolCall, arguments, out var error))
+        {
+            foreach (var @event in Failure(error!))
+            {
+                yield return @event;
+            }
+
+            yield break;
+        }
+
+        if (!HasToolMetadata(toolCall))
+        {
+            foreach (var @event in Failure(MissingToolMetadataMessage(toolCall)))
+            {
+                yield return @event;
+            }
+
+            yield break;
+        }
+
+        foreach (var @event in EmitReadyToolCall(toolCall))
+        {
+            yield return @event;
+        }
     }
 
     private IEnumerable<ServerSentEvent> Finish(JsonElement? response)
@@ -167,6 +213,24 @@ public sealed class ResponsesChatCompletionStreamAdapter
         {
             _responseId = ReadString(responseElement, "id") ?? _responseId;
             Tokens = OpenAiUsageParser.Parse(responseElement);
+        }
+
+        foreach (var toolCall in _toolCalls.Values.OrderBy(static call => call.Index))
+        {
+            if (!HasToolMetadata(toolCall))
+            {
+                foreach (var @event in Failure(MissingToolMetadataMessage(toolCall)))
+                {
+                    yield return @event;
+                }
+
+                yield break;
+            }
+
+            foreach (var @event in EmitReadyToolCall(toolCall))
+            {
+                yield return @event;
+            }
         }
 
         _finished = true;
@@ -227,21 +291,158 @@ public sealed class ResponsesChatCompletionStreamAdapter
         return new ServerSentEvent(chunk.ToJsonString());
     }
 
-    private int EnsureToolIndex(JsonElement root)
+    private ToolCallState ResolveToolCall(JsonElement root, JsonElement? item)
     {
-        var key = ReadString(root, "call_id") ?? ReadString(root, "item_id") ?? ReadString(root, "id") ?? "tool-0";
-        if (!_toolIndexes.TryGetValue(key, out var index))
+        var outputIndex = ReadInt32(root, "output_index");
+        var identifiers = new[]
         {
-            index = _toolIndexes.Count;
-            _toolIndexes[key] = index;
+            ReadNonEmptyString(root, "call_id"),
+            ReadNonEmptyString(root, "item_id"),
+            item is { } itemElement ? ReadNonEmptyString(itemElement, "call_id") : null,
+            item is { } itemWithId ? ReadNonEmptyString(itemWithId, "id") : null
+        };
+
+        ToolCallState? state = null;
+        if (outputIndex is { } responseIndex && _responseOutputIndexes.TryGetValue(responseIndex, out var knownIndex))
+        {
+            state = _toolCalls[knownIndex];
         }
 
-        return index;
+        if (state is null)
+        {
+            foreach (var identifier in identifiers.Where(static value => value is not null))
+            {
+                if (_toolIndexes.TryGetValue(identifier!, out var index) && _toolCalls.TryGetValue(index, out state))
+                {
+                    break;
+                }
+            }
+        }
+
+        if (state is null && outputIndex is null && identifiers.All(static value => value is null))
+        {
+            state = _toolCalls.Values.SingleOrDefault(static call => !call.MetadataEmitted && call.ResponseOutputIndex is null);
+        }
+
+        if (state is null)
+        {
+            state = new ToolCallState(_toolCalls.Count);
+            _toolCalls[state.Index] = state;
+        }
+
+        if (outputIndex is { } newResponseIndex)
+        {
+            state.ResponseOutputIndex = newResponseIndex;
+            _responseOutputIndexes[newResponseIndex] = state.Index;
+        }
+
+        state.ItemId = ReadNonEmptyString(root, "item_id") ?? state.ItemId;
+        state.CallId = ReadNonEmptyString(root, "call_id") ?? state.CallId;
+        if (item is { } functionCallItem)
+        {
+            state.ItemId = ReadNonEmptyString(functionCallItem, "id") ?? state.ItemId;
+            state.CallId = ReadNonEmptyString(functionCallItem, "call_id") ?? state.CallId;
+            state.Name = ReadNonEmptyString(functionCallItem, "name") ?? state.Name;
+        }
+
+        foreach (var identifier in new[] { state.ItemId, state.CallId }.Where(static value => value is not null))
+        {
+            _toolIndexes[identifier!] = state.Index;
+        }
+
+        return state;
+    }
+
+    private IEnumerable<ServerSentEvent> EmitReadyToolCall(ToolCallState toolCall)
+    {
+        if (!HasToolMetadata(toolCall))
+        {
+            yield break;
+        }
+
+        if (!toolCall.MetadataEmitted)
+        {
+            toolCall.MetadataEmitted = true;
+            yield return Chunk(new JsonObject
+            {
+                ["tool_calls"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["index"] = toolCall.Index,
+                        ["id"] = toolCall.CallId ?? toolCall.ItemId,
+                        ["type"] = "function",
+                        ["function"] = new JsonObject { ["name"] = toolCall.Name }
+                    }
+                }
+            }, null);
+        }
+
+        var arguments = toolCall.Arguments.ToString();
+        if (toolCall.EmittedArgumentLength < arguments.Length)
+        {
+            var delta = arguments[toolCall.EmittedArgumentLength..];
+            toolCall.EmittedArgumentLength = arguments.Length;
+            yield return Chunk(new JsonObject
+            {
+                ["tool_calls"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["index"] = toolCall.Index,
+                        ["function"] = new JsonObject { ["arguments"] = delta }
+                    }
+                }
+            }, null);
+        }
+    }
+
+    private static bool HasToolMetadata(ToolCallState toolCall)
+        => !string.IsNullOrWhiteSpace(toolCall.Name) &&
+           !string.IsNullOrWhiteSpace(toolCall.CallId ?? toolCall.ItemId);
+
+    private static string MissingToolMetadataMessage(ToolCallState toolCall)
+        => $"Responses function_call at output index {toolCall.ResponseOutputIndex?.ToString() ?? "unknown"} is missing a non-empty name and call_id/id.";
+
+    private static bool SetFinalArguments(ToolCallState toolCall, string arguments, out string? error)
+    {
+        error = null;
+        var current = toolCall.Arguments.ToString();
+        if (current.Length == 0)
+        {
+            toolCall.Arguments.Append(arguments);
+            return true;
+        }
+
+        if (string.Equals(current, arguments, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (arguments.StartsWith(current, StringComparison.Ordinal))
+        {
+            toolCall.Arguments.Append(arguments[current.Length..]);
+            return true;
+        }
+
+        error = $"Responses function_call arguments for tool index {toolCall.Index} were inconsistent between delta and done events.";
+        return false;
     }
 
     private static string? ReadString(JsonElement root, string name)
         => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
+            : null;
+
+    private static string? ReadNonEmptyString(JsonElement root, string name)
+    {
+        var value = ReadString(root, name);
+        return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    private static int? ReadInt32(JsonElement root, string name)
+        => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.TryGetInt32(out var result)
+            ? result
             : null;
 
     private static string? ReadNestedString(JsonElement root, string objectName, string propertyName)
@@ -254,4 +455,16 @@ public sealed class ResponsesChatCompletionStreamAdapter
         => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var element) && element.ValueKind == JsonValueKind.Object
             ? element
             : null;
+
+    private sealed class ToolCallState(int index)
+    {
+        public int Index { get; } = index;
+        public int? ResponseOutputIndex { get; set; }
+        public string? ItemId { get; set; }
+        public string? CallId { get; set; }
+        public string? Name { get; set; }
+        public StringBuilder Arguments { get; } = new();
+        public int EmittedArgumentLength { get; set; }
+        public bool MetadataEmitted { get; set; }
+    }
 }

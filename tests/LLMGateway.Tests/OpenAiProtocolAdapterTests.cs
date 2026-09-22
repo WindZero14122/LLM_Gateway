@@ -139,7 +139,7 @@ public sealed class OpenAiProtocolAdapterTests
               "status": "completed",
               "output": [
                 { "type": "message", "role": "assistant", "content": [ { "type": "output_text", "text": "Hello" } ] },
-                { "type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{\"id\":1}" }
+                { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"id\":1}" }
               ],
               "usage": {
                 "input_tokens": 10,
@@ -158,9 +158,85 @@ public sealed class OpenAiProtocolAdapterTests
         Assert.Equal("public-model", root.GetProperty("model").GetString());
         Assert.Equal("Hello", choice.GetProperty("message").GetProperty("content").GetString());
         Assert.Equal("tool_calls", choice.GetProperty("finish_reason").GetString());
+        Assert.Equal("call_1", choice.GetProperty("message").GetProperty("tool_calls")[0].GetProperty("id").GetString());
         Assert.Equal("lookup", choice.GetProperty("message").GetProperty("tool_calls")[0].GetProperty("function").GetProperty("name").GetString());
         Assert.Equal(10, root.GetProperty("usage").GetProperty("prompt_tokens").GetInt32());
         Assert.Equal(2, root.GetProperty("usage").GetProperty("prompt_tokens_details").GetProperty("cached_tokens").GetInt32());
+    }
+
+    [Fact]
+    public void Responses_function_call_falls_back_to_id_when_call_id_is_missing()
+    {
+        const string response = """
+            {
+              "id": "resp_123",
+              "output": [
+                { "type": "function_call", "call_id": "", "id": "fc_123", "name": "lookup", "arguments": "{}" }
+              ]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesToChatCompletions(response, "public-model"));
+        var toolCall = document.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("tool_calls")[0];
+
+        Assert.Equal("fc_123", toolCall.GetProperty("id").GetString());
+        Assert.Equal("lookup", toolCall.GetProperty("function").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public void Responses_function_call_rejects_missing_name_with_stable_error()
+    {
+        const string response = """
+            {
+              "output": [
+                { "type": "function_call", "call_id": "call_123", "name": "", "arguments": "{}" }
+              ]
+            }
+            """;
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() =>
+            OpenAiProtocolAdapter.ResponsesToChatCompletions(response, "public-model"));
+
+        Assert.Equal("invalid_protocol_parameter", exception.Code);
+        Assert.Equal("output.name", exception.Parameter);
+        Assert.Contains("non-empty name", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Responses_function_call_rejects_missing_call_id_and_id_with_stable_error()
+    {
+        const string response = """
+            {
+              "output": [
+                { "type": "function_call", "name": "lookup", "arguments": "{}" }
+              ]
+            }
+            """;
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() =>
+            OpenAiProtocolAdapter.ResponsesToChatCompletions(response, "public-model"));
+
+        Assert.Equal("invalid_protocol_parameter", exception.Code);
+        Assert.Equal("output.call_id", exception.Parameter);
+        Assert.Contains("non-empty call_id or id", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Responses_function_call_rejects_whitespace_name_and_ids()
+    {
+        const string response = """
+            {
+              "output": [
+                { "type": "function_call", "call_id": "  ", "id": " ", "name": "  ", "arguments": "{}" }
+              ]
+            }
+            """;
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() =>
+            OpenAiProtocolAdapter.ResponsesToChatCompletions(response, "public-model"));
+
+        Assert.Equal("invalid_protocol_parameter", exception.Code);
+        Assert.Equal("output.call_id", exception.Parameter);
     }
 
     [Fact]

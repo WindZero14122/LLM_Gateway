@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Protocols;
 using Microsoft.AspNetCore.Http;
 using LLMGateway.Server;
 
@@ -62,6 +63,66 @@ public sealed class ResponsesChatCompletionsAdapterTests
         Assert.Contains("response.output_text.delta", body, StringComparison.Ordinal);
         Assert.Contains("response.completed", body, StringComparison.Ordinal);
         Assert.Contains("hello", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Responses_function_call_metadata_is_not_emitted_until_name_and_id_are_available()
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter("public-model");
+        _ = adapter.Start().ToArray();
+
+        var added = adapter.Convert(new ServerSentEvent("""{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","arguments":""}}"""));
+        var delta = adapter.Convert(new ServerSentEvent("""{"type":"response.function_call_arguments.delta","output_index":0,"delta":"[1]"}"""));
+        var done = adapter.Convert(new ServerSentEvent("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"[1]"}}"""));
+
+        Assert.Empty(added);
+        Assert.Empty(delta);
+        var chunks = done.Select(static item => JsonDocument.Parse(item.Data)).ToArray();
+        Assert.Equal(2, chunks.Length);
+        var toolCall = chunks[0].RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0];
+        Assert.Equal("call_1", toolCall.GetProperty("id").GetString());
+        Assert.Equal("get_weather", toolCall.GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("[1]", chunks[1].RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0].GetProperty("function").GetProperty("arguments").GetString());
+        foreach (var chunk in chunks)
+        {
+            chunk.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Responses_function_call_arguments_done_flushes_buffered_arguments_after_metadata()
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter("public-model");
+        _ = adapter.Start().ToArray();
+
+        _ = adapter.Convert(new ServerSentEvent("""{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":"[1"}"""));
+        var done = adapter.Convert(new ServerSentEvent("""{"type":"response.function_call_arguments.done","output_index":0,"item_id":"fc_1","arguments":"[1]"}"""));
+        var added = adapter.Convert(new ServerSentEvent("""{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather"}}"""));
+
+        Assert.Empty(done);
+        var chunks = added.Select(static item => JsonDocument.Parse(item.Data)).ToArray();
+        Assert.Equal(2, chunks.Length);
+        Assert.Equal("call_1", chunks[0].RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0].GetProperty("id").GetString());
+        Assert.Equal("[1]", chunks[1].RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0].GetProperty("function").GetProperty("arguments").GetString());
+        foreach (var chunk in chunks)
+        {
+            chunk.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Missing_function_call_metadata_fails_without_emitting_invalid_tool_json()
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter("public-model");
+        _ = adapter.Start().ToArray();
+
+        _ = adapter.Convert(new ServerSentEvent("{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\"}}"));
+        var result = adapter.Convert(new ServerSentEvent("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"name\":\"\",\"id\":\"\",\"arguments\":\"{}\"}}"));
+
+        Assert.True(adapter.HasError);
+        var error = Assert.Single(result, static item => item.Event == "error");
+        Assert.Contains("name and call_id/id", error.Data, StringComparison.Ordinal);
+        Assert.DoesNotContain("tool_calls", string.Join("\n", result.Select(static item => item.Data)), StringComparison.Ordinal);
     }
 
     private sealed class FakeUpstreamClient(string body) : IUpstreamClient

@@ -325,7 +325,7 @@ public static class OpenAiProtocolAdapter
                         break;
                     case "function_call":
                         hasFunctionCall = true;
-                        toolCalls.Add(ConvertFunctionCall(item, toolCalls.Count));
+                        toolCalls.Add(ConvertFunctionCall(item));
                         break;
                     case "reasoning":
                         AppendReasoning(item, reasoning);
@@ -895,17 +895,42 @@ public static class OpenAiProtocolAdapter
         }
     }
 
-    private static JsonObject ConvertFunctionCall(JsonElement item, int index)
-        => new()
+    private static JsonObject ConvertFunctionCall(JsonElement item)
+    {
+        var callId = ReadString(item, "call_id");
+        if (string.IsNullOrWhiteSpace(callId))
         {
-            ["id"] = ReadString(item, "call_id") ?? ReadString(item, "id") ?? $"call_{index}",
+            callId = ReadString(item, "id");
+        }
+
+        if (string.IsNullOrWhiteSpace(callId))
+        {
+            throw new ProtocolAdapterException(
+                "invalid_protocol_parameter",
+                "The Responses function_call requires a non-empty call_id or id.",
+                "output.call_id");
+        }
+
+        var name = ReadString(item, "name");
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ProtocolAdapterException(
+                "invalid_protocol_parameter",
+                "The Responses function_call requires a non-empty name.",
+                "output.name");
+        }
+
+        return new JsonObject
+        {
+            ["id"] = callId,
             ["type"] = "function",
             ["function"] = new JsonObject
             {
-                ["name"] = ReadString(item, "name") ?? string.Empty,
+                ["name"] = name,
                 ["arguments"] = ReadString(item, "arguments") ?? "{}"
             }
         };
+    }
 
     private static JsonObject? ConvertUsage(JsonElement root)
     {
