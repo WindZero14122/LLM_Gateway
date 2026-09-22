@@ -79,6 +79,9 @@ public static class GatewayHost
         builder.Services.AddSingleton<ILocalApiKeyService, LocalApiKeyService>();
         builder.Services.AddSingleton<IAuditSink, JsonFileAuditSink>();
         builder.Services.AddSingleton<SqliteGatewayConfigurationRepository>();
+        builder.Services.AddSingleton<SqliteCodexOAuthQuotaHistoryStore>();
+        builder.Services.AddSingleton<ICodexOAuthQuotaHistoryStore>(static services => services.GetRequiredService<SqliteCodexOAuthQuotaHistoryStore>());
+        builder.Services.AddSingleton<SqliteProviderQuotaUsageReader>();
         builder.Services.AddSingleton<IOAuthTokenProtector, OAuthSecretProtector>();
         builder.Services.AddSingleton<IOAuthCredentialRepository, SqliteOAuthCredentialRepository>();
         builder.Services.AddSingleton<IOAuthLoginTransactionStore, InMemoryOAuthLoginTransactionStore>();
@@ -116,6 +119,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<CodexChatCompletionsAdapter>();
         builder.Services.AddSingleton<ResponsesChatCompletionsAdapter>();
         builder.Services.AddSingleton<CodexOAuthModelTestService>();
+        builder.Services.AddSingleton<CodexOAuthQuotaEstimateService>();
         builder.Services.AddHttpClient<AntigravityOAuthProbe>(static client => client.Timeout = TimeSpan.FromSeconds(10))
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
         builder.Services.AddSingleton<IStoredGatewayConfigurationRepository>(static services => services.GetRequiredService<SqliteGatewayConfigurationRepository>());

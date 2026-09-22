@@ -70,6 +70,7 @@ public sealed partial class MainPage : Page
     private readonly SqliteProviderQuotaUsageReader _quotaUsageReader;
     private int _quotaLoadVersion;
     private int _oauthQuotaLoadVersion;
+    private int _oauthQuotaEstimateLoadVersion;
     // 限额参考自动保存：任何编辑去抖 600ms 后定向写库；加载表单时抑制，避免回显触发保存。
     private readonly DispatcherTimer _quotaAutoSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private bool _quotaEditorLoading;
@@ -2687,6 +2688,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private async void QuotaOAuthEstimateButton_Click(object sender, RoutedEventArgs e)
+        => await RefreshCodexOAuthQuotaEstimateAsync(_currentProvider);
+
     private async Task RefreshCodexOAuthQuotaAsync(StoredProvider? provider)
     {
         if (provider is null || provider.Kind != ProviderKind.CodexOAuth)
@@ -2759,6 +2763,126 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private async Task RefreshCodexOAuthQuotaEstimateAsync(StoredProvider? provider)
+    {
+        if (provider is null || provider.Kind != ProviderKind.CodexOAuth)
+        {
+            return;
+        }
+
+        var version = ++_oauthQuotaEstimateLoadVersion;
+        QuotaOAuthEstimateButton.IsEnabled = false;
+        QuotaOAuthEstimateText.Text = "正在根据额度变化和网关计费推算…";
+        try
+        {
+            var app = (App)Application.Current;
+            if (!app.GatewayRunning)
+            {
+                ApplyOAuthQuotaEstimateError(version, provider, "网关未运行");
+                return;
+            }
+
+            var localApiKey = ResolveLocalApiKeyForDisplay();
+            if (string.IsNullOrWhiteSpace(localApiKey))
+            {
+                ApplyOAuthQuotaEstimateError(version, provider, "没有可用的 Local API Key");
+                return;
+            }
+
+            var estimateUrl = GatewayHost.BuildListenUrl(app.GatewayPort) +
+                              "/admin/oauth/codex/quota-estimate?providerId=" +
+                              Uri.EscapeDataString(provider.Id) + "&lookbackDays=7";
+            using var request = new HttpRequestMessage(HttpMethod.Get, estimateUrl);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var response = await SharedHttpClient.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                ApplyOAuthQuotaEstimateError(version, provider, ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}");
+                return;
+            }
+
+            if (!TryParseOAuthQuotaEstimate(body, out var estimate) || !IsCurrentOAuthQuotaEstimateRequest(version, provider))
+            {
+                if (IsCurrentOAuthQuotaEstimateRequest(version, provider))
+                {
+                    ApplyOAuthQuotaEstimateError(version, provider, "oauth_quota_estimate_response_invalid");
+                }
+
+                return;
+            }
+
+            ApplyOAuthQuotaEstimate(estimate);
+        }
+        catch (HttpRequestException)
+        {
+            ApplyOAuthQuotaEstimateError(version, provider, "oauth_quota_estimate_unreachable");
+        }
+        catch (JsonException)
+        {
+            ApplyOAuthQuotaEstimateError(version, provider, "oauth_quota_estimate_response_invalid");
+        }
+        catch (InvalidOperationException exception)
+        {
+            ApplyOAuthQuotaEstimateError(version, provider, exception.Message);
+        }
+        finally
+        {
+            if (IsCurrentOAuthQuotaEstimateRequest(version, provider))
+            {
+                QuotaOAuthEstimateButton.IsEnabled = true;
+            }
+        }
+    }
+
+    private bool IsCurrentOAuthQuotaEstimateRequest(int version, StoredProvider provider)
+        => version == _oauthQuotaEstimateLoadVersion &&
+           _currentProvider?.Id == provider.Id &&
+           _currentProvider.Kind == ProviderKind.CodexOAuth;
+
+    private void ApplyOAuthQuotaEstimateError(int version, StoredProvider provider, string code)
+    {
+        if (!IsCurrentOAuthQuotaEstimateRequest(version, provider))
+        {
+            return;
+        }
+
+        QuotaOAuthEstimateText.Text = "套餐额度暂时无法推算：" + code;
+    }
+
+    private void ApplyOAuthQuotaEstimate(OAuthQuotaEstimateView estimate)
+    {
+        var lines = new List<string>();
+        if (estimate.Primary is { } primary)
+        {
+            lines.Add(FormatOAuthQuotaEstimateWindow("5 小时", primary));
+        }
+
+        if (estimate.Secondary is { } secondary)
+        {
+            lines.Add(FormatOAuthQuotaEstimateWindow("周", secondary));
+        }
+
+        if (lines.Count == 0)
+        {
+            QuotaOAuthEstimateText.Text = estimate.Message ??
+                $"暂未形成可用推算；已采集 {estimate.SnapshotCount} 个额度快照。请确认模型已设置价格，并持续调用一段时间后再试。";
+            return;
+        }
+
+        lines.Add($"基于最近 {estimate.LookbackDays} 天的 {estimate.SnapshotCount} 个账号额度快照；仅展示推算结果，不会修改限额配置。");
+        QuotaOAuthEstimateText.Text = string.Join(Environment.NewLine, lines);
+    }
+
+    private static string FormatOAuthQuotaEstimateWindow(string label, OAuthQuotaEstimateWindowView estimate)
+    {
+        var lowerBound = estimate.IsLowerBound ? "；存在未计费调用，结果为下界" : string.Empty;
+        return $"推算 {label}套餐额度：约 {FormatQuotaCny(estimate.EstimatedCycleLimitCny)}；" +
+               $"账号已用增加 {FormatOAuthQuotaPercent(estimate.ObservedPercentDelta)}，" +
+               $"网关计费 {FormatQuotaCny(estimate.GatewayCostCny)}，" +
+               $"置信度 {estimate.Confidence}{lowerBound}";
+    }
+
     private bool IsCurrentOAuthQuotaRequest(int version, StoredProvider provider)
         => version == _oauthQuotaLoadVersion &&
            _currentProvider?.Id == provider.Id &&
@@ -2800,6 +2924,64 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         snapshot = new OAuthQuotaSnapshotView(fetchedAt, limitId, planType, primary, secondary, credits);
         return true;
+    }
+
+    private static bool TryParseOAuthQuotaEstimate(string body, out OAuthQuotaEstimateView estimate)
+    {
+        estimate = default!;
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var primary = ParseOAuthQuotaEstimateWindow(root, "primary");
+        var secondary = ParseOAuthQuotaEstimateWindow(root, "secondary");
+        var snapshotCount = ReadOAuthQuotaInt(root, "snapshotCount") ?? 0;
+        var lookbackDays = ReadOAuthQuotaInt(root, "lookbackDays") ?? 7;
+        var message = ReadOAuthQuotaString(root, "message");
+        if (primary is null && secondary is null && snapshotCount == 0 && string.IsNullOrWhiteSpace(message))
+        {
+            return false;
+        }
+
+        estimate = new(snapshotCount, lookbackDays, message, primary, secondary);
+        return true;
+    }
+
+    private static OAuthQuotaEstimateWindowView? ParseOAuthQuotaEstimateWindow(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var element) || element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var estimated = ReadOAuthQuotaDecimal(element, "estimatedCycleLimitCny");
+        var delta = ReadOAuthQuotaDecimal(element, "observedPercentDelta");
+        var gatewayCost = ReadOAuthQuotaDecimal(element, "gatewayCostCny");
+        var unknown = ReadOAuthQuotaInt(element, "unknownAttemptCount");
+        var sampleCount = ReadOAuthQuotaInt(element, "sampleCount");
+        var from = ReadOAuthQuotaDateTime(element, "observedFromUtc");
+        var to = ReadOAuthQuotaDateTime(element, "observedToUtc");
+        var windowMinutes = ReadOAuthQuotaInt(element, "windowMinutes");
+        var reset = ReadOAuthQuotaDateTime(element, "resetsAtUtc");
+        var confidence = ReadOAuthQuotaString(element, "confidence");
+        var lowerBound = ReadOAuthQuotaBoolean(element, "isLowerBound") ?? false;
+        return estimated is null || delta is null || gatewayCost is null || from is null || to is null
+            ? null
+            : new OAuthQuotaEstimateWindowView(
+                estimated.Value,
+                delta.Value,
+                gatewayCost.Value,
+                unknown ?? 0,
+                sampleCount ?? 0,
+                from.Value,
+                to.Value,
+                windowMinutes,
+                reset,
+                confidence ?? "低",
+                lowerBound);
     }
 
     private static OAuthQuotaWindowView? ParseOAuthQuotaWindow(JsonElement root, string propertyName)
@@ -2872,8 +3054,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "尚未获取");
         QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
         QuotaOAuthMetaText.Text = string.Empty;
+        QuotaOAuthEstimateText.Text = string.Empty;
         QuotaUpdatedText.Text = string.Empty;
         QuotaRefreshButton.IsEnabled = true;
+        QuotaOAuthEstimateButton.IsEnabled = true;
     }
 
     private static void ApplyOAuthQuotaRing(
@@ -3025,6 +3209,26 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         bool? HasCredits,
         bool? Unlimited,
         string? Balance);
+
+    private sealed record OAuthQuotaEstimateView(
+        int SnapshotCount,
+        int LookbackDays,
+        string? Message,
+        OAuthQuotaEstimateWindowView? Primary,
+        OAuthQuotaEstimateWindowView? Secondary);
+
+    private sealed record OAuthQuotaEstimateWindowView(
+        decimal EstimatedCycleLimitCny,
+        decimal ObservedPercentDelta,
+        decimal GatewayCostCny,
+        int UnknownAttemptCount,
+        int SampleCount,
+        DateTimeOffset ObservedFromUtc,
+        DateTimeOffset ObservedToUtc,
+        int? WindowMinutes,
+        DateTimeOffset? ResetsAtUtc,
+        string Confidence,
+        bool IsLowerBound);
 
     private void QuotaMasterToggle_Toggled(object sender, RoutedEventArgs e)
     {
@@ -3201,6 +3405,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void LoadQuotaEditor(StoredProvider provider)
     {
+        _oauthQuotaEstimateLoadVersion++;
         var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
         QuotaReferenceDescriptionText.Text = isOAuth
             ? "显示 OpenAI 账号返回的实时额度窗口；仅用于展示和提醒，不会阻止下游调用。"
@@ -3213,6 +3418,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaWeekConfigPanel.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaMonthCard.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaOAuthMetaText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        QuotaOAuthEstimateText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        QuotaOAuthEstimateButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaRefreshButton.Content = isOAuth ? "刷新账号额度" : "刷新用量";
         ResetOAuthQuotaDisplay();
 

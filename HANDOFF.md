@@ -2,9 +2,9 @@
 
 更新时间：2026-09-22
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.12.5**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.12.6**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.12.5 源码主线）
+## 当前交付状态（v0.12.6 源码主线）
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
 
@@ -25,12 +25,14 @@
 - v0.12.3 验证：OAuth 协议转换定向测试 **18/18 通过**；全量测试 **294 项，285 通过、9 项既有基线/环境失败**，失败清单与 v0.12.2 基线一致。
 - v0.12.4 新增 OpenAI OAuth 账号实时额度读取：沿用 OAuth 账号凭据与 `ChatGPT-Account-Id` 调用账号额度接口，兼容 `primary`/`secondary`、重置时间、Credits、计划与额度桶字段；供应商详情页在“限额参考”中独立展示实时账号窗口，不参与路由、鉴权、启停或下游请求拦截。管理端点为受 Local API Key 保护的 `/admin/oauth/codex/usage`，失败只显示脱敏错误状态。
 - v0.12.5 将 OAuth 账号实时额度直接接入既有“限额参考”控件：复用 5 小时/周 `QuotaRing`、颜色状态、已用/剩余文本、重置时间和刷新区域；隐藏 OAuth 不适用的 CNY 配置、调用启动、校准和月度卡片，API Key 供应商原有行为不变。
+- v0.12.6 新增 OAuth 额度快照与套餐周期推算：成功额度刷新写入不含凭据的 90 天历史；管理端点 `/admin/oauth/codex/quota-estimate` 使用当前配置的模型价格重新计算网关 Token 成本，并与同一账号/重置周期的 `used_percent` 增量反推 5 小时/周套餐额度。详情页“推算套餐额度”只显示结果，不自动写入 CNY 限额配置。
 - v0.12.5 验证：全量测试 **300 项，292 通过、8 项既有基线失败**；Release 全量编译、版本门禁与自包含发布通过。实际 OpenAI 账号额度线上读取和桌面视觉验收仍需在用户明确授权后进行。
+- v0.12.6 验证：新增推算相关定向测试 **24/24 通过**；全量测试 **307 项，299 通过、8 项既有基线失败**。
 - v0.12.4 验证：额度客户端/管理端点定向测试 **26/26 通过**；全量测试 **300 项，291 通过、9 项既有基线/环境失败**。自包含发布与实际 OpenAI 账号额度线上读取仍需在用户环境中验证。
 - v0.12.0 定向回归：双向协议转换、双向 SSE、API Key 适配器与供应商迁移共 **19/19 通过**；全量测试 **283 项，274 通过、9 项既有基线/环境失败**（ProviderQuota 2、Cost 1、CompositeModelCost 5、OAuthFlow HttpListener 1）。
 - v0.11.0 验证：协议转换 4/4、SSE 状态机 2/2、OAuth Chat 适配器 2/2 通过；完整测试 **277 项，269 通过、8 项既有基线/环境失败**。
 - v0.10.8 验证：`CodexOAuth*` 定向测试 **37/37 通过**；完整测试 **267 项，258 通过、9 项既有基线/环境失败**，失败清单与修复前基线一致。
-- v0.12.5 将生成自包含发布包 `artifacts/LLMGateway-App-0.12.5`（发布后以本轮门禁实测文件数、`.xbf`/`.pri` 和运行时文件为准）；正式运行应从该目录启动 `LLMGateway.exe`，不能直接启动 `bin/Release` 下的 framework-dependent 开发输出。
+- v0.12.6 将生成自包含发布包 `artifacts/LLMGateway-App-0.12.6`（发布后以本轮门禁实测文件数、`.xbf`/`.pri` 和运行时文件为准）；正式运行应从该目录启动 `LLMGateway.exe`，不能直接启动 `bin/Release` 下的 framework-dependent 开发输出。
 - 已完成 OAuth Provider 第四阶段：内置 OpenAI/Codex 官方浏览器授权参数（Authorization/Token/Responses 地址、client_id、scope、PKCE 附加参数），不再要求用户手填 OAuth 信息；浏览器回调已对齐 Codex 注册 URI `http://localhost:1455/auth/callback`，1455 占用时回退 1457；ID token 可直接解析账号身份，Responses 请求带 `ChatGPT-Account-Id`（若 token 提供）；供应商页新增「GPT OAuth」入口，没有 OAuth 供应商时自动创建本机账号供应商，卡片提供「获取模型」并通过受保护的管理端点读取 Codex 模型目录。OAuth 卡片沿用供应商页主题但不复用 API Key 表单，只管理本机账号状态、登录/重新登录、获取模型、启用/停用和移除。内置参数默认优先并忽略旧手填覆盖，只有高级对话框主动关闭内置模式才启用自定义值；未读取浏览器 Cookie 或 Codex `auth.json`。
 - 审查修复定向回归：搜索配额、DSH 转换、DeepSeek replay、Race、MediaInput、MCP 识图共 **50/50 通过**。
 - v0.12.0 全量构建：**0 个错误、3 个既有 WinUI/未读参数警告**；`Validate-Project.ps1` 与发布目录门禁均通过。

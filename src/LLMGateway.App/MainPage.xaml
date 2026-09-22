@@ -380,13 +380,17 @@
                                                     </StackPanel>
                                                 </Border>
                                                 <TextBlock x:Name="QuotaOAuthMetaText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
+                                                <TextBlock x:Name="QuotaOAuthEstimateText" Opacity="0.72" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
                                                 <Grid ColumnSpacing="8">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*" MinWidth="0" />
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                                    <Button x:Name="QuotaRefreshButton" Grid.Column="1" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" />
+                                                    <StackPanel x:Name="QuotaOAuthActions" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                                        <Button x:Name="QuotaOAuthEstimateButton" Content="推算套餐额度" Visibility="Collapsed" Click="QuotaOAuthEstimateButton_Click" Padding="12,6" />
+                                                        <Button x:Name="QuotaRefreshButton" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" />
+                                                    </StackPanel>
                                                 </Grid>
                                              </StackPanel>
                                          </StackPanel>

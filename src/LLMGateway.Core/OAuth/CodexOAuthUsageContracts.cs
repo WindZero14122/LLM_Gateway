@@ -29,3 +29,104 @@ public sealed record CodexOAuthCreditsSnapshot(
     bool HasCredits,
     bool Unlimited,
     string? Balance);
+
+/// <summary>
+/// The persisted quota observation is deliberately separate from the live
+/// OAuth credential. It contains no access token and is used only to estimate
+/// a display-only subscription limit from observed account usage.
+/// </summary>
+public interface ICodexOAuthQuotaHistoryStore
+{
+    Task RecordAsync(
+        string providerId,
+        string accountId,
+        CodexOAuthUsageSnapshot snapshot,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<CodexOAuthUsageSnapshot>> GetAsync(
+        string providerId,
+        string accountId,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>One inferred cycle limit for a server-reported quota window.</summary>
+public sealed record CodexOAuthQuotaWindowEstimate(
+    decimal EstimatedCycleLimitCny,
+    decimal ObservedPercentDelta,
+    decimal GatewayCostCny,
+    int UnknownAttemptCount,
+    int SampleCount,
+    DateTimeOffset ObservedFromUtc,
+    DateTimeOffset ObservedToUtc,
+    int? WindowMinutes,
+    DateTimeOffset? ResetsAtUtc,
+    string Confidence)
+{
+    public bool IsLowerBound => UnknownAttemptCount > 0;
+}
+
+/// <summary>Display-only inference results for the two Codex account windows.</summary>
+public sealed record CodexOAuthQuotaEstimateResult(
+    int SnapshotCount,
+    DateTimeOffset LookbackFromUtc,
+    DateTimeOffset LookbackToUtc,
+    CodexOAuthQuotaWindowEstimate? Primary,
+    CodexOAuthQuotaWindowEstimate? Secondary);
+
+/// <summary>
+/// Pure formula for inferring a cycle limit from an account percentage delta
+/// and the gateway's known CNY cost over the same interval.
+/// </summary>
+public static class CodexOAuthQuotaEstimator
+{
+    public const decimal MinimumObservedPercentDelta = 0.5m;
+
+    public static CodexOAuthQuotaWindowEstimate? EstimateWindow(
+        CodexOAuthUsageWindow fromWindow,
+        DateTimeOffset fromUtc,
+        CodexOAuthUsageWindow toWindow,
+        DateTimeOffset toUtc,
+        decimal? gatewayCostCny,
+        int unknownAttemptCount,
+        int sampleCount)
+    {
+        ArgumentNullException.ThrowIfNull(fromWindow);
+        ArgumentNullException.ThrowIfNull(toWindow);
+        if (toUtc <= fromUtc ||
+            fromWindow.UsedPercent is not { } fromUsed ||
+            toWindow.UsedPercent is not { } toUsed ||
+            gatewayCostCny is not { } knownCost ||
+            knownCost <= 0m)
+        {
+            return null;
+        }
+
+        // A decrease means the provider reset or changed the measurement
+        // epoch. Never infer a limit across that boundary.
+        var delta = toUsed - fromUsed;
+        if (delta < MinimumObservedPercentDelta)
+        {
+            return null;
+        }
+
+        var estimated = decimal.Round(knownCost * 100m / delta, 2, MidpointRounding.AwayFromZero);
+        var confidence = delta >= 5m && unknownAttemptCount == 0
+            ? "高"
+            : delta >= 2m && unknownAttemptCount == 0
+                ? "中"
+                : "低";
+        return new(
+            estimated,
+            decimal.Round(delta, 2, MidpointRounding.AwayFromZero),
+            decimal.Round(knownCost, 6, MidpointRounding.AwayFromZero),
+            Math.Max(0, unknownAttemptCount),
+            Math.Max(2, sampleCount),
+            fromUtc,
+            toUtc,
+            toWindow.WindowMinutes ?? fromWindow.WindowMinutes,
+            toWindow.ResetsAtUtc ?? fromWindow.ResetsAtUtc,
+            confidence);
+    }
+}

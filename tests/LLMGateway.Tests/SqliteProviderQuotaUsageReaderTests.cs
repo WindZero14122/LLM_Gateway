@@ -119,6 +119,37 @@ public sealed class SqliteProviderQuotaUsageReaderTests : IDisposable
         Assert.Equal(2, aggregate.KnownAttemptCount);
     }
 
+    [Fact]
+    public async Task Recalculates_window_cost_with_current_model_pricing()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(Record("r1", now,
+            new UsageAttempt(
+                "p1",
+                "m1",
+                "up1",
+                200,
+                true,
+                false,
+                Tokens(1_000_000, 100_000),
+                100,
+                700)));
+
+        var aggregate = await Reader(_temporaryRoot).GetCostWithPricingAsync(
+            "p1",
+            now.AddMinutes(-1),
+            now.AddMinutes(1),
+            new Dictionary<string, ProviderModelPricing>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["m1"] = new ProviderModelPricing(2m, null, null, 3m, "CNY")
+            });
+
+        Assert.Equal(2.3m, aggregate.KnownCostCny);
+        Assert.Equal(1, aggregate.KnownAttemptCount);
+        Assert.Equal(0, aggregate.UnknownAttemptCount);
+    }
+
     public void Dispose()
     {
         try

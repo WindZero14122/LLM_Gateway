@@ -33,3 +33,23 @@ public sealed class OAuthCredentialRow
     public long Revision { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
 }
+
+/// <summary>Non-secret historical Codex quota observation used for display-only inference.</summary>
+public sealed class CodexOAuthQuotaSnapshotRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string ProviderId { get; set; } = string.Empty;
+    public string AccountId { get; set; } = string.Empty;
+    public DateTime FetchedAtUtc { get; set; }
+    public string? LimitId { get; set; }
+    public string? PlanType { get; set; }
+    public decimal? PrimaryUsedPercent { get; set; }
+    public int? PrimaryWindowMinutes { get; set; }
+    public DateTime? PrimaryResetsAtUtc { get; set; }
+    public decimal? SecondaryUsedPercent { get; set; }
+    public int? SecondaryWindowMinutes { get; set; }
+    public DateTime? SecondaryResetsAtUtc { get; set; }
+    public bool? CreditsHasCredits { get; set; }
+    public bool? CreditsUnlimited { get; set; }
+    public string? CreditsBalance { get; set; }
+}

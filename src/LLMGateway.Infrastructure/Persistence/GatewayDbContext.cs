@@ -19,6 +19,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<SearchRequestRow> SearchRequests => Set<SearchRequestRow>();
     public DbSet<OAuthAccountRow> OAuthAccounts => Set<OAuthAccountRow>();
     public DbSet<OAuthCredentialRow> OAuthCredentials => Set<OAuthCredentialRow>();
+    public DbSet<CodexOAuthQuotaSnapshotRow> CodexOAuthQuotaSnapshots => Set<CodexOAuthQuotaSnapshotRow>();
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ProviderRow>(entity =>
@@ -203,6 +204,23 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.TokenType).HasMaxLength(64).IsRequired();
             entity.Property(row => row.Scope).HasMaxLength(4096);
             entity.HasOne<OAuthAccountRow>().WithOne().HasForeignKey<OAuthCredentialRow>(row => row.AccountId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<CodexOAuthQuotaSnapshotRow>(entity =>
+        {
+            entity.ToTable("codex_oauth_quota_snapshots");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProviderId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.AccountId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.LimitId).HasMaxLength(256);
+            entity.Property(row => row.PlanType).HasMaxLength(128);
+            entity.Property(row => row.PrimaryUsedPercent).HasColumnType("TEXT");
+            entity.Property(row => row.SecondaryUsedPercent).HasColumnType("TEXT");
+            entity.Property(row => row.CreditsBalance).HasMaxLength(256);
+            entity.HasIndex(row => new { row.ProviderId, row.AccountId, row.FetchedAtUtc });
+            entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<OAuthAccountRow>().WithMany().HasForeignKey(row => row.AccountId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

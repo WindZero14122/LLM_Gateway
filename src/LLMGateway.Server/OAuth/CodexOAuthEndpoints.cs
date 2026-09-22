@@ -18,6 +18,7 @@ public static class CodexOAuthEndpoints
         endpoints.MapGet("/admin/oauth/codex/configuration", GetConfigurationStatusAsync);
         endpoints.MapGet("/admin/oauth/codex/models", GetModelsAsync);
         endpoints.MapGet("/admin/oauth/codex/usage", GetUsageAsync);
+        endpoints.MapGet("/admin/oauth/codex/quota-estimate", GetQuotaEstimateAsync);
         endpoints.MapPost("/admin/oauth/codex/test", TestModelAsync);
         endpoints.MapPost("/admin/oauth/codex/browser/start", StartBrowserLoginAsync);
         endpoints.MapGet("/admin/oauth/codex/browser/{transactionId}", GetBrowserLoginStatusAsync);
@@ -146,6 +147,8 @@ public static class CodexOAuthEndpoints
         IOAuthCredentialRepository credentials,
         IOAuthTokenCoordinator tokenCoordinator,
         CodexOAuthProvider oauthProvider,
+        ICodexOAuthQuotaHistoryStore historyStore,
+        ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
@@ -184,6 +187,18 @@ public static class CodexOAuthEndpoints
         {
             var lease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
             var usage = await ReadUsageAsync(account, lease, oauthProvider, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await historyStore.RecordAsync(provider.Id, account.Id, usage, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                // A history write must never turn a successful live quota read
+                // into a failed management request.
+                loggerFactory.CreateLogger("LLMGateway.Server.OAuth.CodexOAuthEndpoints")
+                    .LogWarning(exception, "Failed to persist Codex OAuth quota observation for provider {ProviderId}.", provider.Id);
+            }
+
             return Results.Ok(ToUsageResponse(provider.Id, usage));
         }
         catch (OAuthTokenException exception) when (exception.Code == "codex_usage_http_401")
@@ -224,6 +239,139 @@ public static class CodexOAuthEndpoints
                 "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
         }
     }
+
+    private static async Task<IResult> GetQuotaEstimateAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        IStoredGatewayConfigurationRepository configuration,
+        IOAuthCredentialRepository credentials,
+        CodexOAuthQuotaEstimateService estimator,
+        CancellationToken cancellationToken)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        var requestedProviderId = context.Request.Query["providerId"].ToString();
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var provider = snapshot.Providers.FirstOrDefault(candidate =>
+            candidate.Kind == ProviderKind.CodexOAuth &&
+            (string.IsNullOrWhiteSpace(requestedProviderId) ||
+             string.Equals(candidate.Id, requestedProviderId, StringComparison.OrdinalIgnoreCase)));
+        if (provider is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The requested Codex OAuth provider was not found.",
+                "oauth_provider_missing",
+                "invalid_request"));
+        }
+
+        var account = await credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
+        if (account is null || !string.Equals(account.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth account has not completed login.",
+                "oauth_account_missing",
+                "invalid_request"));
+        }
+
+        var pricing = BuildCurrentPricing(snapshot.ProviderModels, provider.Id);
+        if (pricing.Count == 0)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "Set a price for at least one OAuth provider model before estimating the subscription limit.",
+                "oauth_quota_estimate_prices_missing",
+                "invalid_request"));
+        }
+
+        var requestedDays = context.Request.Query["lookbackDays"].ToString();
+        var lookbackDays = int.TryParse(requestedDays, out var parsedDays)
+            ? Math.Clamp(parsedDays, 1, 90)
+            : 7;
+        var toUtc = DateTimeOffset.UtcNow;
+        var fromUtc = toUtc.AddDays(-lookbackDays);
+        var result = await estimator.EstimateAsync(
+                provider.Id,
+                account.Id,
+                fromUtc,
+                toUtc,
+                pricing,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return Results.Ok(new
+        {
+            providerId = provider.Id,
+            lookbackDays,
+            snapshotCount = result.SnapshotCount,
+            observedFromUtc = result.LookbackFromUtc,
+            observedToUtc = result.LookbackToUtc,
+            pricedModelCount = pricing.Count,
+            message = result.Primary is null && result.Secondary is null
+                ? "Not enough same-window quota change and priced gateway usage has been observed yet."
+                : null,
+            primary = ToEstimateResponse(result.Primary),
+            secondary = ToEstimateResponse(result.Secondary)
+        });
+    }
+
+    private static IReadOnlyDictionary<string, ProviderModelPricing> BuildCurrentPricing(
+        IReadOnlyList<StoredProviderModel> models,
+        string providerId)
+    {
+        var result = new Dictionary<string, ProviderModelPricing>(StringComparer.OrdinalIgnoreCase);
+        foreach (var model in models.Where(model =>
+                     string.Equals(model.ProviderId, providerId, StringComparison.OrdinalIgnoreCase)))
+        {
+            ProviderModelPricing? pricing;
+            try
+            {
+                pricing = GatewayConfigurationJson.DeserializePricing(model.PricingJson)
+                    ?? ModelPricePresets.TryGet(model.UpstreamModelId);
+            }
+            catch (InvalidDataException)
+            {
+                continue;
+            }
+
+            if (pricing is not null && HasUsablePricing(pricing))
+            {
+                result[model.Id] = pricing;
+            }
+        }
+
+        return result;
+    }
+
+    private static bool HasUsablePricing(ProviderModelPricing pricing)
+        => (pricing.InputPerMillionTokens is not null ||
+            pricing.CachedReadPerMillionTokens is not null ||
+            pricing.CacheWritePerMillionTokens is not null ||
+            pricing.OutputPerMillionTokens is not null) &&
+           CurrencyExchangeRates.TryConvertToCny(0m, pricing.Currency, out _);
+
+    private static object? ToEstimateResponse(CodexOAuthQuotaWindowEstimate? estimate)
+        => estimate is null
+            ? null
+            : new
+            {
+                estimatedCycleLimitCny = estimate.EstimatedCycleLimitCny,
+                observedPercentDelta = estimate.ObservedPercentDelta,
+                gatewayCostCny = estimate.GatewayCostCny,
+                unknownAttemptCount = estimate.UnknownAttemptCount,
+                sampleCount = estimate.SampleCount,
+                observedFromUtc = estimate.ObservedFromUtc,
+                observedToUtc = estimate.ObservedToUtc,
+                windowMinutes = estimate.WindowMinutes,
+                resetsAtUtc = estimate.ResetsAtUtc,
+                confidence = estimate.Confidence,
+                isLowerBound = estimate.IsLowerBound
+            };
 
     private static async Task<CodexOAuthUsageSnapshot> ReadUsageAsync(
         OAuthAccount account,

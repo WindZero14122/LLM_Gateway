@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using LLMGateway.Core;
+using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Server;
@@ -16,14 +17,15 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
 {
     private const string ApiKey = "sk-local-oauth-endpoint-test";
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "llm-gateway-oauth-endpoint-tests-" + Guid.NewGuid().ToString("N"));
+    private LocalAppDataDirectoryProvider _directories = null!;
     private SqliteGatewayConfigurationRepository _repository = null!;
     private WebApplication _app = null!;
     private HttpClient _client = null!;
 
     public async Task InitializeAsync()
     {
-        var directories = new LocalAppDataDirectoryProvider("LLMGateway", _tempDir);
-        _repository = new SqliteGatewayConfigurationRepository(directories);
+        _directories = new LocalAppDataDirectoryProvider("LLMGateway", _tempDir);
+        _repository = new SqliteGatewayConfigurationRepository(_directories);
         await _repository.InitializeAsync();
         await _repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
             "test-key",
@@ -33,7 +35,7 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
             DateTime.UtcNow,
             null));
 
-        _app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        _app = GatewayHost.CreateHost("http://127.0.0.1:0", _directories);
         await _app.StartAsync();
         _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
     }
@@ -87,6 +89,111 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         using var response = await _client.GetAsync("/admin/oauth/codex/usage?providerId=missing");
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Quota_estimate_without_local_key_returns_401()
+    {
+        using var response = await _client.GetAsync("/admin/oauth/codex/quota-estimate?providerId=missing");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Quota_estimate_with_key_without_codex_provider_returns_safe_404()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/admin/oauth/codex/quota-estimate?providerId=missing");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+
+        using var response = await _client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Contains("oauth_provider_missing", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Quota_estimate_uses_current_model_price_and_quota_delta()
+    {
+        const string providerId = "codex-provider";
+        const string accountId = providerId;
+        const string providerModelId = "codex-model";
+        var now = DateTimeOffset.UtcNow;
+        var resetAt = now.AddHours(3);
+
+        await _repository.UpsertProviderAsync(new StoredProvider(
+            providerId,
+            "OpenAI account",
+            string.Empty,
+            string.Empty,
+            true,
+            0,
+            Kind: ProviderKind.CodexOAuth));
+        await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+            providerModelId,
+            providerId,
+            "gpt-test",
+            "GPT test",
+            "{}",
+            true,
+            0,
+            GatewayConfigurationJson.SerializePricing(new ProviderModelPricing(12m, null, null, null, "CNY"))));
+
+        await new SqliteOAuthCredentialRepository(_directories).SaveAsync(
+            new OAuthAccount(
+                accountId,
+                providerId,
+                OAuthProviderKind.Codex,
+                "OpenAI account",
+                "account@example.test",
+                "subject",
+                true,
+                OAuthAccountState.Ready,
+                now.AddHours(1),
+                null,
+                null,
+                null,
+                null,
+                null,
+                "{}"),
+            new OAuthCredential(accountId, "dpapi:v1:AA==", null, null, "Bearer", now.AddHours(1), null, 1));
+
+        var history = new SqliteCodexOAuthQuotaHistoryStore(_directories);
+        await history.RecordAsync(providerId, accountId, new CodexOAuthUsageSnapshot(
+            now.AddHours(-2), "limit", "plus",
+            new CodexOAuthUsageWindow(10m, 300, resetAt), null, null));
+        await history.RecordAsync(providerId, accountId, new CodexOAuthUsageSnapshot(
+            now, "limit", "plus",
+            new CodexOAuthUsageWindow(20m, 300, resetAt), null, null));
+
+        var ledger = new SqliteUsageLedger(_directories);
+        await ledger.RecordAsync(new UsageRecord(
+            "request-for-estimate",
+            now.AddHours(-1),
+            "gpt-test",
+            false,
+            200,
+            100,
+            [new UsageAttempt(
+                providerId,
+                providerModelId,
+                "gpt-test",
+                200,
+                true,
+                false,
+                new UsageTokens(1_000_000, null, null, null, null, 1_000_000),
+                20,
+                80)]));
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/admin/oauth/codex/quota-estimate?providerId={providerId}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        using var response = await _client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+        using var document = System.Text.Json.JsonDocument.Parse(body);
+        Assert.Equal(120m, document.RootElement.GetProperty("primary").GetProperty("estimatedCycleLimitCny").GetDecimal());
+        Assert.Equal(10m, document.RootElement.GetProperty("primary").GetProperty("observedPercentDelta").GetDecimal());
     }
 
     [Fact]
