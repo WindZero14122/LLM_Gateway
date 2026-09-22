@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.11.0**。
+当前源码版本：**0.12.0**。
 
 ## 核心原则
 
@@ -33,8 +33,8 @@ Authorization: Bearer <local-api-key>
 - `GET /`：版本和网关元数据。
 - `GET /healthz`：健康状态。
 - `GET /v1/models`：启用的模型目录。
-- `POST /v1/chat/completions`：OpenAI Chat Completions，支持非流式、SSE、Direct 与显式 Race；请求 GPT OAuth 模型时，网关会转换为 Codex Responses 并把 JSON/SSE 响应转换回来，其他 Compatible 供应商保持原有直通路径。
-- `POST /v1/responses`：OpenAI Responses 透传；网关进程运行时可用，网关停止时随服务整体不可用，Race 模型目前固定返回 501。
+- `POST /v1/chat/completions`：OpenAI Chat Completions，支持非流式、SSE、Direct 与显式 Race；请求 GPT OAuth 或配置为 Responses 的供应商模型时，网关会转换为上游 Responses 并把 JSON/SSE 响应转换回来。
+- `POST /v1/responses`：OpenAI Responses；Responses 上游直连，Chat Completions 上游自动双向转换（JSON/SSE），网关进程运行时可用，Race 模型目前固定返回 501。
 - `POST /v1/search`、`GET /v1/search`：统一搜索中转入口。
 - `POST /v1/search/messages`：DSH Anthropic Messages `web_search` 兼容入口，返回 `web_search_tool_result`、结果摘要和 citations。
 - `/mcp`：Streamable HTTP MCP Server，包含 `describe_image` 和 `web_search` 工具。

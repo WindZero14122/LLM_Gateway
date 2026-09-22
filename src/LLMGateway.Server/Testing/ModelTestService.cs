@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
+using LLMGateway.Providers;
+using LLMGateway.Providers.Protocols;
 
 namespace LLMGateway.Server.Testing;
 
@@ -153,7 +155,7 @@ public sealed class ModelTestService(
                 max_tokens = 256,
                 stream
             });
-            var (statusCode, body) = await SendAsync(provider, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 return ModelTestResult.Failed(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text,
@@ -208,7 +210,7 @@ public sealed class ModelTestService(
                 stream = false,
                 reasoning_effort = "low"
             });
-            var (statusCode, body) = await SendAsync(provider, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 // 429/401/403 是明确的限流/鉴权错误，不要误报为参数问题；仅 400 才提示参数可能不被接受。
@@ -274,7 +276,7 @@ public sealed class ModelTestService(
                 stream = false,
                 tools
             });
-            var (statusCode, body) = await SendAsync(provider, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling, $"请求失败：HTTP {statusCode}。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
@@ -398,33 +400,103 @@ public sealed class ModelTestService(
         return null;
     }
 
-    private async Task<(int StatusCode, string Body)> SendAsync(Provider provider, string payload, CancellationToken cancellationToken)
+    private async Task<(int StatusCode, string Body)> SendAsync(Provider provider, ProviderModel model, string payload, CancellationToken cancellationToken)
     {
         var apiKey = credentialResolver.GetProviderApiKey(provider.Id);
         using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
         var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
         var baseUrl = provider.BaseUrl.TrimEnd('/');
+        var useResponses = (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses;
+        var outboundPayload = useResponses
+            ? OpenAiProtocolAdapter.ChatCompletionsToResponses(payload, model.UpstreamModelId)
+            : payload;
         var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
-            ? new[] { baseUrl + "/chat/completions" }
-            : new[] { baseUrl + "/chat/completions", baseUrl + "/v1/chat/completions" };
+            ? new[] { baseUrl + (useResponses ? "/responses" : "/chat/completions") }
+            : new[]
+            {
+                baseUrl + (useResponses ? "/responses" : "/chat/completions"),
+                baseUrl + "/v1" + (useResponses ? "/responses" : "/chat/completions")
+            };
 
         foreach (var candidate in candidates)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, candidate);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            if (useResponses && IsStreamingPayload(outboundPayload))
+            {
+                request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+            }
+
+            request.Content = new StringContent(outboundPayload, Encoding.UTF8, "application/json");
             var response = await HttpClient.SendAsync(request, requestCancellationToken).ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(requestCancellationToken).ConfigureAwait(false);
+            var statusCode = (int)response.StatusCode;
+            var success = response.IsSuccessStatusCode;
             response.Dispose();
-            if (response.IsSuccessStatusCode || candidate == candidates[^1])
+            if (success || candidate == candidates[^1])
             {
+                if (success && useResponses)
+                {
+                    body = IsStreamingPayload(outboundPayload)
+                        ? await ConvertResponsesStreamToChatAsync(body, model.UpstreamModelId, requestCancellationToken).ConfigureAwait(false)
+                        : OpenAiProtocolAdapter.ResponsesToChatCompletions(body, model.UpstreamModelId);
+                }
+
                 // 解析 usage 供记账（v0.8.5：统计页 Token/成本可见测试消耗）。
                 _lastTestUsage = OpenAiUsageParser.Parse(body);
-                return ((int)response.StatusCode, body);
+                return (statusCode, body);
             }
         }
 
         throw new InvalidOperationException("无法构造上游请求地址。");
+    }
+
+    private static bool IsStreamingPayload(string payload)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            return document.RootElement.TryGetProperty("stream", out var stream) && stream.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<string> ConvertResponsesStreamToChatAsync(string body, string model, CancellationToken cancellationToken)
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter(model);
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(body));
+        var output = new StringBuilder();
+
+        foreach (var item in adapter.Start())
+        {
+            AppendSse(output, item);
+        }
+
+        await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(input, cancellationToken))
+        {
+            foreach (var item in adapter.Convert(upstreamEvent))
+            {
+                AppendSse(output, item);
+            }
+        }
+
+        foreach (var item in adapter.Complete())
+        {
+            AppendSse(output, item);
+        }
+
+        return output.ToString();
+    }
+
+    private static void AppendSse(StringBuilder output, ServerSentEvent item)
+    {
+        if (!string.IsNullOrEmpty(item.Event)) output.Append("event: ").Append(item.Event).Append('\n');
+        if (!string.IsNullOrEmpty(item.Id)) output.Append("id: ").Append(item.Id).Append('\n');
+        foreach (var line in item.Data.Split('\n')) output.Append("data: ").Append(line).Append('\n');
+        output.Append('\n');
     }
 
     private async Task<ModelTestResult> TestVisionAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
@@ -451,7 +523,7 @@ public sealed class ModelTestService(
                 max_tokens = 32,
                 stream = false
             });
-            var (statusCode, body) = await SendAsync(provider, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
@@ -527,7 +599,7 @@ public sealed class ModelTestService(
                 stream = false
             });
 
-            var (statusCode, body) = await SendAsync(provider, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 return ModelTestResult.Inconclusive(
@@ -605,7 +677,7 @@ public sealed class ModelTestService(
                 max_tokens = 4,
                 stream = false
             });
-            var (statusCode, body) = await SendAsync(provider, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is >= 200 and < 300)
             {
                 var metric = "{\"contextTier\":" + tier + "}";
@@ -667,7 +739,7 @@ public sealed class ModelTestService(
                 max_tokens = 256,
                 stream = false
             });
-            var (statusCode, body) = await SendAsync(provider, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.ContextAttention,
@@ -722,7 +794,7 @@ public sealed class ModelTestService(
                     max_tokens = 4,
                     stream = false
                 });
-                var (statusCode, body) = await SendAsync(provider, payload, cancellationToken).ConfigureAwait(false);
+                var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
                 if (statusCode is < 200 or >= 300)
                 {
                     return ModelTestResult.Inconclusive(TestCapabilityKeys.PromptCache, $"HTTP {statusCode}：无法完成缓存测试。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);

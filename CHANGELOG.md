@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.12.0（双向 Chat Completions / Responses 协议适配）
+
+### 变更
+
+- 新增供应商上游协议配置：普通 API Key 默认 Chat Completions，Codex OAuth 默认 Responses；旧数据库通过可空迁移列兼容。
+- 新增 Responses → Chat Completions 请求转换，以及 Chat Completions JSON/SSE → Responses 转换。
+- `/v1/chat/completions` 与 `/v1/responses` 均可根据供应商/模型协议自动选择直连或适配器路径；模型测试中心同步遵循协议配置。
+- 新增协议配置、请求/响应、双向 SSE 和 API Key 适配器测试。
+
 ## 0.11.0（Chat Completions → GPT OAuth Responses 适配器）
 
 ### 变更

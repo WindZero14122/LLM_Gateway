@@ -2511,6 +2511,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ? "Codex Responses 地址（可留空，由 OAuth:Codex 配置决定）"
             : "OpenAI Compatible Base URL";
         DetailUrlBox.IsEnabled = !isOAuth;
+        DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) == UpstreamProtocol.Responses ? 1 : 0;
+        DetailProtocolBox.IsEnabled = !isOAuth;
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         ProviderOAuthLoginButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
@@ -2585,7 +2587,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 BaseUrl = baseUrl,
                 Enabled = DetailEnabledBox.IsOn,
                 TestConcurrency = double.IsNaN(DetailConcurrencyBox.Value) ? 4 : (int)DetailConcurrencyBox.Value,
-                TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value) ? null : (int)DetailTimeoutBox.Value
+                TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value) ? null : (int)DetailTimeoutBox.Value,
+                Protocol = isOAuth || DetailProtocolBox.SelectedIndex == 1
+                    ? UpstreamProtocol.Responses
+                    : UpstreamProtocol.ChatCompletions
             };
             // Key 与解密后的当前值不同才重新加密存储。
             var currentKey = isOAuth ? string.Empty : _secretProtector.Unprotect(_currentProvider.ProtectedApiKey);
@@ -5906,7 +5911,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     private static Provider ToDomain(StoredProvider provider)
-        => new(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds);
+        => new(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol);
 
     private static ProviderModel ToDomain(StoredProviderModel model)
     {
@@ -5922,7 +5927,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             model.PublicModelId,
             GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson),
             policy,
-            defaultEffort);
+            defaultEffort,
+            model.Protocol);
     }
 
     private static string StatusText(TestStatus status)

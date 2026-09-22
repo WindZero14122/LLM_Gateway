@@ -27,7 +27,8 @@ public sealed class ChatCompletionProxy(
     RaceExecutionService raceExecutionService,
     GatewayRuntimeConfiguration runtimeConfiguration,
     DeepSeekReasoningCache? deepSeekReasoningCache = null,
-    CodexChatCompletionsAdapter? codexChatCompletionsAdapter = null)
+    CodexChatCompletionsAdapter? codexChatCompletionsAdapter = null,
+    ResponsesChatCompletionsAdapter? responsesChatCompletionsAdapter = null)
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
 
@@ -42,6 +43,7 @@ public sealed class ChatCompletionProxy(
     private readonly GatewayRuntimeConfiguration _runtimeConfiguration = runtimeConfiguration ?? throw new ArgumentNullException(nameof(runtimeConfiguration));
     private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
     private readonly CodexChatCompletionsAdapter _codexChatCompletionsAdapter = codexChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(codexChatCompletionsAdapter));
+    private readonly ResponsesChatCompletionsAdapter _responsesChatCompletionsAdapter = responsesChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(responsesChatCompletionsAdapter));
 
     public async Task ForwardAsync(HttpContext context)
     {
@@ -178,6 +180,47 @@ public sealed class ChatCompletionProxy(
             }
 
             var providerKey = _configuration.GetProviderApiKey(provider.Id);
+            var upstreamProtocol = providerModel.ProtocolOverride ?? provider.Protocol;
+            if (upstreamProtocol == UpstreamProtocol.Responses)
+            {
+                var adapted = await _responsesChatCompletionsAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    rawJson,
+                    publicModelId,
+                    upstreamModelId,
+                    providerKey,
+                    isStreaming,
+                    upstreamCancellationToken).ConfigureAwait(false);
+                captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
+                var adaptedCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
+                if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
+                {
+                    await DetailedBodyLogger.WriteAsync(
+                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        adapted.StatusCode, isStreaming, adapted.Body,
+                        context.RequestAborted).ConfigureAwait(false);
+                }
+
+                await _usageLedger.RecordAsync(new UsageRecord(
+                    requestId,
+                    startedAt,
+                    publicModelId,
+                    isStreaming,
+                    adapted.StatusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
+                        IsWinner: adapted.IsSuccessStatusCode, WasCancelled: false, adapted.Tokens,
+                        adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource)],
+                    adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
+                    CancellationToken.None).ConfigureAwait(false);
+                _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
+                    adapted.IsSuccessStatusCode ? "chat.completions.adapted" : "chat.completions.adapted.failed",
+                    provider.Id, requestId, adapted.StatusCode, stopwatch.ElapsedMilliseconds, "responses_adapter"));
+                return;
+            }
+
             var upstreamJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
             var thinkingReplay = DeepSeekThinkingReplay.IsDeepSeekHost(provider.BaseUrl, _runtimeConfiguration.ThinkingReplayHosts);
             if (thinkingReplay && DeepSeekThinkingReplay.NeedsReplay(upstreamJson))

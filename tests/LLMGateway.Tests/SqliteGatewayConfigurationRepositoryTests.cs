@@ -36,6 +36,7 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         Assert.Collection(snapshot.Providers,
             provider => Assert.Equal("fast", provider.Id),
             provider => Assert.Equal("slow", provider.Id));
+        Assert.All(snapshot.Providers, provider => Assert.Equal(UpstreamProtocol.ChatCompletions, provider.Protocol));
         Assert.Equal("dpapi:v1:fast", snapshot.Providers[0].ProtectedApiKey);
         Assert.Equal("dpapi:v1:c2stbG9jYWwtdGVzdA==", snapshot.LocalApiKeys.Single().ProtectedRawKey);
         Assert.Equal(CapabilityState.Supported,
@@ -77,6 +78,7 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
 
         var provider = Assert.Single((await repository.LoadAsync()).Providers);
         Assert.Equal(ProviderKind.CodexOAuth, provider.Kind);
+        Assert.Equal(UpstreamProtocol.Responses, provider.Protocol);
         Assert.Equal(string.Empty, provider.BaseUrl);
         Assert.Equal(string.Empty, provider.ProtectedApiKey);
     }

@@ -3,8 +3,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
 
-public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 4, int? TimeoutSeconds = null, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey, string? QuotaReferenceJson = null);
-public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null);
+public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 4, int? TimeoutSeconds = null, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey, string? QuotaReferenceJson = null, UpstreamProtocol? Protocol = null);
+public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null, UpstreamProtocol? Protocol = null);
 public sealed record StoredExposedModel(string Id, string PublicModelId, string DisplayName, string Kind, string? DirectProviderModelId, string? RaceConfigJson, bool Enabled, int SortOrder, string? RacePoolId = null);
 public sealed record StoredLocalApiKey(
     string Id,
@@ -112,6 +112,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         row.TestConcurrency = provider.TestConcurrency;
         row.TimeoutSeconds = provider.TimeoutSeconds;
         row.QuotaReferenceJson = provider.QuotaReferenceJson;
+        row.Protocol = provider.Protocol ?? (provider.Kind == ProviderKind.CodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
         row.SortOrder = provider.SortOrder;
         row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);
@@ -306,7 +307,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     {
         await using var db = new GatewayDbContext(_options);
         var row = await db.ProviderModels.FindAsync([source.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderModelRow { Id = source.Id, CreatedAtUtc = DateTime.UtcNow };
-        row.ProviderId = Required(source.ProviderId); row.UpstreamModelId = Required(source.UpstreamModelId); row.DisplayName = Required(source.DisplayName); row.PublicModelId = source.PublicModelId; row.CapabilitiesJson = Required(source.CapabilitiesJson); row.PricingJson = source.PricingJson; row.TestResultsJson = source.TestResultsJson; row.ReasoningEffortsJson = source.ReasoningEffortsJson; row.ReasoningHandlingJson = source.ReasoningHandlingJson; row.Enabled = source.Enabled; row.SortOrder = source.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
+        row.ProviderId = Required(source.ProviderId); row.UpstreamModelId = Required(source.UpstreamModelId); row.DisplayName = Required(source.DisplayName); row.PublicModelId = source.PublicModelId; row.CapabilitiesJson = Required(source.CapabilitiesJson); row.PricingJson = source.PricingJson; row.TestResultsJson = source.TestResultsJson; row.ReasoningEffortsJson = source.ReasoningEffortsJson; row.ReasoningHandlingJson = source.ReasoningHandlingJson; row.Protocol = source.Protocol; row.Enabled = source.Enabled; row.SortOrder = source.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.ProviderModels.Add(row);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -421,8 +422,8 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static StoredProvider ToStored(ProviderRow row) => new(row.Id, row.Name, row.BaseUrl, row.ProtectedApiKey, row.Enabled, row.SortOrder, row.TestConcurrency, row.TimeoutSeconds, row.Kind, row.QuotaReferenceJson);
-    private static StoredProviderModel ToStored(ProviderModelRow row) => new(row.Id, row.ProviderId, row.UpstreamModelId, row.DisplayName, row.CapabilitiesJson, row.Enabled, row.SortOrder, row.PricingJson, row.PublicModelId, row.TestResultsJson, row.ReasoningEffortsJson, row.ReasoningHandlingJson);
+    private static StoredProvider ToStored(ProviderRow row) => new(row.Id, row.Name, row.BaseUrl, row.ProtectedApiKey, row.Enabled, row.SortOrder, row.TestConcurrency, row.TimeoutSeconds, row.Kind, row.QuotaReferenceJson, row.Protocol);
+    private static StoredProviderModel ToStored(ProviderModelRow row) => new(row.Id, row.ProviderId, row.UpstreamModelId, row.DisplayName, row.CapabilitiesJson, row.Enabled, row.SortOrder, row.PricingJson, row.PublicModelId, row.TestResultsJson, row.ReasoningEffortsJson, row.ReasoningHandlingJson, row.Protocol);
     private static StoredExposedModel ToStored(ExposedModelRow row) => new(row.Id, row.PublicModelId, row.DisplayName, row.Kind, row.DirectProviderModelId, row.RaceConfigJson, row.Enabled, row.SortOrder, row.RacePoolId);
     private static StoredLocalApiKey ToStored(LocalApiKeyRow row) => new(row.Id, row.Name, row.KeyHash, row.Enabled, row.CreatedAtUtc, row.LastUsedAtUtc, row.ProtectedRawKey);
     private static StoredRacePool ToStored(RacePoolRow row, RacePoolMemberRow[] members) => new(row.Id, row.Name, row.AllowUnknownCapabilities, members.Select(member => new StoredRacePoolMember(member.Id, member.PoolId, member.ProviderModelId, member.Priority, member.IsEnabled)).ToArray());

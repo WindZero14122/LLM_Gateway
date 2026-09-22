@@ -94,6 +94,196 @@ public static class OpenAiProtocolAdapter
         return output.ToJsonString(JsonOptions);
     }
 
+    /// <summary>Converts a Responses request to the Chat Completions request shape.</summary>
+    public static string ResponsesRequestToChatCompletions(string rawJson, string upstreamModelId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
+        using var document = ParseObject(rawJson, "The Responses request must be a JSON object.");
+        var root = document.RootElement;
+        _ = RequiredString(root, "model");
+
+        var messages = new JsonArray();
+        if (root.TryGetProperty("instructions", out var instructions))
+        {
+            if (instructions.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(instructions.GetString()))
+            {
+                throw Unsupported("instructions must be a non-empty string when supplied.", "instructions");
+            }
+
+            messages.Add(new JsonObject { ["role"] = "system", ["content"] = instructions.GetString() });
+        }
+
+        if (root.TryGetProperty("input", out var input))
+        {
+            if (input.ValueKind == JsonValueKind.String)
+            {
+                messages.Add(new JsonObject { ["role"] = "user", ["content"] = input.GetString() ?? string.Empty });
+            }
+            else if (input.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in input.EnumerateArray())
+                {
+                    ConvertInputItem(item, messages);
+                }
+            }
+            else
+            {
+                throw Unsupported("input must be a string or an array.", "input");
+            }
+        }
+
+        var output = new JsonObject
+        {
+            ["model"] = upstreamModelId,
+            ["messages"] = messages,
+            ["stream"] = OptionalBoolean(root, "stream")
+        };
+
+        if (root.TryGetProperty("max_output_tokens", out var maxOutputTokens))
+        {
+            // max_completion_tokens is the current Chat Completions spelling;
+            // unlike max_tokens it is not ambiguous for reasoning models.
+            output["max_completion_tokens"] = Clone(maxOutputTokens);
+        }
+
+        CopyOptional(root, output, "temperature", "top_p", "parallel_tool_calls", "service_tier", "metadata");
+        if (root.TryGetProperty("safety_identifier", out var safetyIdentifier))
+        {
+            output["user"] = Clone(safetyIdentifier);
+        }
+
+        if (root.TryGetProperty("reasoning", out var reasoning))
+        {
+            if (reasoning.ValueKind != JsonValueKind.Object || !reasoning.TryGetProperty("effort", out var effort) || effort.ValueKind != JsonValueKind.String)
+            {
+                throw Unsupported("reasoning must contain a string effort.", "reasoning");
+            }
+
+            output["reasoning_effort"] = Clone(effort);
+        }
+
+        if (root.TryGetProperty("text", out var text))
+        {
+            if (text.ValueKind != JsonValueKind.Object || !text.TryGetProperty("format", out var format))
+            {
+                throw Unsupported("text must contain a format object.", "text");
+            }
+
+            output["response_format"] = ConvertResponseFormat(format);
+        }
+
+        if (root.TryGetProperty("tools", out var tools))
+        {
+            output["tools"] = ConvertResponsesToolsToChat(tools);
+        }
+
+        if (root.TryGetProperty("tool_choice", out var toolChoice))
+        {
+            output["tool_choice"] = ConvertResponsesToolChoiceToChat(toolChoice);
+        }
+
+        ValidateResponsesRequestUnsupported(root);
+        return output.ToJsonString(JsonOptions);
+    }
+
+    /// <summary>Converts one Chat Completions JSON response to a Responses response.</summary>
+    public static string ChatCompletionsResponseToResponses(string rawJson, string downstreamModelId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(downstreamModelId);
+        using var document = ParseObject(rawJson, "The Chat Completions response must be a JSON object.");
+        var root = document.RootElement;
+        if (root.TryGetProperty("error", out _))
+        {
+            return rawJson;
+        }
+
+        if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+        {
+            throw new ProtocolAdapterException("invalid_protocol_payload", "The Chat Completions response has no choices.", "choices");
+        }
+
+        var choice = choices[0];
+        var message = choice.TryGetProperty("message", out var messageElement) && messageElement.ValueKind == JsonValueKind.Object
+            ? messageElement
+            : default;
+        var output = new JsonArray();
+        var messageId = ReadString(root, "id") is { } responseId ? responseId + "-msg" : "msg-adapted";
+        var text = message.ValueKind == JsonValueKind.Object && message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String
+            ? content.GetString()
+            : null;
+        var reasoning = message.ValueKind == JsonValueKind.Object && message.TryGetProperty("reasoning_content", out var reasoningElement) && reasoningElement.ValueKind == JsonValueKind.String
+            ? reasoningElement.GetString()
+            : null;
+
+        if (!string.IsNullOrEmpty(reasoning))
+        {
+            output.Add(new JsonObject
+            {
+                ["type"] = "reasoning",
+                ["id"] = messageId + "-reasoning",
+                ["summary"] = new JsonArray { new JsonObject { ["type"] = "summary_text", ["text"] = reasoning } }
+            });
+        }
+
+        if (message.ValueKind == JsonValueKind.Object && message.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var call in toolCalls.EnumerateArray())
+            {
+                if (!call.TryGetProperty("function", out var function) || function.ValueKind != JsonValueKind.Object)
+                {
+                    throw Unsupported("Only function tool calls can be adapted.", "choices.message.tool_calls");
+                }
+
+                output.Add(new JsonObject
+                {
+                    ["type"] = "function_call",
+                    ["id"] = ReadString(call, "id") ?? Guid.NewGuid().ToString("N"),
+                    ["call_id"] = ReadString(call, "id") ?? Guid.NewGuid().ToString("N"),
+                    ["name"] = ReadString(function, "name") ?? string.Empty,
+                    ["arguments"] = ReadString(function, "arguments") ?? "{}",
+                    ["status"] = "completed"
+                });
+            }
+        }
+
+        if (text is not null)
+        {
+            output.Add(new JsonObject
+            {
+                ["type"] = "message",
+                ["id"] = messageId,
+                ["status"] = "completed",
+                ["role"] = "assistant",
+                ["content"] = new JsonArray { new JsonObject { ["type"] = "output_text", ["text"] = text, ["annotations"] = new JsonArray() } }
+            });
+        }
+
+        var finishReason = choice.TryGetProperty("finish_reason", out var finish) && finish.ValueKind == JsonValueKind.String
+            ? finish.GetString()
+            : "stop";
+        var incomplete = finishReason is "length" or "content_filter";
+        var response = new JsonObject
+        {
+            ["id"] = ReadString(root, "id") ?? "resp-adapted-" + Guid.NewGuid().ToString("N"),
+            ["object"] = "response",
+            ["created_at"] = ReadInt64(root, "created") ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["status"] = incomplete ? "incomplete" : "completed",
+            ["model"] = downstreamModelId,
+            ["output"] = output
+        };
+        if (incomplete)
+        {
+            response["incomplete_details"] = new JsonObject { ["reason"] = finishReason };
+        }
+
+        if (ConvertChatUsage(root) is { } usage)
+        {
+            response["usage"] = usage;
+        }
+
+        return response.ToJsonString(JsonOptions);
+    }
+
     public static string ResponsesToChatCompletions(string rawJson, string downstreamModelId)
     {
         using var document = ParseObject(rawJson, "The Responses response must be a JSON object.");
@@ -256,6 +446,201 @@ public static class OpenAiProtocolAdapter
         }
 
         return result;
+    }
+
+    private static void ConvertInputItem(JsonElement item, JsonArray messages)
+    {
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            throw Unsupported("Each input item must be an object.", "input");
+        }
+
+        var type = ReadString(item, "type") ?? (item.TryGetProperty("role", out _) ? "message" : null);
+        switch (type)
+        {
+            case "message":
+                var role = RequiredString(item, "role");
+                var content = item.TryGetProperty("content", out var messageContent)
+                    ? ConvertResponsesContentToChat(messageContent)
+                    : throw Unsupported("A message input item requires content.", "input.content");
+                messages.Add(new JsonObject { ["role"] = role, ["content"] = content });
+                break;
+            case "function_call_output":
+                messages.Add(new JsonObject
+                {
+                    ["role"] = "tool",
+                    ["tool_call_id"] = ReadString(item, "call_id") ?? ReadString(item, "id") ?? throw Unsupported("function_call_output requires call_id.", "input.call_id"),
+                    ["content"] = ConvertResponsesToolOutput(item.TryGetProperty("output", out var output) ? output : default)
+                });
+                break;
+            case "function_call":
+                var callId = ReadString(item, "call_id") ?? ReadString(item, "id") ?? throw Unsupported("function_call requires call_id.", "input.call_id");
+                messages.Add(new JsonObject
+                {
+                    ["role"] = "assistant",
+                    ["content"] = null,
+                    ["tool_calls"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["id"] = callId,
+                            ["type"] = "function",
+                            ["function"] = new JsonObject
+                            {
+                                ["name"] = RequiredString(item, "name"),
+                                ["arguments"] = ReadString(item, "arguments") ?? "{}"
+                            }
+                        }
+                    }
+                });
+                break;
+            default:
+                throw Unsupported($"Input item type '{type ?? "unknown"}' is not supported.", "input.type");
+        }
+    }
+
+    private static JsonNode ConvertResponsesContentToChat(JsonElement content)
+    {
+        if (content.ValueKind == JsonValueKind.String)
+        {
+            return JsonValue.Create(content.GetString() ?? string.Empty)!;
+        }
+
+        if (content.ValueKind != JsonValueKind.Array)
+        {
+            throw Unsupported("Message content must be a string or an array.", "input.content");
+        }
+
+        var result = new JsonArray();
+        foreach (var part in content.EnumerateArray())
+        {
+            if (part.ValueKind != JsonValueKind.Object)
+            {
+                throw Unsupported("Message content parts must be objects.", "input.content");
+            }
+
+            switch (ReadString(part, "type"))
+            {
+                case "input_text":
+                case "output_text":
+                case "text":
+                    result.Add(new JsonObject { ["type"] = "text", ["text"] = RequiredString(part, "text") });
+                    break;
+                case "input_image":
+                    var imageUrl = ReadString(part, "image_url") ?? throw Unsupported("input_image requires image_url.", "input.content.image_url");
+                    var image = new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = imageUrl } };
+                    if (part.TryGetProperty("detail", out var detail))
+                    {
+                        ((JsonObject)image["image_url"]!)["detail"] = Clone(detail);
+                    }
+
+                    result.Add(image);
+                    break;
+                default:
+                    throw Unsupported("Only text and image input content can be adapted.", "input.content.type");
+            }
+        }
+
+        return result;
+    }
+
+    private static string ConvertResponsesToolOutput(JsonElement output)
+    {
+        if (output.ValueKind == JsonValueKind.String)
+        {
+            return output.GetString() ?? string.Empty;
+        }
+
+        if (output.ValueKind == JsonValueKind.Array)
+        {
+            var builder = new System.Text.StringBuilder();
+            foreach (var part in output.EnumerateArray())
+            {
+                if (part.ValueKind == JsonValueKind.Object && ReadString(part, "text") is { } text)
+                {
+                    builder.Append(text);
+                }
+            }
+
+            return builder.ToString();
+        }
+
+        return output.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? string.Empty : output.GetRawText();
+    }
+
+    private static JsonArray ConvertResponsesToolsToChat(JsonElement tools)
+    {
+        if (tools.ValueKind != JsonValueKind.Array)
+        {
+            throw Unsupported("tools must be an array.", "tools");
+        }
+
+        var result = new JsonArray();
+        foreach (var tool in tools.EnumerateArray())
+        {
+            if (tool.ValueKind != JsonValueKind.Object || !string.Equals(ReadString(tool, "type"), "function", StringComparison.OrdinalIgnoreCase))
+            {
+                throw Unsupported("Only function tools can be adapted.", "tools.type");
+            }
+
+            var function = new JsonObject { ["name"] = RequiredString(tool, "name") };
+            CopyOptional(tool, function, "description", "parameters", "strict");
+            result.Add(new JsonObject { ["type"] = "function", ["function"] = function });
+        }
+
+        return result;
+    }
+
+    private static JsonNode ConvertResponsesToolChoiceToChat(JsonElement choice)
+    {
+        if (choice.ValueKind == JsonValueKind.String)
+        {
+            var value = choice.GetString();
+            return value is "none" or "auto" or "required"
+                ? JsonValue.Create(value)!
+                : throw Unsupported($"tool_choice '{value}' is not supported.", "tool_choice");
+        }
+
+        if (choice.ValueKind == JsonValueKind.Object && string.Equals(ReadString(choice, "type"), "function", StringComparison.OrdinalIgnoreCase))
+        {
+            return new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = RequiredString(choice, "name") } };
+        }
+
+        throw Unsupported("Only none, auto, required, or a named function tool_choice is supported.", "tool_choice");
+    }
+
+    private static JsonObject? ConvertChatUsage(JsonElement root)
+    {
+        if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var result = new JsonObject();
+        CopyRenamedInt(usage, result, "prompt_tokens", "input_tokens");
+        CopyRenamedInt(usage, result, "completion_tokens", "output_tokens");
+        CopyOptional(usage, result, "total_tokens");
+        if (usage.TryGetProperty("prompt_tokens_details", out var promptDetails) && promptDetails.ValueKind == JsonValueKind.Object && promptDetails.TryGetProperty("cached_tokens", out var cached))
+        {
+            result["input_tokens_details"] = new JsonObject { ["cached_tokens"] = Clone(cached) };
+        }
+
+        return result.Count == 0 ? null : result;
+    }
+
+    private static void ValidateResponsesRequestUnsupported(JsonElement root)
+    {
+        foreach (var property in root.EnumerateObject())
+        {
+            if (property.Name is "model" or "input" or "instructions" or "stream" or "max_output_tokens" or
+                "temperature" or "top_p" or "parallel_tool_calls" or "service_tier" or "metadata" or
+                "safety_identifier" or "reasoning" or "text" or "tools" or "tool_choice" or "store")
+            {
+                continue;
+            }
+
+            throw Unsupported($"The Responses parameter '{property.Name}' has no safe Chat Completions mapping yet.", property.Name);
+        }
     }
 
     private static JsonArray ConvertContent(JsonElement content)

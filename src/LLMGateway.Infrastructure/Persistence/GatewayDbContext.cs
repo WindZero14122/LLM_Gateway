@@ -30,6 +30,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.BaseUrl).HasMaxLength(2048).IsRequired();
             entity.Property(row => row.ProtectedApiKey).HasMaxLength(8192).IsRequired();
             entity.Property(row => row.Kind).HasConversion<string>().HasMaxLength(64).IsRequired();
+            entity.Property(row => row.Protocol).HasConversion<string>().HasMaxLength(64);
             // 限额参考配置（v0.9.10）：纯展示功能，网关运行时（GatewayCatalog/路由）永不读取。
             entity.Property(row => row.QuotaReferenceJson).HasMaxLength(8192);
             entity.HasIndex(row => row.SortOrder);
@@ -49,6 +50,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.TestResultsJson).HasMaxLength(16384);
             entity.Property(row => row.ReasoningEffortsJson).HasMaxLength(1024);
             entity.Property(row => row.ReasoningHandlingJson).HasMaxLength(1024);
+            entity.Property(row => row.Protocol).HasConversion<string>().HasMaxLength(64);
             entity.HasIndex(row => new { row.ProviderId, row.SortOrder });
             entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -212,6 +214,7 @@ public sealed class ProviderRow
     public string BaseUrl { get; set; } = string.Empty;
     public string ProtectedApiKey { get; set; } = string.Empty;
     public ProviderKind Kind { get; set; } = ProviderKind.OpenAiCompatibleApiKey;
+    public UpstreamProtocol? Protocol { get; set; }
     public bool Enabled { get; set; } = true;
     public int TestConcurrency { get; set; } = 4;
     public int? TimeoutSeconds { get; set; }
@@ -233,6 +236,7 @@ public sealed class ProviderModelRow
     public string? TestResultsJson { get; set; }
     public string? ReasoningEffortsJson { get; set; }
     public string? ReasoningHandlingJson { get; set; }
+    public UpstreamProtocol? Protocol { get; set; }
     public bool Enabled { get; set; } = true;
     public int SortOrder { get; set; }
     public DateTime CreatedAtUtc { get; set; }

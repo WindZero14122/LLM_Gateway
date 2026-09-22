@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
+using LLMGateway.Providers.Protocols;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Providers.Antigravity;
@@ -14,8 +15,8 @@ namespace LLMGateway.Server;
 /// <summary>
 /// OpenAI Responses API 端点（POST /v1/responses）。
 /// 端点是否可用跟随网关进程生命周期，不再由单独的首页开关控制。
-/// 当前实现为 Direct 透传：认证 + 模型路由后，把请求体转发到上游 /responses
-/// （兼容 /v1/responses），响应（含 SSE 流式）透传，并旁路记录 usage/cost；
+/// API-key 供应商按其协议配置选择 Direct 透传或 Responses→Chat Completions 适配；
+/// OAuth 供应商继续走 Codex Responses 执行器。两条路径都旁路记录 usage/cost；
 /// Race 模型暂不支持 Responses，返回稳定的 501 错误。
 /// </summary>
 public static class ResponsesEndpoint
@@ -49,6 +50,7 @@ public static class ResponsesEndpoint
         IHttpClientFactory httpClientFactory,
         IUsageLedger usageLedger,
         ILoggerFactory loggerFactory,
+        ResponsesChatCompletionsAdapter responsesChatCompletionsAdapter,
         CodexResponsesExecutor codexResponsesExecutor,
         CodexAccountResolver codexAccountResolver)
     {
@@ -173,6 +175,7 @@ public static class ResponsesEndpoint
             return;
         }
 
+        var upstreamProtocol = providerModel.ProtocolOverride ?? provider.Protocol;
         var upstreamJson = ReplaceModelId(rawJson, providerModel.ModelId);
         var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
         CancellationTokenSource? providerTimeout = null;
@@ -189,6 +192,19 @@ public static class ResponsesEndpoint
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
                 await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, requestWasStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture).ConfigureAwait(false);
+            }
+            else if (upstreamProtocol == UpstreamProtocol.ChatCompletions)
+            {
+                var adapted = await responsesChatCompletionsAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    rawJson,
+                    modelId,
+                    providerModel.ModelId,
+                    apiKey,
+                    requestWasStreaming,
+                    upstreamCancellationToken).ConfigureAwait(false);
+                usageCapture.Tokens = adapted.Tokens;
             }
             else
             {
@@ -236,6 +252,11 @@ public static class ResponsesEndpoint
         {
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
                 "The OAuth provider credential is unavailable; login may be required.", exception.Code).ConfigureAwait(false);
+        }
+        catch (ProtocolAdapterException exception) when (!context.Response.HasStarted)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
         }
         catch (Exception) when (!context.Response.HasStarted)
         {

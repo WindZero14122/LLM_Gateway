@@ -240,6 +240,10 @@
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                         <TextBox x:Name="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" />
                                         <TextBox x:Name="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" />
+                                        <ComboBox x:Name="DetailProtocolBox" Header="上游协议" HorizontalAlignment="Stretch">
+                                            <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
+                                            <ComboBoxItem Content="Responses" Tag="Responses" />
+                                        </ComboBox>
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
                                             <PasswordBox x:Name="DetailKeyBox" Header="Provider API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" />
                                             <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />

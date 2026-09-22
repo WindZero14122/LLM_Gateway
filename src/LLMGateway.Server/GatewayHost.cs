@@ -114,6 +114,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<ICodexResponsesExecutor>(static services => services.GetRequiredService<CodexResponsesExecutor>());
         builder.Services.AddSingleton<CodexAccountResolver>();
         builder.Services.AddSingleton<CodexChatCompletionsAdapter>();
+        builder.Services.AddSingleton<ResponsesChatCompletionsAdapter>();
         builder.Services.AddSingleton<CodexOAuthModelTestService>();
         builder.Services.AddHttpClient<AntigravityOAuthProbe>(static client => client.Timeout = TimeSpan.FromSeconds(10))
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });

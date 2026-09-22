@@ -1,0 +1,190 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using LLMGateway.Providers;
+using LLMGateway.Providers.Protocols;
+
+namespace LLMGateway.Server;
+
+public sealed record ResponsesChatCompletionsResult(
+    int StatusCode,
+    bool IsSuccessStatusCode,
+    UsageTokens Tokens,
+    long? TimeToFirstMeaningfulOutputMilliseconds,
+    string? Body);
+
+/// <summary>
+/// Keeps the public Responses contract while calling an API-key provider that
+/// only exposes Chat Completions. The provider never receives the downstream
+/// Responses JSON and the client never sees the upstream Chat shape.
+/// </summary>
+public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClient)
+{
+    private readonly IUpstreamClient _upstreamClient = upstreamClient ?? throw new ArgumentNullException(nameof(upstreamClient));
+
+    public async Task<ResponsesChatCompletionsResult> ExecuteAsync(
+        HttpContext context,
+        Provider provider,
+        string rawJson,
+        string downstreamModelId,
+        string upstreamModelId,
+        string apiKey,
+        bool streaming,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
+        ArgumentException.ThrowIfNullOrWhiteSpace(downstreamModelId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
+
+        var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId);
+        var request = new UpstreamRequest(
+            BuildChatCompletionsEndpoint(provider.EndpointUri),
+            apiKey,
+            chatJson,
+            streaming);
+        await using var response = await _upstreamClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            context.Response.StatusCode = response.StatusCode;
+            context.Response.ContentType = response.Message.Content.Headers.ContentType?.ToString() ?? "application/json";
+            var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
+            await context.Response.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+            return new ResponsesChatCompletionsResult(response.StatusCode, false, UsageTokens.Unknown, null, body);
+        }
+
+        return streaming
+            ? await ForwardStreamingAsync(context, response, downstreamModelId, cancellationToken).ConfigureAwait(false)
+            : await ForwardJsonAsync(context, response, downstreamModelId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<ResponsesChatCompletionsResult> ForwardJsonAsync(
+        HttpContext context,
+        UpstreamResponse response,
+        string downstreamModelId,
+        CancellationToken cancellationToken)
+    {
+        var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
+        var converted = OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(body, downstreamModelId);
+        context.Response.StatusCode = response.StatusCode;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(converted, cancellationToken).ConfigureAwait(false);
+        return new ResponsesChatCompletionsResult(
+            response.StatusCode,
+            true,
+            OpenAiUsageParser.Parse(body),
+            null,
+            converted);
+    }
+
+    private static async Task<ResponsesChatCompletionsResult> ForwardStreamingAsync(
+        HttpContext context,
+        UpstreamResponse response,
+        string downstreamModelId,
+        CancellationToken cancellationToken)
+    {
+        context.Response.StatusCode = response.StatusCode;
+        context.Response.ContentType = "text/event-stream";
+        context.Response.Headers.CacheControl = "no-cache";
+        var adapter = new ChatCompletionsResponsesStreamAdapter(downstreamModelId);
+        var stopwatch = Stopwatch.StartNew();
+        long? ttft = null;
+        var bodyLog = new StringBuilder(32 * 1024);
+        await using var upstreamStream = await response.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using var limitedStream = UpstreamResponseReader.Limit(upstreamStream);
+        await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
+
+        foreach (var @event in adapter.Start())
+        {
+            await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+        }
+
+        await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(limitedStream, cancellationToken))
+        {
+            foreach (var @event in adapter.Convert(upstreamEvent))
+            {
+                if (ttft is null && IsMeaningfulEvent(@event.Data))
+                {
+                    ttft = stopwatch.ElapsedMilliseconds;
+                }
+
+                await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        foreach (var @event in adapter.Complete())
+        {
+            await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+        }
+
+        return new ResponsesChatCompletionsResult(
+            adapter.HasError ? StatusCodes.Status502BadGateway : response.StatusCode,
+            !adapter.HasError,
+            adapter.Tokens,
+            ttft,
+            bodyLog.ToString());
+    }
+
+    private static Uri BuildChatCompletionsEndpoint(Uri baseUri)
+    {
+        var baseUrl = baseUri.ToString().TrimEnd('/');
+        return new Uri(
+            baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+                ? baseUrl + "/chat/completions"
+                : baseUrl + "/v1/chat/completions",
+            UriKind.Absolute);
+    }
+
+    private static async Task WriteEventAsync(StreamWriter writer, ServerSentEvent @event, StringBuilder bodyLog, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(@event.Event))
+        {
+            await writer.WriteLineAsync($"event: {@event.Event}".AsMemory(), cancellationToken).ConfigureAwait(false);
+            AppendLog(bodyLog, "event: ", @event.Event);
+        }
+
+        if (!string.IsNullOrEmpty(@event.Id))
+        {
+            await writer.WriteLineAsync($"id: {@event.Id}".AsMemory(), cancellationToken).ConfigureAwait(false);
+            AppendLog(bodyLog, "id: ", @event.Id);
+        }
+
+        foreach (var line in @event.Data.Split('\n'))
+        {
+            await writer.WriteLineAsync($"data: {line}".AsMemory(), cancellationToken).ConfigureAwait(false);
+            AppendLog(bodyLog, "data: ", line);
+        }
+
+        await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);
+        if (bodyLog.Length < 1_000_000) bodyLog.Append('\n');
+        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool IsMeaningfulEvent(string data)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(data);
+            return ReadString(document.RootElement, "type") is "response.output_text.delta" or "response.function_call_arguments.delta";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadString(JsonElement root, string propertyName)
+        => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static void AppendLog(StringBuilder log, string prefix, string value)
+    {
+        if (log.Length < 1_000_000) log.Append(prefix).Append(value).Append('\n');
+    }
+}

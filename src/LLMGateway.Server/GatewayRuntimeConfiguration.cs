@@ -61,7 +61,7 @@ public sealed class GatewayRuntimeConfiguration(
         await _codexOAuthConfiguration.ReloadAsync(cancellationToken).ConfigureAwait(false);
         var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
         var providers = snapshot.Providers
-            .Select(static provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds))
+            .Select(static provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol))
             .ToArray();
         var providerIds = providers.Select(static provider => provider.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var providerModels = new List<ProviderModel>();
@@ -87,7 +87,8 @@ public sealed class GatewayRuntimeConfiguration(
                     stored.PublicModelId,
                     GatewayConfigurationJson.DeserializeReasoningEfforts(stored.ReasoningEffortsJson),
                     reasoningHandling,
-                    defaultEffort));
+                    defaultEffort,
+                    stored.Protocol));
             }
             catch (Exception exception) when (exception is ArgumentException or InvalidDataException)
             {

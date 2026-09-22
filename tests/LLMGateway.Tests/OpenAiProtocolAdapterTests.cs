@@ -112,4 +112,55 @@ public sealed class OpenAiProtocolAdapterTests
         Assert.Equal("unsupported_protocol_parameter", exception.Code);
         Assert.Equal("n", exception.Parameter);
     }
+
+    [Fact]
+    public void Responses_request_maps_instructions_input_tools_and_tool_output()
+    {
+        const string request = """
+            {
+              "model":"public-model",
+              "instructions":"Be concise.",
+              "input":[
+                {"role":"user","content":[{"type":"input_text","text":"Describe"},{"type":"input_image","image_url":"data:image/png;base64,AA==","detail":"high"}]},
+                {"type":"function_call_output","call_id":"call_1","output":"value"}
+              ],
+              "max_output_tokens":32,
+              "tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}],
+              "tool_choice":{"type":"function","name":"lookup"}
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "upstream-model"));
+        var root = document.RootElement;
+        Assert.Equal("upstream-model", root.GetProperty("model").GetString());
+        Assert.Equal("system", root.GetProperty("messages")[0].GetProperty("role").GetString());
+        Assert.Equal("image_url", root.GetProperty("messages")[1].GetProperty("content")[1].GetProperty("type").GetString());
+        Assert.Equal("tool", root.GetProperty("messages")[2].GetProperty("role").GetString());
+        Assert.Equal(32, root.GetProperty("max_completion_tokens").GetInt32());
+        Assert.Equal("lookup", root.GetProperty("tools")[0].GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("lookup", root.GetProperty("tool_choice").GetProperty("function").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public void Chat_response_maps_message_tool_call_and_usage_to_responses()
+    {
+        const string response = """
+            {
+              "id":"chatcmpl_1","created":1700000000,"model":"upstream-model",
+              "choices":[{"index":0,"message":{"role":"assistant","content":"hello","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"id\":1}"}}]},"finish_reason":"tool_calls"}],
+              "usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(response, "public-model"));
+        var root = document.RootElement;
+        Assert.Equal("response", root.GetProperty("object").GetString());
+        Assert.Equal("public-model", root.GetProperty("model").GetString());
+        Assert.Equal("completed", root.GetProperty("status").GetString());
+        var message = Assert.Single(root.GetProperty("output").EnumerateArray(), item => item.GetProperty("type").GetString() == "message");
+        var functionCall = Assert.Single(root.GetProperty("output").EnumerateArray(), item => item.GetProperty("type").GetString() == "function_call");
+        Assert.Equal("output_text", message.GetProperty("content")[0].GetProperty("type").GetString());
+        Assert.Equal("lookup", functionCall.GetProperty("name").GetString());
+        Assert.Equal(14, root.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+    }
 }

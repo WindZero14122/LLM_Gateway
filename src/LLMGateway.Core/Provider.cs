@@ -27,12 +27,15 @@ public sealed record Provider
     /// <summary>Optional per-request timeout in seconds. Null means no explicit timeout.</summary>
     public int? TimeoutSeconds { get; }
 
-    public Provider(string id, string name, string baseUrl, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null)
-        : this(id, name, baseUrl, ProviderKind.OpenAiCompatibleApiKey, isEnabled, testConcurrency, timeoutSeconds)
+    /// <summary>Protocol used by the configured upstream endpoint.</summary>
+    public UpstreamProtocol Protocol { get; }
+
+    public Provider(string id, string name, string baseUrl, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)
+        : this(id, name, baseUrl, ProviderKind.OpenAiCompatibleApiKey, isEnabled, testConcurrency, timeoutSeconds, protocol)
     {
     }
 
-    public Provider(string id, string name, string baseUrl, ProviderKind kind, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null)
+    public Provider(string id, string name, string baseUrl, ProviderKind kind, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)
     {
         Id = DomainGuard.Required(id, nameof(id));
         Name = DomainGuard.Required(name, nameof(name));
@@ -49,15 +52,16 @@ public sealed record Provider
         IsEnabled = isEnabled;
         TestConcurrency = testConcurrency is >= 1 and <= 128 ? testConcurrency : throw new ArgumentOutOfRangeException(nameof(testConcurrency));
         TimeoutSeconds = timeoutSeconds is > 0 ? timeoutSeconds : null;
+        Protocol = protocol ?? (kind == ProviderKind.CodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
     }
 
-    public Provider(string id, string name, Uri baseUrl, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null)
-        : this(id, name, (baseUrl ?? throw new ArgumentNullException(nameof(baseUrl))).ToString(), ProviderKind.OpenAiCompatibleApiKey, isEnabled, testConcurrency, timeoutSeconds)
+    public Provider(string id, string name, Uri baseUrl, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)
+        : this(id, name, (baseUrl ?? throw new ArgumentNullException(nameof(baseUrl))).ToString(), ProviderKind.OpenAiCompatibleApiKey, isEnabled, testConcurrency, timeoutSeconds, protocol)
     {
     }
 
-    public Provider(string id, string name, Uri baseUrl, ProviderKind kind, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null)
-        : this(id, name, (baseUrl ?? throw new ArgumentNullException(nameof(baseUrl))).ToString(), kind, isEnabled, testConcurrency, timeoutSeconds)
+    public Provider(string id, string name, Uri baseUrl, ProviderKind kind, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)
+        : this(id, name, (baseUrl ?? throw new ArgumentNullException(nameof(baseUrl))).ToString(), kind, isEnabled, testConcurrency, timeoutSeconds, protocol)
     {
     }
 
@@ -117,6 +121,9 @@ public sealed record ProviderModel
     /// <summary>Default reasoning effort used by <see cref="ReasoningHandlingPolicy.DefaultIfMissing"/> or <see cref="ReasoningHandlingPolicy.ForceOverride"/>.</summary>
     public ReasoningEffort? DefaultReasoningEffort { get; }
 
+    /// <summary>Optional protocol override for this model; null inherits the provider protocol.</summary>
+    public UpstreamProtocol? ProtocolOverride { get; }
+
     public ProviderModel(
         string id,
         string providerId,
@@ -128,7 +135,8 @@ public sealed record ProviderModel
         string? publicModelId = null,
         IReadOnlyList<ReasoningEffort>? reasoningEfforts = null,
         ReasoningHandlingPolicy reasoningHandling = ReasoningHandlingPolicy.Passthrough,
-        ReasoningEffort? defaultReasoningEffort = null)
+        ReasoningEffort? defaultReasoningEffort = null,
+        UpstreamProtocol? protocolOverride = null)
     {
         Id = DomainGuard.Required(id, nameof(id));
         ProviderId = DomainGuard.Required(providerId, nameof(providerId));
@@ -141,6 +149,7 @@ public sealed record ProviderModel
         ReasoningEfforts = reasoningEfforts is { Count: > 0 } ? Array.AsReadOnly(reasoningEfforts.Distinct().ToArray()) : null;
         ReasoningHandling = reasoningHandling;
         DefaultReasoningEffort = defaultReasoningEffort;
+        ProtocolOverride = protocolOverride;
     }
 
     public ProviderModel(
