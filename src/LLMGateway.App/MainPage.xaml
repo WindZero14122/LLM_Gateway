@@ -48,7 +48,6 @@
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                                     <ToggleSwitch x:Name="GatewaySwitch" Header="网关服务" MinWidth="120" Toggled="GatewaySwitch_Toggled" />
-                                    <ToggleSwitch x:Name="ResponsesProtocolSwitch" Header="OpenAI Responses 协议" MinWidth="150" Toggled="ResponsesProtocolSwitch_Toggled" />
                                 </StackPanel>
                             </StackPanel>
                         </Grid>

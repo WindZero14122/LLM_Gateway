@@ -71,14 +71,6 @@ public static class ResponsesEndpoint
             return;
         }
 
-        if (!runtime.ResponsesProtocolEnabled)
-        {
-            await WriteErrorAsync(context, StatusCodes.Status404NotFound,
-                "The OpenAI Responses API is disabled. Enable it via the protocol switch on the home page.",
-                "responses_disabled").ConfigureAwait(false);
-            return;
-        }
-
         string rawJson;
         try
         {

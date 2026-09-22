@@ -2,6 +2,16 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.10.10（Responses 端点跟随网关生命周期）
+
+### 变更
+
+- 删除首页「OpenAI Responses 协议」独立开关。
+- `/v1/responses` 不再读取或受 `app_settings.ResponsesProtocol` 控制；网关进程运行时端点可用，网关停止时随服务整体不可用。旧设置值保留但忽略，避免破坏性迁移。
+- 新增回归测试，确认旧设置为 `false` 时 `/v1/responses` 仍能进入正常请求校验，而不是返回 `responses_disabled`。
+- 明确当前协议能力：Compatible 与 Responses 分别直通对应上游协议，尚未实现两者互相转换。
+- 版本按小修改规则从 `0.10.9` 提升为 `0.10.10`。
+
 ## 0.10.9（修复 OAuth 下游 Responses 参数兼容）
 
 ### 修复

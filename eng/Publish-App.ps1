@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ([string]::IsNullOrWhiteSpace($Output)) {
-    $Output = Join-Path $repo 'artifacts\LLMGateway-App-0.10.9'
+    $Output = Join-Path $repo 'artifacts\LLMGateway-App-0.10.10'
 }
 $appProject = Join-Path $repo 'src\LLMGateway.App\LLMGateway.App.csproj'
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')

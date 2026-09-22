@@ -491,25 +491,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async void ResponsesProtocolSwitch_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_updatingWindowSettings)
-        {
-            return;
-        }
-
-        try
-        {
-            // 开关持久化到 app_settings，运行中的网关热重载后立即生效。
-            await _repository.SetAppSettingAsync("ResponsesProtocol", ResponsesProtocolSwitch.IsOn ? "true" : "false");
-            await AfterSaveAsync();
-        }
-        catch (Exception exception)
-        {
-            await ShowMessageAsync("未能保存设置", "协议开关未保存，请重试。", exception);
-        }
-    }
-
     private void OnGatewayStatusChanged()
     {
         DispatcherQueue.TryEnqueue(UpdateGatewayStatus);
@@ -835,8 +816,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     App.SetAutoStart(true);
                 }
 
-                var responsesProtocol = await _repository.GetAppSettingAsync("ResponsesProtocol");
-                ResponsesProtocolSwitch.IsOn = string.Equals(responsesProtocol, "true", StringComparison.OrdinalIgnoreCase);
             }
             finally
             {

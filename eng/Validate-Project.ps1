@@ -5,13 +5,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$expectedVersion = '0.10.9'
-$expectedFourPart = '0.10.9.0'
+$expectedVersion = '0.10.10'
+$expectedFourPart = '0.10.10.0'
 
 [xml]$appProject = Get-Content (Join-Path $repo 'src\LLMGateway.App\LLMGateway.App.csproj')
 [xml]$serverProject = Get-Content (Join-Path $repo 'src\LLMGateway.Server\LLMGateway.Server.csproj')
 $props = Get-Content (Join-Path $repo 'Directory.Build.props') -Raw
-if ($props -notmatch '<ProductVersion>0\.10\.9</ProductVersion>') {
+if ($props -notmatch '<ProductVersion>0\.10\.10</ProductVersion>') {
     throw 'Directory.Build.props does not declare the expected product version.'
 }
 

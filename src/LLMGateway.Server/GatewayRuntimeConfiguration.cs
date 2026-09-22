@@ -37,7 +37,6 @@ public sealed class GatewayRuntimeConfiguration(
     private Dictionary<string, string> _protectedProviderKeys = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<StoredLocalApiKey> _localApiKeys = Array.Empty<StoredLocalApiKey>();
     private bool _detailedRequestLoggingEnabled;
-    private bool _responsesProtocolEnabled;
     private bool _mcpEnabled = true;
     private string? _mcpVisionModelPublicId;
     private bool _searchEnabled = true;
@@ -173,7 +172,6 @@ public sealed class GatewayRuntimeConfiguration(
             static provider => provider.ProtectedApiKey,
             StringComparer.OrdinalIgnoreCase);
         var detailedLogging = await _repository.GetAppSettingAsync("DetailedRequestLogging", cancellationToken).ConfigureAwait(false);
-        var responsesProtocol = await _repository.GetAppSettingAsync("ResponsesProtocol", cancellationToken).ConfigureAwait(false);
         var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled", cancellationToken).ConfigureAwait(false);
         var mcpVisionModel = await _repository.GetAppSettingAsync("Mcp.VisionModel", cancellationToken).ConfigureAwait(false);
         var searchEnabledSetting = await _repository.GetAppSettingAsync("Search.Enabled", cancellationToken).ConfigureAwait(false);
@@ -260,7 +258,6 @@ public sealed class GatewayRuntimeConfiguration(
             _protectedProviderKeys = protectedKeys;
             _localApiKeys = snapshot.LocalApiKeys.ToArray();
             _detailedRequestLoggingEnabled = string.Equals(detailedLogging, "true", StringComparison.OrdinalIgnoreCase);
-            _responsesProtocolEnabled = string.Equals(responsesProtocol, "true", StringComparison.OrdinalIgnoreCase);
             // MCP 默认启用；显式 "false" 才关闭。
             _mcpEnabled = !string.Equals(mcpEnabled, "false", StringComparison.OrdinalIgnoreCase);
             _mcpVisionModelPublicId = string.IsNullOrWhiteSpace(mcpVisionModel) ? null : mcpVisionModel.Trim();
@@ -278,18 +275,6 @@ public sealed class GatewayRuntimeConfiguration(
             lock (_sync)
             {
                 return _detailedRequestLoggingEnabled;
-            }
-        }
-    }
-
-    /// <summary>Whether the OpenAI Responses API endpoint (/v1/responses) is enabled（默认关闭，走 Chat Completions）。</summary>
-    public bool ResponsesProtocolEnabled
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _responsesProtocolEnabled;
             }
         }
     }
