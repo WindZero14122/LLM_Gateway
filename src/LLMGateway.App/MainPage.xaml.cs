@@ -68,9 +68,11 @@ public sealed partial class MainPage : Page
     // 限额参考：供应商详情页停留期间每分钟局部刷新一次；离开详情立即停止。
     private readonly DispatcherTimer _quotaRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly SqliteProviderQuotaUsageReader _quotaUsageReader;
+    private readonly SqliteCodexOAuthQuotaHistoryStore _oauthQuotaHistoryStore;
     private int _quotaLoadVersion;
     private int _oauthQuotaLoadVersion;
     private int _oauthQuotaEstimateLoadVersion;
+    private bool _oauthQuotaHasDisplayedSnapshot;
     // 限额参考自动保存：任何编辑去抖 600ms 后定向写库；加载表单时抑制，避免回显触发保存。
     private readonly DispatcherTimer _quotaAutoSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private bool _quotaEditorLoading;
@@ -115,6 +117,7 @@ public MainPage()
         _usageLedger = new SqliteUsageLedger(_dataDirectories);
         _searchUsageStore = new SqliteSearchUsageStore(_dataDirectories);
         _quotaUsageReader = new SqliteProviderQuotaUsageReader(_dataDirectories);
+        _oauthQuotaHistoryStore = new SqliteCodexOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
         _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
         _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
@@ -2561,6 +2564,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         LoadQuotaEditor(provider);
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
+            await RestoreCachedCodexOAuthQuotaAsync(provider);
             await RefreshCodexOAuthQuotaAsync(provider);
         }
         else
@@ -2763,6 +2767,33 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private async Task RestoreCachedCodexOAuthQuotaAsync(StoredProvider provider)
+    {
+        if (provider.Kind != ProviderKind.CodexOAuth)
+        {
+            return;
+        }
+
+        try
+        {
+            var snapshot = await _oauthQuotaHistoryStore.GetLatestAsync(provider.Id, provider.Id);
+            if (snapshot is null ||
+                _currentProvider?.Id != provider.Id ||
+                _currentProvider.Kind != ProviderKind.CodexOAuth)
+            {
+                return;
+            }
+
+            ApplyOAuthQuotaSnapshot(ToOAuthQuotaSnapshotView(snapshot));
+            QuotaUpdatedText.Text =
+                $"上次记录 {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}，正在刷新账号额度…";
+        }
+        catch
+        {
+            // 缓存只改善打开详情页时的显示体验；读取失败不应阻止后续实时刷新。
+        }
+    }
+
     private async Task RefreshCodexOAuthQuotaEstimateAsync(StoredProvider? provider)
     {
         if (provider is null || provider.Kind != ProviderKind.CodexOAuth)
@@ -2895,6 +2926,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
+        if (_oauthQuotaHasDisplayedSnapshot)
+        {
+            QuotaUpdatedText.Text = "实时刷新失败，保留上次额度：" + code;
+            return;
+        }
+
         ResetOAuthQuotaRing(QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText, "暂不可用");
         ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "暂不可用");
         QuotaOAuthMetaText.Text = string.Empty;
@@ -3017,6 +3054,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void ApplyOAuthQuotaSnapshot(OAuthQuotaSnapshotView snapshot)
     {
+        _oauthQuotaHasDisplayedSnapshot = true;
         ApplyOAuthQuotaRing(snapshot.Primary, QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText);
         ApplyOAuthQuotaRing(snapshot.Secondary, QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText);
         QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
@@ -3050,6 +3088,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void ResetOAuthQuotaDisplay()
     {
+        _oauthQuotaHasDisplayedSnapshot = false;
         ResetOAuthQuotaRing(QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText, "尚未获取");
         ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "尚未获取");
         QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
@@ -3059,6 +3098,22 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaRefreshButton.IsEnabled = true;
         QuotaOAuthEstimateButton.IsEnabled = true;
     }
+
+    private static OAuthQuotaSnapshotView ToOAuthQuotaSnapshotView(CodexOAuthUsageSnapshot snapshot)
+        => new(
+            snapshot.FetchedAtUtc,
+            snapshot.LimitId,
+            snapshot.PlanType,
+            ToOAuthQuotaWindowView(snapshot.Primary),
+            ToOAuthQuotaWindowView(snapshot.Secondary),
+            snapshot.Credits is { } credits
+                ? new OAuthQuotaCreditsView(credits.HasCredits, credits.Unlimited, credits.Balance)
+                : null);
+
+    private static OAuthQuotaWindowView? ToOAuthQuotaWindowView(CodexOAuthUsageWindow? window)
+        => window is null
+            ? null
+            : new OAuthQuotaWindowView(window.UsedPercent, window.RemainingPercent, window.WindowMinutes, window.ResetsAtUtc);
 
     private static void ApplyOAuthQuotaRing(
         OAuthQuotaWindowView? window,

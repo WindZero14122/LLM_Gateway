@@ -70,6 +70,24 @@ public sealed class SqliteCodexOAuthQuotaHistoryStore : ICodexOAuthQuotaHistoryS
         return rows.Select(ToDomain).ToArray();
     }
 
+    public async Task<CodexOAuthUsageSnapshot?> GetLatestAsync(
+        string providerId,
+        string accountId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.CodexOAuthQuotaSnapshots
+            .AsNoTracking()
+            .Where(candidate => candidate.ProviderId == providerId && candidate.AccountId == accountId)
+            .OrderByDescending(candidate => candidate.FetchedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return row is null ? null : ToDomain(row);
+    }
+
     private static CodexOAuthQuotaSnapshotRow ToRow(
         string providerId,
         string accountId,

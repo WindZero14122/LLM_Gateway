@@ -64,13 +64,33 @@ public sealed class SqliteCodexOAuthQuotaHistoryStoreTests : IDisposable
                 new CodexOAuthUsageWindow(40m, 10_080, fetchedAt.AddDays(6)),
                 new CodexOAuthCreditsSnapshot(true, false, "10")));
 
-        var samples = await store.GetAsync("oauth-provider", accountId, fetchedAt.AddMinutes(-1), fetchedAt.AddMinutes(1));
+        var latestFetchedAt = fetchedAt.AddMinutes(1);
+        await store.RecordAsync(
+            "oauth-provider",
+            accountId,
+            new CodexOAuthUsageSnapshot(
+                latestFetchedAt,
+                "codex-default",
+                "plus",
+                new CodexOAuthUsageWindow(18m, 300, latestFetchedAt.AddHours(3)),
+                new CodexOAuthUsageWindow(35m, 10_080, latestFetchedAt.AddDays(6)),
+                new CodexOAuthCreditsSnapshot(true, false, "9")));
 
-        var sample = Assert.Single(samples);
+        var samples = await store.GetAsync("oauth-provider", accountId, fetchedAt.AddMinutes(-1), latestFetchedAt.AddMinutes(1));
+
+        Assert.Equal(2, samples.Count);
+        var sample = samples[0];
         Assert.Equal(12.5m, sample.Primary!.UsedPercent);
         Assert.Equal(10_080, sample.Secondary!.WindowMinutes);
         Assert.Equal("plus", sample.PlanType);
         Assert.Equal("10", sample.Credits!.Balance);
+
+        var latest = await store.GetLatestAsync("oauth-provider", accountId);
+
+        Assert.NotNull(latest);
+        Assert.Equal(latestFetchedAt, latest!.FetchedAtUtc);
+        Assert.Equal(18m, latest.Primary!.UsedPercent);
+        Assert.Equal("9", latest.Credits!.Balance);
     }
 
     public void Dispose()

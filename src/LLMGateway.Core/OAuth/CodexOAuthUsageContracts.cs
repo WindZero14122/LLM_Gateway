@@ -49,6 +49,11 @@ public interface ICodexOAuthQuotaHistoryStore
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
         CancellationToken cancellationToken = default);
+
+    Task<CodexOAuthUsageSnapshot?> GetLatestAsync(
+        string providerId,
+        string accountId,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>One inferred cycle limit for a server-reported quota window.</summary>
