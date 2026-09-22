@@ -302,11 +302,11 @@ public MainPage()
     private async void QuotaRefreshTimer_Tick(object? sender, object e)
     {
         // 只在供应商详情可见时刷新；离开详情由 Back/Delete 停表，这里是兜底。
-        if (ProviderDetailPanel.Visibility == Visibility.Visible && _currentProvider is not null)
+        if (IsProviderDetailVisible() && _currentProvider is { } provider)
         {
-            if (_currentProvider.Kind == ProviderKind.CodexOAuth)
+            if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                await RefreshCodexOAuthQuotaAsync(_currentProvider);
+                await RefreshCodexOAuthQuotaAsync(provider);
             }
             else
             {
@@ -519,9 +519,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             StartHomeRefreshTimerIfVisible();
             _ = RefreshHomeAsync();
         }
+        else if (tag == "providers")
+        {
+            if (IsProviderDetailVisible())
+            {
+                _ = RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
+            }
+            else
+            {
+                _quotaRefreshTimer.Stop();
+            }
+        }
         else
         {
             _homeRefreshTimer.Stop();
+            _quotaRefreshTimer.Stop();
             if (tag == "usage")
             {
                 _ = LoadUsageAsync();
@@ -2560,18 +2572,60 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 _snapshot.ProviderModels.ToDictionary(static model => model.Id, static model => model.DisplayName, StringComparer.OrdinalIgnoreCase));
         }
 
-        // 限额参考：填充编辑器、立即刷新一次用量，并在详情页停留期间每分钟刷新。
+        // 限额参考：填充编辑器、先恢复 OAuth 缓存后立即刷新，并在详情页停留期间每分钟刷新。
         LoadQuotaEditor(provider);
-        if (provider.Kind == ProviderKind.CodexOAuth)
+        await RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
+    }
+
+    /// <summary>
+    /// Called by the app when a hidden/tray window is shown again. A visible
+    /// provider detail must perform a fresh quota read for every reactivation.
+    /// </summary>
+    public void RefreshVisibleProviderQuotaOnWindowShown()
+    {
+        if (IsProviderDetailVisible())
+        {
+            _ = RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
+        }
+    }
+
+    private bool IsProviderDetailVisible()
+        => ProvidersSection.Visibility == Visibility.Visible &&
+           ProviderDetailPanel.Visibility == Visibility.Visible &&
+           _currentProvider is not null;
+
+    private async Task RefreshVisibleProviderQuotaAsync(bool restoreCachedOAuth)
+    {
+        var provider = _currentProvider;
+        if (provider is null || !IsProviderDetailVisible())
+        {
+            return;
+        }
+
+        _quotaRefreshTimer.Stop();
+        if (restoreCachedOAuth && provider.Kind == ProviderKind.CodexOAuth)
         {
             await RestoreCachedCodexOAuthQuotaAsync(provider);
+        }
+
+        if (!IsProviderDetailVisible() || _currentProvider?.Id != provider.Id)
+        {
+            return;
+        }
+
+        if (provider.Kind == ProviderKind.CodexOAuth)
+        {
             await RefreshCodexOAuthQuotaAsync(provider);
         }
         else
         {
             await RefreshQuotaUsageAsync();
         }
-        _quotaRefreshTimer.Start();
+
+        if (IsProviderDetailVisible() && _currentProvider?.Id == provider.Id)
+        {
+            _quotaRefreshTimer.Start();
+        }
     }
 
     private void DetailKeyToggleButton_Click(object sender, RoutedEventArgs e)
@@ -3175,10 +3229,42 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         if (window.ResetsAtUtc is { } reset)
         {
-            values.Add("重置 " + reset.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture));
+            values.Add(FormatOAuthQuotaResetCountdown(reset));
         }
 
         return string.Join(" · ", values);
+    }
+
+    private static string FormatOAuthQuotaResetCountdown(DateTimeOffset resetAtUtc)
+    {
+        var remaining = resetAtUtc - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero)
+        {
+            return "下次重置:即将重置";
+        }
+
+        // 向上取整，避免显示“0 分”；按总分钟拆分可避免 59 分 59 秒进位后出现 60 分。
+        var totalMinutes = Math.Max(1L, (long)Math.Ceiling(remaining.TotalMinutes));
+        var days = totalMinutes / (24L * 60L);
+        var hours = (totalMinutes % (24L * 60L)) / 60L;
+        var minutes = totalMinutes % 60L;
+        var parts = new List<string>(capacity: 3);
+        if (days > 0)
+        {
+            parts.Add(days + "天");
+        }
+
+        if (hours > 0)
+        {
+            parts.Add(hours + "小时");
+        }
+
+        if (minutes > 0 || parts.Count == 0)
+        {
+            parts.Add(minutes + "分");
+        }
+
+        return "下次重置:" + string.Join(string.Empty, parts);
     }
 
     private static string FormatOAuthQuotaPercent(decimal percent)

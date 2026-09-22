@@ -12,6 +12,8 @@ namespace LLMGateway.App;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
+    public MainPage? CurrentPage => RootFrame.Content as MainPage;
+
     public MainWindow()
     {
         InitializeComponent();

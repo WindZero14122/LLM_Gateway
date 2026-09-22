@@ -168,6 +168,10 @@ public partial class App : Application
             }
 
             window.Activate();
+            if (window is MainWindow mainWindow && mainWindow.CurrentPage is { } mainPage)
+            {
+                mainPage.RefreshVisibleProviderQuotaOnWindowShown();
+            }
             // Activate again after the native reveal so WinUI reclaims focus
             // when the window was hidden rather than merely minimized.
             window.DispatcherQueue.TryEnqueue(window.Activate);
