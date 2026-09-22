@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.12.2（OAuth 多轮对话协议适配修复）
+
+### 修复
+
+- 修复 Chat→Responses 适配器在第二轮及后续请求中将历史 `assistant` 内容错误编码为 `input_text`，导致上游返回 `input[...].content[0]` 400。
+- 历史助手文本现在转换为 `output_text`，助手拒答转换为 `refusal`；用户/系统输入仍使用 `input_text`。
+- 新增多轮助手历史与拒答内容回归测试。
+
 ## 0.12.1（Chat→Responses store 参数兼容修复）
 
 ### 修复

@@ -55,6 +55,47 @@ public sealed class OpenAiProtocolAdapterTests
     }
 
     [Fact]
+    public void Chat_request_maps_assistant_history_to_output_text_for_multi_turn_responses()
+    {
+        const string request = """
+            {
+              "model": "public-model",
+              "messages": [
+                { "role": "user", "content": "What are you?" },
+                { "role": "assistant", "content": "I am an assistant." },
+                { "role": "user", "content": "Answer again." }
+              ]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsToResponses(request, "gpt-oauth-model"));
+        var input = document.RootElement.GetProperty("input");
+
+        Assert.Equal("input_text", input[0].GetProperty("content")[0].GetProperty("type").GetString());
+        Assert.Equal("output_text", input[1].GetProperty("content")[0].GetProperty("type").GetString());
+        Assert.Equal("input_text", input[2].GetProperty("content")[0].GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void Chat_request_preserves_assistant_refusal_as_responses_refusal()
+    {
+        const string request = """
+            {
+              "model": "public-model",
+              "messages": [
+                { "role": "assistant", "content": null, "refusal": "I cannot help with that." }
+              ]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsToResponses(request, "gpt-oauth-model"));
+        var content = document.RootElement.GetProperty("input")[0].GetProperty("content")[0];
+
+        Assert.Equal("refusal", content.GetProperty("type").GetString());
+        Assert.Equal("I cannot help with that.", content.GetProperty("refusal").GetString());
+    }
+
+    [Fact]
     public void Chat_request_maps_images_tools_and_tool_results()
     {
         const string request = """

@@ -416,9 +416,22 @@ public static class OpenAiProtocolAdapter
                 continue;
             }
 
-            var content = message.TryGetProperty("content", out var contentElement)
-                ? ConvertContent(contentElement)
+            var content = message.TryGetProperty("content", out var contentElement) &&
+                          contentElement.ValueKind != JsonValueKind.Null
+                ? ConvertContent(contentElement, role)
                 : new JsonArray();
+            if (string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase) &&
+                message.TryGetProperty("refusal", out var refusal) &&
+                refusal.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrEmpty(refusal.GetString()))
+            {
+                content.Add(new JsonObject
+                {
+                    ["type"] = "refusal",
+                    ["refusal"] = refusal.GetString()
+                });
+            }
+
             if (content.Count > 0)
             {
                 result.Add(new JsonObject
@@ -653,13 +666,18 @@ public static class OpenAiProtocolAdapter
         }
     }
 
-    private static JsonArray ConvertContent(JsonElement content)
+    private static JsonArray ConvertContent(JsonElement content, string role)
     {
+        var isAssistant = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase);
         if (content.ValueKind == JsonValueKind.String)
         {
             return new JsonArray
             {
-                new JsonObject { ["type"] = "input_text", ["text"] = content.GetString() ?? string.Empty }
+                new JsonObject
+                {
+                    ["type"] = isAssistant ? "output_text" : "input_text",
+                    ["text"] = content.GetString() ?? string.Empty
+                }
             };
         }
 
@@ -680,12 +698,40 @@ public static class OpenAiProtocolAdapter
             switch (type)
             {
                 case "text":
-                    result.Add(new JsonObject { ["type"] = "input_text", ["text"] = RequiredString(part, "text") });
+                    result.Add(new JsonObject
+                    {
+                        ["type"] = isAssistant ? "output_text" : "input_text",
+                        ["text"] = RequiredString(part, "text")
+                    });
                     break;
                 case "input_text":
-                    result.Add(Clone(part));
+                    result.Add(new JsonObject
+                    {
+                        ["type"] = isAssistant ? "output_text" : "input_text",
+                        ["text"] = RequiredString(part, "text")
+                    });
+                    break;
+                case "output_text":
+                    result.Add(new JsonObject
+                    {
+                        ["type"] = isAssistant ? "output_text" : "input_text",
+                        ["text"] = RequiredString(part, "text")
+                    });
+                    break;
+                case "refusal":
+                    if (!isAssistant)
+                    {
+                        throw Unsupported("refusal content is only valid for assistant messages.", "messages.content.type");
+                    }
+
+                    result.Add(new JsonObject { ["type"] = "refusal", ["refusal"] = RequiredString(part, "refusal") });
                     break;
                 case "image_url":
+                    if (isAssistant)
+                    {
+                        throw Unsupported("Assistant history cannot contain image input content.", "messages.content.type");
+                    }
+
                     if (!part.TryGetProperty("image_url", out var image) || image.ValueKind != JsonValueKind.Object)
                     {
                         throw Unsupported("image_url must be an object with a url field.", "messages.content.image_url");

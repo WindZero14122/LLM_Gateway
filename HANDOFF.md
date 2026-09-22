@@ -2,9 +2,9 @@
 
 更新时间：2026-09-22
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.12.1**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.12.2**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.12.1 源码主线）
+## 当前交付状态（v0.12.2 源码主线）
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
 
@@ -19,11 +19,12 @@
 - v0.10.10 删除首页 Responses 独立开关；`/v1/responses` 跟随网关进程生命周期，旧 `ResponsesProtocol` 设置值保留但忽略，并新增端点回归测试。
 - v0.12.0 在 v0.11.0 基础上新增双向协议适配：Responses 请求可转为 Chat Completions 调用，Chat JSON/SSE 响应可转回 Responses；供应商协议可持久化配置，模型可覆盖供应商默认值。Race 适配仍未实现。
 - v0.12.1 修复 Chat→Responses 适配器误拒 `store` 参数：显式值透传，缺省保持 `store:false`，新增回归测试。
-- v0.12.1 验证：store 定向测试 **8/8 通过**；全量测试 **285 项，276 通过、9 项既有基线/环境失败**（ProviderQuota 2、Cost 1、CompositeModelCost 5、OAuthFlow HttpListener 1）。
+- v0.12.2 修复 OAuth 多轮 Chat→Responses 适配：历史 `assistant` 文本使用 `output_text`，拒答使用 `refusal`，避免第二轮请求因 `input_text` 位置错误返回 400。
+- v0.12.2 验证：OAuth 适配器定向测试 **10/10 通过**；全量测试 **287 项，278 通过、9 项既有基线/环境失败**（ProviderQuota 2、Cost 1、CompositeModelCost 5、OAuthFlow HttpListener 1）。
 - v0.12.0 定向回归：双向协议转换、双向 SSE、API Key 适配器与供应商迁移共 **19/19 通过**；全量测试 **283 项，274 通过、9 项既有基线/环境失败**（ProviderQuota 2、Cost 1、CompositeModelCost 5、OAuthFlow HttpListener 1）。
 - v0.11.0 验证：协议转换 4/4、SSE 状态机 2/2、OAuth Chat 适配器 2/2 通过；完整测试 **277 项，269 通过、8 项既有基线/环境失败**。
 - v0.10.8 验证：`CodexOAuth*` 定向测试 **37/37 通过**；完整测试 **267 项，258 通过、9 项既有基线/环境失败**，失败清单与修复前基线一致。
-- v0.12.1 已生成自包含发布包 `artifacts/LLMGateway-App-0.12.1`（685 文件、3 个 `.xbf`、5 个 `.pri`，包含 `coreclr.dll`/`hostfxr.dll`/`hostpolicy.dll`，无 `LLMGateway.Server.exe`）；正式运行应从该目录启动 `LLMGateway.exe`，不能直接启动 `bin/Release` 下的 framework-dependent 开发输出。
+- v0.12.2 已生成自包含发布包 `artifacts/LLMGateway-App-0.12.2`（685 文件、3 个 `.xbf`、5 个 `.pri`，包含 `coreclr.dll`/`hostfxr.dll`/`hostpolicy.dll`，无 `LLMGateway.Server.exe`）；正式运行应从该目录启动 `LLMGateway.exe`，不能直接启动 `bin/Release` 下的 framework-dependent 开发输出。
 - 已完成 OAuth Provider 第四阶段：内置 OpenAI/Codex 官方浏览器授权参数（Authorization/Token/Responses 地址、client_id、scope、PKCE 附加参数），不再要求用户手填 OAuth 信息；浏览器回调已对齐 Codex 注册 URI `http://localhost:1455/auth/callback`，1455 占用时回退 1457；ID token 可直接解析账号身份，Responses 请求带 `ChatGPT-Account-Id`（若 token 提供）；供应商页新增「GPT OAuth」入口，没有 OAuth 供应商时自动创建本机账号供应商，卡片提供「获取模型」并通过受保护的管理端点读取 Codex 模型目录。OAuth 卡片沿用供应商页主题但不复用 API Key 表单，只管理本机账号状态、登录/重新登录、获取模型、启用/停用和移除。内置参数默认优先并忽略旧手填覆盖，只有高级对话框主动关闭内置模式才启用自定义值；未读取浏览器 Cookie 或 Codex `auth.json`。
 - 审查修复定向回归：搜索配额、DSH 转换、DeepSeek replay、Race、MediaInput、MCP 识图共 **50/50 通过**。
 - v0.12.0 全量构建：**0 个错误、3 个既有 WinUI/未读参数警告**；`Validate-Project.ps1` 与发布目录门禁均通过。
