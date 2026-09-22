@@ -15,9 +15,9 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.12.9，源码主线）
+## 当前状态（v0.12.10，源码主线）
 
-- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.12.9`。后续分支状态以 `git branch --show-current` 为准。
+- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.12.10`。后续分支状态以 `git branch --show-current` 为准。
 - 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
 - v0.12.4 新增 OpenAI OAuth 账号实时额度读取：通过受保护的 `/admin/oauth/codex/usage` 获取 5 小时/周窗口、重置时间、Credits 与计划信息，并在供应商详情页“限额参考”中独立展示；失败不会影响网关路由或模型调用。
@@ -26,6 +26,8 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - v0.12.7 打开 OAuth 供应商详情时先显示最近一次成功保存的额度快照，再执行实时刷新；实时刷新失败保留旧额度并提示状态，API Key 供应商行为不变。
 - v0.12.8 从其他页面进入供应商详情、托盘恢复窗口和供应商列表打开详情时都会重新获取额度；OAuth 重置时间按剩余间隔自适应显示天/小时/分，API Key 流程不变。
 - v0.12.9 将 OAuth 倒计时向下显示到分钟（例如“2小时30分”），并把左侧 NavigationView 展开宽度从 220 DIU 缩小到 190 DIU。
+- v0.12.10 将左侧 NavigationView 展开宽度进一步缩小到 170 DIU。
+- v0.12.10 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；版本门禁通过。
 - v0.12.9 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；自包含发布包门禁通过。
 - 当前完整测试结果应以本轮命令输出为准：**307 项，298 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；OAuth 额度端点、套餐推算和快照相关定向测试 **18/18 通过**，不能只用通过总数判断回归。
 
@@ -38,7 +40,7 @@ dotnet restore LLMGateway.slnx -p:EnableMsixTooling=false
 dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false
 dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
 dotnet run --project src/LLMGateway.Server
-dotnet publish src/LLMGateway.App -c Release -r win-x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-0.12.9
+dotnet publish src/LLMGateway.App -c Release -r win-x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-0.12.10
 pwsh -File eng/Publish-App.ps1
 ```
 

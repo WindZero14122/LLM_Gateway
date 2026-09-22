@@ -14,7 +14,7 @@
                     PaneTitle="LLM Gateway"
                     IsBackButtonVisible="Collapsed"
                     IsSettingsVisible="False"
-                    OpenPaneLength="190"
+                    OpenPaneLength="170"
                     PaneDisplayMode="Left"
                     SelectionChanged="NavigationView_SelectionChanged">
         <NavigationView.MenuItems>
