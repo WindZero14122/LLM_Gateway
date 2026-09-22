@@ -300,7 +300,14 @@ public MainPage()
         // 只在供应商详情可见时刷新；离开详情由 Back/Delete 停表，这里是兜底。
         if (ProviderDetailPanel.Visibility == Visibility.Visible && _currentProvider is not null)
         {
-            await RefreshQuotaUsageAsync();
+            if (_currentProvider.Kind == ProviderKind.CodexOAuth)
+            {
+                await RefreshCodexOAuthQuotaAsync(_currentProvider);
+            }
+            else
+            {
+                await RefreshQuotaUsageAsync();
+            }
         }
     }
 
@@ -2551,8 +2558,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         // 限额参考：填充编辑器、立即刷新一次用量，并在详情页停留期间每分钟刷新。
         LoadQuotaEditor(provider);
-        await RefreshQuotaUsageAsync();
-        await RefreshCodexOAuthQuotaAsync(provider);
+        if (provider.Kind == ProviderKind.CodexOAuth)
+        {
+            await RefreshCodexOAuthQuotaAsync(provider);
+        }
+        else
+        {
+            await RefreshQuotaUsageAsync();
+        }
         _quotaRefreshTimer.Start();
     }
 
@@ -2662,10 +2675,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     // 展示型功能：配置存 providers.QuotaReferenceJson，网关运行时永不读取；
     // 达到或超过限额不改变任何路由、鉴权与启停行为。
 
-    private async void QuotaRefresh_Click(object sender, RoutedEventArgs e) => await RefreshQuotaUsageAsync();
-
-    private async void OAuthQuotaRefreshButton_Click(object sender, RoutedEventArgs e)
-        => await RefreshCodexOAuthQuotaAsync(_currentProvider);
+    private async void QuotaRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProvider?.Kind == ProviderKind.CodexOAuth)
+        {
+            await RefreshCodexOAuthQuotaAsync(_currentProvider);
+        }
+        else
+        {
+            await RefreshQuotaUsageAsync();
+        }
+    }
 
     private async Task RefreshCodexOAuthQuotaAsync(StoredProvider? provider)
     {
@@ -2675,8 +2695,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         var version = ++_oauthQuotaLoadVersion;
-        OAuthQuotaRefreshButton.IsEnabled = false;
-        OAuthQuotaStatusText.Text = "正在获取 OpenAI 账号额度…";
+        QuotaRefreshButton.IsEnabled = false;
+        QuotaUpdatedText.Text = "正在获取 OpenAI 账号额度…";
         try
         {
             var app = (App)Application.Current;
@@ -2734,7 +2754,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             if (IsCurrentOAuthQuotaRequest(version, provider))
             {
-                OAuthQuotaRefreshButton.IsEnabled = true;
+                QuotaRefreshButton.IsEnabled = true;
             }
         }
     }
@@ -2751,12 +2771,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        OAuthQuotaPrimaryText.Text = "暂不可用";
-        OAuthQuotaPrimaryResetText.Text = string.Empty;
-        OAuthQuotaSecondaryText.Text = "暂不可用";
-        OAuthQuotaSecondaryResetText.Text = string.Empty;
-        OAuthQuotaMetaText.Text = string.Empty;
-        OAuthQuotaStatusText.Text = "账号额度暂时无法获取：" + code;
+        ResetOAuthQuotaRing(QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText, "暂不可用");
+        ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "暂不可用");
+        QuotaOAuthMetaText.Text = string.Empty;
+        QuotaUpdatedText.Text = "账号额度暂时无法获取：" + code;
     }
 
     private static bool TryParseOAuthQuotaSnapshot(string body, out OAuthQuotaSnapshotView snapshot)
@@ -2817,10 +2835,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void ApplyOAuthQuotaSnapshot(OAuthQuotaSnapshotView snapshot)
     {
-        OAuthQuotaPrimaryText.Text = FormatOAuthQuotaWindow(snapshot.Primary);
-        OAuthQuotaPrimaryResetText.Text = FormatOAuthQuotaWindowDetails(snapshot.Primary);
-        OAuthQuotaSecondaryText.Text = FormatOAuthQuotaWindow(snapshot.Secondary);
-        OAuthQuotaSecondaryResetText.Text = FormatOAuthQuotaWindowDetails(snapshot.Secondary);
+        ApplyOAuthQuotaRing(snapshot.Primary, QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText);
+        ApplyOAuthQuotaRing(snapshot.Secondary, QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText);
+        QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
 
         var metadata = new List<string>();
         if (!string.IsNullOrWhiteSpace(snapshot.PlanType))
@@ -2843,39 +2860,66 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             metadata.Add(creditsText);
         }
 
-        OAuthQuotaMetaText.Text = string.Join(" · ", metadata);
-        OAuthQuotaStatusText.Text = $"最后更新 {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        QuotaOAuthMetaText.Text = metadata.Count > 0
+            ? "账号信息：" + string.Join(" · ", metadata)
+            : "账号实时额度已获取";
+        QuotaUpdatedText.Text = $"账号额度最后更新 {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
     }
 
     private void ResetOAuthQuotaDisplay()
     {
-        OAuthQuotaPrimaryText.Text = "尚未获取";
-        OAuthQuotaPrimaryResetText.Text = string.Empty;
-        OAuthQuotaSecondaryText.Text = "尚未获取";
-        OAuthQuotaSecondaryResetText.Text = string.Empty;
-        OAuthQuotaMetaText.Text = string.Empty;
-        OAuthQuotaStatusText.Text = string.Empty;
-        OAuthQuotaRefreshButton.IsEnabled = true;
+        ResetOAuthQuotaRing(QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText, "尚未获取");
+        ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "尚未获取");
+        QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
+        QuotaOAuthMetaText.Text = string.Empty;
+        QuotaUpdatedText.Text = string.Empty;
+        QuotaRefreshButton.IsEnabled = true;
     }
 
-    private static string FormatOAuthQuotaWindow(OAuthQuotaWindowView? window)
+    private static void ApplyOAuthQuotaRing(
+        OAuthQuotaWindowView? window,
+        QuotaRing ring,
+        TextBlock usedText,
+        TextBlock remainingText,
+        TextBlock windowText,
+        TextBlock sourceText)
     {
         if (window is null)
         {
-            return "未知";
+            ResetOAuthQuotaRing(ring, usedText, remainingText, windowText, sourceText, "未知");
+            return;
         }
 
-        var values = new List<string>();
-        if (window.UsedPercent is { } used)
-        {
-            values.Add("已用 " + FormatOAuthQuotaPercent(used));
-        }
-        if (window.RemainingPercent is { } remaining)
-        {
-            values.Add("剩余 " + FormatOAuthQuotaPercent(remaining));
-        }
+        var used = window.UsedPercent ?? (window.RemainingPercent is { } remaining ? 100m - remaining : null);
+        var remainingPercent = window.RemainingPercent ?? (used is { } usedValue ? Math.Clamp(100m - usedValue, 0m, 100m) : null);
+        var state = ProviderQuotaUsageCalculator.GetRemainingRingState(used, 100m);
+        var sweep = ProviderQuotaUsageCalculator.GetRemainingSweepFraction(used, 100m);
+        var centerText = remainingPercent is { } remainingValue ? FormatOAuthQuotaPercent(remainingValue) : "—";
+        ring.Update(sweep, state, centerText);
 
-        return values.Count == 0 ? "未知" : string.Join(" · ", values);
+        usedText.Text = used is { } usedForText
+            ? "已用 " + FormatOAuthQuotaPercent(usedForText)
+            : "已用：未知";
+        remainingText.Text = remainingPercent is { } remainingForText
+            ? "剩余 " + FormatOAuthQuotaPercent(remainingForText)
+            : "剩余：未知";
+        windowText.Text = FormatOAuthQuotaWindowDetails(window);
+        sourceText.Text = "来源：OpenAI 账号实时额度；不参与调用控制";
+    }
+
+    private static void ResetOAuthQuotaRing(
+        QuotaRing ring,
+        TextBlock usedText,
+        TextBlock remainingText,
+        TextBlock windowText,
+        TextBlock sourceText,
+        string stateText)
+    {
+        ring.Update(0d, QuotaRingState.Unknown, "—");
+        usedText.Text = stateText;
+        remainingText.Text = stateText;
+        windowText.Text = string.Empty;
+        sourceText.Text = "来源：OpenAI 账号实时额度；不参与调用控制";
     }
 
     private static string FormatOAuthQuotaWindowDetails(OAuthQuotaWindowView? window)
@@ -3157,13 +3201,20 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void LoadQuotaEditor(StoredProvider provider)
     {
-        OAuthQuotaSection.Visibility = provider.Kind == ProviderKind.CodexOAuth
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        if (provider.Kind != ProviderKind.CodexOAuth)
-        {
-            ResetOAuthQuotaDisplay();
-        }
+        var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
+        QuotaReferenceDescriptionText.Text = isOAuth
+            ? "显示 OpenAI 账号返回的实时额度窗口；仅用于展示和提醒，不会阻止下游调用。"
+            : "改动自动保存；按网关请求记录估算供应商额度使用情况，仅用于展示和提醒，不会阻止下游调用。";
+        QuotaMasterToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaFiveHourToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaWeekToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaMonthToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaFiveHourConfigPanel.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaWeekConfigPanel.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaMonthCard.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaOAuthMetaText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        QuotaRefreshButton.Content = isOAuth ? "刷新账号额度" : "刷新用量";
+        ResetOAuthQuotaDisplay();
 
         _quotaEditorLoading = true;
         try
@@ -3179,6 +3230,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             _quotaEditorLoading = false;
         }
+
+        // OAuth 没有本地 CNY 方案开关，直接展开已有圆环；API 供应商仍按原配置控制展开状态。
+        QuotaPlansPanel.Visibility = isOAuth || QuotaMasterToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        QuotaFiveHourBody.Visibility = isOAuth || QuotaFiveHourToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        QuotaWeekBody.Visibility = isOAuth || QuotaWeekToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
 
         _quotaAutoSavePending = false;
         _quotaAutoSaveTimer.Stop();
