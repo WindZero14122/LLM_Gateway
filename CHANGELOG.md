@@ -2,6 +2,19 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.12.4（OpenAI OAuth 账号额度读取）
+
+### 新增
+
+- 新增 OpenAI OAuth 账号额度读取：使用 OAuth Access Token 与 `ChatGPT-Account-Id` 获取 5 小时/周窗口、已用/剩余百分比、重置时间、Credits、计划类型和额度桶。
+- 新增受 Local API Key 保护的管理端点 `GET /admin/oauth/codex/usage`，并支持失效 Access Token 的一次受控刷新重试。
+- 供应商详情页“限额参考”新增 OpenAI 账号实时额度区块，与网关根据请求账本估算的 CNY 限额分开显示；额度查询失败不影响正常调用。
+
+### 验证
+
+- 额度客户端与 OAuth 管理端点定向测试 26/26 通过。
+- 全量测试 300 项，291 通过、9 项既有基线/环境失败。
+
 ## 0.12.3（OAuth 工具调用协议转换修复）
 
 ### 修复

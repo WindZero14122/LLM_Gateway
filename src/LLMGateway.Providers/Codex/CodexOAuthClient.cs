@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -329,6 +330,251 @@ public sealed class CodexOAuthClient
         }
 
         return ParseModels(body);
+    }
+
+    /// <summary>
+    /// Reads the account-scoped Codex quota snapshot used by the desktop quota
+    /// reference. This is deliberately separate from model discovery and never
+    /// participates in request routing or admission decisions.
+    /// </summary>
+    public async Task<CodexOAuthUsageSnapshot> GetUsageAsync(
+        OAuthAccountContext account,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        EnsureConfigured(_configuration.OAuthOptions);
+        ArgumentException.ThrowIfNullOrWhiteSpace(account.AccessToken);
+
+        var chatGptAccountId = TryGetChatGptAccountId(account.Metadata)
+                               ?? account.Identity?.AccountId
+                               ?? TryReadJwtIdentity(account.AccessToken)?.AccountId;
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, CodexOAuthDefaults.UsageEndpoint);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessToken);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        request.Headers.TryAddWithoutValidation("originator", CodexOAuthDefaults.Originator);
+        request.Headers.TryAddWithoutValidation("User-Agent", CodexOAuthDefaults.UserAgent);
+        request.Headers.TryAddWithoutValidation("Version", CodexOAuthDefaults.ClientVersion);
+        request.Headers.TryAddWithoutValidation("OpenAI-Beta", CodexOAuthDefaults.ResponsesBeta);
+        request.Headers.TryAddWithoutValidation("x-client-request-id", Guid.NewGuid().ToString("D"));
+        if (chatGptAccountId is not null)
+        {
+            request.Headers.TryAddWithoutValidation("ChatGPT-Account-Id", chatGptAccountId);
+        }
+
+        using var response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+        var body = await ReadResponseBodyAsync(response.Content, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new OAuthTokenException(
+                $"codex_usage_http_{(int)response.StatusCode}",
+                "The Codex account usage request failed.");
+        }
+
+        return ParseUsage(body);
+    }
+
+    private static CodexOAuthUsageSnapshot ParseUsage(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException();
+            }
+
+            // The current private endpoint has used both rate_limit and
+            // rate_limits wrappers over time. The official Codex client uses
+            // the same primary/secondary window semantics in either form.
+            var rateLimits = GetObjectAny(root, "rate_limits", "rate_limit", "rateLimits") ?? root;
+            var primary = ParseUsageWindow(GetObjectAny(rateLimits, "primary", "primary_window", "primaryWindow"));
+            var secondary = ParseUsageWindow(GetObjectAny(rateLimits, "secondary", "secondary_window", "secondaryWindow"));
+            var credits = ParseCredits(GetObjectAny(rateLimits, "credits") ?? GetObjectAny(root, "credits"));
+            var limitId = GetStringAny(rateLimits, "limit_id", "limitId", "metered_limit_name", "meteredLimitName")
+                          ?? GetStringAny(root, "limit_id", "limitId", "metered_limit_name", "meteredLimitName");
+            var planType = GetStringAny(rateLimits, "plan_type", "planType")
+                           ?? GetStringAny(root, "plan_type", "planType");
+
+            if (primary is null && secondary is null && credits is null && limitId is null && planType is null)
+            {
+                throw new JsonException();
+            }
+
+            return new CodexOAuthUsageSnapshot(
+                DateTimeOffset.UtcNow,
+                limitId,
+                planType,
+                primary,
+                secondary,
+                credits);
+        }
+        catch (JsonException exception)
+        {
+            throw new OAuthTokenException("codex_usage_response_invalid", "The Codex account usage response is invalid.")
+            {
+                Source = exception.Source
+            };
+        }
+    }
+
+    private static CodexOAuthUsageWindow? ParseUsageWindow(JsonElement? element)
+    {
+        if (element is not { ValueKind: JsonValueKind.Object } window)
+        {
+            return null;
+        }
+
+        var usedPercent = GetDecimalAny(window, "used_percent", "usedPercent");
+        var windowMinutes = GetInt32Any(window, "window_minutes", "windowDurationMins");
+        if (windowMinutes is null && GetDecimalAny(window, "limit_window_seconds", "window_duration_seconds") is { } seconds)
+        {
+            windowMinutes = (int)Math.Round(seconds / 60m, MidpointRounding.AwayFromZero);
+        }
+
+        var resetsAtUtc = GetDateTimeOffsetAny(window, "reset_at", "resets_at", "resetsAt");
+        if (usedPercent is null && windowMinutes is null && resetsAtUtc is null)
+        {
+            return null;
+        }
+
+        return new CodexOAuthUsageWindow(
+            usedPercent is { } used ? Math.Clamp(used, 0m, 100m) : null,
+            windowMinutes,
+            resetsAtUtc);
+    }
+
+    private static CodexOAuthCreditsSnapshot? ParseCredits(JsonElement? element)
+    {
+        if (element is not { ValueKind: JsonValueKind.Object } credits)
+        {
+            return null;
+        }
+
+        var hasCredits = GetBooleanAny(credits, "has_credits", "hasCredits");
+        var unlimited = GetBooleanAny(credits, "unlimited");
+        var balance = GetStringAny(credits, "balance");
+        return hasCredits is null && unlimited is null && balance is null
+            ? null
+            : new CodexOAuthCreditsSnapshot(hasCredits ?? false, unlimited ?? false, balance);
+    }
+
+    private static JsonElement? GetObjectAny(JsonElement root, params string[] properties)
+    {
+        foreach (var property in properties)
+        {
+            if (root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Object)
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static decimal? GetDecimalAny(JsonElement root, params string[] properties)
+    {
+        foreach (var property in properties)
+        {
+            if (!root.TryGetProperty(property, out var value))
+            {
+                continue;
+            }
+
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number))
+            {
+                return number;
+            }
+
+            if (value.ValueKind == JsonValueKind.String &&
+                decimal.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number))
+            {
+                return number;
+            }
+        }
+
+        return null;
+    }
+
+    private static int? GetInt32Any(JsonElement root, params string[] properties)
+    {
+        var number = GetDecimalAny(root, properties);
+        return number is { } value && value >= int.MinValue && value <= int.MaxValue
+            ? (int)value
+            : null;
+    }
+
+    private static bool? GetBooleanAny(JsonElement root, params string[] properties)
+    {
+        foreach (var property in properties)
+        {
+            if (!root.TryGetProperty(property, out var value))
+            {
+                continue;
+            }
+
+            if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                return value.GetBoolean();
+            }
+
+            if (value.ValueKind == JsonValueKind.String && bool.TryParse(value.GetString(), out var parsed))
+            {
+                return parsed;
+            }
+        }
+
+        return null;
+    }
+
+    private static DateTimeOffset? GetDateTimeOffsetAny(JsonElement root, params string[] properties)
+    {
+        foreach (var property in properties)
+        {
+            if (!root.TryGetProperty(property, out var value))
+            {
+                continue;
+            }
+
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var unixSeconds))
+            {
+                try
+                {
+                    return DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    return null;
+                }
+            }
+
+            if (value.ValueKind == JsonValueKind.String)
+            {
+                var text = value.GetString();
+                if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out unixSeconds))
+                {
+                    try
+                    {
+                        return DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        return null;
+                    }
+                }
+
+                if (DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
+                {
+                    return parsed.ToUniversalTime();
+                }
+            }
+        }
+
+        return null;
     }
 
     private static Uri BuildModelsEndpoint(Uri responsesEndpoint, string clientVersion)

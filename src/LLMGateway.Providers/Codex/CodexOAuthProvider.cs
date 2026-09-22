@@ -120,6 +120,14 @@ public sealed class CodexOAuthProvider : IOAuthProvider
         return _client.DiscoverModelsAsync(account, cancellationToken);
     }
 
+    /// <summary>Reads the account-scoped Codex quota without widening the generic OAuth contract.</summary>
+    public Task<CodexOAuthUsageSnapshot> GetUsageAsync(OAuthAccountContext account, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        EnsureConfigured();
+        return _client.GetUsageAsync(account, cancellationToken);
+    }
+
     private void EnsureConfigured()
     {
         if (!_client.Options.IsConfigured)

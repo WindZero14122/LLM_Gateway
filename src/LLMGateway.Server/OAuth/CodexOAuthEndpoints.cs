@@ -1,6 +1,7 @@
 using System.Net;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers.Codex;
 using LLMGateway.Server.Testing;
 
 namespace LLMGateway.Server.OAuth;
@@ -16,6 +17,7 @@ public static class CodexOAuthEndpoints
     {
         endpoints.MapGet("/admin/oauth/codex/configuration", GetConfigurationStatusAsync);
         endpoints.MapGet("/admin/oauth/codex/models", GetModelsAsync);
+        endpoints.MapGet("/admin/oauth/codex/usage", GetUsageAsync);
         endpoints.MapPost("/admin/oauth/codex/test", TestModelAsync);
         endpoints.MapPost("/admin/oauth/codex/browser/start", StartBrowserLoginAsync);
         endpoints.MapGet("/admin/oauth/codex/browser/{transactionId}", GetBrowserLoginStatusAsync);
@@ -136,6 +138,144 @@ public static class CodexOAuthEndpoints
                 "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
         }
     }
+
+    private static async Task<IResult> GetUsageAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        IStoredGatewayConfigurationRepository configuration,
+        IOAuthCredentialRepository credentials,
+        IOAuthTokenCoordinator tokenCoordinator,
+        CodexOAuthProvider oauthProvider,
+        CancellationToken cancellationToken)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        var requestedProviderId = context.Request.Query["providerId"].ToString();
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var provider = snapshot.Providers.FirstOrDefault(candidate =>
+            candidate.Kind == ProviderKind.CodexOAuth &&
+            (string.IsNullOrWhiteSpace(requestedProviderId) ||
+             string.Equals(candidate.Id, requestedProviderId, StringComparison.OrdinalIgnoreCase)));
+        if (provider is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The requested Codex OAuth provider was not found.",
+                "oauth_provider_missing",
+                "invalid_request"));
+        }
+
+        var account = await credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
+        if (account is null || !string.Equals(account.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth account has not completed login.",
+                "oauth_account_missing",
+                "invalid_request"));
+        }
+
+        try
+        {
+            var lease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
+            var usage = await ReadUsageAsync(account, lease, oauthProvider, cancellationToken).ConfigureAwait(false);
+            return Results.Ok(ToUsageResponse(provider.Id, usage));
+        }
+        catch (OAuthTokenException exception) when (exception.Code == "codex_usage_http_401")
+        {
+            // A usage read can be the first request after the access token was
+            // revoked. Reuse the existing coordinator's single-flight refresh
+            // path once, just like the Responses executor does for 401.
+            await tokenCoordinator.InvalidateAsync(
+                account.Id,
+                OAuthInvalidationReason.AccessTokenRejected,
+                cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var retryLease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
+                var usage = await ReadUsageAsync(account, retryLease, oauthProvider, cancellationToken).ConfigureAwait(false);
+                return Results.Ok(ToUsageResponse(provider.Id, usage));
+            }
+            catch (OAuthTokenException retryException)
+            {
+                return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                    retryException.Message,
+                    retryException.Code,
+                    "invalid_request"));
+            }
+        }
+        catch (OAuthTokenException exception)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                exception.Message,
+                exception.Code,
+                "invalid_request"));
+        }
+        catch (HttpRequestException)
+        {
+            return Results.Json(OpenAiApiErrorResponse.Create(
+                "The Codex account usage could not be reached.",
+                "oauth_usage_unreachable",
+                "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    private static async Task<CodexOAuthUsageSnapshot> ReadUsageAsync(
+        OAuthAccount account,
+        OAuthAccessTokenLease lease,
+        CodexOAuthProvider oauthProvider,
+        CancellationToken cancellationToken)
+    {
+        var metadata = string.IsNullOrWhiteSpace(lease.ChatGptAccountId)
+            ? null
+            : new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["chatgptAccountId"] = lease.ChatGptAccountId
+            };
+        var identity = new OAuthIdentity(
+            account.SubjectId ?? account.Id,
+            account.Email,
+            account.DisplayName,
+            lease.ChatGptAccountId);
+        return await oauthProvider.GetUsageAsync(
+            new OAuthAccountContext(account.Id, identity, lease.AccessToken, metadata),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private static object ToUsageResponse(string providerId, CodexOAuthUsageSnapshot usage)
+        => new
+        {
+            providerId,
+            fetchedAtUtc = usage.FetchedAtUtc,
+            limitId = usage.LimitId,
+            planType = usage.PlanType,
+            primary = ToUsageWindowResponse(usage.Primary),
+            secondary = ToUsageWindowResponse(usage.Secondary),
+            credits = usage.Credits is null
+                ? null
+                : new
+                {
+                    hasCredits = usage.Credits.HasCredits,
+                    unlimited = usage.Credits.Unlimited,
+                    balance = usage.Credits.Balance
+                }
+        };
+
+    private static object? ToUsageWindowResponse(CodexOAuthUsageWindow? window)
+        => window is null
+            ? null
+            : new
+            {
+                usedPercent = window.UsedPercent,
+                remainingPercent = window.RemainingPercent,
+                windowMinutes = window.WindowMinutes,
+                resetsAtUtc = window.ResetsAtUtc
+            };
 
     private static async Task<IResult> TestModelAsync(
         HttpContext context,

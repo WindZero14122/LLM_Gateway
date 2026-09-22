@@ -27,6 +27,9 @@ public static class CodexOAuthDefaults
 
     public static Uri ResponsesEndpoint => new("https://chatgpt.com/backend-api/codex/responses");
 
+    /// <summary>OpenAI/Codex account quota endpoint used by the official client surfaces.</summary>
+    public static Uri UsageEndpoint => new("https://chatgpt.com/backend-api/wham/usage");
+
     public static Uri CreateBrowserCallbackUri(int port)
     {
         if (port is < 1 or > 65535)

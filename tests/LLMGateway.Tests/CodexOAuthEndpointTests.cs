@@ -82,6 +82,27 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Usage_without_local_key_returns_401()
+    {
+        using var response = await _client.GetAsync("/admin/oauth/codex/usage?providerId=missing");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Usage_with_key_without_codex_provider_returns_safe_404()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/admin/oauth/codex/usage?providerId=missing");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+
+        using var response = await _client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Contains("oauth_provider_missing", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Model_test_without_local_key_returns_401()
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/admin/oauth/codex/test")

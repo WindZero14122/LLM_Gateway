@@ -69,6 +69,7 @@ public sealed partial class MainPage : Page
     private readonly DispatcherTimer _quotaRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly SqliteProviderQuotaUsageReader _quotaUsageReader;
     private int _quotaLoadVersion;
+    private int _oauthQuotaLoadVersion;
     // 限额参考自动保存：任何编辑去抖 600ms 后定向写库；加载表单时抑制，避免回显触发保存。
     private readonly DispatcherTimer _quotaAutoSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private bool _quotaEditorLoading;
@@ -281,6 +282,7 @@ public MainPage()
         _gatewayInfoBarHideTimer.Stop();
         _quotaRefreshTimer.Stop();
         _quotaAutoSaveTimer.Stop();
+        _oauthQuotaLoadVersion++;
         ((App)Application.Current).GatewayStatusChanged -= OnGatewayStatusChanged;
         _isLoaded = false;
     }
@@ -2486,6 +2488,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _quotaAutoSaveTimer.Stop();
         _quotaRefreshTimer.Stop();
         _quotaLoadVersion++; // 使在途的限额用量加载结果失效。
+        _oauthQuotaLoadVersion++;
         _currentProvider = null;
         _currentProviderId = string.Empty;
         AddProviderButton.Visibility = Visibility.Visible; // 返回列表恢复全局添加入口（v0.8.1 修复：此前只删供应商路径恢复）。
@@ -2549,6 +2552,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         // 限额参考：填充编辑器、立即刷新一次用量，并在详情页停留期间每分钟刷新。
         LoadQuotaEditor(provider);
         await RefreshQuotaUsageAsync();
+        await RefreshCodexOAuthQuotaAsync(provider);
         _quotaRefreshTimer.Start();
     }
 
@@ -2639,6 +2643,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             await _repository.DeleteProviderAsync(provider.Id);
             _quotaRefreshTimer.Stop();
             _quotaLoadVersion++;
+            _oauthQuotaLoadVersion++;
             _currentProvider = null;
             _currentProviderId = string.Empty;
             AddProviderButton.Visibility = Visibility.Visible;
@@ -2658,6 +2663,324 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     // 达到或超过限额不改变任何路由、鉴权与启停行为。
 
     private async void QuotaRefresh_Click(object sender, RoutedEventArgs e) => await RefreshQuotaUsageAsync();
+
+    private async void OAuthQuotaRefreshButton_Click(object sender, RoutedEventArgs e)
+        => await RefreshCodexOAuthQuotaAsync(_currentProvider);
+
+    private async Task RefreshCodexOAuthQuotaAsync(StoredProvider? provider)
+    {
+        if (provider is null || provider.Kind != ProviderKind.CodexOAuth)
+        {
+            return;
+        }
+
+        var version = ++_oauthQuotaLoadVersion;
+        OAuthQuotaRefreshButton.IsEnabled = false;
+        OAuthQuotaStatusText.Text = "正在获取 OpenAI 账号额度…";
+        try
+        {
+            var app = (App)Application.Current;
+            if (!app.GatewayRunning)
+            {
+                ApplyOAuthQuotaError(version, provider, "网关未运行");
+                return;
+            }
+
+            var localApiKey = ResolveLocalApiKeyForDisplay();
+            if (string.IsNullOrWhiteSpace(localApiKey))
+            {
+                ApplyOAuthQuotaError(version, provider, "没有可用的 Local API Key");
+                return;
+            }
+
+            var usageUrl = GatewayHost.BuildListenUrl(app.GatewayPort) +
+                           "/admin/oauth/codex/usage?providerId=" + Uri.EscapeDataString(provider.Id);
+            using var request = new HttpRequestMessage(HttpMethod.Get, usageUrl);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var response = await SharedHttpClient.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                ApplyOAuthQuotaError(version, provider, ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}");
+                return;
+            }
+
+            if (!TryParseOAuthQuotaSnapshot(body, out var snapshot))
+            {
+                ApplyOAuthQuotaError(version, provider, "oauth_usage_response_invalid");
+                return;
+            }
+
+            if (!IsCurrentOAuthQuotaRequest(version, provider))
+            {
+                return;
+            }
+
+            ApplyOAuthQuotaSnapshot(snapshot);
+        }
+        catch (HttpRequestException)
+        {
+            ApplyOAuthQuotaError(version, provider, "oauth_usage_unreachable");
+        }
+        catch (JsonException)
+        {
+            ApplyOAuthQuotaError(version, provider, "oauth_usage_response_invalid");
+        }
+        catch (InvalidOperationException exception)
+        {
+            ApplyOAuthQuotaError(version, provider, exception.Message);
+        }
+        finally
+        {
+            if (IsCurrentOAuthQuotaRequest(version, provider))
+            {
+                OAuthQuotaRefreshButton.IsEnabled = true;
+            }
+        }
+    }
+
+    private bool IsCurrentOAuthQuotaRequest(int version, StoredProvider provider)
+        => version == _oauthQuotaLoadVersion &&
+           _currentProvider?.Id == provider.Id &&
+           _currentProvider.Kind == ProviderKind.CodexOAuth;
+
+    private void ApplyOAuthQuotaError(int version, StoredProvider provider, string code)
+    {
+        if (!IsCurrentOAuthQuotaRequest(version, provider))
+        {
+            return;
+        }
+
+        OAuthQuotaPrimaryText.Text = "暂不可用";
+        OAuthQuotaPrimaryResetText.Text = string.Empty;
+        OAuthQuotaSecondaryText.Text = "暂不可用";
+        OAuthQuotaSecondaryResetText.Text = string.Empty;
+        OAuthQuotaMetaText.Text = string.Empty;
+        OAuthQuotaStatusText.Text = "账号额度暂时无法获取：" + code;
+    }
+
+    private static bool TryParseOAuthQuotaSnapshot(string body, out OAuthQuotaSnapshotView snapshot)
+    {
+        snapshot = default!;
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var primary = ParseOAuthQuotaWindow(root, "primary");
+        var secondary = ParseOAuthQuotaWindow(root, "secondary");
+        var credits = ParseOAuthQuotaCredits(root);
+        var limitId = ReadOAuthQuotaString(root, "limitId");
+        var planType = ReadOAuthQuotaString(root, "planType");
+        var fetchedAt = ReadOAuthQuotaDateTime(root, "fetchedAtUtc") ?? DateTimeOffset.UtcNow;
+        if (primary is null && secondary is null && credits is null && limitId is null && planType is null)
+        {
+            return false;
+        }
+
+        snapshot = new OAuthQuotaSnapshotView(fetchedAt, limitId, planType, primary, secondary, credits);
+        return true;
+    }
+
+    private static OAuthQuotaWindowView? ParseOAuthQuotaWindow(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var element) || element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var used = ReadOAuthQuotaDecimal(element, "usedPercent");
+        var remaining = ReadOAuthQuotaDecimal(element, "remainingPercent");
+        var minutes = ReadOAuthQuotaInt(element, "windowMinutes");
+        var reset = ReadOAuthQuotaDateTime(element, "resetsAtUtc");
+        return used is null && remaining is null && minutes is null && reset is null
+            ? null
+            : new OAuthQuotaWindowView(used, remaining, minutes, reset);
+    }
+
+    private static OAuthQuotaCreditsView? ParseOAuthQuotaCredits(JsonElement root)
+    {
+        if (!root.TryGetProperty("credits", out var element) || element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var hasCredits = ReadOAuthQuotaBoolean(element, "hasCredits");
+        var unlimited = ReadOAuthQuotaBoolean(element, "unlimited");
+        var balance = ReadOAuthQuotaString(element, "balance");
+        return hasCredits is null && unlimited is null && balance is null
+            ? null
+            : new OAuthQuotaCreditsView(hasCredits, unlimited, balance);
+    }
+
+    private void ApplyOAuthQuotaSnapshot(OAuthQuotaSnapshotView snapshot)
+    {
+        OAuthQuotaPrimaryText.Text = FormatOAuthQuotaWindow(snapshot.Primary);
+        OAuthQuotaPrimaryResetText.Text = FormatOAuthQuotaWindowDetails(snapshot.Primary);
+        OAuthQuotaSecondaryText.Text = FormatOAuthQuotaWindow(snapshot.Secondary);
+        OAuthQuotaSecondaryResetText.Text = FormatOAuthQuotaWindowDetails(snapshot.Secondary);
+
+        var metadata = new List<string>();
+        if (!string.IsNullOrWhiteSpace(snapshot.PlanType))
+        {
+            metadata.Add("方案 " + snapshot.PlanType);
+        }
+        if (!string.IsNullOrWhiteSpace(snapshot.LimitId))
+        {
+            metadata.Add("额度桶 " + snapshot.LimitId);
+        }
+        if (snapshot.Credits is { } credits)
+        {
+            var creditsText = credits.Unlimited == true
+                ? "Credits 无限"
+                : credits.Balance is { Length: > 0 } balance
+                    ? "Credits 余额 " + balance
+                    : credits.HasCredits == false
+                        ? "无可用 Credits"
+                        : "Credits 余额未知";
+            metadata.Add(creditsText);
+        }
+
+        OAuthQuotaMetaText.Text = string.Join(" · ", metadata);
+        OAuthQuotaStatusText.Text = $"最后更新 {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+    }
+
+    private void ResetOAuthQuotaDisplay()
+    {
+        OAuthQuotaPrimaryText.Text = "尚未获取";
+        OAuthQuotaPrimaryResetText.Text = string.Empty;
+        OAuthQuotaSecondaryText.Text = "尚未获取";
+        OAuthQuotaSecondaryResetText.Text = string.Empty;
+        OAuthQuotaMetaText.Text = string.Empty;
+        OAuthQuotaStatusText.Text = string.Empty;
+        OAuthQuotaRefreshButton.IsEnabled = true;
+    }
+
+    private static string FormatOAuthQuotaWindow(OAuthQuotaWindowView? window)
+    {
+        if (window is null)
+        {
+            return "未知";
+        }
+
+        var values = new List<string>();
+        if (window.UsedPercent is { } used)
+        {
+            values.Add("已用 " + FormatOAuthQuotaPercent(used));
+        }
+        if (window.RemainingPercent is { } remaining)
+        {
+            values.Add("剩余 " + FormatOAuthQuotaPercent(remaining));
+        }
+
+        return values.Count == 0 ? "未知" : string.Join(" · ", values);
+    }
+
+    private static string FormatOAuthQuotaWindowDetails(OAuthQuotaWindowView? window)
+    {
+        if (window is null)
+        {
+            return string.Empty;
+        }
+
+        var values = new List<string>();
+        if (window.WindowMinutes is { } minutes)
+        {
+            values.Add("窗口 " + minutes + " 分钟");
+        }
+        if (window.ResetsAtUtc is { } reset)
+        {
+            values.Add("重置 " + reset.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture));
+        }
+
+        return string.Join(" · ", values);
+    }
+
+    private static string FormatOAuthQuotaPercent(decimal percent)
+        => percent.ToString("N1", CultureInfo.CurrentCulture) + "%";
+
+    private static string? ReadOAuthQuotaString(JsonElement root, string propertyName)
+        => root.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static decimal? ReadOAuthQuotaDecimal(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number))
+        {
+            return number;
+        }
+
+        return value.ValueKind == JsonValueKind.String &&
+               decimal.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number)
+            ? number
+            : null;
+    }
+
+    private static int? ReadOAuthQuotaInt(JsonElement root, string propertyName)
+    {
+        var value = ReadOAuthQuotaDecimal(root, propertyName);
+        return value is { } number && number >= int.MinValue && number <= int.MaxValue ? (int)number : null;
+    }
+
+    private static bool? ReadOAuthQuotaBoolean(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            return value.GetBoolean();
+        }
+
+        return value.ValueKind == JsonValueKind.String && bool.TryParse(value.GetString(), out var parsed)
+            ? parsed
+            : null;
+    }
+
+    private static DateTimeOffset? ReadOAuthQuotaDateTime(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind == JsonValueKind.String &&
+            DateTimeOffset.TryParse(value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
+        {
+            return parsed.ToUniversalTime();
+        }
+
+        return null;
+    }
+
+    private sealed record OAuthQuotaSnapshotView(
+        DateTimeOffset FetchedAtUtc,
+        string? LimitId,
+        string? PlanType,
+        OAuthQuotaWindowView? Primary,
+        OAuthQuotaWindowView? Secondary,
+        OAuthQuotaCreditsView? Credits);
+
+    private sealed record OAuthQuotaWindowView(
+        decimal? UsedPercent,
+        decimal? RemainingPercent,
+        int? WindowMinutes,
+        DateTimeOffset? ResetsAtUtc);
+
+    private sealed record OAuthQuotaCreditsView(
+        bool? HasCredits,
+        bool? Unlimited,
+        string? Balance);
 
     private void QuotaMasterToggle_Toggled(object sender, RoutedEventArgs e)
     {
@@ -2834,6 +3157,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void LoadQuotaEditor(StoredProvider provider)
     {
+        OAuthQuotaSection.Visibility = provider.Kind == ProviderKind.CodexOAuth
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (provider.Kind != ProviderKind.CodexOAuth)
+        {
+            ResetOAuthQuotaDisplay();
+        }
+
         _quotaEditorLoading = true;
         try
         {

@@ -229,6 +229,116 @@ public sealed class CodexOAuthClientTests
     }
 
     [Fact]
+    public async Task Usage_reads_rate_limit_windows_credits_and_account_header()
+    {
+        HttpRequestMessage? captured = null;
+        var reset = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds();
+        var handler = new StubHandler(request =>
+        {
+            captured = request;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($$"""
+                {
+                  "rate_limit": {
+                    "limit_id": "codex",
+                    "plan_type": "plus",
+                    "primary_window": { "used_percent": 25, "window_duration_seconds": 18000, "reset_at": {{reset}} },
+                    "secondary_window": { "used_percent": "12.5", "window_minutes": 10080, "resets_at": {{reset + 1000}} }
+                  },
+                  "credits": { "has_credits": true, "unlimited": false, "balance": "$12.34" }
+                }
+                """, Encoding.UTF8, "application/json")
+            };
+        });
+        var options = CodexOAuthOptions.Create(CodexOAuthDefaults.AuthorizationEndpoint, CodexOAuthDefaults.TokenEndpoint, CodexOAuthDefaults.ClientId);
+        var client = new CodexOAuthClient(new HttpClient(handler), options);
+
+        var snapshot = await client.GetUsageAsync(new OAuthAccountContext(
+            "account-id",
+            new OAuthIdentity("subject", "user@example.test", "User", "identity-account"),
+            "access-token",
+            new Dictionary<string, string> { ["chatgptAccountId"] = "header-account" }));
+
+        Assert.Equal("codex", snapshot.LimitId);
+        Assert.Equal("plus", snapshot.PlanType);
+        Assert.Equal(25m, snapshot.Primary!.UsedPercent);
+        Assert.Equal(300, snapshot.Primary.WindowMinutes);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(reset), snapshot.Primary.ResetsAtUtc);
+        Assert.Equal(12.5m, snapshot.Secondary!.UsedPercent);
+        Assert.Equal(87.5m, snapshot.Secondary.RemainingPercent);
+        Assert.Equal("$12.34", snapshot.Credits!.Balance);
+        Assert.NotNull(captured);
+        Assert.Equal("access-token", captured!.Headers.Authorization!.Parameter);
+        Assert.Contains("header-account", captured.Headers.GetValues("ChatGPT-Account-Id"));
+        Assert.Contains("codex_cli_rs", captured.Headers.GetValues("originator"));
+    }
+
+    [Fact]
+    public async Task Usage_accepts_camel_case_primary_and_secondary_windows()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            {
+              "rateLimits": {
+                "limitId": "codex",
+                "planType": "pro",
+                "primary": { "usedPercent": 4, "windowDurationMins": 300, "resetsAt": 1770000000 },
+                "secondary": { "usedPercent": 8, "windowDurationMins": 10080, "resetsAt": 1771000000 }
+              }
+            }
+            """, Encoding.UTF8, "application/json")
+        });
+        var client = new CodexOAuthClient(
+            new HttpClient(handler),
+            CodexOAuthOptions.Create(CodexOAuthDefaults.AuthorizationEndpoint, CodexOAuthDefaults.TokenEndpoint, CodexOAuthDefaults.ClientId));
+
+        var snapshot = await client.GetUsageAsync(new OAuthAccountContext("account-id", null, "access-token"));
+
+        Assert.Equal("pro", snapshot.PlanType);
+        Assert.Equal(4m, snapshot.Primary!.UsedPercent);
+        Assert.Equal(300, snapshot.Primary.WindowMinutes);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1770000000), snapshot.Primary.ResetsAtUtc);
+        Assert.Equal(8m, snapshot.Secondary!.UsedPercent);
+    }
+
+    [Fact]
+    public async Task Usage_maps_http_failure_without_exposing_response_body()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+        {
+            Content = new StringContent("token-secret-must-not-leak")
+        });
+        var client = new CodexOAuthClient(
+            new HttpClient(handler),
+            CodexOAuthOptions.Create(CodexOAuthDefaults.AuthorizationEndpoint, CodexOAuthDefaults.TokenEndpoint, CodexOAuthDefaults.ClientId));
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() =>
+            client.GetUsageAsync(new OAuthAccountContext("account-id", null, "access-token")));
+
+        Assert.Equal("codex_usage_http_401", exception.Code);
+        Assert.DoesNotContain("token-secret", exception.Message);
+    }
+
+    [Fact]
+    public async Task Usage_rejects_unrecognized_json_with_stable_error()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{\"unexpected\":true}", Encoding.UTF8, "application/json")
+        });
+        var client = new CodexOAuthClient(
+            new HttpClient(handler),
+            CodexOAuthOptions.Create(CodexOAuthDefaults.AuthorizationEndpoint, CodexOAuthDefaults.TokenEndpoint, CodexOAuthDefaults.ClientId));
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() =>
+            client.GetUsageAsync(new OAuthAccountContext("account-id", null, "access-token")));
+
+        Assert.Equal("codex_usage_response_invalid", exception.Code);
+    }
+
+    [Fact]
     public async Task Device_code_flow_parses_instructions_and_polls_until_authorized()
     {
         var tokenPolls = 0;
