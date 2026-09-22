@@ -34,7 +34,7 @@ Authorization: Bearer <local-api-key>
 - `GET /healthz`：健康状态。
 - `GET /v1/models`：启用的模型目录。
 - `POST /v1/chat/completions`：OpenAI Chat Completions，支持非流式、SSE、Direct 与显式 Race。
-- `POST /v1/responses`：OpenAI Responses 透传；首页开关关闭时返回 404，Race 模型目前固定返回 501。
+- `POST /v1/responses`：OpenAI Responses 透传；网关进程运行时可用，网关停止时随服务整体不可用，Race 模型目前固定返回 501。
 - `POST /v1/search`、`GET /v1/search`：统一搜索中转入口。
 - `POST /v1/search/messages`：DSH Anthropic Messages `web_search` 兼容入口，返回 `web_search_tool_result`、结果摘要和 citations。
 - `/mcp`：Streamable HTTP MCP Server，包含 `describe_image` 和 `web_search` 工具。
