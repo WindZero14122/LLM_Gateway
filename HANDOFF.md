@@ -1,12 +1,14 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-09-22
+更新时间：2026-09-23
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.12.10**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.12.11**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.12.10 源码主线）
+## 当前交付状态（v0.12.11 源码主线）
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
+
+- v0.12.11：Codex OAuth 账号模型目录若未提及 GPT-6 Sol/Luna，则补齐 `gpt-6-sol` 与 `gpt-6-luna`，使新发布模型可在供应商详情页加入模型列表；若上游目录明确返回隐藏或 `supported_in_api=false`，仍遵从该账号目录。新增 `ReasoningEffort.Max`，将官方 `max` 与 `xhigh` 分开保存和展示；发布脚本及发布门禁现从 `Directory.Build.props` 读取产品版本，App manifest 同步至 `0.12.11.0`。模型 ID 和思考档位依据 OpenAI 官方[模型目录](https://developers.openai.com/api/docs/models)与[模型指导](https://developers.openai.com/api/docs/guides/latest-model)。Release 全量编译 0 错误、3 条既有警告；自包含包门禁通过（685 文件、3 XBF、5 PRI、运行时文件齐全、FileVersion `0.12.11.0`）；未运行测试，真实 OAuth 账号尚未验证。
 
 - 已完成：搜索请求每分钟限制、搜索配额旁路持久化与并发防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示与搜索错误脱敏。
 - 已完成：DeepSeek Direct/Race reasoning replay（流式赢家发布前完整初始化）、MCP 识图有界读取与诊断日志脱敏、Responses usage 旁路失败可观测性。

@@ -8,8 +8,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$versionProps = [xml](Get-Content -LiteralPath (Join-Path $repo 'Directory.Build.props') -Raw)
+$productVersion = [string]$versionProps.Project.PropertyGroup.ProductVersion
+if ([string]::IsNullOrWhiteSpace($productVersion)) {
+    throw 'ProductVersion is missing from Directory.Build.props'
+}
 if ([string]::IsNullOrWhiteSpace($Output)) {
-    $Output = Join-Path $repo 'artifacts\LLMGateway-App-0.12.10'
+    $Output = Join-Path $repo "artifacts\LLMGateway-App-$productVersion"
 }
 $appProject = Join-Path $repo 'src\LLMGateway.App\LLMGateway.App.csproj'
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')

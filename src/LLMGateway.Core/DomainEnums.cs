@@ -147,7 +147,8 @@ public enum ReasoningEffort
     Low = 2,
     Medium = 3,
     High = 4,
-    XHigh = 5
+    XHigh = 5,
+    Max = 6
 }
 
 /// <summary>How the gateway treats client reasoning parameters for a provider model.</summary>

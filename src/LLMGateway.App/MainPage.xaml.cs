@@ -4487,7 +4487,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var enabledBox = new ToggleSwitch { Header = "启用", IsOn = model.Enabled };
         var capabilityPanel = BuildCapabilityEditor(model);
         var pricingPanel = BuildPricingEditor(model);
-        // 支持的思考强度：多选下拉（v0.8.6，覆盖 none/minimal/low/medium/high/xhigh）。
+        // 支持的思考强度：多选下拉（包含 OpenAI 新模型的 max 档位）。
         var effortOptions = new (ReasoningEffort Effort, string Label)[]
         {
             (ReasoningEffort.None, "none"),
@@ -4495,7 +4495,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             (ReasoningEffort.Low, "low"),
             (ReasoningEffort.Medium, "medium"),
             (ReasoningEffort.High, "high"),
-            (ReasoningEffort.XHigh, "xhigh")
+            (ReasoningEffort.XHigh, "xhigh"),
+            (ReasoningEffort.Max, "max")
         };
         var existingEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
         var effortFlyout = new MenuFlyout();
