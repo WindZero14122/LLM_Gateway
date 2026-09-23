@@ -15,11 +15,14 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.12.12，源码主线）
+## 当前状态（v0.13.0，源码主线）
 
-- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.12.12`。后续分支状态以 `git branch --show-current` 为准。
+- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.13.0`。后续分支状态以 `git branch --show-current` 为准。
 - 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
+- v0.13.0 更新内置 Codex OAuth 客户端标识至 `0.156.1`（Catalog `client_version`/`User-Agent`/`Version` 与 Responses `User-Agent`/`Version` 同步）；OAuth 模型列表继续展示账号目录返回的全部有效 ID，不静态伪造模型。
+- v0.13.0 的交付目标是版本绑定的 Inno Setup 管理安装包 `artifacts/LLMGateway-Setup-<version>.exe`，用户手动运行/选择路径；构建期间仅在系统临时目录生成发布负载，不识别开发目录，不安装或启动应用。需要 Inno Setup `ISCC.exe`。
+- v0.13.0 验证：Release 强制重编译 0 错误、3 条既有警告；OAuth 客户端定向测试 15/15 通过；全量 308 项 = 299 通过、9 项既有成本/配额/沙箱回环失败。安装器 FileVersion `0.13.0.0`、75.5 MiB、SHA-256 `B221449A836009A96B8C53CAEFBB8B646B9ADE2C197DA6F0C1CF352731318F3D`。未运行真实 OAuth 请求或安装器。
 - v0.12.4 新增 OpenAI OAuth 账号实时额度读取：通过受保护的 `/admin/oauth/codex/usage` 获取 5 小时/周窗口、重置时间、Credits 与计划信息，并在供应商详情页“限额参考”中独立展示；失败不会影响网关路由或模型调用。
 - v0.12.5 将 OAuth 账号额度接入既有“限额参考”控件：直接复用 5 小时/周 `QuotaRing`、颜色状态、已用/剩余文本与刷新区域；OAuth 隐藏 CNY 配置/校准/月度卡片，API Key 供应商行为不变。
 - v0.12.6 新增 OAuth 额度快照（保留 90 天）与套餐周期推算：当前模型价格重新计算 Token 计费，与同一重置周期内账号百分比增量匹配，结果仅展示为推算值/下界，不修改限额配置或网关行为。
@@ -42,9 +45,12 @@ dotnet restore LLMGateway.slnx -p:EnableMsixTooling=false
 dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false
 dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
 dotnet run --project src/LLMGateway.Server
-dotnet publish src/LLMGateway.App -c Release -r win-x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishTrimmed=false -p:EnableMsixTooling=false -o artifacts/LLMGateway-App-0.12.10
+pwsh -File eng/Build-Installer.ps1
+# 兼容入口：输出同一版本绑定安装器，而非散装应用目录
 pwsh -File eng/Publish-App.ps1
 ```
+
+安装器只编译、不自动运行；不要替用户执行或安装 setup。不要再将 loose publish 文件夹作为本项目交付物。
 
 冒烟：隔离启动后 `GET /` 应返回当前版本；`/v1/models`、`/mcp` 无 Key 应返回 401。不要用开发探针直接触碰正在运行的 8317/3080，除非明确进行线上验收。
 
@@ -105,7 +111,7 @@ pwsh -File eng/Publish-App.ps1
 29. **DeepSeek 思考模式：工具循环必须回传 `reasoning_content`（网关已兜底）**（v0.10.2 实锤）：请求带 `tools` 时，工具循环里的每条 `assistant`（含 `tool_calls`）都必须把上一轮 `reasoning_content` 回传，否则 DeepSeek 直接 `400 The reasoning_content in the thinking mode must be passed back to the API.`；末尾是 `user` 消息时不强制。**分水岭**：DeepSeek 自己签发的 `tool_call id` 缺该字段仍可能 200（服务端有兜底缓存），但**外来 tool_call id（切换模型后残留的其它厂商工具调用）必然 400**，且 `reasoning_content: null` / 空 `reasoning_details: []` / assistant 完全没有 `content` 字段同样 400（空串反而被接受）。**网关侧已修**：`Server/DeepSeekThinkingReplay.cs` 在转发前补齐（缓存命中用真实推理，否则空串），直连与竞投路径都接入，主机判定默认 `api.deepseek.com` 及子域，`app_settings: Upstream.ThinkingReplayHosts` 可追加镜像主机。**排查手法**：先用最小形状在真上游二分（改一个字段重发），不要猜；每轮实验只动一个变量。**注意**：不经网关的直连客户端（DSH 内置 `deepseek-official`）网关管不到，需要客户端自己带该字段——DSH 侧三种改法见 `HANDOFF.md` v0.10.2 段落。
 30. **Codex OAuth 浏览器回调必须使用注册 URI**：授权 URL 的 `redirect_uri` 必须是 `http://localhost:1455/auth/callback`，1455 被占用时只允许回退到 `http://localhost:1457/auth/callback`；不得改回随机端口、`127.0.0.1` 主机或 `/oauth/callback/` 路径，否则 OpenAI 授权页会直接返回 `invalid_authorize_request`。token exchange 必须复用同一个 canonical redirect URI；本机监听仍只绑定 localhost/127.0.0.1 回环地址。
 
-30. **不要直接启动 `bin\Release` 下的 WinUI apphost 作为交付程序**（2026-09-21 实测）：普通 `dotnet build` 输出的 `LLMGateway.exe` 默认 `SelfContained=false`，在未安装 .NET Desktop Runtime 的机器上会弹出“you must install .NET Desktop Runtime”；正式运行必须使用 `eng\Publish-App.ps1` 生成的 self-contained 目录，并确认目录包含 `coreclr.dll`、`hostfxr.dll`、`hostpolicy.dll`、`*.xbf` 和 `*.pri`。发布包验证通过后，启动发布目录的 `LLMGateway.exe`；不要以安装运行时代替修复错误发布路径。
+30. **不要直接启动 `bin\Release` 下的 WinUI apphost 作为交付程序**（2026-09-21 实测）：普通 `dotnet build` 输出的 `LLMGateway.exe` 默认 `SelfContained=false`，在未安装 .NET Desktop Runtime 的机器上会弹出“you must install .NET Desktop Runtime”。从 v0.13.0 起正式交付通过 `eng\Build-Installer.ps1`（或兼容入口 `eng\Publish-App.ps1`）输出版本绑定的 self-contained setup EXE；脚本在系统临时目录校验 `coreclr.dll`、`hostfxr.dll`、`hostpolicy.dll`、`*.xbf` 和 `*.pri` 后打包。构建脚本绝不运行安装器；需要用户手动安装时才运行 setup。
 
 ## 历史版本状态（部署状态需以实际端口版本为准）
 

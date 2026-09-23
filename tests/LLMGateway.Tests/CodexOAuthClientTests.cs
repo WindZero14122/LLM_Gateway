@@ -10,6 +10,13 @@ namespace LLMGateway.Tests;
 public sealed class CodexOAuthClientTests
 {
     [Fact]
+    public void BuiltInCodexCompatibilityProfile_UsesCurrentClientVersion()
+    {
+        Assert.Equal("0.156.1", CodexOAuthDefaults.ClientVersion);
+        Assert.Equal("codex_cli_rs/0.156.1", CodexOAuthDefaults.UserAgent);
+    }
+
+    [Fact]
     public void Authorization_uri_contains_pkce_and_state_without_secrets_in_path()
     {
         var options = CodexOAuthOptions.Create(new Uri("https://auth.example/authorize"), new Uri("https://auth.example/token"), "client-id", scope: "openid");
@@ -140,7 +147,7 @@ public sealed class CodexOAuthClientTests
             CodexOAuthDefaults.ResponsesEndpoint,
             CodexOAuthDefaults.Originator,
             CodexOAuthDefaults.UserAgent,
-            clientVersion: "0.153.3");
+            clientVersion: CodexOAuthDefaults.ClientVersion);
         var client = new CodexOAuthClient(
             new HttpClient(handler),
             new FixedCodexConfigurationAccessor(options, profile));
@@ -161,9 +168,11 @@ public sealed class CodexOAuthClientTests
         Assert.Contains(models, model => model.UpstreamModelId == "private-model");
         Assert.NotNull(captured);
         Assert.Equal("/backend-api/codex/models", captured!.RequestUri!.AbsolutePath);
-        Assert.Contains("client_version=0.153.3", captured.RequestUri.Query, StringComparison.Ordinal);
+        Assert.Contains("client_version=" + CodexOAuthDefaults.ClientVersion, captured.RequestUri.Query, StringComparison.Ordinal);
         Assert.Equal("Bearer", captured.Headers.Authorization!.Scheme);
         Assert.Equal("access-token", captured.Headers.Authorization.Parameter);
+        Assert.Contains(CodexOAuthDefaults.UserAgent, captured.Headers.GetValues("User-Agent"));
+        Assert.Contains(CodexOAuthDefaults.ClientVersion, captured.Headers.GetValues("Version"));
         Assert.Contains(captured.Headers.Accept, header => header.MediaType == "application/json");
         Assert.True(captured.Headers.Contains("x-client-request-id"));
         Assert.Contains("chatgpt-account", captured.Headers.GetValues("ChatGPT-Account-Id"));

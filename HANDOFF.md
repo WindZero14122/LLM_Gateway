@@ -2,13 +2,15 @@
 
 更新时间：2026-09-23
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.12.12**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.13.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.12.12 源码主线）
+## 当前交付状态（v0.13.0 源码主线）
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
 
-- v0.12.12：按用户要求移除 OAuth 模型目录对 `visibility=hide` 与 `supported_in_api=false` 的过滤；目录中可解析出 ID 的模型均进入网关列表。移除 GPT-6 Sol/Luna 静态补录，避免把账号目录未提供的模型伪装成该 OAuth 账号可用。`CodexOAuthClientTests` 的既有过滤断言改为覆盖“全部目录条目均返回”。Release 编译 0 错误、3 条既有警告；自包含包门禁通过（685 文件、3 XBF、5 PRI、运行时文件齐全、FileVersion `0.12.12.0`）。未运行测试，未用真实 OAuth 账号复验目录/调用。
+- v0.13.0：内置 Codex 客户端标识更新到 `0.156.1`，模型目录 query/header 和 Responses request profile 使用一致版本；不再静态兜底模型，保留“上游账号目录返回什么有效 ID 就展示什么”的行为。新增 version-bound、win-x64、self-contained Inno Setup 安装器，用户级安装/卸载注册，同 AppId 可覆盖升级，构建只产出 setup EXE。Release 全量强制重编译 0 错误、3 条既有警告；OAuth 客户端定向测试 15/15 通过；完整测试 308 项中 299 通过、9 项既有成本/配额与沙箱回环失败。payload 685 文件/286.5 MiB，安装器 `artifacts/LLMGateway-Setup-0.13.0.exe` 75.5 MiB，FileVersion `0.13.0.0`，SHA-256 `B221449A836009A96B8C53CAEFBB8B646B9ADE2C197DA6F0C1CF352731318F3D`。NuGet 用户配置受沙箱拒绝，打包复用了已有 win-x64 还原资产；未执行安装器、未安装程序、未用真实 OAuth 账号验收。
+
+- v0.12.12（历史）：按用户要求移除 OAuth 模型目录对 `visibility=hide` 与 `supported_in_api=false` 的过滤；目录中可解析出 ID 的模型均进入网关列表。移除 GPT-6 Sol/Luna 静态补录，避免把账号目录未提供的模型伪装成该 OAuth 账号可用。Release 编译 0 错误、3 条既有警告；自包含包门禁通过（685 文件、3 XBF、5 PRI、运行时文件齐全、FileVersion `0.12.12.0`）。当时未运行测试，未用真实 OAuth 账号复验目录/调用。
 
 - v0.12.11（被 v0.12.12 修订）：曾在 OAuth 目录缺少模型 ID 时补入 GPT-6 Sol/Luna，并过滤上游隐藏/不可用条目；之后收到 ChatGPT OAuth 的 GPT-6 Luna 不支持错误，已按用户要求移除该静态兜底和过滤。`ReasoningEffort.Max`、版本动态读取的发布脚本/门禁及 `0.12.11.0` 发布记录保留为历史。
 

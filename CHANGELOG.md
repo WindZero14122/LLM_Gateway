@@ -2,6 +2,22 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.13.0（GPT-6 OAuth 客户端兼容与版本绑定安装器）
+
+### 变更
+
+- 内置 Codex OAuth 客户端版本/User-Agent 从 `0.153.3` 更新到 `0.156.1`；账号模型目录请求使用匹配版本的 `client_version`、`User-Agent`、`Version`，Responses 请求也发送相同客户端标识。OpenAI 官方 [ChatGPT 与 Codex 更新日志](https://learn.chatgpt.com/docs/changelog) 记载 Codex `0.156.0` 将 GPT-6 Sol/Luna 加入模型目录，`0.156.1` 于 2026-09-23 发布。模型展示仍以账号目录实际返回为准，不硬编码 GPT-6 名称。
+- 新增版本绑定的 win-x64 self-contained Inno Setup 安装包：用户手动选择安装位置、按当前用户安装、注册 Windows“已安装的应用”卸载项；未来同 AppId 的新版本可覆盖更新。
+- 安装器仅捆绑临时目录的发布产物，不扫描开发目录；构建只输出 `artifacts\LLMGateway-Setup-<version>.exe`，不启动或安装软件。`Publish-App.ps1` 保留为兼容入口并转调安装器构建。
+- 发布校验额外验证 .NET self-contained runtime 文件；安装器元数据不再误指向无关的 OpenAI 网站。
+
+### 验证
+
+- Release 全量强制重编译：0 错误、3 条既有警告；OAuth 客户端定向测试 15/15 通过。
+- 全量测试：308 项，299 通过、9 失败；失败为已记录的成本/配额测试基线及沙箱 `HttpListener` 回环权限问题，新增 OAuth 测试通过。
+- self-contained payload 685 个文件（286.5 MiB），XBF/PRI/.NET runtime 门禁通过；Inno Setup 编译得到 `artifacts\LLMGateway-Setup-0.13.0.exe`，FileVersion `0.13.0.0`、75.5 MiB。构建时系统用户 NuGet 配置不可读，使用已还原的 win-x64 资产（`-SkipRestore`）；SHA-256 `B221449A836009A96B8C53CAEFBB8B646B9ADE2C197DA6F0C1CF352731318F3D`。
+- 未执行安装器、未安装/启动程序，也未用真实 OAuth 账号发起请求；GPT-6 目录与真实调用仍待用户手动安装后验收。
+
 ## 0.12.10（进一步收窄左侧导航栏）
 
 ### 变更

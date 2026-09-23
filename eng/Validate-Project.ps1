@@ -36,6 +36,11 @@ if ($PublishDirectory) {
     $pri = @($files | Where-Object Extension -eq '.pri')
     if ($xbf.Count -lt 3) { throw "Publish output contains only $($xbf.Count) XBF files; expected at least 3." }
     if ($pri.Count -lt 1) { throw 'Publish output does not contain a PRI file.' }
+    foreach ($requiredRuntimeFile in @('coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll')) {
+        if ($files.Name -notcontains $requiredRuntimeFile) {
+            throw "Publish output is missing self-contained runtime file $requiredRuntimeFile."
+        }
+    }
     if ($files.Name -contains 'LLMGateway.Server.exe') { throw 'Publish output contains embedded server apphost.' }
     if ($files.Name -contains 'LLMGateway.App.exe') { throw 'Publish output contains legacy app entrypoint.' }
 

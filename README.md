@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.12.3**。
+当前源码版本：**0.13.0**。
 
 ## 核心原则
 
@@ -50,7 +50,7 @@ Authorization: Bearer <local-api-key>
 
 正常使用不需要填写 OAuth 信息。在 WinUI「供应商」页点击右上角「GPT OAuth」，网关会创建或复用一个本机 GPT OAuth 账号供应商，使用内置的 OpenAI/Codex 授权地址、公开 client_id、PKCE、官方 scope 和 Codex Responses 参数打开系统浏览器；登录完成后通过本机 loopback 回调自动换取并 DPAPI 加密保存凭据。点击 OAuth 供应商卡片进入详情页后，可在详情页统一管理模型获取、手动添加、启用/停用、编辑和删除；列表卡片只保留账号状态、登录、账号管理和移除入口。OAuth 不要求填写 Base URL 或 API Key。详情页点击“获取模型”时，网关使用已保存的 OAuth 凭据请求 Codex 模型目录，模型选择后仍按普通供应商模型方式去重保存。账号身份优先从 ID token 解析，不要求额外的 User-info 端点。
 
-OAuth 模型详情页的“测试”和“测试所有模型”现在也可直接使用 Responses 测试链路；基础测试支持文本、流式、reasoning 和工具调用，Responses 没有等价探针的高级项目会明确标记为“未判定”，不会伪装成不支持。OAuth/Responses 参数仍可在「高级 OAuth 覆盖（可选）」中调整；高级对话框默认勾选「使用内置 OpenAI/Codex 参数」，因此旧版本遗留的手填值也不会劫持正常登录。只有主动取消该勾选并保存后，才会启用自定义覆盖。配置保存到 SQLite `app_settings`，网关通过现有 `reload.requested` 信号无重启热更新；`client_secret` 只以当前 Windows 用户 DPAPI 密文保存。应用不会读取浏览器 Cookie、Codex `auth.json` 或其他外部凭据文件；当前版本仍需真实 OpenAI 账号登录和 Responses 额度请求做最终验收。
+OAuth 模型详情页的“测试”和“测试所有模型”现在也可直接使用 Responses 测试链路；基础测试支持文本、流式、reasoning 和工具调用，Responses 没有等价探针的高级项目会明确标记为“未判定”，不会伪装成不支持。内置 Codex 客户端标识更新到 `0.156.1`，模型目录请求的 `client_version`、`User-Agent` 与 Responses 请求的 `Version` 一致；目录仍以账号实际返回的模型为准，不添加静态 GPT-6 模型兜底。OAuth/Responses 参数仍可在「高级 OAuth 覆盖（可选）」中调整；高级对话框默认勾选「使用内置 OpenAI/Codex 参数」，因此旧版本遗留的手填值也不会劫持正常登录。只有主动取消该勾选并保存后，才会启用自定义覆盖。配置保存到 SQLite `app_settings`，网关通过现有 `reload.requested` 信号无重启热更新；`client_secret` 只以当前 Windows 用户 DPAPI 密文保存。应用不会读取浏览器 Cookie、Codex `auth.json` 或其他外部凭据文件；真实账号目录与调用仍须由用户安装后验收。
 
 ## 构建、测试和发布
 
@@ -65,13 +65,13 @@ dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore 
 dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
 ```
 
-可复现的 win-x64 All-in-One 发布：
+可复现的 win-x64 安装包构建（需要安装 Inno Setup，并确保 `ISCC.exe` 可用；本仓库构建脚本也检查 `D:\Inno Setup\ISCC.exe`）：
 
 ```powershell
 pwsh -File eng/Publish-App.ps1
 ```
 
-脚本会固定 self-contained、`PublishTrimmed=false`、非 MSIX 和 `EnableMsixTooling=false`，并检查版本、XBF/PRI、旧入口和嵌套构建产物。发布完成后应启动发布目录中的 `LLMGateway.exe`；不要直接双击 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会弹出运行时缺失提示。为避免误删源码或其他数据，`-Output` 只接受仓库 `artifacts` 下的子目录。
+脚本在系统临时目录发布 self-contained 应用并检查版本、XBF/PRI 和 .NET Runtime 文件，再输出 `artifacts\LLMGateway-Setup-0.13.0.exe`。安装包按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `artifacts` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
 
 ## 数据与安全边界
 

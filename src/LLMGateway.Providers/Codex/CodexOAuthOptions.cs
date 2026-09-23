@@ -11,8 +11,11 @@ public static class CodexOAuthDefaults
     public const string ClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
     public const string Scope = "openid profile email offline_access api.connectors.read api.connectors.invoke";
     public const string Originator = "codex_cli_rs";
-    public const string UserAgent = "codex_cli_rs/0.153.3";
-    public const string ClientVersion = "0.153.3";
+    // Keep the built-in catalog/Responses profile aligned with the current
+    // Codex client family; the account-scoped catalog uses this value to
+    // determine which models are exposed to the logged-in account.
+    public const string ClientVersion = "0.156.1";
+    public const string UserAgent = "codex_cli_rs/" + ClientVersion;
     public const string ResponsesBeta = "responses=experimental";
     public const string ProtocolProfileId = "codex-account-v1";
     // These loopback values are part of the Codex OAuth client's registered redirect allow-list.
