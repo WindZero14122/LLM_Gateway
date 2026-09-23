@@ -2,6 +2,22 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.14.0（OAuth 模型 Fast tier 开关）
+
+### 变更
+
+- OAuth 供应商详情页的每个模型卡片底部新增“1.5x”开关，默认关闭并按供应商模型单独保存在 SQLite；仅 OAuth 卡片显示。
+- 开启后 Chat Completions→Responses、原生 Responses 和 OAuth 模型测试请求均将 `service_tier` 覆盖为 `fast`；关闭时不改调用方原有显式 tier。API Key 供应商不受影响。
+- UI 提示实际速度、可用性和额度倍率由模型及账号决定；“1.5x”是控制项标签，不对每个 GPT-6 模型作速度/计费倍率保证。
+- 新增 `provider_models.UseFastMode` EF migration，默认值为 false，现存模型保持原行为。产品版本升至 `0.14.0`。
+
+### 验证
+
+- Release 强制全量重编译：0 错误、3 条既有警告。
+- 定向回归 18/18 通过；全量 312 项，303 通过、9 项失败，失败与已记录的配额/成本测试及本机 HttpListener 回环基线一致。
+- self-contained 发布通过 XBF/PRI/.NET Runtime 与版本门禁；生成 `artifacts\LLMGateway-Setup-0.14.0.exe`，FileVersion `0.14.0.0`，75.6 MiB，SHA-256 `E5F7BDCF5AFE44092B18362F07674B75049138288BE10E4136B1648ECE380AB7`。使用已还原 win-x64 资产（`-SkipRestore`）。
+- 未运行安装器、未安装/启动程序，也未用真实 OAuth 账号验收。桌面盘点发现已有 Gateway 实例运行，因此没有启动开发版进行实时截图验收。
+
 ## 0.13.0（GPT-6 OAuth 客户端兼容与版本绑定安装器）
 
 ### 变更

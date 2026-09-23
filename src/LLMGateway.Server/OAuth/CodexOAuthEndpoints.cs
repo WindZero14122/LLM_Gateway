@@ -526,7 +526,8 @@ public static class CodexOAuthEndpoints
             storedModel.ProviderId,
             storedModel.UpstreamModelId,
             isEnabled: storedModel.Enabled,
-            displayName: storedModel.DisplayName);
+            displayName: storedModel.DisplayName,
+            useFastMode: storedModel.UseFastMode);
 
         try
         {

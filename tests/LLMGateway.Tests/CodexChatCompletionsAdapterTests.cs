@@ -69,6 +69,26 @@ public sealed class CodexChatCompletionsAdapterTests
         Assert.True(result.TimeToFirstMeaningfulOutputMilliseconds is not null);
     }
 
+    [Fact]
+    public async Task Fast_mode_overrides_client_service_tier_for_oauth_model()
+    {
+        var executor = new FakeExecutor(_ => "{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}");
+        var adapter = CreateAdapter(executor);
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+
+        await adapter.ExecuteAsync(
+            context,
+            provider,
+            "{\"model\":\"public-model\",\"service_tier\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}",
+            "gpt-upstream",
+            streaming: false,
+            useFastMode: true);
+
+        using var upstream = JsonDocument.Parse(executor.Payloads.Single());
+        Assert.Equal("fast", upstream.RootElement.GetProperty("service_tier").GetString());
+    }
+
     private static CodexChatCompletionsAdapter CreateAdapter(FakeExecutor executor)
     {
         var repository = new FakeCredentialRepository();

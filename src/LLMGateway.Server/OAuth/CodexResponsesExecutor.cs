@@ -14,6 +14,20 @@ public interface ICodexResponsesExecutor
         string rawJson,
         bool streaming,
         CancellationToken cancellationToken = default);
+
+    Task<UpstreamResponse> ExecuteAsync(
+        Provider provider,
+        string accountId,
+        string rawJson,
+        bool streaming,
+        bool useFastMode,
+        CancellationToken cancellationToken = default)
+        => ExecuteAsync(
+            provider,
+            accountId,
+            CodexFastModeRequest.Apply(rawJson, useFastMode),
+            streaming,
+            cancellationToken);
 }
 
 public sealed class CodexResponsesExecutor : ICodexResponsesExecutor

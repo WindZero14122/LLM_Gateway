@@ -450,6 +450,10 @@
                                                                 <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" />
                                                                 <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" Padding="8,4" FontSize="12" />
                                                             </StackPanel>
+                                                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0" Visibility="{x:Bind FastModeVisibility}">
+                                                                <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast tier；实际速度与额度倍率视模型和账号可用性而定。" />
+                                                                <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" />
+                                                            </StackPanel>
                                                         </StackPanel>
                                                         <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" />
                                                     </Grid>

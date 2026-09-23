@@ -2,11 +2,13 @@
 
 更新时间：2026-09-23
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.13.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.14.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.13.0 源码主线）
+## 当前交付状态（v0.14.0 源码主线）
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
+
+- v0.14.0：OAuth 模型详情卡片新增“1.5x”Fast tier 开关，按模型持久化，默认关闭；启用后 Chat→Responses、原生 Responses 和 OAuth 模型测试请求使用 `service_tier=fast`，未启用时保留请求方原 tier。数据库迁移新增 `provider_models.UseFastMode`（默认 false）。Release 强制全量重编译 0 错误、3 条既有警告；定向回归 18/18；全量 312 项 = 303 通过、9 项已知配额/成本与回环环境失败。安装包 `artifacts/LLMGateway-Setup-0.14.0.exe`（75.6 MiB，FileVersion `0.14.0.0`，SHA-256 `E5F7BDCF5AFE44092B18362F07674B75049138288BE10E4136B1648ECE380AB7`），self-contained/版本/XBF/PRI/.NET Runtime 门禁通过。安装器未运行；已有用户实例运行，未启动开发版或真实 OAuth 请求。
 
 - v0.13.0：内置 Codex 客户端标识更新到 `0.156.1`，模型目录 query/header 和 Responses request profile 使用一致版本；不再静态兜底模型，保留“上游账号目录返回什么有效 ID 就展示什么”的行为。新增 version-bound、win-x64、self-contained Inno Setup 安装器，用户级安装/卸载注册，同 AppId 可覆盖升级，构建只产出 setup EXE。Release 全量强制重编译 0 错误、3 条既有警告；OAuth 客户端定向测试 15/15 通过；完整测试 308 项中 299 通过、9 项既有成本/配额与沙箱回环失败。payload 685 文件/286.5 MiB，安装器 `artifacts/LLMGateway-Setup-0.13.0.exe` 75.5 MiB，FileVersion `0.13.0.0`，SHA-256 `B221449A836009A96B8C53CAEFBB8B646B9ADE2C197DA6F0C1CF352731318F3D`。NuGet 用户配置受沙箱拒绝，打包复用了已有 win-x64 还原资产；未执行安装器、未安装程序、未用真实 OAuth 账号验收。
 

@@ -15,11 +15,13 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.13.0，源码主线）
+## 当前状态（v0.14.0，源码主线）
 
-- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.13.0`。后续分支状态以 `git branch --show-current` 为准。
+- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.14.0`。后续分支状态以 `git branch --show-current` 为准。
 - 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
+- v0.14.0 在 OAuth 模型卡片提供按模型保存的“1.5x”开关；启用时 Codex OAuth Requests 使用 `service_tier=fast`，关闭时保留调用方值。`provider_models.UseFastMode` 默认 false；仅 Codex OAuth 的 Chat→Responses、Responses 与模型测试路径读取此设置，API Key 路径不读。
+- v0.14.0 验证：Release 强制重编译 0 错误、3 条既有警告；定向回归 18/18；全量 312 项 = 303 通过、9 项既有成本/配额/沙箱回环失败。self-contained 安装器 `artifacts/LLMGateway-Setup-0.14.0.exe` 75.6 MiB，FileVersion `0.14.0.0`，SHA-256 `E5F7BDCF5AFE44092B18362F07674B75049138288BE10E4136B1648ECE380AB7`；发布门禁通过。未运行安装器或真实 OAuth；本机已有实例运行，未启动开发版进行截图验收。
 - v0.13.0 更新内置 Codex OAuth 客户端标识至 `0.156.1`（Catalog `client_version`/`User-Agent`/`Version` 与 Responses `User-Agent`/`Version` 同步）；OAuth 模型列表继续展示账号目录返回的全部有效 ID，不静态伪造模型。
 - v0.13.0 的交付目标是版本绑定的 Inno Setup 管理安装包 `artifacts/LLMGateway-Setup-<version>.exe`，用户手动运行/选择路径；构建期间仅在系统临时目录生成发布负载，不识别开发目录，不安装或启动应用。需要 Inno Setup `ISCC.exe`。
 - v0.13.0 验证：Release 强制重编译 0 错误、3 条既有警告；OAuth 客户端定向测试 15/15 通过；全量 308 项 = 299 通过、9 项既有成本/配额/沙箱回环失败。安装器 FileVersion `0.13.0.0`、75.5 MiB、SHA-256 `B221449A836009A96B8C53CAEFBB8B646B9ADE2C197DA6F0C1CF352731318F3D`。未运行真实 OAuth 请求或安装器。
@@ -34,7 +36,7 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - v0.12.12 移除 OAuth 模型目录的隐藏/不支持过滤与 GPT-6 Sol/Luna 静态兜底：目录返回的所有有效模型 ID 均展示；Release 编译 0 错误、3 条既有警告，自包含包门禁通过（685 文件、3 XBF、5 PRI、运行时文件齐全，FileVersion 0.12.12.0）；单元测试未运行。
 - v0.12.10 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；版本门禁通过。
 - v0.12.9 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；自包含发布包门禁通过。
-- 当前完整测试结果应以本轮命令输出为准：**307 项，298 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；OAuth 额度端点、套餐推算和快照相关定向测试 **18/18 通过**，不能只用通过总数判断回归。
+- 当前完整测试结果应以本轮命令输出为准：**312 项，303 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；v0.14.0 Fast tier、SQLite 配置、OAuth 测试请求相关定向回归 **18/18 通过**，不能只用通过总数判断回归。
 
 ## 命令速查（全部在 `E:\07Code\LLM gateway`）
 

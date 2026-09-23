@@ -32,7 +32,8 @@ public sealed class CodexChatCompletionsAdapter(
         string rawJson,
         string upstreamModelId,
         bool streaming,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool useFastMode = false)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(provider);
@@ -51,6 +52,7 @@ public sealed class CodexChatCompletionsAdapter(
             accountId,
             responsesJson,
             streaming,
+            useFastMode,
             cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)

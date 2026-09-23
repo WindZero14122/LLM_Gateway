@@ -88,7 +88,8 @@ public sealed class GatewayRuntimeConfiguration(
                     GatewayConfigurationJson.DeserializeReasoningEfforts(stored.ReasoningEffortsJson),
                     reasoningHandling,
                     defaultEffort,
-                    stored.Protocol));
+                    stored.Protocol,
+                    stored.UseFastMode));
             }
             catch (Exception exception) when (exception is ArgumentException or InvalidDataException)
             {

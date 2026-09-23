@@ -1184,7 +1184,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             ProviderModels.Add(new ProviderModelCard(
                 providerModel,
-                namesByProviderId.GetValueOrDefault(providerModel.ProviderId, "已删除的供应商")));
+                namesByProviderId.GetValueOrDefault(providerModel.ProviderId, "已删除的供应商"),
+                snapshot.Providers.FirstOrDefault(provider => provider.Id == providerModel.ProviderId)?.Kind == ProviderKind.CodexOAuth));
         }
     }
 
@@ -4475,10 +4476,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
     private async void ProviderModelEdit_Click(object sender, RoutedEventArgs e)
     {
-        if (((Button)sender).Tag is not StoredProviderModel model)
+        if (((Button)sender).Tag is not StoredProviderModel taggedModel)
         {
             return;
         }
+
+        var model = GetLatestProviderModel(taggedModel);
 
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
         var displayNameBox = new TextBox { Text = model.DisplayName, Header = "显示名称" };
@@ -4606,16 +4609,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        var enabledAtEvent = toggle.IsOn;
         // 延迟到下一帧再处理（v0.8.5）：同供应商开关——容器回收/重建时 Tag 可能
         // 尚未切换到新数据源；ReferenceEquals 失败（绑定切换）跳过写库。
         DispatcherQueue.TryEnqueue(async () =>
         {
-            if (toggle.Tag is not StoredProviderModel model || !ReferenceEquals(model, modelAtEvent))
+            if (toggle.Tag is not StoredProviderModel taggedModel || !ReferenceEquals(taggedModel, modelAtEvent))
             {
                 return;
             }
 
+            var model = GetLatestProviderModel(taggedModel);
             var enabled = toggle.IsOn;
             // 幂等保护：状态未变（初始化/容器回收绑定）跳过写库。
             if (model.Enabled == enabled)
@@ -4628,19 +4631,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 // 同供应商开关：只写库 + 同步快照 + 更新卡片视觉 + 热重载信号，
                 // 不在 Toggled 处理期间全量重建集合。
-                await _repository.UpsertProviderModelAsync(model with { Enabled = enabled });
+                var updatedModel = model with { Enabled = enabled };
+                await _repository.UpsertProviderModelAsync(updatedModel);
                 if (_snapshot is not null)
                 {
                     _snapshot = _snapshot with
                     {
                         ProviderModels = _snapshot.ProviderModels
-                            .Select(item => item.Id == model.Id ? item with { Enabled = enabled } : item)
+                            .Select(item => item.Id == model.Id ? updatedModel : item)
                             .ToArray()
                     };
                     EnabledModelCountText.Text = _snapshot.ProviderModels.Count(static item => item.Enabled).ToString();
                 }
 
                 ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyEnabled(enabled);
+                toggle.Tag = updatedModel;
                 RequestGatewayReload();
             }
             catch (Exception exception)
@@ -4654,12 +4659,67 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         });
     }
 
-    private async void ProviderModelDelete_Click(object sender, RoutedEventArgs e)
+    private void ProviderModelFastModeToggleSwitch_Toggled(object sender, RoutedEventArgs e)
     {
-        if (((Button)sender).Tag is not StoredProviderModel model)
+        if (sender is not ToggleSwitch toggle || toggle.Tag is not StoredProviderModel modelAtEvent)
         {
             return;
         }
+
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (toggle.Tag is not StoredProviderModel taggedModel || !ReferenceEquals(taggedModel, modelAtEvent))
+            {
+                return;
+            }
+
+            var model = GetLatestProviderModel(taggedModel);
+            var enabled = toggle.IsOn;
+            if (model.UseFastMode == enabled)
+            {
+                ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyUseFastMode(enabled);
+                return;
+            }
+
+            try
+            {
+                var updatedModel = model with { UseFastMode = enabled };
+                await _repository.UpsertProviderModelAsync(updatedModel);
+                if (_snapshot is not null)
+                {
+                    _snapshot = _snapshot with
+                    {
+                        ProviderModels = _snapshot.ProviderModels
+                            .Select(item => item.Id == model.Id ? updatedModel : item)
+                            .ToArray()
+                    };
+                }
+
+                ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyUseFastMode(enabled);
+                toggle.Tag = updatedModel;
+                RequestGatewayReload();
+            }
+            catch (Exception exception)
+            {
+                toggle.Tag = null;
+                toggle.IsOn = !enabled;
+                toggle.Tag = model;
+                await ShowMessageAsync("未能更新模型加速状态", "1.5x 设置未保存，请重试。", exception);
+            }
+        });
+    }
+
+    private StoredProviderModel GetLatestProviderModel(StoredProviderModel model)
+        => _snapshot?.ProviderModels.FirstOrDefault(item => item.Id == model.Id) ?? model;
+
+    private async void ProviderModelDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not StoredProviderModel taggedModel)
+        {
+            return;
+        }
+
+        var model = GetLatestProviderModel(taggedModel);
 
         try
         {
@@ -4679,10 +4739,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async void ProviderModelTest_Click(object sender, RoutedEventArgs e)
     {
-        if (((Button)sender).Tag is not StoredProviderModel model)
+        if (((Button)sender).Tag is not StoredProviderModel taggedModel)
         {
             return;
         }
+
+        var model = GetLatestProviderModel(taggedModel);
 
         var button = (Button)sender;
         button.IsEnabled = false;
@@ -6665,7 +6727,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson),
             policy,
             defaultEffort,
-            model.Protocol);
+            model.Protocol,
+            model.UseFastMode);
     }
 
     private static string StatusText(TestStatus status)
@@ -6957,15 +7020,21 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyChanged
 {
     private readonly string _providerName;
+    private readonly bool _isOAuth;
     private StoredProviderModel _source;
 
-    public ProviderModelCard(StoredProviderModel source, string providerName)
+    public ProviderModelCard(StoredProviderModel source, string providerName, bool isOAuth)
     {
         _source = source;
         _providerName = providerName;
+        _isOAuth = isOAuth;
     }
 
     public StoredProviderModel Source => _source;
+    public Microsoft.UI.Xaml.Visibility FastModeVisibility => _isOAuth
+        ? Microsoft.UI.Xaml.Visibility.Visible
+        : Microsoft.UI.Xaml.Visibility.Collapsed;
+    public bool UseFastMode => _source.UseFastMode;
     public string DisplayName => _source.DisplayName;
     public string PublicModelId => "〔" + (string.IsNullOrWhiteSpace(_source.PublicModelId) ? _source.UpstreamModelId : _source.PublicModelId) + "〕";
     public string DetailText => _providerName + " · " + _source.UpstreamModelId;
@@ -7017,6 +7086,13 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateBrush)));
+    }
+
+    public void ApplyUseFastMode(bool enabled)
+    {
+        _source = _source with { UseFastMode = enabled };
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Source)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(UseFastMode)));
     }
 }
 

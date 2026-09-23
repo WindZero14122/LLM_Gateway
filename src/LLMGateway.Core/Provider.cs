@@ -124,6 +124,9 @@ public sealed record ProviderModel
     /// <summary>Optional protocol override for this model; null inherits the provider protocol.</summary>
     public UpstreamProtocol? ProtocolOverride { get; }
 
+    /// <summary>Requests the OpenAI fast service tier when this model is sent through Codex OAuth.</summary>
+    public bool UseFastMode { get; }
+
     public ProviderModel(
         string id,
         string providerId,
@@ -136,7 +139,8 @@ public sealed record ProviderModel
         IReadOnlyList<ReasoningEffort>? reasoningEfforts = null,
         ReasoningHandlingPolicy reasoningHandling = ReasoningHandlingPolicy.Passthrough,
         ReasoningEffort? defaultReasoningEffort = null,
-        UpstreamProtocol? protocolOverride = null)
+        UpstreamProtocol? protocolOverride = null,
+        bool useFastMode = false)
     {
         Id = DomainGuard.Required(id, nameof(id));
         ProviderId = DomainGuard.Required(providerId, nameof(providerId));
@@ -150,6 +154,7 @@ public sealed record ProviderModel
         ReasoningHandling = reasoningHandling;
         DefaultReasoningEffort = defaultReasoningEffort;
         ProtocolOverride = protocolOverride;
+        UseFastMode = useFastMode;
     }
 
     public ProviderModel(

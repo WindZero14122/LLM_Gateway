@@ -21,7 +21,8 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         await repository.UpsertProviderAsync(new StoredProvider("fast", "Fast Provider", "https://fast.example/v1", "dpapi:v1:fast", true, 10));
         await repository.UpsertProviderModelAsync(new StoredProviderModel(
             "fast-model", "fast", "upstream-fast", "Fast model",
-            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Streaming)), true, 0));
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Streaming)), true, 0,
+            UseFastMode: true));
 
         var race = new RaceModelConfig(new RaceModelMember("fast-model", priority: 0));
         await repository.UpsertExposedModelAsync(new StoredExposedModel(
@@ -41,6 +42,7 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         Assert.Equal("dpapi:v1:c2stbG9jYWwtdGVzdA==", snapshot.LocalApiKeys.Single().ProtectedRawKey);
         Assert.Equal(CapabilityState.Supported,
             GatewayConfigurationJson.DeserializeCapabilities(snapshot.ProviderModels.Single().CapabilitiesJson).GetState(Capability.Streaming));
+        Assert.True(snapshot.ProviderModels.Single().UseFastMode);
         Assert.Equal("fast-model", Assert.Single(GatewayConfigurationJson.DeserializeRace(snapshot.ExposedModels.Single().RaceConfigJson!).Members).ProviderModelId);
 
         await repository.RecordLocalApiKeyUseAsync("key-1", DateTime.UtcNow);
@@ -110,6 +112,7 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         Assert.Equal(2, pool.Members.Count);
         Assert.True(pool.AllowUnknownCapabilities);
         Assert.False(pool.Members.First(member => member.ProviderModelId == "m2").IsEnabled);
+        Assert.False(snapshot.ProviderModels.Single(model => model.Id == "m2").UseFastMode);
         Assert.Equal("pool-1", Assert.Single(snapshot.ExposedModels).RacePoolId);
     }
 

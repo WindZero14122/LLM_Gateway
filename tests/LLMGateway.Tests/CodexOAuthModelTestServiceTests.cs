@@ -33,7 +33,7 @@ public sealed class CodexOAuthModelTestServiceTests
         });
         var service = new CodexOAuthModelTestService(executor, new TestConcurrencyGate());
         var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
-        var model = new ProviderModel("model", provider.Id, "gpt-test");
+        var model = new ProviderModel("model", provider.Id, "gpt-test", useFastMode: true);
 
         var results = await service.RunAsync(
             provider,
@@ -49,6 +49,7 @@ public sealed class CodexOAuthModelTestServiceTests
         Assert.All(executor.Payloads, payload => Assert.Contains("\"type\":\"input_text\"", payload, StringComparison.Ordinal));
         Assert.All(executor.Payloads, payload => Assert.Contains("\"store\":false", payload, StringComparison.Ordinal));
         Assert.All(executor.Payloads, payload => Assert.Contains("\"stream\":true", payload, StringComparison.Ordinal));
+        Assert.All(executor.Payloads, payload => Assert.Contains("\"service_tier\":\"fast\"", payload, StringComparison.Ordinal));
         Assert.All(executor.Payloads, payload => Assert.DoesNotContain("max_output_tokens", payload, StringComparison.Ordinal));
         Assert.Contains(executor.Payloads, payload => payload.Contains("\"input\"", StringComparison.Ordinal));
         Assert.DoesNotContain(executor.Payloads, payload => payload.Contains("\"messages\"", StringComparison.Ordinal));

@@ -51,7 +51,7 @@ public static class ResponsesEndpoint
         IUsageLedger usageLedger,
         ILoggerFactory loggerFactory,
         ResponsesChatCompletionsAdapter responsesChatCompletionsAdapter,
-        CodexResponsesExecutor codexResponsesExecutor,
+        ICodexResponsesExecutor codexResponsesExecutor,
         CodexAccountResolver codexAccountResolver)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -191,7 +191,7 @@ public static class ResponsesEndpoint
         {
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, requestWasStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture).ConfigureAwait(false);
+                await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, requestWasStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture, providerModel.UseFastMode).ConfigureAwait(false);
             }
             else if (upstreamProtocol == UpstreamProtocol.ChatCompletions)
             {
@@ -347,11 +347,12 @@ public static class ResponsesEndpoint
         string accountId,
         string upstreamJson,
         bool streaming,
-        CodexResponsesExecutor executor,
+        ICodexResponsesExecutor executor,
         CancellationToken cancellationToken,
-        UsageCapture usageCapture)
+        UsageCapture usageCapture,
+        bool useFastMode)
     {
-        await using var response = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, cancellationToken).ConfigureAwait(false);
+        await using var response = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode, cancellationToken).ConfigureAwait(false);
         context.Response.StatusCode = response.StatusCode;
         foreach (var header in response.Message.Headers)
         {

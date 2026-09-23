@@ -52,6 +52,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.ReasoningEffortsJson).HasMaxLength(1024);
             entity.Property(row => row.ReasoningHandlingJson).HasMaxLength(1024);
             entity.Property(row => row.Protocol).HasConversion<string>().HasMaxLength(64);
+            entity.Property(row => row.UseFastMode).IsRequired();
             entity.HasIndex(row => new { row.ProviderId, row.SortOrder });
             entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -255,6 +256,7 @@ public sealed class ProviderModelRow
     public string? ReasoningEffortsJson { get; set; }
     public string? ReasoningHandlingJson { get; set; }
     public UpstreamProtocol? Protocol { get; set; }
+    public bool UseFastMode { get; set; }
     public bool Enabled { get; set; } = true;
     public int SortOrder { get; set; }
     public DateTime CreatedAtUtc { get; set; }

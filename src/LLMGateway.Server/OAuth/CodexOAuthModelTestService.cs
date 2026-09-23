@@ -96,7 +96,7 @@ public sealed class CodexOAuthModelTestService(
                 model.UpstreamModelId,
                 "请只回答一个数字：1+1 等于几？",
                 stream: true);
-            var response = await SendAsync(provider, accountId, payload, streaming: true, cancellationToken).ConfigureAwait(false);
+            var response = await SendAsync(provider, accountId, payload, streaming: true, model.UseFastMode, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Failed(
@@ -138,7 +138,7 @@ public sealed class CodexOAuthModelTestService(
                 model.UpstreamModelId,
                 "请只回答一个数字：2+2 等于几？",
                 stream: true);
-            var response = await SendAsync(provider, accountId, payload, streaming: true, cancellationToken).ConfigureAwait(false);
+            var response = await SendAsync(provider, accountId, payload, streaming: true, model.UseFastMode, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Failed(
@@ -184,7 +184,7 @@ public sealed class CodexOAuthModelTestService(
                 text = new { format = new { type = "text" } },
                 reasoning = new { effort = "low" }
             });
-            var response = await SendAsync(provider, accountId, payload, streaming: true, cancellationToken).ConfigureAwait(false);
+            var response = await SendAsync(provider, accountId, payload, streaming: true, model.UseFastMode, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Inconclusive(
@@ -248,7 +248,7 @@ public sealed class CodexOAuthModelTestService(
                     }
                 }
             });
-            var response = await SendAsync(provider, accountId, payload, streaming: true, cancellationToken).ConfigureAwait(false);
+            var response = await SendAsync(provider, accountId, payload, streaming: true, model.UseFastMode, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Inconclusive(
@@ -281,6 +281,7 @@ public sealed class CodexOAuthModelTestService(
         string accountId,
         string payload,
         bool streaming,
+        bool useFastMode,
         CancellationToken cancellationToken)
     {
         var timeoutSeconds = provider.TimeoutSeconds;
@@ -298,6 +299,7 @@ public sealed class CodexOAuthModelTestService(
             accountId,
             payload,
             streaming,
+            useFastMode,
             requestCancellationToken).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(requestCancellationToken).ConfigureAwait(false);
         return new ProbeResponse(response.StatusCode, body);
