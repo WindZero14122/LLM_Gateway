@@ -15,9 +15,9 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.12.11，源码主线）
+## 当前状态（v0.12.12，源码主线）
 
-- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.12.11`。后续分支状态以 `git branch --show-current` 为准。
+- 当前开发分支：`codex/llm-gateway-v0.10.8`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.12.12`。后续分支状态以 `git branch --show-current` 为准。
 - 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
 - v0.12.4 新增 OpenAI OAuth 账号实时额度读取：通过受保护的 `/admin/oauth/codex/usage` 获取 5 小时/周窗口、重置时间、Credits 与计划信息，并在供应商详情页“限额参考”中独立展示；失败不会影响网关路由或模型调用。
@@ -28,6 +28,7 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - v0.12.9 将 OAuth 倒计时向下显示到分钟（例如“2小时30分”），并把左侧 NavigationView 展开宽度从 220 DIU 缩小到 190 DIU。
 - v0.12.10 将左侧 NavigationView 展开宽度进一步缩小到 170 DIU。
 - v0.12.11 在 Codex OAuth 账号模型目录未提及新发布模型时补入 GPT-6 Sol/Luna；账号目录明确隐藏或标记 API 不支持时仍遵从该结果。新增独立 `max` 思考强度，避免与 `xhigh` 混淆。Release 全量编译 0 错误、3 条既有警告；自包含包门禁通过（685 文件、3 XBF、5 PRI、运行时文件齐全，FileVersion 0.12.11.0）；本轮未运行测试。
+- v0.12.12 移除 OAuth 模型目录的隐藏/不支持过滤与 GPT-6 Sol/Luna 静态兜底：目录返回的所有有效模型 ID 均展示；Release 编译 0 错误、3 条既有警告，自包含包门禁通过（685 文件、3 XBF、5 PRI、运行时文件齐全，FileVersion 0.12.12.0）；单元测试未运行。
 - v0.12.10 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；版本门禁通过。
 - v0.12.9 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；自包含发布包门禁通过。
 - 当前完整测试结果应以本轮命令输出为准：**307 项，298 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；OAuth 额度端点、套餐推算和快照相关定向测试 **18/18 通过**，不能只用通过总数判断回归。

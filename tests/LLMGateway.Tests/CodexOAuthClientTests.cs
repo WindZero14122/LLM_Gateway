@@ -98,7 +98,7 @@ public sealed class CodexOAuthClientTests
     }
 
     [Fact]
-    public async Task Discover_models_uses_codex_catalog_endpoint_and_filters_unavailable_models()
+    public async Task Discover_models_uses_codex_catalog_endpoint_and_keeps_all_catalog_entries()
     {
         HttpRequestMessage? captured = null;
         var handler = new StubHandler(request =>
@@ -151,12 +151,14 @@ public sealed class CodexOAuthClientTests
             "access-token",
             new Dictionary<string, string> { ["chatgptAccountId"] = "chatgpt-account" }));
 
-        Assert.Single(models);
+        Assert.Equal(3, models.Count);
         Assert.Equal("gpt-codex", models[0].UpstreamModelId);
         Assert.Equal("GPT Codex", models[0].DisplayName);
         Assert.Equal(CapabilityState.Supported, models[0].Capabilities[Capability.Reasoning]);
         Assert.Contains(ReasoningEffort.Low, models[0].ReasoningEfforts!);
         Assert.Contains(ReasoningEffort.High, models[0].ReasoningEfforts!);
+        Assert.Contains(models, model => model.UpstreamModelId == "hidden-model");
+        Assert.Contains(models, model => model.UpstreamModelId == "private-model");
         Assert.NotNull(captured);
         Assert.Equal("/backend-api/codex/models", captured!.RequestUri!.AbsolutePath);
         Assert.Contains("client_version=0.153.3", captured.RequestUri.Query, StringComparison.Ordinal);

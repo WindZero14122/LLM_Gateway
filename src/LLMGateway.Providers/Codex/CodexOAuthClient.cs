@@ -21,12 +21,6 @@ public sealed record CodexDeviceCodeAuthorization(
 /// <summary>Codex OAuth authorization-code exchange and identity client.</summary>
 public sealed class CodexOAuthClient
 {
-    private static readonly DiscoveredOAuthModel[] RecentlyReleasedCodexModels =
-    [
-        CreateKnownCodexModel("gpt-6-sol", "GPT-6 Sol"),
-        CreateKnownCodexModel("gpt-6-luna", "GPT-6 Luna")
-    ];
-
     private readonly HttpClient _httpClient;
     private readonly ICodexConfigurationAccessor _configuration;
 
@@ -615,7 +609,6 @@ public sealed class CodexOAuthClient
             }
 
             var discovered = new List<DiscoveredOAuthModel>();
-            var declaredModelIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var model in modelsElement.EnumerateArray())
             {
                 if (model.ValueKind != JsonValueKind.Object)
@@ -629,18 +622,15 @@ public sealed class CodexOAuthClient
                     continue;
                 }
 
-                declaredModelIds.Add(modelId);
                 var visibility = GetStringAny(model, "visibility", "model_visibility");
-                if (string.Equals(visibility, "hide", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (model.TryGetProperty("supported_in_api", out var supportedInApi) &&
-                    supportedInApi.ValueKind == JsonValueKind.False)
-                {
-                    continue;
-                }
+                bool? supportedInApi = model.TryGetProperty("supported_in_api", out var supportedInApiElement)
+                    ? supportedInApiElement.ValueKind switch
+                    {
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        _ => null
+                    }
+                    : null;
 
                 var reasoningEfforts = ParseReasoningEfforts(model);
                 var capabilities = reasoningEfforts is { Count: > 0 }
@@ -651,15 +641,10 @@ public sealed class CodexOAuthClient
                 {
                     source = "codex_models",
                     visibility,
-                    supportedInApi = true
+                    supportedInApi
                 });
                 discovered.Add(new DiscoveredOAuthModel(modelId, displayName, capabilities, reasoningEfforts, metadata));
             }
-
-            // The account-scoped Codex catalog can lag behind a newly released
-            // model. Add only IDs the catalog has not mentioned; explicit hide
-            // or unsupported entries remain authoritative for that account.
-            discovered.AddRange(RecentlyReleasedCodexModels.Where(model => !declaredModelIds.Contains(model.UpstreamModelId)));
 
             return discovered
                 .GroupBy(model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase)
@@ -709,29 +694,6 @@ public sealed class CodexOAuthClient
             "max" => ReasoningEffort.Max,
             _ => null
         };
-
-    private static DiscoveredOAuthModel CreateKnownCodexModel(string modelId, string displayName)
-    {
-        var reasoningEfforts = Array.AsReadOnly(new[]
-        {
-            ReasoningEffort.None,
-            ReasoningEffort.Low,
-            ReasoningEffort.Medium,
-            ReasoningEffort.High,
-            ReasoningEffort.XHigh,
-            ReasoningEffort.Max
-        });
-        var capabilities = CapabilityProfile.FromSupported(
-            Capability.TextGeneration,
-            Capability.Streaming,
-            Capability.Reasoning);
-        var metadata = JsonSerializer.Serialize(new
-        {
-            source = "codex_models_release_fallback",
-            supportedInApi = true
-        });
-        return new DiscoveredOAuthModel(modelId, displayName, capabilities, reasoningEfforts, metadata);
-    }
 
     private static string? TryGetChatGptAccountId(IReadOnlyDictionary<string, string>? metadata)
     {
