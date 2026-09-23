@@ -34,6 +34,7 @@ public sealed class TrayIcon : IDisposable
     private const uint CmdOpen = 1;
     private const uint CmdToggleGateway = 2;
     private const uint CmdExit = 3;
+    private const uint CmdOpenInspiration = 4;
 
     private readonly IntPtr _hWnd;
     private readonly GCHandle _ownerHandle;
@@ -42,7 +43,7 @@ public sealed class TrayIcon : IDisposable
     private bool _disposed;
     private long _lastOpenTick;
 
-    public TrayIcon(IntPtr windowHandle, IntPtr icon, string tooltip, Action onOpen, Action onExit, Func<bool> isGatewayRunning, Func<Task> startGateway, Func<Task> stopGateway, Func<bool> hideWindow)
+    public TrayIcon(IntPtr windowHandle, IntPtr icon, string tooltip, Action onOpen, Action onInspiration, Action onExit, Func<bool> isGatewayRunning, Func<Task> startGateway, Func<Task> stopGateway, Func<bool> hideWindow)
     {
         _hWnd = windowHandle;
         _data = new NotifyIconData
@@ -56,7 +57,7 @@ public sealed class TrayIcon : IDisposable
             szTip = tooltip
         };
 
-        var callbacks = new TrayCallbacks(onOpen, onExit, isGatewayRunning, startGateway, stopGateway, hideWindow);
+        var callbacks = new TrayCallbacks(onOpen, onInspiration, onExit, isGatewayRunning, startGateway, stopGateway, hideWindow);
         _ownerHandle = GCHandle.Alloc(callbacks, GCHandleType.Normal);
         _subclassDelegate = TrayWndProc;
         if (!SetWindowSubclass(windowHandle, Marshal.GetFunctionPointerForDelegate(_subclassDelegate), new UIntPtr(1), (UIntPtr)GCHandle.ToIntPtr(_ownerHandle)))
@@ -184,6 +185,7 @@ public sealed class TrayIcon : IDisposable
             // 精简菜单：打开 / 启动·停止（按当前状态动态显示）/ 退出。
             // 状态文本已从菜单移除——托盘 tooltip 已实时反映 Gateway 状态。
             AppendMenu(menu, MfString, CmdOpen, "打开");
+            AppendMenu(menu, MfString, CmdOpenInspiration, "灵感侧栏");
             AppendMenu(menu, MfString, CmdToggleGateway, callbacks.IsGatewayRunning() ? "停止 Gateway" : "启动 Gateway");
             AppendMenu(menu, MfSeparator, 0, string.Empty);
             AppendMenu(menu, MfString, CmdExit, "退出");
@@ -196,6 +198,9 @@ public sealed class TrayIcon : IDisposable
             {
                 case CmdOpen:
                     callbacks.OnOpen();
+                    break;
+                case CmdOpenInspiration:
+                    callbacks.OnInspiration();
                     break;
                 case CmdToggleGateway:
                     if (callbacks.IsGatewayRunning())
@@ -219,9 +224,10 @@ public sealed class TrayIcon : IDisposable
         }
     }
 
-    private sealed class TrayCallbacks(Action onOpen, Action onExit, Func<bool> isGatewayRunning, Func<Task> startGateway, Func<Task> stopGateway, Func<bool> hideWindow)
+    private sealed class TrayCallbacks(Action onOpen, Action onInspiration, Action onExit, Func<bool> isGatewayRunning, Func<Task> startGateway, Func<Task> stopGateway, Func<bool> hideWindow)
     {
         public void OnOpen() => onOpen();
+        public void OnInspiration() => onInspiration();
         public void OnExit() => onExit();
         public bool IsGatewayRunning() => isGatewayRunning();
         public Task StartGateway() => startGateway();

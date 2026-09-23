@@ -2,11 +2,13 @@
 
 更新时间：2026-09-23
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.14.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.15.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.14.0 源码主线）
+## 当前交付状态（v0.15.0 源码主线）
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
+
+- v0.15.0：新增可置顶/可记忆窗口状态的外置“灵感”侧栏（当前仅一枚“灵感”Tab）；使用 SQLite 独立保存灵感、评审结果与图片附件，支持归档、恢复、P0–P3、剪贴板图片；MCP `create_inspiration` 只创建并写入同一 `local` 工作区。手工 AI 评审通过所选本地网关模型运行；自动评审默认关闭，明确开启后才对新建/修改条目自动调用；评审建议与原内容分开，当前条目及最多 40 条摘要发送到所选模型，图片不会发送。系统限制并发与附件尺寸，缺少模型/Key 时保留队列并抑制立即重试。可选 Microsoft To Do 使用用户自有 Entra 公共客户端 PKCE 登录，通过 Graph 一次性单向导出任务；刷新令牌以当前 Windows 用户 DPAPI 加密，无 Client Secret、无双向同步。迁移 `202609230017_Inspirations` 新建条目、评审、附件表。Release 强制全量重编译 0 错误、3 条既有警告；定向测试 30/30；全量测试 342 项，333 通过、9 项既有成本/配额/沙箱回环失败。未启动桌面应用截图验收，未运行真实账号 OAuth/Graph 导出；未构建或执行安装器/管理器。
 
 - v0.14.0：OAuth 模型详情卡片新增“1.5x”Fast tier 开关，按模型持久化，默认关闭；启用后 Chat→Responses、原生 Responses 和 OAuth 模型测试请求使用 `service_tier=fast`，未启用时保留请求方原 tier。数据库迁移新增 `provider_models.UseFastMode`（默认 false）。Release 强制全量重编译 0 错误、3 条既有警告；定向回归 18/18；全量 312 项 = 303 通过、9 项已知配额/成本与回环环境失败。安装包 `artifacts/LLMGateway-Setup-0.14.0.exe`（75.6 MiB，FileVersion `0.14.0.0`，SHA-256 `E5F7BDCF5AFE44092B18362F07674B75049138288BE10E4136B1648ECE380AB7`），self-contained/版本/XBF/PRI/.NET Runtime 门禁通过。安装器未运行；已有用户实例运行，未启动开发版或真实 OAuth 请求。
 

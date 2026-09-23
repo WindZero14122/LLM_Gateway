@@ -144,6 +144,7 @@ public MainPage()
         SearchUsageGroupCombo.Items.Add("按搜索供应商");
         SearchUsageGroupCombo.SelectedIndex = 0;
         ApplySectionVisibility("home");
+        _lastNavigationItem = NavItemHome;
         ApplyResponsiveLayout(ActualWidth);
     }
 
@@ -171,6 +172,7 @@ public MainPage()
     private bool? _responsiveAppliedNarrow;
     private bool _responsiveAppliedCompact;
     private bool _responsiveAppliedWideMargin;
+    private NavigationViewItem? _lastNavigationItem;
 
     private void ApplyResponsiveLayout(double width)
     {
@@ -511,9 +513,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void NavigationView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        ApplySectionVisibility((args.SelectedItem as NavigationViewItem)?.Tag?.ToString());
+        var selectedItem = args.SelectedItem as NavigationViewItem;
+        var selectedTag = selectedItem?.Tag?.ToString();
+        if (selectedTag == "inspiration")
+        {
+            (Application.Current as App)?.ShowInspirationWindow();
+            if (_lastNavigationItem is not null)
+                RootNavView.SelectedItem = _lastNavigationItem;
+            return;
+        }
+
+        if (selectedItem is not null)
+            _lastNavigationItem = selectedItem;
+        ApplySectionVisibility(selectedTag);
         // 进入页面自动刷新（v0.8.5：已移除手动刷新按钮）。
-        var tag = (args.SelectedItem as NavigationViewItem)?.Tag?.ToString();
+        var tag = selectedTag;
         if (tag == "home")
         {
             StartHomeRefreshTimerIfVisible();

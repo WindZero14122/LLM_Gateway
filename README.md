@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.14.0**。
+当前源码版本：**0.15.0**。
 
 ## 核心原则
 
@@ -37,7 +37,7 @@ Authorization: Bearer <local-api-key>
 - `POST /v1/responses`：OpenAI Responses；Responses 上游直连，Chat Completions 上游自动双向转换（JSON/SSE），网关进程运行时可用，Race 模型目前固定返回 501。
 - `POST /v1/search`、`GET /v1/search`：统一搜索中转入口。
 - `POST /v1/search/messages`：DSH Anthropic Messages `web_search` 兼容入口，返回 `web_search_tool_result`、结果摘要和 citations。
-- `/mcp`：Streamable HTTP MCP Server，包含 `describe_image` 和 `web_search` 工具。
+- `/mcp`：Streamable HTTP MCP Server，包含 `describe_image`、`web_search` 与只创建不删除的 `create_inspiration` 工具。
 - `GET /admin/oauth/codex/configuration`：仅接受 loopback + Local API Key，返回脱敏的 OAuth/Device Code/身份/Responses 配置布尔状态，不返回端点、client_id 或 secret。
 - `GET /admin/oauth/codex/models`：仅接受 loopback + Local API Key，使用已登录的 Codex OAuth 账号自动刷新凭据并获取可用模型目录；不返回 access token 或上游原始错误正文。
 - `POST /admin/oauth/codex/test`：仅接受 loopback + Local API Key，使用已登录 OAuth 账号通过 Responses 执行模型测试；桌面端只提交供应商/模型/测试项并接收脱敏测试结果。
@@ -53,6 +53,12 @@ Authorization: Bearer <local-api-key>
 OAuth 模型详情页的“测试”和“测试所有模型”现在也可直接使用 Responses 测试链路；基础测试支持文本、流式、reasoning 和工具调用，Responses 没有等价探针的高级项目会明确标记为“未判定”，不会伪装成不支持。内置 Codex 客户端标识更新到 `0.156.1`，模型目录请求的 `client_version`、`User-Agent` 与 Responses 请求的 `Version` 一致；目录仍以账号实际返回的模型为准，不添加静态 GPT-6 模型兜底。OAuth/Responses 参数仍可在「高级 OAuth 覆盖（可选）」中调整；高级对话框默认勾选「使用内置 OpenAI/Codex 参数」，因此旧版本遗留的手填值也不会劫持正常登录。只有主动取消该勾选并保存后，才会启用自定义覆盖。配置保存到 SQLite `app_settings`，网关通过现有 `reload.requested` 信号无重启热更新；`client_secret` 只以当前 Windows 用户 DPAPI 密文保存。应用不会读取浏览器 Cookie、Codex `auth.json` 或其他外部凭据文件；真实账号目录与调用仍须由用户安装后验收。
 
 OAuth 供应商详情页的每个模型卡片底部新增“1.5x”开关，按模型单独保存；开启后 OAuth Responses 上游请求使用 `service_tier=fast`，包括 Chat→Responses 转换、原生 Responses 与模型测试。关闭时保留调用方原有 `service_tier`。该开关仅对 OAuth 模型显示；Fast tier 是否可用、实际速度及额度倍率取决于模型与账号，界面标签不代表所有模型都保证 1.5 倍速度或同一计费倍率。
+
+### 外置灵感侧边栏
+
+主导航和系统托盘均可打开独立“灵感”窗口；当前提供“灵感”标签页，支持本机 SQLite 保存、编辑、复制、P0–P3、归档/恢复与剪贴板图片附件。关闭侧栏仅隐藏窗口，窗口大小、位置和置顶选项保存在本机设置中。MCP 新建工具与侧栏共用同一灵感库，只创建条目，不提供远程改写或删除。
+
+AI 评审通过 Local API Key 调用本地网关中选定的模型；手工评审会发送当前条目与最多 40 条摘要。自动评审默认关闭，只有用户明确开启后才会对新建/修改条目自动调用。评审建议单独保存，不覆盖原文或用户优先级；图片不会发送给评审模型。Microsoft To Do 是可选的单向任务导出，需要用户自己的 Microsoft Entra 公共客户端应用 Client ID，并在系统浏览器完成 PKCE 授权；刷新令牌用当前 Windows 用户 DPAPI 加密，没有 Client Secret、双向同步或自动删除远端任务。
 
 ## 构建、测试和发布
 
@@ -73,7 +79,7 @@ dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
 pwsh -File eng/Publish-App.ps1
 ```
 
-脚本在系统临时目录发布 self-contained 应用并检查版本、XBF/PRI 和 .NET Runtime 文件，再输出 `artifacts\LLMGateway-Setup-0.14.0.exe`。安装包按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `artifacts` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
+脚本在系统临时目录发布 self-contained 应用并检查版本、XBF/PRI 和 .NET Runtime 文件，再输出 `artifacts\LLMGateway-Setup-<version>.exe`。安装包按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `artifacts` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
 
 ## 数据与安全边界
 

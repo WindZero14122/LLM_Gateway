@@ -79,6 +79,8 @@ public static class GatewayHost
         builder.Services.AddSingleton<ILocalApiKeyService, LocalApiKeyService>();
         builder.Services.AddSingleton<IAuditSink, JsonFileAuditSink>();
         builder.Services.AddSingleton<SqliteGatewayConfigurationRepository>();
+        builder.Services.AddSingleton<SqliteInspirationRepository>();
+        builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationRepository>(static services => services.GetRequiredService<SqliteInspirationRepository>());
         builder.Services.AddSingleton<SqliteCodexOAuthQuotaHistoryStore>();
         builder.Services.AddSingleton<ICodexOAuthQuotaHistoryStore>(static services => services.GetRequiredService<SqliteCodexOAuthQuotaHistoryStore>());
         builder.Services.AddSingleton<SqliteProviderQuotaUsageReader>();
@@ -184,7 +186,8 @@ public static class GatewayHost
         // WithTools<T> 反射注册 [McpServerTool] 方法；工具类依赖已在上方注册。
         builder.Services.AddMcpServer().WithHttpTransport()
             .WithTools<LLMGateway.Server.Mcp.ImageRecognitionTools>()
-            .WithTools<LLMGateway.Server.Mcp.SearchTools>();
+            .WithTools<LLMGateway.Server.Mcp.SearchTools>()
+            .WithTools<LLMGateway.Server.Mcp.InspirationTools>();
 
         var app = builder.Build();
         // 请求级异常写文件，便于在 WinUI 进程内定位 500 根因。

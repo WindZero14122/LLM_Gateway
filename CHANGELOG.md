@@ -2,6 +2,23 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.15.0（灵感外置侧边栏）
+
+### 变更
+
+- 新增可独立显示、置顶、调整大小并记忆位置的“灵感”窗口；窗口由主导航或系统托盘打开，关闭时隐藏，应用真正退出时随主进程关闭。采用可扩展 TabView，本版仅提供“灵感”页。
+- 灵感、独立 AI 评审结果、归档状态和图片元数据使用 EF Core SQLite migration 保存；默认 `local` 工作区、P0–P3 优先级、编辑/复制/归档恢复、剪贴板粘贴图片。正文上限 20,000 字符；每条最多 4 张 PNG/JPEG/WebP/GIF 图片，单张 8 MiB、合计 20 MiB。
+- 新增经 Local API Key 鉴权的 MCP `create_inspiration` 工具，仅能新建条目并写入同一 SQLite 灵感库，来源标为 `agent`。
+- AI 评审使用用户选定的网关模型与 `/v1/chat/completions`；手工评审会发送当前条目与同库最多 40 条摘要，自动评审默认关闭，只有明确开启后才自动发送。图片不会发送。评审建议单独保存，不覆盖正文或用户优先级；并发上限 2，配置暂不可用时保留队列且避免热循环。
+- 可选 Microsoft To Do：用户提供自己的 Entra 公共客户端 Client ID，通过系统浏览器 OAuth 2.0 Authorization Code + PKCE 登录；使用 Microsoft Graph 列清单并单向创建任务，不做双向同步。刷新令牌由当前 Windows 用户 DPAPI 加密；To Do 不可用不影响本地灵感。中国世纪互联云不支持该 Graph 路径。
+- 版本提升到 `0.15.0`。本次没有构建/运行安装器或更新管理器，没有安装、启动软件或执行真实 Microsoft/OpenAI 账号登录。
+
+### 验证
+
+- App Release 强制全量重编译：0 错误、3 条既有警告；灵感 SQLite/MCP 与 Microsoft OAuth/Graph 定向测试 30/30 通过。
+- 全量测试 342 项，333 通过、9 失败；9 项与此前已记录的成本/配额测试和沙箱 `HttpListener` 回环失败一致。新增灵感、Microsoft OAuth 与 Graph 测试全部通过。
+- 未启动 WinUI 应用进行桌面截图验收；未运行真实 OAuth/Graph 登录或远端导出。
+
 ## 0.14.0（OAuth 模型 Fast tier 开关）
 
 ### 变更

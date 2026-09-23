@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
@@ -53,19 +54,30 @@ public interface IStoredGatewayConfigurationRepository
 /// <summary>SQLite-backed configuration store. Provider credentials arrive already DPAPI-protected.</summary>
 public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigurationRepository
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> MigrationLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly DbContextOptions<GatewayDbContext> _options;
+    private readonly string _databasePath;
 
     public SqliteGatewayConfigurationRepository(IDataDirectoryProvider dataDirectories)
     {
         ArgumentNullException.ThrowIfNull(dataDirectories);
-        var databasePath = dataDirectories.GetFilePath("gateway.db");
-        _options = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite($"Data Source={databasePath}").Options;
+        _databasePath = Path.GetFullPath(dataDirectories.GetFilePath("gateway.db"));
+        _options = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite($"Data Source={_databasePath}").Options;
     }
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await using var db = new GatewayDbContext(_options);
-        await db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+        var migrationLock = MigrationLocks.GetOrAdd(_databasePath, static _ => new SemaphoreSlim(1, 1));
+        await migrationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var db = new GatewayDbContext(_options);
+            await db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            migrationLock.Release();
+        }
     }
 
     public async Task<StoredGatewaySnapshot> LoadAsync(CancellationToken cancellationToken = default)

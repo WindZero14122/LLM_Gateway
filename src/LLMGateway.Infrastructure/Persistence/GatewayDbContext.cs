@@ -20,6 +20,9 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<OAuthAccountRow> OAuthAccounts => Set<OAuthAccountRow>();
     public DbSet<OAuthCredentialRow> OAuthCredentials => Set<OAuthCredentialRow>();
     public DbSet<CodexOAuthQuotaSnapshotRow> CodexOAuthQuotaSnapshots => Set<CodexOAuthQuotaSnapshotRow>();
+    public DbSet<InspirationItemRow> InspirationItems => Set<InspirationItemRow>();
+    public DbSet<InspirationReviewRow> InspirationReviews => Set<InspirationReviewRow>();
+    public DbSet<InspirationAttachmentRow> InspirationAttachments => Set<InspirationAttachmentRow>();
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ProviderRow>(entity =>
@@ -223,6 +226,45 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<OAuthAccountRow>().WithMany().HasForeignKey(row => row.AccountId).OnDelete(DeleteBehavior.Cascade);
         });
+
+        modelBuilder.Entity<InspirationItemRow>(entity =>
+        {
+            entity.ToTable("inspiration_items");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.WorkspaceId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.Title).HasMaxLength(512);
+            entity.Property(row => row.Body).IsRequired();
+            entity.Property(row => row.Priority).HasConversion<int?>();
+            entity.Property(row => row.Source).HasMaxLength(32).IsRequired();
+            entity.HasIndex(row => new { row.WorkspaceId, row.ArchivedAtUtc, row.UpdatedAtUtc });
+        });
+
+        modelBuilder.Entity<InspirationReviewRow>(entity =>
+        {
+            entity.ToTable("inspiration_reviews");
+            entity.HasKey(row => row.ItemId);
+            entity.Property(row => row.ItemId).HasMaxLength(128);
+            entity.Property(row => row.State).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(row => row.Text).IsRequired();
+            entity.Property(row => row.SuggestedPriority).HasConversion<int?>();
+            entity.Property(row => row.ModelId).HasMaxLength(256);
+            entity.Property(row => row.LastError).HasMaxLength(1024);
+            entity.HasOne<InspirationItemRow>().WithOne().HasForeignKey<InspirationReviewRow>(row => row.ItemId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<InspirationAttachmentRow>(entity =>
+        {
+            entity.ToTable("inspiration_attachments");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ItemId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.RelativePath).HasMaxLength(512).IsRequired();
+            entity.Property(row => row.FileName).HasMaxLength(255).IsRequired();
+            entity.Property(row => row.MediaType).HasMaxLength(128).IsRequired();
+            entity.HasIndex(row => row.ItemId);
+            entity.HasOne<InspirationItemRow>().WithMany().HasForeignKey(row => row.ItemId).OnDelete(DeleteBehavior.Cascade);
+        });
     }
 }
 
@@ -404,4 +446,40 @@ public sealed class SearchQuotaUsageRow
     public int ConsecutiveFailures { get; set; }
     public DateTime? CircuitBreakerUntilUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
+}
+
+public sealed class InspirationItemRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string WorkspaceId { get; set; } = "local";
+    public string? Title { get; set; }
+    public string Body { get; set; } = string.Empty;
+    public LLMGateway.Core.Inspirations.InspirationPriority? Priority { get; set; }
+    public bool IsReviewing { get; set; }
+    public string Source { get; set; } = "user";
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public DateTime? ArchivedAtUtc { get; set; }
+}
+
+public sealed class InspirationReviewRow
+{
+    public string ItemId { get; set; } = string.Empty;
+    public LLMGateway.Core.Inspirations.InspirationReviewState State { get; set; }
+    public string Text { get; set; } = string.Empty;
+    public LLMGateway.Core.Inspirations.InspirationPriority? SuggestedPriority { get; set; }
+    public string? ModelId { get; set; }
+    public DateTime? ReviewedAtUtc { get; set; }
+    public string? LastError { get; set; }
+}
+
+public sealed class InspirationAttachmentRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string ItemId { get; set; } = string.Empty;
+    public string RelativePath { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public string MediaType { get; set; } = string.Empty;
+    public long Length { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
 }

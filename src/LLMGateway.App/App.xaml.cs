@@ -19,6 +19,7 @@ namespace LLMGateway.App;
 public partial class App : Application
 {
     private Window? _window;
+    private InspirationWindow? _inspirationWindow;
     private WebApplication? _gateway;
     private TrayIcon? _trayIcon;
     private SingleInstanceGuard? _singleInstance;
@@ -127,6 +128,7 @@ public partial class App : Application
                 icon,
                 "LLM Gateway",
                 onOpen: ShowMainWindow,
+                onInspiration: ShowInspirationWindow,
                 onExit: ExitApp,
                 isGatewayRunning: () => GatewayRunning,
                 startGateway: StartGatewayAsync,
@@ -137,6 +139,29 @@ public partial class App : Application
         {
             WriteDiagnosticLog("Tray icon creation failed: " + exception);
         }
+    }
+
+    /// <summary>Opens or restores the independent floating Inspiration window.</summary>
+    public void ShowInspirationWindow()
+    {
+        var mainWindow = _window;
+        if (mainWindow is null || _isExiting) return;
+        mainWindow.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isExiting) return;
+            if (_inspirationWindow is null)
+            {
+                var window = new InspirationWindow();
+                window.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(_inspirationWindow, window))
+                        _inspirationWindow = null;
+                };
+                _inspirationWindow = window;
+            }
+
+            _inspirationWindow.Reveal();
+        });
     }
 
     private IntPtr ExtractAppIcon()
@@ -254,6 +279,8 @@ public partial class App : Application
         }
         finally
         {
+            _inspirationWindow?.CloseForApplicationExit();
+            _inspirationWindow = null;
             _window?.Close();
         }
     }
@@ -418,6 +445,8 @@ public partial class App : Application
         if (_isExiting || !CloseToTrayEnabled)
         {
             _isExiting = true;
+            _inspirationWindow?.CloseForApplicationExit();
+            _inspirationWindow = null;
             _trayIcon?.Dispose();
             _trayIcon = null;
             _singleInstance?.Dispose();

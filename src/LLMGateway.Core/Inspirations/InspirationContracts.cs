@@ -1,0 +1,152 @@
+namespace LLMGateway.Core.Inspirations;
+
+/// <summary>Default single-machine workspace until the Gateway gains named workspaces.</summary>
+public static class InspirationWorkspace
+{
+    public const string Local = "local";
+}
+
+public enum InspirationPriority
+{
+    P0 = 0,
+    P1 = 1,
+    P2 = 2,
+    P3 = 3
+}
+
+public enum InspirationReviewState
+{
+    None = 0,
+    Queued = 1,
+    Reviewing = 2,
+    Reviewed = 3,
+    Failed = 4
+}
+
+public sealed record InspirationAttachment(
+    string Id,
+    string FileName,
+    string MediaType,
+    long Length,
+    DateTime CreatedAtUtc,
+    string RelativePath);
+
+public sealed record InspirationReview(
+    InspirationReviewState State,
+    string? Text,
+    InspirationPriority? SuggestedPriority,
+    string? ModelId,
+    DateTime? ReviewedAtUtc,
+    string? LastError);
+
+public sealed record InspirationItem(
+    string Id,
+    string WorkspaceId,
+    string? Title,
+    string Body,
+    InspirationPriority? Priority,
+    bool IsReviewing,
+    string Source,
+    DateTime CreatedAtUtc,
+    DateTime UpdatedAtUtc,
+    DateTime? ArchivedAtUtc,
+    InspirationReview Review,
+    IReadOnlyList<InspirationAttachment> Attachments)
+{
+    public string ReviewingLabel => IsReviewing ? "在审" : string.Empty;
+    public string ArchiveActionText => ArchivedAtUtc is null ? "归档" : "恢复";
+    public string AttachmentSummary => $"图片 ({Attachments.Count})";
+    public bool IsActive => ArchivedAtUtc is null;
+    public string ReviewStatusText => Review.State switch
+    {
+        InspirationReviewState.None => "尚未评审",
+        InspirationReviewState.Queued => "等待评审",
+        InspirationReviewState.Reviewing => "正在评审",
+        InspirationReviewState.Reviewed => "已完成评审",
+        InspirationReviewState.Failed => "评审失败，可重试",
+        _ => "评审状态未知"
+    };
+    public string ReviewResultText => Review.State switch
+    {
+        InspirationReviewState.Reviewed => Review.Text ?? string.Empty,
+        InspirationReviewState.Failed => Review.LastError ?? string.Empty,
+        _ => string.Empty
+    };
+
+    public string DisplayTitle
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Title)) return Title.Trim();
+            var firstLine = Body.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(static line => line.Trim())
+                .FirstOrDefault(static line => line.Length > 0);
+            return string.IsNullOrWhiteSpace(firstLine)
+                ? "未命名灵感"
+                : firstLine.Length <= 72 ? firstLine : firstLine[..72] + "…";
+        }
+    }
+}
+
+public interface IInspirationRepository
+{
+    Task InitializeAsync(CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<InspirationItem>> ListAsync(
+        string workspaceId,
+        bool includeArchived = false,
+        CancellationToken cancellationToken = default);
+
+    Task<InspirationItem?> GetAsync(
+        string workspaceId,
+        string id,
+        CancellationToken cancellationToken = default);
+
+    Task<InspirationItem> CreateAsync(
+        string workspaceId,
+        string? title,
+        string body,
+        InspirationPriority? priority = null,
+        string source = "user",
+        CancellationToken cancellationToken = default);
+
+    Task<InspirationItem?> UpdateAsync(
+        string workspaceId,
+        string id,
+        string? title,
+        string body,
+        InspirationPriority? priority,
+        bool isReviewing,
+        CancellationToken cancellationToken = default);
+
+    Task<InspirationItem?> SetReviewAsync(
+        string workspaceId,
+        string id,
+        InspirationReview review,
+        CancellationToken cancellationToken = default);
+
+    Task<InspirationItem?> ArchiveAsync(
+        string workspaceId,
+        string id,
+        CancellationToken cancellationToken = default);
+
+    Task<InspirationItem?> RestoreAsync(
+        string workspaceId,
+        string id,
+        CancellationToken cancellationToken = default);
+
+    Task<InspirationAttachment?> AddAttachmentAsync(
+        string workspaceId,
+        string id,
+        string fileName,
+        string relativePath,
+        string mediaType,
+        long length,
+        CancellationToken cancellationToken = default);
+
+    Task<bool> RemoveAttachmentAsync(
+        string workspaceId,
+        string id,
+        string attachmentId,
+        CancellationToken cancellationToken = default);
+}
