@@ -28,34 +28,44 @@
                         <MenuFlyoutItem Text="发送到 Microsoft To Do" Tag="{x:Bind Item, Mode=OneWay}" Click="ExportTodoButton_Click" />
                     </MenuFlyout>
                 </Border.ContextFlyout>
-                <StackPanel Spacing="7">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Spacing="7">
                         <TextBlock Text="{x:Bind Item.DisplayTitle, Mode=OneWay}" FontSize="17" FontWeight="SemiBold"
                                    TextWrapping="Wrap" />
-                        <TextBlock Grid.Column="1" Text="{x:Bind AttachmentSummary, Mode=OneWay}"
-                                   VerticalAlignment="Center" Opacity="0.65" FontSize="12" />
-                    </Grid>
-                    <TextBlock Text="{x:Bind BodyPreview, Mode=OneWay}" TextWrapping="Wrap" MaxHeight="78"
-                               TextTrimming="CharacterEllipsis" Opacity="0.88" />
-                    <TextBlock Text="{x:Bind Item.ReviewStatusText, Mode=OneWay}"
-                               Visibility="{x:Bind ReviewStatusVisibility, Mode=OneWay}" Opacity="0.65" />
-                    <TextBlock Text="{x:Bind Item.ReviewResultText, Mode=OneWay}"
-                               Visibility="{x:Bind ReviewResultVisibility, Mode=OneWay}" TextWrapping="Wrap" />
-                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
-                        <Button Content="{x:Bind PriorityDisplay, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
-                                Background="{x:Bind PriorityBackground, Mode=OneWay}"
-                                Foreground="{x:Bind PriorityForeground, Mode=OneWay}"
-                                ToolTipService.ToolTip="设置优先级" IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
-                                Click="PriorityButton_Click" Padding="10,5" MinWidth="44" />
-                        <Button Content="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="CopyButton_Click" Padding="10,5" />
-                        <Button Content="在审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewingButton_Click"
-                                Background="{x:Bind ReviewingBackground, Mode=OneWay}"
-                                Foreground="{x:Bind ReviewingForeground, Mode=OneWay}"
-                                IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}" Padding="10,5" />
-                        <Button Content="{x:Bind Item.ArchiveActionText, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
-                                Click="ArchiveRestoreButton_Click" Padding="10,5" />
+                        <TextBlock Text="{x:Bind BodyPreview, Mode=OneWay}" TextWrapping="Wrap" MaxHeight="78"
+                                   TextTrimming="CharacterEllipsis" Opacity="0.88" />
+                        <TextBlock Text="{x:Bind Item.ReviewStatusText, Mode=OneWay}"
+                                   Visibility="{x:Bind ReviewStatusVisibility, Mode=OneWay}" Opacity="0.65" />
+                        <TextBlock Text="{x:Bind Item.ReviewResultText, Mode=OneWay}"
+                                   Visibility="{x:Bind ReviewResultVisibility, Mode=OneWay}" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
+                            <Button Content="{x:Bind PriorityDisplay, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
+                                    Background="{x:Bind PriorityBackground, Mode=OneWay}"
+                                    Foreground="{x:Bind PriorityForeground, Mode=OneWay}"
+                                    ToolTipService.ToolTip="设置优先级" IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
+                                    Click="PriorityButton_Click" Padding="10,5" MinWidth="44" />
+                            <Button Content="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="CopyButton_Click" Padding="10,5" />
+                            <Button Content="在审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewingButton_Click"
+                                    Background="{x:Bind ReviewingBackground, Mode=OneWay}"
+                                    Foreground="{x:Bind ReviewingForeground, Mode=OneWay}"
+                                    IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}" Padding="10,5" />
+                            <Button Content="{x:Bind Item.ArchiveActionText, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
+                                    Click="ArchiveRestoreButton_Click" Padding="10,5" />
+                        </StackPanel>
                     </StackPanel>
-                </StackPanel>
+                    <Grid Grid.Column="1" Width="96" Height="96" VerticalAlignment="Top"
+                          Visibility="{x:Bind AttachmentPreviewVisibility, Mode=OneWay}">
+                        <Border CornerRadius="7" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                            <Image Source="{x:Bind ThumbnailSource, Mode=OneWay}" Stretch="UniformToFill" />
+                        </Border>
+                        <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="4"
+                                Padding="5,2" CornerRadius="4" Background="#B0000000"
+                                Visibility="{x:Bind MultipleAttachmentVisibility, Mode=OneWay}">
+                            <TextBlock Text="{x:Bind AttachmentCountDisplay, Mode=OneWay}" FontSize="11" />
+                        </Border>
+                    </Grid>
+                </Grid>
             </Border>
         </DataTemplate>
     </Page.Resources>
@@ -70,12 +80,15 @@
                      ScrollViewer.VerticalScrollBarVisibility="Auto"
                      KeyDown="ContentBox_KeyDown" />
 
-            <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                <ToggleSwitch x:Name="AutoReviewSwitch" OnContent="自动评审" OffContent="自动评审"
-                              IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center" />
-                <Button Grid.Column="1" x:Name="SaveButton" Content="保存"
-                        Style="{ThemeResource AccentButtonStyle}" Click="SaveButton_Click" />
-            </Grid>
+            <Border x:Name="CreateImagePreviewArea" Grid.Row="1" Padding="6" CornerRadius="8"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    Visibility="Collapsed">
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                              ZoomMode="Disabled">
+                    <StackPanel x:Name="PendingCreateImagesPanel" Orientation="Horizontal" Spacing="8" />
+                </ScrollViewer>
+            </Border>
 
             <Grid Grid.Row="2" VerticalAlignment="Stretch">
                 <ListView x:Name="ItemsListView" SelectionMode="None" IsTabStop="False"

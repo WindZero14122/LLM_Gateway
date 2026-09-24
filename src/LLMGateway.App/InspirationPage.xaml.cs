@@ -16,6 +16,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage;
 using Windows.Storage.Streams;
 using Windows.ApplicationModel.DataTransfer;
@@ -35,8 +36,9 @@ public sealed partial class InspirationPage : Page
     private readonly ConcurrentDictionary<string, byte> _todoExportsInFlight = new(StringComparer.Ordinal);
     private readonly ObservableCollection<InspirationCardViewModel> _cards = new();
     private readonly ObservableCollection<InspirationCardViewModel> _archivedCards = new();
-    private readonly List<(byte[] Bytes, string MediaType, string Extension)> _pendingCreateImages = new();
+    private readonly List<PendingCreateImage> _pendingCreateImages = new();
     private readonly SemaphoreSlim _reviewConcurrency = new(2, 2);
+    private readonly SemaphoreSlim _thumbnailConcurrency = new(4, 4);
     private readonly SemaphoreSlim _pageInitializationLock = new(1, 1);
     private readonly SemaphoreSlim _reviewModelLoadLock = new(1, 1);
     private static readonly HttpClient GatewayHttpClient = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
@@ -47,7 +49,6 @@ public sealed partial class InspirationPage : Page
     private bool _initialized;
     private bool _loadingSettings;
     private bool _loadingReviewModels;
-    private bool _syncingAutoReviewSwitches;
     private bool _showArchived;
     private bool _reviewReady;
     private string? _editingId;
@@ -115,7 +116,6 @@ public sealed partial class InspirationPage : Page
         try
         {
             var enabled = string.Equals(autoReview, "true", StringComparison.OrdinalIgnoreCase);
-            AutoReviewSwitch.IsOn = enabled;
             FooterAutoReviewSwitch.IsOn = enabled;
         }
         finally
@@ -214,19 +214,9 @@ public sealed partial class InspirationPage : Page
 
     private async void AutoReviewSwitch_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_loadingSettings || _syncingAutoReviewSwitches) return;
+        if (_loadingSettings) return;
         if (sender is not ToggleSwitch source) return;
         var enabled = source.IsOn;
-        _syncingAutoReviewSwitches = true;
-        try
-        {
-            AutoReviewSwitch.IsOn = enabled;
-            FooterAutoReviewSwitch.IsOn = enabled;
-        }
-        finally
-        {
-            _syncingAutoReviewSwitches = false;
-        }
         if (!_initialized || _settingsRepository is null) return;
         try
         {
@@ -280,6 +270,8 @@ public sealed partial class InspirationPage : Page
             if (version != Volatile.Read(ref _loadVersion)) return;
             SynchronizeCards(_cards, all.Where(static item => item.ArchivedAtUtc is null));
             SynchronizeCards(_archivedCards, all.Where(static item => item.ArchivedAtUtc is not null));
+            var visibleCards = _showArchived ? _archivedCards : _cards;
+            _ = LoadCardThumbnailsAsync(visibleCards.ToArray());
             ArchiveTitleText.Text = $"归档 ({_archivedCards.Count})";
             ArchiveEmptyText.Visibility = _archivedCards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             if (_editingId is { } editingId)
@@ -339,8 +331,6 @@ public sealed partial class InspirationPage : Page
             target.RemoveAt(target.Count - 1);
     }
 
-    private async void SaveButton_Click(object sender, RoutedEventArgs e) => await SaveCurrentAsync();
-
     private async void ContentBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if ((GetKeyState(0x11) & 0x8000) != 0 && e.Key == VirtualKey.V && ClipboardContainsImage())
@@ -383,7 +373,10 @@ public sealed partial class InspirationPage : Page
                 if (currentBytes + image.Bytes.LongLength > SqliteInspirationRepository.MaximumTotalAttachmentBytes)
                     throw new InvalidOperationException("每条灵感的图片总大小不能超过 20 MiB。");
 
-                _pendingCreateImages.Add(image);
+                var preview = await CreateBitmapImageAsync(image.Bytes, 128);
+                _pendingCreateImages.Add(new PendingCreateImage(
+                    image.Bytes, image.MediaType, image.Extension, preview));
+                RefreshPendingCreateImages();
                 ShowStatus($"已暂存 {_pendingCreateImages.Count} 张图片；保存灵感时会一并添加。", InfoBarSeverity.Informational);
                 return;
             }
@@ -403,6 +396,113 @@ public sealed partial class InspirationPage : Page
                 EditStatusText.Text = "粘贴图片失败：" + exception.Message;
             else
                 ShowStatus("粘贴图片失败：" + exception.Message, InfoBarSeverity.Warning);
+        }
+    }
+
+    private void RefreshPendingCreateImages()
+    {
+        PendingCreateImagesPanel.Children.Clear();
+        if (_pendingCreateImages.Count == 0)
+        {
+            CreateImagePreviewArea.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        CreateImagePreviewArea.Visibility = Visibility.Visible;
+        for (var index = 0; index < _pendingCreateImages.Count; index++)
+        {
+            var tile = new Grid { Width = 88, Height = 68 };
+            tile.Children.Add(new Image
+            {
+                Source = _pendingCreateImages[index].Preview,
+                Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill
+            });
+            var removeButton = new Button
+            {
+                Content = "×",
+                Tag = index,
+                Width = 24,
+                Height = 24,
+                MinWidth = 24,
+                MinHeight = 24,
+                Padding = new Thickness(0),
+                FontSize = 16,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(220, 24, 26, 30)),
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255))
+            };
+            removeButton.Click += PendingCreateImageRemoveButton_Click;
+            tile.Children.Add(removeButton);
+            PendingCreateImagesPanel.Children.Add(new Border
+            {
+                Width = 90,
+                Height = 70,
+                Padding = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 75, 80, 88)),
+                Child = tile
+            });
+        }
+    }
+
+    private void PendingCreateImageRemoveButton_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not int index ||
+            index < 0 || index >= _pendingCreateImages.Count)
+            return;
+
+        _pendingCreateImages.RemoveAt(index);
+        RefreshPendingCreateImages();
+        ShowStatus("已移除这张尚未保存的图片。", InfoBarSeverity.Informational);
+    }
+
+    private static async Task<BitmapImage> CreateBitmapImageAsync(byte[] bytes, int decodePixelWidth)
+    {
+        using var stream = new InMemoryRandomAccessStream();
+        using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
+        {
+            writer.WriteBytes(bytes);
+            await writer.StoreAsync();
+            writer.DetachStream();
+        }
+
+        stream.Seek(0);
+        var bitmap = new BitmapImage { DecodePixelWidth = decodePixelWidth };
+        await bitmap.SetSourceAsync(stream);
+        return bitmap;
+    }
+
+    private async Task LoadCardThumbnailsAsync(IReadOnlyCollection<InspirationCardViewModel> cards)
+    {
+        await Task.WhenAll(cards.Select(LoadCardThumbnailAsync));
+    }
+
+    private async Task LoadCardThumbnailAsync(InspirationCardViewModel card)
+    {
+        if (_directories is null) return;
+        var attachment = card.Item.Attachments.FirstOrDefault();
+        if (attachment is null || !card.TryBeginThumbnailLoad(attachment.Id)) return;
+
+        var acquired = false;
+        try
+        {
+            await _thumbnailConcurrency.WaitAsync();
+            acquired = true;
+            var file = await StorageFile.GetFileFromPathAsync(_directories.GetFilePath(attachment.RelativePath));
+            using var stream = await file.OpenReadAsync();
+            var bitmap = new BitmapImage { DecodePixelWidth = 144 };
+            await bitmap.SetSourceAsync(stream);
+            card.SetThumbnailSource(attachment.Id, bitmap);
+        }
+        catch
+        {
+            card.SetThumbnailSource(attachment.Id, null);
+        }
+        finally
+        {
+            if (acquired) _thumbnailConcurrency.Release();
         }
     }
 
@@ -431,7 +531,7 @@ public sealed partial class InspirationPage : Page
             {
                 try
                 {
-                    await AddImageAttachmentAsync(created, image);
+                    await AddImageAttachmentAsync(created, (image.Bytes, image.MediaType, image.Extension));
                 }
                 catch
                 {
@@ -439,12 +539,13 @@ public sealed partial class InspirationPage : Page
                 }
             }
             _pendingCreateImages.Clear();
-            if (AutoReviewSwitch.IsOn)
+            RefreshPendingCreateImages();
+            if (FooterAutoReviewSwitch.IsOn)
                 await _repository.SetReviewAsync(InspirationWorkspace.Local, savedId,
                     new InspirationReview(InspirationReviewState.Queued, null, null, null, null, null));
             ContentBox.Text = string.Empty;
             await LoadItemsAsync();
-            if (AutoReviewSwitch.IsOn)
+            if (FooterAutoReviewSwitch.IsOn)
                 _ = ReviewItemAsync(savedId, autoTriggered: true);
             var savedStatus = failedImageCount > 0
                 ? $"灵感文字已保存，但有 {failedImageCount} 张图片未能添加；可打开该条目后重新粘贴。"
@@ -515,7 +616,7 @@ public sealed partial class InspirationPage : Page
                 return;
             }
 
-            var reviewState = AutoReviewSwitch.IsOn ? InspirationReviewState.Queued : InspirationReviewState.None;
+            var reviewState = FooterAutoReviewSwitch.IsOn ? InspirationReviewState.Queued : InspirationReviewState.None;
             var withReview = await _repository.SetReviewAsync(InspirationWorkspace.Local, updated.Id,
                 new InspirationReview(reviewState, null, null, null, null, null));
             _editingItem = withReview ?? updated;
@@ -526,7 +627,7 @@ public sealed partial class InspirationPage : Page
             EditStatusText.Text = "修改已保存。";
             if (returnToList)
                 ResetEditor();
-            if (AutoReviewSwitch.IsOn)
+            if (FooterAutoReviewSwitch.IsOn)
                 _ = ReviewItemAsync(updated.Id, autoTriggered: true);
         }
         catch (Exception exception)
@@ -733,7 +834,7 @@ public sealed partial class InspirationPage : Page
 
     private void ResumeRecentReviewQueue(IReadOnlyCollection<InspirationItem> items)
     {
-        if (!AutoReviewSwitch.IsOn || _showArchived || !_reviewReady ||
+        if (!FooterAutoReviewSwitch.IsOn || _showArchived || !_reviewReady ||
             Application.Current is not App app || !app.GatewayRunning) return;
         var recentCutoff = DateTime.UtcNow.AddDays(-1);
         foreach (var item in items
@@ -754,7 +855,7 @@ public sealed partial class InspirationPage : Page
         InspirationItem? original = null;
         try
         {
-            if (autoTriggered && !AutoReviewSwitch.IsOn) return;
+            if (autoTriggered && !FooterAutoReviewSwitch.IsOn) return;
             original = await repository.GetAsync(InspirationWorkspace.Local, id);
             if (original is null || original.ArchivedAtUtc is not null) return;
             var modelId = _preferredReviewModel;
@@ -824,7 +925,7 @@ public sealed partial class InspirationPage : Page
             if (latest.UpdatedAtUtc != original.UpdatedAtUtc)
             {
                 _deferredAutoReviewIds.TryAdd(id, 0);
-                var nextState = AutoReviewSwitch.IsOn ? InspirationReviewState.Queued : InspirationReviewState.None;
+                var nextState = FooterAutoReviewSwitch.IsOn ? InspirationReviewState.Queued : InspirationReviewState.None;
                 await repository.SetReviewAsync(InspirationWorkspace.Local, id,
                     new InspirationReview(nextState, latest.Review.Text, latest.Review.SuggestedPriority,
                         latest.Review.ModelId, latest.Review.ReviewedAtUtc, null));
@@ -1260,6 +1361,12 @@ public sealed partial class InspirationPage : Page
         StatusInfoBar.IsOpen = true;
     }
 
+    private sealed record PendingCreateImage(
+        byte[] Bytes,
+        string MediaType,
+        string Extension,
+        BitmapImage Preview);
+
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern short GetKeyState(int virtualKey);
 }
@@ -1280,13 +1387,27 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
     private static readonly SolidColorBrush P3Background = Brush(67, 71, 77);
     private static readonly SolidColorBrush P3Foreground = Brush(205, 210, 218);
     private InspirationItem _item;
+    private string? _thumbnailAttachmentId;
+    private bool _thumbnailLoadStarted;
+    private BitmapImage? _thumbnailSource;
 
-    public InspirationCardViewModel(InspirationItem item) => _item = item;
+    public InspirationCardViewModel(InspirationItem item)
+    {
+        _item = item;
+        _thumbnailAttachmentId = item.Attachments.FirstOrDefault()?.Id;
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public InspirationItem Item => _item;
-    public string AttachmentSummary => Item.Attachments.Count == 0 ? string.Empty : $"图片 {Item.Attachments.Count}";
+    public Visibility AttachmentPreviewVisibility => Item.Attachments.Count == 0
+        ? Visibility.Collapsed
+        : Visibility.Visible;
+    public Visibility MultipleAttachmentVisibility => Item.Attachments.Count < 2
+        ? Visibility.Collapsed
+        : Visibility.Visible;
+    public string AttachmentCountDisplay => $"{Item.Attachments.Count} 张";
+    public BitmapImage? ThumbnailSource => _thumbnailSource;
     public string PriorityDisplay => Item.Priority?.ToString() ?? "P–";
     public string BodyPreview
     {
@@ -1326,12 +1447,38 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
     public SolidColorBrush ReviewingBackground => Item.IsReviewing ? ReviewingBorder : NeutralBackground;
     public SolidColorBrush ReviewingForeground => Item.IsReviewing ? Brush(255, 255, 255) : NeutralForeground;
 
+    public bool TryBeginThumbnailLoad(string attachmentId)
+    {
+        if (_thumbnailLoadStarted || !string.Equals(_thumbnailAttachmentId, attachmentId, StringComparison.Ordinal))
+            return false;
+        _thumbnailLoadStarted = true;
+        return true;
+    }
+
+    public void SetThumbnailSource(string attachmentId, BitmapImage? source)
+    {
+        if (!string.Equals(_thumbnailAttachmentId, attachmentId, StringComparison.Ordinal)) return;
+        _thumbnailSource = source;
+        OnPropertyChanged(nameof(ThumbnailSource));
+    }
+
     public void Update(InspirationItem item)
     {
         if (ReferenceEquals(_item, item)) return;
+        var previousThumbnailAttachmentId = _thumbnailAttachmentId;
         _item = item;
+        var nextThumbnailAttachmentId = item.Attachments.FirstOrDefault()?.Id;
+        if (!string.Equals(previousThumbnailAttachmentId, nextThumbnailAttachmentId, StringComparison.Ordinal))
+        {
+            _thumbnailAttachmentId = nextThumbnailAttachmentId;
+            _thumbnailLoadStarted = false;
+            _thumbnailSource = null;
+            OnPropertyChanged(nameof(ThumbnailSource));
+        }
         OnPropertyChanged(nameof(Item));
-        OnPropertyChanged(nameof(AttachmentSummary));
+        OnPropertyChanged(nameof(AttachmentPreviewVisibility));
+        OnPropertyChanged(nameof(MultipleAttachmentVisibility));
+        OnPropertyChanged(nameof(AttachmentCountDisplay));
         OnPropertyChanged(nameof(PriorityDisplay));
         OnPropertyChanged(nameof(BodyPreview));
         OnPropertyChanged(nameof(ReviewStatusVisibility));
