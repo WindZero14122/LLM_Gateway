@@ -2,6 +2,23 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.16.0（灵感侧栏分屏与编辑体验）
+
+### 变更
+
+- 灵感窗口保持可调整大小，并为 Windows 分屏设置按 DPI 缩放的最小尺寸；新配置默认不置顶，旧的置顶偏好继续保留。
+- 页面顺序调整为：内容输入框、自动评审/保存、灵感列表、自动评审/置顶/归档。两个自动评审开关同步到同一设置；输入第一行作为标题，其余行作为正文，支持 Ctrl+S 保存。
+- 点击卡片载入上方编辑框；卡片底部仅保留彩色优先级、复制、在审和归档。复制同时提供纯文本、含全部图片的 HTML 与首张图片格式，并将活动卡片标记为在审；在审卡片蓝色描边，再次点击可还原。
+- 评审模型选择迁至主窗口“模型选择器”，复用本机 `/v1/models` 清单并实时同步至已打开的灵感窗口。手动评审、图片管理和 To Do 导出移入卡片右键菜单；To Do 设置保留在标签栏。
+- 版本提升到 `0.16.0`；沿用现有灵感 SQLite schema 与 `Inspiration.ReviewModel` 设置键，不增加数据库迁移。
+
+### 验证
+
+- Release 强制全量重编译：0 错误、3 条既有警告；灵感内容解析、SQLite、To Do 与相关定向测试 35/35 通过。
+- 全量测试 347 项，338 通过、9 失败；9 项与既有 Cost、CompositeModelCost、ProviderQuota、QuotaWindow 及沙箱 `HttpListener` 基线失败一致。
+- self-contained payload 与 Inno Setup 版本门禁通过；生成 `artifacts\LLMGateway-Setup-0.16.0.exe`，FileVersion `0.16.0.0`，75.8 MiB，SHA-256 `FA984FABD3B3A34F41222B15284596160DC5C72CADC894CB39F8C7ACEEBD9457`。仅编译安装器，未执行/安装。
+- Windows 桌面界面未启动作截图验收；真实 Microsoft OAuth/Graph 未运行。
+
 ## 0.15.0（灵感外置侧边栏）
 
 ### 变更

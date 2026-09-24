@@ -22,9 +22,11 @@ public sealed partial class InspirationWindow : Window
         AppWindow.Title = "灵感 · LLM Gateway";
         var presenter = OverlappedPresenter.Create();
         presenter.IsResizable = true;
-        presenter.IsAlwaysOnTop = true;
+        presenter.IsAlwaysOnTop = false;
         AppWindow.SetPresenter(presenter);
-        AppWindow.Resize(new SizeInt32(470, 900));
+        ApplyPreferredMinimumSize(presenter);
+        PageContent.Loaded += (_, _) => ApplyPreferredMinimumSize(presenter);
+        AppWindow.Resize(new SizeInt32(520, 760));
         AppWindow.Closing += OnClosing;
 
         var directories = new LocalAppDataDirectoryProvider();
@@ -57,6 +59,9 @@ public sealed partial class InspirationWindow : Window
         Close();
     }
 
+    private void TodoSettingsButton_Click(object sender, RoutedEventArgs e)
+        => PageContent.OpenToDoSettings();
+
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_allowClose) return;
@@ -72,11 +77,10 @@ public sealed partial class InspirationWindow : Window
             await _settingsRepository!.InitializeAsync();
             var saved = await _settingsRepository.GetAppSettingAsync(BoundsSettingKey);
             var pin = await _settingsRepository.GetAppSettingAsync(PinSettingKey);
-            if (bool.TryParse(pin, out var pinEnabled) && !pinEnabled)
-            {
-                if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.IsAlwaysOnTop = false;
-                PageContent.SetAlwaysOnTop(false);
-            }
+            var pinEnabled = bool.TryParse(pin, out var configuredPin) && configuredPin;
+            if (AppWindow.Presenter is OverlappedPresenter presenter)
+                presenter.IsAlwaysOnTop = pinEnabled;
+            PageContent.SetAlwaysOnTop(pinEnabled);
             if (string.IsNullOrWhiteSpace(saved)) return;
             var bounds = JsonSerializer.Deserialize<WindowBounds>(saved);
             if (bounds is null) return;
@@ -84,8 +88,11 @@ public sealed partial class InspirationWindow : Window
             var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
             if (area is null) return;
             var work = area.WorkArea;
-            var width = Math.Clamp(bounds.Width, 420, Math.Max(420, work.Width));
-            var height = Math.Clamp(bounds.Height, 640, Math.Max(640, work.Height));
+            var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
+            var minimumWidth = Math.Min((int)Math.Ceiling(360 * scale), work.Width);
+            var minimumHeight = Math.Min((int)Math.Ceiling(480 * scale), work.Height);
+            var width = Math.Clamp(bounds.Width, minimumWidth, Math.Max(minimumWidth, work.Width));
+            var height = Math.Clamp(bounds.Height, minimumHeight, Math.Max(minimumHeight, work.Height));
             var x = Math.Clamp(bounds.X, work.X, Math.Max(work.X, work.X + work.Width - width));
             var y = Math.Clamp(bounds.Y, work.Y, Math.Max(work.Y, work.Y + work.Height - height));
             AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
@@ -111,6 +118,13 @@ public sealed partial class InspirationWindow : Window
         {
             // Saving a window preference is best-effort; it is not user content.
         }
+    }
+
+    private void ApplyPreferredMinimumSize(OverlappedPresenter presenter)
+    {
+        var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
+        presenter.PreferredMinimumWidth = (int)Math.Ceiling(360 * scale);
+        presenter.PreferredMinimumHeight = (int)Math.Ceiling(480 * scale);
     }
 
     private sealed record WindowBounds(int X, int Y, int Width, int Height);

@@ -54,6 +54,22 @@ public partial class App : Application
     /// <summary>Raised when the gateway starts or stops so pages can refresh their status.</summary>
     public event Action? GatewayStatusChanged;
 
+    /// <summary>Raised when the configured inspiration review model or its availability changes.</summary>
+    public event Action? InspirationReviewModelChanged;
+
+    public string? InspirationReviewModelId { get; private set; }
+    public bool InspirationReviewModelAvailable { get; private set; }
+
+    public void SetInspirationReviewModelState(string? modelId, bool isAvailable)
+    {
+        if (string.Equals(InspirationReviewModelId, modelId, StringComparison.Ordinal) &&
+            InspirationReviewModelAvailable == isAvailable)
+            return;
+        InspirationReviewModelId = modelId;
+        InspirationReviewModelAvailable = isAvailable;
+        InspirationReviewModelChanged?.Invoke();
+    }
+
     public App()
     {
         InitializeComponent();

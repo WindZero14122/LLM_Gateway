@@ -51,6 +51,8 @@ public sealed partial class MainPage : Page
     private bool _updatingDetailedLogging;
     private bool _updatingWindowSettings;
     private bool _updatingVisionModel;
+    private bool _updatingInspirationReviewModel;
+    private readonly SemaphoreSlim _inspirationReviewModelLoadLock = new(1, 1);
     private bool _updatingMcpEnabled;
     private string _currentProviderId = string.Empty;
     private StoredProvider? _currentProvider;
@@ -508,7 +510,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void OnGatewayStatusChanged()
     {
-        DispatcherQueue.TryEnqueue(UpdateGatewayStatus);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            UpdateGatewayStatus();
+            if (_snapshot is not null)
+                _ = RefreshInspirationReviewModelComboAsync();
+        });
     }
 
     private void NavigationView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -916,6 +923,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             await RefreshVisionModelComboAsync();
+            await RefreshInspirationReviewModelComboAsync();
             await RefreshCodexOAuthStatusAsync();
         }
         catch (Exception exception)
@@ -1212,6 +1220,120 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         return _testService;
+    }
+
+    private async Task RefreshInspirationReviewModelComboAsync()
+    {
+        await _inspirationReviewModelLoadLock.WaitAsync();
+        _updatingInspirationReviewModel = true;
+        InspirationReviewModelCombo.IsEnabled = false;
+        try
+        {
+            var configured = await _repository.GetAppSettingAsync("Inspiration.ReviewModel");
+            var app = Application.Current as App;
+            var modelIds = new List<string>();
+            var canReadCatalog = false;
+            var localApiKey = ResolveLocalApiKeyForDisplay();
+            try
+            {
+                if (app?.GatewayRunning == true && !string.IsNullOrWhiteSpace(localApiKey))
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{app.GatewayPort}/v1/models");
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+                    using var response = await SharedHttpClient.SendAsync(request);
+                    response.EnsureSuccessStatusCode();
+                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                    modelIds = document.RootElement.GetProperty("data").EnumerateArray()
+                        .Select(element => element.TryGetProperty("id", out var id) ? id.GetString() : null)
+                        .Where(static id => !string.IsNullOrWhiteSpace(id))
+                        .Select(static id => id!)
+                        .Distinct(StringComparer.Ordinal)
+                        .ToList();
+                    canReadCatalog = true;
+                }
+            }
+            catch (Exception exception)
+            {
+                InspirationReviewModelHint.Text = "暂时无法读取网关模型：" + exception.Message;
+            }
+
+            _updatingInspirationReviewModel = true;
+            try
+            {
+                InspirationReviewModelCombo.Items.Clear();
+                if (!canReadCatalog)
+                {
+                    InspirationReviewModelCombo.Items.Add(new ComboBoxItem
+                    {
+                        Content = app?.GatewayRunning == true ? "请先创建并启用可恢复的 Local API Key" : "网关启动后可选择模型",
+                        IsEnabled = false
+                    });
+                    InspirationReviewModelCombo.IsEnabled = false;
+                    if (string.IsNullOrWhiteSpace(InspirationReviewModelHint.Text) ||
+                        !InspirationReviewModelHint.Text.StartsWith("暂时无法读取", StringComparison.Ordinal))
+                        InspirationReviewModelHint.Text = "网关运行且存在可恢复的 Local API Key 后，这里会列出 /v1/models 中的模型。";
+                    app?.SetInspirationReviewModelState(configured, isAvailable: false);
+                    return;
+                }
+
+                foreach (var modelId in modelIds)
+                    InspirationReviewModelCombo.Items.Add(new ComboBoxItem { Content = modelId, Tag = modelId });
+
+                if (!string.IsNullOrWhiteSpace(configured) && !modelIds.Contains(configured, StringComparer.Ordinal))
+                {
+                    var unavailable = new ComboBoxItem { Content = $"{configured}（当前不可用）", Tag = configured, IsEnabled = false };
+                    InspirationReviewModelCombo.Items.Insert(0, unavailable);
+                }
+
+                if (modelIds.Count == 0)
+                {
+                    InspirationReviewModelCombo.Items.Add(new ComboBoxItem { Content = "当前没有已启用模型", IsEnabled = false });
+                    InspirationReviewModelCombo.IsEnabled = false;
+                    InspirationReviewModelHint.Text = "请先在供应商详情中启用至少一个模型。";
+                    app?.SetInspirationReviewModelState(configured, isAvailable: false);
+                    return;
+                }
+
+                var selected = InspirationReviewModelCombo.Items.OfType<ComboBoxItem>()
+                    .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), configured, StringComparison.Ordinal));
+                if (selected is null)
+                {
+                    selected = InspirationReviewModelCombo.Items.OfType<ComboBoxItem>().First(item => item.IsEnabled && item.Tag is string);
+                    configured = selected.Tag?.ToString();
+                    if (!string.IsNullOrWhiteSpace(configured))
+                        await _repository.SetAppSettingAsync("Inspiration.ReviewModel", configured);
+                }
+
+                InspirationReviewModelCombo.SelectedItem = selected;
+                InspirationReviewModelCombo.IsEnabled = true;
+                InspirationReviewModelHint.Text = $"可用模型 {modelIds.Count} 个；图片不会发送给评审模型。";
+                app?.SetInspirationReviewModelState(configured, isAvailable: modelIds.Contains(configured ?? string.Empty, StringComparer.Ordinal));
+            }
+            finally
+            {
+                _updatingInspirationReviewModel = false;
+            }
+        }
+        finally
+        {
+            _inspirationReviewModelLoadLock.Release();
+        }
+    }
+
+    private async void InspirationReviewModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingInspirationReviewModel || InspirationReviewModelCombo.SelectedItem is not ComboBoxItem { Tag: string modelId })
+            return;
+        try
+        {
+            await _repository.SetAppSettingAsync("Inspiration.ReviewModel", modelId);
+            InspirationReviewModelHint.Text = $"当前评审模型：{modelId}";
+            (Application.Current as App)?.SetInspirationReviewModelState(modelId, isAvailable: true);
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存设置", "灵感评审模型选择未保存，请重试。", exception);
+        }
     }
 
     private Task<IReadOnlyDictionary<string, ModelTestResult>> RunModelTestsAsync(

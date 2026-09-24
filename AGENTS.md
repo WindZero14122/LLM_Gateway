@@ -15,11 +15,13 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.15.0，源码主线）
+## 当前状态（v0.16.0，源码主线）
 
-- 当前开发分支：以 `git branch --show-current` 为准（本轮 `codex/llm-gateway-v0.15.0`）；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.15.0`。
+- 当前开发分支：以 `git branch --show-current` 为准（本轮 `codex/llm-gateway-v0.16.0`）；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.16.0`。
 - 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
+- v0.16.0 重排外置灵感窗口为三行内容输入、单行保存、可滚动卡片列表、单行底部开关；支持 Ctrl+S、首行标题解析、卡片点击编辑、彩色优先级、复制内容/图片并标记在审，以及在审蓝色描边。窗口按 DPI 设置最小尺寸、默认不置顶以适配 Windows 分屏；模型设置移至主窗口“模型选择器”。沿用 v0.15.0 SQLite schema 和设置键，无新增迁移；详细记录见 `CHANGELOG.md` / `HANDOFF.md`。
+- v0.16.0 交付安装器：`artifacts/LLMGateway-Setup-0.16.0.exe`，FileVersion `0.16.0.0`，75.8 MiB，SHA-256 `FA984FABD3B3A34F41222B15284596160DC5C72CADC894CB39F8C7ACEEBD9457`。安装器只编译，未执行或安装。
 - v0.15.0 新增外置灵感侧栏、SQLite 灵感/评审/附件数据、创建型 MCP 工具与可选 Microsoft To Do 单向导出；详情见 `CHANGELOG.md` 与 `HANDOFF.md`。
 - v0.14.0 在 OAuth 模型卡片提供按模型保存的“1.5x”开关；启用时 Codex OAuth Requests 使用 `service_tier=fast`，关闭时保留调用方值。`provider_models.UseFastMode` 默认 false；仅 Codex OAuth 的 Chat→Responses、Responses 与模型测试路径读取此设置，API Key 路径不读。
 - v0.14.0 验证：Release 强制重编译 0 错误、3 条既有警告；定向回归 18/18；全量 312 项 = 303 通过、9 项既有成本/配额/沙箱回环失败。self-contained 安装器 `artifacts/LLMGateway-Setup-0.14.0.exe` 75.6 MiB，FileVersion `0.14.0.0`，SHA-256 `E5F7BDCF5AFE44092B18362F07674B75049138288BE10E4136B1648ECE380AB7`；发布门禁通过。未运行安装器或真实 OAuth；本机已有实例运行，未启动开发版进行截图验收。
@@ -37,7 +39,7 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - v0.12.12 移除 OAuth 模型目录的隐藏/不支持过滤与 GPT-6 Sol/Luna 静态兜底：目录返回的所有有效模型 ID 均展示；Release 编译 0 错误、3 条既有警告，自包含包门禁通过（685 文件、3 XBF、5 PRI、运行时文件齐全，FileVersion 0.12.12.0）；单元测试未运行。
 - v0.12.10 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；版本门禁通过。
 - v0.12.9 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；自包含发布包门禁通过。
-- 当前完整测试结果应以本轮命令输出为准：**342 项，333 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；v0.15.0 灵感 SQLite/MCP 与 Microsoft OAuth/Graph 定向回归 **30/30 通过**。桌面 UI 与真实远端 OAuth 未验收。
+- 当前完整测试结果应以本轮命令输出为准：**347 项，338 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；v0.16.0 灵感内容格式、SQLite、To Do 与相关定向回归 **35/35 通过**。桌面 UI 与真实远端 OAuth 未验收。
 
 ## 命令速查（全部在 `E:\07Code\LLM gateway`）
 

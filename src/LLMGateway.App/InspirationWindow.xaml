@@ -12,6 +12,9 @@
         <TitleBar x:Name="WindowTitleBar" Title="灵感 · LLM Gateway" />
         <TabView Grid.Row="1" IsAddTabButtonVisible="False"
                  CanReorderTabs="False" TabWidthMode="SizeToContent">
+            <TabView.TabStripFooter>
+                <Button Content="To Do" Click="TodoSettingsButton_Click" Margin="0,0,8,0" />
+            </TabView.TabStripFooter>
             <TabViewItem Header="灵感" IsClosable="False">
                 <local:InspirationPage x:Name="PageContent" />
             </TabViewItem>

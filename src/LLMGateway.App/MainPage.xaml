@@ -545,6 +545,20 @@
                                 <TextBlock x:Name="VisionModelHint" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
+
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="灵感评审模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <TextBlock Text="灵感窗口的手动与自动评审使用此处选择的网关模型。模型变更会立即同步到已打开的灵感窗口。"
+                                           Opacity="0.68" TextWrapping="Wrap" />
+                                <ComboBox x:Name="InspirationReviewModelCombo"
+                                          Header="评审模型"
+                                          PlaceholderText="选择已启用的网关模型"
+                                          SelectionChanged="InspirationReviewModelCombo_SelectionChanged"
+                                          HorizontalAlignment="Stretch" MinWidth="0" />
+                                <TextBlock x:Name="InspirationReviewModelHint" Opacity="0.68" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
 
 

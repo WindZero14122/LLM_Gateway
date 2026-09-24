@@ -3,16 +3,20 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ToDo;
 using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Storage;
 using Windows.Storage.Streams;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
 
 namespace LLMGateway.App;
 
@@ -47,9 +51,12 @@ public sealed partial class InspirationPage : Page
     private bool _initialized;
     private bool _loadingSettings;
     private bool _loadingReviewModels;
+    private bool _syncingAutoReviewSwitches;
     private bool _showArchived;
     private bool _reviewReady;
     private string? _editingId;
+    private bool _editingIsReviewing;
+    private InspirationPriority? _editingPriority;
     private int _loadVersion;
     private string? _preferredReviewModel;
 
@@ -71,7 +78,10 @@ public sealed partial class InspirationPage : Page
         _directories = directories ?? throw new ArgumentNullException(nameof(directories));
         _settingsRepository = new SqliteGatewayConfigurationRepository(directories);
         if (Application.Current is App app)
+        {
             app.GatewayStatusChanged += OnGatewayStatusChanged;
+            app.InspirationReviewModelChanged += OnInspirationReviewModelChanged;
+        }
     }
 
     public void Refresh()
@@ -110,8 +120,16 @@ public sealed partial class InspirationPage : Page
         var autoReview = await settings.GetAppSettingAsync("Inspiration.AutoReview");
         _preferredReviewModel = await settings.GetAppSettingAsync("Inspiration.ReviewModel");
         _loadingSettings = true;
-        AutoReviewSwitch.IsOn = string.Equals(autoReview, "true", StringComparison.OrdinalIgnoreCase);
-        _loadingSettings = false;
+        try
+        {
+            var enabled = string.Equals(autoReview, "true", StringComparison.OrdinalIgnoreCase);
+            AutoReviewSwitch.IsOn = enabled;
+            FooterAutoReviewSwitch.IsOn = enabled;
+        }
+        finally
+        {
+            _loadingSettings = false;
+        }
     }
 
     private async Task LoadReviewModelsAsync()
@@ -131,70 +149,25 @@ public sealed partial class InspirationPage : Page
     {
         _loadingReviewModels = true;
         _reviewReady = false;
-        _loadingSettings = true;
-        ReviewModelCombo.IsEnabled = false;
-        ReviewModelCombo.Items.Clear();
         try
         {
-            if (Application.Current is not App app || !app.GatewayRunning)
-            {
-                ReviewModelCombo.Items.Add(new ComboBoxItem { Content = "网关启动后可选择模型", IsEnabled = false });
-                return;
-            }
-
-            var key = await GetLocalApiKeyAsync();
-            if (key is null)
-            {
-                ReviewModelCombo.Items.Add(new ComboBoxItem { Content = "请先创建并启用 Local API Key", IsEnabled = false });
-                return;
-            }
-
-            using var request = new HttpRequestMessage(HttpMethod.Get, GatewayBaseUri(app) + "/v1/models");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-            using var response = await GatewayHttpClient.SendAsync(request);
-            var body = await response.Content.ReadAsStringAsync();
-            response.EnsureSuccessStatusCode();
-            using var document = JsonDocument.Parse(body);
-            var models = document.RootElement.GetProperty("data").EnumerateArray()
-                .Select(element => element.TryGetProperty("id", out var id) ? id.GetString() : null)
-                .Where(static id => !string.IsNullOrWhiteSpace(id))
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
-
-            foreach (var model in models)
-            {
-                ReviewModelCombo.Items.Add(new ComboBoxItem { Content = model, Tag = model });
-            }
-            if (models.Length > 0)
-            {
-                ReviewModelCombo.SelectedItem = ReviewModelCombo.Items.OfType<ComboBoxItem>()
-                    .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), _preferredReviewModel, StringComparison.Ordinal))
-                    ?? ReviewModelCombo.Items[0];
-                if (string.IsNullOrWhiteSpace(_preferredReviewModel))
-                {
-                    _preferredReviewModel = (ReviewModelCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
-                    if (_preferredReviewModel is not null)
-                        await _settingsRepository!.SetAppSettingAsync("Inspiration.ReviewModel", _preferredReviewModel);
-                }
-            }
-            else
-            {
-                ReviewModelCombo.Items.Add(new ComboBoxItem { Content = "当前没有启用模型", IsEnabled = false });
-            }
-            _reviewReady = models.Length > 0;
+            _preferredReviewModel = await _settingsRepository!.GetAppSettingAsync("Inspiration.ReviewModel");
+            var app = Application.Current as App;
+            _reviewReady = app?.GatewayRunning == true &&
+                           app.InspirationReviewModelAvailable &&
+                           string.Equals(app.InspirationReviewModelId, _preferredReviewModel, StringComparison.Ordinal) &&
+                           !string.IsNullOrWhiteSpace(_preferredReviewModel) &&
+                           (await GetLocalApiKeyAsync()) is not null;
             if (_reviewReady)
                 _deferredAutoReviewIds.Clear();
         }
         catch (Exception exception)
         {
-            ReviewModelCombo.Items.Clear();
-            ReviewModelCombo.Items.Add(new ComboBoxItem { Content = "读取网关模型失败", IsEnabled = false });
-            ShowStatus("无法读取评审模型列表：" + exception.Message, InfoBarSeverity.Warning);
+            _reviewReady = false;
+            ShowStatus("读取灵感评审设置失败：" + exception.Message, InfoBarSeverity.Warning);
         }
         finally
         {
-            _loadingSettings = false;
-            ReviewModelCombo.IsEnabled = _reviewReady;
             _loadingReviewModels = false;
         }
     }
@@ -229,6 +202,16 @@ public sealed partial class InspirationPage : Page
             _reviewReady = false;
     }
 
+    private void OnInspirationReviewModelChanged()
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(OnInspirationReviewModelChanged);
+            return;
+        }
+        _ = ReloadModelsAndResumeAsync();
+    }
+
     private async Task ReloadModelsAndResumeAsync()
     {
         await LoadReviewModelsAsync();
@@ -239,43 +222,38 @@ public sealed partial class InspirationPage : Page
 
     private async void AutoReviewSwitch_Toggled(object sender, RoutedEventArgs e)
     {
+        if (_loadingSettings || _syncingAutoReviewSwitches) return;
+        if (sender is not ToggleSwitch source) return;
+        var enabled = source.IsOn;
+        _syncingAutoReviewSwitches = true;
+        try
+        {
+            AutoReviewSwitch.IsOn = enabled;
+            FooterAutoReviewSwitch.IsOn = enabled;
+        }
+        finally
+        {
+            _syncingAutoReviewSwitches = false;
+        }
         if (!_initialized || _settingsRepository is null) return;
         try
         {
-            await _settingsRepository.SetAppSettingAsync("Inspiration.AutoReview", AutoReviewSwitch.IsOn ? "true" : "false");
-            if (AutoReviewSwitch.IsOn)
+            await _settingsRepository.SetAppSettingAsync("Inspiration.AutoReview", enabled ? "true" : "false");
+            if (enabled)
             {
                 if (!_reviewReady && !_loadingReviewModels)
                     await LoadReviewModelsAsync();
                 if (_reviewReady)
                 {
                     _deferredAutoReviewIds.Clear();
-                    if (ItemsListView.ItemsSource is IEnumerable<InspirationItem> items)
-                        ResumeRecentReviewQueue(items.ToArray());
+                    if (ItemsListView.ItemsSource is IEnumerable<InspirationCardViewModel> cards)
+                        ResumeRecentReviewQueue(cards.Select(static card => card.Item).ToArray());
                 }
             }
         }
         catch (Exception exception)
         {
             ShowStatus("保存自动评审设置失败：" + exception.Message, InfoBarSeverity.Error);
-        }
-    }
-
-    private async void ReviewModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_loadingSettings || !_initialized || _settingsRepository is null) return;
-        _preferredReviewModel = (ReviewModelCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
-        if (_preferredReviewModel is null) return;
-        try
-        {
-            await _settingsRepository.SetAppSettingAsync("Inspiration.ReviewModel", _preferredReviewModel);
-            _deferredAutoReviewIds.Clear();
-            if (ItemsListView.ItemsSource is IEnumerable<InspirationItem> items)
-                ResumeRecentReviewQueue(items.ToArray());
-        }
-        catch (Exception exception)
-        {
-            ShowStatus("保存评审模型失败：" + exception.Message, InfoBarSeverity.Error);
         }
     }
 
@@ -309,7 +287,10 @@ public sealed partial class InspirationPage : Page
             var all = await repository.ListAsync(InspirationWorkspace.Local, includeArchived: _showArchived);
             if (version != Volatile.Read(ref _loadVersion)) return;
             var priorOffset = FindDescendant<ScrollViewer>(ItemsListView)?.VerticalOffset ?? 0;
-            ItemsListView.ItemsSource = all.Where(item => (item.ArchivedAtUtc is not null) == _showArchived).ToArray();
+            ItemsListView.ItemsSource = all
+                .Where(item => (item.ArchivedAtUtc is not null) == _showArchived)
+                .Select(static item => new InspirationCardViewModel(item))
+                .ToArray();
             DispatcherQueue.TryEnqueue(() => FindDescendant<ScrollViewer>(ItemsListView)?.ChangeView(null, priorOffset, null, disableAnimation: true));
             StatusInfoBar.IsOpen = false;
             ResumeRecentReviewQueue(all);
@@ -321,24 +302,25 @@ public sealed partial class InspirationPage : Page
         }
     }
 
-    private async void SaveButton_Click(object sender, RoutedEventArgs e)
+    private async void SaveButton_Click(object sender, RoutedEventArgs e) => await SaveCurrentAsync();
+
+    private async void ContentBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.S || (GetKeyState(0x11) & 0x8000) == 0) return;
+        e.Handled = true;
+        await SaveCurrentAsync();
+    }
+
+    private async Task SaveCurrentAsync()
     {
         if (_repository is null) return;
-        if (string.IsNullOrWhiteSpace(BodyBox.Text))
+        var parsed = InspirationContent.Parse(ContentBox.Text);
+        if (string.IsNullOrWhiteSpace(parsed.Body))
         {
-            ShowStatus("先写下一段灵感正文，再保存。", InfoBarSeverity.Warning);
-            BodyBox.Focus(FocusState.Programmatic);
+            ShowStatus("先写下一段灵感内容，再保存。", InfoBarSeverity.Warning);
+            ContentBox.Focus(FocusState.Programmatic);
             return;
         }
-
-        var priority = PriorityCombo.SelectedIndex switch
-        {
-            1 => InspirationPriority.P0,
-            2 => InspirationPriority.P1,
-            3 => InspirationPriority.P2,
-            4 => InspirationPriority.P3,
-            _ => (InspirationPriority?)null
-        };
 
         try
         {
@@ -348,10 +330,10 @@ public sealed partial class InspirationPage : Page
                 var updated = await _repository.UpdateAsync(
                     InspirationWorkspace.Local,
                     id,
-                    TitleBox.Text,
-                    BodyBox.Text,
-                    priority,
-                    ReviewingSwitch.IsOn);
+                    parsed.Title,
+                    parsed.Body,
+                    priority: _editingPriority,
+                    isReviewing: _editingIsReviewing);
                 if (updated is null)
                 {
                     ShowStatus("这条灵感已被归档或移除，请刷新列表后重试。", InfoBarSeverity.Warning);
@@ -367,13 +349,10 @@ public sealed partial class InspirationPage : Page
             {
                 var created = await _repository.CreateAsync(
                     InspirationWorkspace.Local,
-                    TitleBox.Text,
-                    BodyBox.Text,
-                    priority,
+                    parsed.Title,
+                    parsed.Body,
                     source: "user");
                 savedId = created.Id;
-                if (ReviewingSwitch.IsOn)
-                    await _repository.UpdateAsync(InspirationWorkspace.Local, created.Id, created.Title, created.Body, created.Priority, true);
                 if (AutoReviewSwitch.IsOn)
                     await _repository.SetReviewAsync(InspirationWorkspace.Local, savedId,
                         new InspirationReview(InspirationReviewState.Queued, null, null, null, null, null));
@@ -391,25 +370,25 @@ public sealed partial class InspirationPage : Page
         }
     }
 
-    private void EditButton_Click(object sender, RoutedEventArgs e)
+    private void InspirationCard_Tapped(object sender, TappedRoutedEventArgs e)
     {
-        if ((sender as Button)?.Tag is not InspirationItem item || item.ArchivedAtUtc is not null) return;
+        if (sender is not Border card || card.Tag is not InspirationItem item || item.ArchivedAtUtc is not null)
+            return;
+        if (IsInsideButton(e.OriginalSource as DependencyObject, card)) return;
+        BeginEdit(item);
+    }
+
+    private void BeginEdit(InspirationItem item)
+    {
+        if (item.ArchivedAtUtc is not null) return;
         _editingId = item.Id;
-        TitleBox.Text = item.Title ?? string.Empty;
-        BodyBox.Text = item.Body;
-        PriorityCombo.SelectedIndex = item.Priority switch
-        {
-            InspirationPriority.P0 => 1,
-            InspirationPriority.P1 => 2,
-            InspirationPriority.P2 => 3,
-            InspirationPriority.P3 => 4,
-            _ => 0
-        };
-        ReviewingSwitch.IsOn = item.IsReviewing;
+        _editingIsReviewing = item.IsReviewing;
+        _editingPriority = item.Priority;
+        ContentBox.Text = InspirationContent.Compose(item.Title, item.Body);
         SaveButton.Content = "保存修改";
         CancelEditButton.Visibility = Visibility.Visible;
-        BodyBox.Focus(FocusState.Programmatic);
-        BodyBox.SelectionStart = BodyBox.Text.Length;
+        ContentBox.Focus(FocusState.Programmatic);
+        ContentBox.SelectionStart = ContentBox.Text.Length;
     }
 
     private async void ArchiveRestoreButton_Click(object sender, RoutedEventArgs e)
@@ -436,18 +415,120 @@ public sealed partial class InspirationPage : Page
         }
     }
 
-    private void CopyButton_Click(object sender, RoutedEventArgs e)
+    private async void CopyButton_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as Button)?.Tag is not InspirationItem item) return;
-        var package = new DataPackage();
-        package.SetText(item.Body);
-        Clipboard.SetContent(package);
-        ShowStatus("已复制灵感正文。", InfoBarSeverity.Success);
+        if ((sender as Button)?.Tag is not InspirationItem item || _repository is null || _directories is null) return;
+        try
+        {
+            var package = new DataPackage();
+            package.RequestedOperation = DataPackageOperation.Copy;
+            var content = InspirationContent.Compose(item.Title, item.Body);
+            package.SetText(content);
+            var html = new StringBuilder("<html><body><!--StartFragment--><div>")
+                .Append(WebUtility.HtmlEncode(content).Replace("\n", "<br>", StringComparison.Ordinal))
+                .Append("</div>");
+            StorageFile? firstImage = null;
+            var copiedImageCount = 0;
+            foreach (var attachment in item.Attachments)
+            {
+                try
+                {
+                    var path = _directories.GetFilePath(attachment.RelativePath);
+                    if (!File.Exists(path)) continue;
+                    var bytes = await File.ReadAllBytesAsync(path);
+                    if (bytes.Length == 0 || bytes.LongLength > SqliteInspirationRepository.MaximumAttachmentBytes)
+                        continue;
+                    firstImage ??= await StorageFile.GetFileFromPathAsync(path);
+                    html.Append("<p><img alt=\"")
+                        .Append(WebUtility.HtmlEncode(attachment.FileName))
+                        .Append("\" src=\"data:")
+                        .Append(WebUtility.HtmlEncode(attachment.MediaType))
+                        .Append(";base64,")
+                        .Append(Convert.ToBase64String(bytes))
+                        .Append("\"></p>");
+                    copiedImageCount++;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    // A missing or unreadable image does not block copying the rest of the inspiration.
+                }
+            }
+            html.Append("<!--EndFragment--></body></html>");
+            package.SetHtmlFormat(html.ToString());
+            if (firstImage is not null)
+                package.SetBitmap(RandomAccessStreamReference.CreateFromFile(firstImage));
+            Clipboard.SetContent(package);
+
+            if (item.ArchivedAtUtc is null && !item.IsReviewing)
+                await _repository.UpdateAsync(InspirationWorkspace.Local, item.Id, item.Title, item.Body, item.Priority, isReviewing: true);
+            await LoadItemsAsync();
+            var statusText = copiedImageCount == 0
+                ? "已复制灵感内容。"
+                : $"已复制灵感内容和 {copiedImageCount} 张图片。";
+            if (item.ArchivedAtUtc is null)
+                statusText += "卡片已标记为在审。";
+            ShowStatus(statusText, InfoBarSeverity.Success);
+        }
+        catch (Exception exception)
+        {
+            ShowStatus("复制灵感失败：" + exception.Message, InfoBarSeverity.Warning);
+        }
+    }
+
+    private void PriorityButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.Tag is not InspirationItem item || item.ArchivedAtUtc is not null)
+            return;
+        var menu = new MenuFlyout();
+        AddPriorityMenuItem(menu, item, null, "未设置");
+        foreach (var priority in Enum.GetValues<InspirationPriority>())
+            AddPriorityMenuItem(menu, item, priority, priority.ToString());
+        menu.ShowAt(button);
+    }
+
+    private void AddPriorityMenuItem(MenuFlyout menu, InspirationItem item, InspirationPriority? priority, string label)
+    {
+        var choice = new MenuFlyoutItem { Text = label };
+        choice.Click += async (_, _) =>
+        {
+            try
+            {
+                await _repository!.UpdateAsync(InspirationWorkspace.Local, item.Id, item.Title, item.Body, priority, item.IsReviewing);
+                await LoadItemsAsync();
+            }
+            catch (Exception exception)
+            {
+                ShowStatus("保存优先级失败：" + exception.Message, InfoBarSeverity.Error);
+            }
+        };
+        menu.Items.Add(choice);
+    }
+
+    private async void ReviewingButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_repository is null || (sender as Button)?.Tag is not InspirationItem item || item.ArchivedAtUtc is not null)
+            return;
+        try
+        {
+            await _repository.UpdateAsync(InspirationWorkspace.Local, item.Id, item.Title, item.Body, item.Priority, !item.IsReviewing);
+            await LoadItemsAsync();
+        }
+        catch (Exception exception)
+        {
+            ShowStatus("更新在审状态失败：" + exception.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private static bool IsInsideButton(DependencyObject? source, DependencyObject root)
+    {
+        for (var current = source; current is not null && !ReferenceEquals(current, root); current = VisualTreeHelper.GetParent(current))
+            if (current is ButtonBase) return true;
+        return false;
     }
 
     private async void ReviewButton_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as Button)?.Tag is not InspirationItem item) return;
+        if ((sender as FrameworkElement)?.Tag is not InspirationItem item) return;
         await ReviewItemAsync(item.Id, autoTriggered: false);
     }
 
@@ -477,7 +558,7 @@ public sealed partial class InspirationPage : Page
             if (autoTriggered && !AutoReviewSwitch.IsOn) return;
             original = await repository.GetAsync(InspirationWorkspace.Local, id);
             if (original is null || original.ArchivedAtUtc is not null) return;
-            var modelId = (ReviewModelCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+            var modelId = _preferredReviewModel;
             if (string.IsNullOrWhiteSpace(modelId) || Application.Current is not App app || !app.GatewayRunning)
             {
                 _deferredAutoReviewIds.TryAdd(id, 0);
@@ -621,8 +702,7 @@ public sealed partial class InspirationPage : Page
     private static string Truncate(string value, int maximumLength)
         => value.Length <= maximumLength ? value : value[..maximumLength] + "…";
 
-    private async void TodoSettingsButton_Click(object sender, RoutedEventArgs e)
-        => await ShowToDoSettingsAsync();
+    public async void OpenToDoSettings() => await ShowToDoSettingsAsync();
 
     private async Task ShowToDoSettingsAsync()
     {
@@ -806,9 +886,9 @@ public sealed partial class InspirationPage : Page
 
     private async void ExportTodoButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || button.Tag is not InspirationItem item || _settingsRepository is null) return;
+        if (sender is not Control control || control.Tag is not InspirationItem item || _settingsRepository is null) return;
         if (!_todoExportsInFlight.TryAdd(item.Id, 0)) return;
-        button.IsEnabled = false;
+        control.IsEnabled = false;
         try
         {
             if (item.ArchivedAtUtc is not null)
@@ -865,13 +945,13 @@ public sealed partial class InspirationPage : Page
         finally
         {
             _todoExportsInFlight.TryRemove(item.Id, out _);
-            button.IsEnabled = true;
+            control.IsEnabled = true;
         }
     }
 
     private async void AttachmentsButton_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as Button)?.Tag is InspirationItem item)
+        if ((sender as FrameworkElement)?.Tag is InspirationItem item)
             await ManageAttachmentsAsync(item);
     }
 
@@ -1027,11 +1107,10 @@ public sealed partial class InspirationPage : Page
     private void ResetEditor()
     {
         _editingId = null;
-        TitleBox.Text = string.Empty;
-        BodyBox.Text = string.Empty;
-        PriorityCombo.SelectedIndex = 0;
-        ReviewingSwitch.IsOn = false;
-        SaveButton.Content = "保存灵感";
+        _editingIsReviewing = false;
+        _editingPriority = null;
+        ContentBox.Text = string.Empty;
+        SaveButton.Content = "保存";
         CancelEditButton.Visibility = Visibility.Collapsed;
     }
 
@@ -1054,4 +1133,70 @@ public sealed partial class InspirationPage : Page
         }
         return null;
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetKeyState(int virtualKey);
+}
+
+public sealed class InspirationCardViewModel
+{
+    private static readonly SolidColorBrush DefaultBorder = Brush(62, 185, 88);
+    private static readonly SolidColorBrush ReviewingBorder = Brush(58, 132, 255);
+    private static readonly SolidColorBrush ArchivedBorder = Brush(105, 111, 119);
+    private static readonly SolidColorBrush NeutralBackground = Brush(64, 68, 74);
+    private static readonly SolidColorBrush NeutralForeground = Brush(220, 224, 230);
+    private static readonly SolidColorBrush P0Background = Brush(115, 42, 42);
+    private static readonly SolidColorBrush P0Foreground = Brush(255, 125, 118);
+    private static readonly SolidColorBrush P1Background = Brush(73, 58, 37);
+    private static readonly SolidColorBrush P1Foreground = Brush(255, 190, 77);
+    private static readonly SolidColorBrush P2Background = Brush(77, 70, 35);
+    private static readonly SolidColorBrush P2Foreground = Brush(255, 224, 90);
+    private static readonly SolidColorBrush P3Background = Brush(38, 61, 83);
+    private static readonly SolidColorBrush P3Foreground = Brush(118, 190, 255);
+
+    public InspirationCardViewModel(InspirationItem item) => Item = item;
+
+    public InspirationItem Item { get; }
+    public string AttachmentSummary => Item.Attachments.Count == 0 ? string.Empty : $"图片 {Item.Attachments.Count}";
+    public string PriorityDisplay => Item.Priority?.ToString() ?? "P–";
+    public string BodyPreview
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Item.Title)) return Item.Body;
+            var newline = Item.Body.IndexOfAny(['\r', '\n']);
+            return newline < 0 ? string.Empty : Item.Body[(newline + 1)..].TrimStart('\r', '\n', ' ');
+        }
+    }
+
+    public Visibility ReviewStatusVisibility => Item.Review.State is InspirationReviewState.None
+        ? Visibility.Collapsed
+        : Visibility.Visible;
+    public Visibility ReviewResultVisibility => string.IsNullOrWhiteSpace(Item.ReviewResultText)
+        ? Visibility.Collapsed
+        : Visibility.Visible;
+    public SolidColorBrush CardBorderBrush => Item.ArchivedAtUtc is not null
+        ? ArchivedBorder
+        : Item.IsReviewing ? ReviewingBorder : DefaultBorder;
+    public SolidColorBrush PriorityBackground => Item.Priority switch
+    {
+        InspirationPriority.P0 => P0Background,
+        InspirationPriority.P1 => P1Background,
+        InspirationPriority.P2 => P2Background,
+        InspirationPriority.P3 => P3Background,
+        _ => NeutralBackground
+    };
+    public SolidColorBrush PriorityForeground => Item.Priority switch
+    {
+        InspirationPriority.P0 => P0Foreground,
+        InspirationPriority.P1 => P1Foreground,
+        InspirationPriority.P2 => P2Foreground,
+        InspirationPriority.P3 => P3Foreground,
+        _ => NeutralForeground
+    };
+    public SolidColorBrush ReviewingBackground => Item.IsReviewing ? ReviewingBorder : NeutralBackground;
+    public SolidColorBrush ReviewingForeground => Item.IsReviewing ? Brush(255, 255, 255) : NeutralForeground;
+
+    private static SolidColorBrush Brush(byte red, byte green, byte blue)
+        => new(Windows.UI.Color.FromArgb(255, red, green, blue));
 }
