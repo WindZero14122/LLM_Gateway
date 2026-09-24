@@ -38,6 +38,7 @@ public sealed partial class InspirationPage : Page
     private readonly ObservableCollection<InspirationCardViewModel> _cards = new();
     private readonly ObservableCollection<InspirationCardViewModel> _archivedCards = new();
     private readonly List<PendingCreateImage> _pendingCreateImages = new();
+    private readonly TextBlock _contentMeasureBlock = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _editContentMeasureBlock = new() { TextWrapping = TextWrapping.Wrap };
     private readonly SemaphoreSlim _reviewConcurrency = new(2, 2);
     private readonly SemaphoreSlim _thumbnailConcurrency = new(4, 4);
@@ -70,6 +71,12 @@ public sealed partial class InspirationPage : Page
     public InspirationPage()
     {
         InitializeComponent();
+        ContentBox.TextChanged += (_, _) => UpdateContentBoxHeight();
+        ContentBox.SizeChanged += (_, args) =>
+        {
+            if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > 0.5)
+                UpdateContentBoxHeight();
+        };
         EditContentBox.TextChanged += (_, _) => UpdateEditContentBoxHeight();
         EditContentBox.SizeChanged += (_, args) =>
         {
@@ -319,8 +326,8 @@ public sealed partial class InspirationPage : Page
 
             var all = await repository.ListAsync(InspirationWorkspace.Local, includeArchived: true);
             if (version != Volatile.Read(ref _loadVersion)) return;
-            SynchronizeCards(_cards, all.Where(static item => item.ArchivedAtUtc is null));
-            SynchronizeCards(_archivedCards, all.Where(static item => item.ArchivedAtUtc is not null));
+            SynchronizeCards(_cards, InspirationCardSortPolicy.Sort(all.Where(static item => item.ArchivedAtUtc is null)));
+            SynchronizeCards(_archivedCards, InspirationCardSortPolicy.Sort(all.Where(static item => item.ArchivedAtUtc is not null)));
             var visibleCards = _showArchived ? _archivedCards : _cards;
             _ = LoadCardThumbnailsAsync(visibleCards.ToArray());
             ArchiveTitleText.Text = $"归档 ({_archivedCards.Count})";
@@ -748,24 +755,42 @@ public sealed partial class InspirationPage : Page
             : item.ReviewResultText;
     }
 
+    private void UpdateContentBoxHeight()
+    {
+        UpdateAutoGrowingTextBoxHeight(ContentBox, _contentMeasureBlock, 220);
+    }
+
     private void UpdateEditContentBoxHeight()
     {
-        var width = EditContentBox.ActualWidth;
+        UpdateAutoGrowingTextBoxHeight(EditContentBox, _editContentMeasureBlock, 420);
+    }
+
+    private static void UpdateAutoGrowingTextBoxHeight(TextBox textBox, TextBlock measureBlock, double fallbackMaximumHeight)
+    {
+        var width = textBox.ActualWidth;
         if (width <= 0) return;
 
-        _editContentMeasureBlock.Text = string.IsNullOrEmpty(EditContentBox.Text) ? " " : EditContentBox.Text;
-        _editContentMeasureBlock.FontFamily = EditContentBox.FontFamily;
-        _editContentMeasureBlock.FontSize = EditContentBox.FontSize;
-        _editContentMeasureBlock.FontWeight = EditContentBox.FontWeight;
-        _editContentMeasureBlock.FontStyle = EditContentBox.FontStyle;
-        _editContentMeasureBlock.CharacterSpacing = EditContentBox.CharacterSpacing;
-        var textWidth = Math.Max(1, width - EditContentBox.Padding.Left - EditContentBox.Padding.Right -
-                                    EditContentBox.BorderThickness.Left - EditContentBox.BorderThickness.Right - 8);
-        _editContentMeasureBlock.Measure(new Windows.Foundation.Size(textWidth, double.PositiveInfinity));
+        measureBlock.FontFamily = textBox.FontFamily;
+        measureBlock.FontSize = textBox.FontSize;
+        measureBlock.FontWeight = textBox.FontWeight;
+        measureBlock.FontStyle = textBox.FontStyle;
+        measureBlock.CharacterSpacing = textBox.CharacterSpacing;
+        var textWidth = Math.Max(1, width - textBox.Padding.Left - textBox.Padding.Right -
+                                    textBox.BorderThickness.Left - textBox.BorderThickness.Right - 8);
+        var availableTextSize = new Windows.Foundation.Size(textWidth, double.PositiveInfinity);
+        measureBlock.Text = "M\nM";
+        measureBlock.Measure(availableTextSize);
+        var twoLineTextHeight = measureBlock.DesiredSize.Height;
 
-        var verticalChrome = EditContentBox.Padding.Top + EditContentBox.Padding.Bottom +
-                             EditContentBox.BorderThickness.Top + EditContentBox.BorderThickness.Bottom + 8;
-        EditContentBox.Height = Math.Max(108, _editContentMeasureBlock.DesiredSize.Height + verticalChrome);
+        measureBlock.Text = string.IsNullOrEmpty(textBox.Text) ? " " : textBox.Text;
+        measureBlock.Measure(availableTextSize);
+        var verticalChrome = textBox.Padding.Top + textBox.Padding.Bottom +
+                             textBox.BorderThickness.Top + textBox.BorderThickness.Bottom + 8;
+        var minimumHeight = twoLineTextHeight + verticalChrome;
+        var maximumHeight = double.IsFinite(textBox.MaxHeight) && textBox.MaxHeight > 0
+            ? textBox.MaxHeight
+            : fallbackMaximumHeight;
+        textBox.Height = Math.Min(maximumHeight, Math.Max(minimumHeight, measureBlock.DesiredSize.Height + verticalChrome));
     }
 
     private async void ArchiveRestoreButton_Click(object sender, RoutedEventArgs e)
@@ -789,6 +814,35 @@ public sealed partial class InspirationPage : Page
         catch (Exception exception)
         {
             ShowStatus("操作失败：" + exception.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private async void AttachmentPreview_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.Tag is not InspirationItem item || _directories is null)
+            return;
+        var attachment = item.Attachments.FirstOrDefault();
+        if (attachment is null) return;
+
+        e.Handled = true;
+        try
+        {
+            var path = _directories.GetFilePath(attachment.RelativePath);
+            if (!File.Exists(path))
+                throw new FileNotFoundException("找不到这张灵感附图。", attachment.FileName);
+
+            var file = await StorageFile.GetFileFromPathAsync(path);
+            var package = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
+            package.SetBitmap(RandomAccessStreamReference.CreateFromFile(file));
+            Clipboard.SetContent(package);
+            Clipboard.Flush();
+
+            if (!Clipboard.GetContent().Contains(StandardDataFormats.Bitmap))
+                throw new InvalidOperationException("Windows 剪贴板未接受图片格式，请重试。");
+        }
+        catch (Exception exception)
+        {
+            ShowStatus("复制附图失败：" + exception.Message, InfoBarSeverity.Warning);
         }
     }
 

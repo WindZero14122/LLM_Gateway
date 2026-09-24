@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "id": "inspiration-density-copy-order",
+  "title": "Compact inspiration cards, responsive input, ordering and image-copy",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.App/InspirationPage.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml.cs",
+    "src/LLMGateway.Core/Inspirations/InspirationCardSortPolicy.cs",
+    "tests/LLMGateway.Tests/InspirationContentTests.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md"
+  ],
+  "baseSha": "0bedf85c0dd8b8b85ff078476d45b4f1dfabbe8c",
+  "branch": "codex/inspiration-density-copy-order",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-24T15:52:14.197Z",
+  "updatedAt": "2026-09-24T16:16:18.196Z",
+  "tests": [
+    {
+      "command": "dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false",
+      "exitCode": 0,
+      "at": "2026-09-24T16:15:44.446Z"
+    },
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1 -nodeReuse:false --filter FullyQualifiedName~InspirationContentTests",
+      "exitCode": 0,
+      "at": "2026-09-24T16:16:04.921Z"
+    },
+    {
+      "command": "pwsh -NoProfile -File eng/Validate-Project.ps1",
+      "exitCode": 0,
+      "at": "2026-09-24T16:16:18.195Z"
+    }
+  ]
+}

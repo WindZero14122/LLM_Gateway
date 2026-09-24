@@ -82,16 +82,69 @@ public sealed class InspirationContentTests
         Assert.Equal(new[] { "new-requested" }, selected.Select(static item => item.Id));
     }
 
-    private static InspirationItem CreateItem(string id, InspirationReviewState state, DateTime? archivedAt = null)
+    [Fact]
+    public void Card_sort_places_reviewing_items_before_higher_priorities()
+    {
+        var p0 = CreateItem("p0", InspirationReviewState.None, priority: InspirationPriority.P0);
+        var reviewingP3 = CreateItem("reviewing-p3", InspirationReviewState.None,
+            priority: InspirationPriority.P3, isReviewing: true);
+        var reviewingP1 = CreateItem("reviewing-p1", InspirationReviewState.None,
+            priority: InspirationPriority.P1, isReviewing: true);
+
+        var sorted = InspirationCardSortPolicy.Sort([p0, reviewingP3, reviewingP1]);
+
+        Assert.Equal(new[] { "reviewing-p1", "reviewing-p3", "p0" }, sorted.Select(static item => item.Id));
+    }
+
+    [Fact]
+    public void Card_sort_orders_each_priority_by_newest_then_unprioritized_last()
+    {
+        var now = new DateTime(2026, 9, 24, 10, 0, 0, DateTimeKind.Utc);
+        var p0 = CreateItem("p0", InspirationReviewState.None, priority: InspirationPriority.P0, createdAt: now);
+        var p1Old = CreateItem("p1-old", InspirationReviewState.None, priority: InspirationPriority.P1,
+            createdAt: now.AddHours(-2));
+        var p1New = CreateItem("p1-new", InspirationReviewState.None, priority: InspirationPriority.P1,
+            createdAt: now.AddHours(-1));
+        var p2 = CreateItem("p2", InspirationReviewState.None, priority: InspirationPriority.P2, createdAt: now);
+        var p3 = CreateItem("p3", InspirationReviewState.None, priority: InspirationPriority.P3, createdAt: now);
+        var noPriority = CreateItem("no-priority", InspirationReviewState.None, createdAt: now.AddDays(1));
+
+        var sorted = InspirationCardSortPolicy.Sort([noPriority, p3, p1Old, p2, p1New, p0]);
+
+        Assert.Equal(new[] { "p0", "p1-new", "p1-old", "p2", "p3", "no-priority" },
+            sorted.Select(static item => item.Id));
+    }
+
+    [Fact]
+    public void Card_sort_uses_ordinal_id_as_a_stable_tie_breaker_for_equal_timestamps()
+    {
+        var timestamp = new DateTime(2026, 9, 24, 10, 0, 0, DateTimeKind.Utc);
+        var lowerOrdinal = CreateItem("A", InspirationReviewState.None, priority: InspirationPriority.P1,
+            createdAt: timestamp);
+        var higherOrdinal = CreateItem("a", InspirationReviewState.None, priority: InspirationPriority.P1,
+            createdAt: timestamp);
+
+        var sorted = InspirationCardSortPolicy.Sort([higherOrdinal, lowerOrdinal]);
+
+        Assert.Equal(new[] { "A", "a" }, sorted.Select(static item => item.Id));
+    }
+
+    private static InspirationItem CreateItem(
+        string id,
+        InspirationReviewState state,
+        DateTime? archivedAt = null,
+        InspirationPriority? priority = null,
+        bool isReviewing = false,
+        DateTime? createdAt = null)
         => new(
             id,
             InspirationWorkspace.Local,
             "标题",
             "正文",
-            null,
-            false,
+            priority,
+            isReviewing,
             "user",
-            DateTime.UtcNow,
+            createdAt ?? DateTime.UtcNow,
             DateTime.UtcNow,
             archivedAt,
             new InspirationReview(state, null, null, null, null, null),
