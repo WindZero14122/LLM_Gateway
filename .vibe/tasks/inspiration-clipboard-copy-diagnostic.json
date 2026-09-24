@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "inspiration-clipboard-copy-diagnostic",
+  "title": "Fix thumbnail copy confirmation, compact inspiration card buttons, inspect test failures",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.App/InspirationPage.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md",
+    ".vibe/tasks/inspiration-clipboard-copy-diagnostic.json"
+  ],
+  "baseSha": "c98e6903fa420f83a5cbd5218908b9d5423ea5a1",
+  "branch": "codex/inspiration-copy-clipboard-patch",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-24T16:32:49.654Z",
+  "updatedAt": "2026-09-24T16:48:13.477Z",
+  "tests": [
+    {
+      "command": "pwsh -NoProfile -File eng/Validate-Project.ps1",
+      "exitCode": 0,
+      "at": "2026-09-24T16:47:40.204Z"
+    },
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1 -nodeReuse:false --filter FullyQualifiedName~InspirationContentTests",
+      "exitCode": 0,
+      "at": "2026-09-24T16:48:13.476Z"
+    }
+  ]
+}

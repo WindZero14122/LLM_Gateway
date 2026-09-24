@@ -2,6 +2,20 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.19.1（灵感卡片按钮与附图复制修正）
+
+### 变更
+
+- 进一步缩小灵感卡片的优先级、复制、在审和归档四个按钮。
+- 修复点击缩略图复制附图时的误报：剪贴板格式枚举检查可能对已成功提交的位图返回不准确结果；现在以 `Clipboard.SetContent` 与 `Clipboard.Flush` 是否正常完成作为成功判定，只有实际读取/提交异常才提示失败。
+- 版本升至 `0.19.1`；无数据库迁移。
+
+### 验证
+
+- 灵感内容/排序定向测试 14/14 通过；项目版本门禁通过；Release 强制重编译 0 错误、3 条既有警告。
+- 提权运行全量测试 361 项，353 通过、8 失败。5 个 `CompositeModelCostTests` 用例因 `[InlineData]` 整数无法绑定 `double?` 而未进入被测代码；`CostCalculatorTests` 的期望值算术不符（实现结果 0.19、测试断言 0.10）；`ProviderQuotaWindowCalculatorTests` 中 06:00 的周期起点与 04:00 的窗口断言/注释矛盾；`ProviderQuotaCycleActivationTests` 暴露无基线时 `RecoverAsync` 提前返回、没有查询已武装后的首笔调用。未修改这 8 项测试或配额逻辑。受限环境内 OAuth 回环测试无法启动 `HttpListener`，提权单测后通过；本轮全量测试在提权环境中该项通过。
+- self-contained 管理安装器 `artifacts/LLMGateway-Setup-0.19.1.exe`，FileVersion `0.19.1.0`，75.8 MiB，SHA-256 `C81D911BBEF5A7487D144FA038CF74CE6B6D22A44546720FF392069F89A5CAD5`；仅编译，未运行或安装。未进行桌面 UI 与真实剪贴板接收端验收。
+
 ## 0.19.0（灵感列表密度、排序与附图交互）
 
 ### 变更

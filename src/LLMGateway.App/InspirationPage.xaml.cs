@@ -836,9 +836,6 @@ public sealed partial class InspirationPage : Page
             package.SetBitmap(RandomAccessStreamReference.CreateFromFile(file));
             Clipboard.SetContent(package);
             Clipboard.Flush();
-
-            if (!Clipboard.GetContent().Contains(StandardDataFormats.Bitmap))
-                throw new InvalidOperationException("Windows 剪贴板未接受图片格式，请重试。");
         }
         catch (Exception exception)
         {

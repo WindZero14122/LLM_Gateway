@@ -58,16 +58,16 @@
                                 Background="{x:Bind PriorityBackground, Mode=OneWay}"
                                 Foreground="{x:Bind PriorityForeground, Mode=OneWay}"
                                 ToolTipService.ToolTip="设置优先级" IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
-                                Click="PriorityButton_Click" Padding="7,3" MinWidth="38" MinHeight="30" FontSize="13" />
+                                Click="PriorityButton_Click" Padding="5,2" MinWidth="34" MinHeight="26" FontSize="12" />
                         <Button Content="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="CopyButton_Click"
-                                Padding="7,3" MinHeight="30" FontSize="13" />
+                                Padding="5,2" MinHeight="26" FontSize="12" />
                         <Button Content="在审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewingButton_Click"
                                 Background="{x:Bind ReviewingBackground, Mode=OneWay}"
                                 Foreground="{x:Bind ReviewingForeground, Mode=OneWay}"
                                 IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
-                                Padding="7,3" MinHeight="30" FontSize="13" />
+                                Padding="5,2" MinHeight="26" FontSize="12" />
                         <Button Content="{x:Bind Item.ArchiveActionText, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
-                                Click="ArchiveRestoreButton_Click" Padding="7,3" MinHeight="30" FontSize="13" />
+                                Click="ArchiveRestoreButton_Click" Padding="5,2" MinHeight="26" FontSize="12" />
                     </StackPanel>
                 </Grid>
             </Border>
