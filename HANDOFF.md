@@ -2,9 +2,11 @@
 
 更新时间：2026-09-24
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.16.9**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.17.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.16.9 源码主线）
+## 当前交付状态（v0.17.0 源码主线）
+
+- v0.17.0：To Do 登录支持项目方公开 Entra Client ID 的构建期配置（`MicrosoftToDoClientId` MSBuild property 或安装器 `-MicrosoftToDoClientId` 参数），并将自建应用入口收纳至设置页高级区；OAuth 成功后以 SQLite 事务更新当前 Client ID/受保护刷新令牌/清单选择，失败保留旧账号，刷新始终使用已存 Client ID。当前没有项目方 Client ID，默认一键入口暂不可用；自定义应用方式仍可用。无数据库迁移；To Do 服务定向回归 5/5；Release 强制重编译 0 错误、3 条既有警告；全量测试 356 项中 347 通过、9 项既有成本/额度与 OAuth 回环环境失败。未进行桌面 UI/真实 Microsoft OAuth/Graph 验收。安装器 `artifacts\LLMGateway-Setup-0.17.0.exe`，FileVersion `0.17.0.0`、75.8 MiB、SHA-256 `D551925F7706B7F450C5F3358AC3AE7F3CA7D4C006F65E4FC05105B9FC06C914`；仅编译、未执行/安装。
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
 

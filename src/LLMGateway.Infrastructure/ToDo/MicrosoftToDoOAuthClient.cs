@@ -11,7 +11,7 @@ namespace LLMGateway.Infrastructure.ToDo;
 /// Optional public-client OAuth 2.0 authorization-code + PKCE flow for Microsoft To Do.
 /// Tokens are returned only in memory; this class has no cookie jar, logging, or storage.
 /// </summary>
-public sealed class MicrosoftToDoOAuthClient : IDisposable
+public sealed class MicrosoftToDoOAuthClient : IMicrosoftToDoOAuthClient
 {
     private static readonly Uri AuthorizationEndpoint = new(
         "https://login.microsoftonline.com/common/oauth2/v2.0/authorize");

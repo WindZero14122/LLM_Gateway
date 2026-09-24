@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$Output,
+    [string]$MicrosoftToDoClientId,
     [switch]$SkipRestore,
     [switch]$KeepStaging
 )
@@ -15,6 +16,10 @@ if ([string]::IsNullOrWhiteSpace($version) -or [string]::IsNullOrWhiteSpace($ver
 }
 if ($version -notmatch '^\d+\.\d+\.\d+$' -or $versionFourPart -ne "$version.0") {
     throw "Invalid product version configuration: $version / $versionFourPart."
+}
+if (-not [string]::IsNullOrWhiteSpace($MicrosoftToDoClientId) -and
+    $MicrosoftToDoClientId -notmatch '^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
+    throw 'MicrosoftToDoClientId must be a Microsoft Entra application ID (GUID). It is public configuration; do not pass a client secret.'
 }
 
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
@@ -97,6 +102,9 @@ try {
         '-p:EnableMsixTooling=false',
         "-o:$stageDirectory"
     )
+    if (-not [string]::IsNullOrWhiteSpace($MicrosoftToDoClientId)) {
+        $publishArgs += "-p:MicrosoftToDoClientId=$MicrosoftToDoClientId"
+    }
     & dotnet @publishArgs
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
 

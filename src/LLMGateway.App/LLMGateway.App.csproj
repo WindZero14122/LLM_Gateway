@@ -66,6 +66,13 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>LLMGateway.MicrosoftToDo.ClientId</_Parameter1>
+      <_Parameter2>$(MicrosoftToDoClientId)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
 
   <!--
     Defining the "HasPackageAndPublishMenuAddedByProject" property here allows the Solution

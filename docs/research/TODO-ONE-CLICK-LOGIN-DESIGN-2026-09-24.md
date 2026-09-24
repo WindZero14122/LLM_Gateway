@@ -1,7 +1,7 @@
 # Microsoft To Do 一键网页登录设计方案
 
 日期：2026-09-24
-状态：设计稿，尚未实施
+状态：基础设施与 UI 已实施；项目方 Client ID 尚未注册/配置，默认免填写登录与真实 OAuth 尚未验收。代码回归 5/5，Release 全量编译成功。
 依据：[登录方式调研](TODO-OAUTH-LOGIN-RESEARCH-2026-09-24.md)及本仓库当前 To Do 代码。
 
 ## 目标与决策
@@ -26,7 +26,7 @@
 
 | 状态 | 页面行为 |
 | --- | --- |
-| 未连接 | “连接 Microsoft To Do”可用；清单选择与刷新不可用 |
+| 未连接 | 已配置项目 Client ID 时“连接 Microsoft To Do”可用；未配置时提示构建配置缺失并提供自定义应用入口；清单选择与刷新不可用 |
 | 浏览器授权中 | 显示等待和取消，防止重复启动；现有连接与导出保持可用 |
 | 授权成功、获取清单中 | 安全提交新凭据，清空旧清单选择，再读取新账号清单 |
 | 已连接 | 显示连接方式与清单；仍保留“重新连接”和“断开连接” |
@@ -59,10 +59,10 @@
 | 模块 | 实施内容 |
 | --- | --- |
 | `src/LLMGateway.Infrastructure/ToDo/MicrosoftToDoOAuthClient.cs` | 保留 PKCE、state、动态 localhost 监听和系统浏览器；注册配置用当前回调路径验证。按需要将授权取消、拒绝、超时、端口占用转换为可区分的错误，不输出令牌或授权码 |
-| `src/LLMGateway.App/MicrosoftToDoAccountService.cs` | 默认/自定义 Client ID 解析；登录成功后原子替换凭据；刷新始终读取凭据绑定的当前 Client ID；切换账号清理 access token 缓存及导出清单；成功连接与 Graph 获取失败分开返回 |
+| `src/LLMGateway.Infrastructure/ToDo/MicrosoftToDoAccountService.cs` | 默认/自定义 Client ID 解析；登录成功后原子替换凭据；刷新始终读取凭据绑定的当前 Client ID；切换账号清理 access token 缓存及导出清单；成功连接与 Graph 获取失败分开返回 |
 | `src/LLMGateway.App/MainPage.xaml` 与 `.xaml.cs` | 重排 To Do 设置卡片、折叠高级设置、连接状态、授权等待/取消、清单读取结果和错误文案；不再要求每个用户填写 Client ID |
 | `tests/LLMGateway.Tests/` | 用可注入 OAuth/设置存储替身验证失败回滚、旧凭据升级、切换客户端后刷新使用正确 ID、切换账号清单清空、断开连接和状态展示 |
-| 安装器/发行配置 | 将项目方公开 Client ID 与版本绑定；继续输出安装器而非散装应用，校验安装后的真实登录流程 |
+| 安装器/发行配置 | `MicrosoftToDoClientId` 可由 MSBuild 属性或安装器脚本参数注入项目方公开 Client ID；继续输出安装器而非散装应用。项目方 ID 未设置时默认入口禁用，需完成注册、构建注入与真实登录验收后才可宣称一键登录 |
 
 预计不需要新增 EF 表迁移；新增 app setting 键与事务式更新须由仓储层实现和测试。实施时应避免在 UI 事件处理器内全量重建卡片集合。
 

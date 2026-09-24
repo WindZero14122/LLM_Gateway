@@ -15,9 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.16.9，源码主线）
+## 当前状态（v0.17.0，源码主线）
 
-- 当前开发分支：以 `git branch --show-current` 为准（本轮 `codex/llm-gateway-v0.16.9`）；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.16.9`。
+- 当前开发分支：以 `git branch --show-current` 为准（本轮 `codex/todo-one-click-login`）；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.17.0`。
+- v0.17.0 实施 To Do 登录免手填 Client ID 的基础：项目方公开 Entra ID 通过 MSBuild `MicrosoftToDoClientId` 配置，安装器脚本可接收同名参数；默认 ID 未配置时明确提示并保留高级自定义 Client ID 登录。登录凭据采用事务更新，旧令牌按其原 Client ID 刷新；无数据库迁移。To Do 服务回归 5/5；Release 强制重编译 0 错误、3 条既有警告；全量 356 项 = 347 通过、9 项既有成本/额度/回环环境失败。真实 OAuth/Graph 和桌面 UI 未验收。
+- v0.17.0 安装器：`artifacts/LLMGateway-Setup-0.17.0.exe`，FileVersion `0.17.0.0`，75.8 MiB，SHA-256 `D551925F7706B7F450C5F3358AC3AE7F3CA7D4C006F65E4FC05105B9FC06C914`；仅编译，未运行或安装。项目方 Client ID 未设置，默认免填写登录待注册后重新构建。
 - 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
 - v0.16.9 修复灵感复制的格式优先级：剪贴板只发布纯文本与内嵌文字/全部图片的标准 HTML，不再独立提供位图或文件列表；编辑输入框按换行与自动折行动态测量高度，评审结果随内容扩展，并移除重复的“灵感内容（第一行 = 标题）”标签。定向测试 14/14；Release 强制重编译 0 错误、3 条既有警告；全量测试 351 项 = 342 通过、9 项既有成本/配额/回环环境失败；未进行桌面实时粘贴验收，无数据库变更。
@@ -56,7 +58,7 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - v0.12.12 移除 OAuth 模型目录的隐藏/不支持过滤与 GPT-6 Sol/Luna 静态兜底：目录返回的所有有效模型 ID 均展示；Release 编译 0 错误、3 条既有警告，自包含包门禁通过（685 文件、3 XBF、5 PRI、运行时文件齐全，FileVersion 0.12.12.0）；单元测试未运行。
 - v0.12.10 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；版本门禁通过。
 - v0.12.9 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；自包含发布包门禁通过。
-- 当前完整测试结果应以本轮命令输出为准：**351 项，342 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；v0.16.9 灵感内容/附件定向测试 **14/14 通过**，v0.16.2 Fast/OAuth 定向回归 **12/12 通过**，v0.16.1 灵感内容/SQLite/To Do 定向回归 **35/35 通过**。未进行桌面 UI、真实剪贴板接收端或远端 OAuth 验收。
+- 当前完整测试结果应以本轮命令输出为准：**356 项，347 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；v0.17.0 To Do 账号服务定向测试 **5/5 通过**，v0.16.9 灵感内容/附件定向测试 **14/14 通过**，v0.16.2 Fast/OAuth 定向回归 **12/12 通过**，v0.16.1 灵感内容/SQLite/To Do 定向回归 **35/35 通过**。未进行桌面 UI、真实 Microsoft OAuth/Graph、真实剪贴板接收端或远端 GPT OAuth 验收。
 
 ## 命令速查（全部在 `E:\07Code\LLM gateway`）
 

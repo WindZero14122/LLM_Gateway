@@ -76,7 +76,8 @@ public partial class App : Application
         InitializeComponent();
         MicrosoftToDoAccount = new MicrosoftToDoAccountService(
             _configurationRepository,
-            new WindowsDpapiSecretProtector());
+            new WindowsDpapiSecretProtector(),
+            MicrosoftToDoClientConfiguration.DefaultClientId);
         UnhandledException += (_, args) => WriteDiagnosticLog("UnhandledException: " + args.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, args) => WriteDiagnosticLog("AppDomain unhandled: " + args.ExceptionObject);
     }

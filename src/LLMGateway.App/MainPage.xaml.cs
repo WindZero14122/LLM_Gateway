@@ -12,6 +12,7 @@ using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Infrastructure.ToDo;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Server.Testing;
 using LLMGateway.Server;
@@ -53,6 +54,8 @@ public sealed partial class MainPage : Page
     private bool _updatingVisionModel;
     private bool _updatingInspirationReviewModel;
     private bool _updatingMicrosoftToDoTaskList;
+    private bool _hasMicrosoftToDoCredentials;
+    private bool _microsoftToDoLoginInProgress;
     private readonly SemaphoreSlim _inspirationReviewModelLoadLock = new(1, 1);
     private bool _updatingMcpEnabled;
     private string _currentProviderId = string.Empty;
@@ -6186,19 +6189,38 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (Application.Current is not App app) return;
         try
         {
-            MicrosoftToDoClientIdBox.Text = await app.MicrosoftToDoAccount.GetClientIdAsync() ?? string.Empty;
+            MicrosoftToDoCustomClientIdBox.Text = await app.MicrosoftToDoAccount.GetCustomClientIdAsync() ?? string.Empty;
+            var activeClientId = await app.MicrosoftToDoAccount.GetClientIdAsync();
             var savedListId = await app.MicrosoftToDoAccount.GetSelectedTaskListIdAsync();
-            var hasSavedToken = !string.IsNullOrWhiteSpace(
-                await _repository.GetAppSettingAsync(MicrosoftToDoAccountService.ProtectedRefreshTokenSetting));
-            MicrosoftToDoStatusText.Text = hasSavedToken
-                ? string.IsNullOrWhiteSpace(savedListId)
-                    ? "此设备已保存 Microsoft 登录凭据；刷新清单并选择导出目标。"
-                    : "此设备已保存 Microsoft 登录凭据和导出清单；点击“刷新清单”确认清单仍可用。"
-                : "尚未登录。配置 Client ID 后，在此页完成 Microsoft 登录并选择导出清单。";
+            _hasMicrosoftToDoCredentials = await app.MicrosoftToDoAccount.HasSavedCredentialsAsync();
+            if (_hasMicrosoftToDoCredentials)
+            {
+                var usesProjectClient = string.Equals(
+                    activeClientId,
+                    app.MicrosoftToDoAccount.DefaultClientId,
+                    StringComparison.OrdinalIgnoreCase);
+                MicrosoftToDoStatusText.Text = string.IsNullOrWhiteSpace(activeClientId)
+                    ? "检测到旧版登录凭据，但缺少其 Client ID。请在高级设置中使用原应用重新登录。"
+                    : usesProjectClient
+                        ? string.IsNullOrWhiteSpace(savedListId)
+                            ? "已连接 Microsoft To Do（项目应用）；刷新清单并选择导出目标。"
+                            : "已连接 Microsoft To Do（项目应用）；刷新清单以确认导出目标仍可用。"
+                        : string.IsNullOrWhiteSpace(savedListId)
+                            ? "已保留旧版或自定义应用的 Microsoft 登录；刷新清单并选择导出目标。"
+                            : "已保留旧版或自定义应用的登录与导出清单；刷新以确认仍可用。";
+            }
+            else
+            {
+                MicrosoftToDoStatusText.Text = string.IsNullOrWhiteSpace(app.MicrosoftToDoAccount.DefaultClientId)
+                    ? "尚未配置项目方默认登录应用。可在高级设置中使用自建 Entra 应用登录。"
+                    : "尚未登录。连接 Microsoft To Do 后选择灵感导出的目标清单。";
+            }
+
             MicrosoftToDoListCombo.Items.Clear();
             MicrosoftToDoListCombo.PlaceholderText = string.IsNullOrWhiteSpace(savedListId)
                 ? "登录并刷新后选择清单"
                 : "已保存清单；点击刷新以确认名称";
+            UpdateMicrosoftToDoButtons();
         }
         catch (Exception exception)
         {
@@ -6208,37 +6230,77 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async void MicrosoftToDoSignInButton_Click(object sender, RoutedEventArgs e)
     {
+        await StartMicrosoftToDoSignInAsync(useCustomClient: false);
+    }
+
+    private async void MicrosoftToDoCustomSignInButton_Click(object sender, RoutedEventArgs e)
+    {
+        await StartMicrosoftToDoSignInAsync(useCustomClient: true);
+    }
+
+    private void MicrosoftToDoCustomClientIdBox_TextChanged(object sender, TextChangedEventArgs e)
+        => UpdateMicrosoftToDoButtons();
+
+    private async Task StartMicrosoftToDoSignInAsync(bool useCustomClient)
+    {
         if (Application.Current is not App app) return;
-        var clientId = MicrosoftToDoClientIdBox.Text.Trim();
-        if (clientId.Length == 0)
+        var customClientId = MicrosoftToDoCustomClientIdBox.Text.Trim();
+        if (useCustomClient && customClientId.Length == 0)
         {
-            MicrosoftToDoStatusText.Text = "请先填写你自己的 Entra 公共客户端 Client ID。";
-            MicrosoftToDoClientIdBox.Focus(FocusState.Programmatic);
+            MicrosoftToDoStatusText.Text = "请在高级设置中填写自定义应用 Client ID。";
+            MicrosoftToDoCustomClientIdBox.Focus(FocusState.Programmatic);
             return;
         }
 
-        MicrosoftToDoSignInButton.IsEnabled = false;
+        _microsoftToDoLoginInProgress = true;
+        UpdateMicrosoftToDoButtons();
         MicrosoftToDoStatusText.Text = "正在打开系统浏览器……请在 Microsoft 页面完成登录和授权。";
         try
         {
-            await app.MicrosoftToDoAccount.SignInAsync(clientId);
-            MicrosoftToDoClientIdBox.Text = clientId;
-            MicrosoftToDoStatusText.Text = "登录成功；正在读取 To Do 清单……";
-            await RefreshMicrosoftToDoListsAsync(app.MicrosoftToDoAccount);
+            if (useCustomClient)
+                await app.MicrosoftToDoAccount.SignInWithCustomClientAsync(customClientId);
+            else
+                await app.MicrosoftToDoAccount.SignInWithDefaultClientAsync();
+
+            _hasMicrosoftToDoCredentials = true;
+            MicrosoftToDoStatusText.Text = "Microsoft 授权成功；正在读取 To Do 清单……";
+            try
+            {
+                await RefreshMicrosoftToDoListsAsync(app.MicrosoftToDoAccount);
+            }
+            catch (Exception exception)
+            {
+                MicrosoftToDoStatusText.Text = "账号已连接，但读取 To Do 清单失败：" + TruncateToDoError(exception.Message);
+            }
         }
         catch (Exception exception)
         {
-            MicrosoftToDoStatusText.Text = "登录或清单读取失败：" + TruncateToDoError(exception.Message);
+            MicrosoftToDoStatusText.Text = "Microsoft 登录未完成：" + TruncateToDoError(exception.Message);
         }
         finally
         {
-            MicrosoftToDoSignInButton.IsEnabled = true;
+            _microsoftToDoLoginInProgress = false;
+            UpdateMicrosoftToDoButtons();
         }
+    }
+
+    private void UpdateMicrosoftToDoButtons()
+    {
+        if (MicrosoftToDoSignInButton is null || MicrosoftToDoCustomSignInButton is null)
+            return;
+
+        MicrosoftToDoSignInButton.IsEnabled = !_microsoftToDoLoginInProgress &&
+                                              !string.IsNullOrWhiteSpace(MicrosoftToDoClientConfiguration.DefaultClientId);
+        MicrosoftToDoCustomSignInButton.IsEnabled = !_microsoftToDoLoginInProgress &&
+                                                    !string.IsNullOrWhiteSpace(MicrosoftToDoCustomClientIdBox.Text);
+        MicrosoftToDoRefreshListsButton.IsEnabled = !_microsoftToDoLoginInProgress && _hasMicrosoftToDoCredentials;
+        MicrosoftToDoSignOutButton.IsEnabled = !_microsoftToDoLoginInProgress && _hasMicrosoftToDoCredentials;
     }
 
     private async void MicrosoftToDoRefreshListsButton_Click(object sender, RoutedEventArgs e)
     {
         if (Application.Current is not App app) return;
+        if (!_hasMicrosoftToDoCredentials) return;
         MicrosoftToDoRefreshListsButton.IsEnabled = false;
         try
         {
@@ -6308,12 +6370,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         try
         {
             await app.MicrosoftToDoAccount.SignOutAsync();
+            _hasMicrosoftToDoCredentials = false;
             MicrosoftToDoListCombo.Items.Clear();
             MicrosoftToDoStatusText.Text = "已清除此设备上的 To Do 登录凭据；Microsoft 端授权不会被撤销。";
         }
         catch (Exception exception)
         {
             MicrosoftToDoStatusText.Text = "清除登录凭据失败：" + exception.Message;
+        }
+        finally
+        {
+            UpdateMicrosoftToDoButtons();
         }
     }
 

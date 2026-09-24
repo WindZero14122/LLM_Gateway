@@ -315,6 +315,33 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task SetAppSettingsAsync(
+        IReadOnlyDictionary<string, string> values,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        if (values.Count == 0)
+            return;
+        if (values.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null))
+            throw new ArgumentException("App setting keys and values must be valid.", nameof(values));
+
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var now = DateTime.UtcNow;
+        foreach (var (key, value) in values)
+        {
+            var row = await db.AppSettings.FindAsync([key], cancellationToken).ConfigureAwait(false)
+                      ?? new AppSettingRow { Key = key };
+            row.Value = value;
+            row.UpdatedAtUtc = now;
+            if (db.Entry(row).State == EntityState.Detached)
+                db.AppSettings.Add(row);
+        }
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task UpsertAsync(StoredProviderModel source, CancellationToken cancellationToken)
     {
         await using var db = new GatewayDbContext(_options);

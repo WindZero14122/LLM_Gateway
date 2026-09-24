@@ -2,6 +2,22 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.17.0（Microsoft To Do 一键网页登录基础）
+
+### 变更
+
+- To Do OAuth 账号服务移至 Infrastructure；增加项目方公开 Entra Client ID 的构建期配置入口：可通过 `Directory.Build.props` 的 `MicrosoftToDoClientId` 或 `eng/Build-Installer.ps1 -MicrosoftToDoClientId <GUID>` 注入，不包含 Client Secret。
+- 设置页提供连接 Microsoft To Do 主入口，自定义 Entra Client ID 收进高级设置；缺少项目方 Client ID 时明确提示并保留自定义应用登录。
+- OAuth 登录成功后事务性替换当前 Client ID、DPAPI 保护的刷新令牌并清除旧清单；失败/取消不覆盖当前账号。刷新继续使用签发当前令牌的 Client ID；登出保留自定义 Client ID 偏好。
+- 当前项目尚未注册/配置项目方 Entra 应用，因此本次生成版本的默认连接入口会提示未配置；设置项目方 Client ID 并重新构建后才提供免填写 Client ID 的默认登录体验。
+- 版本升至 `0.17.0`；无数据库迁移。
+
+### 验证
+
+- 新增 To Do 账号服务回归 5/5 通过；Release 强制重编译 0 错误、3 条既有警告。
+- 全量测试 356 项，347 通过、9 项为已有基线/本机环境失败（成本/额度计算及 OAuth 回环监听）；新增 To Do 测试全部通过。
+- self-contained 安装器 `artifacts\LLMGateway-Setup-0.17.0.exe`，FileVersion `0.17.0.0`，75.8 MiB，SHA-256 `D551925F7706B7F450C5F3358AC3AE7F3CA7D4C006F65E4FC05105B9FC06C914`；仅编译，未运行或安装。真实 Microsoft OAuth/Graph 与桌面 UI 尚未验收；项目方 Client ID 尚缺。
+
 ## 0.16.9（灵感复制与编辑布局修复）
 
 ### 变更
