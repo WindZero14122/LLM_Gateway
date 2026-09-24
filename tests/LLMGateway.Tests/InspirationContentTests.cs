@@ -31,4 +31,18 @@ public sealed class InspirationContentTests
         Assert.Equal("标题\n正文", InspirationContent.Compose(" 标题 ", "正文"));
         Assert.Equal("正文", InspirationContent.Compose(null, "正文"));
     }
+
+    [Theory]
+    [InlineData("标题\n正文", "标题\r\n正文")]
+    [InlineData("正文", "正文\r\n")]
+    public void IsEquivalent_ignores_textbox_line_ending_normalization(string original, string editorText)
+    {
+        Assert.True(InspirationContent.IsEquivalent(original, editorText));
+    }
+
+    [Fact]
+    public void IsEquivalent_detects_actual_content_changes()
+    {
+        Assert.False(InspirationContent.IsEquivalent("标题\n原文", "标题\r\n修改"));
+    }
 }

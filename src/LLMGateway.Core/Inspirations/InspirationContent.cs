@@ -26,4 +26,12 @@ public static class InspirationContent
         ArgumentNullException.ThrowIfNull(body);
         return string.IsNullOrWhiteSpace(title) ? body : title.Trim() + "\n" + body;
     }
+
+    public static bool IsEquivalent(string first, string second)
+    {
+        var left = Parse(first);
+        var right = Parse(second);
+        return string.Equals(left.Title, right.Title, StringComparison.Ordinal) &&
+               string.Equals(left.Body, right.Body, StringComparison.Ordinal);
+    }
 }

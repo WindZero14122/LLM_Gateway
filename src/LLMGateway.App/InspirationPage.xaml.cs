@@ -34,6 +34,7 @@ public sealed partial class InspirationPage : Page
     private readonly ConcurrentDictionary<string, byte> _todoExportsInFlight = new(StringComparer.Ordinal);
     private readonly ObservableCollection<InspirationCardViewModel> _cards = new();
     private readonly ObservableCollection<InspirationCardViewModel> _archivedCards = new();
+    private readonly List<(byte[] Bytes, string MediaType, string Extension)> _pendingCreateImages = new();
     private readonly SemaphoreSlim _reviewConcurrency = new(2, 2);
     private readonly SemaphoreSlim _pageInitializationLock = new(1, 1);
     private readonly SemaphoreSlim _reviewModelLoadLock = new(1, 1);
@@ -49,6 +50,7 @@ public sealed partial class InspirationPage : Page
     private bool _showArchived;
     private bool _reviewReady;
     private string? _editingId;
+    private string? _editingOriginalContent;
     private InspirationItem? _editingItem;
     private bool _editingIsReviewing;
     private InspirationPriority? _editingPriority;
@@ -340,12 +342,67 @@ public sealed partial class InspirationPage : Page
 
     private async void ContentBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if ((GetKeyState(0x11) & 0x8000) != 0 && e.Key == VirtualKey.V && ClipboardContainsImage())
+        {
+            e.Handled = true;
+            await PasteClipboardImageAsync(sender);
+            return;
+        }
+
         if (e.Key != VirtualKey.S || (GetKeyState(0x11) & 0x8000) == 0) return;
         e.Handled = true;
         if (ReferenceEquals(sender, EditContentBox))
             await SaveEditedInspirationAsync();
         else
             await SaveCurrentAsync();
+    }
+
+    private static bool ClipboardContainsImage()
+    {
+        try
+        {
+            return Clipboard.GetContent().Contains(StandardDataFormats.Bitmap);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task PasteClipboardImageAsync(object sender)
+    {
+        try
+        {
+            var image = await ReadClipboardImageAsync();
+            if (ReferenceEquals(sender, ContentBox))
+            {
+                if (_pendingCreateImages.Count >= SqliteInspirationRepository.MaximumAttachmentsPerItem)
+                    throw new InvalidOperationException($"每条灵感最多添加 {SqliteInspirationRepository.MaximumAttachmentsPerItem} 张图片。");
+                var currentBytes = _pendingCreateImages.Sum(static pending => pending.Bytes.LongLength);
+                if (currentBytes + image.Bytes.LongLength > SqliteInspirationRepository.MaximumTotalAttachmentBytes)
+                    throw new InvalidOperationException("每条灵感的图片总大小不能超过 20 MiB。");
+
+                _pendingCreateImages.Add(image);
+                ShowStatus($"已暂存 {_pendingCreateImages.Count} 张图片；保存灵感时会一并添加。", InfoBarSeverity.Informational);
+                return;
+            }
+
+            if (!ReferenceEquals(sender, EditContentBox) || _editingItem is null || _repository is null)
+                return;
+
+            await AddImageAttachmentAsync(_editingItem, image);
+            _editingItem = await _repository.GetAsync(InspirationWorkspace.Local, _editingItem.Id) ?? _editingItem;
+            await PopulateEditorAttachmentsAsync(_editingItem);
+            await LoadItemsAsync();
+            EditStatusText.Text = "图片已通过粘贴添加到本机灵感附件。";
+        }
+        catch (Exception exception)
+        {
+            if (ReferenceEquals(sender, EditContentBox))
+                EditStatusText.Text = "粘贴图片失败：" + exception.Message;
+            else
+                ShowStatus("粘贴图片失败：" + exception.Message, InfoBarSeverity.Warning);
+        }
     }
 
     private async Task SaveCurrentAsync()
@@ -367,6 +424,20 @@ public sealed partial class InspirationPage : Page
                 parsed.Body,
                 source: "user");
             var savedId = created.Id;
+            var pendingImages = _pendingCreateImages.ToArray();
+            var failedImageCount = 0;
+            foreach (var image in pendingImages)
+            {
+                try
+                {
+                    await AddImageAttachmentAsync(created, image);
+                }
+                catch
+                {
+                    failedImageCount++;
+                }
+            }
+            _pendingCreateImages.Clear();
             if (AutoReviewSwitch.IsOn)
                 await _repository.SetReviewAsync(InspirationWorkspace.Local, savedId,
                     new InspirationReview(InspirationReviewState.Queued, null, null, null, null, null));
@@ -374,7 +445,12 @@ public sealed partial class InspirationPage : Page
             await LoadItemsAsync();
             if (AutoReviewSwitch.IsOn)
                 _ = ReviewItemAsync(savedId, autoTriggered: true);
-            ShowStatus("已保存到本机灵感库。", InfoBarSeverity.Success);
+            var savedStatus = failedImageCount > 0
+                ? $"灵感文字已保存，但有 {failedImageCount} 张图片未能添加；可打开该条目后重新粘贴。"
+                : pendingImages.Length > 0
+                    ? $"灵感和 {pendingImages.Length} 张图片已保存到本机。"
+                    : "已保存到本机灵感库。";
+            ShowStatus(savedStatus, failedImageCount > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
@@ -394,6 +470,7 @@ public sealed partial class InspirationPage : Page
     {
         if (item.ArchivedAtUtc is not null) return;
         _editingId = item.Id;
+        _editingOriginalContent = InspirationContent.Compose(item.Title, item.Body);
         _editingItem = item;
         _editingIsReviewing = item.IsReviewing;
         _editingPriority = item.Priority;
@@ -441,7 +518,8 @@ public sealed partial class InspirationPage : Page
             var withReview = await _repository.SetReviewAsync(InspirationWorkspace.Local, updated.Id,
                 new InspirationReview(reviewState, null, null, null, null, null));
             _editingItem = withReview ?? updated;
-            EditContentBox.Text = InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
+            _editingOriginalContent = InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
+            EditContentBox.Text = _editingOriginalContent;
             RefreshEditorReview(_editingItem);
             await LoadItemsAsync();
             EditStatusText.Text = "修改已保存。";
@@ -464,8 +542,8 @@ public sealed partial class InspirationPage : Page
             return;
         }
 
-        var original = InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
-        if (!string.Equals(EditContentBox.Text, original, StringComparison.Ordinal))
+        var original = _editingOriginalContent ?? InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
+        if (!InspirationContent.IsEquivalent(EditContentBox.Text, original))
         {
             var dialog = new ContentDialog
             {
@@ -977,26 +1055,42 @@ public sealed partial class InspirationPage : Page
 
     private async Task AddClipboardAttachmentAsync(InspirationItem item)
     {
+        var image = await ReadClipboardImageAsync();
+        await AddImageAttachmentAsync(item, image);
+    }
+
+    private async Task AddImageAttachmentAsync(
+        InspirationItem item,
+        (byte[] Bytes, string MediaType, string Extension) image)
+    {
         if (_repository is null || _directories is null || item.ArchivedAtUtc is not null)
             throw new InvalidOperationException("只有未归档灵感可以添加图片。");
-        var (bytes, mediaType, extension) = await ReadClipboardImageAsync();
         var attachmentId = Guid.NewGuid().ToString("N");
-        var relativePath = $"inspirations/{item.Id}/{attachmentId}{extension}";
+        var relativePath = $"inspirations/{item.Id}/{attachmentId}{image.Extension}";
         var fullPath = _directories.GetFilePath(relativePath);
-        await File.WriteAllBytesAsync(fullPath, bytes);
         try
         {
-            await _repository.AddAttachmentAsync(
+            await File.WriteAllBytesAsync(fullPath, image.Bytes);
+            var attachment = await _repository.AddAttachmentAsync(
                 InspirationWorkspace.Local,
                 item.Id,
-                "灵感图片" + extension,
+                "灵感图片" + image.Extension,
                 relativePath,
-                mediaType,
-                bytes.LongLength);
+                image.MediaType,
+                image.Bytes.LongLength);
+            if (attachment is null)
+                throw new InvalidOperationException("灵感已归档或不存在，图片未能关联。");
         }
         catch
         {
-            if (File.Exists(fullPath)) File.Delete(fullPath);
+            try
+            {
+                if (File.Exists(fullPath)) File.Delete(fullPath);
+            }
+            catch
+            {
+                // Preserve the attachment error if cleanup itself cannot complete.
+            }
             throw;
         }
     }
@@ -1055,23 +1149,6 @@ public sealed partial class InspirationPage : Page
                 BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 70, 74, 80)),
                 Child = tile
             });
-        }
-    }
-
-    private async void EditAddImageButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_editingItem is null) return;
-        try
-        {
-            await AddClipboardAttachmentAsync(_editingItem);
-            _editingItem = await _repository!.GetAsync(InspirationWorkspace.Local, _editingItem.Id) ?? _editingItem;
-            await PopulateEditorAttachmentsAsync(_editingItem);
-            await LoadItemsAsync();
-            EditStatusText.Text = "图片已添加到本机灵感附件。";
-        }
-        catch (Exception exception)
-        {
-            EditStatusText.Text = "添加图片失败：" + exception.Message;
         }
     }
 
@@ -1143,6 +1220,7 @@ public sealed partial class InspirationPage : Page
     private void ResetEditor()
     {
         _editingId = null;
+        _editingOriginalContent = null;
         _editingItem = null;
         _editingIsReviewing = false;
         _editingPriority = null;
