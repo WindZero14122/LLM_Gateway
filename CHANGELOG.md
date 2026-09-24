@@ -2,6 +2,19 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.16.3（OAuth 额度卡片精简）
+
+### 变更
+
+- OAuth 供应商额度卡片移除窗口分钟数与“来源：OpenAI 账号实时额度；不参与调用控制”说明行，仅保留下次重置倒计时；无可显示内容时收起对应行。
+- API Key 供应商的限额窗口和校准说明不变；无数据库变更。
+
+### 验证
+
+- Release 强制全量重编译：0 错误、3 条既有警告。
+- 全量测试 347 项，338 通过、9 失败；失败仍属于既有成本/配额计算和沙箱 `HttpListener` 回环基线，与本次 OAuth 卡片显示逻辑无关。
+- self-contained 安装器 `artifacts\LLMGateway-Setup-0.16.3.exe`，FileVersion `0.16.3.0`，75.8 MiB，SHA-256 `67697D9935B5D75B76EB0B592A0698F05E720297BECFA8753C2D711DA9A0E2A5`；仅编译，不执行/安装。未启动桌面 UI 或发送真实 OAuth 账号请求。
+
 ## 0.16.2（Codex OAuth Fast tier 兼容修复）
 
 ### 变更

@@ -2,12 +2,13 @@
 
 更新时间：2026-09-24
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.16.2**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.16.3**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.16.2 源码主线）
+## 当前交付状态（v0.16.3 源码主线）
 
 以下是当前代码和验证快照；本文后面的 v0.10.2 及更早版本段落均为历史排障记录。源码已构建不等于已发布，已发布不等于已部署；实际运行版本必须以隔离/线上实例的 `GET /` 响应为准。
 
+- v0.16.3：OAuth 供应商额度卡片不再展示窗口分钟数与额度来源说明，只保留下次重置倒计时；无内容时收起空行。API Key 供应商的限额窗口和校准说明不变，无数据库变更。Release 强制重编译 0 错误、3 条既有警告；全量测试 347 项，338 通过、9 项既有成本/配额/沙箱回环失败。未启动桌面 UI 或真实 OAuth 请求。安装器 `artifacts\LLMGateway-Setup-0.16.3.exe`，FileVersion `0.16.3.0`、75.8 MiB、SHA-256 `67697D9935B5D75B76EB0B592A0698F05E720297BECFA8753C2D711DA9A0E2A5`；只编译、未执行/安装。
 - v0.16.2：修复 Codex OAuth “1.5x”请求失败：集中转换器将 Fast tier 参数由上游拒绝的 `fast` 改为官方 API 文档定义的兼容别名 `priority`；Chat→Responses、原生 Responses 与模型测试共用此路径，关闭开关时保持请求不变，API Key 供应商不受影响。定向测试 12/12；全量测试 347 项，338 通过、9 项既有成本/配额/沙箱回环失败。Release 强制重编译 0 错误、3 条既有警告。无数据库变更；未发送真实 OAuth 账号请求。安装器 `artifacts\LLMGateway-Setup-0.16.2.exe`，FileVersion `0.16.2.0`、75.77 MiB、SHA-256 `23A1E11290400A2D0D12B703BDEC1274CCDC3CF3DD10AE2381A7ACCEB858A8DF`；只编译、未执行/安装。
 
 - v0.16.1：To Do 设置迁移到主窗口“设置”，灵感窗口通过共享服务单向导出；灵感编辑使用独立视图（内容、图片、保存、评审结果和重新评审），归档使用独立列表并可恢复；底栏固定自动评审/置顶/查看归档，P1/P2/P3 使用黄/蓝/灰色。移除 20 秒全量轮询，卡片列表常驻 `ObservableCollection` 并按 ID 增量同步以避免跳动。无数据库 migration；不实施自动 7 天删除。安装器 `artifacts\LLMGateway-Setup-0.16.1.exe`，FileVersion `0.16.1.0`、75.76 MiB、SHA-256 `4C8279BE3A7981D2BA352483E0ACE22E4BC5A26069C0E6DC10E5FBBFC2215683`；桌面 UI 和真实 Microsoft OAuth/Graph 未验收。

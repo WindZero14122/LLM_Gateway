@@ -3337,7 +3337,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ? "剩余 " + FormatOAuthQuotaPercent(remainingForText)
             : "剩余：未知";
         windowText.Text = FormatOAuthQuotaWindowDetails(window);
-        sourceText.Text = "来源：OpenAI 账号实时额度；不参与调用控制";
+        windowText.Visibility = string.IsNullOrWhiteSpace(windowText.Text) ? Visibility.Collapsed : Visibility.Visible;
+        sourceText.Text = string.Empty;
+        sourceText.Visibility = Visibility.Collapsed;
     }
 
     private static void ResetOAuthQuotaRing(
@@ -3352,7 +3354,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         usedText.Text = stateText;
         remainingText.Text = stateText;
         windowText.Text = string.Empty;
-        sourceText.Text = "来源：OpenAI 账号实时额度；不参与调用控制";
+        windowText.Visibility = Visibility.Collapsed;
+        sourceText.Text = string.Empty;
+        sourceText.Visibility = Visibility.Collapsed;
     }
 
     private static string FormatOAuthQuotaWindowDetails(OAuthQuotaWindowView? window)
@@ -3362,17 +3366,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return string.Empty;
         }
 
-        var values = new List<string>();
-        if (window.WindowMinutes is { } minutes)
-        {
-            values.Add("窗口 " + minutes + " 分钟");
-        }
-        if (window.ResetsAtUtc is { } reset)
-        {
-            values.Add(FormatOAuthQuotaResetCountdown(reset));
-        }
-
-        return string.Join(" · ", values);
+        return window.ResetsAtUtc is { } reset
+            ? FormatOAuthQuotaResetCountdown(reset)
+            : string.Empty;
     }
 
     private static string FormatOAuthQuotaResetCountdown(DateTimeOffset resetAtUtc)
@@ -3704,6 +3700,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthEstimateButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaRefreshButton.Content = isOAuth ? "刷新账号额度" : "刷新用量";
         ResetOAuthQuotaDisplay();
+        QuotaFiveHourWindowText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaFiveHourBaselineText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaWeekWindowText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaWeekBaselineText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
 
         _quotaEditorLoading = true;
         try

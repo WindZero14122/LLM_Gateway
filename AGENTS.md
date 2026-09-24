@@ -15,11 +15,13 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.16.2，源码主线）
+## 当前状态（v0.16.3，源码主线）
 
-- 当前开发分支：以 `git branch --show-current` 为准（本轮 `codex/llm-gateway-v0.16.2`）；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.16.2`。
+- 当前开发分支：以 `git branch --show-current` 为准（本轮 `codex/llm-gateway-v0.16.3`）；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.16.3`。
 - 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
+- v0.16.3 精简 OAuth 供应商额度指示卡片：隐藏窗口分钟数和来源说明，仅保留下次重置倒计时；API Key 限额信息显示不变。无数据库变更。Release 重编译 0 错误、3 条既有警告；全量 347 项 = 338 通过、9 项既有成本/配额/沙箱回环失败；未进行桌面 UI/真实 OAuth 验收。
+- v0.16.3 安装器：`artifacts/LLMGateway-Setup-0.16.3.exe`，FileVersion `0.16.3.0`，75.8 MiB，SHA-256 `67697D9935B5D75B76EB0B592A0698F05E720297BECFA8753C2D711DA9A0E2A5`；仅编译，未运行或安装。
 - v0.16.2 修复 Codex OAuth Fast 请求参数：将被拒绝的 `service_tier=fast` 映射为等价兼容值 `priority`；定向回归 12/12；全量 347 项 = 338 通过、9 项既有成本/配额/沙箱回环失败。未发送真实 OAuth 账号请求。
 - v0.16.2 安装器：`artifacts/LLMGateway-Setup-0.16.2.exe`，FileVersion `0.16.2.0`，75.77 MiB，SHA-256 `23A1E11290400A2D0D12B703BDEC1274CCDC3CF3DD10AE2381A7ACCEB858A8DF`；只编译，不运行或安装。
 - v0.16.1 将 To Do 设置放入主窗口设置页，灵感编辑/归档改为独立页面，列表移除全量轮询并按条目增量同步，修复周期性卡片跳动；底栏固定、卡片宽度铺满、P1/P2/P3 为黄/蓝/灰。不自动删除过期归档。定向测试 35/35；全量 347 项 = 338 通过、9 项既有成本/配额/沙箱回环失败。未启动桌面 UI 或真实 To Do OAuth/Graph。
