@@ -718,21 +718,32 @@ public sealed partial class InspirationPage : Page
             package.RequestedOperation = DataPackageOperation.Copy;
             var content = InspirationContent.Compose(item.Title, item.Body);
             package.SetText(content);
-            var html = new StringBuilder("<html><body><!--StartFragment--><div>")
+            var html = new StringBuilder("<html><body><div>")
                 .Append(WebUtility.HtmlEncode(content).Replace("\n", "<br>", StringComparison.Ordinal))
                 .Append("</div>");
             StorageFile? firstImage = null;
+            var clipboardImages = new List<IStorageItem>();
             var copiedImageCount = 0;
+            var skippedImageCount = 0;
             foreach (var attachment in item.Attachments)
             {
                 try
                 {
                     var path = _directories.GetFilePath(attachment.RelativePath);
-                    if (!File.Exists(path)) continue;
+                    if (!File.Exists(path))
+                    {
+                        skippedImageCount++;
+                        continue;
+                    }
                     var bytes = await File.ReadAllBytesAsync(path);
                     if (bytes.Length == 0 || bytes.LongLength > SqliteInspirationRepository.MaximumAttachmentBytes)
+                    {
+                        skippedImageCount++;
                         continue;
-                    firstImage ??= await StorageFile.GetFileFromPathAsync(path);
+                    }
+                    var imageFile = await StorageFile.GetFileFromPathAsync(path);
+                    firstImage ??= imageFile;
+                    clipboardImages.Add(imageFile);
                     html.Append("<p><img alt=\"")
                         .Append(WebUtility.HtmlEncode(attachment.FileName))
                         .Append("\" src=\"data:")
@@ -742,23 +753,38 @@ public sealed partial class InspirationPage : Page
                         .Append("\"></p>");
                     copiedImageCount++;
                 }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.COMException)
                 {
-                    // A missing or unreadable image does not block copying the rest of the inspiration.
+                    skippedImageCount++;
                 }
             }
-            html.Append("<!--EndFragment--></body></html>");
-            package.SetHtmlFormat(html.ToString());
+            html.Append("</body></html>");
+            package.SetHtmlFormat(HtmlFormatHelper.CreateHtmlFormat(html.ToString()));
+            if (clipboardImages.Count > 0)
+                package.SetStorageItems(clipboardImages, readOnly: true);
             if (firstImage is not null)
                 package.SetBitmap(RandomAccessStreamReference.CreateFromFile(firstImage));
             Clipboard.SetContent(package);
+            Clipboard.Flush();
+
+            if (copiedImageCount > 0)
+            {
+                var clipboardView = Clipboard.GetContent();
+                var hasImageFormat = clipboardView.Contains(StandardDataFormats.Bitmap) ||
+                                     clipboardView.Contains(StandardDataFormats.StorageItems) ||
+                                     clipboardView.Contains(StandardDataFormats.Html);
+                if (!hasImageFormat)
+                    throw new InvalidOperationException("Windows 剪贴板未接受图片格式，请重试。");
+            }
 
             if (item.ArchivedAtUtc is null && !item.IsReviewing)
                 await _repository.UpdateAsync(InspirationWorkspace.Local, item.Id, item.Title, item.Body, item.Priority, isReviewing: true);
             await LoadItemsAsync();
             var statusText = copiedImageCount == 0
-                ? "已复制灵感内容。"
-                : $"已复制灵感内容和 {copiedImageCount} 张图片。";
+                ? item.Attachments.Count == 0 ? "已复制灵感内容。" : "已复制灵感文字，但没有可读取的图片附件。"
+                : $"已复制灵感内容和 {copiedImageCount} 张图片（含位图、图片文件与 HTML）。";
+            if (skippedImageCount > 0)
+                statusText += $"另有 {skippedImageCount} 张图片读取失败。";
             if (item.ArchivedAtUtc is null)
                 statusText += "卡片已标记为在审。";
             ShowStatus(statusText, InfoBarSeverity.Success);
