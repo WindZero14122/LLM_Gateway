@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace LLMGateway.Server.OAuth;
 
-/// <summary>Applies a per-model Codex OAuth fast-tier override to a Responses request.</summary>
+/// <summary>Applies the Codex OAuth Fast tier using the endpoint-compatible legacy service-tier alias.</summary>
 public static class CodexFastModeRequest
 {
     public static string Apply(string rawJson, bool useFastMode)
@@ -25,7 +25,9 @@ public static class CodexFastModeRequest
             request.Remove(key);
         }
 
-        request["service_tier"] = "fast";
+        // The ChatGPT Codex OAuth endpoint currently rejects the newer "fast" spelling,
+        // while OpenAI documents "priority" as an equivalent Fast-mode request value.
+        request["service_tier"] = "priority";
         return request.ToJsonString();
     }
 }

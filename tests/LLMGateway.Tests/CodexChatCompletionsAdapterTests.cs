@@ -86,7 +86,7 @@ public sealed class CodexChatCompletionsAdapterTests
             useFastMode: true);
 
         using var upstream = JsonDocument.Parse(executor.Payloads.Single());
-        Assert.Equal("fast", upstream.RootElement.GetProperty("service_tier").GetString());
+        Assert.Equal("priority", upstream.RootElement.GetProperty("service_tier").GetString());
     }
 
     private static CodexChatCompletionsAdapter CreateAdapter(FakeExecutor executor)

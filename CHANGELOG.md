@@ -2,6 +2,20 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.16.2（Codex OAuth Fast tier 兼容修复）
+
+### 变更
+
+- 修复 OAuth 模型启用“1.5x”后上游返回 `Unsupported service_tier: fast` 导致请求失败：Codex OAuth 请求改发兼容别名 `service_tier: priority`。OpenAI 官方 API 文档说明 `fast` 与 `priority` 均可请求 Fast mode；此兼容映射仅用于当前 Codex OAuth 路径。
+- API Key 供应商不受影响；未开启模型 Fast 设置时保留原请求体及调用方显式 `service_tier`。
+- 版本升至 `0.16.2`；无数据库变更。
+
+### 验证
+
+- Release 强制全量重编译：0 错误、3 条既有警告；Fast/OAuth 序列化、Chat→Responses 与 OAuth 模型测试定向回归 12/12 通过。
+- 全量测试 347 项，338 通过、9 失败；失败类别与既有成本/配额及沙箱 `HttpListener` 回环基线一致。
+- self-contained 安装器 `artifacts\LLMGateway-Setup-0.16.2.exe`，FileVersion `0.16.2.0`，75.77 MiB，SHA-256 `23A1E11290400A2D0D12B703BDEC1274CCDC3CF3DD10AE2381A7ACCEB858A8DF`；仅编译，不执行/安装。未发送真实 OAuth 账号请求。
+
 ## 0.16.1（灵感编辑与归档体验）
 
 ### 变更

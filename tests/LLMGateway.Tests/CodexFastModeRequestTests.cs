@@ -6,12 +6,12 @@ namespace LLMGateway.Tests;
 public sealed class CodexFastModeRequestTests
 {
     [Fact]
-    public void Enabled_fast_mode_adds_service_tier()
+    public void Enabled_fast_mode_uses_oauth_compatible_priority_alias()
     {
         var result = CodexFastModeRequest.Apply("{\"model\":\"gpt-test\",\"input\":[]}", useFastMode: true);
 
         using var document = JsonDocument.Parse(result);
-        Assert.Equal("fast", document.RootElement.GetProperty("service_tier").GetString());
+        Assert.Equal("priority", document.RootElement.GetProperty("service_tier").GetString());
     }
 
     [Fact]
@@ -20,7 +20,7 @@ public sealed class CodexFastModeRequestTests
         var result = CodexFastModeRequest.Apply("{\"model\":\"gpt-test\",\"service_tier\":\"default\",\"SERVICE_TIER\":\"flex\"}", useFastMode: true);
 
         using var document = JsonDocument.Parse(result);
-        Assert.Equal("fast", document.RootElement.GetProperty("service_tier").GetString());
+        Assert.Equal("priority", document.RootElement.GetProperty("service_tier").GetString());
         Assert.Equal(1, document.RootElement.EnumerateObject().Count(property => string.Equals(property.Name, "service_tier", StringComparison.OrdinalIgnoreCase)));
     }
 
