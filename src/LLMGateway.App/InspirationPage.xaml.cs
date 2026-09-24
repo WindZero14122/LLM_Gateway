@@ -373,7 +373,7 @@ public sealed partial class InspirationPage : Page
                 if (currentBytes + image.Bytes.LongLength > SqliteInspirationRepository.MaximumTotalAttachmentBytes)
                     throw new InvalidOperationException("每条灵感的图片总大小不能超过 20 MiB。");
 
-                var preview = await CreateBitmapImageAsync(image.Bytes, 128);
+                var preview = await CreateBitmapImageAsync(image.Bytes, 384);
                 _pendingCreateImages.Add(new PendingCreateImage(
                     image.Bytes, image.MediaType, image.Extension, preview));
                 RefreshPendingCreateImages();
@@ -492,7 +492,7 @@ public sealed partial class InspirationPage : Page
             acquired = true;
             var file = await StorageFile.GetFileFromPathAsync(_directories.GetFilePath(attachment.RelativePath));
             using var stream = await file.OpenReadAsync();
-            var bitmap = new BitmapImage { DecodePixelWidth = 144 };
+            var bitmap = new BitmapImage { DecodePixelWidth = 384 };
             await bitmap.SetSourceAsync(stream);
             card.SetThumbnailSource(attachment.Id, bitmap);
         }
