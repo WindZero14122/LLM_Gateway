@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "todo-one-click-login",
   "title": "Implement first-party Microsoft To Do OAuth login",
-  "state": "RESERVED",
+  "state": "VERIFIED",
   "owner": null,
   "paths": [
     "src/LLMGateway.Infrastructure/ToDo/MicrosoftToDoOAuthClient.cs",
@@ -29,6 +29,13 @@
   "branch": "codex/todo-one-click-login",
   "worktree": "E:\\07Code\\LLM gateway",
   "createdAt": "2026-09-24T14:38:26.731Z",
-  "updatedAt": "2026-09-24T14:38:26.732Z",
-  "tests": []
+  "updatedAt": "2026-09-24T14:57:59.095Z",
+  "tests": [
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1 --filter FullyQualifiedName~MicrosoftToDoAccountServiceTests",
+      "exitCode": 0,
+      "at": "2026-09-24T14:57:59.094Z"
+    }
+  ],
+  "headSha": "fc011ad3e7b3068fb07330b1b6cf26c1c2bea67d"
 }
