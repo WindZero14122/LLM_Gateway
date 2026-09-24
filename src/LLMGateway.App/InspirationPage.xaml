@@ -120,9 +120,8 @@
             </Grid>
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Spacing="10">
-                    <TextBlock Text="灵感内容（第一行 = 标题）" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                     <TextBox x:Name="EditContentBox" AcceptsReturn="True" TextWrapping="Wrap"
-                             Height="380" MaxLength="20513" VerticalContentAlignment="Top"
+                             MinHeight="108" MaxLength="20513" VerticalContentAlignment="Top"
                              PlaceholderText="Ctrl+V 粘贴图片作为附件"
                              ScrollViewer.VerticalScrollBarVisibility="Auto" KeyDown="ContentBox_KeyDown" />
                     <Grid ColumnDefinitions="*">
@@ -147,10 +146,8 @@
                     <Border Padding="12" CornerRadius="8" MinHeight="180"
                             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                        <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto">
-                            <TextBlock x:Name="EditReviewResultText" Text="尚未评审。"
-                                       TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                        </ScrollViewer>
+                        <TextBlock x:Name="EditReviewResultText" Text="尚未评审。"
+                                   TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     </Border>
                     <TextBlock x:Name="EditStatusText" TextWrapping="Wrap" Opacity="0.72" />
                 </StackPanel>

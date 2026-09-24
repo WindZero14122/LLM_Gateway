@@ -37,6 +37,7 @@ public sealed partial class InspirationPage : Page
     private readonly ObservableCollection<InspirationCardViewModel> _cards = new();
     private readonly ObservableCollection<InspirationCardViewModel> _archivedCards = new();
     private readonly List<PendingCreateImage> _pendingCreateImages = new();
+    private readonly TextBlock _editContentMeasureBlock = new() { TextWrapping = TextWrapping.Wrap };
     private readonly SemaphoreSlim _reviewConcurrency = new(2, 2);
     private readonly SemaphoreSlim _thumbnailConcurrency = new(4, 4);
     private readonly SemaphoreSlim _pageInitializationLock = new(1, 1);
@@ -66,6 +67,12 @@ public sealed partial class InspirationPage : Page
     public InspirationPage()
     {
         InitializeComponent();
+        EditContentBox.TextChanged += (_, _) => UpdateEditContentBoxHeight();
+        EditContentBox.SizeChanged += (_, args) =>
+        {
+            if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > 0.5)
+                UpdateEditContentBoxHeight();
+        };
         ItemsListView.ItemsSource = _cards;
         ArchivedItemsListView.ItemsSource = _archivedCards;
         Loaded += OnLoaded;
@@ -581,6 +588,7 @@ public sealed partial class InspirationPage : Page
         MainView.Visibility = Visibility.Collapsed;
         ArchiveView.Visibility = Visibility.Collapsed;
         EditView.Visibility = Visibility.Visible;
+        DispatcherQueue.TryEnqueue(UpdateEditContentBoxHeight);
         EditContentBox.Focus(FocusState.Programmatic);
         EditContentBox.SelectionStart = EditContentBox.Text.Length;
         RefreshEditorReview(item);
@@ -685,6 +693,26 @@ public sealed partial class InspirationPage : Page
             : item.ReviewResultText;
     }
 
+    private void UpdateEditContentBoxHeight()
+    {
+        var width = EditContentBox.ActualWidth;
+        if (width <= 0) return;
+
+        _editContentMeasureBlock.Text = string.IsNullOrEmpty(EditContentBox.Text) ? " " : EditContentBox.Text;
+        _editContentMeasureBlock.FontFamily = EditContentBox.FontFamily;
+        _editContentMeasureBlock.FontSize = EditContentBox.FontSize;
+        _editContentMeasureBlock.FontWeight = EditContentBox.FontWeight;
+        _editContentMeasureBlock.FontStyle = EditContentBox.FontStyle;
+        _editContentMeasureBlock.CharacterSpacing = EditContentBox.CharacterSpacing;
+        var textWidth = Math.Max(1, width - EditContentBox.Padding.Left - EditContentBox.Padding.Right -
+                                    EditContentBox.BorderThickness.Left - EditContentBox.BorderThickness.Right - 8);
+        _editContentMeasureBlock.Measure(new Windows.Foundation.Size(textWidth, double.PositiveInfinity));
+
+        var verticalChrome = EditContentBox.Padding.Top + EditContentBox.Padding.Bottom +
+                             EditContentBox.BorderThickness.Top + EditContentBox.BorderThickness.Bottom + 8;
+        EditContentBox.Height = Math.Max(108, _editContentMeasureBlock.DesiredSize.Height + verticalChrome);
+    }
+
     private async void ArchiveRestoreButton_Click(object sender, RoutedEventArgs e)
     {
         if (_repository is null || (sender as Button)?.Tag is not InspirationItem item) return;
@@ -718,11 +746,7 @@ public sealed partial class InspirationPage : Page
             package.RequestedOperation = DataPackageOperation.Copy;
             var content = InspirationContent.Compose(item.Title, item.Body);
             package.SetText(content);
-            var html = new StringBuilder("<html><body><div>")
-                .Append(WebUtility.HtmlEncode(content).Replace("\n", "<br>", StringComparison.Ordinal))
-                .Append("</div>");
-            StorageFile? firstImage = null;
-            var clipboardImages = new List<IStorageItem>();
+            var clipboardImages = new List<InspirationClipboardImage>();
             var copiedImageCount = 0;
             var skippedImageCount = 0;
             foreach (var attachment in item.Attachments)
@@ -741,16 +765,7 @@ public sealed partial class InspirationPage : Page
                         skippedImageCount++;
                         continue;
                     }
-                    var imageFile = await StorageFile.GetFileFromPathAsync(path);
-                    firstImage ??= imageFile;
-                    clipboardImages.Add(imageFile);
-                    html.Append("<p><img alt=\"")
-                        .Append(WebUtility.HtmlEncode(attachment.FileName))
-                        .Append("\" src=\"data:")
-                        .Append(WebUtility.HtmlEncode(attachment.MediaType))
-                        .Append(";base64,")
-                        .Append(Convert.ToBase64String(bytes))
-                        .Append("\"></p>");
+                    clipboardImages.Add(new InspirationClipboardImage(attachment.FileName, attachment.MediaType, bytes));
                     copiedImageCount++;
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.COMException)
@@ -758,23 +773,20 @@ public sealed partial class InspirationPage : Page
                     skippedImageCount++;
                 }
             }
-            html.Append("</body></html>");
-            package.SetHtmlFormat(HtmlFormatHelper.CreateHtmlFormat(html.ToString()));
-            if (clipboardImages.Count > 0)
-                package.SetStorageItems(clipboardImages, readOnly: true);
-            if (firstImage is not null)
-                package.SetBitmap(RandomAccessStreamReference.CreateFromFile(firstImage));
+            // Keep text and images in one CF_HTML payload. Some paste targets choose a
+            // standalone bitmap/file-list format and discard the text from the same package.
+            var html = InspirationClipboardHtml.CreateDocument(content, clipboardImages);
+            package.SetHtmlFormat(HtmlFormatHelper.CreateHtmlFormat(html));
             Clipboard.SetContent(package);
             Clipboard.Flush();
 
+            var clipboardView = Clipboard.GetContent();
+            if (!clipboardView.Contains(StandardDataFormats.Text))
+                throw new InvalidOperationException("Windows 剪贴板未接受纯文本格式，请重试。");
             if (copiedImageCount > 0)
             {
-                var clipboardView = Clipboard.GetContent();
-                var hasImageFormat = clipboardView.Contains(StandardDataFormats.Bitmap) ||
-                                     clipboardView.Contains(StandardDataFormats.StorageItems) ||
-                                     clipboardView.Contains(StandardDataFormats.Html);
-                if (!hasImageFormat)
-                    throw new InvalidOperationException("Windows 剪贴板未接受图片格式，请重试。");
+                if (!clipboardView.Contains(StandardDataFormats.Html))
+                    throw new InvalidOperationException("Windows 剪贴板未接受包含图片的 HTML 格式，请重试。");
             }
 
             if (item.ArchivedAtUtc is null && !item.IsReviewing)
@@ -782,7 +794,7 @@ public sealed partial class InspirationPage : Page
             await LoadItemsAsync();
             var statusText = copiedImageCount == 0
                 ? item.Attachments.Count == 0 ? "已复制灵感内容。" : "已复制灵感文字，但没有可读取的图片附件。"
-                : $"已复制灵感内容和 {copiedImageCount} 张图片（含位图、图片文件与 HTML）。";
+                : $"已复制灵感文字和 {copiedImageCount} 张图片（合并在 HTML 富文本中）。";
             if (skippedImageCount > 0)
                 statusText += $"另有 {skippedImageCount} 张图片读取失败。";
             if (item.ArchivedAtUtc is null)
