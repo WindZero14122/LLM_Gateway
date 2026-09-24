@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "inspiration-card-polish",
+  "title": "Polish inspiration cards, clipboard, review triggers, and To Do guidance",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.App/InspirationPage.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml.cs",
+    "src/LLMGateway.App/InspirationWindow.xaml.cs",
+    "src/LLMGateway.App/MainPage.xaml",
+    "src/LLMGateway.App/MainPage.xaml.cs",
+    "src/LLMGateway.Core/Inspirations/InspirationAutoReviewPolicy.cs",
+    "src/LLMGateway.Core/Inspirations/InspirationClipboardRtf.cs",
+    "tests/LLMGateway.Tests/InspirationContentTests.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md"
+  ],
+  "baseSha": "59d8939fa249564f88731dc3bbad9128a1a6caed",
+  "branch": "codex/inspiration-card-polish",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-24T15:04:51.627Z",
+  "updatedAt": "2026-09-24T15:36:03.343Z",
+  "tests": [
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore --filter FullyQualifiedName~InspirationContentTests -m:1 -nodeReuse:false",
+      "exitCode": 0,
+      "at": "2026-09-24T15:26:24.646Z"
+    },
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore --filter FullyQualifiedName~InspirationContentTests -m:1 -nodeReuse:false",
+      "exitCode": 0,
+      "at": "2026-09-24T15:36:03.341Z"
+    }
+  ]
+}

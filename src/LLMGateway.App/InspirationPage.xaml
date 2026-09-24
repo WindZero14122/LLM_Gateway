@@ -31,9 +31,7 @@
                 <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="10">
                     <StackPanel Grid.Row="0" Spacing="7">
                         <TextBlock Text="{x:Bind Item.DisplayTitle, Mode=OneWay}" FontSize="17" FontWeight="SemiBold"
-                                   TextWrapping="Wrap" />
-                        <TextBlock Text="{x:Bind BodyPreview, Mode=OneWay}" TextWrapping="Wrap" MaxHeight="78"
-                                   TextTrimming="CharacterEllipsis" Opacity="0.88" />
+                                   TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2" />
                         <TextBlock Text="{x:Bind Item.ReviewStatusText, Mode=OneWay}"
                                    Visibility="{x:Bind ReviewStatusVisibility, Mode=OneWay}" Opacity="0.65" />
                         <TextBlock Text="{x:Bind Item.ReviewResultText, Mode=OneWay}"
@@ -76,8 +74,9 @@
         <Grid x:Name="MainView" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="9"
               VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
             <TextBox x:Name="ContentBox" Grid.Row="0"
-                     PlaceholderText="第一行作为标题，后续行作为正文；Ctrl+V 粘贴图片；Ctrl+S 保存"
-                     AcceptsReturn="True" TextWrapping="Wrap" MinHeight="84" MaxHeight="108" MaxLength="20513"
+                     PlaceholderText="第一行作为标题，后续行作为正文；&#10;Ctrl+V 粘贴图片；Ctrl+S 保存"
+                     AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
+                     Height="68" MinHeight="68" MaxHeight="68" MaxLength="20513"
                      ScrollViewer.VerticalScrollBarVisibility="Auto"
                      KeyDown="ContentBox_KeyDown" />
 

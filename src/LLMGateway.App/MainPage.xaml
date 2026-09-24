@@ -924,7 +924,7 @@
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="Microsoft To Do" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="灵感可单向导出为 Microsoft To Do 任务；不会双向同步，也不会自动修改或删除任务。登录在系统浏览器中完成，凭据受当前 Windows 用户保护。中国世纪互联云不支持此 Graph 接口。"
+                                <TextBlock Text="想把灵感放进 Microsoft To Do？点“连接 Microsoft To Do”，在浏览器登录并允许连接；回到这里点“刷新清单”，再选择导出目标。导出只会新增任务，不会同步修改或删除。如果你用的是中国版 Microsoft（世纪互联），目前暂不支持。"
                                            TextWrapping="Wrap" Opacity="0.72" />
                                 <ComboBox x:Name="MicrosoftToDoListCombo" Header="导出目标清单"
                                           PlaceholderText="登录后刷新并选择清单"
@@ -937,14 +937,14 @@
                                     <Button x:Name="MicrosoftToDoSignOutButton" Content="清除此设备上的登录"
                                             Click="MicrosoftToDoSignOutButton_Click" />
                                 </StackPanel>
-                                <Expander x:Name="MicrosoftToDoAdvancedExpander" Header="高级设置：自定义 Entra 应用">
+                                <Expander x:Name="MicrosoftToDoAdvancedExpander" Header="自己配置登录（高级，可跳过）">
                                     <StackPanel Spacing="8" Margin="0,8,0,0">
-                                        <TextBlock Text="仅在使用自建 Entra 应用时填写。Client ID 是公开标识，不要填写客户端密钥。此设置只用于下次自定义登录，不会更改当前账号。"
+                                        <TextBlock Text="通常不用打开这里。只有你自己创建过 Microsoft 登录应用时才需要：复制“应用程序(客户端) ID”，粘贴到下面再登录。这里只填 ID，不是账号密码，也不要填写 Client Secret。没有自己的应用 ID，就等软件提供通用登录入口。"
                                                    TextWrapping="Wrap" Opacity="0.68" />
-                                        <TextBox x:Name="MicrosoftToDoCustomClientIdBox" Header="自定义应用 Client ID"
+                                        <TextBox x:Name="MicrosoftToDoCustomClientIdBox" Header="应用程序（客户端）ID"
                                                  PlaceholderText="粘贴应用程序（客户端）ID" MaxLength="256"
                                                  TextChanged="MicrosoftToDoCustomClientIdBox_TextChanged" />
-                                        <Button x:Name="MicrosoftToDoCustomSignInButton" Content="使用自定义应用登录"
+                                        <Button x:Name="MicrosoftToDoCustomSignInButton" Content="用这个 ID 登录"
                                                 Click="MicrosoftToDoCustomSignInButton_Click" />
                                     </StackPanel>
                                 </Expander>

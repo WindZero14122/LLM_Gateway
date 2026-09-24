@@ -86,7 +86,7 @@ public sealed partial class InspirationWindow : Window
             if (area is null) return;
             var work = area.WorkArea;
             var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
-            var minimumWidth = Math.Min((int)Math.Ceiling(360 * scale), work.Width);
+            var minimumWidth = Math.Min((int)Math.Ceiling(320 * scale), work.Width);
             var minimumHeight = Math.Min((int)Math.Ceiling(480 * scale), work.Height);
             var width = Math.Clamp(bounds.Width, minimumWidth, Math.Max(minimumWidth, work.Width));
             var height = Math.Clamp(bounds.Height, minimumHeight, Math.Max(minimumHeight, work.Height));
@@ -120,7 +120,7 @@ public sealed partial class InspirationWindow : Window
     private void ApplyPreferredMinimumSize(OverlappedPresenter presenter)
     {
         var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
-        presenter.PreferredMinimumWidth = (int)Math.Ceiling(360 * scale);
+        presenter.PreferredMinimumWidth = (int)Math.Ceiling(320 * scale);
         presenter.PreferredMinimumHeight = (int)Math.Ceiling(480 * scale);
     }
 

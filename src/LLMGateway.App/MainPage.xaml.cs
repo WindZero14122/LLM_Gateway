@@ -6211,9 +6211,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
             else
             {
+                var hasCustomClientId = !string.IsNullOrWhiteSpace(MicrosoftToDoCustomClientIdBox.Text);
                 MicrosoftToDoStatusText.Text = string.IsNullOrWhiteSpace(app.MicrosoftToDoAccount.DefaultClientId)
-                    ? "尚未配置项目方默认登录应用。可在高级设置中使用自建 Entra 应用登录。"
-                    : "尚未登录。连接 Microsoft To Do 后选择灵感导出的目标清单。";
+                    ? hasCustomClientId
+                        ? "当前版本没有通用登录入口。你已填写自己的应用 ID，可以点击“用这个 ID 登录”。"
+                        : "当前版本还没有通用登录入口。若你有自己创建的 Microsoft 应用，请展开“自己配置登录”，粘贴应用 ID 后登录；否则请等后续版本。"
+                    : "还没登录。点击“连接 Microsoft To Do”，在浏览器登录并同意授权；回来后刷新清单，再选择导出目标。";
             }
 
             MicrosoftToDoListCombo.Items.Clear();
@@ -6247,14 +6250,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var customClientId = MicrosoftToDoCustomClientIdBox.Text.Trim();
         if (useCustomClient && customClientId.Length == 0)
         {
-            MicrosoftToDoStatusText.Text = "请在高级设置中填写自定义应用 Client ID。";
+            MicrosoftToDoStatusText.Text = "请先粘贴你自己创建的 Microsoft 应用 ID。没有自己的应用 ID 时，目前还不能使用这个登录方式。";
             MicrosoftToDoCustomClientIdBox.Focus(FocusState.Programmatic);
             return;
         }
 
         _microsoftToDoLoginInProgress = true;
         UpdateMicrosoftToDoButtons();
-        MicrosoftToDoStatusText.Text = "正在打开系统浏览器……请在 Microsoft 页面完成登录和授权。";
+        MicrosoftToDoStatusText.Text = "正在打开浏览器；请登录 Microsoft 账号，并在页面上允许连接 To Do。";
         try
         {
             if (useCustomClient)
@@ -6263,7 +6266,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 await app.MicrosoftToDoAccount.SignInWithDefaultClientAsync();
 
             _hasMicrosoftToDoCredentials = true;
-            MicrosoftToDoStatusText.Text = "Microsoft 授权成功；正在读取 To Do 清单……";
+            MicrosoftToDoStatusText.Text = "账号已连接，正在读取你的 To Do 清单……";
             try
             {
                 await RefreshMicrosoftToDoListsAsync(app.MicrosoftToDoAccount);

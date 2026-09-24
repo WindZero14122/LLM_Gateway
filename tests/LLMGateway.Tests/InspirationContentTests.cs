@@ -49,6 +49,54 @@ public sealed class InspirationContentTests
         Assert.Equal(2, html.Split("<img ", StringSplitOptions.None).Length - 1);
     }
 
+    [Fact]
+    public void Clipboard_rtf_keeps_unicode_text_and_all_images_in_one_rich_text_payload()
+    {
+        var png = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+            0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0 };
+        var rtf = InspirationClipboardRtf.CreateDocument(
+            "标题 {A}\\B\n正文",
+            [
+                new InspirationClipboardImage("first.png", "image/png", png),
+                new InspirationClipboardImage("second.png", "image/png", new byte[] { 1, 2, 255 })
+            ]);
+
+        Assert.Contains(@"\u26631?\u-26472? \{A\}\\B\par \u27491?\u25991?", rtf);
+        Assert.Contains(@"\pngblip\picw2\pich3 89504E470D0A1A0A0000000D49484452000000020000000300000000", rtf);
+        Assert.Contains(@"\pngblip 0102FF", rtf);
+        Assert.Equal(2, rtf.Split(@"\pict", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public void Automatic_review_resume_only_selects_explicitly_requested_new_items()
+    {
+        var existingUnreviewed = CreateItem("old-unreviewed", InspirationReviewState.None);
+        var newlyQueued = CreateItem("new-requested", InspirationReviewState.Queued);
+        var failed = CreateItem("failed", InspirationReviewState.Failed);
+        var archived = CreateItem("archived", InspirationReviewState.Queued, DateTime.UtcNow);
+
+        var selected = InspirationAutoReviewPolicy.SelectRequestedItems(
+            [existingUnreviewed, newlyQueued, failed, archived],
+            new HashSet<string>(["new-requested", "failed", "archived"], StringComparer.Ordinal));
+
+        Assert.Equal(new[] { "new-requested" }, selected.Select(static item => item.Id));
+    }
+
+    private static InspirationItem CreateItem(string id, InspirationReviewState state, DateTime? archivedAt = null)
+        => new(
+            id,
+            InspirationWorkspace.Local,
+            "标题",
+            "正文",
+            null,
+            false,
+            "user",
+            DateTime.UtcNow,
+            DateTime.UtcNow,
+            archivedAt,
+            new InspirationReview(state, null, null, null, null, null),
+            []);
+
     [Theory]
     [InlineData("标题\n正文", "标题\r\n正文")]
     [InlineData("正文", "正文\r\n")]

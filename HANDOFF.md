@@ -2,9 +2,12 @@
 
 更新时间：2026-09-24
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.17.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.18.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.17.0 源码主线）
+## 当前交付状态（v0.18.0 源码主线）
+
+- v0.18.0：灵感成功保存/复制不再弹绿色提示浮窗；复制包包含纯文本、CF_HTML 与带内嵌 PNG 的 RTF；卡片正文摘录移除、标题最多两行，边框按未评审/失败黄、已评审绿、在审蓝显示；新建输入框为两行并在提示首个分号后换行，侧栏最小宽度降至 320 DIU。自动评审只会处理新建时登记并持久化的条目，不再从列表按时间扫描历史未评审记录；编辑现有条目会清除旧评审并等待手动重新评审。To Do 登录说明改为操作步骤并解释当前默认入口尚未配置。无数据库迁移；定向测试 11/11，全量测试 358 项中 349 通过、9 项既有成本/额度及 OAuth 回环环境失败。Release 强制重编译 0 错误、3 条既有警告；未做 GUI/真实粘贴目标验收。
+- v0.18.0 安装器：`artifacts\LLMGateway-Setup-0.18.0.exe`，FileVersion `0.18.0.0`、75.8 MiB、SHA-256 `6F3355F456BC99514BC0E21E5A3DF851E84927347E411A86F38ABEB518A23FE0`；只编译，不运行或安装。
 
 - v0.17.0：To Do 登录支持项目方公开 Entra Client ID 的构建期配置（`MicrosoftToDoClientId` MSBuild property 或安装器 `-MicrosoftToDoClientId` 参数），并将自建应用入口收纳至设置页高级区；OAuth 成功后以 SQLite 事务更新当前 Client ID/受保护刷新令牌/清单选择，失败保留旧账号，刷新始终使用已存 Client ID。当前没有项目方 Client ID，默认一键入口暂不可用；自定义应用方式仍可用。无数据库迁移；To Do 服务定向回归 5/5；Release 强制重编译 0 错误、3 条既有警告；全量测试 356 项中 347 通过、9 项既有成本/额度与 OAuth 回环环境失败。未进行桌面 UI/真实 Microsoft OAuth/Graph 验收。安装器 `artifacts\LLMGateway-Setup-0.17.0.exe`，FileVersion `0.17.0.0`、75.8 MiB、SHA-256 `D551925F7706B7F450C5F3358AC3AE7F3CA7D4C006F65E4FC05105B9FC06C914`；仅编译、未执行/安装。
 

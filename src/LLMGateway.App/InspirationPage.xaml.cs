@@ -32,6 +32,7 @@ public sealed partial class InspirationPage : Page
     private SqliteGatewayConfigurationRepository? _settingsRepository;
     private readonly IReversibleSecretProtector _secretProtector = new WindowsDpapiSecretProtector();
     private readonly ConcurrentDictionary<string, byte> _reviewInFlight = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _autoReviewRequestedIds = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _deferredAutoReviewIds = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _todoExportsInFlight = new(StringComparer.Ordinal);
     private readonly ObservableCollection<InspirationCardViewModel> _cards = new();
@@ -42,11 +43,13 @@ public sealed partial class InspirationPage : Page
     private readonly SemaphoreSlim _thumbnailConcurrency = new(4, 4);
     private readonly SemaphoreSlim _pageInitializationLock = new(1, 1);
     private readonly SemaphoreSlim _reviewModelLoadLock = new(1, 1);
+    private readonly SemaphoreSlim _autoReviewPersistenceLock = new(1, 1);
     private static readonly HttpClient GatewayHttpClient = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(90)
     };
     private const string ToDoLinkSettingPrefix = "Inspiration.ToDoLink.";
+    private const string AutoReviewPendingIdsSettingKey = "Inspiration.AutoReview.PendingIds";
     private bool _initialized;
     private bool _loadingSettings;
     private bool _loadingReviewModels;
@@ -119,6 +122,22 @@ public sealed partial class InspirationPage : Page
         var settings = _settingsRepository!;
         var autoReview = await settings.GetAppSettingAsync("Inspiration.AutoReview");
         _preferredReviewModel = await settings.GetAppSettingAsync("Inspiration.ReviewModel");
+        var pendingAutoReviewIds = await settings.GetAppSettingAsync(AutoReviewPendingIdsSettingKey);
+        if (!string.IsNullOrWhiteSpace(pendingAutoReviewIds))
+        {
+            try
+            {
+                foreach (var id in JsonSerializer.Deserialize<string[]>(pendingAutoReviewIds) ?? [])
+                {
+                    if (!string.IsNullOrWhiteSpace(id) && id.Length <= 128)
+                        _autoReviewRequestedIds.TryAdd(id, 0);
+                }
+            }
+            catch (JsonException)
+            {
+                await settings.SetAppSettingAsync(AutoReviewPendingIdsSettingKey, "[]");
+            }
+        }
         _loadingSettings = true;
         try
         {
@@ -186,6 +205,31 @@ public sealed partial class InspirationPage : Page
         }
     }
 
+    private async Task<string?> PersistAutoReviewRequestsAsync()
+    {
+        if (_settingsRepository is null) return "设置存储不可用。";
+        try
+        {
+            await _autoReviewPersistenceLock.WaitAsync();
+            try
+            {
+                var ids = _autoReviewRequestedIds.Keys.OrderBy(static id => id, StringComparer.Ordinal).ToArray();
+                await _settingsRepository.SetAppSettingAsync(
+                    AutoReviewPendingIdsSettingKey,
+                    JsonSerializer.Serialize(ids));
+            }
+            finally
+            {
+                _autoReviewPersistenceLock.Release();
+            }
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception.Message;
+        }
+    }
+
     private static string GatewayBaseUri(App app) => $"http://127.0.0.1:{app.GatewayPort}";
 
     private void OnGatewayStatusChanged()
@@ -236,7 +280,7 @@ public sealed partial class InspirationPage : Page
                 {
                     _deferredAutoReviewIds.Clear();
                     if (ItemsListView.ItemsSource is IEnumerable<InspirationCardViewModel> cards)
-                        ResumeRecentReviewQueue(cards.Select(static card => card.Item).ToArray());
+                        ResumeRequestedAutoReviewQueue(cards.Select(static card => card.Item).ToArray());
                 }
             }
         }
@@ -291,7 +335,7 @@ public sealed partial class InspirationPage : Page
                 }
             }
             StatusInfoBar.IsOpen = false;
-            ResumeRecentReviewQueue(all);
+            ResumeRequestedAutoReviewQueue(all);
         }
         catch (Exception exception)
         {
@@ -526,6 +570,7 @@ public sealed partial class InspirationPage : Page
 
         try
         {
+            string? autoReviewPersistenceWarning = null;
             var created = await _repository.CreateAsync(
                 InspirationWorkspace.Local,
                 parsed.Title,
@@ -548,18 +593,20 @@ public sealed partial class InspirationPage : Page
             _pendingCreateImages.Clear();
             RefreshPendingCreateImages();
             if (FooterAutoReviewSwitch.IsOn)
+            {
                 await _repository.SetReviewAsync(InspirationWorkspace.Local, savedId,
                     new InspirationReview(InspirationReviewState.Queued, null, null, null, null, null));
+                _autoReviewRequestedIds.TryAdd(savedId, 0);
+                autoReviewPersistenceWarning = await PersistAutoReviewRequestsAsync();
+            }
             ContentBox.Text = string.Empty;
             await LoadItemsAsync();
             if (FooterAutoReviewSwitch.IsOn)
                 _ = ReviewItemAsync(savedId, autoTriggered: true);
-            var savedStatus = failedImageCount > 0
-                ? $"灵感文字已保存，但有 {failedImageCount} 张图片未能添加；可打开该条目后重新粘贴。"
-                : pendingImages.Length > 0
-                    ? $"灵感和 {pendingImages.Length} 张图片已保存到本机。"
-                    : "已保存到本机灵感库。";
-            ShowStatus(savedStatus, failedImageCount > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
+            if (failedImageCount > 0)
+                ShowStatus($"灵感文字已保存，但有 {failedImageCount} 张图片未能添加；可打开该条目后重新粘贴。", InfoBarSeverity.Warning);
+            else if (autoReviewPersistenceWarning is not null)
+                ShowStatus("灵感已保存，但自动评审队列未能记住这条记录；若程序关闭，可能需要手动重新评审。", InfoBarSeverity.Warning);
         }
         catch (Exception exception)
         {
@@ -624,19 +671,27 @@ public sealed partial class InspirationPage : Page
                 return;
             }
 
-            var reviewState = FooterAutoReviewSwitch.IsOn ? InspirationReviewState.Queued : InspirationReviewState.None;
+            // Editing an existing idea must not turn the global auto-review switch into
+            // a sweep of old unreviewed cards. A changed idea is unreviewed until the user
+            // explicitly asks for another review.
+            const InspirationReviewState reviewState = InspirationReviewState.None;
             var withReview = await _repository.SetReviewAsync(InspirationWorkspace.Local, updated.Id,
                 new InspirationReview(reviewState, null, null, null, null, null));
+            var removedAutoReviewRequest = _autoReviewRequestedIds.TryRemove(updated.Id, out _);
+            _deferredAutoReviewIds.TryRemove(updated.Id, out _);
+            var autoReviewPersistenceWarning = removedAutoReviewRequest
+                ? await PersistAutoReviewRequestsAsync()
+                : null;
             _editingItem = withReview ?? updated;
             _editingOriginalContent = InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
             EditContentBox.Text = _editingOriginalContent;
             RefreshEditorReview(_editingItem);
             await LoadItemsAsync();
-            EditStatusText.Text = "修改已保存。";
+            EditStatusText.Text = autoReviewPersistenceWarning is null
+                ? "修改已保存。"
+                : "修改已保存；自动评审队列状态同步失败。";
             if (returnToList)
                 ResetEditor();
-            if (FooterAutoReviewSwitch.IsOn)
-                _ = ReviewItemAsync(updated.Id, autoTriggered: true);
         }
         catch (Exception exception)
         {
@@ -773,10 +828,12 @@ public sealed partial class InspirationPage : Page
                     skippedImageCount++;
                 }
             }
-            // Keep text and images in one CF_HTML payload. Some paste targets choose a
-            // standalone bitmap/file-list format and discard the text from the same package.
+            // Offer the same text + embedded images as HTML and RTF, alongside plain text.
+            // Rich editors can then choose the richest format they support without losing text.
             var html = InspirationClipboardHtml.CreateDocument(content, clipboardImages);
             package.SetHtmlFormat(HtmlFormatHelper.CreateHtmlFormat(html));
+            if (copiedImageCount > 0)
+                package.SetData(StandardDataFormats.Rtf, InspirationClipboardRtf.CreateDocument(content, clipboardImages));
             Clipboard.SetContent(package);
             Clipboard.Flush();
 
@@ -787,19 +844,15 @@ public sealed partial class InspirationPage : Page
             {
                 if (!clipboardView.Contains(StandardDataFormats.Html))
                     throw new InvalidOperationException("Windows 剪贴板未接受包含图片的 HTML 格式，请重试。");
+                if (!clipboardView.Contains(StandardDataFormats.Rtf))
+                    throw new InvalidOperationException("Windows 剪贴板未接受包含图片的 RTF 富文本格式，请重试。");
             }
 
             if (item.ArchivedAtUtc is null && !item.IsReviewing)
                 await _repository.UpdateAsync(InspirationWorkspace.Local, item.Id, item.Title, item.Body, item.Priority, isReviewing: true);
             await LoadItemsAsync();
-            var statusText = copiedImageCount == 0
-                ? item.Attachments.Count == 0 ? "已复制灵感内容。" : "已复制灵感文字，但没有可读取的图片附件。"
-                : $"已复制灵感文字和 {copiedImageCount} 张图片（合并在 HTML 富文本中）。";
             if (skippedImageCount > 0)
-                statusText += $"另有 {skippedImageCount} 张图片读取失败。";
-            if (item.ArchivedAtUtc is null)
-                statusText += "卡片已标记为在审。";
-            ShowStatus(statusText, InfoBarSeverity.Success);
+                ShowStatus($"已复制可读取的内容；另有 {skippedImageCount} 张图片未能读取。", InfoBarSeverity.Warning);
         }
         catch (Exception exception)
         {
@@ -870,17 +923,14 @@ public sealed partial class InspirationPage : Page
         await ReviewItemAsync(_editingId, autoTriggered: false);
     }
 
-    private void ResumeRecentReviewQueue(IReadOnlyCollection<InspirationItem> items)
+    private void ResumeRequestedAutoReviewQueue(IReadOnlyCollection<InspirationItem> items)
     {
         if (!FooterAutoReviewSwitch.IsOn || _showArchived || !_reviewReady ||
             Application.Current is not App app || !app.GatewayRunning) return;
-        var recentCutoff = DateTime.UtcNow.AddDays(-1);
-        foreach (var item in items
-                     .Where(item => item.ArchivedAtUtc is null && item.CreatedAtUtc >= recentCutoff &&
-                                    (item.Review.State is InspirationReviewState.None or InspirationReviewState.Queued or InspirationReviewState.Reviewing) &&
-                                    !_deferredAutoReviewIds.ContainsKey(item.Id))
-                     .Take(40))
+        var requestedIds = _autoReviewRequestedIds.Keys.ToHashSet(StringComparer.Ordinal);
+        foreach (var item in InspirationAutoReviewPolicy.SelectRequestedItems(items, requestedIds))
         {
+            if (_deferredAutoReviewIds.ContainsKey(item.Id)) continue;
             _ = ReviewItemAsync(item.Id, autoTriggered: true);
         }
     }
@@ -891,6 +941,7 @@ public sealed partial class InspirationPage : Page
         if (repository is null || !_reviewInFlight.TryAdd(id, 0)) return;
         await _reviewConcurrency.WaitAsync();
         InspirationItem? original = null;
+        var keepAutoReviewRequest = false;
         try
         {
             if (autoTriggered && !FooterAutoReviewSwitch.IsOn) return;
@@ -900,6 +951,7 @@ public sealed partial class InspirationPage : Page
             if (string.IsNullOrWhiteSpace(modelId) || Application.Current is not App app || !app.GatewayRunning)
             {
                 _deferredAutoReviewIds.TryAdd(id, 0);
+                keepAutoReviewRequest = _autoReviewRequestedIds.ContainsKey(id);
                 await SaveReviewStateAsync(original, InspirationReviewState.Queued, null);
                 if (!autoTriggered)
                     ShowStatus("灵感已保存，等待网关启动并选择可用评审模型。", InfoBarSeverity.Warning);
@@ -910,6 +962,7 @@ public sealed partial class InspirationPage : Page
             if (string.IsNullOrWhiteSpace(apiKey))
             {
                 _deferredAutoReviewIds.TryAdd(id, 0);
+                keepAutoReviewRequest = _autoReviewRequestedIds.ContainsKey(id);
                 await SaveReviewStateAsync(original, InspirationReviewState.Queued, "需要已启用且可恢复的 Local API Key");
                 if (!autoTriggered)
                     ShowStatus("找不到可用的 Local API Key；灵感仍保存在本机，可配置 Key 后重试。", InfoBarSeverity.Warning);
@@ -962,8 +1015,11 @@ public sealed partial class InspirationPage : Page
             if (latest is null || latest.ArchivedAtUtc is not null) return;
             if (latest.UpdatedAtUtc != original.UpdatedAtUtc)
             {
-                _deferredAutoReviewIds.TryAdd(id, 0);
-                var nextState = FooterAutoReviewSwitch.IsOn ? InspirationReviewState.Queued : InspirationReviewState.None;
+                keepAutoReviewRequest = autoTriggered && FooterAutoReviewSwitch.IsOn &&
+                                       _autoReviewRequestedIds.ContainsKey(id);
+                if (keepAutoReviewRequest)
+                    _deferredAutoReviewIds.TryAdd(id, 0);
+                var nextState = keepAutoReviewRequest ? InspirationReviewState.Queued : InspirationReviewState.None;
                 await repository.SetReviewAsync(InspirationWorkspace.Local, id,
                     new InspirationReview(nextState, latest.Review.Text, latest.Review.SuggestedPriority,
                         latest.Review.ModelId, latest.Review.ReviewedAtUtc, null));
@@ -987,9 +1043,19 @@ public sealed partial class InspirationPage : Page
         }
         finally
         {
+            string? autoReviewPersistenceWarning = null;
+            if (!keepAutoReviewRequest)
+            {
+                var removedAutoReviewRequest = _autoReviewRequestedIds.TryRemove(id, out _);
+                _deferredAutoReviewIds.TryRemove(id, out _);
+                if (removedAutoReviewRequest)
+                    autoReviewPersistenceWarning = await PersistAutoReviewRequestsAsync();
+            }
             _reviewConcurrency.Release();
             _reviewInFlight.TryRemove(id, out _);
             await LoadItemsAsync();
+            if (autoReviewPersistenceWarning is not null)
+                ShowStatus("自动评审结果已更新，但待评审队列状态同步失败。", InfoBarSeverity.Warning);
         }
     }
 
@@ -1411,9 +1477,9 @@ public sealed partial class InspirationPage : Page
 
 public sealed class InspirationCardViewModel : INotifyPropertyChanged
 {
-    private static readonly SolidColorBrush DefaultBorder = Brush(62, 185, 88);
+    private static readonly SolidColorBrush ReviewedBorder = Brush(62, 185, 88);
+    private static readonly SolidColorBrush UnreviewedBorder = Brush(237, 184, 32);
     private static readonly SolidColorBrush ReviewingBorder = Brush(58, 132, 255);
-    private static readonly SolidColorBrush ArchivedBorder = Brush(105, 111, 119);
     private static readonly SolidColorBrush NeutralBackground = Brush(64, 68, 74);
     private static readonly SolidColorBrush NeutralForeground = Brush(220, 224, 230);
     private static readonly SolidColorBrush P0Background = Brush(115, 42, 42);
@@ -1447,25 +1513,17 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
     public string AttachmentCountDisplay => $"{Item.Attachments.Count} 张";
     public BitmapImage? ThumbnailSource => _thumbnailSource;
     public string PriorityDisplay => Item.Priority?.ToString() ?? "P–";
-    public string BodyPreview
-    {
-        get
-        {
-            if (!string.IsNullOrWhiteSpace(Item.Title)) return Item.Body;
-            var newline = Item.Body.IndexOfAny(['\r', '\n']);
-            return newline < 0 ? string.Empty : Item.Body[(newline + 1)..].TrimStart('\r', '\n', ' ');
-        }
-    }
-
     public Visibility ReviewStatusVisibility => Item.Review.State is InspirationReviewState.None
         ? Visibility.Collapsed
         : Visibility.Visible;
     public Visibility ReviewResultVisibility => string.IsNullOrWhiteSpace(Item.ReviewResultText)
         ? Visibility.Collapsed
         : Visibility.Visible;
-    public SolidColorBrush CardBorderBrush => Item.ArchivedAtUtc is not null
-        ? ArchivedBorder
-        : Item.IsReviewing ? ReviewingBorder : DefaultBorder;
+    public SolidColorBrush CardBorderBrush => Item.IsReviewing || Item.Review.State is InspirationReviewState.Reviewing
+            ? ReviewingBorder
+            : Item.Review.State is InspirationReviewState.Reviewed
+                ? ReviewedBorder
+                : UnreviewedBorder;
     public SolidColorBrush PriorityBackground => Item.Priority switch
     {
         InspirationPriority.P0 => P0Background,
@@ -1518,7 +1576,6 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(MultipleAttachmentVisibility));
         OnPropertyChanged(nameof(AttachmentCountDisplay));
         OnPropertyChanged(nameof(PriorityDisplay));
-        OnPropertyChanged(nameof(BodyPreview));
         OnPropertyChanged(nameof(ReviewStatusVisibility));
         OnPropertyChanged(nameof(ReviewResultVisibility));
         OnPropertyChanged(nameof(CardBorderBrush));
