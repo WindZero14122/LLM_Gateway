@@ -19,6 +19,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.Storage;
 using Windows.Storage.Streams;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics.Imaging;
 using Windows.System;
 
 namespace LLMGateway.App;
@@ -1176,25 +1177,46 @@ public sealed partial class InspirationPage : Page
             throw new InvalidOperationException("剪贴板中没有图片；请先复制一张图片。");
         var reference = await content.GetBitmapAsync();
         using var stream = await reference.OpenReadAsync();
-        if (stream.Size is <= 0 or > SqliteInspirationRepository.MaximumAttachmentBytes)
-            throw new InvalidOperationException("图片为空或超过单张 8 MiB 限制。");
-        var mediaType = stream.ContentType.ToLowerInvariant();
-        var extension = mediaType switch
-        {
-            "image/png" => ".png",
-            "image/jpeg" => ".jpg",
-            "image/webp" => ".webp",
-            "image/gif" => ".gif",
-            _ => throw new InvalidOperationException("只支持 PNG、JPEG、WebP 或 GIF 图片。")
-        };
+        const ulong maximumClipboardBytes = 64 * 1024 * 1024;
+        const ulong maximumClipboardPixels = 32_000_000;
+        if (stream.Size is 0 or > maximumClipboardBytes)
+            throw new InvalidOperationException("剪贴板图片为空或过大，无法安全处理（原始数据上限 64 MiB）。");
 
-        using var reader = new DataReader(stream.GetInputStreamAt(0));
-        var expected = checked((uint)stream.Size);
+        BitmapDecoder decoder;
+        try
+        {
+            // Clipboard bitmap streams are frequently exposed as BMP/DIB even when
+            // the original image was copied from a PNG/JPEG source. Decode by
+            // content and normalize to PNG instead of trusting the clipboard MIME type.
+            decoder = await BitmapDecoder.CreateAsync(stream);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            throw new InvalidDataException("无法解码剪贴板图片；请重新复制图片后再试。", exception);
+        }
+
+        var pixelCount = (ulong)decoder.PixelWidth * decoder.PixelHeight;
+        if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0 || pixelCount > maximumClipboardPixels)
+            throw new InvalidOperationException("剪贴板图片分辨率过大，最多支持 3200 万像素。");
+
+        using var bitmap = await decoder.GetSoftwareBitmapAsync(
+            BitmapPixelFormat.Bgra8,
+            BitmapAlphaMode.Premultiplied);
+        using var normalized = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, normalized);
+        encoder.SetSoftwareBitmap(bitmap);
+        await encoder.FlushAsync();
+
+        if (normalized.Size is 0 or > (ulong)SqliteInspirationRepository.MaximumAttachmentBytes)
+            throw new InvalidOperationException("转换后的图片为空或超过单张 8 MiB 限制。");
+
+        using var reader = new DataReader(normalized.GetInputStreamAt(0));
+        var expected = checked((uint)normalized.Size);
         var loaded = await reader.LoadAsync(expected);
         if (loaded != expected) throw new InvalidDataException("未能完整读取剪贴板图片数据。");
         var bytes = new byte[expected];
         reader.ReadBytes(bytes);
-        return (bytes, mediaType, extension);
+        return (bytes, "image/png", ".png");
     }
 
     private async void ArchiveButton_Click(object sender, RoutedEventArgs e)

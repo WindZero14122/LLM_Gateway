@@ -6,8 +6,8 @@
     <Deterministic>true</Deterministic>
 
     <!-- Single product version source for the desktop app and embedded server. -->
-    <ProductVersion>0.16.4</ProductVersion>
-    <ProductVersionFourPart>0.16.4.0</ProductVersionFourPart>
+    <ProductVersion>0.16.5</ProductVersion>
+    <ProductVersionFourPart>0.16.5.0</ProductVersionFourPart>
     <Version Condition="'$(Version)' == ''">$(ProductVersion)</Version>
     <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">$(ProductVersionFourPart)</AssemblyVersion>
     <FileVersion Condition="'$(FileVersion)' == ''">$(ProductVersionFourPart)</FileVersion>

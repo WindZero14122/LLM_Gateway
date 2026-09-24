@@ -15,11 +15,13 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.16.4，源码主线）
+## 当前状态（v0.16.5，源码主线）
 
-- 当前开发分支：以 `git branch --show-current` 为准（本轮 `codex/llm-gateway-v0.16.4`）；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.16.4`。
+- 当前开发分支：以 `git branch --show-current` 为准（本轮 `codex/llm-gateway-v0.16.5`）；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.16.5`。
 - 最新源码已包含搜索 RPM 限制/配额持久化、并发配额防丢更新、Race 空结果兜底、DSH `max_uses` 调度提示、搜索错误脱敏、MCP 识图有界读取/日志脱敏、DeepSeek Race reasoning replay，以及内置 OpenAI/Codex OAuth 默认参数、「GPT OAuth」本机账号卡片、一键浏览器 PKCE 登录、OAuth 模型目录获取和 Responses 模型测试、ID token 身份解析、账号 ID 请求头、OAuth 配置快照热重载、脱敏状态诊断、稳定错误码和设置页 DPAPI client_secret 保存。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。
+- v0.16.5 修复剪贴板 BMP/DIB 等位图 MIME 类型被误拒：通过 Windows 位图解码自动识别并统一编码成 PNG，添加原始数据/像素/输出大小边界。灵感内容/附件定向测试 13/13；Release 重编译 0 错误、3 条既有警告；全量 350 项 = 341 通过、9 项既有成本/配额/回环环境失败；未进行桌面剪贴板实时验收；无数据库变更。
+- v0.16.5 安装器：`artifacts/LLMGateway-Setup-0.16.5.exe`，FileVersion `0.16.5.0`，75.8 MiB，SHA-256 `2360DD49EAFE07756DEA51FEC4C9879F34A9D5D87E6D5889A2ECF3EF6782312C`；仅编译，未运行或安装。
 - v0.16.4 修复灵感创建/编辑框 Ctrl+V 粘贴图片附件，并修正文本编辑页的未保存判定（语义比较、固定原文快照）；内容/附件定向回归 13/13。无数据库变更。Release 重编译 0 错误、3 条既有警告；全量 350 项 = 341 通过、9 项既有成本/配额/沙箱回环失败；未进行桌面 UI/真实 OAuth 验收。
 - v0.16.4 安装器：`artifacts/LLMGateway-Setup-0.16.4.exe`，FileVersion `0.16.4.0`，75.8 MiB，SHA-256 `7C9CD79855264BB65E3C1184E732DD5140B2C8D5BD36F3185511CE97C23D3B0D`；仅编译，未运行或安装。
 - v0.16.3 精简 OAuth 供应商额度指示卡片：隐藏窗口分钟数和来源说明，仅保留下次重置倒计时；API Key 限额信息显示不变。无数据库变更。Release 重编译 0 错误、3 条既有警告；全量 347 项 = 338 通过、9 项既有成本/配额/沙箱回环失败；未进行桌面 UI/真实 OAuth 验收。
@@ -47,7 +49,7 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - v0.12.12 移除 OAuth 模型目录的隐藏/不支持过滤与 GPT-6 Sol/Luna 静态兜底：目录返回的所有有效模型 ID 均展示；Release 编译 0 错误、3 条既有警告，自包含包门禁通过（685 文件、3 XBF、5 PRI、运行时文件齐全，FileVersion 0.12.12.0）；单元测试未运行。
 - v0.12.10 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；版本门禁通过。
 - v0.12.9 验证：Release 强制重编译 0 个错误、3 个既有警告；全量测试 **307 项，298 通过、9 项既有基线/本机环境失败**；自包含发布包门禁通过。
-- 当前完整测试结果应以本轮命令输出为准：**350 项，341 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；v0.16.4 灵感内容/附件定向测试 **13/13 通过**，v0.16.2 Fast/OAuth 定向回归 **12/12 通过**，v0.16.1 灵感内容/SQLite/To Do 定向回归 **35/35 通过**。桌面 UI 与真实远端 OAuth 未验收。
+- 当前完整测试结果应以本轮命令输出为准：**350 项，341 通过、9 项既有基线/环境失败**（ProviderQuota/Cost/CompositeModelCost/QuotaWindow，以及 OAuth `HttpListener` 回环监听）；v0.16.5 灵感内容/附件定向测试 **13/13 通过**，v0.16.2 Fast/OAuth 定向回归 **12/12 通过**，v0.16.1 灵感内容/SQLite/To Do 定向回归 **35/35 通过**。桌面剪贴板、UI 与真实远端 OAuth 未验收。
 
 ## 命令速查（全部在 `E:\07Code\LLM gateway`）
 
