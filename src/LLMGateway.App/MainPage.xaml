@@ -922,6 +922,29 @@
                             </StackPanel>
                         </Border>
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="Microsoft To Do" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="可选的一次性单向导出：灵感保存在本机；不会双向同步，也不会自动修改或删除 To Do 任务。需要你自己的 Entra 公共客户端应用，不需要 Client Secret。中国世纪互联云不支持此 Graph 接口。"
+                                           TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBox x:Name="MicrosoftToDoClientIdBox" Header="Entra 应用 Client ID"
+                                         PlaceholderText="粘贴应用程序（客户端）ID" MaxLength="256" />
+                                <TextBlock Text="注册为“移动和桌面应用”的本机公共客户端，并允许 localhost 回环 URI（/oauth/callback/）；只授予 delegated Tasks.ReadWrite 与 User.Read。不要填写或保存客户端密钥。"
+                                           TextWrapping="Wrap" Opacity="0.68" />
+                                <ComboBox x:Name="MicrosoftToDoListCombo" Header="导出目标清单"
+                                          PlaceholderText="登录后刷新并选择清单"
+                                          SelectionChanged="MicrosoftToDoListCombo_SelectionChanged" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="MicrosoftToDoSignInButton" Content="保存并登录 Microsoft"
+                                            Click="MicrosoftToDoSignInButton_Click" />
+                                    <Button x:Name="MicrosoftToDoRefreshListsButton" Content="刷新清单"
+                                            Click="MicrosoftToDoRefreshListsButton_Click" />
+                                    <Button x:Name="MicrosoftToDoSignOutButton" Content="清除此设备上的登录"
+                                            Click="MicrosoftToDoSignOutButton_Click" />
+                                </StackPanel>
+                                <TextBlock x:Name="MicrosoftToDoStatusText" Text="尚未登录。" TextWrapping="Wrap" Opacity="0.78" />
+                            </StackPanel>
+                        </Border>
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <Grid>
                                     <TextBlock Text="GPT OAuth 高级配置" Style="{ThemeResource BodyStrongTextBlockStyle}" />

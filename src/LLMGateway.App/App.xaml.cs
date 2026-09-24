@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Infrastructure.ToDo;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Windowing;
@@ -73,9 +74,14 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        MicrosoftToDoAccount = new MicrosoftToDoAccountService(
+            _configurationRepository,
+            new WindowsDpapiSecretProtector());
         UnhandledException += (_, args) => WriteDiagnosticLog("UnhandledException: " + args.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, args) => WriteDiagnosticLog("AppDomain unhandled: " + args.ExceptionObject);
     }
+
+    public MicrosoftToDoAccountService MicrosoftToDoAccount { get; }
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {

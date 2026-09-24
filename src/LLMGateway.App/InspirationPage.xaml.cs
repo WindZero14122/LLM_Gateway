@@ -3,8 +3,11 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ToDo;
 using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
@@ -29,25 +32,16 @@ public sealed partial class InspirationPage : Page
     private readonly ConcurrentDictionary<string, byte> _reviewInFlight = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _deferredAutoReviewIds = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _todoExportsInFlight = new(StringComparer.Ordinal);
+    private readonly ObservableCollection<InspirationCardViewModel> _cards = new();
+    private readonly ObservableCollection<InspirationCardViewModel> _archivedCards = new();
     private readonly SemaphoreSlim _reviewConcurrency = new(2, 2);
     private readonly SemaphoreSlim _pageInitializationLock = new(1, 1);
     private readonly SemaphoreSlim _reviewModelLoadLock = new(1, 1);
-    private readonly SemaphoreSlim _toDoTokenRefreshLock = new(1, 1);
-    private readonly DispatcherTimer _refreshTimer = new() { Interval = TimeSpan.FromSeconds(20) };
     private static readonly HttpClient GatewayHttpClient = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(90)
     };
-    private static readonly HttpClient MicrosoftGraphHttpClient = new(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false })
-    {
-        Timeout = TimeSpan.FromSeconds(30)
-    };
-    private const string ToDoClientIdSetting = "MicrosoftToDo.ClientId";
-    private const string ToDoRefreshTokenSetting = "MicrosoftToDo.ProtectedRefreshToken";
-    private const string ToDoListIdSetting = "MicrosoftToDo.ListId";
     private const string ToDoLinkSettingPrefix = "Inspiration.ToDoLink.";
-    private string? _toDoAccessToken;
-    private DateTimeOffset _toDoAccessTokenExpiresAt;
     private bool _initialized;
     private bool _loadingSettings;
     private bool _loadingReviewModels;
@@ -55,6 +49,7 @@ public sealed partial class InspirationPage : Page
     private bool _showArchived;
     private bool _reviewReady;
     private string? _editingId;
+    private InspirationItem? _editingItem;
     private bool _editingIsReviewing;
     private InspirationPriority? _editingPriority;
     private int _loadVersion;
@@ -67,9 +62,9 @@ public sealed partial class InspirationPage : Page
     public InspirationPage()
     {
         InitializeComponent();
+        ItemsListView.ItemsSource = _cards;
+        ArchivedItemsListView.ItemsSource = _archivedCards;
         Loaded += OnLoaded;
-        Unloaded += OnUnloaded;
-        _refreshTimer.Tick += (_, _) => _ = LoadItemsAsync();
     }
 
     public void Initialize(IInspirationRepository repository, IDataDirectoryProvider directories)
@@ -106,13 +101,7 @@ public sealed partial class InspirationPage : Page
         await LoadItemsAsync();
     }
 
-    private void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        _refreshTimer.Start();
-        Refresh();
-    }
-
-    private void OnUnloaded(object sender, RoutedEventArgs e) => _refreshTimer.Stop();
+    private void OnLoaded(object sender, RoutedEventArgs e) => Refresh();
 
     private async Task LoadReviewSettingsAsync()
     {
@@ -284,14 +273,21 @@ public sealed partial class InspirationPage : Page
                 }
             }
 
-            var all = await repository.ListAsync(InspirationWorkspace.Local, includeArchived: _showArchived);
+            var all = await repository.ListAsync(InspirationWorkspace.Local, includeArchived: true);
             if (version != Volatile.Read(ref _loadVersion)) return;
-            var priorOffset = FindDescendant<ScrollViewer>(ItemsListView)?.VerticalOffset ?? 0;
-            ItemsListView.ItemsSource = all
-                .Where(item => (item.ArchivedAtUtc is not null) == _showArchived)
-                .Select(static item => new InspirationCardViewModel(item))
-                .ToArray();
-            DispatcherQueue.TryEnqueue(() => FindDescendant<ScrollViewer>(ItemsListView)?.ChangeView(null, priorOffset, null, disableAnimation: true));
+            SynchronizeCards(_cards, all.Where(static item => item.ArchivedAtUtc is null));
+            SynchronizeCards(_archivedCards, all.Where(static item => item.ArchivedAtUtc is not null));
+            ArchiveTitleText.Text = $"归档 ({_archivedCards.Count})";
+            ArchiveEmptyText.Visibility = _archivedCards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (_editingId is { } editingId)
+            {
+                var refreshed = all.FirstOrDefault(item => string.Equals(item.Id, editingId, StringComparison.Ordinal));
+                if (refreshed is not null)
+                {
+                    _editingItem = refreshed;
+                    RefreshEditorReview(refreshed);
+                }
+            }
             StatusInfoBar.IsOpen = false;
             ResumeRecentReviewQueue(all);
         }
@@ -302,13 +298,54 @@ public sealed partial class InspirationPage : Page
         }
     }
 
+    private static void SynchronizeCards(
+        ObservableCollection<InspirationCardViewModel> target,
+        IEnumerable<InspirationItem> source)
+    {
+        var desired = source.ToArray();
+        for (var index = 0; index < desired.Length; index++)
+        {
+            var item = desired[index];
+            var existingIndex = -1;
+            for (var candidateIndex = index; candidateIndex < target.Count; candidateIndex++)
+            {
+                if (string.Equals(target[candidateIndex].Item.Id, item.Id, StringComparison.Ordinal))
+                {
+                    existingIndex = candidateIndex;
+                    break;
+                }
+            }
+
+            if (existingIndex == index)
+            {
+                target[index].Update(item);
+            }
+            else if (existingIndex >= 0)
+            {
+                var card = target[existingIndex];
+                card.Update(item);
+                target.Move(existingIndex, index);
+            }
+            else
+            {
+                target.Insert(index, new InspirationCardViewModel(item));
+            }
+        }
+
+        while (target.Count > desired.Length)
+            target.RemoveAt(target.Count - 1);
+    }
+
     private async void SaveButton_Click(object sender, RoutedEventArgs e) => await SaveCurrentAsync();
 
     private async void ContentBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key != VirtualKey.S || (GetKeyState(0x11) & 0x8000) == 0) return;
         e.Handled = true;
-        await SaveCurrentAsync();
+        if (ReferenceEquals(sender, EditContentBox))
+            await SaveEditedInspirationAsync();
+        else
+            await SaveCurrentAsync();
     }
 
     private async Task SaveCurrentAsync()
@@ -324,45 +361,20 @@ public sealed partial class InspirationPage : Page
 
         try
         {
-            string savedId;
-            if (_editingId is { } id)
-            {
-                var updated = await _repository.UpdateAsync(
-                    InspirationWorkspace.Local,
-                    id,
-                    parsed.Title,
-                    parsed.Body,
-                    priority: _editingPriority,
-                    isReviewing: _editingIsReviewing);
-                if (updated is null)
-                {
-                    ShowStatus("这条灵感已被归档或移除，请刷新列表后重试。", InfoBarSeverity.Warning);
-                    return;
-                }
-                savedId = updated.Id;
+            var created = await _repository.CreateAsync(
+                InspirationWorkspace.Local,
+                parsed.Title,
+                parsed.Body,
+                source: "user");
+            var savedId = created.Id;
+            if (AutoReviewSwitch.IsOn)
                 await _repository.SetReviewAsync(InspirationWorkspace.Local, savedId,
-                    new InspirationReview(AutoReviewSwitch.IsOn ? InspirationReviewState.Queued : InspirationReviewState.None,
-                        null, null, null, null, null));
-                ShowStatus("灵感已更新。", InfoBarSeverity.Success);
-            }
-            else
-            {
-                var created = await _repository.CreateAsync(
-                    InspirationWorkspace.Local,
-                    parsed.Title,
-                    parsed.Body,
-                    source: "user");
-                savedId = created.Id;
-                if (AutoReviewSwitch.IsOn)
-                    await _repository.SetReviewAsync(InspirationWorkspace.Local, savedId,
-                        new InspirationReview(InspirationReviewState.Queued, null, null, null, null, null));
-                ShowStatus("已保存到本机灵感库。", InfoBarSeverity.Success);
-            }
-
-            ResetEditor();
+                    new InspirationReview(InspirationReviewState.Queued, null, null, null, null, null));
+            ContentBox.Text = string.Empty;
             await LoadItemsAsync();
             if (AutoReviewSwitch.IsOn)
                 _ = ReviewItemAsync(savedId, autoTriggered: true);
+            ShowStatus("已保存到本机灵感库。", InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
@@ -370,25 +382,127 @@ public sealed partial class InspirationPage : Page
         }
     }
 
-    private void InspirationCard_Tapped(object sender, TappedRoutedEventArgs e)
+    private async void InspirationCard_Tapped(object sender, TappedRoutedEventArgs e)
     {
         if (sender is not Border card || card.Tag is not InspirationItem item || item.ArchivedAtUtc is not null)
             return;
         if (IsInsideButton(e.OriginalSource as DependencyObject, card)) return;
-        BeginEdit(item);
+        await BeginEditAsync(item);
     }
 
-    private void BeginEdit(InspirationItem item)
+    private async Task BeginEditAsync(InspirationItem item)
     {
         if (item.ArchivedAtUtc is not null) return;
         _editingId = item.Id;
+        _editingItem = item;
         _editingIsReviewing = item.IsReviewing;
         _editingPriority = item.Priority;
-        ContentBox.Text = InspirationContent.Compose(item.Title, item.Body);
-        SaveButton.Content = "保存修改";
-        CancelEditButton.Visibility = Visibility.Visible;
-        ContentBox.Focus(FocusState.Programmatic);
-        ContentBox.SelectionStart = ContentBox.Text.Length;
+        EditContentBox.Text = InspirationContent.Compose(item.Title, item.Body);
+        EditStatusText.Text = string.Empty;
+        MainView.Visibility = Visibility.Collapsed;
+        ArchiveView.Visibility = Visibility.Collapsed;
+        EditView.Visibility = Visibility.Visible;
+        EditContentBox.Focus(FocusState.Programmatic);
+        EditContentBox.SelectionStart = EditContentBox.Text.Length;
+        RefreshEditorReview(item);
+        await PopulateEditorAttachmentsAsync(item);
+    }
+
+    private async void EditSaveButton_Click(object sender, RoutedEventArgs e)
+        => await SaveEditedInspirationAsync();
+
+    private async Task SaveEditedInspirationAsync(bool returnToList = false)
+    {
+        if (_repository is null || _editingItem is null || _editingId is null) return;
+        var parsed = InspirationContent.Parse(EditContentBox.Text);
+        if (string.IsNullOrWhiteSpace(parsed.Body))
+        {
+            EditStatusText.Text = "灵感正文不能为空。";
+            EditContentBox.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        try
+        {
+            var updated = await _repository.UpdateAsync(
+                InspirationWorkspace.Local,
+                _editingId,
+                parsed.Title,
+                parsed.Body,
+                _editingPriority,
+                _editingIsReviewing);
+            if (updated is null)
+            {
+                EditStatusText.Text = "这条灵感已被归档或移除，请返回列表刷新后重试。";
+                return;
+            }
+
+            var reviewState = AutoReviewSwitch.IsOn ? InspirationReviewState.Queued : InspirationReviewState.None;
+            var withReview = await _repository.SetReviewAsync(InspirationWorkspace.Local, updated.Id,
+                new InspirationReview(reviewState, null, null, null, null, null));
+            _editingItem = withReview ?? updated;
+            EditContentBox.Text = InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
+            RefreshEditorReview(_editingItem);
+            await LoadItemsAsync();
+            EditStatusText.Text = "修改已保存。";
+            if (returnToList)
+                ResetEditor();
+            if (AutoReviewSwitch.IsOn)
+                _ = ReviewItemAsync(updated.Id, autoTriggered: true);
+        }
+        catch (Exception exception)
+        {
+            EditStatusText.Text = "保存修改失败：" + exception.Message;
+        }
+    }
+
+    private async void EditBackButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingItem is null)
+        {
+            ResetEditor();
+            return;
+        }
+
+        var original = InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
+        if (!string.Equals(EditContentBox.Text, original, StringComparison.Ordinal))
+        {
+            var dialog = new ContentDialog
+            {
+                Title = "尚有未保存的修改",
+                Content = "要保存修改后返回，还是放弃本次文字修改？",
+                PrimaryButtonText = "保存并返回",
+                SecondaryButtonText = "放弃修改",
+                CloseButtonText = "继续编辑",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot
+            };
+            var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.Primary)
+            {
+                await SaveEditedInspirationAsync(returnToList: true);
+                return;
+            }
+            if (result != ContentDialogResult.Secondary) return;
+        }
+
+        ResetEditor();
+        MainView.Visibility = Visibility.Visible;
+        EditView.Visibility = Visibility.Collapsed;
+        await LoadItemsAsync();
+    }
+
+    private void RefreshEditorReview(InspirationItem item)
+    {
+        EditReviewModelText.Text = string.IsNullOrWhiteSpace(item.Review.ModelId)
+            ? item.ReviewStatusText
+            : $"模型：{item.Review.ModelId} · {item.ReviewStatusText}";
+        EditReviewPriorityText.Text = item.Review.SuggestedPriority is { } priority
+            ? $"建议 {priority}"
+            : string.Empty;
+        EditReviewResultText.Text = string.IsNullOrWhiteSpace(item.ReviewResultText)
+            ? item.Review.State == InspirationReviewState.Failed ? item.Review.LastError ?? "评审失败。" : "尚未评审。"
+            : item.ReviewResultText;
     }
 
     private async void ArchiveRestoreButton_Click(object sender, RoutedEventArgs e)
@@ -530,6 +644,12 @@ public sealed partial class InspirationPage : Page
     {
         if ((sender as FrameworkElement)?.Tag is not InspirationItem item) return;
         await ReviewItemAsync(item.Id, autoTriggered: false);
+    }
+
+    private async void EditReviewAgainButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingId is null) return;
+        await ReviewItemAsync(_editingId, autoTriggered: false);
     }
 
     private void ResumeRecentReviewQueue(IReadOnlyCollection<InspirationItem> items)
@@ -702,188 +822,6 @@ public sealed partial class InspirationPage : Page
     private static string Truncate(string value, int maximumLength)
         => value.Length <= maximumLength ? value : value[..maximumLength] + "…";
 
-    public async void OpenToDoSettings() => await ShowToDoSettingsAsync();
-
-    private async Task ShowToDoSettingsAsync()
-    {
-        if (_settingsRepository is null) return;
-        var panel = new StackPanel { Spacing = 10, Padding = new Thickness(4) };
-        panel.Children.Add(new TextBlock
-        {
-            Text = "可选的一次性导出：本机 SQLite 始终是主存储；不会双向同步，也不会自动修改或删除 To Do 任务。需要你自己的 Microsoft Entra 公共客户端应用注册，不需要 Client Secret。Microsoft 365 中国世纪互联云不支持此 Graph 接口。",
-            TextWrapping = TextWrapping.Wrap
-        });
-        var clientIdBox = new TextBox { Header = "Microsoft Entra 应用 Client ID", PlaceholderText = "粘贴应用程序（客户端）ID" };
-        clientIdBox.Text = await _settingsRepository.GetAppSettingAsync(ToDoClientIdSetting) ?? string.Empty;
-        var redirectText = new TextBlock
-        {
-            Text = "注册为“移动和桌面应用”的本机公共客户端，并允许 localhost 回环 URI（/oauth/callback/）；只授予 delegated Tasks.ReadWrite 与 User.Read。不要填写或保存客户端密钥。",
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.7
-        };
-        var connectButton = new Button { Content = "保存并登录 Microsoft", HorizontalAlignment = HorizontalAlignment.Left };
-        var signOutButton = new Button { Content = "清除此设备上的 To Do 登录", HorizontalAlignment = HorizontalAlignment.Left };
-        var listCombo = new ComboBox { Header = "导出目标清单", PlaceholderText = "登录后选择清单", HorizontalAlignment = HorizontalAlignment.Stretch };
-        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.78 };
-        var dialog = new ContentDialog
-        {
-            Title = "Microsoft To Do（可选）",
-            Content = panel,
-            CloseButtonText = "完成",
-            XamlRoot = XamlRoot
-        };
-        panel.Children.Add(clientIdBox);
-        panel.Children.Add(redirectText);
-        panel.Children.Add(connectButton);
-        panel.Children.Add(listCombo);
-        panel.Children.Add(signOutButton);
-        panel.Children.Add(status);
-
-        var loadingLists = false;
-        listCombo.SelectionChanged += async (_, _) =>
-        {
-            if (loadingLists || listCombo.SelectedItem is not ComboBoxItem { Tag: string selectedId }) return;
-            try
-            {
-                await _settingsRepository.SetAppSettingAsync(ToDoListIdSetting, selectedId);
-                status.Text = "导出目标清单已保存。";
-            }
-            catch (Exception exception)
-            {
-                status.Text = "保存清单失败：" + exception.Message;
-            }
-        };
-
-        connectButton.Click += async (_, _) =>
-        {
-            var clientId = clientIdBox.Text.Trim();
-            if (clientId.Length == 0)
-            {
-                status.Text = "请先填写你自己的 Entra 应用 Client ID。";
-                return;
-            }
-            connectButton.IsEnabled = false;
-            status.Text = "正在打开系统浏览器……请在 Microsoft 页面完成登录和授权。";
-            try
-            {
-                await _settingsRepository.SetAppSettingAsync(ToDoClientIdSetting, clientId);
-                using var oauth = new MicrosoftToDoOAuthClient();
-                var tokens = await oauth.AuthorizeAsync(clientId);
-                await StoreToDoTokensAsync(tokens);
-                status.Text = "登录成功。令牌已用当前 Windows 用户 DPAPI 加密保存。";
-                loadingLists = true;
-                await LoadToDoTaskListsAsync(listCombo, status);
-                loadingLists = false;
-            }
-            catch (Exception exception)
-            {
-                loadingLists = false;
-                status.Text = "登录或清单读取失败：" + Truncate(exception.Message, 700);
-            }
-            finally
-            {
-                connectButton.IsEnabled = true;
-            }
-        };
-
-        signOutButton.Click += async (_, _) =>
-        {
-            await _toDoTokenRefreshLock.WaitAsync();
-            try
-            {
-                _toDoAccessToken = null;
-                _toDoAccessTokenExpiresAt = DateTimeOffset.MinValue;
-                await _settingsRepository.SetAppSettingAsync(ToDoRefreshTokenSetting, string.Empty);
-                await _settingsRepository.SetAppSettingAsync(ToDoListIdSetting, string.Empty);
-                listCombo.Items.Clear();
-                status.Text = "已清除本机保存的 To Do 令牌；Microsoft 端的授权不会被撤销。";
-            }
-            finally
-            {
-                _toDoTokenRefreshLock.Release();
-            }
-        };
-
-        try
-        {
-            loadingLists = true;
-            var accessToken = await GetToDoAccessTokenAsync();
-            if (!string.IsNullOrWhiteSpace(accessToken))
-                await LoadToDoTaskListsAsync(listCombo, status, accessToken);
-            else
-                status.Text = "尚未登录。配置 Client ID 后选择“保存并登录 Microsoft”。";
-        }
-        catch (Exception exception)
-        {
-            status.Text = "读取 To Do 登录状态失败：" + Truncate(exception.Message, 700);
-        }
-        finally
-        {
-            loadingLists = false;
-        }
-
-        await dialog.ShowAsync();
-    }
-
-    private async Task LoadToDoTaskListsAsync(ComboBox listCombo, TextBlock status, string? token = null)
-    {
-        token ??= await GetToDoAccessTokenAsync();
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            status.Text = "登录令牌不可用。请重新登录。";
-            return;
-        }
-        var client = new MicrosoftToDoGraphClient(MicrosoftGraphHttpClient, token);
-        var lists = await client.ListTaskListsAsync();
-        listCombo.Items.Clear();
-        foreach (var list in lists)
-            listCombo.Items.Add(new ComboBoxItem { Content = list.DisplayName, Tag = list.Id });
-        if (lists.Count == 0)
-        {
-            status.Text = "该 Microsoft 账号没有可用的 To Do 清单。";
-            return;
-        }
-
-        var preferredId = await _settingsRepository!.GetAppSettingAsync(ToDoListIdSetting);
-        var selection = listCombo.Items.OfType<ComboBoxItem>()
-            .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), preferredId, StringComparison.Ordinal))
-            ?? listCombo.Items[0] as ComboBoxItem;
-        listCombo.SelectedItem = selection;
-        if (selection?.Tag is string listId)
-            await _settingsRepository.SetAppSettingAsync(ToDoListIdSetting, listId);
-        status.Text = $"已读取 {lists.Count} 个清单。导出是单向操作，不会自动更新本机灵感或远端任务。";
-    }
-
-    private async Task<string?> GetToDoAccessTokenAsync()
-    {
-        await _toDoTokenRefreshLock.WaitAsync();
-        try
-        {
-            if (_toDoAccessToken is not null && _toDoAccessTokenExpiresAt > DateTimeOffset.UtcNow.AddMinutes(2))
-                return _toDoAccessToken;
-            if (_settingsRepository is null) return null;
-            var clientId = await _settingsRepository.GetAppSettingAsync(ToDoClientIdSetting);
-            var protectedRefreshToken = await _settingsRepository.GetAppSettingAsync(ToDoRefreshTokenSetting);
-            if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(protectedRefreshToken)) return null;
-            var refreshToken = _secretProtector.Unprotect(protectedRefreshToken);
-            using var oauth = new MicrosoftToDoOAuthClient();
-            var tokens = await oauth.RefreshAsync(clientId, refreshToken);
-            await StoreToDoTokensAsync(tokens);
-            return tokens.AccessToken;
-        }
-        finally
-        {
-            _toDoTokenRefreshLock.Release();
-        }
-    }
-
-    private async Task StoreToDoTokensAsync(MicrosoftToDoOAuthTokens tokens)
-    {
-        _toDoAccessToken = tokens.AccessToken;
-        _toDoAccessTokenExpiresAt = tokens.ExpiresAt;
-        await _settingsRepository!.SetAppSettingAsync(ToDoRefreshTokenSetting, _secretProtector.Protect(tokens.RefreshToken));
-    }
-
     private async void ExportTodoButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Control control || control.Tag is not InspirationItem item || _settingsRepository is null) return;
@@ -896,6 +834,8 @@ public sealed partial class InspirationPage : Page
                 ShowStatus("先恢复灵感，再导出到 To Do。", InfoBarSeverity.Warning);
                 return;
             }
+            if (Application.Current is not App app)
+                throw new InvalidOperationException("Microsoft To Do 服务尚未初始化。");
             var linkSettingKey = ToDoLinkSettingPrefix + item.Id;
             var existingLink = await _settingsRepository.GetAppSettingAsync(linkSettingKey);
             if (!string.IsNullOrWhiteSpace(existingLink))
@@ -904,18 +844,10 @@ public sealed partial class InspirationPage : Page
                 return;
             }
 
-            var listId = await _settingsRepository.GetAppSettingAsync(ToDoListIdSetting);
+            var listId = await app.MicrosoftToDoAccount.GetSelectedTaskListIdAsync();
             if (string.IsNullOrWhiteSpace(listId))
             {
-                ShowStatus("先在 To Do 设置中登录并选择目标清单。", InfoBarSeverity.Warning);
-                await ShowToDoSettingsAsync();
-                return;
-            }
-            var token = await GetToDoAccessTokenAsync();
-            if (string.IsNullOrWhiteSpace(token))
-            {
-                ShowStatus("To Do 登录已过期，请重新登录。", InfoBarSeverity.Warning);
-                await ShowToDoSettingsAsync();
+                ShowStatus("请到主窗口“设置”页登录 To Do 并选择导出清单。", InfoBarSeverity.Warning);
                 return;
             }
 
@@ -926,21 +858,20 @@ public sealed partial class InspirationPage : Page
                 _ => MicrosoftToDoImportance.Normal
             };
             var taskStatus = item.IsReviewing ? MicrosoftToDoStatus.InProgress : MicrosoftToDoStatus.NotStarted;
-            var graph = new MicrosoftToDoGraphClient(MicrosoftGraphHttpClient, token);
             var taskTitle = item.DisplayTitle;
             if (taskTitle.Length > 255)
             {
                 var titleLength = char.IsHighSurrogate(taskTitle[254]) ? 254 : 255;
                 taskTitle = taskTitle[..titleLength];
             }
-            var created = await graph.CreateTaskAsync(listId, taskTitle, item.Body, importance, taskStatus);
+            var created = await app.MicrosoftToDoAccount.CreateTaskAsync(listId, taskTitle, item.Body, importance, taskStatus);
             await _settingsRepository.SetAppSettingAsync(linkSettingKey,
                 JsonSerializer.Serialize(new { listId, taskId = created.Id, exportedAtUtc = DateTimeOffset.UtcNow }));
             ShowStatus("已单向导出到 Microsoft To Do；后续更改不会自动同步。", InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
-            ShowStatus("导出到 Microsoft To Do 失败；本机灵感未受影响。" + Environment.NewLine + Truncate(exception.Message, 700), InfoBarSeverity.Warning);
+            ShowStatus("导出到 Microsoft To Do 失败；本机灵感未受影响。请检查主窗口“设置”页中的账号和清单配置。" + Environment.NewLine + Truncate(exception.Message, 700), InfoBarSeverity.Warning);
         }
         finally
         {
@@ -1029,26 +960,7 @@ public sealed partial class InspirationPage : Page
         {
             try
             {
-                var (bytes, mediaType, extension) = await ReadClipboardImageAsync();
-                var attachmentId = Guid.NewGuid().ToString("N");
-                var relativePath = $"inspirations/{item.Id}/{attachmentId}{extension}";
-                var fullPath = _directories.GetFilePath(relativePath);
-                await File.WriteAllBytesAsync(fullPath, bytes);
-                try
-                {
-                    await _repository.AddAttachmentAsync(
-                        InspirationWorkspace.Local,
-                        item.Id,
-                        "灵感图片" + extension,
-                        relativePath,
-                        mediaType,
-                        bytes.LongLength);
-                }
-                catch
-                {
-                    if (File.Exists(fullPath)) File.Delete(fullPath);
-                    throw;
-                }
+                await AddClipboardAttachmentAsync(item);
                 await RefreshGalleryAsync();
                 ShowStatus("图片已保存到本机灵感附件目录。", InfoBarSeverity.Success);
             }
@@ -1061,6 +973,123 @@ public sealed partial class InspirationPage : Page
         await RefreshGalleryAsync();
         await dialog.ShowAsync();
         await LoadItemsAsync();
+    }
+
+    private async Task AddClipboardAttachmentAsync(InspirationItem item)
+    {
+        if (_repository is null || _directories is null || item.ArchivedAtUtc is not null)
+            throw new InvalidOperationException("只有未归档灵感可以添加图片。");
+        var (bytes, mediaType, extension) = await ReadClipboardImageAsync();
+        var attachmentId = Guid.NewGuid().ToString("N");
+        var relativePath = $"inspirations/{item.Id}/{attachmentId}{extension}";
+        var fullPath = _directories.GetFilePath(relativePath);
+        await File.WriteAllBytesAsync(fullPath, bytes);
+        try
+        {
+            await _repository.AddAttachmentAsync(
+                InspirationWorkspace.Local,
+                item.Id,
+                "灵感图片" + extension,
+                relativePath,
+                mediaType,
+                bytes.LongLength);
+        }
+        catch
+        {
+            if (File.Exists(fullPath)) File.Delete(fullPath);
+            throw;
+        }
+    }
+
+    private async Task PopulateEditorAttachmentsAsync(InspirationItem item)
+    {
+        EditAttachmentPanel.Children.Clear();
+        if (_directories is null || item.Attachments.Count == 0)
+        {
+            EditAttachmentPanel.Children.Add(new TextBlock
+            {
+                Text = item.Attachments.Count == 0 ? "尚无图片附件" : "图片目录不可用",
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0.68
+            });
+            return;
+        }
+
+        foreach (var attachment in item.Attachments)
+        {
+            var tile = new Grid { Width = 112, Height = 86 };
+            var image = new Image { Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill };
+            try
+            {
+                var file = await StorageFile.GetFileFromPathAsync(_directories.GetFilePath(attachment.RelativePath));
+                using var stream = await file.OpenAsync(FileAccessMode.Read);
+                var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+                await bitmap.SetSourceAsync(stream);
+                image.Source = bitmap;
+            }
+            catch
+            {
+                image.Source = null;
+            }
+
+            tile.Children.Add(image);
+            var remove = new Button
+            {
+                Content = "×",
+                Tag = attachment.Id,
+                Width = 30,
+                Height = 30,
+                Padding = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top
+            };
+            ToolTipService.SetToolTip(remove, "移除图片");
+            remove.Click += EditRemoveAttachmentButton_Click;
+            tile.Children.Add(remove);
+            EditAttachmentPanel.Children.Add(new Border
+            {
+                Width = 112,
+                Height = 86,
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 70, 74, 80)),
+                Child = tile
+            });
+        }
+    }
+
+    private async void EditAddImageButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingItem is null) return;
+        try
+        {
+            await AddClipboardAttachmentAsync(_editingItem);
+            _editingItem = await _repository!.GetAsync(InspirationWorkspace.Local, _editingItem.Id) ?? _editingItem;
+            await PopulateEditorAttachmentsAsync(_editingItem);
+            await LoadItemsAsync();
+            EditStatusText.Text = "图片已添加到本机灵感附件。";
+        }
+        catch (Exception exception)
+        {
+            EditStatusText.Text = "添加图片失败：" + exception.Message;
+        }
+    }
+
+    private async void EditRemoveAttachmentButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingItem is null || _repository is null || (sender as Button)?.Tag is not string attachmentId) return;
+        try
+        {
+            await _repository.RemoveAttachmentAsync(InspirationWorkspace.Local, _editingItem.Id, attachmentId);
+            _editingItem = await _repository.GetAsync(InspirationWorkspace.Local, _editingItem.Id) ?? _editingItem;
+            await PopulateEditorAttachmentsAsync(_editingItem);
+            await LoadItemsAsync();
+            EditStatusText.Text = "图片附件已移除。";
+        }
+        catch (Exception exception)
+        {
+            EditStatusText.Text = "移除图片失败：" + exception.Message;
+        }
     }
 
     private static async Task<(byte[] Bytes, string MediaType, string Extension)> ReadClipboardImageAsync()
@@ -1093,13 +1122,20 @@ public sealed partial class InspirationPage : Page
 
     private async void ArchiveButton_Click(object sender, RoutedEventArgs e)
     {
-        _showArchived = !_showArchived;
-        ArchiveButton.Content = _showArchived ? "返回灵感" : "查看归档";
-        if (_editingId is not null) ResetEditor();
+        _showArchived = true;
+        MainView.Visibility = Visibility.Collapsed;
+        EditView.Visibility = Visibility.Collapsed;
+        ArchiveView.Visibility = Visibility.Visible;
         await LoadItemsAsync();
     }
 
-    private void CancelEditButton_Click(object sender, RoutedEventArgs e) => ResetEditor();
+    private async void ArchiveBackButton_Click(object sender, RoutedEventArgs e)
+    {
+        _showArchived = false;
+        ArchiveView.Visibility = Visibility.Collapsed;
+        MainView.Visibility = Visibility.Visible;
+        await LoadItemsAsync();
+    }
 
     private void PinSwitch_Toggled(object sender, RoutedEventArgs e)
         => AlwaysOnTopChanged?.Invoke(PinSwitch.IsOn);
@@ -1107,11 +1143,14 @@ public sealed partial class InspirationPage : Page
     private void ResetEditor()
     {
         _editingId = null;
+        _editingItem = null;
         _editingIsReviewing = false;
         _editingPriority = null;
-        ContentBox.Text = string.Empty;
-        SaveButton.Content = "保存";
-        CancelEditButton.Visibility = Visibility.Collapsed;
+        EditContentBox.Text = string.Empty;
+        EditAttachmentPanel.Children.Clear();
+        EditStatusText.Text = string.Empty;
+        EditView.Visibility = Visibility.Collapsed;
+        MainView.Visibility = Visibility.Visible;
     }
 
     private void ShowStatus(string message, InfoBarSeverity severity)
@@ -1121,24 +1160,11 @@ public sealed partial class InspirationPage : Page
         StatusInfoBar.IsOpen = true;
     }
 
-    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
-    {
-        var count = VisualTreeHelper.GetChildrenCount(root);
-        for (var index = 0; index < count; index++)
-        {
-            var child = VisualTreeHelper.GetChild(root, index);
-            if (child is T match) return match;
-            var descendant = FindDescendant<T>(child);
-            if (descendant is not null) return descendant;
-        }
-        return null;
-    }
-
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern short GetKeyState(int virtualKey);
 }
 
-public sealed class InspirationCardViewModel
+public sealed class InspirationCardViewModel : INotifyPropertyChanged
 {
     private static readonly SolidColorBrush DefaultBorder = Brush(62, 185, 88);
     private static readonly SolidColorBrush ReviewingBorder = Brush(58, 132, 255);
@@ -1149,14 +1175,17 @@ public sealed class InspirationCardViewModel
     private static readonly SolidColorBrush P0Foreground = Brush(255, 125, 118);
     private static readonly SolidColorBrush P1Background = Brush(73, 58, 37);
     private static readonly SolidColorBrush P1Foreground = Brush(255, 190, 77);
-    private static readonly SolidColorBrush P2Background = Brush(77, 70, 35);
-    private static readonly SolidColorBrush P2Foreground = Brush(255, 224, 90);
-    private static readonly SolidColorBrush P3Background = Brush(38, 61, 83);
-    private static readonly SolidColorBrush P3Foreground = Brush(118, 190, 255);
+    private static readonly SolidColorBrush P2Background = Brush(38, 61, 83);
+    private static readonly SolidColorBrush P2Foreground = Brush(118, 190, 255);
+    private static readonly SolidColorBrush P3Background = Brush(67, 71, 77);
+    private static readonly SolidColorBrush P3Foreground = Brush(205, 210, 218);
+    private InspirationItem _item;
 
-    public InspirationCardViewModel(InspirationItem item) => Item = item;
+    public InspirationCardViewModel(InspirationItem item) => _item = item;
 
-    public InspirationItem Item { get; }
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public InspirationItem Item => _item;
     public string AttachmentSummary => Item.Attachments.Count == 0 ? string.Empty : $"图片 {Item.Attachments.Count}";
     public string PriorityDisplay => Item.Priority?.ToString() ?? "P–";
     public string BodyPreview
@@ -1197,6 +1226,26 @@ public sealed class InspirationCardViewModel
     public SolidColorBrush ReviewingBackground => Item.IsReviewing ? ReviewingBorder : NeutralBackground;
     public SolidColorBrush ReviewingForeground => Item.IsReviewing ? Brush(255, 255, 255) : NeutralForeground;
 
+    public void Update(InspirationItem item)
+    {
+        if (ReferenceEquals(_item, item)) return;
+        _item = item;
+        OnPropertyChanged(nameof(Item));
+        OnPropertyChanged(nameof(AttachmentSummary));
+        OnPropertyChanged(nameof(PriorityDisplay));
+        OnPropertyChanged(nameof(BodyPreview));
+        OnPropertyChanged(nameof(ReviewStatusVisibility));
+        OnPropertyChanged(nameof(ReviewResultVisibility));
+        OnPropertyChanged(nameof(CardBorderBrush));
+        OnPropertyChanged(nameof(PriorityBackground));
+        OnPropertyChanged(nameof(PriorityForeground));
+        OnPropertyChanged(nameof(ReviewingBackground));
+        OnPropertyChanged(nameof(ReviewingForeground));
+    }
+
     private static SolidColorBrush Brush(byte red, byte green, byte blue)
         => new(Windows.UI.Color.FromArgb(255, red, green, blue));
+
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 }

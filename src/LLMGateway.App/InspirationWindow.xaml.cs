@@ -59,9 +59,6 @@ public sealed partial class InspirationWindow : Window
         Close();
     }
 
-    private void TodoSettingsButton_Click(object sender, RoutedEventArgs e)
-        => PageContent.OpenToDoSettings();
-
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_allowClose) return;

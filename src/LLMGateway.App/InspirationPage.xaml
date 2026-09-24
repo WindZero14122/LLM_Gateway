@@ -7,88 +7,160 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
-    <Grid Padding="12,10,12,10" RowSpacing="9">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+    <Page.Resources>
+        <Style x:Key="InspirationListItemStyle" TargetType="ListViewItem">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <DataTemplate x:Key="InspirationCardTemplate" x:DataType="local:InspirationCardViewModel">
+            <Border Padding="12" CornerRadius="9"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="2"
+                    Tag="{x:Bind Item, Mode=OneWay}" Tapped="InspirationCard_Tapped"
+                    ToolTipService.ToolTip="点击卡片进入编辑页；右键可打开评审、图片和 To Do 操作">
+                <Border.ContextFlyout>
+                    <MenuFlyout>
+                        <MenuFlyoutItem Text="手动 AI 评审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewButton_Click" />
+                        <MenuFlyoutItem Text="管理图片附件" Tag="{x:Bind Item, Mode=OneWay}" Click="AttachmentsButton_Click" />
+                        <MenuFlyoutItem Text="发送到 Microsoft To Do" Tag="{x:Bind Item, Mode=OneWay}" Click="ExportTodoButton_Click" />
+                    </MenuFlyout>
+                </Border.ContextFlyout>
+                <StackPanel Spacing="7">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{x:Bind Item.DisplayTitle, Mode=OneWay}" FontSize="17" FontWeight="SemiBold"
+                                   TextWrapping="Wrap" />
+                        <TextBlock Grid.Column="1" Text="{x:Bind AttachmentSummary, Mode=OneWay}"
+                                   VerticalAlignment="Center" Opacity="0.65" FontSize="12" />
+                    </Grid>
+                    <TextBlock Text="{x:Bind BodyPreview, Mode=OneWay}" TextWrapping="Wrap" MaxHeight="78"
+                               TextTrimming="CharacterEllipsis" Opacity="0.88" />
+                    <TextBlock Text="{x:Bind Item.ReviewStatusText, Mode=OneWay}"
+                               Visibility="{x:Bind ReviewStatusVisibility, Mode=OneWay}" Opacity="0.65" />
+                    <TextBlock Text="{x:Bind Item.ReviewResultText, Mode=OneWay}"
+                               Visibility="{x:Bind ReviewResultVisibility, Mode=OneWay}" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
+                        <Button Content="{x:Bind PriorityDisplay, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
+                                Background="{x:Bind PriorityBackground, Mode=OneWay}"
+                                Foreground="{x:Bind PriorityForeground, Mode=OneWay}"
+                                ToolTipService.ToolTip="设置优先级" IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
+                                Click="PriorityButton_Click" Padding="10,5" MinWidth="44" />
+                        <Button Content="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="CopyButton_Click" Padding="10,5" />
+                        <Button Content="在审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewingButton_Click"
+                                Background="{x:Bind ReviewingBackground, Mode=OneWay}"
+                                Foreground="{x:Bind ReviewingForeground, Mode=OneWay}"
+                                IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}" Padding="10,5" />
+                        <Button Content="{x:Bind Item.ArchiveActionText, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
+                                Click="ArchiveRestoreButton_Click" Padding="10,5" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+    </Page.Resources>
 
-        <TextBox x:Name="ContentBox" Grid.Row="0"
-                 PlaceholderText="第一行作为标题，后续行作为正文；Ctrl+S 保存"
-                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="84" MaxHeight="108" MaxLength="20513"
-                 ScrollViewer.VerticalScrollBarVisibility="Auto"
-                 KeyDown="ContentBox_KeyDown" />
+    <Grid x:Name="RootGrid" Padding="12,10,12,10" RowSpacing="9"
+          VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+        <Grid x:Name="MainView" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="9"
+              VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+            <TextBox x:Name="ContentBox" Grid.Row="0"
+                     PlaceholderText="第一行作为标题，后续行作为正文；Ctrl+S 保存"
+                     AcceptsReturn="True" TextWrapping="Wrap" MinHeight="84" MaxHeight="108" MaxLength="20513"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     KeyDown="ContentBox_KeyDown" />
 
-        <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <ToggleSwitch x:Name="AutoReviewSwitch" OnContent="自动评审" OffContent="自动评审"
-                          IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center" />
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button x:Name="CancelEditButton" Content="取消" Visibility="Collapsed" Click="CancelEditButton_Click" />
-                <Button x:Name="SaveButton" Content="保存" Style="{ThemeResource AccentButtonStyle}" Click="SaveButton_Click" />
-            </StackPanel>
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <ToggleSwitch x:Name="AutoReviewSwitch" OnContent="自动评审" OffContent="自动评审"
+                              IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center" />
+                <Button Grid.Column="1" x:Name="SaveButton" Content="保存"
+                        Style="{ThemeResource AccentButtonStyle}" Click="SaveButton_Click" />
+            </Grid>
+
+            <Grid Grid.Row="2" VerticalAlignment="Stretch">
+                <ListView x:Name="ItemsListView" SelectionMode="None" IsTabStop="False"
+                          HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch"
+                          Padding="0" BorderThickness="0" ItemContainerStyle="{StaticResource InspirationListItemStyle}"
+                          ItemTemplate="{StaticResource InspirationCardTemplate}" />
+                <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True"
+                         Severity="Informational" VerticalAlignment="Top" HorizontalAlignment="Stretch"
+                         Margin="4,4,4,0" MaxHeight="116" />
+            </Grid>
+
+            <Grid Grid.Row="3" ColumnDefinitions="*,*,Auto" ColumnSpacing="8" VerticalAlignment="Bottom">
+                <ToggleSwitch x:Name="FooterAutoReviewSwitch" OnContent="自动评审" OffContent="自动评审"
+                              IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center" />
+                <ToggleSwitch x:Name="PinSwitch" Grid.Column="1" OnContent="置顶" OffContent="置顶"
+                              IsOn="False" Toggled="PinSwitch_Toggled" VerticalAlignment="Center" />
+                <Button x:Name="ArchiveButton" Grid.Column="2" Content="查看归档"
+                        Click="ArchiveButton_Click" VerticalAlignment="Center" />
+            </Grid>
         </Grid>
 
-        <Grid Grid.Row="2">
-            <ListView x:Name="ItemsListView" SelectionMode="None" IsTabStop="False"
-                      HorizontalContentAlignment="Stretch" Padding="0" BorderThickness="0">
-                <ListView.ItemTemplate>
-                    <DataTemplate x:DataType="local:InspirationCardViewModel">
-                        <Border Margin="0,0,0,8" Padding="12" CornerRadius="9"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{x:Bind CardBorderBrush}" BorderThickness="2"
-                                Tag="{x:Bind Item}" Tapped="InspirationCard_Tapped"
-                                ToolTipService.ToolTip="点击卡片载入上方输入框进行修改；右键可打开评审、图片和 To Do 操作">
-                            <Border.ContextFlyout>
-                                <MenuFlyout>
-                                    <MenuFlyoutItem Text="手动 AI 评审" Tag="{x:Bind Item}" Click="ReviewButton_Click" />
-                                    <MenuFlyoutItem Text="管理图片附件" Tag="{x:Bind Item}" Click="AttachmentsButton_Click" />
-                                    <MenuFlyoutItem Text="发送到 Microsoft To Do" Tag="{x:Bind Item}" Click="ExportTodoButton_Click" />
-                                </MenuFlyout>
-                            </Border.ContextFlyout>
-                            <StackPanel Spacing="7">
-                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                    <TextBlock Text="{x:Bind Item.DisplayTitle}" FontSize="17" FontWeight="SemiBold"
-                                               TextWrapping="Wrap" />
-                                    <TextBlock Grid.Column="1" Text="{x:Bind AttachmentSummary}" VerticalAlignment="Center"
-                                               Opacity="0.65" FontSize="12" />
-                                </Grid>
-                                <TextBlock Text="{x:Bind BodyPreview}" TextWrapping="Wrap" MaxHeight="78"
-                                           TextTrimming="CharacterEllipsis" Opacity="0.88" />
-                                <TextBlock Text="{x:Bind Item.ReviewStatusText}" Visibility="{x:Bind ReviewStatusVisibility}"
-                                           Opacity="0.65" />
-                                <TextBlock Text="{x:Bind Item.ReviewResultText}" Visibility="{x:Bind ReviewResultVisibility}"
-                                           TextWrapping="Wrap" />
-                                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
-                                    <Button Content="{x:Bind PriorityDisplay}" Tag="{x:Bind Item}"
-                                            Background="{x:Bind PriorityBackground}" Foreground="{x:Bind PriorityForeground}"
-                                            ToolTipService.ToolTip="设置优先级" IsEnabled="{x:Bind Item.IsActive}"
-                                            Click="PriorityButton_Click" Padding="10,5" MinWidth="44" />
-                                    <Button Content="复制" Tag="{x:Bind Item}" Click="CopyButton_Click" Padding="10,5" />
-                                    <Button Content="在审" Tag="{x:Bind Item}" Click="ReviewingButton_Click"
-                                            Background="{x:Bind ReviewingBackground}" Foreground="{x:Bind ReviewingForeground}"
-                                            IsEnabled="{x:Bind Item.IsActive}" Padding="10,5" />
-                                    <Button Content="{x:Bind Item.ArchiveActionText}" Tag="{x:Bind Item}"
-                                            Click="ArchiveRestoreButton_Click" Padding="10,5" />
-                                </StackPanel>
-                            </StackPanel>
-                        </Border>
-                    </DataTemplate>
-                </ListView.ItemTemplate>
-            </ListView>
-            <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True"
-                     Severity="Informational" VerticalAlignment="Top" HorizontalAlignment="Stretch"
-                     Margin="4,4,4,0" MaxHeight="116" />
+        <Grid x:Name="EditView" Visibility="Collapsed" RowDefinitions="Auto,*"
+              RowSpacing="8" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+            <Grid Grid.Row="0" ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <Button Content="← 返回" Click="EditBackButton_Click" />
+                <TextBlock Grid.Column="1" Text="第一行为标题，直接在正文中修改；Ctrl+S 保存"
+                           VerticalAlignment="Center" TextWrapping="Wrap" Opacity="0.72" />
+            </Grid>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="灵感内容（第一行 = 标题）" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                    <TextBox x:Name="EditContentBox" AcceptsReturn="True" TextWrapping="Wrap"
+                             Height="380" MaxLength="20513" VerticalContentAlignment="Top"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto" KeyDown="ContentBox_KeyDown" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                      ZoomMode="Disabled">
+                            <StackPanel x:Name="EditAttachmentPanel" Orientation="Horizontal" Spacing="8" />
+                        </ScrollViewer>
+                        <Button Grid.Column="1" Content="添加图片" Click="EditAddImageButton_Click"
+                                VerticalAlignment="Center" />
+                    </Grid>
+                    <Button x:Name="EditSaveButton" Content="保存" HorizontalAlignment="Right"
+                            Style="{ThemeResource AccentButtonStyle}" Click="EditSaveButton_Click" />
+                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,6" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="LLM 评价与提示词建议" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                            <TextBlock x:Name="EditReviewModelText" TextWrapping="Wrap" Opacity="0.72" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock x:Name="EditReviewPriorityText" VerticalAlignment="Center" />
+                            <Button Content="重新评审" Click="EditReviewAgainButton_Click" />
+                        </StackPanel>
+                    </Grid>
+                    <Border Padding="12" CornerRadius="8" MinHeight="180"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                        <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto">
+                            <TextBlock x:Name="EditReviewResultText" Text="尚未评审。"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                        </ScrollViewer>
+                    </Border>
+                    <TextBlock x:Name="EditStatusText" TextWrapping="Wrap" Opacity="0.72" />
+                </StackPanel>
+            </ScrollViewer>
         </Grid>
 
-        <Grid Grid.Row="3" ColumnDefinitions="*,*,Auto" ColumnSpacing="8">
-            <ToggleSwitch x:Name="FooterAutoReviewSwitch" OnContent="自动评审" OffContent="自动评审"
-                          IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center" />
-            <ToggleSwitch x:Name="PinSwitch" Grid.Column="1" OnContent="置顶" OffContent="置顶"
-                          IsOn="False" Toggled="PinSwitch_Toggled" VerticalAlignment="Center" />
-            <Button x:Name="ArchiveButton" Grid.Column="2" Content="查看归档"
-                    Click="ArchiveButton_Click" VerticalAlignment="Center" />
+        <Grid x:Name="ArchiveView" Visibility="Collapsed" RowDefinitions="Auto,*" RowSpacing="8"
+              VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                <Button Content="← 返回" Click="ArchiveBackButton_Click" />
+                <TextBlock x:Name="ArchiveTitleText" Grid.Column="1" Text="归档 (0)"
+                           Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="2" Text="归档内容仅保存在本机，可随时恢复"
+                           VerticalAlignment="Center" Opacity="0.68" TextWrapping="Wrap" />
+            </Grid>
+            <Grid Grid.Row="1">
+                <ListView x:Name="ArchivedItemsListView" SelectionMode="None" IsTabStop="False"
+                          HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch"
+                          Padding="0" BorderThickness="0" ItemContainerStyle="{StaticResource InspirationListItemStyle}"
+                          ItemTemplate="{StaticResource InspirationCardTemplate}" />
+                <TextBlock x:Name="ArchiveEmptyText" Text="暂无已归档灵感。" Visibility="Collapsed"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.68" />
+            </Grid>
         </Grid>
     </Grid>
 </Page>

@@ -52,6 +52,7 @@ public sealed partial class MainPage : Page
     private bool _updatingWindowSettings;
     private bool _updatingVisionModel;
     private bool _updatingInspirationReviewModel;
+    private bool _updatingMicrosoftToDoTaskList;
     private readonly SemaphoreSlim _inspirationReviewModelLoadLock = new(1, 1);
     private bool _updatingMcpEnabled;
     private string _currentProviderId = string.Empty;
@@ -867,6 +868,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 _updatingWindowSettings = false;
             }
+
+            await LoadMicrosoftToDoSettingsAsync();
 
             // 模型选择器：MCP 总开关回填（默认开，显式 false 才关）。
             _updatingMcpEnabled = true;
@@ -6177,6 +6180,145 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             await ShowMessageAsync("未能保存设置", "开机自启动设置未保存，请重试。", exception);
         }
     }
+
+    private async Task LoadMicrosoftToDoSettingsAsync()
+    {
+        if (Application.Current is not App app) return;
+        try
+        {
+            MicrosoftToDoClientIdBox.Text = await app.MicrosoftToDoAccount.GetClientIdAsync() ?? string.Empty;
+            var savedListId = await app.MicrosoftToDoAccount.GetSelectedTaskListIdAsync();
+            var hasSavedToken = !string.IsNullOrWhiteSpace(
+                await _repository.GetAppSettingAsync(MicrosoftToDoAccountService.ProtectedRefreshTokenSetting));
+            MicrosoftToDoStatusText.Text = hasSavedToken
+                ? string.IsNullOrWhiteSpace(savedListId)
+                    ? "此设备已保存 Microsoft 登录凭据；刷新清单并选择导出目标。"
+                    : "此设备已保存 Microsoft 登录凭据和导出清单；点击“刷新清单”确认清单仍可用。"
+                : "尚未登录。配置 Client ID 后，在此页完成 Microsoft 登录并选择导出清单。";
+            MicrosoftToDoListCombo.Items.Clear();
+            MicrosoftToDoListCombo.PlaceholderText = string.IsNullOrWhiteSpace(savedListId)
+                ? "登录并刷新后选择清单"
+                : "已保存清单；点击刷新以确认名称";
+        }
+        catch (Exception exception)
+        {
+            MicrosoftToDoStatusText.Text = "读取 To Do 设置失败：" + exception.Message;
+        }
+    }
+
+    private async void MicrosoftToDoSignInButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (Application.Current is not App app) return;
+        var clientId = MicrosoftToDoClientIdBox.Text.Trim();
+        if (clientId.Length == 0)
+        {
+            MicrosoftToDoStatusText.Text = "请先填写你自己的 Entra 公共客户端 Client ID。";
+            MicrosoftToDoClientIdBox.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        MicrosoftToDoSignInButton.IsEnabled = false;
+        MicrosoftToDoStatusText.Text = "正在打开系统浏览器……请在 Microsoft 页面完成登录和授权。";
+        try
+        {
+            await app.MicrosoftToDoAccount.SignInAsync(clientId);
+            MicrosoftToDoClientIdBox.Text = clientId;
+            MicrosoftToDoStatusText.Text = "登录成功；正在读取 To Do 清单……";
+            await RefreshMicrosoftToDoListsAsync(app.MicrosoftToDoAccount);
+        }
+        catch (Exception exception)
+        {
+            MicrosoftToDoStatusText.Text = "登录或清单读取失败：" + TruncateToDoError(exception.Message);
+        }
+        finally
+        {
+            MicrosoftToDoSignInButton.IsEnabled = true;
+        }
+    }
+
+    private async void MicrosoftToDoRefreshListsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (Application.Current is not App app) return;
+        MicrosoftToDoRefreshListsButton.IsEnabled = false;
+        try
+        {
+            await RefreshMicrosoftToDoListsAsync(app.MicrosoftToDoAccount);
+        }
+        catch (Exception exception)
+        {
+            MicrosoftToDoStatusText.Text = "读取 To Do 清单失败：" + TruncateToDoError(exception.Message);
+        }
+        finally
+        {
+            MicrosoftToDoRefreshListsButton.IsEnabled = true;
+        }
+    }
+
+    private async Task RefreshMicrosoftToDoListsAsync(MicrosoftToDoAccountService service)
+    {
+        _updatingMicrosoftToDoTaskList = true;
+        try
+        {
+            var savedListId = await service.GetSelectedTaskListIdAsync();
+            var lists = await service.GetTaskListsAsync();
+            MicrosoftToDoListCombo.Items.Clear();
+            foreach (var list in lists)
+                MicrosoftToDoListCombo.Items.Add(new ComboBoxItem { Content = list.DisplayName, Tag = list.Id });
+
+            if (lists.Count == 0)
+            {
+                MicrosoftToDoStatusText.Text = "该 Microsoft 账号没有可用的 To Do 清单。";
+                return;
+            }
+
+            var selection = MicrosoftToDoListCombo.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), savedListId, StringComparison.Ordinal))
+                ?? MicrosoftToDoListCombo.Items[0] as ComboBoxItem;
+            MicrosoftToDoListCombo.SelectedItem = selection;
+            if (selection?.Tag is string selectedId && !string.Equals(selectedId, savedListId, StringComparison.Ordinal))
+                await service.SaveSelectedTaskListAsync(selectedId);
+            MicrosoftToDoStatusText.Text = $"已读取 {lists.Count} 个清单。导出是单向操作，不会同步后续修改。";
+        }
+        finally
+        {
+            _updatingMicrosoftToDoTaskList = false;
+        }
+    }
+
+    private async void MicrosoftToDoListCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingMicrosoftToDoTaskList ||
+            MicrosoftToDoListCombo.SelectedItem is not ComboBoxItem { Tag: string taskListId } ||
+            Application.Current is not App app)
+            return;
+        try
+        {
+            await app.MicrosoftToDoAccount.SaveSelectedTaskListAsync(taskListId);
+            MicrosoftToDoStatusText.Text = "导出目标清单已保存。";
+        }
+        catch (Exception exception)
+        {
+            MicrosoftToDoStatusText.Text = "保存导出目标失败：" + exception.Message;
+        }
+    }
+
+    private async void MicrosoftToDoSignOutButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (Application.Current is not App app) return;
+        try
+        {
+            await app.MicrosoftToDoAccount.SignOutAsync();
+            MicrosoftToDoListCombo.Items.Clear();
+            MicrosoftToDoStatusText.Text = "已清除此设备上的 To Do 登录凭据；Microsoft 端授权不会被撤销。";
+        }
+        catch (Exception exception)
+        {
+            MicrosoftToDoStatusText.Text = "清除登录凭据失败：" + exception.Message;
+        }
+    }
+
+    private static string TruncateToDoError(string message)
+        => message.Length <= 700 ? message : message[..700] + "…";
 
     // ---------- 搜索中转管理与测试 ----------
 
