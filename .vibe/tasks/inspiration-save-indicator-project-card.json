@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "inspiration-save-indicator-project-card",
   "title": "增加灵感输入保存状态并整理项目卡片",
-  "state": "VERIFIED",
+  "state": "CHECKPOINTED",
   "owner": "codex",
   "paths": [
     "src/LLMGateway.App/InspirationPage.xaml",
@@ -20,12 +20,14 @@
   "branch": "codex/sidebar-hover-archive-retention",
   "worktree": "E:\\07Code\\LLM gateway",
   "createdAt": "2026-09-25T06:43:09.641Z",
-  "updatedAt": "2026-09-25T06:49:48.714Z",
+  "updatedAt": "2026-09-25T06:57:43.053Z",
   "tests": [
     {
       "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
       "exitCode": 0,
       "at": "2026-09-25T06:49:48.712Z"
     }
-  ]
+  ],
+  "headSha": "665e64ec1846019c578773ff676dd4109cd512e7",
+  "handoff": "docs/ai/HANDOFFS/inspiration-save-indicator-project-card.md"
 }
