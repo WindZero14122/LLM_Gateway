@@ -748,7 +748,7 @@ public sealed partial class InspirationPage : Page
             ? item.ReviewStatusText
             : $"模型：{item.Review.ModelId} · {item.ReviewStatusText}";
         EditReviewPriorityText.Text = item.Review.SuggestedPriority is { } priority
-            ? $"建议 {priority}"
+            ? $"评审模型建议：{priority}"
             : string.Empty;
         EditReviewResultText.Text = string.IsNullOrWhiteSpace(item.ReviewResultText)
             ? item.Review.State == InspirationReviewState.Failed ? item.Review.LastError ?? "评审失败。" : "尚未评审。"
@@ -1031,9 +1031,9 @@ public sealed partial class InspirationPage : Page
                 .Take(40)
                 .Select(item => $"- {item.DisplayTitle}: {Truncate(item.Body, 280)}"));
             var userPrompt = new StringBuilder()
-                .AppendLine("请评审下面这条灵感。指出价值、关键不确定性和一个低成本验证动作；不要替用户做决定。")
-                .AppendLine("只返回 JSON：{\"review\":\"不超过 180 个汉字的建议\",\"suggested_priority\":\"P0/P1/P2/P3/null\"}。")
-                .AppendLine("用户优先级仅供参考；建议优先级是独立建议，不得改动原条目的用户设置。")
+                .AppendLine("请评审下面这条灵感。指出价值、关键不确定性和一个低成本验证动作；不要替用户做其他决定。")
+                .AppendLine("同时判断条目的最终优先级：P0 最高，P3 最低。只返回 JSON：{\"review\":\"不超过 180 个汉字的建议\",\"priority\":\"P0/P1/P2/P3/null\"}。")
+                .AppendLine("priority 返回 P0、P1、P2 或 P3 时，程序会直接将条目优先级更新为该值；返回 null 表示保留当前优先级。不要为了避免覆盖而总是返回 null。")
                 .AppendLine("\n当前灵感：")
                 .AppendLine(Truncate(original.Title is null ? original.Body : original.Title + "\n" + original.Body, 12_000))
                 .AppendLine("\n同一灵感库中的相关条目（最多 40 条）：")
@@ -1045,7 +1045,7 @@ public sealed partial class InspirationPage : Page
                 stream = false,
                 messages = new[]
                 {
-                    new { role = "system", content = "你是灵感评审助手。保持简洁、具体、建设性。绝不改写或覆盖用户原文。" },
+                    new { role = "system", content = "你是灵感评审助手。保持简洁、具体、建设性。绝不改写或覆盖用户原文；请按要求给出可直接应用的优先级。" },
                     new { role = "user", content = userPrompt }
                 }
             });
@@ -1058,7 +1058,9 @@ public sealed partial class InspirationPage : Page
                 throw new HttpRequestException($"网关返回 HTTP {(int)response.StatusCode}: {Truncate(responseBody, 700)}");
 
             var answer = ReadChatAnswer(responseBody);
-            var (reviewText, suggestedPriority) = ParseReviewAnswer(answer);
+            var reviewAnswer = InspirationReviewAnswerParser.Parse(answer);
+            var reviewText = reviewAnswer.Text;
+            var suggestedPriority = reviewAnswer.Priority;
             if (string.IsNullOrWhiteSpace(reviewText))
                 throw new InvalidDataException("评审模型返回了空内容。");
 
@@ -1078,10 +1080,32 @@ public sealed partial class InspirationPage : Page
                 return;
             }
 
-            await repository.SetReviewAsync(InspirationWorkspace.Local, id,
+            var completed = await repository.CompleteReviewAsync(InspirationWorkspace.Local, id,
+                original.UpdatedAtUtc,
                 new InspirationReview(InspirationReviewState.Reviewed, reviewText, suggestedPriority,
-                    modelId, DateTime.UtcNow, null));
-            ShowStatus("AI 评审已完成；原文和用户优先级保持不变。", InfoBarSeverity.Success);
+                    modelId, DateTime.UtcNow, null),
+                suggestedPriority);
+            if (completed is null)
+            {
+                var changed = await repository.GetAsync(InspirationWorkspace.Local, id);
+                if (changed is not null && changed.ArchivedAtUtc is null)
+                {
+                    keepAutoReviewRequest = autoTriggered && FooterAutoReviewSwitch.IsOn &&
+                                           _autoReviewRequestedIds.ContainsKey(id);
+                    if (keepAutoReviewRequest)
+                        _deferredAutoReviewIds.TryAdd(id, 0);
+                    var nextState = keepAutoReviewRequest ? InspirationReviewState.Queued : InspirationReviewState.None;
+                    await repository.SetReviewAsync(InspirationWorkspace.Local, id,
+                        new InspirationReview(nextState, changed.Review.Text, changed.Review.SuggestedPriority,
+                            changed.Review.ModelId, changed.Review.ReviewedAtUtc, null));
+                    ShowStatus("评审期间灵感已被修改；旧评审结果已丢弃，将按当前内容重新评审。", InfoBarSeverity.Informational);
+                }
+                return;
+            }
+
+            ShowStatus(suggestedPriority is { } appliedPriority
+                ? $"AI 评审已完成，并已将优先级设置为 {appliedPriority}。"
+                : "AI 评审已完成；模型未给出明确优先级，因此保留了当前设置。", InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
@@ -1125,33 +1149,6 @@ public sealed partial class InspirationPage : Page
         return content.ValueKind == JsonValueKind.String
             ? content.GetString() ?? string.Empty
             : content.ToString();
-    }
-
-    private static (string Text, InspirationPriority? Priority) ParseReviewAnswer(string answer)
-    {
-        var jsonText = answer.Trim();
-        if (jsonText.StartsWith("```", StringComparison.Ordinal))
-        {
-            var newline = jsonText.IndexOf('\n');
-            var endFence = jsonText.LastIndexOf("```", StringComparison.Ordinal);
-            if (newline >= 0 && endFence > newline) jsonText = jsonText[(newline + 1)..endFence].Trim();
-        }
-        try
-        {
-            using var document = JsonDocument.Parse(jsonText);
-            var root = document.RootElement;
-            var text = root.TryGetProperty("review", out var review) ? review.GetString() : null;
-            InspirationPriority? priority = null;
-            if (root.TryGetProperty("suggested_priority", out var suggestion) &&
-                suggestion.ValueKind == JsonValueKind.String &&
-                Enum.TryParse<InspirationPriority>(suggestion.GetString(), ignoreCase: true, out var parsed) && Enum.IsDefined(parsed))
-                priority = parsed;
-            return (text ?? answer, priority);
-        }
-        catch (JsonException)
-        {
-            return (answer, null);
-        }
     }
 
     private static string Truncate(string value, int maximumLength)

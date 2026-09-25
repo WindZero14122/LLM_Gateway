@@ -48,6 +48,70 @@ public sealed class SqliteInspirationRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Completing_review_applies_the_model_priority_without_changing_the_original_text()
+    {
+        var repository = new SqliteInspirationRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));
+        await repository.InitializeAsync();
+        var created = await repository.CreateAsync(InspirationWorkspace.Local, "标题", "原始内容", InspirationPriority.P1);
+
+        var completed = await repository.CompleteReviewAsync(InspirationWorkspace.Local, created.Id,
+            created.UpdatedAtUtc,
+            new InspirationReview(InspirationReviewState.Reviewed, "建议先验证。", InspirationPriority.P2,
+                "review-model", DateTime.UtcNow, null),
+            InspirationPriority.P2);
+
+        Assert.NotNull(completed);
+        Assert.Equal("标题", completed.Title);
+        Assert.Equal("原始内容", completed.Body);
+        Assert.Equal(InspirationPriority.P2, completed.Priority);
+        Assert.Equal(InspirationPriority.P2, completed.Review.SuggestedPriority);
+        Assert.Equal(InspirationReviewState.Reviewed, completed.Review.State);
+        Assert.True(completed.UpdatedAtUtc > created.UpdatedAtUtc);
+    }
+
+    [Fact]
+    public async Task Completing_review_with_no_priority_decision_preserves_the_current_priority()
+    {
+        var repository = new SqliteInspirationRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));
+        await repository.InitializeAsync();
+        var created = await repository.CreateAsync(InspirationWorkspace.Local, "标题", "原始内容", InspirationPriority.P3);
+
+        var completed = await repository.CompleteReviewAsync(InspirationWorkspace.Local, created.Id,
+            created.UpdatedAtUtc,
+            new InspirationReview(InspirationReviewState.Reviewed, "建议稍后处理。", null,
+                "review-model", DateTime.UtcNow, null),
+            priority: null);
+
+        Assert.NotNull(completed);
+        Assert.Equal(InspirationPriority.P3, completed.Priority);
+        Assert.Null(completed.Review.SuggestedPriority);
+    }
+
+    [Fact]
+    public async Task Completing_review_rejects_a_stale_result_without_overwriting_a_user_priority_change()
+    {
+        var repository = new SqliteInspirationRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));
+        await repository.InitializeAsync();
+        var created = await repository.CreateAsync(InspirationWorkspace.Local, "标题", "原始内容", InspirationPriority.P1);
+        var edited = await repository.UpdateAsync(InspirationWorkspace.Local, created.Id,
+            created.Title, created.Body, InspirationPriority.P0, isReviewing: false);
+
+        var completed = await repository.CompleteReviewAsync(InspirationWorkspace.Local, created.Id,
+            created.UpdatedAtUtc,
+            new InspirationReview(InspirationReviewState.Reviewed, "旧结果", InspirationPriority.P3,
+                "review-model", DateTime.UtcNow, null),
+            InspirationPriority.P3);
+
+        Assert.Null(completed);
+        var latest = await repository.GetAsync(InspirationWorkspace.Local, created.Id);
+        Assert.NotNull(latest);
+        Assert.Equal(InspirationPriority.P0, latest.Priority);
+        Assert.Equal(edited!.UpdatedAtUtc, latest.UpdatedAtUtc);
+        Assert.Equal(InspirationReviewState.None, latest.Review.State);
+        Assert.Equal(string.Empty, latest.Review.Text);
+    }
+
+    [Fact]
     public async Task Workspace_isolation_and_priority_order_are_applied_by_the_repository()
     {
         var repository = new SqliteInspirationRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));

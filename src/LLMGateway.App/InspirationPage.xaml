@@ -10,13 +10,13 @@
     <Page.Resources>
         <Style x:Key="InspirationListItemStyle" TargetType="ListViewItem">
             <Setter Property="Padding" Value="0" />
-            <Setter Property="Margin" Value="0,0,0,6" />
+            <Setter Property="Margin" Value="0,0,0,4" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
         </Style>
         <DataTemplate x:Key="InspirationCardTemplate" x:DataType="local:InspirationCardViewModel">
-            <Border Padding="9" CornerRadius="8"
+            <Border Padding="7" CornerRadius="8"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="1"
                     Tag="{x:Bind Item, Mode=OneWay}" Tapped="InspirationCard_Tapped"
@@ -28,17 +28,17 @@
                         <MenuFlyoutItem Text="发送到 Microsoft To Do" Tag="{x:Bind Item, Mode=OneWay}" Click="ExportTodoButton_Click" />
                     </MenuFlyout>
                 </Border.ContextFlyout>
-                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="9" RowSpacing="6">
-                    <StackPanel Grid.Row="0" Spacing="4">
-                        <TextBlock Text="{x:Bind Item.DisplayTitle, Mode=OneWay}" FontSize="15" FontWeight="SemiBold"
+                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="7" RowSpacing="4">
+                    <StackPanel Grid.Row="0" Spacing="2">
+                        <TextBlock Text="{x:Bind Item.DisplayTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold"
                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2" />
                         <TextBlock Text="{x:Bind Item.ReviewStatusText, Mode=OneWay}"
-                                   Visibility="{x:Bind ReviewStatusVisibility, Mode=OneWay}" Opacity="0.65" FontSize="12" />
+                                   Visibility="{x:Bind ReviewStatusVisibility, Mode=OneWay}" Opacity="0.65" FontSize="11" />
                         <TextBlock Text="{x:Bind Item.ReviewResultText, Mode=OneWay}"
                                    Visibility="{x:Bind ReviewResultVisibility, Mode=OneWay}" TextWrapping="Wrap"
-                                   TextTrimming="CharacterEllipsis" MaxLines="3" FontSize="12" />
+                                   TextTrimming="CharacterEllipsis" MaxLines="3" FontSize="11" />
                     </StackPanel>
-                    <Grid Grid.Row="0" Grid.Column="1" Width="76" Height="76" VerticalAlignment="Top"
+                    <Grid Grid.Row="0" Grid.Column="1" Width="64" Height="64" VerticalAlignment="Top"
                           Visibility="{x:Bind AttachmentPreviewVisibility, Mode=OneWay}"
                           Tag="{x:Bind Item, Mode=OneWay}" IsTapEnabled="True"
                           Tapped="AttachmentPreview_Tapped" ToolTipService.ToolTip="点击复制附图">
@@ -58,16 +58,16 @@
                                 Background="{x:Bind PriorityBackground, Mode=OneWay}"
                                 Foreground="{x:Bind PriorityForeground, Mode=OneWay}"
                                 ToolTipService.ToolTip="设置优先级" IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
-                                Click="PriorityButton_Click" Padding="5,2" MinWidth="34" MinHeight="26" FontSize="12" />
+                                Click="PriorityButton_Click" Padding="4,1" MinWidth="32" MinHeight="24" FontSize="11" />
                         <Button Content="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="CopyButton_Click"
-                                Padding="5,2" MinHeight="26" FontSize="12" />
+                                Padding="4,1" MinHeight="24" FontSize="11" />
                         <Button Content="在审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewingButton_Click"
                                 Background="{x:Bind ReviewingBackground, Mode=OneWay}"
                                 Foreground="{x:Bind ReviewingForeground, Mode=OneWay}"
                                 IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
-                                Padding="5,2" MinHeight="26" FontSize="12" />
+                                Padding="4,1" MinHeight="24" FontSize="11" />
                         <Button Content="{x:Bind Item.ArchiveActionText, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
-                                Click="ArchiveRestoreButton_Click" Padding="5,2" MinHeight="26" FontSize="12" />
+                                Click="ArchiveRestoreButton_Click" Padding="4,1" MinHeight="24" FontSize="11" />
                     </StackPanel>
                 </Grid>
             </Border>
@@ -105,13 +105,23 @@
                          Margin="4,4,4,0" MaxHeight="116" />
             </Grid>
 
-            <Grid Grid.Row="3" ColumnDefinitions="*,*,Auto" ColumnSpacing="8" VerticalAlignment="Bottom">
-                <ToggleSwitch x:Name="FooterAutoReviewSwitch" OnContent="自动评审" OffContent="自动评审"
-                              IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center" />
-                <ToggleSwitch x:Name="PinSwitch" Grid.Column="1" OnContent="置顶" OffContent="置顶"
-                              IsOn="False" Toggled="PinSwitch_Toggled" VerticalAlignment="Center" />
+            <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8" VerticalAlignment="Bottom">
+                <StackPanel Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
+                    <ToggleSwitch x:Name="FooterAutoReviewSwitch" OnContent="" OffContent=""
+                                  IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center"
+                                  Width="42" MinWidth="42" FontSize="12" Margin="0" />
+                    <TextBlock Text="自动评审" FontSize="12" VerticalAlignment="Center" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
+                    <ToggleSwitch x:Name="PinSwitch" OnContent="" OffContent=""
+                                  IsOn="False" Toggled="PinSwitch_Toggled" VerticalAlignment="Center"
+                                  Width="42" MinWidth="42" FontSize="12" Margin="0" />
+                    <TextBlock Text="置顶" FontSize="12" VerticalAlignment="Center" />
+                </StackPanel>
                 <Button x:Name="ArchiveButton" Grid.Column="2" Content="查看归档"
-                        Click="ArchiveButton_Click" VerticalAlignment="Center" />
+                        Click="ArchiveButton_Click" VerticalAlignment="Center"
+                        Padding="6,3" MinWidth="0" MinHeight="28" FontSize="12"
+                        HorizontalAlignment="Right" />
             </Grid>
         </Grid>
 

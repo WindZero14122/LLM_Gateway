@@ -139,13 +139,7 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
         CancellationToken cancellationToken = default)
     {
         ValidateWorkspace(workspaceId);
-        ArgumentNullException.ThrowIfNull(review);
-        if (!Enum.IsDefined(review.State) || (review.SuggestedPriority is { } p && !Enum.IsDefined(p)))
-            throw new ArgumentOutOfRangeException(nameof(review));
-        if (review.Text?.Length > MaximumReviewLength)
-            throw new ArgumentException($"Review text cannot exceed {MaximumReviewLength} characters.", nameof(review));
-        if (review.ModelId?.Length > 256 || review.LastError?.Length > 1024)
-            throw new ArgumentException("Review metadata exceeds the supported length.", nameof(review));
+        ValidateReview(review);
 
         await using var db = new GatewayDbContext(_options);
         var exists = await db.InspirationItems.AnyAsync(
@@ -160,6 +154,47 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
         row.ReviewedAtUtc = review.ReviewedAtUtc;
         row.LastError = review.LastError;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return await GetAsync(workspaceId, id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<InspirationItem?> CompleteReviewAsync(
+        string workspaceId,
+        string id,
+        DateTime expectedUpdatedAtUtc,
+        InspirationReview review,
+        InspirationPriority? priority,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateWorkspace(workspaceId);
+        ValidateReview(review);
+        if (priority is { } value && !Enum.IsDefined(value))
+            throw new ArgumentOutOfRangeException(nameof(priority));
+
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var completedAtUtc = DateTime.UtcNow;
+        if (completedAtUtc <= expectedUpdatedAtUtc)
+            completedAtUtc = expectedUpdatedAtUtc.AddTicks(1);
+
+        var items = db.InspirationItems.Where(item =>
+            item.WorkspaceId == workspaceId && item.Id == id &&
+            item.ArchivedAtUtc == null && item.UpdatedAtUtc == expectedUpdatedAtUtc);
+        var updated = priority is { } reviewedPriority
+            ? await items.ExecuteUpdateAsync(setters => setters
+                .SetProperty(item => item.Priority, reviewedPriority)
+                .SetProperty(item => item.UpdatedAtUtc, completedAtUtc), cancellationToken).ConfigureAwait(false)
+            : await items.ExecuteUpdateAsync(setters => setters
+                .SetProperty(item => item.UpdatedAtUtc, completedAtUtc), cancellationToken).ConfigureAwait(false);
+        if (updated == 0)
+        {
+            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+
+        var row = await db.InspirationReviews.SingleAsync(item => item.ItemId == id, cancellationToken).ConfigureAwait(false);
+        ApplyReview(row, review);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return await GetAsync(workspaceId, id, cancellationToken).ConfigureAwait(false);
     }
 
@@ -302,6 +337,27 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
 
     private static InspirationReview ToReview(InspirationReviewRow row)
         => new(row.State, row.Text, row.SuggestedPriority, row.ModelId, row.ReviewedAtUtc, row.LastError);
+
+    private static void ValidateReview(InspirationReview review)
+    {
+        ArgumentNullException.ThrowIfNull(review);
+        if (!Enum.IsDefined(review.State) || (review.SuggestedPriority is { } p && !Enum.IsDefined(p)))
+            throw new ArgumentOutOfRangeException(nameof(review));
+        if (review.Text?.Length > MaximumReviewLength)
+            throw new ArgumentException($"Review text cannot exceed {MaximumReviewLength} characters.", nameof(review));
+        if (review.ModelId?.Length > 256 || review.LastError?.Length > 1024)
+            throw new ArgumentException("Review metadata exceeds the supported length.", nameof(review));
+    }
+
+    private static void ApplyReview(InspirationReviewRow row, InspirationReview review)
+    {
+        row.State = review.State;
+        row.Text = review.Text ?? string.Empty;
+        row.SuggestedPriority = review.SuggestedPriority;
+        row.ModelId = review.ModelId;
+        row.ReviewedAtUtc = review.ReviewedAtUtc;
+        row.LastError = review.LastError;
+    }
 
     private static InspirationAttachment ToAttachment(InspirationAttachmentRow row)
         => new(row.Id, row.FileName, row.MediaType, row.Length, row.CreatedAtUtc, row.RelativePath);

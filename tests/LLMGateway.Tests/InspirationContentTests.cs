@@ -32,6 +32,30 @@ public sealed class InspirationContentTests
         Assert.Equal("正文", InspirationContent.Compose(null, "正文"));
     }
 
+    [Theory]
+    [InlineData("{\"review\":\"建议先做小范围验证。\",\"priority\":\"P2\"}", "建议先做小范围验证。", "P2")]
+    [InlineData("{\"review\":\"保持当前优先级。\",\"priority\":null,\"suggested_priority\":\"P0\"}", "保持当前优先级。", null)]
+    [InlineData("{\"review\":\"兼容旧评审字段。\",\"suggested_priority\":\"P1\"}", "兼容旧评审字段。", "P1")]
+    public void Review_answer_parser_reads_direct_priority_and_preserves_explicit_null(
+        string answer,
+        string expectedText,
+        string? expectedPriority)
+    {
+        var parsed = InspirationReviewAnswerParser.Parse(answer);
+
+        Assert.Equal(expectedText, parsed.Text);
+        Assert.Equal(expectedPriority is null ? null : Enum.Parse<InspirationPriority>(expectedPriority), parsed.Priority);
+    }
+
+    [Fact]
+    public void Review_answer_parser_accepts_fenced_json_and_ignores_invalid_priority()
+    {
+        var parsed = InspirationReviewAnswerParser.Parse("```json\n{\"review\":\"评审内容\",\"priority\":\"P9\"}\n```");
+
+        Assert.Equal("评审内容", parsed.Text);
+        Assert.Null(parsed.Priority);
+    }
+
     [Fact]
     public void Clipboard_html_keeps_text_and_all_images_in_one_rich_text_payload()
     {

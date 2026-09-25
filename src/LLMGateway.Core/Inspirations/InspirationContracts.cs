@@ -125,6 +125,14 @@ public interface IInspirationRepository
         InspirationReview review,
         CancellationToken cancellationToken = default);
 
+    Task<InspirationItem?> CompleteReviewAsync(
+        string workspaceId,
+        string id,
+        DateTime expectedUpdatedAtUtc,
+        InspirationReview review,
+        InspirationPriority? priority,
+        CancellationToken cancellationToken = default);
+
     Task<InspirationItem?> ArchiveAsync(
         string workspaceId,
         string id,

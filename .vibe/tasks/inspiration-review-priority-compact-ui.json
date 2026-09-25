@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "inspiration-review-priority-compact-ui",
+  "title": "灵感评审写回优先级并紧凑化卡片与底栏",
+  "state": "RESERVED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.Core/Inspirations",
+    "src/LLMGateway.Infrastructure/Persistence/SqliteInspirationRepository.cs",
+    "src/LLMGateway.App/InspirationPage.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml.cs",
+    "tests/LLMGateway.Tests/SqliteInspirationRepositoryTests.cs",
+    "tests/LLMGateway.Tests/InspirationContentTests.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "HANDOFF.md"
+  ],
+  "baseSha": "37e5965c0a2c2b12ab9353d200a122c9a25aef91",
+  "branch": "codex/inspiration-review-priority-compact-ui",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T01:24:43.666Z",
+  "updatedAt": "2026-09-25T01:24:43.667Z",
+  "tests": []
+}
