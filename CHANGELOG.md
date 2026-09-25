@@ -13,7 +13,7 @@
 ### 验证
 
 - Release 强制重编译 0 错误、3 条既有警告；项目版本门禁通过。全量测试受限沙箱 417/418（OAuth 回环监听权限），允许本机回环监听后 418/418。
-- 管理安装器 `artifacts/LLMGateway-Setup-0.24.4.exe`，FileVersion `0.24.4.0`、75.9 MiB、SHA-256 `A2960D4743352BE4710382F28716AC88ED9F8F4A45C3B0756B26F7EFDB53B7EE`；仅编译，未运行或安装。GitHub 推送和远端指针核验待完成。
+- 管理安装器 `artifacts/LLMGateway-Setup-0.24.4.exe`，FileVersion `0.24.4.0`、75.9 MiB、SHA-256 `A2960D4743352BE4710382F28716AC88ED9F8F4A45C3B0756B26F7EFDB53B7EE`；仅编译，未运行或安装。实现提交 `6d18836887c9cbefb882291bc03dde3c163aea85` 已推送到 GitHub 私有分支 `codex/sidebar-provider-card-polish` 并核验远端指针一致；0.24.2 安装器已移入回收站，本地保留最近两版 0.24.3 与 0.24.4。Git 源码历史保留。
 - 未启动桌面 UI，未触碰正在运行的安装实例或用户数据库；因此本轮未做真实窗口截图验收。无数据库迁移。
 
 ## 0.24.3（灵感附图复制与模型测试布局）
