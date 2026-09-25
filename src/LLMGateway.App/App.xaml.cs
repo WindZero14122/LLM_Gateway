@@ -194,7 +194,7 @@ public partial class App : Application
         return large;
     }
 
-    private void ShowMainWindow()
+    public void ShowMainWindow()
     {
         var window = _window;
         if (window is null)

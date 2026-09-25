@@ -185,7 +185,7 @@ public sealed class TrayIcon : IDisposable
             // 精简菜单：打开 / 启动·停止（按当前状态动态显示）/ 退出。
             // 状态文本已从菜单移除——托盘 tooltip 已实时反映 Gateway 状态。
             AppendMenu(menu, MfString, CmdOpen, "打开");
-            AppendMenu(menu, MfString, CmdOpenInspiration, "灵感侧栏");
+            AppendMenu(menu, MfString, CmdOpenInspiration, "外置侧边栏");
             AppendMenu(menu, MfString, CmdToggleGateway, callbacks.IsGatewayRunning() ? "停止 Gateway" : "启动 Gateway");
             AppendMenu(menu, MfSeparator, 0, string.Empty);
             AppendMenu(menu, MfString, CmdExit, "退出");

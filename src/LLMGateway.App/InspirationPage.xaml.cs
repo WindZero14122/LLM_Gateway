@@ -67,6 +67,7 @@ public sealed partial class InspirationPage : Page
     private string _currentWorkspaceId = InspirationWorkspace.Local;
 
     public event Action<bool>? AlwaysOnTopChanged;
+    public event Action<bool>? EditorVisibilityChanged;
 
     public void SetAlwaysOnTop(bool value) => PinSwitch.IsOn = value;
 
@@ -751,15 +752,13 @@ public sealed partial class InspirationPage : Page
         MainView.Visibility = Visibility.Collapsed;
         ArchiveView.Visibility = Visibility.Collapsed;
         EditView.Visibility = Visibility.Visible;
+        EditorVisibilityChanged?.Invoke(true);
         DispatcherQueue.TryEnqueue(UpdateEditContentBoxHeight);
         EditContentBox.Focus(FocusState.Programmatic);
         EditContentBox.SelectionStart = EditContentBox.Text.Length;
         RefreshEditorReview(item);
         await PopulateEditorAttachmentsAsync(item);
     }
-
-    private async void EditSaveButton_Click(object sender, RoutedEventArgs e)
-        => await SaveEditedInspirationAsync();
 
     private async Task SaveEditedInspirationAsync(bool returnToList = false)
     {
@@ -815,7 +814,7 @@ public sealed partial class InspirationPage : Page
         }
     }
 
-    private async void EditBackButton_Click(object sender, RoutedEventArgs e)
+    public async Task ReturnFromEditorAsync()
     {
         if (_editingItem is null)
         {
@@ -853,15 +852,24 @@ public sealed partial class InspirationPage : Page
 
     private void RefreshEditorReview(InspirationItem item)
     {
-        EditReviewModelText.Text = string.IsNullOrWhiteSpace(item.Review.ModelId)
-            ? item.ReviewStatusText
-            : $"模型：{item.Review.ModelId} · {item.ReviewStatusText}";
         EditReviewPriorityText.Text = item.Review.SuggestedPriority is { } priority
             ? $"评审模型建议：{priority}"
             : string.Empty;
-        EditReviewResultText.Text = string.IsNullOrWhiteSpace(item.ReviewResultText)
-            ? item.Review.State == InspirationReviewState.Failed ? item.Review.LastError ?? "评审失败。" : "尚未评审。"
-            : item.ReviewResultText;
+        if (!string.IsNullOrWhiteSpace(item.ReviewResultText))
+        {
+            EditReviewResultText.Text = item.ReviewResultText;
+            EditReviewResultText.Opacity = 1;
+        }
+        else if (item.Review.State is InspirationReviewState.Failed)
+        {
+            EditReviewResultText.Text = item.Review.LastError ?? "评审失败。";
+            EditReviewResultText.Opacity = 1;
+        }
+        else
+        {
+            EditReviewResultText.Text = "未评审";
+            EditReviewResultText.Opacity = 0.58;
+        }
     }
 
     private void UpdateContentBoxHeight()
@@ -1487,11 +1495,13 @@ public sealed partial class InspirationPage : Page
     private async Task PopulateEditorAttachmentsAsync(InspirationItem item)
     {
         EditAttachmentPanel.Children.Clear();
-        if (_directories is null || item.Attachments.Count == 0)
+        if (item.Attachments.Count == 0)
+            return;
+        if (_directories is null)
         {
             EditAttachmentPanel.Children.Add(new TextBlock
             {
-                Text = item.Attachments.Count == 0 ? "尚无图片附件" : "图片目录不可用",
+                Text = "图片目录不可用",
                 VerticalAlignment = VerticalAlignment.Center,
                 Opacity = 0.68
             });
@@ -1638,6 +1648,7 @@ public sealed partial class InspirationPage : Page
         EditAttachmentPanel.Children.Clear();
         EditStatusText.Text = string.Empty;
         EditView.Visibility = Visibility.Collapsed;
+        EditorVisibilityChanged?.Invoke(false);
         MainView.Visibility = Visibility.Visible;
     }
 
@@ -1696,12 +1707,6 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
     public string AttachmentCountDisplay => $"{Item.Attachments.Count} 张";
     public BitmapImage? ThumbnailSource => _thumbnailSource;
     public string PriorityDisplay => Item.Priority?.ToString() ?? "P–";
-    public Visibility ReviewStatusVisibility => Item.Review.State is InspirationReviewState.None
-        ? Visibility.Collapsed
-        : Visibility.Visible;
-    public Visibility ReviewResultVisibility => string.IsNullOrWhiteSpace(Item.ReviewResultText)
-        ? Visibility.Collapsed
-        : Visibility.Visible;
     public SolidColorBrush CardBorderBrush => Item.IsReviewing || Item.Review.State is InspirationReviewState.Reviewing
             ? ReviewingBorder
             : Item.Review.State is InspirationReviewState.Reviewed
@@ -1759,8 +1764,6 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(MultipleAttachmentVisibility));
         OnPropertyChanged(nameof(AttachmentCountDisplay));
         OnPropertyChanged(nameof(PriorityDisplay));
-        OnPropertyChanged(nameof(ReviewStatusVisibility));
-        OnPropertyChanged(nameof(ReviewResultVisibility));
         OnPropertyChanged(nameof(CardBorderBrush));
         OnPropertyChanged(nameof(PriorityBackground));
         OnPropertyChanged(nameof(PriorityForeground));

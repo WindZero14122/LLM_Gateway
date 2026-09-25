@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "sidebar-ui-polish",
+  "title": "外置侧边栏与灵感编辑界面细化",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.App/InspirationWindow.xaml",
+    "src/LLMGateway.App/InspirationWindow.xaml.cs",
+    "src/LLMGateway.App/InspirationPage.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml.cs",
+    "src/LLMGateway.App/MainPage.xaml",
+    "src/LLMGateway.App/TrayIcon.cs",
+    "src/LLMGateway.App/App.xaml.cs",
+    "Directory.Build.props",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md"
+  ],
+  "baseSha": "f6c8542f7346de256716616a317b94d90af11200",
+  "branch": "codex/sidebar-ui-polish",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T04:16:15.843Z",
+  "updatedAt": "2026-09-25T04:34:42.437Z",
+  "tests": [
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "at": "2026-09-25T04:34:42.436Z"
+    }
+  ]
+}
