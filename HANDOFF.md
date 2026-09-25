@@ -2,9 +2,16 @@
 
 更新时间：2026-09-26
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.24.4**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.25.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.24.4 源码主线）
+## 当前交付状态（v0.25.0 源码主线）
+
+- v0.25.0 为 Codex 加入 Gateway Responses provider 集成：同一个 Codex provider 下以 Gateway model ID 选择上游，官方 GPT 经 Gateway Codex OAuth，第三方走配置的 Gateway 供应商。设置页支持用户显式连接、刷新目录、恢复此前 root 配置；Local API Key 以 DPAPI sidecar 存储并由 auth.command 按需解密。Codex 自身 bundled catalog 与 `/v1/models/codex` 合并成快照，需重新启动 Codex 加载变更。无数据库迁移。
+- `/v1/models/codex` 经 Local API Key 鉴权，只列出已启用直连模型；GPT OAuth 尽量沿用可解析且无冲突的原生模型 slug。Codex user config 编辑器以校验标记保护托管区块、保留原配置备份/编码/换行，并检测外部修改。Restore 恢复原 `model_provider`/`model_catalog_json`，保留加密 sidecar 和备份。**真实 `%USERPROFILE%\.codex`/`CODEX_HOME` 未被读取或修改**；只有在设置页显式执行连接后才会写配置。
+- Responses 上游切换通过进程内、按 Local API Key 哈希隔离的有界缓存重放可移植语义历史；保留文本/图片、工具调用和结果，丢弃不可移植的加密 reasoning。未知、过期、淘汰、超量历史显式返回 409，禁止静默只发送增量。缓存 2 小时/512 条/32 MiB 总量/8 MiB 单轮/64 轮链；无数据库迁移。
+- Codex 目录合并、配置往返、Responses 重放和既有 Responses endpoint 定向测试 27/27；受限环境全量 443/444（唯一失败为 OAuth 回环 listener 权限），允许本机监听后 444/444。Release 强制重编译 0 错误、3 条既有警告。未启动 UI、未触碰真实用户 Codex 配置、未调用真实供应商；Codex Desktop 选择器展示与运行中的同会话跨供应商切换仍待用户显式连接后验收。
+- v0.25.0 管理安装器 `artifacts\LLMGateway-Setup-0.25.0.exe`：FileVersion `0.25.0.0`、76 MiB、SHA-256 `C33276A4F633D03522A0F22B65CAFE5A97A2259391E76D1BF29002EC806FB562`；仅编译，不运行或安装。
+- 本版本源码提交和远端指针核验结果将在推送后补记。
 
 - v0.24.4 将 OpenCode Zen/Go、商汤日日新新版/旧版与 GPT OAuth 作为固定内置卡片显示在供应商列表；未配置项以占位卡呈现，打开卡片后才创建本机默认记录。移除“添加内置供应商”“GPT OAuth”和列表“刷新”按钮；详情页“返回”移至列表页头原刷新按钮位置。GPT OAuth 与其他内置卡片一样不可删除；API Key 未配置前隐藏启用/测试操作并阻止模型测试。无数据库迁移。
 - v0.24.4 Release 强制重编译 0 错误、3 条既有警告；项目版本门禁通过。全量测试受限沙箱 417/418（OAuth 回环监听权限），允许本机回环监听后 418/418。未启动桌面 UI 或触碰现有本机实例/用户数据，因此没有真实窗口截图验收。

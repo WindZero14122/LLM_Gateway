@@ -1,0 +1,150 @@
+using LLMGateway.Core;
+
+namespace LLMGateway.Tests;
+
+public sealed class CodexUserConfigEditorTests
+{
+    [Fact]
+    public void Apply_places_managed_root_settings_before_first_table_and_preserves_other_text()
+    {
+        const string original = "# user's header\nmodel = \"gpt-6-luna\"\n\n[features]\nweb_search = true\n";
+
+        var edited = CodexUserConfigEditor.Apply(original, @"C:\Users\Ada\.codex\llm gateway\catalog.json", 8317, @"C:\Users\Ada\.codex\llm gateway\key.ps1");
+
+        Assert.True(edited.IndexOf("model_catalog_json =", StringComparison.Ordinal) < edited.IndexOf("[features]", StringComparison.Ordinal));
+        Assert.Contains("# user's header", edited);
+        Assert.Contains("model = \"gpt-6-luna\"", edited);
+        Assert.Contains("web_search = true", edited);
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(edited));
+    }
+
+    [Fact]
+    public void Apply_serializes_windows_paths_as_toml_basic_strings()
+    {
+        var edited = CodexUserConfigEditor.Apply("", "C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\catalog.json", 8317, "C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\auth.ps1");
+
+        Assert.Equal("\"C:\\\\Users\\\\Ada\\\\.codex\\\\LLM \\\"Gateway\\\"\\\\catalog.json\"", CodexUserConfigEditor.QuoteTomlString("C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\catalog.json"));
+        Assert.Contains("model_catalog_json = " + CodexUserConfigEditor.QuoteTomlString("C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\catalog.json"), edited);
+        Assert.Contains(CodexUserConfigEditor.QuoteTomlString("C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\auth.ps1"), edited);
+    }
+
+    [Fact]
+    public void Apply_is_idempotent_for_same_inputs()
+    {
+        var once = CodexUserConfigEditor.Apply("# keep\n[features]\nx = true\n", @"C:\Users\Ada\.codex\models.json", 8317, @"C:\Users\Ada\.codex\auth.ps1");
+
+        var twice = CodexUserConfigEditor.Apply(once, @"C:\Users\Ada\.codex\models.json", 8317, @"C:\Users\Ada\.codex\auth.ps1");
+
+        Assert.Equal(once, twice);
+    }
+
+    [Fact]
+    public void Apply_refuses_duplicate_root_settings_and_foreign_gateway_provider()
+    {
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(
+            "model_provider = \"openai\"\nmodel_provider = \"other\"\n", "catalog.json", 8317, "auth.ps1"));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(
+            "[model_providers.llm_gateway]\nname = \"mine\"\n", "catalog.json", 8317, "auth.ps1"));
+    }
+
+    [Fact]
+    public void Apply_and_restore_refuse_managed_value_edits()
+    {
+        var edited = CodexUserConfigEditor.Apply("", "catalog.json", 8317, "auth.ps1")
+            .Replace("model_provider = \"llm_gateway\"", "model_provider = \"openai\"", StringComparison.Ordinal);
+
+        Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(edited));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(edited, "catalog.json", 8317, "auth.ps1"));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Restore(edited));
+    }
+
+    [Fact]
+    public void Restore_removes_only_managed_blocks_and_restores_previous_root_values_after_unrelated_edits()
+    {
+        const string original = "# user comment\nmodel_provider = \"openai\"\n# preserve this exact position\nmodel = \"gpt-6-luna\"\nmodel_catalog_json = \"old-models.json\"\n\n[features]\nweb_search = true\n";
+        var applied = CodexUserConfigEditor.Apply(original, @"C:\Users\Ada\.codex\models.json", 8317, @"C:\Users\Ada\.codex\auth.ps1");
+        applied = applied.Replace("web_search = true", "web_search = false\n# user changed this after integration", StringComparison.Ordinal);
+
+        var restored = CodexUserConfigEditor.Restore(applied);
+
+        Assert.Contains("model_provider = \"openai\"", restored);
+        Assert.Contains("model_catalog_json = \"old-models.json\"", restored);
+        Assert.Contains("model = \"gpt-6-luna\"", restored);
+        Assert.True(restored.IndexOf("# preserve this exact position", StringComparison.Ordinal) < restored.IndexOf("model_catalog_json = \"old-models.json\"", StringComparison.Ordinal));
+        Assert.Contains("web_search = false", restored);
+        Assert.Contains("# user changed this after integration", restored);
+        Assert.DoesNotContain("BEGIN LLM Gateway", restored);
+        Assert.Equal(CodexUserConfigStatus.NotApplied, CodexUserConfigEditor.Inspect(restored));
+    }
+
+    [Fact]
+    public void Restore_preserves_exact_root_comment_order_when_config_was_not_otherwise_changed()
+    {
+        const string original = "# first\nmodel_provider = \"openai\"\n# between\nmodel = \"gpt-6-luna\"\nmodel_catalog_json = \"old.json\"\n[features]\nx = true\n";
+
+        var restored = CodexUserConfigEditor.Restore(CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1"));
+
+        Assert.Equal(original, restored);
+    }
+
+    [Fact]
+    public void Restore_does_not_remove_user_config_when_there_were_no_prior_root_settings()
+    {
+        const string original = "# keep me\n\n[features]\nx = true\n";
+
+        var restored = CodexUserConfigEditor.Restore(CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1"));
+
+        Assert.Equal(original, restored);
+    }
+
+    [Fact]
+    public void Restore_preserves_missing_final_newline_and_empty_original_config()
+    {
+        const string original = "# user config without final newline";
+
+        var restored = CodexUserConfigEditor.Restore(CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1"));
+
+        Assert.Equal(original, restored);
+        Assert.Equal(string.Empty, CodexUserConfigEditor.Restore(CodexUserConfigEditor.Apply(string.Empty, "catalog.json", 8317, "auth.ps1")));
+    }
+
+    [Fact]
+    public void Apply_ignores_table_like_text_inside_balanced_multiline_strings()
+    {
+        var original = "instructions = \"\"\"\n[not_a_real_table]\nmodel_provider = \\\"openai\\\"\n\"\"\"\n[features]\nweb_search = true\n";
+
+        var edited = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+
+        Assert.True(edited.IndexOf("model_catalog_json =", StringComparison.Ordinal) < edited.IndexOf("[features]", StringComparison.Ordinal));
+        Assert.Contains("[not_a_real_table]\nmodel_provider = \\\"openai\\\"", edited);
+    }
+
+    [Fact]
+    public void Apply_refuses_unterminated_multiline_strings_instead_of_guessing_table_boundary()
+    {
+        const string original = "instructions = \"\"\"\n[features]\nweb_search = true\n";
+
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1"));
+    }
+
+    [Fact]
+    public void Apply_does_not_mistake_multiline_array_rows_for_table_headers()
+    {
+        const string original = "items = [\n  [1, 2],\n  [3, 4]\n]\n[features]\nx = true\n";
+
+        var edited = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+
+        Assert.True(edited.IndexOf("model_catalog_json =", StringComparison.Ordinal) < edited.IndexOf("[features]", StringComparison.Ordinal));
+        Assert.Equal(original, CodexUserConfigEditor.Restore(edited));
+    }
+
+    [Fact]
+    public void Restore_preserves_legacy_carriage_return_line_endings()
+    {
+        const string original = "# legacy\rmodel = \"gpt-6-luna\"\r[features]\rx = true\r";
+
+        var restored = CodexUserConfigEditor.Restore(CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1"));
+
+        Assert.Equal(original, restored);
+    }
+}

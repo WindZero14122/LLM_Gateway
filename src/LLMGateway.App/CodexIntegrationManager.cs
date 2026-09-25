@@ -1,0 +1,365 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Infrastructure;
+
+namespace LLMGateway.App;
+
+/// <summary>
+/// Explicit, reversible integration with the current Windows user's Codex profile.
+/// Constructing or querying status is read-only; configuration is changed only by Apply/Restore.
+/// </summary>
+public sealed class CodexIntegrationManager
+{
+    public const string RestoreButtonLabel = "恢复原始配置";
+    public const string RestoreDescription = "恢复 Codex 配置中的原始模型选择设置；DPAPI 密钥 sidecar 会保留，之后可用于重新连接。";
+
+    private const string AuthScriptContents = """
+$ErrorActionPreference = 'Stop'
+try {
+    [System.Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $envelopePath = Join-Path $PSScriptRoot 'api-key.dpapi'
+    $envelope = [System.IO.File]::ReadAllText($envelopePath).Trim()
+    if (-not $envelope.StartsWith('dpapi:v1:', [System.StringComparison]::Ordinal)) { throw 'invalid' }
+    $cipher = [System.Convert]::FromBase64String($envelope.Substring('dpapi:v1:'.Length))
+    $clear = [System.Security.Cryptography.ProtectedData]::Unprotect(
+        $cipher,
+        $null,
+        [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    try {
+        [System.Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($clear))
+    }
+    finally {
+        [System.Array]::Clear($clear, 0, $clear.Length)
+        [System.Array]::Clear($cipher, 0, $cipher.Length)
+    }
+}
+catch {
+    [System.Console]::Error.WriteLine('LLM Gateway credential retrieval failed.')
+    exit 1
+}
+""";
+
+    private readonly Func<string> _profileDirectoryProvider;
+
+    public CodexIntegrationManager()
+        : this(ResolveProfileDirectory)
+    {
+    }
+
+    internal CodexIntegrationManager(Func<string> profileDirectoryProvider)
+    {
+        _profileDirectoryProvider = profileDirectoryProvider ?? throw new ArgumentNullException(nameof(profileDirectoryProvider));
+    }
+
+    public CodexIntegrationStatus GetStatus()
+    {
+        var paths = GetPaths();
+        try
+        {
+            var config = File.Exists(paths.ConfigPath) ? ReadConfig(paths.ConfigPath).Text : null;
+            var configState = CodexUserConfigEditor.Inspect(config);
+            var assetsExist = File.Exists(paths.CatalogPath) &&
+                              File.Exists(paths.ProtectedKeyPath) &&
+                              File.Exists(paths.AuthScriptPath) &&
+                              WindowsDpapiSecretProtector.IsProtectedEnvelope(File.ReadAllText(paths.ProtectedKeyPath, Encoding.UTF8).Trim()) &&
+                              File.ReadAllText(paths.AuthScriptPath, Encoding.UTF8) == AuthScriptContents;
+            if (assetsExist)
+            {
+                try { ValidateCatalog(File.ReadAllText(paths.CatalogPath, Encoding.UTF8)); }
+                catch (ArgumentException) { assetsExist = false; }
+            }
+            return new CodexIntegrationStatus(
+                configState,
+                assetsExist,
+                paths.ProfileDirectory,
+                paths.ConfigPath,
+                paths.CatalogPath,
+                paths.BackupPath);
+        }
+        catch
+        {
+            return new CodexIntegrationStatus(
+                CodexUserConfigStatus.Invalid,
+                false,
+                paths.ProfileDirectory,
+                paths.ConfigPath,
+                paths.CatalogPath,
+                paths.BackupPath);
+        }
+    }
+
+    /// <summary>Installs or updates the managed settings after an explicit UI action.</summary>
+    public void Apply(string protectedApiKeyEnvelope, string catalogJson, int gatewayPort)
+    {
+        if (!WindowsDpapiSecretProtector.IsProtectedEnvelope(protectedApiKeyEnvelope))
+            throw new ArgumentException("A valid DPAPI-protected Gateway API key is required.", nameof(protectedApiKeyEnvelope));
+        ValidateCatalog(catalogJson);
+        if (gatewayPort is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(gatewayPort));
+
+        var paths = GetPaths();
+        Directory.CreateDirectory(paths.IntegrationDirectory);
+        var configExisted = File.Exists(paths.ConfigPath);
+        (string Text, Encoding Encoding)? configSnapshot = configExisted ? ReadConfig(paths.ConfigPath) : null;
+        var configEncoding = configSnapshot?.Encoding ?? new UTF8Encoding(false);
+        var current = configSnapshot?.Text;
+        var configState = CodexUserConfigEditor.Inspect(current);
+        if (configState == CodexUserConfigStatus.Invalid)
+            throw new InvalidOperationException("Codex integration settings were changed or are ambiguous; no changes were applied.");
+
+        var updated = CodexUserConfigEditor.Apply(current, paths.CatalogPath, gatewayPort, paths.AuthScriptPath);
+        if (configState == CodexUserConfigStatus.NotApplied && File.Exists(paths.ConfigPath))
+            CreateOriginalBackup(paths.ConfigPath, paths.BackupPath);
+
+        AtomicWrite(paths.ProtectedKeyPath, protectedApiKeyEnvelope.Trim() + Environment.NewLine, new UTF8Encoding(false));
+        AtomicWrite(paths.AuthScriptPath, AuthScriptContents, new UTF8Encoding(false));
+        AtomicWrite(paths.CatalogPath, FormatCatalog(catalogJson), new UTF8Encoding(false));
+        AtomicWriteConfig(paths.ConfigPath, updated, configEncoding, configExisted, current);
+    }
+
+    /// <summary>Refreshes the generated model catalog without switching Codex providers.</summary>
+    public void Refresh(string protectedApiKeyEnvelope, string catalogJson)
+    {
+        if (!WindowsDpapiSecretProtector.IsProtectedEnvelope(protectedApiKeyEnvelope))
+            throw new ArgumentException("A valid DPAPI-protected Gateway API key is required.", nameof(protectedApiKeyEnvelope));
+        ValidateCatalog(catalogJson);
+        var paths = GetPaths();
+        if (!File.Exists(paths.ConfigPath) ||
+            CodexUserConfigEditor.Inspect(ReadConfig(paths.ConfigPath).Text) != CodexUserConfigStatus.Applied)
+            throw new InvalidOperationException("The Codex integration is not intact; the model catalog was not synchronized.");
+        if (!File.Exists(paths.ProtectedKeyPath) ||
+            !WindowsDpapiSecretProtector.IsProtectedEnvelope(File.ReadAllText(paths.ProtectedKeyPath, Encoding.UTF8).Trim()) ||
+            !File.Exists(paths.AuthScriptPath) || File.ReadAllText(paths.AuthScriptPath, Encoding.UTF8) != AuthScriptContents)
+            throw new InvalidOperationException("The Codex integration support files are missing or changed; the model catalog was not synchronized.");
+
+        var previousEnvelope = File.ReadAllText(paths.ProtectedKeyPath, Encoding.UTF8);
+        var previousCatalog = File.ReadAllText(paths.CatalogPath, Encoding.UTF8);
+        try
+        {
+            AtomicWrite(paths.ProtectedKeyPath, protectedApiKeyEnvelope.Trim() + Environment.NewLine, new UTF8Encoding(false));
+            AtomicWrite(paths.CatalogPath, FormatCatalog(catalogJson), new UTF8Encoding(false));
+        }
+        catch
+        {
+            // Best-effort rollback keeps the previously active key/catalog pair together.
+            try
+            {
+                AtomicWrite(paths.ProtectedKeyPath, previousEnvelope, new UTF8Encoding(false));
+                AtomicWrite(paths.CatalogPath, previousCatalog, new UTF8Encoding(false));
+            }
+            catch
+            {
+                throw new InvalidOperationException("The Codex integration refresh and rollback both failed; check integration status before use.");
+            }
+            throw new InvalidOperationException("The Codex integration refresh failed; the previous credentials and catalog were restored.");
+        }
+    }
+
+    /// <summary>Refreshes the catalog using the existing DPAPI envelope for compatibility.</summary>
+    public void Refresh(string catalogJson)
+    {
+        var paths = GetPaths();
+        if (!File.Exists(paths.ProtectedKeyPath))
+            throw new InvalidOperationException("The protected Gateway API key is missing; provide the current key to refresh.");
+        var protectedEnvelope = File.ReadAllText(paths.ProtectedKeyPath, Encoding.UTF8).Trim();
+        Refresh(protectedEnvelope, catalogJson);
+    }
+
+    /// <summary>Restores prior root settings and removes only checksum-validated managed config blocks.</summary>
+    public void Restore()
+    {
+        var paths = GetPaths();
+        if (!File.Exists(paths.ConfigPath))
+            throw new InvalidOperationException("The Codex config file is missing; there is nothing safe to restore.");
+        var (current, configEncoding) = ReadConfig(paths.ConfigPath);
+        var restored = CodexUserConfigEditor.Restore(current);
+        AtomicWriteConfig(paths.ConfigPath, restored, configEncoding, expectedExists: true, expectedText: current);
+        // Integration sidecars remain local and DPAPI-protected for explicit re-apply.
+        // The original config and its recoverable .bak are never removed.
+    }
+
+    private IntegrationPaths GetPaths()
+    {
+        var profile = Path.GetFullPath(_profileDirectoryProvider());
+        var integrationDirectory = Path.Combine(profile, "llm-gateway-integration");
+        var configPath = Path.Combine(profile, "config.toml");
+        return new IntegrationPaths(
+            profile,
+            configPath,
+            configPath + ".llm-gateway.bak",
+            integrationDirectory,
+            Path.Combine(integrationDirectory, "models.json"),
+            Path.Combine(integrationDirectory, "api-key.dpapi"),
+            Path.Combine(integrationDirectory, "get-api-key.ps1"));
+    }
+
+    private static string ResolveProfileDirectory()
+    {
+        var configuredHome = Environment.GetEnvironmentVariable("CODEX_HOME");
+        if (!string.IsNullOrWhiteSpace(configuredHome)) return configuredHome.Trim();
+        var userProfile = Environment.GetEnvironmentVariable("USERPROFILE");
+        if (string.IsNullOrWhiteSpace(userProfile))
+            throw new InvalidOperationException("The Windows user profile path is unavailable.");
+        return Path.Combine(userProfile, ".codex");
+    }
+
+    private static void ValidateCatalog(string catalogJson)
+    {
+        if (string.IsNullOrWhiteSpace(catalogJson)) throw new ArgumentException("A Codex model catalog is required.", nameof(catalogJson));
+        try
+        {
+            using var document = JsonDocument.Parse(catalogJson);
+            if (!document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+                throw new ArgumentException("The Codex model catalog must contain a models array.", nameof(catalogJson));
+            var slugs = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var model in models.EnumerateArray())
+            {
+                if (model.ValueKind != JsonValueKind.Object ||
+                    !model.TryGetProperty("slug", out var slugElement) ||
+                    slugElement.ValueKind != JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(slugElement.GetString()) ||
+                    !slugs.Add(slugElement.GetString()!))
+                    throw new ArgumentException("The Codex model catalog contains an invalid or duplicate model slug.", nameof(catalogJson));
+            }
+        }
+        catch (JsonException)
+        {
+            throw new ArgumentException("The Codex model catalog is not valid JSON.", nameof(catalogJson));
+        }
+    }
+
+    private static string FormatCatalog(string catalogJson)
+    {
+        using var document = JsonDocument.Parse(catalogJson);
+        return JsonSerializer.Serialize(document.RootElement, new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine;
+    }
+
+    private static void CreateOriginalBackup(string configPath, string backupPath)
+    {
+        // Keep the first recoverable copy. Re-applying after Restore must not replace it.
+        if (File.Exists(backupPath)) return;
+        var original = File.ReadAllBytes(configPath);
+        var directory = Path.GetDirectoryName(backupPath) ?? throw new InvalidOperationException("A local backup directory is required.");
+        var temporaryPath = Path.Combine(directory, "." + Path.GetFileName(backupPath) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                stream.Write(original);
+                stream.Flush(flushToDisk: true);
+            }
+            try { File.Move(temporaryPath, backupPath, overwrite: false); }
+            catch (IOException) when (File.Exists(backupPath)) { }
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+
+    private static (string Text, Encoding Encoding) ReadConfig(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE }) ||
+            bytes.AsSpan().StartsWith(new byte[] { 0xFE, 0xFF }) ||
+            bytes.AsSpan().StartsWith(new byte[] { 0x00, 0x00, 0xFE, 0xFF }) ||
+            bytes.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE, 0x00, 0x00 }))
+            throw new InvalidOperationException("The Codex TOML file uses an unsupported text encoding.");
+
+        var hasUtf8Bom = bytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF });
+        var content = hasUtf8Bom ? bytes.AsSpan(3) : bytes.AsSpan();
+        try
+        {
+            return (new UTF8Encoding(false, true).GetString(content), new UTF8Encoding(hasUtf8Bom));
+        }
+        catch (DecoderFallbackException exception)
+        {
+            throw new InvalidOperationException("The Codex TOML file is not valid UTF-8.", exception);
+        }
+    }
+
+    private static void AtomicWrite(string path, string contents, Encoding encoding)
+    {
+        var directory = Path.GetDirectoryName(path) ?? throw new InvalidOperationException("A local destination directory is required.");
+        Directory.CreateDirectory(directory);
+        var temporaryPath = Path.Combine(directory, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            using (var writer = new StreamWriter(stream, encoding))
+            {
+                writer.Write(contents);
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+
+    private static void AtomicWriteConfig(
+        string path,
+        string contents,
+        Encoding encoding,
+        bool expectedExists,
+        string? expectedText)
+    {
+        var directory = Path.GetDirectoryName(path) ?? throw new InvalidOperationException("A local destination directory is required.");
+        Directory.CreateDirectory(directory);
+        var temporaryPath = Path.Combine(directory, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            using (var writer = new StreamWriter(stream, encoding))
+            {
+                writer.Write(contents);
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
+
+            // Re-read immediately before replacement so a concurrent manual
+            // edit made while the catalog/key was being staged is not lost.
+            var existsNow = File.Exists(path);
+            if (existsNow != expectedExists)
+                throw new InvalidOperationException("Codex config.toml changed while the integration was being prepared; no configuration was replaced.");
+            if (existsNow)
+            {
+                var latest = ReadConfig(path);
+                if (!string.Equals(latest.Text, expectedText, StringComparison.Ordinal) ||
+                    latest.Encoding.CodePage != encoding.CodePage ||
+                    !latest.Encoding.GetPreamble().AsSpan().SequenceEqual(encoding.GetPreamble()))
+                    throw new InvalidOperationException("Codex config.toml changed while the integration was being prepared; no configuration was replaced.");
+            }
+
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+
+    private sealed record IntegrationPaths(
+        string ProfileDirectory,
+        string ConfigPath,
+        string BackupPath,
+        string IntegrationDirectory,
+        string CatalogPath,
+        string ProtectedKeyPath,
+        string AuthScriptPath);
+}
+
+public sealed record CodexIntegrationStatus(
+    CodexUserConfigStatus ConfigStatus,
+    bool SupportFilesPresent,
+    string ProfileDirectory,
+    string ConfigPath,
+    string CatalogPath,
+    string BackupPath)
+{
+    public bool IsApplied => ConfigStatus == CodexUserConfigStatus.Applied;
+}

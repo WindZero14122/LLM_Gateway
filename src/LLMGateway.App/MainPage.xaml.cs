@@ -289,6 +289,7 @@ public MainPage()
         ApplySectionVisibility((RootNavView.SelectedItem as NavigationViewItem)?.Tag?.ToString());
         await RestoreNavOrderAsync();
         await ReloadAsync();
+        RefreshCodexIntegrationStatus();
         await RefreshHomeAsync();
         StartHomeRefreshTimerIfVisible();
     }

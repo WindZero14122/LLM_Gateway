@@ -22,6 +22,7 @@ namespace LLMGateway.Server;
 public static class ResponsesEndpoint
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
+    private static readonly ResponsesConversationReplayStore ConversationReplayStore = new();
 
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -178,7 +179,43 @@ public static class ResponsesEndpoint
         var upstreamProtocol = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
             ? UpstreamProtocol.ChatCompletions
             : providerModel.ProtocolOverride ?? provider.Protocol;
-        var upstreamJson = ReplaceModelId(rawJson, providerModel.ModelId);
+        var upstreamModelId = directMapping.ResolveModelId(providerModel);
+        // A provider/model record ID can survive endpoint or protocol edits.
+        // Include the effective upstream identity so a response ID from the
+        // old route is replayed instead of being sent to a different endpoint.
+        // Hash the descriptor because a configured BaseUrl may contain query
+        // parameters that should not be retained verbatim in the cache key.
+        var routeDescriptor = JsonSerializer.Serialize(new
+        {
+            ProviderId = provider.Id,
+            ProviderKind = provider.Kind,
+            ProviderModelId = providerModel.Id,
+            UpstreamModelId = upstreamModelId,
+            BaseUrl = provider.BaseUrl,
+            Protocol = upstreamProtocol,
+            OAuthAccountId = oauthAccountId
+        });
+        var routeKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(routeDescriptor)));
+        string preparedJson;
+        // Partition replay history per authenticated Local API Key without
+        // retaining the raw credential in memory-cache keys or logs.
+        var conversationPartition = context.Request.Headers.Authorization.ToString();
+        try
+        {
+            preparedJson = ConversationReplayStore.PrepareRequest(
+                rawJson,
+                routeKey,
+                statelessUpstream: provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions,
+                conversationPartition);
+        }
+        catch (ProtocolAdapterException exception)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status409Conflict,
+                exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
+            return;
+        }
+
+        var upstreamJson = ReplaceModelId(preparedJson, upstreamModelId);
         var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
         CancellationTokenSource? providerTimeout = null;
         var upstreamCancellationToken = context.RequestAborted;
@@ -200,17 +237,23 @@ public static class ResponsesEndpoint
                 var adapted = await responsesChatCompletionsAdapter.ExecuteAsync(
                     context,
                     provider,
-                    rawJson,
+                    preparedJson,
                     modelId,
                     providerModel.ModelId,
                     apiKey,
                     requestWasStreaming,
                     upstreamCancellationToken).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
+                usageCapture.ResponsePayload = adapted.Body;
             }
             else
             {
                 await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture).ConfigureAwait(false);
+            }
+
+            if (context.Response.StatusCode is >= 200 and < 300 && usageCapture.ResponsePayload is { } responsePayload)
+            {
+                _ = ConversationReplayStore.TryStoreCompleted(rawJson, responsePayload, requestWasStreaming, routeKey, conversationPartition);
             }
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
@@ -369,7 +412,9 @@ public static class ResponsesEndpoint
             var mirror = new MemoryStream();
             await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror);
             await UpstreamResponseReader.CopyToAsync(response.Content, mirroredBody, cancellationToken).ConfigureAwait(false);
-            usageCapture.Tokens = ExtractUsage(mirror.ToArray()) ?? UsageTokens.Unknown;
+            var payload = mirror.ToArray();
+            usageCapture.Tokens = ExtractUsage(payload) ?? UsageTokens.Unknown;
+            usageCapture.ResponsePayload = Encoding.UTF8.GetString(payload);
         }
         else
         {
@@ -453,7 +498,9 @@ public static class ResponsesEndpoint
                 var mirror = new MemoryStream();
                 await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror);
                 await UpstreamResponseReader.CopyToAsync(upstreamResponse.Content, mirroredBody, cancellationToken).ConfigureAwait(false);
-                usageCapture.Tokens = ExtractUsage(mirror.ToArray()) ?? UsageTokens.Unknown;
+                var payload = mirror.ToArray();
+                usageCapture.Tokens = ExtractUsage(payload) ?? UsageTokens.Unknown;
+                usageCapture.ResponsePayload = Encoding.UTF8.GetString(payload);
             }
             else
             {
@@ -685,5 +732,7 @@ public static class ResponsesEndpoint
     internal sealed class UsageCapture
     {
         public UsageTokens Tokens { get; set; } = UsageTokens.Unknown;
+
+        public string? ResponsePayload { get; set; }
     }
 }

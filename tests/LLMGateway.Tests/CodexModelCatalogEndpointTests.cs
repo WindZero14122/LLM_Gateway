@@ -1,0 +1,204 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace LLMGateway.Tests;
+
+public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
+{
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "llm-gateway-codex-catalog-" + Guid.NewGuid().ToString("N"));
+    private LocalAppDataDirectoryProvider _directories = null!;
+    private WebApplication _app = null!;
+    private HttpClient _client = null!;
+    private GatewayCatalog _catalog = null!;
+
+    public async Task InitializeAsync()
+    {
+        _directories = new LocalAppDataDirectoryProvider("LLMGateway", _tempDir);
+        var repository = new SqliteGatewayConfigurationRepository(_directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "catalog-test-key", "Codex catalog tests", LocalApiKey.ComputeSecretHash("sk-catalog-test"), true, DateTime.UtcNow, null));
+
+        _app = GatewayHost.CreateHost("http://127.0.0.1:0", _directories);
+        await _app.StartAsync();
+        _catalog = _app.Services.GetRequiredService<GatewayCatalog>();
+        _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
+    }
+
+    public async Task DisposeAsync()
+    {
+        _client?.Dispose();
+        if (_app is not null)
+        {
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+        }
+
+        try
+        {
+            Directory.Delete(_tempDir, recursive: true);
+        }
+        catch
+        {
+        }
+    }
+
+    [Fact]
+    public async Task Codex_catalog_is_authenticated_and_keeps_openai_models_contract_unchanged()
+    {
+        SetCatalog();
+
+        using var unauthorizedCatalog = await _client.GetAsync("/v1/models/codex");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorizedCatalog.StatusCode);
+
+        using var unauthorizedOpenAi = await _client.GetAsync("/v1/models");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorizedOpenAi.StatusCode);
+
+        using var catalogRequest = CreateAuthorizedGet("/v1/models/codex");
+        using var catalogResponse = await _client.SendAsync(catalogRequest);
+        catalogResponse.EnsureSuccessStatusCode();
+        using var catalogJson = JsonDocument.Parse(await catalogResponse.Content.ReadAsStringAsync());
+        var models = catalogJson.RootElement.GetProperty("models").EnumerateArray().ToArray();
+
+        Assert.Equal(
+            new[] { "Friendly/Public ID", "Enabled Provider/Friendly name", "Implicit Provider/Implicit Display", "gpt-6-luna" },
+            models.Select(static model => model.GetProperty("slug").GetString()));
+        Assert.All(models, static model => Assert.True(model.GetProperty("supported_in_api").GetBoolean()));
+
+        var declared = models[0];
+        Assert.Equal("Friendly/Public ID", declared.GetProperty("slug").GetString());
+        Assert.Equal("Friendly name", declared.GetProperty("display_name").GetString());
+        Assert.Equal("low", declared.GetProperty("default_reasoning_level").GetString());
+        Assert.Equal(new[] { "low", "high" }, declared.GetProperty("supported_reasoning_levels").EnumerateArray()
+            .Select(static level => level.GetProperty("effort").GetString()));
+        Assert.Equal(new[] { "text", "image" }, declared.GetProperty("input_modalities").EnumerateArray()
+            .Select(static modality => modality.GetString()));
+        Assert.Equal("shell_command", declared.GetProperty("shell_type").GetString());
+        Assert.False(declared.TryGetProperty("context_window", out _));
+
+        var implicitModel = models[2];
+        Assert.Empty(implicitModel.GetProperty("supported_reasoning_levels").EnumerateArray());
+        Assert.Equal("disabled", implicitModel.GetProperty("shell_type").GetString());
+        Assert.Equal(new[] { "text" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
+            .Select(static modality => modality.GetString()));
+        Assert.False(implicitModel.TryGetProperty("context_window", out _));
+
+        var oauthModel = models[3];
+        Assert.Equal("gpt-6-luna", oauthModel.GetProperty("slug").GetString());
+        Assert.Equal("gpt-6-luna", oauthModel.GetProperty("display_name").GetString());
+
+        using var openAiRequest = CreateAuthorizedGet("/v1/models");
+        using var openAiResponse = await _client.SendAsync(openAiRequest);
+        openAiResponse.EnsureSuccessStatusCode();
+        using var openAiJson = JsonDocument.Parse(await openAiResponse.Content.ReadAsStringAsync());
+        Assert.Equal("list", openAiJson.RootElement.GetProperty("object").GetString());
+        Assert.Equal(
+            new[]
+            {
+                "Friendly/Public ID", "disabled-mapping", "disabled-provider-model", "disabled-model",
+                "no-text-model", "auto-race", "Enabled Provider/Friendly name", "Enabled Provider/no-text-model",
+                "Implicit Provider/Implicit Display", "GPT OAuth/gpt-6-luna"
+            },
+            openAiJson.RootElement.GetProperty("data").EnumerateArray().Select(static model => model.GetProperty("id").GetString()));
+    }
+
+    [Fact]
+    public async Task Catalog_slugs_are_the_exact_direct_ids_accepted_by_responses_and_race_is_not_advertised()
+    {
+        SetCatalog();
+
+        using var request = CreateAuthorizedGet("/v1/models/codex");
+        using var response = await _client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var slugs = document.RootElement.GetProperty("models").EnumerateArray()
+            .Select(static model => model.GetProperty("slug").GetString()!)
+            .ToArray();
+
+        Assert.DoesNotContain("auto-race", slugs);
+        Assert.All(slugs, slug => Assert.NotNull(_catalog.FindEnabledByPublicModelId(slug)));
+
+        foreach (var slug in slugs)
+        {
+            using var responseRequest = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { model = slug, input = "test" }), System.Text.Encoding.UTF8, "application/json")
+            };
+            responseRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "sk-catalog-test");
+            using var responseResult = await _client.SendAsync(responseRequest);
+            var responseBody = await responseResult.Content.ReadAsStringAsync();
+
+            Assert.DoesNotContain("model_not_found", responseBody, StringComparison.Ordinal);
+            Assert.DoesNotContain("responses_race_not_supported", responseBody, StringComparison.Ordinal);
+        }
+    }
+
+    private void SetCatalog()
+    {
+        var providers = new[]
+        {
+            new Provider("enabled", "Enabled Provider", "http://127.0.0.1:1/v1"),
+            new Provider("disabled", "Disabled Provider", "http://127.0.0.1:1/v1", isEnabled: false),
+            new Provider("implicit", "Implicit Provider", "http://127.0.0.1:1/v1"),
+            new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth)
+        };
+        var providerModels = new[]
+        {
+            new ProviderModel("enabled-model", "enabled", "upstream-model",
+                CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+                {
+                    [Capability.TextGeneration] = CapabilityState.Supported,
+                    [Capability.ToolCalling] = CapabilityState.Supported,
+                    [Capability.Vision] = CapabilityState.Supported,
+                    [Capability.Audio] = CapabilityState.Supported,
+                    [Capability.Reasoning] = CapabilityState.Supported
+                }),
+                displayName: "Friendly name",
+                reasoningEfforts: new[] { ReasoningEffort.Low, ReasoningEffort.High },
+                defaultReasoningEffort: ReasoningEffort.Low),
+            new ProviderModel("disabled-provider-model", "disabled", "hidden-model"),
+            new ProviderModel("disabled-model", "enabled", "disabled-model", isEnabled: false),
+            new ProviderModel("no-text-model", "enabled", "no-text-model",
+                CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+                {
+                    [Capability.TextGeneration] = CapabilityState.Unsupported
+                })),
+            new ProviderModel("implicit-model", "implicit", "implicit-upstream",
+                CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+                {
+                    [Capability.TextGeneration] = CapabilityState.Supported
+                }), displayName: "Implicit Display"),
+            new ProviderModel("oauth-model", "oauth", "gpt-6-luna",
+                CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+                {
+                    [Capability.TextGeneration] = CapabilityState.Supported,
+                    [Capability.ToolCalling] = CapabilityState.Supported,
+                    [Capability.Reasoning] = CapabilityState.Supported
+                }), displayName: "gpt-6-luna")
+        };
+        var exposed = new[]
+        {
+            ExposedModel.Direct("Friendly/Public ID", "Friendly name", new DirectModelMapping("enabled-model", upstreamModelId: "upstream-model")),
+            ExposedModel.Direct("disabled-mapping", "Disabled mapping", new DirectModelMapping("enabled-model", isEnabled: false)),
+            ExposedModel.Direct("disabled-provider-model", "Disabled provider", new DirectModelMapping("disabled-provider-model")),
+            ExposedModel.Direct("disabled-model", "Disabled model", new DirectModelMapping("disabled-model")),
+            ExposedModel.Direct("no-text-model", "Not text", new DirectModelMapping("no-text-model")),
+            ExposedModel.Race("auto-race", "Race", new RaceModelConfig(new RaceModelMember("enabled-model")))
+        };
+        _catalog.ReplaceAll(providers, providerModels, exposed);
+    }
+
+    private static HttpRequestMessage CreateAuthorizedGet(string path)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "sk-catalog-test");
+        return request;
+    }
+}

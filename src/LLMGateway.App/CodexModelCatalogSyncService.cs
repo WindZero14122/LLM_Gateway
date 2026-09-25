@@ -1,0 +1,386 @@
+using System.Diagnostics;
+using System.ComponentModel;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Infrastructure;
+
+namespace LLMGateway.App;
+
+/// <summary>Synchronizes the locally installed Codex catalog with models exposed by Gateway.</summary>
+public sealed class CodexModelCatalogSyncService
+{
+    private const int MaximumCatalogBytes = 16 * 1024 * 1024;
+    private const int MaximumGatewayResponseBytes = 8 * 1024 * 1024;
+    private const int MaximumStandardErrorBytes = 64 * 1024;
+    private static readonly TimeSpan ProcessTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan GatewayTimeout = TimeSpan.FromSeconds(15);
+
+    private readonly IDataDirectoryProvider _directories;
+    private readonly HttpClient _httpClient;
+
+    public CodexModelCatalogSyncService(IDataDirectoryProvider directories, HttpClient? httpClient = null)
+    {
+        _directories = directories ?? throw new ArgumentNullException(nameof(directories));
+        // This client carries a Local API Key to loopback only. Never send it
+        // through a configured desktop proxy or follow a redirect elsewhere.
+        _httpClient = httpClient ?? new HttpClient(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            AllowAutoRedirect = false
+        });
+    }
+
+    /// <summary>
+    /// Reads the installed CLI's bundled catalog in an isolated CODEX_HOME,
+    /// merges it with Gateway's authenticated model catalog, and atomically
+    /// writes the generated catalog below the Gateway local-data directory.
+    /// This method never reads or writes the user's normal Codex profile.
+    /// </summary>
+    public async Task<CodexModelCatalogSyncResult> SynchronizeAsync(
+        int gatewayPort,
+        string localApiKey,
+        CancellationToken cancellationToken = default)
+    {
+        if (gatewayPort is < 1 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(gatewayPort));
+        }
+
+        if (string.IsNullOrWhiteSpace(localApiKey))
+        {
+            throw new ArgumentException("A local Gateway API key is required.", nameof(localApiKey));
+        }
+
+        var cliPath = FindCodexCli()
+            ?? throw new FileNotFoundException("The Codex CLI executable was not found in PATH or its standard LocalAppData location.");
+        var isolatedHome = _directories.GetFilePath(Path.Combine("CodexIntegration", "cli-home"));
+        Directory.CreateDirectory(isolatedHome);
+
+        var cliVersion = await ReadCliVersionAsync(cliPath, isolatedHome, cancellationToken).ConfigureAwait(false);
+        var bundledCatalog = await ReadBundledCatalogAsync(cliPath, isolatedHome, cancellationToken).ConfigureAwait(false);
+        var gatewayCatalog = await ReadGatewayCatalogAsync(gatewayPort, localApiKey, cancellationToken).ConfigureAwait(false);
+
+        string mergedCatalog;
+        try
+        {
+            mergedCatalog = CodexModelCatalogMergeBuilder.Build(bundledCatalog, gatewayCatalog);
+        }
+        catch (ArgumentException)
+        {
+            // Builder diagnostics may include model identifiers from a remote catalog.
+            // Keep the public error generic and never forward upstream data.
+            throw new InvalidOperationException("The Codex and Gateway model catalogs could not be merged safely.");
+        }
+
+        var (modelCount, normalizedCatalog) = ValidateAndNormalizeCatalog(mergedCatalog);
+        var catalogPath = _directories.GetFilePath(Path.Combine("CodexIntegration", "models.json"));
+        await WriteAtomicallyAsync(catalogPath, normalizedCatalog, cancellationToken).ConfigureAwait(false);
+
+        return new CodexModelCatalogSyncResult(catalogPath, modelCount, cliVersion);
+    }
+
+    private static string? FindCodexCli()
+    {
+        var path = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                try
+                {
+                    var candidate = Path.Combine(directory.Trim('"'), "codex.exe");
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    // Ignore malformed PATH entries and continue with the remaining candidates.
+                }
+            }
+        }
+
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localAppData))
+        {
+            return null;
+        }
+
+        var standardPath = Path.Combine(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe");
+        return File.Exists(standardPath) ? standardPath : null;
+    }
+
+    private static async Task<string> ReadCliVersionAsync(
+        string cliPath,
+        string isolatedHome,
+        CancellationToken cancellationToken)
+    {
+        var output = await RunCodexCommandAsync(cliPath, isolatedHome, ["--version"], cancellationToken).ConfigureAwait(false);
+        var version = output.StandardOutput.Trim();
+        if (output.ExitCode != 0 || string.IsNullOrWhiteSpace(version) || version.Length > 200)
+        {
+            throw new InvalidOperationException("The installed Codex CLI version could not be determined.");
+        }
+
+        return version;
+    }
+
+    private static async Task<string> ReadBundledCatalogAsync(
+        string cliPath,
+        string isolatedHome,
+        CancellationToken cancellationToken)
+    {
+        var output = await RunCodexCommandAsync(
+            cliPath,
+            isolatedHome,
+            ["debug", "models", "--bundled"],
+            cancellationToken,
+            MaximumCatalogBytes).ConfigureAwait(false);
+
+        if (output.ExitCode != 0)
+        {
+            throw new InvalidOperationException("The bundled Codex model catalog could not be read.");
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(output.StandardOutput);
+            if (!document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidOperationException("The bundled Codex model catalog has an unsupported format.");
+            }
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException("The bundled Codex model catalog is not valid JSON.");
+        }
+
+        return output.StandardOutput;
+    }
+
+    private async Task<string> ReadGatewayCatalogAsync(
+        int gatewayPort,
+        string localApiKey,
+        CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(GatewayTimeout);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{gatewayPort}/v1/models/codex");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("The Gateway model catalog request timed out.");
+        }
+        catch (HttpRequestException)
+        {
+            throw new InvalidOperationException("The Gateway model catalog could not be reached.");
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                // Do not surface response bodies or headers: upstream diagnostics may contain sensitive data.
+                throw new InvalidOperationException($"The Gateway model catalog request failed (HTTP {(int)response.StatusCode}).");
+            }
+
+            try
+            {
+                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                return await ReadBoundedTextAsync(stream, MaximumGatewayResponseBytes, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException("Reading the Gateway model catalog timed out.");
+            }
+            catch (InvalidDataException)
+            {
+                throw new InvalidOperationException("The Gateway model catalog response exceeded the permitted size.");
+            }
+            catch (HttpRequestException)
+            {
+                throw new InvalidOperationException("The Gateway model catalog response could not be read.");
+            }
+        }
+    }
+
+    private static async Task<ProcessOutput> RunCodexCommandAsync(
+        string cliPath,
+        string isolatedHome,
+        IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken,
+        int maximumOutputBytes = MaximumStandardErrorBytes)
+    {
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = cliPath,
+                WorkingDirectory = isolatedHome,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+                StandardErrorEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+            }
+        };
+        process.StartInfo.Environment["CODEX_HOME"] = isolatedHome;
+        foreach (var argument in arguments)
+        {
+            process.StartInfo.ArgumentList.Add(argument);
+        }
+
+        try
+        {
+            if (!process.Start())
+            {
+                throw new InvalidOperationException("The Codex CLI process could not be started.");
+            }
+        }
+        catch (Win32Exception)
+        {
+            throw new InvalidOperationException("The Codex CLI process could not be started.");
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(ProcessTimeout);
+        try
+        {
+            var stdoutTask = ReadBoundedTextAsync(process.StandardOutput.BaseStream, maximumOutputBytes, timeout.Token);
+            var stderrTask = ReadBoundedTextAsync(process.StandardError.BaseStream, MaximumStandardErrorBytes, timeout.Token);
+            var exitTask = process.WaitForExitAsync(timeout.Token);
+            await Task.WhenAll(stdoutTask, stderrTask, exitTask).ConfigureAwait(false);
+
+            // Stderr is deliberately captured only to drain the pipe; never return or log it.
+            _ = stderrTask.Result;
+            return new ProcessOutput(process.ExitCode, stdoutTask.Result);
+        }
+        catch (OperationCanceledException)
+        {
+            TryKill(process);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            throw new TimeoutException("The Codex CLI command exceeded its time limit.");
+        }
+        catch (InvalidDataException)
+        {
+            TryKill(process);
+            throw new InvalidOperationException("The Codex CLI output exceeded the permitted size.");
+        }
+        catch
+        {
+            TryKill(process);
+            throw;
+        }
+    }
+
+    private static async Task<string> ReadBoundedTextAsync(Stream stream, int maximumBytes, CancellationToken cancellationToken)
+    {
+        using var buffer = new MemoryStream(Math.Min(maximumBytes, 64 * 1024));
+        var chunk = new byte[8192];
+        while (true)
+        {
+            var read = await stream.ReadAsync(chunk.AsMemory(), cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            if (buffer.Length + read > maximumBytes)
+            {
+                throw new InvalidDataException("Input exceeded its permitted size.");
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length));
+    }
+
+    private static (int Count, string Json) ValidateAndNormalizeCatalog(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (!document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidOperationException("The merged Codex model catalog has an unsupported format.");
+            }
+
+            return (models.GetArrayLength(), JsonSerializer.Serialize(document.RootElement, new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException("The merged Codex model catalog is not valid JSON.");
+        }
+    }
+
+    private static async Task WriteAtomicallyAsync(string destinationPath, string contents, CancellationToken cancellationToken)
+    {
+        var directory = Path.GetDirectoryName(destinationPath)
+            ?? throw new InvalidOperationException("The model catalog destination directory is unavailable.");
+        Directory.CreateDirectory(directory);
+        var temporaryPath = Path.Combine(directory, $".{Path.GetFileName(destinationPath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(contents);
+            await using (var stream = new FileStream(
+                temporaryPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                16 * 1024,
+                FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temporaryPath, destinationPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+        }
+    }
+
+    private static void TryKill(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Process exited between the state check and termination.
+        }
+        catch (Win32Exception)
+        {
+            // Best effort only; never mask the original timeout or cancellation.
+        }
+    }
+
+    private sealed record ProcessOutput(int ExitCode, string StandardOutput);
+}
+
+public sealed record CodexModelCatalogSyncResult(string CatalogPath, int ModelCount, string CliVersion);

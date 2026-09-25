@@ -1,0 +1,205 @@
+using System.Text.Json.Nodes;
+using LLMGateway.Core;
+
+namespace LLMGateway.Tests;
+
+public sealed class CodexModelCatalogMergeBuilderTests
+{
+    [Fact]
+    public void Build_preserves_only_exposed_native_entries_and_adds_exact_gateway_routing_slugs()
+    {
+        const string bundled = """
+            {
+              "catalog_revision": "fixture-revision",
+              "models": [
+                {
+                  "slug": "gpt-5.5",
+                  "display_name": "Native 5.5",
+                  "description": "Native row sentinel description",
+                  "default_reasoning_level": "medium",
+                  "supported_reasoning_levels": [{"effort":"low","description":"Low"}],
+                  "shell_type": "unified_exec",
+                  "visibility": "list",
+                  "supported_in_api": true,
+                  "priority": 1,
+                  "model_messages": {"instructions":"SENTINEL_MODEL_MESSAGES"},
+                  "base_instructions": "SENTINEL_BASE_INSTRUCTIONS",
+                  "context_window": 128000,
+                  "service_tiers": [{"id":"priority"}],
+                  "additional_speed_tiers": ["fast"],
+                  "supports_image_detail_original": true,
+                  "supports_search_tool": true,
+                  "use_responses_lite": true,
+                  "input_modalities": ["text","image"],
+                  "vendor_future_field": {"kept":true}
+                },
+                {
+                  "slug": "gpt-6-astra",
+                  "display_name": "Unexposed native",
+                  "model_messages": {"instructions":"DO_NOT_COPY_ASTRA"},
+                  "tool_mode": "code_mode_only",
+                  "multi_agent_version": "v2",
+                  "multi_agent_reasoning_effort": "xhigh"
+                }
+              ]
+            }
+            """;
+
+        const string gateway = """
+            {
+              "models": [
+                {
+                  "slug":"gpt-5.5",
+                  "display_name":"Gateway native slug",
+                  "description":"Gateway description",
+                  "default_reasoning_level":"low",
+                  "supported_reasoning_levels":[{"effort":"low","description":"Low"}],
+                  "shell_type":"shell_command",
+                  "visibility":"list",
+                  "supported_in_api":true,
+                  "priority":0,
+                  "support_verbosity":false,
+                  "input_modalities":["text"]
+                },
+                {
+                  "slug":"OpenCode Zen/gpt-5.6-luna",
+                  "display_name":"Zen Luna",
+                  "description":"Third-party routed model",
+                  "default_reasoning_level":"high",
+                  "supported_reasoning_levels":[{"effort":"medium","description":"Medium"},{"effort":"high","description":"High"}],
+                  "shell_type":"shell_command",
+                  "visibility":"list",
+                  "supported_in_api":true,
+                  "priority":4,
+                  "availability_nux":null,
+                  "upgrade":null,
+                  "support_verbosity":false,
+                  "default_verbosity":null,
+                  "apply_patch_tool_type":null,
+                  "truncation_policy":{"mode":"bytes","limit":10000},
+                  "experimental_supported_tools":[],
+                  "input_modalities":["text","image"]
+                },
+                {
+                  "slug":"GPT OAuth/gpt-6-sol",
+                  "display_name":"Gateway GPT Sol",
+                  "description":"GPT through gateway",
+                  "default_reasoning_level":"xhigh",
+                  "supported_reasoning_levels":[{"effort":"high","description":"High"},{"effort":"xhigh","description":"Extra high"}],
+                  "shell_type":"disabled",
+                  "visibility":"list",
+                  "supported_in_api":true,
+                  "priority":5,
+                  "support_verbosity":false,
+                  "input_modalities":["text"]
+                }
+              ]
+            }
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!.AsObject();
+        var models = output["models"]!.AsArray();
+
+        Assert.Equal("fixture-revision", output["catalog_revision"]!.GetValue<string>());
+        Assert.Equal(new[] { "gpt-5.5", "OpenCode Zen/gpt-5.6-luna", "GPT OAuth/gpt-6-sol" },
+            models.Select(static model => model!["slug"]!.GetValue<string>()));
+
+        var nativeOutput = models[0]!.AsObject();
+        var originalNative = JsonNode.Parse(bundled)!["models"]![0]!;
+        Assert.True(JsonNode.DeepEquals(originalNative, nativeOutput));
+
+        var routed = models[1]!.AsObject();
+        Assert.Equal("OpenCode Zen/gpt-5.6-luna", routed["slug"]!.GetValue<string>());
+        Assert.Equal("Zen Luna", routed["display_name"]!.GetValue<string>());
+        Assert.Equal("Third-party routed model", routed["description"]!.GetValue<string>());
+        Assert.Equal("high", routed["default_reasoning_level"]!.GetValue<string>());
+        Assert.Equal(new[] { "medium", "high" }, routed["supported_reasoning_levels"]!.AsArray()
+            .Select(static level => level!["effort"]!.GetValue<string>()));
+        Assert.Equal(new[] { "text", "image" }, routed["input_modalities"]!.AsArray()
+            .Select(static modality => modality!.GetValue<string>()));
+        Assert.Equal("shell_command", routed["shell_type"]!.GetValue<string>());
+        Assert.Equal(4, routed["priority"]!.GetValue<int>());
+        Assert.Equal("SENTINEL_MODEL_MESSAGES", routed["model_messages"]!["instructions"]!.GetValue<string>());
+        Assert.Equal("SENTINEL_BASE_INSTRUCTIONS", routed["base_instructions"]!.GetValue<string>());
+        Assert.True(routed["vendor_future_field"]!["kept"]!.GetValue<bool>());
+        Assert.False(routed.ContainsKey("context_window"));
+        Assert.False(routed.ContainsKey("max_context_window"));
+        Assert.Empty(routed["service_tiers"]!.AsArray());
+        Assert.Empty(routed["additional_speed_tiers"]!.AsArray());
+        Assert.False(routed["supports_image_detail_original"]!.GetValue<bool>());
+        Assert.False(routed["supports_search_tool"]!.GetValue<bool>());
+        Assert.False(routed["use_responses_lite"]!.GetValue<bool>());
+        Assert.True(routed["node_repl_disabled"]!.GetValue<bool>());
+        Assert.False(routed.ContainsKey("tool_mode"));
+        Assert.False(routed.ContainsKey("multi_agent_version"));
+        Assert.False(routed.ContainsKey("multi_agent_reasoning_effort"));
+        Assert.False(routed.ToJsonString().Contains("DO_NOT_COPY_ASTRA", StringComparison.Ordinal));
+
+        var gatewayGpt = models[2]!.AsObject();
+        Assert.Equal("GPT OAuth/gpt-6-sol", gatewayGpt["slug"]!.GetValue<string>());
+        Assert.Equal("Gateway GPT Sol", gatewayGpt["display_name"]!.GetValue<string>());
+        Assert.Equal(new[] { "text" }, gatewayGpt["input_modalities"]!.AsArray()
+            .Select(static modality => modality!.GetValue<string>()));
+    }
+
+    [Fact]
+    public void Build_rejects_duplicate_slugs_in_either_source()
+    {
+        const string singleNative = """
+            {"models":[{"slug":"gpt-5.5","model_messages":{"instructions":"SENTINEL"}}]}
+            """;
+        const string duplicateGateway = """
+            {"models":[{"slug":"route-a"},{"slug":"route-a"}]}
+            """;
+        const string duplicateBundled = """
+            {"models":[{"slug":"gpt-5.5"},{"slug":"gpt-5.5"}]}
+            """;
+        const string emptyGateway = """
+            {"models":[]}
+            """;
+
+        Assert.Throws<ArgumentException>(() => CodexModelCatalogMergeBuilder.Build(singleNative, duplicateGateway));
+        Assert.Throws<ArgumentException>(() => CodexModelCatalogMergeBuilder.Build(duplicateBundled, emptyGateway));
+    }
+
+    [Fact]
+    public void Build_requires_complete_model_objects_and_a_safe_template()
+    {
+        const string missingSlug = """
+            {"models":[{}]}
+            """;
+        const string noSafeTemplate = """
+            {"models":[{"slug":"gpt-6-astra","tool_mode":"code_mode_only"}]}
+            """;
+        const string oneGatewayModel = """
+            {"models":[{"slug":"route-a"}]}
+            """;
+
+        Assert.Throws<ArgumentException>(() => CodexModelCatalogMergeBuilder.Build(missingSlug, oneGatewayModel));
+        Assert.Throws<ArgumentException>(() => CodexModelCatalogMergeBuilder.Build(noSafeTemplate, oneGatewayModel));
+    }
+
+    [Fact]
+    public void Build_rejects_an_empty_gateway_catalog()
+    {
+        const string bundled = """{"models":[{"slug":"gpt-5.5"}]}""";
+        const string gateway = """{"models":[]}""";
+
+        Assert.Throws<ArgumentException>(() => CodexModelCatalogMergeBuilder.Build(bundled, gateway));
+    }
+
+    [Fact]
+    public void Build_does_not_require_a_clone_template_when_every_exposed_slug_is_native()
+    {
+        const string bundled = """
+            {"models":[{"slug":"gpt-6-astra","tool_mode":"code_mode_only","native_marker":"SENTINEL"}]}
+            """;
+        const string gateway = """
+            {"models":[{"slug":"gpt-6-astra"}]}
+            """;
+
+        var result = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!;
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(bundled)!["models"]![0], result["models"]![0]));
+    }
+}

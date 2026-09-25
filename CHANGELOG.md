@@ -2,6 +2,23 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.25.0（Codex 模型选择器与 Gateway 路由）
+
+### 变更
+
+- 设置页新增 Codex 连接、模型目录刷新及配置恢复。使用一个稳定的 `llm_gateway` Responses provider；模型选择只切换 Gateway 公开模型 ID。GPT OAuth 模型优先保留可无冲突路由的 Codex 原生 slug，其他模型使用 Gateway 目录 ID；无数据库迁移。
+- 新增经 Local API Key 鉴权的 `/v1/models/codex` 目录端点与合并器。从本机 Codex CLI bundled catalog 保留原生项目，并添加精确对应 Gateway 直连模型的条目；不列 Race，不虚报上下文或音频能力。目录为快照，刷新后需重启 Codex 才能更新选择器。
+- Codex 配置仅在用户点“连接 Codex 并同步模型”时修改：自定义 root/provider 区块可校验与恢复，现有 config.toml 先备份；文本编码/换行保留，检测到外部变更、格式歧义或写入竞态时停止覆盖。恢复只还原 Codex root 设置并保留 DPAPI sidecar/备份以便重连。
+- Local API Key 仅以当前 Windows 用户 DPAPI 密文存入 Codex 集成 sidecar，Codex 通过认证命令按需解密；不写入 TOML、环境变量或日志。目录同步在隔离的 CODEX_HOME 读取 CLI bundled 数据，并使用禁用代理/重定向的 loopback HTTP 客户端获取 Gateway 模型。
+- `/v1/responses` 加入进程内有界会话语义重放：跨 Chat/Responses 路由或模型时可重放文本、图片输入、function call 与结果，支持历史 instructions 数组；缓存按 Local API Key 的 SHA-256 分区。相同 Responses 路由继续使用原生 previous_response_id。最多 2 小时、512 条、总计 32 MiB、单轮 8 MiB、链长 64；加密 reasoning 不跨供应商重放，未知/过期/超限上下文返回 409，不静默丢弃历史。无数据库迁移。
+
+### 验证
+
+- Codex 目录/配置/模型合并/Responses 回放与现有 Responses endpoint 定向测试 27/27；全量测试受限权限 443/444（唯一失败为 OAuth loopback listener 权限），允许本机回环监听后 444/444。
+- Release 强制重编译 0 错误、3 条既有警告。管理安装器 `artifacts/LLMGateway-Setup-0.25.0.exe` 已构建并校验：FileVersion `0.25.0.0`、76 MiB、SHA-256 `C33276A4F633D03522A0F22B65CAFE5A97A2259391E76D1BF29002EC806FB562`；仅编译，未运行或安装。
+- 未启动桌面 UI、未修改真实 Codex profile、未同步当前用户目录、未调用真实 GPT OAuth/第三方供应商；因此桌面模型选择器与真实同会话供应商切换仍需用户显式连接后运行验收。
+- OpenAI Responses API 将 `previous_response_id` 定义为多轮续接方式，同时说明上一轮 instructions 不会自动带入下一轮；本版本跨路由实现因此重放必要语义历史。[官方 Responses API 参考](https://developers.openai.com/api/reference/cli/resources/responses/methods/create)
+
 ## 0.24.4（内置供应商卡片整合）
 
 ### 变更

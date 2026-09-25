@@ -217,6 +217,7 @@ public static class GatewayHost
         });
         app.MapGatewayMetadataEndpoints();
         app.MapOpenAiGatewayEndpoints();
+        app.MapCodexModelCatalogEndpoint();
         app.MapResponsesEndpoint();
         app.MapUsageEndpoints();
         app.MapSearchEndpoints();

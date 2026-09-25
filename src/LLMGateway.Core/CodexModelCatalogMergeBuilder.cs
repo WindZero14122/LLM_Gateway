@@ -1,0 +1,226 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace LLMGateway.Core;
+
+/// <summary>
+/// Builds the Codex 0.153-compatible, static model catalog used by Codex's
+/// <c>model_catalog_json</c> setting. Native rows are retained verbatim when
+/// the gateway exposes the same slug; gateway-routed rows are derived from a
+/// stable bundled template and only advertise metadata supplied by the gateway.
+/// </summary>
+public static class CodexModelCatalogMergeBuilder
+{
+    private static readonly string[] RemovedTemplateFields =
+    [
+        "context_window",
+        "max_context_window",
+        "effective_context_window_percent",
+        "comp_hash",
+        "default_reasoning_summary",
+        "web_search_tool_type",
+        "node_repl_auto_review_required",
+        "node_repl_disabled",
+        "tool_mode",
+        "multi_agent_version",
+        "multi_agent_reasoning_effort"
+    ];
+
+    private static readonly string[] RoutedMetadataFields =
+    [
+        "slug",
+        "display_name",
+        "description",
+        "default_reasoning_level",
+        "supported_reasoning_levels",
+        "shell_type",
+        "visibility",
+        "supported_in_api",
+        "priority",
+        "availability_nux",
+        "upgrade",
+        "support_verbosity",
+        "default_verbosity",
+        "apply_patch_tool_type",
+        "truncation_policy",
+        "experimental_supported_tools",
+        "input_modalities"
+    ];
+
+    /// <summary>
+    /// Merges a Codex bundled catalog with the gateway's authenticated Codex
+    /// catalog response. The returned JSON contains no model IDs that the
+    /// gateway does not expose.
+    /// </summary>
+    public static string Build(string bundledCatalogJson, string gatewayCatalogJson)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(bundledCatalogJson);
+        ArgumentException.ThrowIfNullOrWhiteSpace(gatewayCatalogJson);
+
+        var bundledRoot = ParseObject(bundledCatalogJson, nameof(bundledCatalogJson));
+        var gatewayRoot = ParseObject(gatewayCatalogJson, nameof(gatewayCatalogJson));
+        var bundledModels = ReadModels(bundledRoot, nameof(bundledCatalogJson));
+        var gatewayModels = ReadModels(gatewayRoot, nameof(gatewayCatalogJson));
+        if (gatewayModels.Count == 0)
+        {
+            throw new ArgumentException("The Gateway catalog has no selectable direct models.", nameof(gatewayCatalogJson));
+        }
+
+        var exposedBySlug = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var model in gatewayModels)
+        {
+            var slug = ReadRequiredString(model, "slug", nameof(gatewayCatalogJson));
+            if (!exposedBySlug.TryAdd(slug, model))
+            {
+                throw new ArgumentException($"The gateway catalog contains duplicate model slug '{slug}'.", nameof(gatewayCatalogJson));
+            }
+        }
+
+        var bundledBySlug = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var model in bundledModels)
+        {
+            var slug = ReadRequiredString(model, "slug", nameof(bundledCatalogJson));
+            if (!bundledBySlug.TryAdd(slug, model))
+            {
+                throw new ArgumentException($"The bundled Codex catalog contains duplicate model slug '{slug}'.", nameof(bundledCatalogJson));
+            }
+        }
+
+        var needsTemplate = gatewayModels.Any(model => !bundledBySlug.ContainsKey(
+            ReadRequiredString(model, "slug", nameof(gatewayCatalogJson))));
+        var template = needsTemplate ? SelectSafeTemplate(bundledModels) : null;
+        var merged = new JsonArray();
+        var emitted = new HashSet<string>(StringComparer.Ordinal);
+
+        // Keep the native catalog's ordering and full entries, changing only
+        // membership: an unexposed native model must not be selectable.
+        foreach (var native in bundledModels)
+        {
+            var slug = ReadRequiredString(native, "slug", nameof(bundledCatalogJson));
+            if (exposedBySlug.ContainsKey(slug))
+            {
+                merged.Add(native.DeepClone());
+                emitted.Add(slug);
+            }
+        }
+
+        // Preserve the endpoint order for gateway-only IDs. Slugs are the
+        // exact routing IDs, including provider namespaces and punctuation.
+        foreach (var gatewayModel in gatewayModels)
+        {
+            var slug = ReadRequiredString(gatewayModel, "slug", nameof(gatewayCatalogJson));
+            if (emitted.Contains(slug))
+            {
+                continue;
+            }
+
+            merged.Add(CreateRoutedModel(template!, gatewayModel));
+            emitted.Add(slug);
+        }
+
+        var result = (JsonObject)bundledRoot.DeepClone();
+        result["models"] = merged;
+        return result.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
+    }
+
+    private static JsonObject CreateRoutedModel(JsonObject template, JsonObject gatewayModel)
+    {
+        var result = (JsonObject)template.DeepClone();
+
+        foreach (var field in RemovedTemplateFields)
+        {
+            result.Remove(field);
+        }
+
+        // The gateway catalog has no fast tiers or native-only image/search
+        // guarantees. Keep their schema slots but make those capabilities
+        // explicitly unavailable instead of inheriting template claims.
+        result["additional_speed_tiers"] = new JsonArray();
+        result["service_tiers"] = new JsonArray();
+        result["supports_image_detail_original"] = JsonValue.Create(false);
+        result["supports_search_tool"] = JsonValue.Create(false);
+        result["use_responses_lite"] = JsonValue.Create(false);
+        result["node_repl_disabled"] = JsonValue.Create(true);
+
+        foreach (var field in RoutedMetadataFields)
+        {
+            if (gatewayModel.TryGetPropertyValue(field, out var value))
+            {
+                result[field] = value?.DeepClone();
+            }
+            else
+            {
+                // Do not retain template metadata when the gateway omitted it.
+                result.Remove(field);
+            }
+        }
+
+        return result;
+    }
+
+    private static JsonObject SelectSafeTemplate(IReadOnlyList<JsonObject> bundledModels)
+    {
+        // Prefer the general-purpose gpt-5.5 row when present. It carries the
+        // complete Codex entry/instruction shape but not Astra's delegation
+        // and tool-mode metadata. Fall back deterministically to another row
+        // that has no advanced delegation contract.
+        var safeModels = bundledModels
+            .Where(static model => !HasNonNull(model, "tool_mode") &&
+                                   !HasNonNull(model, "multi_agent_version") &&
+                                   !HasNonNull(model, "multi_agent_reasoning_effort"))
+            .OrderBy(static model => ReadString(model, "slug") == "gpt-5.5" ? 0 : 1)
+            .ThenBy(static model => ReadString(model, "slug"), StringComparer.Ordinal)
+            .ToArray();
+
+        return safeModels.FirstOrDefault()
+            ?? throw new ArgumentException("The bundled Codex catalog has no safe model template.", nameof(bundledModels));
+    }
+
+    private static bool HasNonNull(JsonObject model, string propertyName)
+        => model.TryGetPropertyValue(propertyName, out var value) && value is not null;
+
+    private static string? ReadString(JsonObject model, string propertyName)
+        => model[propertyName] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static string ReadRequiredString(JsonObject model, string propertyName, string parameterName)
+    {
+        var value = ReadString(model, propertyName);
+        return !string.IsNullOrWhiteSpace(value)
+            ? value
+            : throw new ArgumentException($"Each model in {parameterName} must have a non-empty '{propertyName}'.", parameterName);
+    }
+
+    private static JsonObject ParseObject(string json, string parameterName)
+    {
+        try
+        {
+            return JsonNode.Parse(json) as JsonObject
+                ?? throw new ArgumentException("The catalog root must be a JSON object.", parameterName);
+        }
+        catch (JsonException exception)
+        {
+            throw new ArgumentException("The catalog is not valid JSON.", parameterName, exception);
+        }
+    }
+
+    private static IReadOnlyList<JsonObject> ReadModels(JsonObject root, string parameterName)
+    {
+        if (root["models"] is not JsonArray models)
+        {
+            throw new ArgumentException("The catalog must contain a 'models' array.", parameterName);
+        }
+
+        var result = new List<JsonObject>(models.Count);
+        foreach (var model in models)
+        {
+            if (model is not JsonObject modelObject)
+            {
+                throw new ArgumentException("Every catalog model must be a JSON object.", parameterName);
+            }
+
+            result.Add(modelObject);
+        }
+
+        return result;
+    }
+}
