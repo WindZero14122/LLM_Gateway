@@ -48,23 +48,30 @@
                             <TextBlock Text="{x:Bind AttachmentCountDisplay, Mode=OneWay}" FontSize="10" />
                         </Border>
                     </Grid>
-                    <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="6"
-                                HorizontalAlignment="Left">
-                        <Button Content="{x:Bind PriorityDisplay, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
-                                Background="{x:Bind PriorityBackground, Mode=OneWay}"
-                                Foreground="{x:Bind PriorityForeground, Mode=OneWay}"
-                                IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
-                                Click="PriorityButton_Click" Padding="4,1" MinWidth="32" MinHeight="24" FontSize="11" />
-                        <Button Content="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="CopyButton_Click"
-                                Padding="4,1" MinHeight="24" FontSize="11" />
-                        <Button Content="在审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewingButton_Click"
-                                Background="{x:Bind ReviewingBackground, Mode=OneWay}"
-                                Foreground="{x:Bind ReviewingForeground, Mode=OneWay}"
-                                IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
-                                Padding="4,1" MinHeight="24" FontSize="11" />
-                        <Button Content="{x:Bind Item.ArchiveActionText, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
-                                Click="ArchiveRestoreButton_Click" Padding="4,1" MinHeight="24" FontSize="11" />
-                    </StackPanel>
+                    <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                        <CheckBox Grid.Column="0" Tag="{x:Bind Item, Mode=OneWay}"
+                                  IsChecked="{x:Bind IsMergeSelected, Mode=OneWay}"
+                                  Visibility="{x:Bind MergeSelectionVisibility, Mode=OneWay}"
+                                  Click="MergeSelectionCheckBox_Click" VerticalAlignment="Center"
+                                  MinWidth="24" Padding="0" AutomationProperties.Name="选择此灵感用于合并" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                                    HorizontalAlignment="Left">
+                            <Button Content="{x:Bind PriorityDisplay, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
+                                    Background="{x:Bind PriorityBackground, Mode=OneWay}"
+                                    Foreground="{x:Bind PriorityForeground, Mode=OneWay}"
+                                    IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
+                                    Click="PriorityButton_Click" Padding="4,1" MinWidth="32" MinHeight="24" FontSize="11" />
+                            <Button Content="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="CopyButton_Click"
+                                    Padding="4,1" MinHeight="24" FontSize="11" />
+                            <Button Content="在审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewingButton_Click"
+                                    Background="{x:Bind ReviewingBackground, Mode=OneWay}"
+                                    Foreground="{x:Bind ReviewingForeground, Mode=OneWay}"
+                                    IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
+                                    Padding="4,1" MinHeight="24" FontSize="11" />
+                            <Button Content="{x:Bind Item.ArchiveActionText, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
+                                    Click="ArchiveRestoreButton_Click" Padding="4,1" MinHeight="24" FontSize="11" />
+                        </StackPanel>
+                    </Grid>
                 </Grid>
             </Border>
         </DataTemplate>
@@ -105,7 +112,7 @@
                           ItemTemplate="{StaticResource InspirationCardTemplate}" />
             </Grid>
 
-            <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8" VerticalAlignment="Bottom">
+            <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="6" VerticalAlignment="Bottom">
                 <StackPanel Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
                     <ToggleSwitch x:Name="FooterAutoReviewSwitch" OnContent="" OffContent=""
                                   IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center"
@@ -118,7 +125,11 @@
                                   Width="42" MinWidth="42" FontSize="12" Margin="0" />
                     <TextBlock Text="置顶" FontSize="12" VerticalAlignment="Center" />
                 </StackPanel>
-                <Button x:Name="ArchiveButton" Grid.Column="2" Content="查看归档"
+                <Button x:Name="MergeButton" Grid.Column="2" Content="合并"
+                        Click="MergeButton_Click" VerticalAlignment="Center"
+                        Padding="5,3" MinWidth="0" MinHeight="28" FontSize="11"
+                        ToolTipService.ToolTip="选择至少两条灵感，再次点击生成合并提示词；无选择时再次点击退出选择" />
+                <Button x:Name="ArchiveButton" Grid.Column="3" Content="查看归档"
                         Click="ArchiveButton_Click" VerticalAlignment="Center"
                         Padding="6,3" MinWidth="0" MinHeight="28" FontSize="12"
                         HorizontalAlignment="Right" />
@@ -187,6 +198,60 @@
                 <TextBlock x:Name="ArchiveEmptyText" Text="暂无已归档灵感。" Visibility="Collapsed"
                            HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.68" />
             </Grid>
+        </Grid>
+
+        <Grid x:Name="MergeView" Visibility="Collapsed" RowDefinitions="Auto,*,2*" RowSpacing="8"
+              VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                <Button x:Name="MergeBackButton" Content="← 返回" Click="MergeBackButton_Click" Padding="8,3"
+                        MinWidth="0" MinHeight="28" FontSize="12" />
+                <TextBlock x:Name="MergeTitleText" Grid.Column="1" Text="需求合并"
+                           Style="{ThemeResource SubtitleTextBlockStyle}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <Button x:Name="MergeRegenerateButton" Grid.Column="2" Content="重新生成"
+                        Click="MergeRegenerateButton_Click" Padding="6,3"
+                        MinWidth="0" MinHeight="28" FontSize="12" />
+            </Grid>
+            <Grid Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="4">
+                <TextBlock x:Name="MergeSelectionHeaderText"
+                           Text="所选灵感的正文和附图将提交给当前评审模型；附图需要模型支持视觉。"
+                           FontSize="11" Opacity="0.72" TextWrapping="Wrap" />
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl x:Name="MergeSelectedItemsList" ItemsSource="{x:Bind MergeCards}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="local:InspirationMergeCardViewModel">
+                                <Border Padding="8" Margin="0,0,0,6" CornerRadius="8"
+                                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="{x:Bind Title}" FontSize="12" FontWeight="SemiBold"
+                                                   TextWrapping="Wrap" />
+                                        <TextBlock Text="{x:Bind Body}" FontSize="11" Opacity="0.82"
+                                                   TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                        <TextBlock Text="{x:Bind AttachmentSummary}"
+                                                   Visibility="{x:Bind AttachmentSummaryVisibility}"
+                                                   FontSize="10" Opacity="0.68" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+            <Border Grid.Row="2" Padding="8" CornerRadius="8"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <Grid RowDefinitions="Auto,Auto,*" RowSpacing="4">
+                    <TextBlock Text="合并后的提示词" FontSize="12" FontWeight="SemiBold" />
+                    <TextBlock x:Name="MergeStatusText" Grid.Row="1" FontSize="11"
+                               Opacity="0.72" TextWrapping="Wrap" />
+                    <TextBox x:Name="MergePromptOutputBox" Grid.Row="2" AcceptsReturn="True"
+                             IsReadOnly="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
+                             MinHeight="0" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             IsTextPredictionEnabled="False" />
+                </Grid>
+            </Border>
         </Grid>
     </Grid>
 </Page>

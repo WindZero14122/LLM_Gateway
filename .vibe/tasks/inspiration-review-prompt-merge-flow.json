@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "inspiration-review-prompt-merge-flow",
+  "title": "优化灵感评审并增加需求合并页面",
+  "state": "WORKING",
+  "owner": "codex",
+  "paths": [
+    "src/LLMGateway.Core/Inspirations/InspirationReviewPromptBuilder.cs",
+    "tests/LLMGateway.Tests/InspirationReviewPromptBuilderTests.cs",
+    "src/LLMGateway.Core/Inspirations/InspirationMergePromptBuilder.cs",
+    "tests/LLMGateway.Tests/InspirationMergePromptBuilderTests.cs",
+    "src/LLMGateway.App/InspirationPage.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md"
+  ],
+  "baseSha": "e6c60e0bc73d1017e207aca960f44dbd81d4c4d9",
+  "branch": "codex/sidebar-hover-archive-retention",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T07:13:54.581Z",
+  "updatedAt": "2026-09-25T07:13:54.586Z",
+  "tests": []
+}
