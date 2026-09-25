@@ -15,9 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.23.0，源码主线）
+## 当前状态（v0.23.1，源码主线）
 
-- 当前开发分支：`codex/opencode-sensenova-adapters`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.23.0`。
+- 当前开发分支：`codex/opencode-sensenova-adapters`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.23.1`。
+- v0.23.1 将 OpenCode Zen/Go、商汤日日新新版/旧版的添加入口放在供应商列表中，与通用供应商分开；内置供应商可编辑和启停但不可删除（列表详情均隐藏删除操作，删除处理器也拒绝）。GPT OAuth 卡片精简账号/授权/启停说明，供应商开关移到卡片按钮行右对齐，供应商名称放大。无数据库迁移。
+- v0.23.1 Release 应用/XAML 编译和版本门禁通过，0 错误、3 条既有警告；未运行全量测试、未做桌面 UI 验收或触碰用户数据库。
+- v0.23.1 管理安装器：`artifacts\LLMGateway-Setup-0.23.1.exe`，FileVersion `0.23.1.0`、75.9 MiB、SHA-256 `AF8CC39FCCD5D27398454E71BE1CACC345D415ED4A4ADB9E50CF86931FFB3BD8`；仅编译，不运行或安装。
 - v0.23.0 新增 OpenCode Zen/Go 内置供应商与专用请求头适配。官方客户端对 Zen、Go 都发送 OpenCode 专属头；支持 Chat Completions/Responses，按模型选择上游协议。商汤当前 SenseNova 6.8 API 保持 OpenAI-compatible；旧版 Fusion API 使用独立适配（`max_new_tokens`、图片 URL、响应/SSE 包装转换）。无数据库迁移。
 - v0.23.0 Release 强制全量重编译 0 错误、3 条既有警告；全量测试 405/405。未做桌面 UI、真实 OpenCode 或 SenseNova 请求验收。研究证据见 `docs/provider-opencode-sensenova-research-20260925.md`。
 - v0.23.0 管理安装器：`artifacts\LLMGateway-Setup-0.23.0.exe`，FileVersion `0.23.0.0`、76 MiB、SHA-256 `CA2B1A4EACD064D712B7897F9A6DB1CCFD465E93DD61E77BBFBE4EBF270E678C`；仅编译，不运行或安装。

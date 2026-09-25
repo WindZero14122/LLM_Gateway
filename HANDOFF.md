@@ -2,9 +2,13 @@
 
 更新时间：2026-09-25
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.23.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.23.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.23.0 源码主线）
+## 当前交付状态（v0.23.1 源码主线）
+
+- v0.23.1 将内置供应商适配器从通用供应商类型选择中移出，供应商列表新增专属添加入口；内置供应商可以修改/启停，不显示删除按钮，两个删除处理器均有内置类型保护。GPT OAuth 卡片移除账号/授权/启停说明；供应商卡片启用开关并入按钮行右端，标题字号放大。无数据库迁移。
+- v0.23.1 Release 应用/XAML 编译和版本门禁通过，0 错误、3 条既有警告；未运行全量测试、未启动 UI 或触碰用户数据库。
+- v0.23.1 管理安装器：`artifacts\LLMGateway-Setup-0.23.1.exe`，FileVersion `0.23.1.0`、75.9 MiB、SHA-256 `AF8CC39FCCD5D27398454E71BE1CACC345D415ED4A4ADB9E50CF86931FFB3BD8`；仅编译，不运行或安装。
 
 - v0.23.0 新增 OpenCode Zen/Go 内置供应商和专属头适配；Chat Completions、Responses、模型测试、Race、MCP 图片识别均传递 OpenCode 头，并允许按模型选择 Chat 或 Responses 上游协议。新增商汤日日新当前 6.8 通用 API 与旧版 Fusion API 预设；只有旧版 Fusion 启用专用字段、图片、响应和 SSE 转换，当前 6.8 仍使用标准 OpenAI-compatible 协议。无数据库迁移。
 - v0.23.0 研究记录见 `docs/provider-opencode-sensenova-research-20260925.md`。Release 强制重编译 0 错误、3 条既有警告；全量测试 405/405 通过。未做桌面 UI 或真实供应商请求验收。

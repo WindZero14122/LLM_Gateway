@@ -778,16 +778,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 static model => model.Id,
                 static model => model.DisplayName,
                 StringComparer.OrdinalIgnoreCase);
-            var oauthAccounts = new Dictionary<string, OAuthAccount?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var provider in snapshot.Providers.Where(static provider => provider.Kind == ProviderKind.CodexOAuth))
-            {
-                oauthAccounts[provider.Id] = await _oauthRepository.FindAccountAsync(provider.Id);
-            }
-
             Providers.Clear();
             foreach (var provider in snapshot.Providers)
             {
-                Providers.Add(new ProviderCard(provider, oauthAccounts.GetValueOrDefault(provider.Id)));
+                Providers.Add(new ProviderCard(provider));
             }
 
             // 若当前停留在供应商详情页，同步刷新编辑表单与模型列表。
@@ -1772,56 +1766,56 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async void AddProviderButton_Click(object sender, RoutedEventArgs e)
     {
-        var providerKind = ProviderKind.OpenAiCompatibleApiKey;
-        var typeBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        typeBox.Items.Add(new ComboBoxItem { Content = "兼容 OpenAI API", Tag = ProviderKind.OpenAiCompatibleApiKey });
-        typeBox.Items.Add(new ComboBoxItem { Content = "OpenCode Zen", Tag = ProviderKind.OpenCodeZenApiKey });
-        typeBox.Items.Add(new ComboBoxItem { Content = "OpenCode Go", Tag = ProviderKind.OpenCodeGoApiKey });
-        typeBox.Items.Add(new ComboBoxItem { Content = "商汤日日新（新版 token 接口）", Tag = ProviderKind.SenseNovaApiKey });
-        typeBox.Items.Add(new ComboBoxItem { Content = "商汤日日新（旧版融合模态接口）", Tag = ProviderKind.SenseNovaLegacyApiKey });
-        typeBox.SelectedIndex = 0;
+        await ShowAddProviderDialogAsync(ProviderKind.OpenAiCompatibleApiKey);
+    }
 
-        var nameBox = new TextBox { PlaceholderText = "例如：OpenAI Official" };
-        var urlBox = new TextBox { PlaceholderText = "https://api.example.com/v1" };
-        var keyBox = new PasswordBox { PlaceholderText = "仅加密保存到本机" };
+    private async void AddBuiltInProviderButton_Click(object sender, RoutedEventArgs e)
+    {
+        var providerBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        providerBox.Items.Add(new ComboBoxItem { Content = "OpenCode Zen", Tag = ProviderKind.OpenCodeZenApiKey });
+        providerBox.Items.Add(new ComboBoxItem { Content = "OpenCode Go", Tag = ProviderKind.OpenCodeGoApiKey });
+        providerBox.Items.Add(new ComboBoxItem { Content = "商汤日日新（新版 token 接口）", Tag = ProviderKind.SenseNovaApiKey });
+        providerBox.Items.Add(new ComboBoxItem { Content = "商汤日日新（旧版融合模态接口）", Tag = ProviderKind.SenseNovaLegacyApiKey });
+        providerBox.SelectedIndex = 0;
 
-        typeBox.SelectionChanged += (_, _) =>
+        var picker = new ContentDialog
         {
-            if (typeBox.SelectedItem is not ComboBoxItem { Tag: ProviderKind selectedKind })
+            XamlRoot = XamlRoot,
+            Title = "添加内置供应商",
+            PrimaryButtonText = "下一步",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new StackPanel
             {
-                return;
-            }
-
-            providerKind = selectedKind;
-            switch (selectedKind)
-            {
-                case ProviderKind.OpenCodeZenApiKey:
-                    nameBox.Text = "OpenCode Zen";
-                    urlBox.Text = "https://opencode.ai/zen/v1";
-                    break;
-                case ProviderKind.OpenCodeGoApiKey:
-                    nameBox.Text = "OpenCode Go";
-                    urlBox.Text = "https://opencode.ai/zen/go/v1";
-                    break;
-                case ProviderKind.SenseNovaApiKey:
-                    nameBox.Text = "商汤日日新";
-                    urlBox.Text = "https://token.sensenova.cn/v1";
-                    break;
-                case ProviderKind.SenseNovaLegacyApiKey:
-                    nameBox.Text = "商汤日日新（旧版融合模态）";
-                    urlBox.Text = "https://api.sensenova.cn/v1/llm";
-                    break;
-                default:
-                    nameBox.Text = string.Empty;
-                    urlBox.Text = string.Empty;
-                    break;
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = "选择要添加到供应商列表的适配器：", TextWrapping = TextWrapping.Wrap },
+                    providerBox
+                }
             }
         };
+
+        if (await picker.ShowAsync() != ContentDialogResult.Primary ||
+            providerBox.SelectedItem is not ComboBoxItem { Tag: ProviderKind providerKind })
+        {
+            return;
+        }
+
+        await ShowAddProviderDialogAsync(providerKind);
+    }
+
+    private async Task ShowAddProviderDialogAsync(ProviderKind providerKind)
+    {
+        var preset = GetProviderPreset(providerKind);
+        var nameBox = new TextBox { Text = preset.Name, PlaceholderText = "例如：OpenAI Official" };
+        var urlBox = new TextBox { Text = preset.BaseUrl, PlaceholderText = "https://api.example.com/v1" };
+        var keyBox = new PasswordBox { PlaceholderText = "仅加密保存到本机" };
 
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "添加 API 供应商",
+            Title = providerKind == ProviderKind.OpenAiCompatibleApiKey ? "添加 API 供应商" : $"添加 {preset.Name}",
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
@@ -1831,9 +1825,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Content = new StackPanel
                 {
                     Spacing = 8,
-                    Children =
-                    {
-                        new TextBlock { Text = "供应商类型" }, typeBox,
+                Children =
+                {
                         new TextBlock { Text = "供应商名称" }, nameBox,
                         new TextBlock { Text = "API Base URL" }, urlBox,
                         new TextBlock { Text = "Provider API Key" }, keyBox,
@@ -1872,6 +1865,20 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             await ShowMessageAsync("未能保存 API 供应商", "配置未保存。请检查 Base URL 和本机数据目录后重试。", exception);
         }
     }
+
+    private static (string Name, string BaseUrl) GetProviderPreset(ProviderKind providerKind)
+        => providerKind switch
+        {
+            ProviderKind.OpenCodeZenApiKey => ("OpenCode Zen", "https://opencode.ai/zen/v1"),
+            ProviderKind.OpenCodeGoApiKey => ("OpenCode Go", "https://opencode.ai/zen/go/v1"),
+            ProviderKind.SenseNovaApiKey => ("商汤日日新", "https://token.sensenova.cn/v1"),
+            ProviderKind.SenseNovaLegacyApiKey => ("商汤日日新（旧版融合模态）", "https://api.sensenova.cn/v1/llm"),
+            _ => (string.Empty, string.Empty)
+        };
+
+    private static bool IsBuiltInProvider(ProviderKind providerKind)
+        => providerKind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
+            or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey;
 
     private async void ProviderList_ItemClick(object sender, ItemClickEventArgs e)
     {
@@ -2687,6 +2694,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _currentProvider = null;
         _currentProviderId = string.Empty;
         AddProviderButton.Visibility = Visibility.Visible; // 返回列表恢复全局添加入口（v0.8.1 修复：此前只删供应商路径恢复）。
+        AddBuiltInProviderButton.Visibility = Visibility.Visible;
         GptOAuthButton.Visibility = Visibility.Visible;
         ProviderListPanel.Visibility = Visibility.Visible;
         ProviderDetailPanel.Visibility = Visibility.Collapsed;
@@ -2703,6 +2711,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _currentProvider = provider;
         _currentProviderId = provider.Id;
         var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
+        var isBuiltIn = IsBuiltInProvider(provider.Kind);
         DetailNameBox.Text = provider.Name;
         DetailUrlBox.Text = provider.BaseUrl;
         DetailUrlBox.Header = isOAuth
@@ -2714,6 +2723,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         ProviderOAuthLoginButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        ProviderDetailDeleteButton.Visibility = isBuiltIn ? Visibility.Collapsed : Visibility.Visible;
         try
         {
             // 解密当前 Key 填入 PasswordBox：默认密文（掩码）显示，点眼睛可看明文。
@@ -2728,6 +2738,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         DetailKeyBox.PasswordRevealMode = PasswordRevealMode.Hidden;
         DetailKeyToggleButton.Content = "显示";
         AddProviderButton.Visibility = Visibility.Collapsed; // 详情页聚焦当前供应商，隐藏全局添加入口。
+        AddBuiltInProviderButton.Visibility = Visibility.Collapsed;
         GptOAuthButton.Visibility = Visibility.Collapsed;
         ProviderListPanel.Visibility = Visibility.Collapsed;
         ProviderDetailPanel.Visibility = Visibility.Visible;
@@ -2860,6 +2871,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
+        if (IsBuiltInProvider(_currentProvider.Kind))
+        {
+            await ShowMessageAsync("内置供应商不可删除", "内置供应商可以停用，但不能从供应商列表中删除。", null);
+            return;
+        }
+
         // 删除前冲刷尚未落库的自动保存（供应商还在，写到的是其最终状态）。
         await SaveQuotaReferenceAsync();
         var provider = _currentProvider;
@@ -2886,6 +2903,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             _currentProvider = null;
             _currentProviderId = string.Empty;
             AddProviderButton.Visibility = Visibility.Visible;
+            AddBuiltInProviderButton.Visibility = Visibility.Visible;
             GptOAuthButton.Visibility = Visibility.Visible;
             ProviderListPanel.Visibility = Visibility.Visible;
             ProviderDetailPanel.Visibility = Visibility.Collapsed;
@@ -4241,6 +4259,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     {
         if (((Button)sender).Tag is not StoredProvider provider)
         {
+            return;
+        }
+
+        if (IsBuiltInProvider(provider.Kind))
+        {
+            await ShowMessageAsync("内置供应商不可删除", "内置供应商可以停用，但不能从供应商列表中删除。", null);
             return;
         }
 
@@ -7500,18 +7524,19 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 {
     private StoredProvider _source;
-    private readonly OAuthAccount? _oauthAccount;
 
-    public ProviderCard(StoredProvider source, OAuthAccount? oauthAccount = null)
+    public ProviderCard(StoredProvider source)
     {
         _source = source;
-        _oauthAccount = oauthAccount;
     }
 
     public StoredProvider Source => _source;
     public bool IsOAuth => _source.Kind == ProviderKind.CodexOAuth;
+    public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
+        or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey;
     public Visibility ApiProviderVisibility => IsOAuth ? Visibility.Collapsed : Visibility.Visible;
     public Visibility OAuthProviderVisibility => IsOAuth ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;
     public string Name => IsOAuth ? "GPT OAuth" : _source.Name;
     public string EndpointText => _source.Kind == ProviderKind.CodexOAuth
         ? "OpenAI 账号（Codex OAuth）"
@@ -7519,10 +7544,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public string DetailText => _source.Kind == ProviderKind.CodexOAuth
         ? "OAuth 账号 · Responses 协议" + (_source.TimeoutSeconds is { } oauthTimeout ? $" · 超时 {oauthTimeout} 秒" : "")
         : $"测试并发 {_source.TestConcurrency}" + (_source.TimeoutSeconds is { } timeout ? $" · 超时 {timeout} 秒" : "");
-    public string OAuthAccountText => FormatOAuthAccountText(_oauthAccount);
-    public string OAuthStateText => FormatOAuthStateText(_oauthAccount, _source.Enabled);
-    public Brush OAuthStateBrush => GetOAuthStateBrush(_oauthAccount, _source.Enabled);
-    public string OAuthLoginButtonText => _oauthAccount is null ? "登录 GPT OAuth" : "重新登录";
+    public string OAuthLoginButtonText => "登录 / 重新登录";
     public bool OAuthLoginEnabled => _source.Enabled;
     public string StateText => _source.Enabled ? "已启用" : "已停用";
     public string ToggleText => _source.Enabled ? "停用" : "启用";
@@ -7543,53 +7565,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateBrush)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(OAuthStateText)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(OAuthStateBrush)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(OAuthLoginEnabled)));
-    }
-
-    private static string FormatOAuthAccountText(OAuthAccount? account)
-    {
-        if (account is null)
-        {
-            return "尚未登录 OpenAI 账号";
-        }
-
-        return string.IsNullOrWhiteSpace(account.Email)
-            ? "账号：" + account.EffectiveDisplayName
-            : $"账号：{account.EffectiveDisplayName} · {account.Email}";
-    }
-
-    private static string FormatOAuthStateText(OAuthAccount? account, bool providerEnabled)
-    {
-        if (!providerEnabled)
-        {
-            return "本地状态：已停用（不会参与网关路由）";
-        }
-
-        return account?.State switch
-        {
-            null => "授权状态：尚未登录",
-            OAuthAccountState.Ready => "授权状态：已就绪 · 网关会自动刷新凭据",
-            OAuthAccountState.Expiring => "授权状态：即将过期 · 网关会尝试刷新凭据",
-            OAuthAccountState.LoginRequired => "授权状态：需要重新登录",
-            OAuthAccountState.TemporarilyUnavailable => "授权状态：暂时不可用 · 网关会稍后重试",
-            OAuthAccountState.Revoked => "授权状态：已撤销 · 需要重新登录",
-            OAuthAccountState.Invalid => "授权状态：凭据无效 · 需要重新登录",
-            OAuthAccountState.Disabled => "授权状态：本机账号已停用",
-            OAuthAccountState.Refreshing => "授权状态：正在刷新凭据",
-            _ => "授权状态：未知"
-        };
-    }
-
-    private static Brush GetOAuthStateBrush(OAuthAccount? account, bool providerEnabled)
-    {
-        var color = !providerEnabled || account?.State is OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid or OAuthAccountState.Disabled
-            ? Windows.UI.Color.FromArgb(255, 255, 128, 128)
-            : account?.State is OAuthAccountState.Ready or OAuthAccountState.Expiring
-                ? Windows.UI.Color.FromArgb(255, 96, 190, 120)
-                : Windows.UI.Color.FromArgb(255, 232, 192, 96);
-        return new SolidColorBrush(color);
     }
 }
 
