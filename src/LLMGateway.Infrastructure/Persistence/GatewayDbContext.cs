@@ -23,6 +23,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<InspirationItemRow> InspirationItems => Set<InspirationItemRow>();
     public DbSet<InspirationReviewRow> InspirationReviews => Set<InspirationReviewRow>();
     public DbSet<InspirationAttachmentRow> InspirationAttachments => Set<InspirationAttachmentRow>();
+    public DbSet<InspirationProjectRow> InspirationProjects => Set<InspirationProjectRow>();
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ProviderRow>(entity =>
@@ -265,6 +266,19 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.HasIndex(row => row.ItemId);
             entity.HasOne<InspirationItemRow>().WithMany().HasForeignKey(row => row.ItemId).OnDelete(DeleteBehavior.Cascade);
         });
+
+        modelBuilder.Entity<InspirationProjectRow>(entity =>
+        {
+            entity.ToTable("inspiration_projects");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.Name).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.FolderPath).HasMaxLength(4096).IsRequired();
+            entity.Property(row => row.NormalizedFolderPath).HasMaxLength(4096).IsRequired();
+            entity.Property(row => row.CreatedAtUtc).IsRequired();
+            entity.HasIndex(row => row.NormalizedFolderPath).IsUnique();
+            entity.HasIndex(row => row.SortOrder);
+        });
     }
 }
 
@@ -482,4 +496,14 @@ public sealed class InspirationAttachmentRow
     public string MediaType { get; set; } = string.Empty;
     public long Length { get; set; }
     public DateTime CreatedAtUtc { get; set; }
+}
+
+public sealed class InspirationProjectRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string FolderPath { get; set; } = string.Empty;
+    public string NormalizedFolderPath { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; }
+    public int SortOrder { get; set; }
 }

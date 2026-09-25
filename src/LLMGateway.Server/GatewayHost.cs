@@ -81,6 +81,8 @@ public static class GatewayHost
         builder.Services.AddSingleton<SqliteGatewayConfigurationRepository>();
         builder.Services.AddSingleton<SqliteInspirationRepository>();
         builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationRepository>(static services => services.GetRequiredService<SqliteInspirationRepository>());
+        builder.Services.AddSingleton<SqliteInspirationProjectRepository>();
+        builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationProjectRepository>(static services => services.GetRequiredService<SqliteInspirationProjectRepository>());
         builder.Services.AddSingleton<SqliteCodexOAuthQuotaHistoryStore>();
         builder.Services.AddSingleton<ICodexOAuthQuotaHistoryStore>(static services => services.GetRequiredService<SqliteCodexOAuthQuotaHistoryStore>());
         builder.Services.AddSingleton<SqliteProviderQuotaUsageReader>();

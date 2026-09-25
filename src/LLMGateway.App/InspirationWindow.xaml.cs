@@ -1,9 +1,15 @@
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Core.Inspirations;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Dispatching;
+using System.Collections.ObjectModel;
+using System.IO;
 using System.Text.Json;
 using Windows.Graphics;
+using Windows.Storage.Pickers;
 
 namespace LLMGateway.App;
 
@@ -11,8 +17,14 @@ public sealed partial class InspirationWindow : Window
 {
     private const string BoundsSettingKey = "Inspiration.WindowBounds";
     private const string PinSettingKey = "Inspiration.AlwaysOnTop";
+    private const string SelectedProjectSettingKey = "Inspiration.SelectedProjectId";
     private SqliteGatewayConfigurationRepository? _settingsRepository;
+    private SqliteInspirationProjectRepository? _projectRepository;
+    private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
+    private readonly Dictionary<string, (DateTime StartedAtUtc, Button Button, DispatcherQueueTimer Timer)> _deleteConfirmations = new(StringComparer.Ordinal);
     private bool _allowClose;
+
+    public ObservableCollection<ProjectPickerCard> ProjectCards => _projectCards;
 
     public InspirationWindow()
     {
@@ -31,7 +43,9 @@ public sealed partial class InspirationWindow : Window
 
         var directories = new LocalAppDataDirectoryProvider();
         _settingsRepository = new SqliteGatewayConfigurationRepository(directories);
-        PageContent.Initialize(new SqliteInspirationRepository(directories), directories);
+        var inspirationRepository = new SqliteInspirationRepository(directories);
+        _projectRepository = new SqliteInspirationProjectRepository(directories);
+        PageContent.Initialize(inspirationRepository, _projectRepository, directories);
         PageContent.AlwaysOnTopChanged += value =>
         {
             if (AppWindow.Presenter is OverlappedPresenter currentPresenter)
@@ -72,6 +86,23 @@ public sealed partial class InspirationWindow : Window
         try
         {
             await _settingsRepository!.InitializeAsync();
+            await _projectRepository!.InitializeAsync();
+            var projects = await _projectRepository.ListAsync();
+            var selectedProjectId = await _settingsRepository.GetAppSettingAsync(SelectedProjectSettingKey);
+            var selectedProject = projects.FirstOrDefault(project =>
+                string.Equals(project.Id, selectedProjectId, StringComparison.Ordinal));
+            if (selectedProject is null)
+            {
+                await PageContent.SwitchWorkspaceAsync(InspirationWorkspace.Local);
+                ProjectSelectorLabel.Text = "灵感 · 未绑定";
+                AppWindow.Title = WindowTitleBar.Title = "灵感 · LLM Gateway";
+            }
+            else
+            {
+                await PageContent.SwitchWorkspaceAsync(InspirationWorkspace.ForProject(selectedProject.Id));
+                UpdateSelectedProjectLabel(selectedProject);
+            }
+
             var saved = await _settingsRepository.GetAppSettingAsync(BoundsSettingKey);
             var pin = await _settingsRepository.GetAppSettingAsync(PinSettingKey);
             var pinEnabled = bool.TryParse(pin, out var configuredPin) && configuredPin;
@@ -124,8 +155,208 @@ public sealed partial class InspirationWindow : Window
         presenter.PreferredMinimumHeight = (int)Math.Ceiling(480 * scale);
     }
 
+    private async void ProjectSelectorButton_Click(object sender, RoutedEventArgs e)
+        => await RefreshProjectCardsAsync();
+
+    private async void ProjectSelectorButton_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (await RefreshProjectCardsAsync() && !ProjectPickerFlyout.IsOpen)
+            ProjectPickerFlyout.ShowAt(ProjectSelectorButton);
+    }
+
+    private async Task<bool> RefreshProjectCardsAsync()
+    {
+        try
+        {
+            if (_projectRepository is null) return false;
+            var projects = await _projectRepository.ListAsync();
+            _projectCards.Clear();
+            foreach (var project in projects)
+                _projectCards.Add(new ProjectPickerCard(project));
+            return true;
+        }
+        catch (Exception exception)
+        {
+            await ShowProjectErrorAsync("读取项目列表失败", exception.Message);
+            return false;
+        }
+    }
+
+    private async void AddProjectButton_Click(object sender, RoutedEventArgs e)
+    {
+        ProjectPickerFlyout.Hide();
+        try
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder is null) return;
+
+            var project = await _projectRepository!.CreateAsync(folder.Name, folder.Path);
+            await RefreshProjectCardsAsync();
+            await SelectProjectAsync(project);
+        }
+        catch (Exception exception)
+        {
+            await ShowProjectErrorAsync("添加项目失败", exception.Message);
+        }
+    }
+
+    private async void SelectProjectButton_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not InspirationProject project) return;
+        ProjectPickerFlyout.Hide();
+        await SelectProjectAsync(project);
+    }
+
+    private async void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e)
+    {
+        ProjectPickerFlyout.Hide();
+        if (!await PageContent.ShowArchiveForWorkspaceAsync(InspirationWorkspace.Local)) return;
+        await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, InspirationWorkspace.Local);
+        ProjectSelectorLabel.Text = "灵感 · 未绑定";
+        AppWindow.Title = WindowTitleBar.Title = "灵感 · LLM Gateway";
+    }
+
+    private async Task SelectProjectAsync(InspirationProject project)
+    {
+        var workspaceId = InspirationWorkspace.ForProject(project.Id);
+        if (!await PageContent.SwitchWorkspaceAsync(workspaceId)) return;
+        await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, project.Id);
+        UpdateSelectedProjectLabel(project);
+        ProjectPickerFlyout.Hide();
+    }
+
+    private void UpdateSelectedProjectLabel(InspirationProject project)
+    {
+        ProjectSelectorLabel.Text = $"灵感 · {project.Name}";
+        AppWindow.Title = WindowTitleBar.Title = $"灵感 · {project.Name} · LLM Gateway";
+    }
+
+    private async void DeleteProjectButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.Tag is not InspirationProject project || _projectRepository is null)
+            return;
+
+        var now = DateTime.UtcNow;
+        if (!_deleteConfirmations.TryGetValue(project.Id, out var confirmation) ||
+            now - confirmation.StartedAtUtc > TimeSpan.FromSeconds(1.5))
+        {
+            ArmDeleteConfirmation(project.Id, button, now);
+            return;
+        }
+
+        confirmation.Timer.Stop();
+        _deleteConfirmations.Remove(project.Id);
+        button.Content = "删除";
+        button.IsEnabled = false;
+        ProjectPickerFlyout.Hide();
+        try
+        {
+            var workspaceId = InspirationWorkspace.ForProject(project.Id);
+            var removesCurrentProject = string.Equals(
+                PageContent.CurrentWorkspaceId,
+                workspaceId,
+                StringComparison.Ordinal);
+            if (removesCurrentProject &&
+                !await PageContent.SwitchWorkspaceAsync(InspirationWorkspace.Local))
+                return;
+            if (removesCurrentProject)
+            {
+                await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, InspirationWorkspace.Local);
+                ProjectSelectorLabel.Text = "灵感 · 未绑定";
+                AppWindow.Title = WindowTitleBar.Title = "灵感 · LLM Gateway";
+            }
+
+            var deletion = await _projectRepository.DeleteAndArchiveAsync(project.Id);
+            if (!deletion.ProjectDeleted)
+            {
+                await ShowProjectErrorAsync("项目已不存在", "刷新项目列表后重试。");
+                return;
+            }
+
+            PageContent.ClearAutoReviewTracking(deletion.ArchivedItemIds);
+            if (removesCurrentProject)
+                await PageContent.ShowArchiveForWorkspaceAsync(InspirationWorkspace.Local);
+            else
+                PageContent.Refresh();
+
+            if (removesCurrentProject)
+            {
+                ProjectSelectorLabel.Text = "灵感 · 未绑定";
+                AppWindow.Title = WindowTitleBar.Title = "灵感 · LLM Gateway";
+            }
+
+            await RefreshProjectCardsAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowProjectErrorAsync("删除项目失败", exception.Message);
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
+    }
+
+    private void ArmDeleteConfirmation(string projectId, Button button, DateTime startedAtUtc)
+    {
+        if (_deleteConfirmations.Remove(projectId, out var previous))
+        {
+            previous.Timer.Stop();
+            previous.Button.Content = "删除";
+        }
+
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(1.5);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            if (_deleteConfirmations.Remove(projectId, out var armed))
+                armed.Button.Content = "删除";
+            timer.Stop();
+        };
+        _deleteConfirmations[projectId] = (startedAtUtc, button, timer);
+        button.Content = "再点删除";
+        timer.Start();
+    }
+
+    private async Task ShowProjectErrorAsync(string title, string message)
+    {
+        try
+        {
+            ProjectPickerFlyout.Hide();
+            await new ContentDialog
+            {
+                Title = title,
+                Content = message,
+                CloseButtonText = "关闭",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = PageContent.XamlRoot
+            }.ShowAsync();
+        }
+        catch
+        {
+            // Project picker failures must not tear down the inspiration window.
+        }
+    }
+
     private sealed record WindowBounds(int X, int Y, int Width, int Height);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int command);
+}
+
+public sealed class ProjectPickerCard
+{
+    public InspirationProject Project { get; set; } = null!;
+    public string Name => Project.Name;
+    public string PathSummary => Directory.Exists(Project.FolderPath)
+        ? Project.FolderPath
+        : "目录不可用 · " + Project.FolderPath;
+
+    public ProjectPickerCard() { }
+
+    public ProjectPickerCard(InspirationProject project) => Project = project;
 }

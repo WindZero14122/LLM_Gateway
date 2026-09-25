@@ -96,6 +96,16 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
             UpdatedAtUtc = now
         };
         await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        const string projectWorkspacePrefix = "project:";
+        if (workspaceId.StartsWith(projectWorkspacePrefix, StringComparison.Ordinal))
+        {
+            var projectId = workspaceId[projectWorkspacePrefix.Length..];
+            if (!await db.InspirationProjects.AnyAsync(
+                    project => project.Id == projectId,
+                    cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("Inspiration project no longer exists; the idea was not saved.");
+        }
         db.InspirationItems.Add(row);
         db.InspirationReviews.Add(new InspirationReviewRow
         {
@@ -104,6 +114,7 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
             Text = string.Empty
         });
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return (await GetAsync(workspaceId, row.Id, cancellationToken).ConfigureAwait(false))!;
     }
 

@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "inspiration-project-binding",
+  "title": "项目绑定与项目资料辅助灵感评审",
+  "state": "WORKING",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.Core/Inspirations",
+    "src/LLMGateway.Infrastructure/Persistence",
+    "src/LLMGateway.App/InspirationWindow.xaml",
+    "src/LLMGateway.App/InspirationWindow.xaml.cs",
+    "src/LLMGateway.App/InspirationPage.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml.cs",
+    "src/LLMGateway.App/ProjectInspirationContextReader.cs",
+    "src/LLMGateway.Server/Mcp/InspirationTools.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "HANDOFF.md"
+  ],
+  "baseSha": "70bbd2779b46ffe3d4d6cf822879ae932c695beb",
+  "branch": "codex/inspiration-project-binding",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T02:15:15.744Z",
+  "updatedAt": "2026-09-25T03:14:13Z",
+  "tests": []
+}

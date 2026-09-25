@@ -4,6 +4,38 @@ namespace LLMGateway.Core.Inspirations;
 public static class InspirationWorkspace
 {
     public const string Local = "local";
+
+    public static string ForProject(string id)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        if (id.Length > 120) throw new ArgumentException("Project ID cannot exceed 120 characters.", nameof(id));
+        return $"project:{id}";
+    }
+}
+
+public sealed record InspirationProject(
+    string Id,
+    string Name,
+    string FolderPath,
+    DateTime CreatedAtUtc,
+    int SortOrder);
+
+public sealed record InspirationProjectDeletionResult(
+    bool ProjectDeleted,
+    IReadOnlyList<string> ArchivedItemIds);
+
+public interface IInspirationProjectRepository
+{
+    Task<IReadOnlyList<InspirationProject>> ListAsync(CancellationToken cancellationToken = default);
+
+    Task<InspirationProject> CreateAsync(
+        string name,
+        string folderPath,
+        CancellationToken cancellationToken = default);
+
+    Task<InspirationProjectDeletionResult> DeleteAndArchiveAsync(
+        string id,
+        CancellationToken cancellationToken = default);
 }
 
 public enum InspirationPriority
