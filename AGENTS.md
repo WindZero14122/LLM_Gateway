@@ -15,9 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.22.0，源码主线）
+## 当前状态（v0.22.1，源码主线）
 
-- 当前开发分支：`codex/provider-detail-model-test-ui`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.22.0`。
+- 当前开发分支：`codex/model-card-click-edit`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.22.1`。
+- v0.22.1 移除 OAuth 供应商独立的“获取模型”按钮，模型添加流程不变；移除模型卡片编辑按钮，点击模型卡片非操作区域进入编辑，测试/删除/复制 ID 与开关保留各自功能；隐藏模型卡片开关的“开/关”标签。无数据库迁移。
+- v0.22.1 Release 强制重编译 0 错误、3 条既有警告；全量测试在提升本机 OAuth 回环监听权限后 390/390 通过。未做桌面 UI 验收，无数据库迁移。
+- v0.22.1 安装器：`artifacts\LLMGateway-Setup-0.22.1.exe`，FileVersion `0.22.1.0`、75.9 MiB、SHA-256 `26C7BCAFF7C0783DB99787C4BCE5F81D88B232A3C9A00F74F5DC93324ECB08A0`；只编译，不运行或安装。
 - v0.22.0 精简供应商详情和模型卡片；编辑卡在限额参考关闭时按自身内容高度布局，已添加模型区加入卡片背景。并发和超时设置移入批量测试范围窗口，并保存回供应商配置；默认超时 10 秒，可清空为不限时。注意并发也用于竞争池请求，超时影响供应商上游请求。基础测试现为文本/工具/图片，其他测试留在详细测试；模型卡简化为名称、综合成本和基础测试摘要，新增按 GatewayCatalog 规则复制真实下游 ID，Fast 与启用开关重排。无数据库迁移。
 - v0.22.0 Release 强制重编译 0 错误、3 条警告；基础摘要定向测试 9/9，全量测试 390/390。未做桌面 UI/真实剪贴板接收端验收。
 - v0.22.0 安装器：`artifacts\LLMGateway-Setup-0.22.0.exe`，FileVersion `0.22.0.0`、75.9 MiB、SHA-256 `40880AFDC51241111957FD6221939D481018E4BC8D7303C16975E3EF5B1A593B`；只编译，不运行或安装。

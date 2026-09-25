@@ -412,7 +412,6 @@
                                         </Grid.RowDefinitions>
                                         <TextBlock Text="已添加的模型" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap" />
                                         <StackPanel x:Name="ProviderModelsActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                            <Button x:Name="ProviderOAuthModelsButton" Content="获取模型" Click="ProviderDetailOAuthModels_Click" Visibility="Collapsed" />
                                             <Button Content="添加模型" Click="AddProviderModelButton_Click" />
                                             <Button Content="测试所有模型" Click="ProviderTestAllModels_Click" />
                                         </StackPanel>
@@ -428,7 +427,7 @@
                                               MinHeight="120">
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="local:ProviderModelCard">
-                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}">
+                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}" Tapped="ProviderModelCard_Tapped">
                                                     <StackPanel Spacing="4" MinWidth="0">
                                                             <TextBlock Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                                             <TextBlock Text="{x:Bind PriceText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
@@ -442,15 +441,14 @@
                                                                 </Grid.ColumnDefinitions>
                                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                                     <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" Padding="8,4" FontSize="12" />
-                                                                    <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" />
                                                                     <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" Padding="8,4" FontSize="12" />
                                                                     <Button Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" Padding="8,4" FontSize="12" />
                                                                 </StackPanel>
                                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
                                                                     <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast tier；Codex OAuth 使用兼容值 priority。实际速度与额度倍率视模型和账号可用性而定。" />
-                                                                    <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" />
+                                                                    <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
                                                                 </StackPanel>
-                                                                <ToggleSwitch Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" />
+                                                                <ToggleSwitch Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
                                                             </Grid>
                                                     </StackPanel>
                                                 </Border>

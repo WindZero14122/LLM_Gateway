@@ -1929,14 +1929,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async void ProviderDetailOAuthModels_Click(object sender, RoutedEventArgs e)
-    {
-        if (_currentProvider is { Kind: ProviderKind.CodexOAuth } provider)
-        {
-            await AddProviderModelsFromProviderAsync(provider);
-        }
-    }
-
     private async Task ShowCodexOAuthManagementAsync(StoredProvider provider)
     {
         OAuthAccount? account = null;
@@ -2679,7 +2671,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         ProviderOAuthLoginButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
-        ProviderOAuthModelsButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         try
         {
             // 解密当前 Key 填入 PasswordBox：默认密文（掩码）显示，点眼睛可看明文。
@@ -4659,13 +4650,30 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         await showTask;
     }
-    private async void ProviderModelEdit_Click(object sender, RoutedEventArgs e)
+    private async void ProviderModelCard_Tapped(object sender, TappedRoutedEventArgs e)
     {
-        if (((Button)sender).Tag is not StoredProviderModel taggedModel)
+        if (sender is not Border cardBorder || cardBorder.DataContext is not ProviderModelCard card)
         {
             return;
         }
 
+        var source = e.OriginalSource as DependencyObject;
+        while (source is not null && !ReferenceEquals(source, cardBorder))
+        {
+            if (source is Button or ToggleSwitch)
+            {
+                return;
+            }
+
+            source = VisualTreeHelper.GetParent(source);
+        }
+
+        e.Handled = true;
+        await EditProviderModelAsync(card.Source);
+    }
+
+    private async Task EditProviderModelAsync(StoredProviderModel taggedModel)
+    {
         var model = GetLatestProviderModel(taggedModel);
 
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);

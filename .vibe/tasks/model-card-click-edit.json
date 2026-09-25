@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "model-card-click-edit",
+  "title": "模型卡片点击进入编辑并精简操作控件",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.App/MainPage.xaml",
+    "src/LLMGateway.App/MainPage.xaml.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md",
+    "docs/ai/HANDOFFS/model-card-click-edit.md"
+  ],
+  "baseSha": "7f62c7ff1f4bb1db761c23f535614446febcacb8",
+  "branch": "agent/model-card-click-edit/work",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T09:33:47.965Z",
+  "updatedAt": "2026-09-25T09:43:42.867Z",
+  "tests": [
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 0,
+      "at": "2026-09-25T09:43:42.865Z"
+    }
+  ],
+  "handoff": "docs/ai/HANDOFFS/model-card-click-edit.md"
+}
