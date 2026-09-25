@@ -16,6 +16,7 @@
 
 - Codex 目录/配置/模型合并/Responses 回放与现有 Responses endpoint 定向测试 27/27；全量测试受限权限 443/444（唯一失败为 OAuth loopback listener 权限），允许本机回环监听后 444/444。
 - Release 强制重编译 0 错误、3 条既有警告。管理安装器 `artifacts/LLMGateway-Setup-0.25.0.exe` 已构建并校验：FileVersion `0.25.0.0`、76 MiB、SHA-256 `C33276A4F633D03522A0F22B65CAFE5A97A2259391E76D1BF29002EC806FB562`；仅编译，未运行或安装。
+- 实现提交 `fb84199f24488fa035ae8350a031753ba3c31f15` 已推送至 GitHub 私有分支 `codex/sidebar-provider-card-polish` 并通过远端指针核验。0.24.3 安装器已移入回收站；本地仅保留最近两个安装包 0.24.4 与 0.25.0，Git 源码历史保留。
 - 未启动桌面 UI、未修改真实 Codex profile、未同步当前用户目录、未调用真实 GPT OAuth/第三方供应商；因此桌面模型选择器与真实同会话供应商切换仍需用户显式连接后运行验收。
 - OpenAI Responses API 将 `previous_response_id` 定义为多轮续接方式，同时说明上一轮 instructions 不会自动带入下一轮；本版本跨路由实现因此重放必要语义历史。[官方 Responses API 参考](https://developers.openai.com/api/reference/cli/resources/responses/methods/create)
 
