@@ -15,9 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.20.2，源码主线）
+## 当前状态（v0.20.3，源码主线）
 
-- 当前开发分支：`codex/sidebar-ui-polish`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.20.2`。
+- 当前开发分支：`codex/sidebar-hover-archive-retention`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.20.3`。
+- v0.20.3 修复侧栏项目菜单悬停误关闭：改为同视觉树浮层；标签行按钮垂直居中，主窗口入口固定最右。归档超过 7 天会在加载时和应用运行期间每小时自动清理所有工作区条目，级联移除评审/附件记录并清理对应图片；活动和较新归档保留。无数据库迁移。
+- v0.20.3 Release 强制重编译 0 错误、3 条既有警告；仓储测试 9/9，全量测试 372/372。安装器 `artifacts\LLMGateway-Setup-0.20.3.exe`，FileVersion `0.20.3.0`、75.9 MiB、SHA-256 `66E5F55977DBED692338D9617AF6374CA4DC90F7F408DDAE6A199A6920AD1558`；只编译，不运行或安装。未做桌面 UI 实时验收。
 - v0.20.2 细化外置侧边栏：项目菜单未绑定文案、悬停自动关闭、自适应宽度及无横向滚动；窗口/导航和托盘项标题分别为“侧边栏”/“外置侧边栏”；编辑页标签行提供图标式返回和打开主窗口，移除说明行与显式保存按钮但保留 Ctrl+S；评审标题简化、无结果灰化显示“未评审”、空附件无提示，灵感卡片隐藏评审正文/状态而保留彩色边框。无 schema migration。
 - v0.20.2 Release 强制重编译 0 错误、3 条既有警告；按本轮约定未新增或运行测试，未做桌面 UI 交互验收。安装器 `artifacts\LLMGateway-Setup-0.20.2.exe`，FileVersion `0.20.2.0`、75.9 MiB、SHA-256 `DE56EE71A3DD42344EC5211D15B32AECE7A783FB7F324219E972F78128AAD5EF`；只编译，未运行或安装。
 - v0.20.1 将项目菜单的“未绑定 · 查看灵感”按钮接到未绑定活动列表；现有归档入口及删除项目后的归档流程不变。本机原有 `local` 灵感已通过单个 SQLite 事务绑定至登记目录 `E:\07Code\LLM gateway` 对应的项目工作区，仅更新 `WorkspaceId`，保留条目、附件、评审及原归档状态；无 schema migration。

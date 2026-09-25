@@ -44,6 +44,7 @@ public sealed partial class InspirationPage : Page
     private readonly SemaphoreSlim _reviewConcurrency = new(2, 2);
     private readonly SemaphoreSlim _thumbnailConcurrency = new(4, 4);
     private readonly SemaphoreSlim _pageInitializationLock = new(1, 1);
+    private readonly SemaphoreSlim _archivePurgeLock = new(1, 1);
     private readonly SemaphoreSlim _reviewModelLoadLock = new(1, 1);
     private readonly SemaphoreSlim _autoReviewPersistenceLock = new(1, 1);
     private static readonly HttpClient GatewayHttpClient = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
@@ -52,6 +53,9 @@ public sealed partial class InspirationPage : Page
     };
     private const string ToDoLinkSettingPrefix = "Inspiration.ToDoLink.";
     private const string AutoReviewPendingIdsSettingKey = "Inspiration.AutoReview.PendingIds";
+    private static readonly TimeSpan ArchivePurgeCheckInterval = TimeSpan.FromHours(1);
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _archivePurgeTimer;
+    private DateTime _lastArchivePurgeUtc = DateTime.MinValue;
     private bool _initialized;
     private bool _loadingSettings;
     private bool _loadingReviewModels;
@@ -89,6 +93,11 @@ public sealed partial class InspirationPage : Page
         ItemsListView.ItemsSource = _cards;
         ArchivedItemsListView.ItemsSource = _archivedCards;
         Loaded += OnLoaded;
+        _archivePurgeTimer = DispatcherQueue.CreateTimer();
+        _archivePurgeTimer.Interval = ArchivePurgeCheckInterval;
+        _archivePurgeTimer.IsRepeating = true;
+        _archivePurgeTimer.Tick += (_, _) => _ = LoadItemsAsync();
+        _archivePurgeTimer.Start();
     }
 
     public void Initialize(
@@ -410,6 +419,8 @@ public sealed partial class InspirationPage : Page
         var repository = _repository;
         if (repository is null) return;
         var version = Interlocked.Increment(ref _loadVersion);
+        var purgedArchiveCount = 0;
+        string? archivePurgeError = null;
         try
         {
             if (!_initialized)
@@ -432,6 +443,28 @@ public sealed partial class InspirationPage : Page
                 }
             }
 
+            await _archivePurgeLock.WaitAsync();
+            try
+            {
+                var now = DateTime.UtcNow;
+                if (now - _lastArchivePurgeUtc >= ArchivePurgeCheckInterval)
+                {
+                    _lastArchivePurgeUtc = now;
+                    try
+                    {
+                        purgedArchiveCount = await repository.PurgeExpiredArchivedAsync(now);
+                    }
+                    catch (Exception exception)
+                    {
+                        archivePurgeError = exception.Message;
+                    }
+                }
+            }
+            finally
+            {
+                _archivePurgeLock.Release();
+            }
+
             var all = await repository.ListAsync(_currentWorkspaceId, includeArchived: true);
             if (version != Volatile.Read(ref _loadVersion)) return;
             SynchronizeCards(_cards, InspirationCardSortPolicy.Sort(all.Where(static item => item.ArchivedAtUtc is null)));
@@ -449,7 +482,12 @@ public sealed partial class InspirationPage : Page
                     RefreshEditorReview(refreshed);
                 }
             }
-            StatusInfoBar.IsOpen = false;
+            if (purgedArchiveCount > 0)
+                ShowStatus($"已自动删除超过 7 天的归档灵感（{purgedArchiveCount} 条）。", InfoBarSeverity.Informational);
+            else if (!string.IsNullOrWhiteSpace(archivePurgeError))
+                ShowStatus("自动清理过期归档失败：" + archivePurgeError, InfoBarSeverity.Warning);
+            else
+                StatusInfoBar.IsOpen = false;
             ResumeRequestedAutoReviewQueue(all);
         }
         catch (Exception exception)

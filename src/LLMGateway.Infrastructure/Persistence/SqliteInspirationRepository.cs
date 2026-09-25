@@ -35,6 +35,41 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
     public Task InitializeAsync(CancellationToken cancellationToken = default)
         => _databaseInitializer.InitializeAsync(cancellationToken);
 
+    public async Task<int> PurgeExpiredArchivedAsync(DateTime utcNow, CancellationToken cancellationToken = default)
+    {
+        var cutoffUtc = InspirationArchivePolicy.GetExpiryCutoffUtc(utcNow);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        var expiredItems = db.InspirationItems.Where(item =>
+            item.ArchivedAtUtc.HasValue && item.ArchivedAtUtc.Value < cutoffUtc);
+        var attachmentPaths = await db.InspirationAttachments.AsNoTracking()
+            .Where(attachment => db.InspirationItems.Any(item =>
+                item.Id == attachment.ItemId && item.ArchivedAtUtc.HasValue && item.ArchivedAtUtc.Value < cutoffUtc))
+            .Select(attachment => attachment.RelativePath)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var deletedCount = await expiredItems.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        if (deletedCount == 0) return 0;
+
+        foreach (var relativePath in attachmentPaths)
+        {
+            try
+            {
+                var path = _directories.GetFilePath(relativePath);
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch
+            {
+                // Database rows are already purged; an orphan image must not block future cleanup.
+            }
+        }
+
+        return deletedCount;
+    }
+
     public async Task<IReadOnlyList<InspirationItem>> ListAsync(
         string workspaceId,
         bool includeArchived = false,

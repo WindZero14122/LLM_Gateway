@@ -41,18 +41,17 @@ public sealed partial class InspirationWindow : Window
         AppWindow.SetPresenter(presenter);
         ApplyPreferredMinimumSize(presenter);
         PageContent.Loaded += (_, _) => ApplyPreferredMinimumSize(presenter);
-        PageContent.SizeChanged += (_, _) => UpdateProjectPickerWidth();
+        ContentHost.SizeChanged += (_, _) => UpdateProjectPickerWidth();
         PageContent.EditorVisibilityChanged += isEditing =>
             EditorBackButton.Visibility = isEditing ? Visibility.Visible : Visibility.Collapsed;
-        ProjectPickerFlyout.Closed += (_, _) => _pointerOverProjectMenu = false;
         _projectPickerCloseTimer = DispatcherQueue.CreateTimer();
         _projectPickerCloseTimer.Interval = TimeSpan.FromMilliseconds(300);
         _projectPickerCloseTimer.IsRepeating = false;
         _projectPickerCloseTimer.Tick += (_, _) =>
         {
             _projectPickerCloseTimer.Stop();
-            if (!_pointerOverProjectSelector && !_pointerOverProjectMenu && ProjectPickerFlyout.IsOpen)
-                ProjectPickerFlyout.Hide();
+            if (!_pointerOverProjectSelector && !_pointerOverProjectMenu && ProjectPickerPopup.Visibility == Visibility.Visible)
+                HideProjectPicker();
         };
         AppWindow.Resize(new SizeInt32(520, 760));
         AppWindow.Closing += OnClosing;
@@ -172,8 +171,14 @@ public sealed partial class InspirationWindow : Window
 
     private async void ProjectSelectorButton_Click(object sender, RoutedEventArgs e)
     {
-        await RefreshProjectCardsAsync();
-        UpdateProjectPickerWidth();
+        if (ProjectPickerPopup.Visibility == Visibility.Visible)
+        {
+            HideProjectPicker();
+            return;
+        }
+
+        if (await RefreshProjectCardsAsync())
+            ShowProjectPicker();
     }
 
     private async void ProjectSelectorButton_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
@@ -183,8 +188,8 @@ public sealed partial class InspirationWindow : Window
         if (await RefreshProjectCardsAsync())
         {
             UpdateProjectPickerWidth();
-            if (_pointerOverProjectSelector && !ProjectPickerFlyout.IsOpen)
-                ProjectPickerFlyout.ShowAt(ProjectSelectorButton);
+            if (_pointerOverProjectSelector)
+                ShowProjectPicker();
         }
     }
 
@@ -208,28 +213,41 @@ public sealed partial class InspirationWindow : Window
 
     private void ScheduleProjectPickerClose()
     {
-        if (_pointerOverProjectSelector || _pointerOverProjectMenu || !ProjectPickerFlyout.IsOpen)
+        if (_pointerOverProjectSelector || _pointerOverProjectMenu || ProjectPickerPopup.Visibility != Visibility.Visible)
             return;
         _projectPickerCloseTimer?.Stop();
         _projectPickerCloseTimer?.Start();
     }
 
+    private void ShowProjectPicker()
+    {
+        UpdateProjectPickerWidth();
+        ProjectPickerPopup.Visibility = Visibility.Visible;
+    }
+
+    private void HideProjectPicker()
+    {
+        _projectPickerCloseTimer?.Stop();
+        _pointerOverProjectSelector = false;
+        _pointerOverProjectMenu = false;
+        ProjectPickerPopup.Visibility = Visibility.Collapsed;
+    }
+
     private void UpdateProjectPickerWidth()
     {
-        if (PageContent.ActualWidth <= 0) return;
-        var availableWidth = PageContent.ActualWidth;
+        if (ContentHost.ActualWidth <= 0) return;
         try
         {
-            var selectorOrigin = ProjectSelectorButton.TransformToVisual(PageContent)
+            var selectorOrigin = ProjectSelectorButton.TransformToVisual(ContentHost)
                 .TransformPoint(new Windows.Foundation.Point(0, 0));
-            availableWidth -= selectorOrigin.X;
+            var left = Math.Clamp(selectorOrigin.X, 0, ContentHost.ActualWidth);
+            ProjectPickerBorder.Margin = new Thickness(left, 8, 8, 0);
+            ProjectPickerBorder.Width = Math.Max(0, ContentHost.ActualWidth - left - 8);
         }
         catch
         {
-            // Layout may not be ready yet; the full client width remains a safe upper bound.
+            // Layout may not be ready yet; retry after the next size change or pointer entry.
         }
-
-        ProjectPickerBorder.Width = Math.Max(160, availableWidth - 8);
     }
 
     private void MainWindowButton_Click(object sender, RoutedEventArgs e)
@@ -263,7 +281,7 @@ public sealed partial class InspirationWindow : Window
 
     private async void AddProjectButton_Click(object sender, RoutedEventArgs e)
     {
-        ProjectPickerFlyout.Hide();
+        HideProjectPicker();
         try
         {
             var picker = new FolderPicker();
@@ -285,13 +303,13 @@ public sealed partial class InspirationWindow : Window
     private async void SelectProjectButton_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.Tag is not InspirationProject project) return;
-        ProjectPickerFlyout.Hide();
+        HideProjectPicker();
         await SelectProjectAsync(project);
     }
 
     private async void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e)
     {
-        ProjectPickerFlyout.Hide();
+        HideProjectPicker();
         if (!await PageContent.ShowWorkspacePageAsync(InspirationWorkspace.Local)) return;
         await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, InspirationWorkspace.Local);
         ProjectSelectorLabel.Text = "灵感 · 未绑定";
@@ -303,7 +321,7 @@ public sealed partial class InspirationWindow : Window
         if (!await PageContent.SwitchWorkspaceAsync(workspaceId)) return;
         await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, project.Id);
         UpdateSelectedProjectLabel(project);
-        ProjectPickerFlyout.Hide();
+        HideProjectPicker();
     }
 
     private void UpdateSelectedProjectLabel(InspirationProject project)
@@ -328,7 +346,7 @@ public sealed partial class InspirationWindow : Window
         _deleteConfirmations.Remove(project.Id);
         button.Content = "删除";
         button.IsEnabled = false;
-        ProjectPickerFlyout.Hide();
+        HideProjectPicker();
         try
         {
             var workspaceId = InspirationWorkspace.ForProject(project.Id);
@@ -399,7 +417,7 @@ public sealed partial class InspirationWindow : Window
     {
         try
         {
-            ProjectPickerFlyout.Hide();
+            HideProjectPicker();
             await new ContentDialog
             {
                 Title = title,

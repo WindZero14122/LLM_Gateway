@@ -122,6 +122,8 @@ public sealed record InspirationItem(
 
 public interface IInspirationRepository
 {
+    Task<int> PurgeExpiredArchivedAsync(DateTime utcNow, CancellationToken cancellationToken = default);
+
     Task InitializeAsync(CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<InspirationItem>> ListAsync(
@@ -189,4 +191,16 @@ public interface IInspirationRepository
         string id,
         string attachmentId,
         CancellationToken cancellationToken = default);
+}
+
+public static class InspirationArchivePolicy
+{
+    public static TimeSpan RetentionPeriod { get; } = TimeSpan.FromDays(7);
+
+    public static DateTime GetExpiryCutoffUtc(DateTime utcNow)
+    {
+        if (utcNow.Kind != DateTimeKind.Utc)
+            throw new ArgumentException("Archive cleanup time must be UTC.", nameof(utcNow));
+        return utcNow - RetentionPeriod;
+    }
 }

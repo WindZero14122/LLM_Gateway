@@ -3,6 +3,7 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Server.Mcp;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 
 namespace LLMGateway.Tests;
@@ -149,6 +150,59 @@ public sealed class SqliteInspirationRepositoryTests : IDisposable
         Assert.Equal("inspirations/" + item.Id + "/x.png", attachment.RelativePath);
         Assert.True(await repository.RemoveAttachmentAsync(InspirationWorkspace.Local, item.Id, attachment.Id));
         Assert.Empty((await repository.GetAsync(InspirationWorkspace.Local, item.Id))!.Attachments);
+    }
+
+    [Fact]
+    public async Task Purging_expired_archives_removes_dependent_rows_and_files_but_keeps_recent_and_active_items()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _root);
+        var repository = new SqliteInspirationRepository(directories);
+        await repository.InitializeAsync();
+
+        const string expiredWorkspace = "workspace-expired";
+        var expired = await repository.CreateAsync(expiredWorkspace, "过期归档", "应被清理");
+        var attachment = await repository.AddAttachmentAsync(
+            expiredWorkspace, expired.Id, "idea.png", $"inspirations/{expired.Id}/idea.png", "image/png", 3);
+        Assert.NotNull(attachment);
+        var attachmentPath = directories.GetFilePath(attachment!.RelativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(attachmentPath)!);
+        await File.WriteAllBytesAsync(attachmentPath, [1, 2, 3]);
+        await repository.ArchiveAsync(expiredWorkspace, expired.Id);
+
+        var recent = await repository.CreateAsync(InspirationWorkspace.Local, "近期归档", "应保留且可恢复");
+        await repository.ArchiveAsync(InspirationWorkspace.Local, recent.Id);
+        var active = await repository.CreateAsync(InspirationWorkspace.Local, "活动灵感", "不参与归档清理");
+
+        var utcNow = new DateTime(2026, 9, 25, 12, 0, 0, DateTimeKind.Utc);
+        var cutoffUtc = InspirationArchivePolicy.GetExpiryCutoffUtc(utcNow);
+        var options = new DbContextOptionsBuilder<GatewayDbContext>()
+            .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}")
+            .Options;
+        await using (var db = new GatewayDbContext(options))
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                "UPDATE inspiration_items SET ArchivedAtUtc = {0} WHERE Id = {1}",
+                cutoffUtc.AddTicks(-1), expired.Id);
+            await db.Database.ExecuteSqlRawAsync(
+                "UPDATE inspiration_items SET ArchivedAtUtc = {0} WHERE Id = {1}",
+                cutoffUtc.AddTicks(1), recent.Id);
+        }
+
+        Assert.Equal(1, await repository.PurgeExpiredArchivedAsync(utcNow));
+        Assert.Equal(0, await repository.PurgeExpiredArchivedAsync(utcNow));
+        Assert.Null(await repository.GetAsync(expiredWorkspace, expired.Id));
+        Assert.False(File.Exists(attachmentPath));
+        Assert.NotNull(await repository.GetAsync(InspirationWorkspace.Local, active.Id));
+
+        var retained = await repository.GetAsync(InspirationWorkspace.Local, recent.Id);
+        Assert.NotNull(retained);
+        Assert.NotNull(retained!.ArchivedAtUtc);
+        Assert.NotNull(await repository.RestoreAsync(InspirationWorkspace.Local, recent.Id));
+
+        await using var verificationDb = new GatewayDbContext(options);
+        Assert.False(await verificationDb.InspirationReviews.AnyAsync(row => row.ItemId == expired.Id));
+        Assert.False(await verificationDb.InspirationAttachments.AnyAsync(row => row.ItemId == expired.Id));
+        Assert.True(await verificationDb.InspirationReviews.AnyAsync(row => row.ItemId == recent.Id));
     }
 
     [Fact]

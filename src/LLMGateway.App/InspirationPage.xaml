@@ -163,7 +163,7 @@
                                Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center"
                                TextWrapping="NoWrap" />
                 </Grid>
-                <TextBlock Grid.Row="1" Text="归档内容仅保存在本机，可随时恢复"
+                <TextBlock Grid.Row="1" Text="归档灵感保留 7 天，之后自动删除"
                            Opacity="0.68" TextWrapping="Wrap" />
             </Grid>
             <Grid Grid.Row="1">

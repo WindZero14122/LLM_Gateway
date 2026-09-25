@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "id": "sidebar-hover-archive-retention",
+  "title": "修复侧栏项目菜单悬停与归档七天自动清理",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.App/InspirationWindow.xaml",
+    "src/LLMGateway.App/InspirationWindow.xaml.cs",
+    "src/LLMGateway.App/InspirationPage.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml.cs",
+    "src/LLMGateway.Core/Inspirations/InspirationContracts.cs",
+    "src/LLMGateway.Infrastructure/Persistence/SqliteInspirationRepository.cs",
+    "tests/LLMGateway.Tests/SqliteInspirationRepositoryTests.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md"
+  ],
+  "baseSha": "4314674a63d928a2e8568ea862b5b5e1025fd148",
+  "branch": "codex/sidebar-hover-archive-retention",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T05:03:08.048Z",
+  "updatedAt": "2026-09-25T05:32:17.947Z",
+  "tests": [
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 0,
+      "at": "2026-09-25T05:32:17.941Z"
+    }
+  ]
+}
