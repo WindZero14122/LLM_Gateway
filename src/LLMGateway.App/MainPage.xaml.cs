@@ -1775,9 +1775,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var nameBox = new TextBox { PlaceholderText = "例如：OpenAI Official" };
         var urlBox = new TextBox { PlaceholderText = "https://api.example.com/v1" };
         var keyBox = new PasswordBox { PlaceholderText = "仅加密保存到本机" };
-        var concurrencyBox = new NumberBox { Header = "测试最大并发", Value = 4, Minimum = 1, Maximum = 128, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-        var timeoutBox = new NumberBox { Header = "超时设置（秒，留空为无）", Minimum = 0, Maximum = 600, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-        timeoutBox.ValueChanged += (_, _) => { if (timeoutBox.Value <= 0) timeoutBox.Value = double.NaN; };
 
         var dialog = new ContentDialog
         {
@@ -1797,7 +1794,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                         new TextBlock { Text = "供应商名称" }, nameBox,
                         new TextBlock { Text = "OpenAI Compatible Base URL" }, urlBox,
                         new TextBlock { Text = "Provider API Key" }, keyBox,
-                        concurrencyBox, timeoutBox,
                         new TextBlock { Text = "GPT OAuth 是独立的本地账号入口，请使用供应商页右上角“GPT OAuth”按钮。", TextWrapping = TextWrapping.Wrap, Opacity = 0.68 }
                     }
                 }
@@ -1821,12 +1817,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         try
         {
             var snapshot = await _repository.LoadAsync();
-            var concurrency = double.IsNaN(concurrencyBox.Value) ? 4 : (int)concurrencyBox.Value;
-            var timeout = double.IsNaN(timeoutBox.Value) ? (int?)null : (int)timeoutBox.Value;
             var protectedKey = _secretProtector.Protect(key);
             var provider = new StoredProvider(
                 "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, true,
-                snapshot.Providers.Count * 10, concurrency, timeout, ProviderKind.OpenAiCompatibleApiKey);
+                snapshot.Providers.Count * 10, 4, 10, ProviderKind.OpenAiCompatibleApiKey);
             await _repository.UpsertProviderAsync(provider);
             await AfterSaveAsync();
         }
@@ -2697,8 +2691,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         DetailEnabledBox.IsOn = provider.Enabled;
-        DetailConcurrencyBox.Value = provider.TestConcurrency;
-        DetailTimeoutBox.Value = provider.TimeoutSeconds ?? double.NaN;
         DetailKeyBox.PasswordRevealMode = PasswordRevealMode.Hidden;
         DetailKeyToggleButton.Content = "显示";
         AddProviderButton.Visibility = Visibility.Collapsed; // 详情页聚焦当前供应商，隐藏全局添加入口。
@@ -2805,8 +2797,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Name = name,
                 BaseUrl = baseUrl,
                 Enabled = DetailEnabledBox.IsOn,
-                TestConcurrency = double.IsNaN(DetailConcurrencyBox.Value) ? 4 : (int)DetailConcurrencyBox.Value,
-                TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value) ? null : (int)DetailTimeoutBox.Value,
                 Protocol = isOAuth || DetailProtocolBox.SelectedIndex == 1
                     ? UpstreamProtocol.Responses
                     : UpstreamProtocol.ChatCompletions
@@ -4327,11 +4317,22 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         try
         {
-            var keys = await ChooseTestSuiteAsync($"选择 {provider.Name} 的测试范围");
-            if (keys is not null)
+            var selection = await ChooseTestSuiteAsync($"选择 {provider.Name} 的测试范围", provider);
+            if (selection is not null)
             {
-                await RunBatchModelTestsAsync(provider, keys);
+                var updatedProvider = provider with
+                {
+                    TestConcurrency = selection.TestConcurrency,
+                    TimeoutSeconds = selection.TimeoutSeconds
+                };
+                await _repository.UpsertProviderAsync(updatedProvider);
+                await AfterSaveAsync();
+                await RunBatchModelTestsAsync(updatedProvider, selection.Keys);
             }
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存测试设置", "设置未保存，尚未开始批量测试。", exception);
         }
         finally
         {
@@ -4343,19 +4344,42 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    /// <summary>批量测试该供应商所有已启用模型（基础套件：文本/流式/推理/工具）。</summary>
-    private async Task<string[]?> ChooseTestSuiteAsync(string title)
+    /// <summary>批量测试该供应商所有已启用模型（基础套件：文本/工具/图片）。</summary>
+    private async Task<TestSuiteSelection?> ChooseTestSuiteAsync(string title, StoredProvider provider)
     {
         var basic = new RadioButton
         {
-            Content = "基础测试（文本、流式、Reasoning、Tools）",
+            Content = "基础测试",
             IsChecked = true,
             GroupName = "TestSuite"
         };
         var detailed = new RadioButton
         {
-            Content = "详细测试（基础 + Vision、Video、上下文、缓存、性能）",
+            Content = "详细测试",
             GroupName = "TestSuite"
+        };
+        var concurrencyBox = new NumberBox
+        {
+            Header = "测试最大并发",
+            Value = provider.TestConcurrency,
+            Minimum = 1,
+            Maximum = 128,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+        var timeoutBox = new NumberBox
+        {
+            Header = "超时（秒，留空为无）",
+            Value = provider.TimeoutSeconds ?? 10,
+            Minimum = 0,
+            Maximum = 600,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+        timeoutBox.ValueChanged += (_, _) =>
+        {
+            if (timeoutBox.Value <= 0)
+            {
+                timeoutBox.Value = double.NaN;
+            }
         };
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(new TextBlock
@@ -4366,6 +4390,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         });
         panel.Children.Add(basic);
         panel.Children.Add(detailed);
+        panel.Children.Add(concurrencyBox);
+        panel.Children.Add(timeoutBox);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "并发限制也用于该供应商的竞争池调用；超时设置适用于该供应商的上游请求。",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.68
+        });
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -4375,17 +4407,28 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             DefaultButton = ContentDialogButton.Primary,
             Content = panel
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary
-            ? (detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray()
-            : null;
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return null;
+        }
+
+        var concurrency = double.IsNaN(concurrencyBox.Value)
+            ? provider.TestConcurrency
+            : (int)Math.Clamp(Math.Round(concurrencyBox.Value), 1, 128);
+        int? timeoutSeconds = double.IsNaN(timeoutBox.Value)
+            ? null
+            : (int)Math.Clamp(Math.Round(timeoutBox.Value), 1, 600);
+        var keys = (detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray();
+        return new TestSuiteSelection(keys, concurrency, timeoutSeconds);
     }
+
+    private sealed record TestSuiteSelection(IReadOnlyCollection<string> Keys, int TestConcurrency, int? TimeoutSeconds);
 
     private static readonly string[] BasicTestKeys =
     [
         TestCapabilityKeys.Text,
-        TestCapabilityKeys.Streaming,
-        TestCapabilityKeys.Reasoning,
-        TestCapabilityKeys.ToolCalling
+        TestCapabilityKeys.ToolCalling,
+        TestCapabilityKeys.Vision
     ];
 
     private async Task RunBatchModelTestsAsync(StoredProvider provider, IReadOnlyCollection<string> keys)
@@ -4902,6 +4945,46 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private async void ProviderModelCopyId_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: StoredProviderModel taggedModel })
+        {
+            return;
+        }
+
+        try
+        {
+            if (_snapshot is null)
+            {
+                await ReloadAsync();
+            }
+
+            var snapshot = _snapshot;
+            var model = snapshot?.ProviderModels.FirstOrDefault(candidate => candidate.Id == taggedModel.Id);
+            if (snapshot is null || model is null)
+            {
+                await ShowMessageAsync("无法复制模型 ID", "该模型已不存在，请刷新供应商详情后重试。", null);
+                return;
+            }
+
+            var publicModelId = ResolveImplicitDownstreamModelId(snapshot, model);
+            if (string.IsNullOrWhiteSpace(publicModelId))
+            {
+                await ShowMessageAsync("无法复制模型 ID", "当前配置没有可用的下游调用 ID。", null);
+                return;
+            }
+
+            var package = new DataPackage();
+            package.SetText(publicModelId);
+            Clipboard.SetContent(package);
+            await ShowMessageAsync("已复制模型 ID", publicModelId, null);
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("复制模型 ID 失败", "未能写入系统剪贴板。", exception);
+        }
+    }
+
     /// <summary>模型测试中心：选择测试项运行，结果写回模型（冲突时让用户选择）。</summary>
     private async Task ShowModelTestCenterAsync(StoredProviderModel model)
     {
@@ -4921,17 +5004,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             [TestCapabilityKeys.Text] = new() { Content = "纯文本", IsChecked = true },
             [TestCapabilityKeys.Streaming] = new() { Content = "流式输出", IsChecked = true },
-            [TestCapabilityKeys.Reasoning] = new() { Content = "Reasoning（协议）", IsChecked = true },
+            [TestCapabilityKeys.Reasoning] = new() { Content = "Reasoning", IsChecked = true },
             [TestCapabilityKeys.ToolCalling] = new() { Content = "Tool Calling", IsChecked = true },
-            [TestCapabilityKeys.Vision] = new() { Content = "Vision（内置测试图）", IsChecked = false },
-            [TestCapabilityKeys.Video] = new() { Content = "Video（内置 MP4 视频帧读取测试）", IsChecked = false },
-            [TestCapabilityKeys.ContextLimit] = new() { Content = "Context Limit（产生大 Token 消耗）", IsChecked = false },
-            [TestCapabilityKeys.ContextAttention] = new() { Content = "Context Attention（长上下文 5 位置检索，约 32K tokens）", IsChecked = false },
+            [TestCapabilityKeys.Vision] = new() { Content = "图片", IsChecked = false },
+            [TestCapabilityKeys.Video] = new() { Content = "视频", IsChecked = false },
+            [TestCapabilityKeys.ContextLimit] = new() { Content = "Context Limit", IsChecked = false },
+            [TestCapabilityKeys.ContextAttention] = new() { Content = "Context Attention", IsChecked = false },
             [TestCapabilityKeys.PromptCache] = new() { Content = "Prompt Cache", IsChecked = false },
             [TestCapabilityKeys.Ttft] = new() { Content = "TTFT", IsChecked = false },
             [TestCapabilityKeys.TokenSpeed] = new() { Content = "Token Speed", IsChecked = false }
         };
-        var resultText = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.72, Text = "选择测试项后点「运行测试」。" };
+        var resultText = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.72 };
         var panel = new StackPanel { Spacing = 6 };
         var resultDetails = new StackPanel { Spacing = 6 };
         foreach (var check in checks.Values)
@@ -4942,13 +5025,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         var basicSuite = new RadioButton
         {
-            Content = "基础测试（文本、流式、Reasoning、Tools）",
+            Content = "基础测试",
             IsChecked = true,
             GroupName = "SingleModelTestSuite"
         };
         var detailedSuite = new RadioButton
         {
-            Content = "详细测试（基础 + Vision、Video、上下文、缓存、性能）",
+            Content = "详细测试",
             GroupName = "SingleModelTestSuite"
         };
         panel.Children.Insert(panel.Children.Count - 1, basicSuite);
@@ -4959,7 +5042,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"模型测试中心：{model.DisplayName}",
+            Title = model.DisplayName,
             PrimaryButtonText = "运行测试",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
@@ -7079,6 +7162,60 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             model.UseFastMode);
     }
 
+    private static string? ResolveImplicitDownstreamModelId(StoredGatewaySnapshot snapshot, StoredProviderModel target)
+    {
+        var providers = snapshot.Providers
+            .Select(provider => string.Equals(provider.Id, target.ProviderId, StringComparison.OrdinalIgnoreCase)
+                ? provider with { Enabled = true }
+                : provider)
+            .Select(ToDomain)
+            .ToArray();
+        var providerModels = snapshot.ProviderModels
+            .Select(model => string.Equals(model.Id, target.Id, StringComparison.OrdinalIgnoreCase)
+                ? model with { Enabled = true }
+                : model)
+            .Select(ToDomain)
+            .ToArray();
+        var exposedModels = snapshot.ExposedModels.Select(stored =>
+        {
+            if (string.Equals(stored.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
+            {
+                var pool = GetPool(snapshot, stored.RacePoolId);
+                IEnumerable<RaceModelMember> members = pool?.Members.Select(static member => new RaceModelMember(
+                    member.ProviderModelId,
+                    member.Priority,
+                    member.IsEnabled)) ?? [];
+                var config = new RaceModelConfig(members, pool?.AllowUnknownCapabilities ?? false);
+                return ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled);
+            }
+
+            var providerModelId = string.IsNullOrWhiteSpace(stored.DirectProviderModelId)
+                ? "missing-provider-model-" + stored.Id
+                : stored.DirectProviderModelId;
+            return ExposedModel.Direct(
+                stored.PublicModelId,
+                stored.DisplayName,
+                new DirectModelMapping(providerModelId, stored.Enabled),
+                stored.Enabled);
+        }).ToArray();
+
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll(providers, providerModels, exposedModels);
+        var configuredIds = snapshot.ExposedModels
+            .Where(static exposed => exposed.Enabled)
+            .Select(static exposed => exposed.PublicModelId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Ignore explicit mappings: the supplier card's implicit model entry is the
+        // ID generated by the same catalog logic as GET /v1/models.
+        return catalog.GetEnabledModels()
+            .Where(exposed => exposed.DirectMapping is { } mapping
+                && string.Equals(mapping.ProviderModelId, target.Id, StringComparison.OrdinalIgnoreCase))
+            .Where(exposed => !configuredIds.Contains(exposed.PublicModelId))
+            .Select(static exposed => exposed.PublicModelId)
+            .FirstOrDefault();
+    }
+
     private static string StatusText(TestStatus status)
         => status switch
         {
@@ -7410,18 +7547,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 128, 128));
     public string TestSummaryText
     {
-        get
-        {
-            var results = GatewayConfigurationJson.DeserializeTestResults(_source.TestResultsJson);
-            if (results.Count == 0)
-            {
-                return "测试：未测试";
-            }
-
-            var parts = results.OrderBy(pair => pair.Key)
-                .Select(pair => $"{pair.Key}:{pair.Value.Status switch { TestStatus.Passed => "✓", TestStatus.Failed => "✗", TestStatus.Inconclusive => "?", _ => "–" }}");
-            return "测试：" + string.Join(" ", parts);
-        }
+        get => ProviderBasicTestSummary.Format(GatewayConfigurationJson.DeserializeTestResults(_source.TestResultsJson));
     }
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;

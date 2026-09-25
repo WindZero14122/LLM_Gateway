@@ -165,7 +165,6 @@
                                 <Button Content="刷新" Click="RefreshButton_Click" />
                             </StackPanel>
                         </Grid>
-                        <TextBlock Text="点击供应商卡片进入详情；API 供应商和 GPT OAuth 的模型都在详情页管理。" Opacity="0.68" TextWrapping="Wrap" />
 
                         <!-- 列表视图 -->
                         <StackPanel x:Name="ProviderListPanel" Spacing="8">
@@ -236,7 +235,7 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
-                                <Border x:Name="ProviderEditPanel" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <Border x:Name="ProviderEditPanel" Padding="16" CornerRadius="10" VerticalAlignment="Top" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                     <StackPanel Spacing="8">
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                         <TextBox x:Name="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" />
@@ -249,10 +248,7 @@
                                             <PasswordBox x:Name="DetailKeyBox" Header="Provider API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" />
                                             <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
                                         </StackPanel>
-                                        <TextBlock Text="Key 默认密文显示，点「显示」可查看明文；修改后保存会重新加密存储。" Opacity="0.68" TextWrapping="Wrap" />
                                         <ToggleSwitch x:Name="DetailEnabledBox" Header="启用" />
-                                        <NumberBox x:Name="DetailConcurrencyBox" Header="测试最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Compact" />
-                                        <NumberBox x:Name="DetailTimeoutBox" Header="超时（秒，留空为无）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Compact" />
                                         <!-- 限额参考（v0.9.10）：纯展示与提醒，不参与路由/鉴权/启停，不影响下游调用 -->
                                         <StackPanel x:Name="QuotaReferenceSection" Spacing="8" Margin="0,8,0,0">
                                             <Grid ColumnSpacing="8">
@@ -403,7 +399,8 @@
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
-                                <StackPanel x:Name="ProviderDetailModelsPanel" Grid.Column="1" Spacing="8">
+                                <Border x:Name="ProviderDetailModelsPanel" Grid.Column="1" Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                  <StackPanel Spacing="8">
                                     <Grid x:Name="ProviderModelsHeader" ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -420,7 +417,6 @@
                                             <Button Content="测试所有模型" Click="ProviderTestAllModels_Click" />
                                         </StackPanel>
                                     </Grid>
-                                    <TextBlock Text="模型可拖动排序；已启用的模型会自动出现在 /v1/models 中，客户端无需额外映射即可调用。" Opacity="0.68" TextWrapping="Wrap" />
                                     <ListView x:Name="ProviderModelList"
                                               HorizontalAlignment="Stretch"
                                               ItemsSource="{x:Bind ProviderModels}"
@@ -432,37 +428,37 @@
                                               MinHeight="120">
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="local:ProviderModelCard">
-                                                <Border Padding="14" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}">
-                                                    <Grid ColumnSpacing="12">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*" MinWidth="0" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <StackPanel Spacing="4" MinWidth="0">
+                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}">
+                                                    <StackPanel Spacing="4" MinWidth="0">
                                                             <TextBlock Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                                            <TextBlock Text="{x:Bind PublicModelId}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind DetailText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextTrimming="CharacterEllipsis" />
-                                                            <TextBlock Text="{x:Bind ArchitectureText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind PriceText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind StateText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{x:Bind StateBrush, Mode=OneWay}" />
-                                                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
-                                                                <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" Padding="8,4" FontSize="12" />
-                                                                <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" />
-                                                                <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" Padding="8,4" FontSize="12" />
-                                                            </StackPanel>
-                                                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0" Visibility="{x:Bind FastModeVisibility}">
-                                                                <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast tier；Codex OAuth 使用兼容值 priority。实际速度与额度倍率视模型和账号可用性而定。" />
-                                                                <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" />
-                                                            </StackPanel>
-                                                        </StackPanel>
-                                                        <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" />
-                                                    </Grid>
+                                                            <Grid ColumnSpacing="8" Margin="0,4,0,0">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                                    <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" Padding="8,4" FontSize="12" />
+                                                                    <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" />
+                                                                    <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" Padding="8,4" FontSize="12" />
+                                                                    <Button Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" Padding="8,4" FontSize="12" />
+                                                                </StackPanel>
+                                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
+                                                                    <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast tier；Codex OAuth 使用兼容值 priority。实际速度与额度倍率视模型和账号可用性而定。" />
+                                                                    <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" />
+                                                                </StackPanel>
+                                                                <ToggleSwitch Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" />
+                                                            </Grid>
+                                                    </StackPanel>
                                                 </Border>
                                             </DataTemplate>
                                         </ListView.ItemTemplate>
                                     </ListView>
-                                </StackPanel>
+                                  </StackPanel>
+                                </Border>
                             </Grid>
                         </StackPanel>
                     </StackPanel>

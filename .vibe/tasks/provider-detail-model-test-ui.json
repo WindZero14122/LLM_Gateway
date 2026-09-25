@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "provider-detail-model-test-ui",
+  "title": "供应商详情与模型测试界面优化",
+  "state": "VERIFIED",
+  "owner": "codex",
+  "paths": [
+    "src/LLMGateway.App/MainPage.xaml",
+    "src/LLMGateway.App/MainPage.xaml.cs",
+    "src/LLMGateway.Core/ProviderBasicTestSummary.cs",
+    "tests/LLMGateway.Tests/ProviderBasicTestSummaryTests.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md",
+    "docs/ai/HANDOFFS/provider-detail-model-test-ui.md"
+  ],
+  "baseSha": "73fa452f60649c7eeab717dbf032bc5de324db4d",
+  "branch": "codex/provider-detail-model-test-ui",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T07:57:04.123Z",
+  "updatedAt": "2026-09-25T08:21:37.362Z",
+  "tests": [
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 1,
+      "at": "2026-09-25T08:17:58.024Z"
+    },
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 0,
+      "at": "2026-09-25T08:18:38.254Z"
+    }
+  ],
+  "handoff": "docs/ai/HANDOFFS/provider-detail-model-test-ui.md"
+}
