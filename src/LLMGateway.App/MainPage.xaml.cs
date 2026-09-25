@@ -757,13 +757,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e)
-    {
-        await ReloadAsync();
-        await LoadUsageAsync();
-        await LoadLogsAsync();
-    }
-
     private async void RefreshUsageButton_Click(object sender, RoutedEventArgs e) => await LoadUsageAsync();
 
     private async void RefreshLogsButton_Click(object sender, RoutedEventArgs e) => await LoadLogsAsync();
@@ -786,7 +779,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Providers.Clear();
             foreach (var provider in snapshot.Providers)
             {
-                Providers.Add(new ProviderCard(provider));
+                Providers.Add(new ProviderCard(provider, isPersisted: true, hasConfiguredApiKey: HasConfiguredApiKey(provider)));
+            }
+
+            var configuredKinds = snapshot.Providers.Select(static provider => provider.Kind).ToHashSet();
+            foreach (var provider in CreateBuiltInProviderPlaceholders(snapshot.Providers.Count * 10))
+            {
+                if (!configuredKinds.Contains(provider.Kind))
+                {
+                    Providers.Add(new ProviderCard(provider, isPersisted: false, hasConfiguredApiKey: false));
+                }
             }
 
             // 若当前停留在供应商详情页，同步刷新编辑表单与模型列表。
@@ -1774,53 +1776,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         await ShowAddProviderDialogAsync(ProviderKind.OpenAiCompatibleApiKey);
     }
 
-    private async void AddBuiltInProviderButton_Click(object sender, RoutedEventArgs e)
-    {
-        var providerBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        providerBox.Items.Add(new ComboBoxItem { Content = "OpenCode Zen", Tag = ProviderKind.OpenCodeZenApiKey });
-        providerBox.Items.Add(new ComboBoxItem { Content = "OpenCode Go", Tag = ProviderKind.OpenCodeGoApiKey });
-        providerBox.Items.Add(new ComboBoxItem { Content = "商汤日日新（新版 token 接口）", Tag = ProviderKind.SenseNovaApiKey });
-        providerBox.Items.Add(new ComboBoxItem { Content = "商汤日日新（旧版融合模态接口）", Tag = ProviderKind.SenseNovaLegacyApiKey });
-        providerBox.SelectedIndex = 0;
-
-        var picker = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = "添加内置供应商",
-            PrimaryButtonText = "下一步",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            Content = new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock { Text = "选择要添加到供应商列表的适配器：", TextWrapping = TextWrapping.Wrap },
-                    providerBox
-                }
-            }
-        };
-
-        if (await picker.ShowAsync() != ContentDialogResult.Primary ||
-            providerBox.SelectedItem is not ComboBoxItem { Tag: ProviderKind providerKind })
-        {
-            return;
-        }
-
-        await ShowAddProviderDialogAsync(providerKind);
-    }
-
     private async Task ShowAddProviderDialogAsync(ProviderKind providerKind)
     {
-        var preset = GetProviderPreset(providerKind);
-        var nameBox = new TextBox { Text = preset.Name, PlaceholderText = "例如：OpenAI Official" };
-        var urlBox = new TextBox { Text = preset.BaseUrl, PlaceholderText = "https://api.example.com/v1" };
+        var nameBox = new TextBox { PlaceholderText = "例如：OpenAI Official" };
+        var urlBox = new TextBox { PlaceholderText = "https://api.example.com/v1" };
         var keyBox = new PasswordBox { PlaceholderText = "仅加密保存到本机" };
 
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = providerKind == ProviderKind.OpenAiCompatibleApiKey ? "添加 API 供应商" : $"添加 {preset.Name}",
+            Title = "添加 API 供应商",
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
@@ -1834,8 +1799,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 {
                         new TextBlock { Text = "供应商名称" }, nameBox,
                         new TextBlock { Text = "API Base URL" }, urlBox,
-                        new TextBlock { Text = "Provider API Key" }, keyBox,
-                        new TextBlock { Text = "GPT OAuth 是独立的本地账号入口，请使用供应商页右上角“GPT OAuth”按钮。", TextWrapping = TextWrapping.Wrap, Opacity = 0.68 }
+                        new TextBlock { Text = "Provider API Key" }, keyBox
                     }
                 }
             }
@@ -1851,7 +1815,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var key = keyBox.Password.Trim();
         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(key) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
         {
-            await ShowMessageAsync("请检查输入", "名称、有效的 Base URL 和 API Key 都是必填项。GPT OAuth 请从供应商页右上角单独登录。", null);
+            await ShowMessageAsync("请检查输入", "名称、有效的 Base URL 和 API Key 都是必填项。", null);
             return;
         }
 
@@ -1871,19 +1835,41 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private static (string Name, string BaseUrl) GetProviderPreset(ProviderKind providerKind)
-        => providerKind switch
+    private const string UnconfiguredProviderApiKeyMarker = "LLMGateway:provider-api-key-unconfigured:v1";
+
+    private IReadOnlyList<StoredProvider> CreateBuiltInProviderPlaceholders(int sortOrder)
+    {
+        var protectedPlaceholderKey = _secretProtector.Protect(UnconfiguredProviderApiKeyMarker);
+        return
+        [
+            new("provider-builtin-opencode-zen", "OpenCode Zen", "https://opencode.ai/zen/v1", protectedPlaceholderKey, false, sortOrder, 4, 10, ProviderKind.OpenCodeZenApiKey),
+            new("provider-builtin-opencode-go", "OpenCode Go", "https://opencode.ai/zen/go/v1", protectedPlaceholderKey, false, sortOrder + 1, 4, 10, ProviderKind.OpenCodeGoApiKey),
+            new("provider-builtin-sensenova", "商汤日日新（新版）", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 4, 10, ProviderKind.SenseNovaApiKey),
+            new("provider-builtin-sensenova-legacy", "商汤日日新（旧版）", "https://api.sensenova.cn/v1/llm", protectedPlaceholderKey, false, sortOrder + 3, 4, 10, ProviderKind.SenseNovaLegacyApiKey),
+            new("provider-builtin-codex-oauth", "GPT OAuth", string.Empty, string.Empty, true, sortOrder + 4, 4, null, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses)
+        ];
+    }
+
+    private bool HasConfiguredApiKey(StoredProvider provider)
+    {
+        if (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth)
         {
-            ProviderKind.OpenCodeZenApiKey => ("OpenCode Zen", "https://opencode.ai/zen/v1"),
-            ProviderKind.OpenCodeGoApiKey => ("OpenCode Go", "https://opencode.ai/zen/go/v1"),
-            ProviderKind.SenseNovaApiKey => ("商汤日日新", "https://token.sensenova.cn/v1"),
-            ProviderKind.SenseNovaLegacyApiKey => ("商汤日日新（旧版融合模态）", "https://api.sensenova.cn/v1/llm"),
-            _ => (string.Empty, string.Empty)
-        };
+            return true;
+        }
+
+        try
+        {
+            return !string.Equals(_secretProtector.Unprotect(provider.ProtectedApiKey), UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static bool IsBuiltInProvider(ProviderKind providerKind)
         => providerKind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
-            or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey;
+            or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.CodexOAuth;
 
     private async Task<UsagePerformanceSnapshot> GetRecentUsagePerformanceSnapshotAsync()
     {
@@ -2023,53 +2009,23 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        await ShowProviderDetailAsync(card.Source);
-    }
-
-    private async void GptOAuthButton_Click(object sender, RoutedEventArgs e)
-    {
-        try
+        var provider = card.Source;
+        if (!card.IsPersisted)
         {
-            var provider = await PrepareCodexOAuthProviderAsync();
-            if (provider is not null)
+            try
             {
-                await StartCodexBrowserLoginAsync(provider);
+                await _repository.UpsertProviderAsync(provider);
+                await AfterSaveAsync();
+                provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == provider.Id) ?? provider;
+            }
+            catch (Exception exception)
+            {
+                await ShowMessageAsync("无法打开内置供应商", "默认配置未能保存，请重试。", exception);
+                return;
             }
         }
-        catch (Exception exception)
-        {
-            await ShowMessageAsync("无法开始 GPT OAuth", "未能准备本机 OpenAI 账号供应商。", exception);
-        }
-    }
 
-    private async Task<StoredProvider?> PrepareCodexOAuthProviderAsync()
-    {
-        var snapshot = await _repository.LoadAsync();
-        var existing = snapshot.Providers.FirstOrDefault(static provider => provider.Kind == ProviderKind.CodexOAuth);
-        if (existing is not null)
-        {
-            if (!existing.Enabled)
-            {
-                await ShowMessageAsync("GPT OAuth 已停用", "请先在 GPT OAuth 卡片中启用本机账号，再开始登录。", null);
-                return null;
-            }
-
-            return existing;
-        }
-
-        var created = new StoredProvider(
-            "provider-" + Guid.NewGuid().ToString("N"),
-            "GPT OAuth",
-            string.Empty,
-            string.Empty,
-            true,
-            snapshot.Providers.Count * 10,
-            4,
-            null,
-            ProviderKind.CodexOAuth);
-        await _repository.UpsertProviderAsync(created);
-        await AfterSaveAsync();
-        return _snapshot?.Providers.FirstOrDefault(provider => provider.Id == created.Id) ?? created;
+        await ShowProviderDetailAsync(provider);
     }
 
     private static string FormatOAuthAccountText(OAuthAccount? account)
@@ -2829,9 +2785,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _oauthQuotaLoadVersion++;
         _currentProvider = null;
         _currentProviderId = string.Empty;
-        AddProviderButton.Visibility = Visibility.Visible; // 返回列表恢复全局添加入口（v0.8.1 修复：此前只删供应商路径恢复）。
-        AddBuiltInProviderButton.Visibility = Visibility.Visible;
-        GptOAuthButton.Visibility = Visibility.Visible;
+        AddProviderButton.Visibility = Visibility.Visible;
+        ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
         ProviderListPanel.Visibility = Visibility.Visible;
         ProviderDetailPanel.Visibility = Visibility.Collapsed;
         if (_snapshot is not null)
@@ -2863,7 +2818,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         try
         {
             // 解密当前 Key 填入 PasswordBox：默认密文（掩码）显示，点眼睛可看明文。
-            DetailKeyBox.Password = isOAuth ? string.Empty : _secretProtector.Unprotect(provider.ProtectedApiKey);
+            var decryptedKey = isOAuth ? string.Empty : _secretProtector.Unprotect(provider.ProtectedApiKey);
+            DetailKeyBox.Password = string.Equals(decryptedKey, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal)
+                ? string.Empty
+                : decryptedKey;
         }
         catch
         {
@@ -2873,9 +2831,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         DetailEnabledBox.IsOn = provider.Enabled;
         DetailKeyBox.PasswordRevealMode = PasswordRevealMode.Hidden;
         DetailKeyToggleButton.Content = "显示";
-        AddProviderButton.Visibility = Visibility.Collapsed; // 详情页聚焦当前供应商，隐藏全局添加入口。
-        AddBuiltInProviderButton.Visibility = Visibility.Collapsed;
-        GptOAuthButton.Visibility = Visibility.Collapsed;
+        AddProviderButton.Visibility = Visibility.Collapsed;
+        ProviderDetailBackTopButton.Visibility = Visibility.Visible;
         ProviderListPanel.Visibility = Visibility.Collapsed;
         ProviderDetailPanel.Visibility = Visibility.Visible;
         // 详情页原先处于 Collapsed，首次布局时 ActualWidth 可能为 0；
@@ -2976,6 +2933,30 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
+        var currentKey = string.Empty;
+        if (!isOAuth)
+        {
+            try
+            {
+                currentKey = _secretProtector.Unprotect(_currentProvider.ProtectedApiKey);
+            }
+            catch
+            {
+                currentKey = string.Empty;
+            }
+
+            if (string.Equals(currentKey, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal) ||
+                string.IsNullOrWhiteSpace(currentKey))
+            {
+                currentKey = string.Empty;
+                if (string.IsNullOrWhiteSpace(DetailKeyBox.Password))
+                {
+                    await ShowMessageAsync("请填写 API Key", "首次配置 API Key 供应商时需要输入有效的 API Key。", null);
+                    return;
+                }
+            }
+        }
+
         try
         {
             var updated = _currentProvider with
@@ -2988,7 +2969,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     : UpstreamProtocol.ChatCompletions
             };
             // Key 与解密后的当前值不同才重新加密存储。
-            var currentKey = isOAuth ? string.Empty : _secretProtector.Unprotect(_currentProvider.ProtectedApiKey);
             if (!isOAuth && !string.IsNullOrWhiteSpace(DetailKeyBox.Password) && !string.Equals(DetailKeyBox.Password, currentKey, StringComparison.Ordinal))
             {
                 updated = updated with { ProtectedApiKey = _secretProtector.Protect(DetailKeyBox.Password) };
@@ -3044,8 +3024,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             _currentProvider = null;
             _currentProviderId = string.Empty;
             AddProviderButton.Visibility = Visibility.Visible;
-            AddBuiltInProviderButton.Visibility = Visibility.Visible;
-            GptOAuthButton.Visibility = Visibility.Visible;
+            ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
             ProviderListPanel.Visibility = Visibility.Visible;
             ProviderDetailPanel.Visibility = Visibility.Collapsed;
             await AfterSaveAsync();
@@ -4460,6 +4439,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
+        if (!HasConfiguredApiKey(provider))
+        {
+            await ShowMessageAsync("尚未配置 API Key", "请先打开供应商详情并保存有效的 API Key，再测试连接。", null);
+            return;
+        }
+
         var button = (Button)sender;
         button.IsEnabled = false;
         button.Content = "测试中…";
@@ -4509,6 +4494,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var provider = ((sender as Button)?.Tag as StoredProvider) ?? _currentProvider;
         if (provider is null)
         {
+            return;
+        }
+
+        if (!HasConfiguredApiKey(provider))
+        {
+            await ShowMessageAsync("尚未配置 API Key", "请先保存有效的 API Key，再运行模型测试。", null);
             return;
         }
 
@@ -4895,7 +4886,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private async Task EditProviderModelAsync(StoredProviderModel taggedModel)
     {
         var model = GetLatestProviderModel(taggedModel);
-
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
         UsagePerformanceMetrics? modelPerformance = null;
         var performanceUnavailable = false;
@@ -5192,6 +5182,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         var model = GetLatestProviderModel(taggedModel);
+        var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+        if (provider is not null && !HasConfiguredApiKey(provider))
+        {
+            await ShowMessageAsync("尚未配置 API Key", "请先打开供应商详情并保存有效的 API Key，再运行模型测试。", null);
+            return;
+        }
 
         var button = (Button)sender;
         button.IsEnabled = false;
@@ -7417,7 +7413,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
             var detail = code switch
             {
-                "oauth_account_missing" or "oauth_login_required" => "GPT OAuth 尚未完成登录，请先点击“登录 GPT OAuth”。",
+                "oauth_account_missing" or "oauth_login_required" => "GPT OAuth 尚未完成登录，请先在供应商详情页完成登录。",
                 "oauth_account_disabled" => "GPT OAuth 本机账号已停用，请先启用账号。",
                 "oauth_models_unreachable" => "Codex 模型目录暂时无法连接，请检查网络后重试。",
                 "codex_models_http_401" or "codex_models_http_403" => "OpenAI OAuth 凭据未被模型目录接受，请重新登录 GPT OAuth。",
@@ -7721,17 +7717,28 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 {
     private StoredProvider _source;
 
-    public ProviderCard(StoredProvider source)
+    public ProviderCard(StoredProvider source, bool isPersisted, bool hasConfiguredApiKey)
     {
         _source = source;
+        IsPersisted = isPersisted;
+        HasConfiguredApiKey = hasConfiguredApiKey;
     }
 
     public StoredProvider Source => _source;
+    public bool IsPersisted { get; }
+    public bool HasConfiguredApiKey { get; }
     public bool IsOAuth => _source.Kind == ProviderKind.CodexOAuth;
     public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
-        or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey;
-    public Visibility ApiProviderVisibility => IsOAuth ? Visibility.Collapsed : Visibility.Visible;
+        or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.CodexOAuth;
+    public Visibility ApiProviderVisibility => IsOAuth || !HasConfiguredApiKey || !IsPersisted ? Visibility.Collapsed : Visibility.Visible;
     public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility ToggleProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey)
+        ? Visibility.Collapsed
+        : Visibility.Visible;
+    public string SetupStatus => !IsPersisted
+        ? (IsOAuth ? "点击卡片配置并登录" : "尚未配置 · 点击卡片设置")
+        : (!IsOAuth && !HasConfiguredApiKey ? "缺少 API Key · 点击卡片设置" : string.Empty);
+    public Visibility SetupStatusVisibility => string.IsNullOrEmpty(SetupStatus) ? Visibility.Collapsed : Visibility.Visible;
     public string Name => IsOAuth ? "GPT OAuth" : _source.Name;
     public Brush CardBackground => _source.Enabled
         ? (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
