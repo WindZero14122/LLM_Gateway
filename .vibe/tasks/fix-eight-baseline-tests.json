@@ -22,7 +22,7 @@
   "branch": "codex/fix-eight-baseline-tests",
   "worktree": "E:\\07Code\\LLM gateway",
   "createdAt": "2026-09-25T01:08:49.851Z",
-  "updatedAt": "2026-09-25T01:19:13.641Z",
+  "updatedAt": "2026-09-25T01:20:24.214Z",
   "tests": [
     {
       "command": "pwsh -NoProfile -File eng/Validate-Project.ps1",
@@ -38,6 +38,12 @@
       "command": "dotnet test tests/LLMGateway.Tests -c Release --no-restore -m:1 -nodeReuse:false --filter \"FullyQualifiedName~CompositeModelCostTests|FullyQualifiedName~CostCalculatorTests|FullyQualifiedName~ProviderQuotaWindowCalculatorTests|FullyQualifiedName~ProviderQuotaCycleActivationTests\"",
       "exitCode": 0,
       "at": "2026-09-25T01:19:13.640Z"
+    },
+    {
+      "command": "pwsh -NoProfile -File eng/Validate-Project.ps1",
+      "exitCode": 0,
+      "at": "2026-09-25T01:20:24.212Z"
     }
-  ]
+  ],
+  "headSha": "fdd1e0e6296724858515248bdaab70eb30c20f28"
 }
