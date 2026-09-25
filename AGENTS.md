@@ -284,3 +284,10 @@ pwsh -File eng/Publish-App.ps1
   - 任何分支构建都不得触碰运行中的网关（8317）与默认 bin；部署只走主窗口「隔离 publish → 验证 → 同步 bin」流程。
   - root 目录当前 checkout 以 `git branch --show-current` 为准（主窗口维护；现为 `main`——`feat/search-messages` v0.9.5 工作流与 collab 任务均已集成）。
   - **基线注意（2026-09-03）**：4 个 collab 任务（Main/搜索中转/OAuth 登录/UI）基于 `main@cfbe8ea`，不含 `feat/search-messages` 的 v0.9.5 改动；集成顺序 = 先把 feat/search-messages 验证合并进 main，各任务分支 merge main 后再逐个合并。
+
+## GitHub 同步与本地安装包保留规则
+
+- 敏感本机配置和凭据必须被 `.gitignore` 排除；可提交的模板使用 `.example` 后缀。若某个敏感文件此前已被 Git 跟踪，仅添加忽略规则无效，须用 `git rm --cached` 解除跟踪并保留本地文件。
+- 完成新版本后，先把版本源码和交接记录推送到目标 GitHub 分支，并确认 GitHub 分支指向已上传的提交；只有远端校验成功后，才允许清理本地旧安装包。推送失败、网络不可用或远端提交无法核实时，保留全部安装包。
+- 安装包保留策略仅作用于 `artifacts/LLMGateway-Setup-X.Y.Z.exe`：按语义版本保留最新两个，较旧的安装包移入 Windows 回收站。使用 `eng/Prune-Installers.ps1` 时先预览；只有确认该版本已上传后，才传入对应分支及精确提交 SHA 并加 `-Apply`。
+- 该规则不删除源码工作区、Git 分支、提交或历史记录；`artifacts/` 仍不纳入 Git。源码历史继续由私有 GitHub 仓库保存。
