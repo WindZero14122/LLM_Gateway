@@ -10,7 +10,7 @@
     <Page.Resources>
         <Style x:Key="InspirationListItemStyle" TargetType="ListViewItem">
             <Setter Property="Padding" Value="0" />
-            <Setter Property="Margin" Value="0,0,0,4" />
+            <Setter Property="Margin" Value="0,0,12,4" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
@@ -19,8 +19,7 @@
             <Border Padding="7" CornerRadius="8"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="1"
-                    Tag="{x:Bind Item, Mode=OneWay}" Tapped="InspirationCard_Tapped"
-                    ToolTipService.ToolTip="点击卡片进入编辑页；右键可打开评审、图片和 To Do 操作">
+                    Tag="{x:Bind Item, Mode=OneWay}" Tapped="InspirationCard_Tapped">
                 <Border.ContextFlyout>
                     <MenuFlyout>
                         <MenuFlyoutItem Text="手动 AI 评审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewButton_Click" />
@@ -36,7 +35,7 @@
                     <Grid Grid.Row="0" Grid.Column="1" Width="64" Height="64" VerticalAlignment="Top"
                           Visibility="{x:Bind AttachmentPreviewVisibility, Mode=OneWay}"
                           Tag="{x:Bind Item, Mode=OneWay}" IsTapEnabled="True"
-                          Tapped="AttachmentPreview_Tapped" ToolTipService.ToolTip="点击复制附图">
+                          Tapped="AttachmentPreview_Tapped">
                         <Border CornerRadius="7" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                             <Image Source="{x:Bind ThumbnailSource, Mode=OneWay}" Stretch="UniformToFill" />
@@ -52,7 +51,7 @@
                         <Button Content="{x:Bind PriorityDisplay, Mode=OneWay}" Tag="{x:Bind Item, Mode=OneWay}"
                                 Background="{x:Bind PriorityBackground, Mode=OneWay}"
                                 Foreground="{x:Bind PriorityForeground, Mode=OneWay}"
-                                ToolTipService.ToolTip="设置优先级" IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
+                                IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
                                 Click="PriorityButton_Click" Padding="4,1" MinWidth="32" MinHeight="24" FontSize="11" />
                         <Button Content="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="CopyButton_Click"
                                 Padding="4,1" MinHeight="24" FontSize="11" />
@@ -93,11 +92,9 @@
             <Grid Grid.Row="2" VerticalAlignment="Stretch">
                 <ListView x:Name="ItemsListView" SelectionMode="None" IsTabStop="False"
                           HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch"
+                          Margin="0,0,-12,0"
                           Padding="0" BorderThickness="0" ItemContainerStyle="{StaticResource InspirationListItemStyle}"
                           ItemTemplate="{StaticResource InspirationCardTemplate}" />
-                <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True"
-                         Severity="Informational" VerticalAlignment="Top" HorizontalAlignment="Stretch"
-                         Margin="4,4,4,0" MaxHeight="116" />
             </Grid>
 
             <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8" VerticalAlignment="Bottom">
@@ -169,6 +166,7 @@
             <Grid Grid.Row="1">
                 <ListView x:Name="ArchivedItemsListView" SelectionMode="None" IsTabStop="False"
                           HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch"
+                          Margin="0,0,-12,0"
                           Padding="0" BorderThickness="0" ItemContainerStyle="{StaticResource InspirationListItemStyle}"
                           ItemTemplate="{StaticResource InspirationCardTemplate}" />
                 <TextBlock x:Name="ArchiveEmptyText" Text="暂无已归档灵感。" Visibility="Collapsed"

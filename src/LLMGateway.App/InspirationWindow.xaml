@@ -47,7 +47,7 @@
             <Grid x:Name="ProjectPickerPopup" Visibility="Collapsed">
                 <Border x:Name="ProjectPickerBorder" Padding="10" MaxHeight="520"
                         HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="0,8,8,0"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         CornerRadius="8"
                         PointerEntered="ProjectPickerBorder_PointerEntered"

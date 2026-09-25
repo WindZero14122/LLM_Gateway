@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "inspiration-sidebar-ui-polish",
+  "title": "移除灵感提示卡并修复窄布局与滚动条",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.App/InspirationWindow.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml",
+    "src/LLMGateway.App/InspirationPage.xaml.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md"
+  ],
+  "baseSha": "b9f1fcfc75a87ce1a83fa9d4bd7debed9d0b4a25",
+  "branch": "codex/sidebar-hover-archive-retention",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T06:02:19.930Z",
+  "updatedAt": "2026-09-25T06:22:45.461Z",
+  "tests": [
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 0,
+      "at": "2026-09-25T06:10:45.035Z"
+    },
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 0,
+      "at": "2026-09-25T06:16:45.160Z"
+    },
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 0,
+      "at": "2026-09-25T06:22:45.460Z"
+    }
+  ]
+}

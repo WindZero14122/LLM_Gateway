@@ -15,9 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.20.4，源码主线）
+## 当前状态（v0.20.5，源码主线）
 
-- 当前开发分支：`codex/sidebar-hover-archive-retention`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.20.4`。
+- 当前开发分支：`codex/sidebar-hover-archive-retention`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.20.5`。
+- v0.20.5 使用不透明系统底色绘制项目菜单；活动/归档列表滚动条延至窗口内容区右缘，卡片保留滚动间隔。移除列表 InfoBar 提示卡片、创建图片暂存提示和卡片区域悬停说明；复制不做剪贴板格式回读/错误提示，点击后尽力复制并把活动条目标为在审；未保存修改对话框改为可换行的竖向操作布局。无数据库迁移。
+- v0.20.5 Release 强制重编译 0 错误、3 条既有警告；全量测试 372/372。安装器 `artifacts\LLMGateway-Setup-0.20.5.exe`，FileVersion `0.20.5.0`、75.9 MiB、SHA-256 `D10C5FAE0F07029FDFA9BF37809A7D6D6BBA6C67B1D2035BFC136CDDDA1AEF28`；只编译，不运行或安装。未做桌面 UI/剪贴板接收端验收。
 - v0.20.4 将侧栏标签行从 56 缩至 44 DIP，返回/打开主窗口按钮从 40 缩至 32 DIP，项目标签文字和间距同步收紧，主窗口图标改为房子；项目菜单统一使用卡片主题资源并自动填满标签右侧可用空间、随窗口缩放。无数据库迁移。
 - v0.20.4 Release 强制重编译 0 错误、3 条既有警告；全量测试 372/372。安装器 `artifacts\LLMGateway-Setup-0.20.4.exe`，FileVersion `0.20.4.0`、75.9 MiB、SHA-256 `551ED055C5CDD08640B07676761E9A4A3E749D57D1A40E7842C71E6D25EAF84C`；只编译，不运行或安装。未做桌面 UI 截图验收。
 - v0.20.3 修复侧栏项目菜单悬停误关闭：改为同视觉树浮层；标签行按钮垂直居中，主窗口入口固定最右。归档超过 7 天会在加载时和应用运行期间每小时自动清理所有工作区条目，级联移除评审/附件记录并清理对应图片；活动和较新归档保留。无数据库迁移。

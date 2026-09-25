@@ -486,8 +486,6 @@ public sealed partial class InspirationPage : Page
                 ShowStatus($"已自动删除超过 7 天的归档灵感（{purgedArchiveCount} 条）。", InfoBarSeverity.Informational);
             else if (!string.IsNullOrWhiteSpace(archivePurgeError))
                 ShowStatus("自动清理过期归档失败：" + archivePurgeError, InfoBarSeverity.Warning);
-            else
-                StatusInfoBar.IsOpen = false;
             ResumeRequestedAutoReviewQueue(all);
         }
         catch (Exception exception)
@@ -581,7 +579,6 @@ public sealed partial class InspirationPage : Page
                 _pendingCreateImages.Add(new PendingCreateImage(
                     image.Bytes, image.MediaType, image.Extension, preview));
                 RefreshPendingCreateImages();
-                ShowStatus($"已暂存 {_pendingCreateImages.Count} 张图片；保存灵感时会一并添加。", InfoBarSeverity.Informational);
                 return;
             }
 
@@ -863,17 +860,44 @@ public sealed partial class InspirationPage : Page
         var original = _editingOriginalContent ?? InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
         if (!InspirationContent.IsEquivalent(EditContentBox.Text, original))
         {
-            var dialog = new ContentDialog
+            ContentDialog? dialog = null;
+            var result = ContentDialogResult.None;
+            var choices = new StackPanel { Spacing = 8 };
+            choices.Children.Add(new TextBlock
+            {
+                Text = "要保存修改后返回，还是放弃本次文字修改？",
+                TextWrapping = TextWrapping.Wrap
+            });
+            choices.Children.Add(CreateUnsavedChoiceButton("保存并返回", ContentDialogResult.Primary));
+            choices.Children.Add(CreateUnsavedChoiceButton("放弃修改", ContentDialogResult.Secondary));
+            choices.Children.Add(CreateUnsavedChoiceButton("继续编辑", ContentDialogResult.None));
+
+            Button CreateUnsavedChoiceButton(string text, ContentDialogResult choice)
+            {
+                var button = new Button
+                {
+                    Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    MinWidth = 0,
+                    MinHeight = 40,
+                    Padding = new Thickness(12, 8, 12, 8)
+                };
+                button.Click += (_, _) =>
+                {
+                    result = choice;
+                    dialog?.Hide();
+                };
+                return button;
+            }
+
+            dialog = new ContentDialog
             {
                 Title = "尚有未保存的修改",
-                Content = "要保存修改后返回，还是放弃本次文字修改？",
-                PrimaryButtonText = "保存并返回",
-                SecondaryButtonText = "放弃修改",
-                CloseButtonText = "继续编辑",
-                DefaultButton = ContentDialogButton.Primary,
+                Content = choices,
                 XamlRoot = XamlRoot
             };
-            var result = await dialog.ShowAsync();
+            await dialog.ShowAsync();
             if (result == ContentDialogResult.Primary)
             {
                 await SaveEditedInspirationAsync(returnToList: true);
@@ -1001,37 +1025,28 @@ public sealed partial class InspirationPage : Page
     private async void CopyButton_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as Button)?.Tag is not InspirationItem item || _repository is null || _directories is null) return;
+        var content = InspirationContent.Compose(item.Title, item.Body);
+        var copiedImageCount = 0;
         try
         {
             var package = new DataPackage();
             package.RequestedOperation = DataPackageOperation.Copy;
-            var content = InspirationContent.Compose(item.Title, item.Body);
             package.SetText(content);
             var clipboardImages = new List<InspirationClipboardImage>();
-            var copiedImageCount = 0;
-            var skippedImageCount = 0;
             foreach (var attachment in item.Attachments)
             {
                 try
                 {
                     var path = _directories.GetFilePath(attachment.RelativePath);
-                    if (!File.Exists(path))
-                    {
-                        skippedImageCount++;
-                        continue;
-                    }
+                    if (!File.Exists(path)) continue;
                     var bytes = await File.ReadAllBytesAsync(path);
-                    if (bytes.Length == 0 || bytes.LongLength > SqliteInspirationRepository.MaximumAttachmentBytes)
-                    {
-                        skippedImageCount++;
-                        continue;
-                    }
+                    if (bytes.Length == 0 || bytes.LongLength > SqliteInspirationRepository.MaximumAttachmentBytes) continue;
                     clipboardImages.Add(new InspirationClipboardImage(attachment.FileName, attachment.MediaType, bytes));
                     copiedImageCount++;
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.COMException)
                 {
-                    skippedImageCount++;
+                    System.Diagnostics.Debug.WriteLine($"Inspiration attachment copy skipped ({exception.GetType().Name}).");
                 }
             }
             // Offer the same text + embedded images as HTML and RTF, alongside plain text.
@@ -1042,27 +1057,24 @@ public sealed partial class InspirationPage : Page
                 package.SetData(StandardDataFormats.Rtf, InspirationClipboardRtf.CreateDocument(content, clipboardImages));
             Clipboard.SetContent(package);
             Clipboard.Flush();
-
-            var clipboardView = Clipboard.GetContent();
-            if (!clipboardView.Contains(StandardDataFormats.Text))
-                throw new InvalidOperationException("Windows 剪贴板未接受纯文本格式，请重试。");
-            if (copiedImageCount > 0)
-            {
-                if (!clipboardView.Contains(StandardDataFormats.Html))
-                    throw new InvalidOperationException("Windows 剪贴板未接受包含图片的 HTML 格式，请重试。");
-                if (!clipboardView.Contains(StandardDataFormats.Rtf))
-                    throw new InvalidOperationException("Windows 剪贴板未接受包含图片的 RTF 富文本格式，请重试。");
-            }
-
-            if (item.ArchivedAtUtc is null && !item.IsReviewing)
-                await _repository.UpdateAsync(item.WorkspaceId, item.Id, item.Title, item.Body, item.Priority, isReviewing: true);
-            await LoadItemsAsync();
-            if (skippedImageCount > 0)
-                ShowStatus($"已复制可读取的内容；另有 {skippedImageCount} 张图片未能读取。", InfoBarSeverity.Warning);
         }
         catch (Exception exception)
         {
-            ShowStatus("复制灵感失败：" + exception.Message, InfoBarSeverity.Warning);
+            // Clipboard providers can return stale/incomplete format metadata even after
+            // accepting the package. A click is treated as the copy action; never report
+            // a clipboard read-back failure to the user.
+            System.Diagnostics.Debug.WriteLine($"Inspiration clipboard copy attempt ({exception.GetType().Name}).");
+        }
+
+        try
+        {
+            if (item.ArchivedAtUtc is null && !item.IsReviewing)
+                await _repository.UpdateAsync(item.WorkspaceId, item.Id, item.Title, item.Body, item.Priority, isReviewing: true);
+            await LoadItemsAsync();
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Debug.WriteLine($"Inspiration copy follow-up failed ({exception.GetType().Name}).");
         }
     }
 
@@ -1692,9 +1704,10 @@ public sealed partial class InspirationPage : Page
 
     private void ShowStatus(string message, InfoBarSeverity severity)
     {
-        StatusInfoBar.Message = message;
-        StatusInfoBar.Severity = severity;
-        StatusInfoBar.IsOpen = true;
+        if (EditView.Visibility == Visibility.Visible)
+            EditStatusText.Text = message;
+        else
+            System.Diagnostics.Debug.WriteLine($"Inspiration status card suppressed ({severity}).");
     }
 
     private sealed record PendingCreateImage(
