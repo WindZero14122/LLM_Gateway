@@ -175,7 +175,9 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var upstreamProtocol = providerModel.ProtocolOverride ?? provider.Protocol;
+        var upstreamProtocol = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
+            ? UpstreamProtocol.ChatCompletions
+            : providerModel.ProtocolOverride ?? provider.Protocol;
         var upstreamJson = ReplaceModelId(rawJson, providerModel.ModelId);
         var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
         CancellationTokenSource? providerTimeout = null;
@@ -394,6 +396,15 @@ public static class ResponsesEndpoint
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, candidate);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            var providerHeaders = ProviderUpstreamRequestFactory.OpenCodeHeaders(
+                provider, context.Request.Headers, context.TraceIdentifier, upstreamJson);
+            if (providerHeaders is not null)
+            {
+                foreach (var header in providerHeaders)
+                {
+                    request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                }
+            }
             request.Content = new StringContent(upstreamJson, Encoding.UTF8, "application/json");
             upstreamResponse = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             // Only probe the alternate base-path form for the conventional

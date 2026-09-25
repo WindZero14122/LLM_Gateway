@@ -42,11 +42,13 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
 
         var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId);
+        chatJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, chatJson);
         var request = new UpstreamRequest(
-            BuildChatCompletionsEndpoint(provider.EndpointUri),
+            ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider),
             apiKey,
             chatJson,
-            streaming);
+            streaming,
+            ProviderUpstreamRequestFactory.OpenCodeHeaders(provider, context.Request.Headers, context.TraceIdentifier, chatJson));
         await using var response = await _upstreamClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
@@ -59,17 +61,19 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         }
 
         return streaming
-            ? await ForwardStreamingAsync(context, response, downstreamModelId, cancellationToken).ConfigureAwait(false)
-            : await ForwardJsonAsync(context, response, downstreamModelId, cancellationToken).ConfigureAwait(false);
+            ? await ForwardStreamingAsync(context, response, provider, downstreamModelId, cancellationToken).ConfigureAwait(false)
+            : await ForwardJsonAsync(context, response, provider, downstreamModelId, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<ResponsesChatCompletionsResult> ForwardJsonAsync(
         HttpContext context,
         UpstreamResponse response,
+        Provider provider,
         string downstreamModelId,
         CancellationToken cancellationToken)
     {
         var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
+        body = ProviderUpstreamRequestFactory.AdaptChatResponse(provider, body);
         var converted = OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(body, downstreamModelId);
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = "application/json";
@@ -85,6 +89,7 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
     private static async Task<ResponsesChatCompletionsResult> ForwardStreamingAsync(
         HttpContext context,
         UpstreamResponse response,
+        Provider provider,
         string downstreamModelId,
         CancellationToken cancellationToken)
     {
@@ -106,7 +111,11 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
 
         await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(limitedStream, cancellationToken))
         {
-            foreach (var @event in adapter.Convert(upstreamEvent))
+            var normalizedEvent = upstreamEvent with
+            {
+                Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(provider, upstreamEvent.Data)
+            };
+            foreach (var @event in adapter.Convert(normalizedEvent))
             {
                 if (ttft is null && IsMeaningfulEvent(@event.Data))
                 {
@@ -128,16 +137,6 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             adapter.Tokens,
             ttft,
             bodyLog.ToString());
-    }
-
-    private static Uri BuildChatCompletionsEndpoint(Uri baseUri)
-    {
-        var baseUrl = baseUri.ToString().TrimEnd('/');
-        return new Uri(
-            baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
-                ? baseUrl + "/chat/completions"
-                : baseUrl + "/v1/chat/completions",
-            UriKind.Absolute);
     }
 
     private static async Task WriteEventAsync(StreamWriter writer, ServerSentEvent @event, StringBuilder bodyLog, CancellationToken cancellationToken)

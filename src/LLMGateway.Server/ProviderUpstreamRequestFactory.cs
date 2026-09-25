@@ -1,0 +1,181 @@
+using System.Reflection;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Server.Compatibility;
+using Microsoft.AspNetCore.Http;
+
+namespace LLMGateway.Server;
+
+/// <summary>Builds provider-specific endpoint and metadata without leaking these rules into generic clients.</summary>
+internal static class ProviderUpstreamRequestFactory
+{
+    private const string OpenCodeClientName = "llm-gateway";
+    private const string OpenCodeProjectId = "llm-gateway";
+
+    public static Uri ChatCompletionsEndpoint(Provider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var builder = new UriBuilder(provider.EndpointUri);
+        var path = builder.Path.TrimEnd('/');
+        if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
+        {
+            builder.Path = path.EndsWith("/chat-completions", StringComparison.OrdinalIgnoreCase)
+                ? path
+                : path + "/chat-completions";
+            return builder.Uri;
+        }
+
+        builder.Path = path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
+            ? path
+            : path + "/chat/completions";
+        return builder.Uri;
+    }
+
+    public static string AdaptChatRequest(Provider provider, string json)
+        => provider.Kind == ProviderKind.SenseNovaLegacyApiKey
+            ? SenseNovaLegacyChatAdapter.AdaptRequest(json)
+            : json;
+
+    public static string AdaptChatResponse(Provider provider, string json)
+        => provider.Kind == ProviderKind.SenseNovaLegacyApiKey
+            ? SenseNovaLegacyChatAdapter.AdaptResponse(json)
+            : json;
+
+    public static string AdaptChatStreamingData(Provider provider, string data)
+        => provider.Kind == ProviderKind.SenseNovaLegacyApiKey
+            ? SenseNovaLegacyChatAdapter.AdaptStreamingData(data)
+            : data;
+
+    public static IReadOnlyDictionary<string, string>? OpenCodeHeaders(
+        Provider provider,
+        IHeaderDictionary? incomingHeaders,
+        string? requestId,
+        string? rawJson = null,
+        string? sessionIdOverride = null)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        if (provider.Kind is not (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey))
+        {
+            return null;
+        }
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["x-opencode-client"] = FirstHeader(incomingHeaders, "x-opencode-client") ?? OpenCodeClientName,
+            ["x-opencode-project"] = FirstHeader(incomingHeaders, "x-opencode-project", "x-project-id") ?? OpenCodeProjectId,
+            ["x-opencode-request"] = FirstHeader(incomingHeaders, "x-opencode-request", "x-request-id", "openai-request-id")
+                ?? SafeHeaderValue(requestId)
+                ?? Guid.NewGuid().ToString("N"),
+            ["User-Agent"] = ProductUserAgent()
+        };
+
+        // OpenCode sends x-session-affinity and X-Session-Id to custom providers;
+        // preserve those as the stable OpenCode session key when using Zen or Go.
+        var sessionId = SafeHeaderValue(sessionIdOverride)
+            ?? FirstHeader(incomingHeaders, "x-opencode-session", "x-session-affinity", "x-session-id", "x-conversation-id")
+            ?? ReadSessionId(rawJson);
+        if (sessionId is not null)
+        {
+            headers["x-opencode-session"] = sessionId;
+        }
+
+        return headers;
+    }
+
+    private static string ProductUserAgent()
+    {
+        var version = typeof(ProviderUpstreamRequestFactory).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            version = typeof(ProviderUpstreamRequestFactory).Assembly.GetName().Version?.ToString(3);
+        }
+
+        var buildMetadata = version?.IndexOf('+', StringComparison.Ordinal) ?? -1;
+        if (buildMetadata >= 0)
+        {
+            version = version![..buildMetadata];
+        }
+
+        return $"LLMGateway/{(string.IsNullOrWhiteSpace(version) ? "unknown" : version)}";
+    }
+
+    private static string? FirstHeader(IHeaderDictionary? headers, params string[] names)
+    {
+        if (headers is null)
+        {
+            return null;
+        }
+
+        foreach (var name in names)
+        {
+            if (headers.TryGetValue(name, out var value) && value.Count > 0)
+            {
+                var sanitized = SafeHeaderValue(value[0]);
+                if (sanitized is not null)
+                {
+                    return sanitized;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ReadSessionId(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(rawJson);
+            var root = document.RootElement;
+            foreach (var name in new[] { "session_id", "sessionId", "conversation_id", "conversationId" })
+            {
+                if (root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String)
+                {
+                    var sessionId = SafeHeaderValue(value.GetString());
+                    if (sessionId is not null)
+                    {
+                        return sessionId;
+                    }
+                }
+            }
+
+            if (root.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var name in new[] { "session_id", "sessionId", "conversation_id", "conversationId" })
+                {
+                    if (metadata.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String)
+                    {
+                        var sessionId = SafeHeaderValue(value.GetString());
+                        if (sessionId is not null)
+                        {
+                            return sessionId;
+                        }
+                    }
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Invalid request JSON is handled by the request endpoint itself.
+        }
+
+        return null;
+    }
+
+    private static string? SafeHeaderValue(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        return trimmed.Any(char.IsControl) ? null : trimmed;
+    }
+}

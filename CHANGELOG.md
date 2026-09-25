@@ -2,6 +2,22 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.23.0（OpenCode 与商汤日日新专项适配）
+
+### 变更
+
+- 新增 OpenCode Zen、OpenCode Go 内置供应商预设，按 OpenCode 官方客户端行为补充 `User-Agent`、`x-opencode-client`、`x-opencode-project`、`x-opencode-request` 与稳定会话标识请求头；对外部会话标识作兼容映射，不凭空生成会话 ID。Chat Completions 与 Responses 请求、竞速候选、模型测试和 MCP 图片识别均复用适配。
+- OpenCode 的模型目录支持自动发现；模型可按单个模型选择 Chat Completions 或 Responses 上游协议，以匹配 Zen/Go 的不同模型端点。Anthropic Messages 与 `systemone` 协议未纳入本次适配。
+- 调研确认当前 SenseNova 6.8 Preview API 使用标准 OpenAI Chat Completions，无需专有协议转换；另为官方旧版 Fusion 多模态 Chat API 增加独立内置预设与兼容转换：`max_tokens`/`max_completion_tokens` 转为 `max_new_tokens`，图片 URL 与旧响应/SSE 结构映射到标准 Chat 格式。旧版适配不宣称支持官方资料未确认的工具调用。
+- 增加 OpenCode 专用请求头和 SenseNova 旧版请求/响应/流式转换回归测试；无需数据库迁移。版本升至 `0.23.0`。
+- 研究记录：`docs/provider-opencode-sensenova-research-20260925.md`。
+
+### 验证
+
+- Release 强制全量重编译：0 错误、3 条既有警告；全量测试 405/405 通过（OAuth 回环测试在受限沙箱首次运行受监听权限影响，开放本机回环监听后通过）。
+- 未启动桌面 UI、未向真实 OpenCode/SenseNova 服务发送请求；安装器仅编译，不运行或安装。无数据库迁移。
+- self-contained 管理安装器：`artifacts/LLMGateway-Setup-0.23.0.exe`，FileVersion `0.23.0.0`、76 MiB、SHA-256 `CA2B1A4EACD064D712B7897F9A6DB1CCFD465E93DD61E77BBFBE4EBF270E678C`；仅编译，不运行或安装。
+
 ## 0.22.2（模型开关紧凑布局）
 
 ### 变更

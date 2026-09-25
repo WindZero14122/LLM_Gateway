@@ -15,9 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.22.2，源码主线）
+## 当前状态（v0.23.0，源码主线）
 
-- 当前开发分支：`codex/model-toggle-spacing`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.22.2`。
+- 当前开发分支：`codex/opencode-sensenova-adapters`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.23.0`。
+- v0.23.0 新增 OpenCode Zen/Go 内置供应商与专用请求头适配。官方客户端对 Zen、Go 都发送 OpenCode 专属头；支持 Chat Completions/Responses，按模型选择上游协议。商汤当前 SenseNova 6.8 API 保持 OpenAI-compatible；旧版 Fusion API 使用独立适配（`max_new_tokens`、图片 URL、响应/SSE 包装转换）。无数据库迁移。
+- v0.23.0 Release 强制全量重编译 0 错误、3 条既有警告；全量测试 405/405。未做桌面 UI、真实 OpenCode 或 SenseNova 请求验收。研究证据见 `docs/provider-opencode-sensenova-research-20260925.md`。
+- v0.23.0 管理安装器：`artifacts\LLMGateway-Setup-0.23.0.exe`，FileVersion `0.23.0.0`、76 MiB、SHA-256 `CA2B1A4EACD064D712B7897F9A6DB1CCFD465E93DD61E77BBFBE4EBF270E678C`；仅编译，不运行或安装。
 - v0.22.2 移除模型卡片 Fast 开关与启用开关之间的弹性空白列，两个开关相邻排列，优先保证启用开关在窄卡片上完整显示。无数据库迁移。
 - v0.22.2 Release 强制重编译 0 错误、3 条既有警告；受限环境全量测试 389/390（OAuth 回环监听权限失败），开放本机回环监听后 390/390 通过。未做桌面 UI 验收，无数据库迁移。
 - v0.22.2 安装器：`artifacts\LLMGateway-Setup-0.22.2.exe`，FileVersion `0.22.2.0`、75.9 MiB、SHA-256 `65816F3C7589237BD0E4D93C13C22ACDF82764909BB6F7205E843B6E9ADFC7D5`；只编译，不运行或安装。

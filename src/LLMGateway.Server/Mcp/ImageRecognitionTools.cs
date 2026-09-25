@@ -66,14 +66,22 @@ public sealed class ImageRecognitionTools(
                 max_tokens = DefaultMaxTokens,
                 stream = false
             });
+            payload = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
 
         var stopwatch = Stopwatch.StartNew();
         var apiKey = configuration.GetProviderApiKey(provider.Id);
+        var requestSessionId = "mcp-" + Guid.NewGuid().ToString("N");
         var upstreamRequest = new UpstreamRequest(
-            BuildChatCompletionsEndpoint(provider.EndpointUri),
+            ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider),
             apiKey,
             payload,
-            IsStreaming: false);
+            IsStreaming: false,
+            ProviderUpstreamRequestFactory.OpenCodeHeaders(
+                provider,
+                incomingHeaders: null,
+                requestId: requestSessionId,
+                rawJson: payload,
+                sessionIdOverride: requestSessionId));
 
         string body;
         int statusCode;
@@ -89,6 +97,10 @@ public sealed class ImageRecognitionTools(
                 await using var upstreamResponse = await upstreamClient.SendAsync(upstreamRequest, linked?.Token ?? cancellationToken).ConfigureAwait(false);
                 statusCode = upstreamResponse.StatusCode;
                 body = await upstreamResponse.Content.ReadAsStringAsync(linked?.Token ?? cancellationToken).ConfigureAwait(false);
+                if (upstreamResponse.IsSuccessStatusCode)
+                {
+                    body = ProviderUpstreamRequestFactory.AdaptChatResponse(provider, body);
+                }
             }
             catch (OperationCanceledException) when (timeout is not null && !cancellationToken.IsCancellationRequested)
             {
@@ -354,13 +366,4 @@ public sealed class ImageRecognitionTools(
         return json;
     }
 
-    private static Uri BuildChatCompletionsEndpoint(Uri baseUri)
-    {
-        var builder = new UriBuilder(baseUri);
-        var path = builder.Path.TrimEnd('/');
-        builder.Path = path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
-            ? path
-            : path + "/chat/completions";
-        return builder.Uri;
-    }
 }

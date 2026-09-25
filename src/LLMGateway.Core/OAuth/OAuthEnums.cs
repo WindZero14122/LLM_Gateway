@@ -5,7 +5,11 @@ public enum ProviderKind
 {
     OpenAiCompatibleApiKey = 0,
     CodexOAuth = 1,
-    AntigravityOAuth = 2
+    AntigravityOAuth = 2,
+    OpenCodeZenApiKey = 3,
+    OpenCodeGoApiKey = 4,
+    SenseNovaApiKey = 5,
+    SenseNovaLegacyApiKey = 6
 }
 
 /// <summary>OAuth-backed upstream families supported by the gateway.</summary>

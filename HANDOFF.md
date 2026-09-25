@@ -2,9 +2,15 @@
 
 更新时间：2026-09-25
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.22.2**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.23.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.22.2 源码主线）
+## 当前交付状态（v0.23.0 源码主线）
+
+- v0.23.0 新增 OpenCode Zen/Go 内置供应商和专属头适配；Chat Completions、Responses、模型测试、Race、MCP 图片识别均传递 OpenCode 头，并允许按模型选择 Chat 或 Responses 上游协议。新增商汤日日新当前 6.8 通用 API 与旧版 Fusion API 预设；只有旧版 Fusion 启用专用字段、图片、响应和 SSE 转换，当前 6.8 仍使用标准 OpenAI-compatible 协议。无数据库迁移。
+- v0.23.0 研究记录见 `docs/provider-opencode-sensenova-research-20260925.md`。Release 强制重编译 0 错误、3 条既有警告；全量测试 405/405 通过。未做桌面 UI 或真实供应商请求验收。
+- v0.23.0 管理安装器：`artifacts\LLMGateway-Setup-0.23.0.exe`，FileVersion `0.23.0.0`、76 MiB、SHA-256 `CA2B1A4EACD064D712B7897F9A6DB1CCFD465E93DD61E77BBFBE4EBF270E678C`；仅编译，不运行或安装。
+
+## 历史版本交接（以下仍按时间倒序）
 
 - v0.22.2 删除模型卡片 1.5x 与启用开关之间的弹性空白列，让启用开关在窄窗口下有更多可见空间。无数据库迁移。
 - v0.22.2 Release 强制重编译 0 错误、3 条既有警告；受限环境全量测试 389/390（OAuth 回环监听权限失败），允许本机回环监听后 390/390 通过。未启动桌面 UI 验收，无数据库迁移。

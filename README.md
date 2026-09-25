@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.16.9**。
+当前源码版本：**0.23.0**。
 
 ## 核心原则
 
@@ -16,7 +16,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - `LLMGateway.App`：WinUI 3 Windows 桌面端和内嵌网关宿主。
 - `LLMGateway.Server`：本地 ASP.NET Core/Kestrel API 与 MCP 端点。
 - `LLMGateway.Core`：领域模型、路由、搜索协议和能力规则。
-- `LLMGateway.Providers`：OpenAI-compatible、搜索与 OAuth 上游适配器。
+- `LLMGateway.Providers`：OpenAI-compatible、OpenCode、商汤日日新、搜索与 OAuth 上游适配器。
 - `LLMGateway.Infrastructure`：SQLite EF migrations、DPAPI、账本和配置仓储。
 - `LLMGateway.Tests`：单元、Kestrel 集成和协议回归测试。
 

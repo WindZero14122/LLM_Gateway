@@ -181,7 +181,9 @@ public sealed class ChatCompletionProxy(
             }
 
             var providerKey = _configuration.GetProviderApiKey(provider.Id);
-            var upstreamProtocol = providerModel.ProtocolOverride ?? provider.Protocol;
+            var upstreamProtocol = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
+                ? UpstreamProtocol.ChatCompletions
+                : providerModel.ProtocolOverride ?? provider.Protocol;
             if (upstreamProtocol == UpstreamProtocol.Responses)
             {
                 var adapted = await _responsesChatCompletionsAdapter.ExecuteAsync(
@@ -232,15 +234,18 @@ public sealed class ChatCompletionProxy(
                     toolCallId => _deepSeekReasoningCache.TryGetReasoning(providerIdForReplay, toolCallId));
             }
 
+            upstreamJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, upstreamJson);
             var upstreamRequest = new UpstreamRequest(
-                BuildChatCompletionsEndpoint(provider.EndpointUri),
+                ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider),
                 providerKey,
                 upstreamJson,
-                isStreaming);
+                isStreaming,
+                ProviderUpstreamRequestFactory.OpenCodeHeaders(provider, context.Request.Headers, requestId, upstreamJson));
 
             await using var upstreamResponse = await _upstreamClient.SendAsync(upstreamRequest, upstreamCancellationToken).ConfigureAwait(false);
             var (capture, responseBody) = await CopyUpstreamResponseAsync(
                 context,
+                provider,
                 upstreamResponse,
                 isStreaming,
                 _meaningfulOutputDetector,
@@ -474,18 +479,9 @@ public sealed class ChatCompletionProxy(
         return false;
     }
 
-    private static Uri BuildChatCompletionsEndpoint(Uri baseUri)
-    {
-        var builder = new UriBuilder(baseUri);
-        var path = builder.Path.TrimEnd('/');
-        builder.Path = path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
-            ? path
-            : path + "/chat/completions";
-        return builder.Uri;
-    }
-
     private static async Task<(ResponseUsageCapture Capture, string? Body)> CopyUpstreamResponseAsync(
         HttpContext context,
+        Provider provider,
         UpstreamResponse upstreamResponse,
         bool isStreaming,
         IMeaningfulOutputDetector meaningfulOutputDetector,
@@ -499,6 +495,11 @@ public sealed class ChatCompletionProxy(
         if (!isStreaming)
         {
             var body = await UpstreamResponseReader.ReadUtf8StringAsync(upstreamResponse.Content, cancellationToken).ConfigureAwait(false);
+            if (upstreamResponse.IsSuccessStatusCode)
+            {
+                body = ProviderUpstreamRequestFactory.AdaptChatResponse(provider, body);
+            }
+
             if (reasoningProviderId is not null && reasoningCache is not null)
             {
                 var reasoning = new StringBuilder();
@@ -522,8 +523,11 @@ public sealed class ChatCompletionProxy(
         var reasoningToolCallIds = reasoningProviderId is not null ? new List<string>() : null;
         try
         {
-            await foreach (var @event in ServerSentEvents.ReadAsync(stream, cancellationToken))
+            await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(stream, cancellationToken))
             {
+                var @event = upstreamResponse.IsSuccessStatusCode
+                    ? upstreamEvent with { Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(provider, upstreamEvent.Data) }
+                    : upstreamEvent;
                 if (reasoningText is not null && reasoningToolCallIds is not null)
                 {
                     DeepSeekReasoningReader.ReadChunk(@event.Data, reasoningText, reasoningToolCallIds);

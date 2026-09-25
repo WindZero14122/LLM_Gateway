@@ -1772,9 +1772,51 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async void AddProviderButton_Click(object sender, RoutedEventArgs e)
     {
+        var providerKind = ProviderKind.OpenAiCompatibleApiKey;
+        var typeBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        typeBox.Items.Add(new ComboBoxItem { Content = "兼容 OpenAI API", Tag = ProviderKind.OpenAiCompatibleApiKey });
+        typeBox.Items.Add(new ComboBoxItem { Content = "OpenCode Zen", Tag = ProviderKind.OpenCodeZenApiKey });
+        typeBox.Items.Add(new ComboBoxItem { Content = "OpenCode Go", Tag = ProviderKind.OpenCodeGoApiKey });
+        typeBox.Items.Add(new ComboBoxItem { Content = "商汤日日新（新版 token 接口）", Tag = ProviderKind.SenseNovaApiKey });
+        typeBox.Items.Add(new ComboBoxItem { Content = "商汤日日新（旧版融合模态接口）", Tag = ProviderKind.SenseNovaLegacyApiKey });
+        typeBox.SelectedIndex = 0;
+
         var nameBox = new TextBox { PlaceholderText = "例如：OpenAI Official" };
         var urlBox = new TextBox { PlaceholderText = "https://api.example.com/v1" };
         var keyBox = new PasswordBox { PlaceholderText = "仅加密保存到本机" };
+
+        typeBox.SelectionChanged += (_, _) =>
+        {
+            if (typeBox.SelectedItem is not ComboBoxItem { Tag: ProviderKind selectedKind })
+            {
+                return;
+            }
+
+            providerKind = selectedKind;
+            switch (selectedKind)
+            {
+                case ProviderKind.OpenCodeZenApiKey:
+                    nameBox.Text = "OpenCode Zen";
+                    urlBox.Text = "https://opencode.ai/zen/v1";
+                    break;
+                case ProviderKind.OpenCodeGoApiKey:
+                    nameBox.Text = "OpenCode Go";
+                    urlBox.Text = "https://opencode.ai/zen/go/v1";
+                    break;
+                case ProviderKind.SenseNovaApiKey:
+                    nameBox.Text = "商汤日日新";
+                    urlBox.Text = "https://token.sensenova.cn/v1";
+                    break;
+                case ProviderKind.SenseNovaLegacyApiKey:
+                    nameBox.Text = "商汤日日新（旧版融合模态）";
+                    urlBox.Text = "https://api.sensenova.cn/v1/llm";
+                    break;
+                default:
+                    nameBox.Text = string.Empty;
+                    urlBox.Text = string.Empty;
+                    break;
+            }
+        };
 
         var dialog = new ContentDialog
         {
@@ -1791,8 +1833,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     Spacing = 8,
                     Children =
                     {
+                        new TextBlock { Text = "供应商类型" }, typeBox,
                         new TextBlock { Text = "供应商名称" }, nameBox,
-                        new TextBlock { Text = "OpenAI Compatible Base URL" }, urlBox,
+                        new TextBlock { Text = "API Base URL" }, urlBox,
                         new TextBlock { Text = "Provider API Key" }, keyBox,
                         new TextBlock { Text = "GPT OAuth 是独立的本地账号入口，请使用供应商页右上角“GPT OAuth”按钮。", TextWrapping = TextWrapping.Wrap, Opacity = 0.68 }
                     }
@@ -1820,7 +1863,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var protectedKey = _secretProtector.Protect(key);
             var provider = new StoredProvider(
                 "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, true,
-                snapshot.Providers.Count * 10, 4, 10, ProviderKind.OpenAiCompatibleApiKey);
+                snapshot.Providers.Count * 10, 4, 10, providerKind);
             await _repository.UpsertProviderAsync(provider);
             await AfterSaveAsync();
         }
@@ -4274,6 +4317,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             await ShowMessageAsync("OAuth 供应商无需 API 探测", "请使用“登录 OpenAI 账号”完成 OAuth 登录；Responses 请求是否可用会在实际调用时验证。", null);
             return;
         }
+        if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
+        {
+            await ShowMessageAsync("旧版商汤接口不提供模型目录探测", "请先手动添加商汤模型 ID，再运行该模型的测试。", null);
+            return;
+        }
 
         try
         {
@@ -4532,6 +4580,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             statusText.Text = "OAuth 模型目录会通过本机网关使用已登录账号获取，不会把访问令牌交给桌面 UI。";
         }
+        else if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
+        {
+            supportsModelDiscovery = false;
+            fetchButton.Visibility = Visibility.Collapsed;
+            modelList.Visibility = Visibility.Collapsed;
+            statusText.Text = "旧版融合模态接口没有兼容的模型目录端点，请在下方手动填写模型 ID。";
+        }
 
         async Task FetchIntoListAsync()
         {
@@ -4681,6 +4736,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var upstreamBox = new TextBox { Text = model.UpstreamModelId, Header = "上游模型 ID", IsEnabled = false };
         var publicModelBox = new TextBox { Text = model.PublicModelId ?? string.Empty, Header = "公开模型 ID（可选）", PlaceholderText = "留空则使用上游模型 ID" };
         var enabledBox = new ToggleSwitch { Header = "启用", IsOn = model.Enabled };
+        var protocolCombo = new ComboBox { Header = "该模型的上游协议", HorizontalAlignment = HorizontalAlignment.Stretch };
+        protocolCombo.Items.Add(new ComboBoxItem { Content = "继承供应商设置", Tag = null });
+        protocolCombo.Items.Add(new ComboBoxItem { Content = "Chat Completions", Tag = UpstreamProtocol.ChatCompletions });
+        protocolCombo.Items.Add(new ComboBoxItem { Content = "Responses", Tag = UpstreamProtocol.Responses });
+        protocolCombo.SelectedIndex = model.Protocol switch
+        {
+            UpstreamProtocol.ChatCompletions => 1,
+            UpstreamProtocol.Responses => 2,
+            _ => 0
+        };
+        if (provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey)
+        {
+            // OAuth 自有执行器不使用该设置；旧版融合模态 API 也仅实现 Chat 风格接口。
+            protocolCombo.Visibility = Visibility.Collapsed;
+        }
         var capabilityPanel = BuildCapabilityEditor(model);
         var pricingPanel = BuildPricingEditor(model);
         // 支持的思考强度：多选下拉（包含 OpenAI 新模型的 max 档位）。
@@ -4738,7 +4808,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     Spacing = 8,
                     Children =
                     {
-                        displayNameBox, upstreamBox, publicModelBox, enabledBox,
+                        displayNameBox, upstreamBox, publicModelBox, enabledBox, protocolCombo,
                         new TextBlock { Text = "能力声明（未知 = 请求时不假定支持）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                         capabilityPanel,
                         new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
@@ -4784,7 +4854,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(ReadCapabilityEditor(capabilityPanel)),
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
-                ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort)
+                ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
+                Protocol = provider?.Kind == ProviderKind.SenseNovaLegacyApiKey
+                    ? UpstreamProtocol.ChatCompletions
+                    : protocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol selectedProtocol }
+                        ? selectedProtocol
+                        : null
             };
             await _repository.UpsertProviderModelAsync(updated);
             await AfterSaveAsync();
@@ -7053,6 +7128,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, candidate);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            if (provider.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey)
+            {
+                var productVersion = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+                request.Headers.UserAgent.ParseAdd($"LLMGateway/{productVersion}");
+                request.Headers.TryAddWithoutValidation("x-opencode-client", "llm-gateway");
+                request.Headers.TryAddWithoutValidation("x-opencode-project", "llm-gateway");
+                request.Headers.TryAddWithoutValidation("x-opencode-request", Guid.NewGuid().ToString("N"));
+            }
             response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {

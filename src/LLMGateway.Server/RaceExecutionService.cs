@@ -50,7 +50,7 @@ public sealed class RaceExecutionService(
         var requestId = context.TraceIdentifier;
         var isStreaming = OpenAiRequestJson.IsStreamingRequest(rawJson);
         var selection = new RaceCandidateSelector().Select(raceModel.RaceConfig, requirements, _catalog);
-        var prepared = PrepareCandidates(selection.Candidates, rawJson);
+        var prepared = PrepareCandidates(selection.Candidates, rawJson, context.Request.Headers, requestId);
         if (prepared.Count == 0)
         {
             await RecordRejectedAsync(raceModel, isStreaming, startedAt, stopwatch, requestId, StatusCodes.Status422UnprocessableEntity).ConfigureAwait(false);
@@ -341,7 +341,11 @@ public sealed class RaceExecutionService(
                 pricing.OutputPerMillionTokens,
                 pricing.Currency);
 
-    private List<PreparedCandidate> PrepareCandidates(IEnumerable<RaceCandidate> candidates, string rawJson)
+    private List<PreparedCandidate> PrepareCandidates(
+        IEnumerable<RaceCandidate> candidates,
+        string rawJson,
+        IHeaderDictionary incomingHeaders,
+        string requestId)
     {
         var prepared = new List<PreparedCandidate>();
         foreach (var candidate in candidates)
@@ -368,7 +372,9 @@ public sealed class RaceExecutionService(
                         toolCallId => _deepSeekReasoningCache.TryGetReasoning(providerId, toolCallId));
                 }
 
-                prepared.Add(new PreparedCandidate(candidate, provider, apiKey, requestJson));
+                requestJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, requestJson);
+                var providerHeaders = ProviderUpstreamRequestFactory.OpenCodeHeaders(provider, incomingHeaders, requestId, requestJson);
+                prepared.Add(new PreparedCandidate(candidate, provider, apiKey, requestJson, providerHeaders));
             }
             catch (Exception)
             {
@@ -407,10 +413,11 @@ public sealed class RaceExecutionService(
 
             response = await _upstreamClient.SendAsync(
                 new UpstreamRequest(
-                    BuildChatCompletionsEndpoint(session.Candidate.Provider.EndpointUri),
+                    ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(session.Candidate.Provider),
                     session.Candidate.ApiKey,
                     session.Candidate.RequestJson,
-                    isStreaming),
+                    isStreaming,
+                    session.Candidate.Headers),
                 requestCancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
@@ -425,6 +432,7 @@ public sealed class RaceExecutionService(
             if (!isStreaming)
             {
                 var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, requestCancellationToken).ConfigureAwait(false);
+                body = ProviderUpstreamRequestFactory.AdaptChatResponse(session.Candidate.Provider, body);
                 session.Outcome.Tokens = OpenAiUsageParser.Parse(body);
                 if (_meaningfulOutputDetector.Detect(body, OutputFormat.Json).IsMeaningful)
                 {
@@ -450,7 +458,12 @@ public sealed class RaceExecutionService(
             var reasoningToolCallIds = reasoningEnabled ? new List<string>() : null;
             while (await enumerator.MoveNextAsync().ConfigureAwait(false))
             {
-                var @event = enumerator.Current;
+                var @event = enumerator.Current with
+                {
+                    Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(
+                        session.Candidate.Provider,
+                        enumerator.Current.Data)
+                };
                 buffered.Add(@event);
                 if (reasoningText is not null && reasoningToolCallIds is not null)
                 {
@@ -556,7 +569,12 @@ public sealed class RaceExecutionService(
         var enumerator = winner.StreamEnumerator!;
         while (await enumerator.MoveNextAsync().ConfigureAwait(false))
         {
-            var @event = enumerator.Current;
+            var @event = enumerator.Current with
+            {
+                Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(
+                    winner.Candidate.Provider,
+                    enumerator.Current.Data)
+            };
             if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
             {
                 DeepSeekReasoningReader.ReadChunk(@event.Data, winner.ReasoningText, winner.ReasoningToolCallIds);
@@ -633,16 +651,6 @@ public sealed class RaceExecutionService(
         await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static Uri BuildChatCompletionsEndpoint(Uri baseUri)
-    {
-        var builder = new UriBuilder(baseUri);
-        var path = builder.Path.TrimEnd('/');
-        builder.Path = path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
-            ? path
-            : path + "/chat/completions";
-        return builder.Uri;
-    }
-
     private static async Task WriteErrorAsync(HttpContext context, int statusCode, string message, string code, string? parameter = null)
     {
         context.Response.StatusCode = statusCode;
@@ -651,7 +659,12 @@ public sealed class RaceExecutionService(
             .ConfigureAwait(false);
     }
 
-    private sealed record PreparedCandidate(RaceCandidate RaceCandidate, Provider Provider, string ApiKey, string RequestJson);
+    private sealed record PreparedCandidate(
+        RaceCandidate RaceCandidate,
+        Provider Provider,
+        string ApiKey,
+        string RequestJson,
+        IReadOnlyDictionary<string, string>? Headers);
 
     /// <summary>Mutable outcome container filled while a candidate runs. Defaults: no HTTP response (0), not cancelled, unknown tokens.</summary>
     private sealed class CandidateOutcome

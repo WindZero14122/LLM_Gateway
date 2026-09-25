@@ -6,6 +6,8 @@ using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
+using LLMGateway.Server;
+using LLMGateway.Server.Compatibility;
 
 namespace LLMGateway.Server.Testing;
 
@@ -406,11 +408,14 @@ public sealed class ModelTestService(
         using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
         var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
         var baseUrl = provider.BaseUrl.TrimEnd('/');
-        var useResponses = (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses;
+        var useResponses = provider.Kind != ProviderKind.SenseNovaLegacyApiKey &&
+                           (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses;
         var outboundPayload = useResponses
             ? OpenAiProtocolAdapter.ChatCompletionsToResponses(payload, model.UpstreamModelId)
-            : payload;
-        var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+            : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
+        var candidates = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
+            ? new[] { ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider).ToString() }
+            : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
             ? new[] { baseUrl + (useResponses ? "/responses" : "/chat/completions") }
             : new[]
             {
@@ -422,6 +427,7 @@ public sealed class ModelTestService(
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, candidate);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            ApplyProviderHeaders(request, provider, outboundPayload);
             if (useResponses && IsStreamingPayload(outboundPayload))
             {
                 request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
@@ -441,6 +447,12 @@ public sealed class ModelTestService(
                         ? await ConvertResponsesStreamToChatAsync(body, model.UpstreamModelId, requestCancellationToken).ConfigureAwait(false)
                         : OpenAiProtocolAdapter.ResponsesToChatCompletions(body, model.UpstreamModelId);
                 }
+                else if (success && provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
+                {
+                    body = IsStreamingPayload(outboundPayload)
+                        ? await AdaptSenseNovaLegacyStreamAsync(body, requestCancellationToken).ConfigureAwait(false)
+                        : SenseNovaLegacyChatAdapter.AdaptResponse(body);
+                }
 
                 // 解析 usage 供记账（v0.8.5：统计页 Token/成本可见测试消耗）。
                 _lastTestUsage = OpenAiUsageParser.Parse(body);
@@ -449,6 +461,42 @@ public sealed class ModelTestService(
         }
 
         throw new InvalidOperationException("无法构造上游请求地址。");
+    }
+
+    private static void ApplyProviderHeaders(HttpRequestMessage request, Provider provider, string requestJson)
+    {
+        var testSession = "model-test-" + Guid.NewGuid().ToString("N");
+        var headers = ProviderUpstreamRequestFactory.OpenCodeHeaders(
+            provider,
+            incomingHeaders: null,
+            requestId: Guid.NewGuid().ToString("N"),
+            rawJson: requestJson,
+            sessionIdOverride: testSession);
+        if (headers is null)
+        {
+            return;
+        }
+
+        foreach (var header in headers)
+        {
+            request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+    }
+
+    private static async Task<string> AdaptSenseNovaLegacyStreamAsync(string body, CancellationToken cancellationToken)
+    {
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(body));
+        var output = new StringBuilder(body.Length);
+        await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(input, cancellationToken).ConfigureAwait(false))
+        {
+            if (!string.IsNullOrEmpty(upstreamEvent.Event)) output.Append("event: ").Append(upstreamEvent.Event).Append('\n');
+            if (!string.IsNullOrEmpty(upstreamEvent.Id)) output.Append("id: ").Append(upstreamEvent.Id).Append('\n');
+            var adaptedData = SenseNovaLegacyChatAdapter.AdaptStreamingData(upstreamEvent.Data);
+            foreach (var line in adaptedData.Split('\n')) output.Append("data: ").Append(line).Append('\n');
+            output.Append('\n');
+        }
+
+        return output.ToString();
     }
 
     private static bool IsStreamingPayload(string payload)
@@ -896,9 +944,12 @@ public sealed class ModelTestService(
                 max_tokens = 128,
                 stream = true
             });
+            payload = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
             var apiKey = credentialResolver.GetProviderApiKey(provider.Id);
             var baseUrl = provider.BaseUrl.TrimEnd('/');
-            var endpoints = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+            var endpoints = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
+                ? new[] { ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider).ToString() }
+                : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
                 ? new[] { baseUrl + "/chat/completions" }
                 : new[] { baseUrl + "/chat/completions", baseUrl + "/v1/chat/completions" };
             using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
@@ -908,6 +959,7 @@ public sealed class ModelTestService(
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                ApplyProviderHeaders(request, provider, payload);
                 request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
                 response = await HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellationToken).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode ||
@@ -945,7 +997,9 @@ public sealed class ModelTestService(
                     continue;
                 }
 
-                var delta = ExtractDeltaContent(line["data:".Length..].Trim());
+                line = ProviderUpstreamRequestFactory.AdaptChatStreamingData(provider, line);
+                var data = line.StartsWith("data:", StringComparison.Ordinal) ? line["data:".Length..].Trim() : line;
+                var delta = ExtractDeltaContent(data);
                 if (delta is { Length: > 0 })
                 {
                     firstContentMs ??= totalStopwatch.ElapsedMilliseconds;
