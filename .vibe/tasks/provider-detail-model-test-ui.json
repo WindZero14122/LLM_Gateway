@@ -21,7 +21,7 @@
   "branch": "codex/provider-detail-model-test-ui",
   "worktree": "E:\\07Code\\LLM gateway",
   "createdAt": "2026-09-25T07:57:04.123Z",
-  "updatedAt": "2026-09-25T08:21:37.362Z",
+  "updatedAt": "2026-09-25T08:23:02.881Z",
   "tests": [
     {
       "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
@@ -32,7 +32,13 @@
       "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
       "exitCode": 0,
       "at": "2026-09-25T08:18:38.254Z"
+    },
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 0,
+      "at": "2026-09-25T08:23:00.853Z"
     }
   ],
-  "handoff": "docs/ai/HANDOFFS/provider-detail-model-test-ui.md"
+  "handoff": "docs/ai/HANDOFFS/provider-detail-model-test-ui.md",
+  "headSha": "bfabe330573e7ece7999c303f8061a40f3ca5b66"
 }
