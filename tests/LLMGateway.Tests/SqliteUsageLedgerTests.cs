@@ -186,6 +186,38 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Performance_snapshot_uses_from_filter_and_excludes_model_test_requests()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var now = DateTimeOffset.UtcNow;
+        await ledger.RecordAsync(CreateRecord("old-request", now.AddDays(-31),
+            attempts:
+            [
+                new UsageAttempt("provider", "model", "upstream", 200, true, false, Tokens(10, 100), 100, 1_100)
+            ]));
+        await ledger.RecordAsync(CreateRecord("daily-request", now,
+            attempts:
+            [
+                new UsageAttempt("provider", "model", "upstream", 200, true, false, Tokens(10, 100), 100, 1_100)
+            ]));
+        await ledger.RecordAsync(CreateRecord("test-manual-diagnostic", now,
+            attempts:
+            [
+                new UsageAttempt("provider", "model", "upstream", 500, false, false, Tokens(10, 900), 50, 1_000)
+            ]));
+
+        var snapshot = await new SqliteUsageLedger(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot))
+            .GetPerformanceSnapshotAsync(now.AddDays(-30));
+
+        var provider = snapshot.ByProviderId["provider"];
+        Assert.Equal(1, provider.RequestCount);
+        Assert.Equal(1, provider.SuccessfulRequestCount);
+        Assert.Equal(1d, provider.SuccessRate);
+        Assert.Equal(100d, provider.AverageOutputTokensPerSecond!.Value, 6);
+        Assert.Equal(1, snapshot.ByProviderModelId["model"].RequestCount);
+    }
+
+    [Fact]
     public async Task Migration_two_keeps_legacy_configuration_tables_readable()
     {
         var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);

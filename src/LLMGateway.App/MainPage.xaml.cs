@@ -57,6 +57,9 @@ public sealed partial class MainPage : Page
     private bool _hasMicrosoftToDoCredentials;
     private bool _microsoftToDoLoginInProgress;
     private readonly SemaphoreSlim _inspirationReviewModelLoadLock = new(1, 1);
+    private readonly SemaphoreSlim _usagePerformanceLoadLock = new(1, 1);
+    private UsagePerformanceSnapshot? _usagePerformanceSnapshot;
+    private DateTimeOffset _usagePerformanceSnapshotLoadedAtUtc;
     private bool _updatingMcpEnabled;
     private string _currentProviderId = string.Empty;
     private StoredProvider? _currentProvider;
@@ -1880,6 +1883,137 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         => providerKind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
             or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey;
 
+    private async Task<UsagePerformanceSnapshot> GetRecentUsagePerformanceSnapshotAsync()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_usagePerformanceSnapshot is not null && now - _usagePerformanceSnapshotLoadedAtUtc < TimeSpan.FromMinutes(2))
+        {
+            return _usagePerformanceSnapshot;
+        }
+
+        await _usagePerformanceLoadLock.WaitAsync();
+        try
+        {
+            now = DateTimeOffset.UtcNow;
+            if (_usagePerformanceSnapshot is not null && now - _usagePerformanceSnapshotLoadedAtUtc < TimeSpan.FromMinutes(2))
+            {
+                return _usagePerformanceSnapshot;
+            }
+
+            var snapshot = await _usageLedger.GetPerformanceSnapshotAsync(now.AddDays(-30));
+            _usagePerformanceSnapshot = snapshot;
+            _usagePerformanceSnapshotLoadedAtUtc = DateTimeOffset.UtcNow;
+            return snapshot;
+        }
+        finally
+        {
+            _usagePerformanceLoadLock.Release();
+        }
+    }
+
+    private async Task LoadProviderPerformanceAsync(string providerId)
+    {
+        try
+        {
+            var snapshot = await GetRecentUsagePerformanceSnapshotAsync();
+            if (_currentProvider?.Id != providerId)
+            {
+                return;
+            }
+
+            snapshot.ByProviderId.TryGetValue(providerId, out var metrics);
+            ApplyPerformanceMetrics(
+                metrics,
+                ProviderPerformanceRequestText,
+                ProviderPerformanceTtftText,
+                ProviderPerformanceSpeedText,
+                ProviderPerformanceSamplesText);
+        }
+        catch
+        {
+            if (_currentProvider?.Id != providerId)
+            {
+                return;
+            }
+
+            ProviderPerformanceRequestText.Text = "上游请求成功率：统计暂时不可用";
+            ProviderPerformanceTtftText.Text = "平均 TTFT：统计暂时不可用";
+            ProviderPerformanceSpeedText.Text = "输出 Token 速度：统计暂时不可用";
+            ProviderPerformanceSamplesText.Text = string.Empty;
+        }
+    }
+
+    private static void ApplyPerformanceMetrics(
+        UsagePerformanceMetrics? metrics,
+        TextBlock requestText,
+        TextBlock ttftText,
+        TextBlock speedText,
+        TextBlock samplesText)
+    {
+        if (metrics is null || metrics.RequestCount == 0)
+        {
+            requestText.Text = "上游请求成功率：暂无请求记录";
+            ttftText.Text = "平均 TTFT：暂无有效样本";
+            speedText.Text = "输出 Token 速度：暂无有效样本";
+            samplesText.Text = "TTFT 样本 0 · 速度样本 0";
+            return;
+        }
+
+        var successRate = metrics.SuccessRate is { } rate
+            ? rate.ToString("P1", CultureInfo.CurrentCulture)
+            : "未知";
+        requestText.Text = $"上游请求成功率：{successRate}（{metrics.SuccessfulRequestCount}/{metrics.RequestCount}）";
+        ttftText.Text = metrics.AverageTimeToFirstTokenMilliseconds is { } ttft
+            ? $"平均 TTFT：{ttft.ToString("N0", CultureInfo.CurrentCulture)} ms"
+            : "平均 TTFT：暂无有效样本";
+        speedText.Text = metrics.AverageOutputTokensPerSecond is { } speed
+            ? $"输出 Token 速度：{speed.ToString("N1", CultureInfo.CurrentCulture)} Token/s"
+            : "输出 Token 速度：暂无有效样本";
+        samplesText.Text = $"TTFT 样本 {metrics.TimeToFirstTokenSampleCount} · 速度样本 {metrics.OutputTokenSpeedSampleCount}";
+    }
+
+    private static Border BuildPerformanceMetricsPanel(string title, UsagePerformanceMetrics? metrics, bool unavailable)
+    {
+        var requestText = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var ttftText = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var speedText = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var samplesText = new TextBlock { Opacity = 0.68, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        ApplyPerformanceMetrics(metrics, requestText, ttftText, speedText, samplesText);
+        if (unavailable)
+        {
+            requestText.Text = "上游请求成功率：统计暂时不可用";
+            ttftText.Text = "平均 TTFT：统计暂时不可用";
+            speedText.Text = "输出 Token 速度：统计暂时不可用";
+            samplesText.Text = string.Empty;
+        }
+
+        return new Border
+        {
+            Padding = new Thickness(12),
+            CornerRadius = new CornerRadius(8),
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            Child = new StackPanel
+            {
+                Spacing = 4,
+                Children =
+                {
+                    new TextBlock { Text = title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                    requestText,
+                    ttftText,
+                    speedText,
+                    samplesText,
+                    new TextBlock
+                    {
+                        Text = "模型测试请求不计入；成功率按未取消的上游请求统计。",
+                        Opacity = 0.68,
+                        FontSize = 12,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                }
+            }
+        };
+    }
+
     private async void ProviderList_ItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is not ProviderCard card)
@@ -2754,6 +2888,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         // 限额参考：填充编辑器、先恢复 OAuth 缓存后立即刷新，并在详情页停留期间每分钟刷新。
         LoadQuotaEditor(provider);
+        ProviderPerformanceRequestText.Text = "上游请求成功率：读取中…";
+        ProviderPerformanceTtftText.Text = "平均 TTFT：读取中…";
+        ProviderPerformanceSpeedText.Text = "输出 Token 速度：读取中…";
+        ProviderPerformanceSamplesText.Text = string.Empty;
+        _ = LoadProviderPerformanceAsync(provider.Id);
         await RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
     }
 
@@ -4756,6 +4895,19 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var model = GetLatestProviderModel(taggedModel);
 
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+        UsagePerformanceMetrics? modelPerformance = null;
+        var performanceUnavailable = false;
+        try
+        {
+            var performance = await GetRecentUsagePerformanceSnapshotAsync();
+            performance.ByProviderModelId.TryGetValue(model.Id, out modelPerformance);
+        }
+        catch
+        {
+            performanceUnavailable = true;
+        }
+
+        var performancePanel = BuildPerformanceMetricsPanel("API 性能统计（近 30 天）", modelPerformance, performanceUnavailable);
         var displayNameBox = new TextBox { Text = model.DisplayName, Header = "显示名称" };
         var upstreamBox = new TextBox { Text = model.UpstreamModelId, Header = "上游模型 ID", IsEnabled = false };
         var publicModelBox = new TextBox { Text = model.PublicModelId ?? string.Empty, Header = "公开模型 ID（可选）", PlaceholderText = "留空则使用上游模型 ID" };
@@ -4833,6 +4985,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     Children =
                     {
                         displayNameBox, upstreamBox, publicModelBox, enabledBox, protocolCombo,
+                        performancePanel,
                         new TextBlock { Text = "能力声明（未知 = 请求时不假定支持）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                         capabilityPanel,
                         new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },

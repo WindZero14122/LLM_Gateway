@@ -243,6 +243,16 @@
                                             <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
                                         </StackPanel>
                                         <ToggleSwitch x:Name="DetailEnabledBox" Header="启用" />
+                                        <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="API 性能统计（近 30 天）" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                <TextBlock x:Name="ProviderPerformanceRequestText" Text="上游请求成功率：读取中…" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="ProviderPerformanceTtftText" Text="平均 TTFT：读取中…" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="ProviderPerformanceSpeedText" Text="输出 Token 速度：读取中…" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="ProviderPerformanceSamplesText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                <TextBlock Text="模型测试请求不计入；成功率按未取消的上游请求统计。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
                                         <!-- 限额参考（v0.9.10）：纯展示与提醒，不参与路由/鉴权/启停，不影响下游调用 -->
                                         <StackPanel x:Name="QuotaReferenceSection" Spacing="8" Margin="0,8,0,0">
                                             <Grid ColumnSpacing="8">

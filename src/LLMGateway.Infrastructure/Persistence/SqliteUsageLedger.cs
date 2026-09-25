@@ -92,6 +92,15 @@ public sealed class SqliteUsageLedger : IUsageLedger
         return (summary, groups);
     }
 
+    /// <summary>Reads recent usage attempts once and groups performance by provider and provider model.</summary>
+    public async Task<UsagePerformanceSnapshot> GetPerformanceSnapshotAsync(
+        DateTimeOffset? from = null,
+        CancellationToken cancellationToken = default)
+    {
+        var records = await ReadRecordsAsync(from, null, cancellationToken).ConfigureAwait(false);
+        return UsagePerformanceAggregator.Aggregate(records);
+    }
+
     public Task<IReadOnlyList<UsageRecord>> GetRecentAsync(int maximum = 100, CancellationToken cancellationToken = default)
     {
         ValidateMaximum(maximum);
