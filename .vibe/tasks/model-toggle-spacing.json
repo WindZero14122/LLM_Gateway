@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "model-toggle-spacing",
+  "title": "消除模型卡片开关间距并保证完整显示",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.App/MainPage.xaml",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md",
+    "docs/ai/HANDOFFS/model-toggle-spacing.md"
+  ],
+  "baseSha": "dd05805b9d5985a8acef46979ffa54d1030fe788",
+  "branch": "agent/model-toggle-spacing/work",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T09:54:10.757Z",
+  "updatedAt": "2026-09-25T10:00:31.265Z",
+  "tests": [
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 0,
+      "at": "2026-09-25T09:56:53.099Z"
+    }
+  ],
+  "handoff": "docs/ai/HANDOFFS/model-toggle-spacing.md"
+}

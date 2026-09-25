@@ -15,9 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.22.1，源码主线）
+## 当前状态（v0.22.2，源码主线）
 
-- 当前开发分支：`codex/model-card-click-edit`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.22.1`。
+- 当前开发分支：`codex/model-toggle-spacing`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.22.2`。
+- v0.22.2 移除模型卡片 Fast 开关与启用开关之间的弹性空白列，两个开关相邻排列，优先保证启用开关在窄卡片上完整显示。无数据库迁移。
+- v0.22.2 Release 强制重编译 0 错误、3 条既有警告；受限环境全量测试 389/390（OAuth 回环监听权限失败），开放本机回环监听后 390/390 通过。未做桌面 UI 验收，无数据库迁移。
+- v0.22.2 安装器：`artifacts\LLMGateway-Setup-0.22.2.exe`，FileVersion `0.22.2.0`、75.9 MiB、SHA-256 `65816F3C7589237BD0E4D93C13C22ACDF82764909BB6F7205E843B6E9ADFC7D5`；只编译，不运行或安装。
 - v0.22.1 移除 OAuth 供应商独立的“获取模型”按钮，模型添加流程不变；移除模型卡片编辑按钮，点击模型卡片非操作区域进入编辑，测试/删除/复制 ID 与开关保留各自功能；隐藏模型卡片开关的“开/关”标签。无数据库迁移。
 - v0.22.1 Release 强制重编译 0 错误、3 条既有警告；全量测试在提升本机 OAuth 回环监听权限后 390/390 通过。未做桌面 UI 验收，无数据库迁移。
 - v0.22.1 安装器：`artifacts\LLMGateway-Setup-0.22.1.exe`，FileVersion `0.22.1.0`、75.9 MiB、SHA-256 `26C7BCAFF7C0783DB99787C4BCE5F81D88B232A3C9A00F74F5DC93324ECB08A0`；只编译，不运行或安装。
