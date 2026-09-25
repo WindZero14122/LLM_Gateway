@@ -12,6 +12,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -1635,7 +1636,15 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         foreach (var attachment in item.Attachments)
         {
             var tile = new Grid { Width = 112, Height = 86 };
-            var image = new Image { Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill };
+            var image = new Image
+            {
+                Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill,
+                IsTapEnabled = true,
+                Tag = attachment.Id
+            };
+            AutomationProperties.SetName(image, $"点击复制附图：{attachment.FileName}");
+            ToolTipService.SetToolTip(image, "点击复制图片");
+            image.Tapped += EditAttachmentPreview_Tapped;
             try
             {
                 var file = await StorageFile.GetFileFromPathAsync(_directories.GetFilePath(attachment.RelativePath));
@@ -1672,6 +1681,35 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 70, 74, 80)),
                 Child = tile
             });
+        }
+    }
+
+    private async void EditAttachmentPreview_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.Tag is not string attachmentId ||
+            _editingItem is not { } item || _directories is null)
+            return;
+
+        e.Handled = true;
+        var attachment = item.Attachments.FirstOrDefault(candidate => candidate.Id == attachmentId);
+        if (attachment is null) return;
+
+        try
+        {
+            var path = _directories.GetFilePath(attachment.RelativePath);
+            if (!File.Exists(path))
+                throw new FileNotFoundException("找不到这张灵感附图。", attachment.FileName);
+
+            var file = await StorageFile.GetFileFromPathAsync(path);
+            var package = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
+            package.SetBitmap(RandomAccessStreamReference.CreateFromFile(file));
+            Clipboard.SetContent(package);
+            Clipboard.Flush();
+            EditStatusText.Text = "图片已复制到剪贴板。";
+        }
+        catch (Exception exception)
+        {
+            EditStatusText.Text = "复制图片失败：" + exception.Message;
         }
     }
 

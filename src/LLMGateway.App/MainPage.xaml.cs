@@ -18,9 +18,11 @@ using LLMGateway.Server.Testing;
 using LLMGateway.Server;
 using LLMGateway.Server.OAuth;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace LLMGateway.App;
@@ -5274,9 +5276,26 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             [TestCapabilityKeys.Ttft] = new() { Content = "TTFT", IsChecked = false },
             [TestCapabilityKeys.TokenSpeed] = new() { Content = "Token Speed", IsChecked = false }
         };
-        var resultText = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.72 };
-        var panel = new StackPanel { Spacing = 6 };
-        var resultDetails = new StackPanel { Spacing = 6 };
+        var resultText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.72,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        AutomationProperties.SetName(resultText, "模型测试状态");
+        AutomationProperties.SetLiveSetting(resultText, AutomationLiveSetting.Polite);
+        var panel = new StackPanel
+        {
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0)
+        };
+        var resultDetails = new StackPanel
+        {
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0)
+        };
         foreach (var check in checks.Values)
         {
             check.Visibility = Visibility.Collapsed;
@@ -5294,9 +5313,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Content = "详细测试",
             GroupName = "SingleModelTestSuite"
         };
-        panel.Children.Insert(panel.Children.Count - 1, basicSuite);
-        panel.Children.Insert(panel.Children.Count - 1, detailedSuite);
+        var suiteRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 20,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0)
+        };
+        suiteRow.Children.Add(basicSuite);
+        suiteRow.Children.Add(detailedSuite);
 
+        panel.Children.Insert(0, suiteRow);
         panel.Children.Add(resultText);
         panel.Children.Add(resultDetails);
         var dialog = new ContentDialog
@@ -5306,15 +5333,31 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "运行测试",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer { MaxHeight = 560, Content = panel }
+            Content = new ScrollViewer
+            {
+                MaxHeight = 560,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                HorizontalScrollMode = ScrollMode.Disabled,
+                Margin = new Thickness(0),
+                Content = panel
+            }
         };
+
+        void SetTestStatus(string text)
+        {
+            resultText.Text = text;
+            var peer = FrameworkElementAutomationPeer.FromElement(resultText)
+                       ?? FrameworkElementAutomationPeer.CreatePeerForElement(resultText);
+            peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
 
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             if (_modelTestRunning)
             {
                 args.Cancel = true;
-                resultText.Text = "正在测试中，请等待当前流程完成。";
+                SetTestStatus("正在测试中，请等待当前流程完成。");
                 return;
             }
 
@@ -5322,16 +5365,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             if (keys.Length == 0)
             {
                 args.Cancel = true;
-                resultText.Text = "请至少选择一个测试项。";
+                SetTestStatus("请至少选择一个测试项。");
                 return;
             }
 
             args.Cancel = true;
-            resultText.Text = "准备测试…";
+            SetTestStatus("准备测试…");
             _modelTestRunning = true;
             // 测试进行中禁用「运行测试」按钮，避免误触重复测试（v0.8.5）。
             dialog.IsPrimaryButtonEnabled = false;
-            var lines = new List<string>();
             var allResults = new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
             resultDetails.Children.Clear();
             try
@@ -5340,7 +5382,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 var domainModel = ToDomain(model);
                 foreach (var key in keys)
                 {
-                    resultText.Text = string.Join(Environment.NewLine, lines.Concat([$"正在测试：{key} …"]));
+                    SetTestStatus($"正在测试：{key} …");
                     var results = await RunModelTestsAsync(domainProvider, domainModel, new[] { key });
                     foreach (var (resultKey, result) in results)
                     {
@@ -5348,6 +5390,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                         resultDetails.Children.Add(new Expander
                         {
                             Header = $"{resultKey} · {StatusText(result.Status)}",
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                            Margin = new Thickness(0),
                             Content = new StackPanel
                             {
                                 Spacing = 3,
@@ -5361,17 +5405,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                                 }
                             }
                         });
-                        lines.Add($"{resultKey}: {StatusText(result.Status)} — {result.Detail}");
                     }
                 }
 
                 // 测试中心对话框打开期间保存结果：冲突不弹第二个对话框（WinUI 限制），保留现有能力值。
                 await SaveTestResultsAsync(model, allResults, askOnConflict: false);
-                resultText.Text = string.Join(Environment.NewLine, lines);
+                SetTestStatus("测试完成。展开下方结果项可查看详情。");
             }
             catch (Exception exception)
             {
-                resultText.Text = string.Join(Environment.NewLine, lines.Append("测试失败：" + exception.Message));
+                SetTestStatus("测试失败：" + exception.Message);
             }
             finally
             {

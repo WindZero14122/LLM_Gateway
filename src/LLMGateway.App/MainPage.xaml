@@ -199,7 +199,6 @@
                                                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
                                                             <Button Content="测试连接" Tag="{x:Bind Source}" Click="ProviderTest_Click" Padding="8,4" FontSize="12" Visibility="{x:Bind ApiProviderVisibility}" />
                                                             <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderDelete_Click" Padding="8,4" FontSize="12" Visibility="{x:Bind DeleteProviderVisibility}" />
-                                                            <Button Content="移除" Tag="{x:Bind Source}" Click="ProviderDelete_Click" Padding="8,4" FontSize="12" Visibility="{x:Bind DeleteProviderVisibility}" />
                                                         </StackPanel>
                                                         <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderToggleSwitch_Toggled" MinWidth="0" />
                                                     </Grid>
