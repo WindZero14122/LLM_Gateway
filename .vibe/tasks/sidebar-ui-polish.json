@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sidebar-ui-polish",
   "title": "外置侧边栏与灵感编辑界面细化",
-  "state": "VERIFIED",
+  "state": "CHECKPOINTED",
   "owner": null,
   "paths": [
     "src/LLMGateway.App/InspirationWindow.xaml",
@@ -21,12 +21,13 @@
   "branch": "codex/sidebar-ui-polish",
   "worktree": "E:\\07Code\\LLM gateway",
   "createdAt": "2026-09-25T04:16:15.843Z",
-  "updatedAt": "2026-09-25T04:34:42.437Z",
+  "updatedAt": "2026-09-25T04:35:48.481Z",
   "tests": [
     {
       "command": "git diff --check",
       "exitCode": 0,
       "at": "2026-09-25T04:34:42.436Z"
     }
-  ]
+  ],
+  "headSha": "6bf1fe3d977b1459ae2b486e948522622a20333e"
 }
