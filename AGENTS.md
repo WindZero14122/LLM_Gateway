@@ -15,10 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.20.0，源码主线）
+## 当前状态（v0.20.1，源码主线）
 
-- 当前开发分支：`codex/inspiration-project-binding`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.20.0`。
-- v0.20.0 增加项目灵感绑定：项目选择器按文件夹登记项目，灵感及相关页面操作按 WorkspaceId 隔离；删除项目双击确认后，事务性地将项目全部灵感移至未绑定归档，保留内容/图片/评审并清除该项目待评审 ID。项目评审先完整加入根目录 README（全文不截断），再根据相关度最多加入 4 个 `docs` 文本片段（最多 8,000 字符）及 6 条同项目灵感。MCP 可查询项目并在指定项目创建灵感。Migration `202609250018_InspirationProjects`；已有 `local` 数据不搬迁。Release 强制重编译 0 错误/3 条既有警告；本轮未运行测试或桌面 UI。
+- 当前开发分支：`codex/inspiration-project-binding`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.20.1`。
+- v0.20.1 将项目菜单的“未绑定 · 查看灵感”按钮接到未绑定活动列表；现有归档入口及删除项目后的归档流程不变。本机原有 `local` 灵感已通过单个 SQLite 事务绑定至登记目录 `E:\07Code\LLM gateway` 对应的项目工作区，仅更新 `WorkspaceId`，保留条目、附件、评审及原归档状态；无 schema migration。
+- v0.20.1 Release 强制重编译 0 错误、3 条既有警告；按请求未新增/运行测试，未做桌面 UI 交互验收。安装器 `artifacts\LLMGateway-Setup-0.20.1.exe`，FileVersion `0.20.1.0`、75.9 MiB、SHA-256 `36693EDE5FBC81CC6E36AFE11FD021355CBB06E21ECCCD5EFB3116F99DE1ECA6`；只编译，未运行或安装。
 - v0.20.0 安装器：`artifacts\LLMGateway-Setup-0.20.0.exe`，FileVersion `0.20.0.0`、75.9 MiB、SHA-256 `D6A2B24480EAD42C008BB4317F39C65ECCD0B2CF7C2ACBC74C61F7D99FF83E88`；只编译，不运行或安装。
 - v0.19.3（历史）评审输出可写回 P0–P3、优先级与评审结果事务保存，并压缩灵感卡片/底栏；详细验证和安装器摘要见 CHANGELOG.md。
 - 当前运行中的用户实例是否已部署必须以实际 `GET /` 版本为准；源码版本、已构建、已发布、已部署、线上验证是五个不同状态。

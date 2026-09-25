@@ -213,7 +213,7 @@ public sealed partial class InspirationWindow : Window
     private async void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e)
     {
         ProjectPickerFlyout.Hide();
-        if (!await PageContent.ShowArchiveForWorkspaceAsync(InspirationWorkspace.Local)) return;
+        if (!await PageContent.ShowWorkspacePageAsync(InspirationWorkspace.Local)) return;
         await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, InspirationWorkspace.Local);
         ProjectSelectorLabel.Text = "灵感 · 未绑定";
         AppWindow.Title = WindowTitleBar.Title = "灵感 · LLM Gateway";

@@ -166,6 +166,27 @@ public sealed partial class InspirationPage : Page
         return true;
     }
 
+    public async Task<bool> ShowWorkspacePageAsync(string workspaceId)
+    {
+        if (EditView.Visibility == Visibility.Visible)
+        {
+            ShowStatus("请先保存或返回灵感列表，再切换项目。", InfoBarSeverity.Warning);
+            return false;
+        }
+
+        var workspaceChanged = !string.Equals(workspaceId, _currentWorkspaceId, StringComparison.Ordinal);
+        if (workspaceChanged && !await SwitchWorkspaceAsync(workspaceId))
+            return false;
+
+        _showArchived = false;
+        MainView.Visibility = Visibility.Visible;
+        ArchiveView.Visibility = Visibility.Collapsed;
+        EditView.Visibility = Visibility.Collapsed;
+        if (!workspaceChanged)
+            Refresh();
+        return true;
+    }
+
     public async Task<bool> ShowArchiveForWorkspaceAsync(string workspaceId)
     {
         if (!string.Equals(workspaceId, _currentWorkspaceId, StringComparison.Ordinal) &&
