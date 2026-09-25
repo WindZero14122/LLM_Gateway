@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "sidebar-header-polish",
+  "title": "缩小侧栏标签行并统一项目菜单配色与宽度",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.App/InspirationWindow.xaml",
+    "src/LLMGateway.App/InspirationWindow.xaml.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md"
+  ],
+  "baseSha": "023612f29e06f95c24322be34f3abf076e6ac437",
+  "branch": "codex/sidebar-hover-archive-retention",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T05:43:46.469Z",
+  "updatedAt": "2026-09-25T05:50:25.909Z",
+  "tests": [
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
+      "exitCode": 0,
+      "at": "2026-09-25T05:50:25.908Z"
+    }
+  ]
+}

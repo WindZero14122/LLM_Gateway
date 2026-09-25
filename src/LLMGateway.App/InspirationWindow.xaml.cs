@@ -41,7 +41,7 @@ public sealed partial class InspirationWindow : Window
         AppWindow.SetPresenter(presenter);
         ApplyPreferredMinimumSize(presenter);
         PageContent.Loaded += (_, _) => ApplyPreferredMinimumSize(presenter);
-        ContentHost.SizeChanged += (_, _) => UpdateProjectPickerWidth();
+        ContentHost.SizeChanged += (_, _) => UpdateProjectPickerLayout();
         PageContent.EditorVisibilityChanged += isEditing =>
             EditorBackButton.Visibility = isEditing ? Visibility.Visible : Visibility.Collapsed;
         _projectPickerCloseTimer = DispatcherQueue.CreateTimer();
@@ -187,7 +187,7 @@ public sealed partial class InspirationWindow : Window
         _projectPickerCloseTimer?.Stop();
         if (await RefreshProjectCardsAsync())
         {
-            UpdateProjectPickerWidth();
+            UpdateProjectPickerLayout();
             if (_pointerOverProjectSelector)
                 ShowProjectPicker();
         }
@@ -221,7 +221,7 @@ public sealed partial class InspirationWindow : Window
 
     private void ShowProjectPicker()
     {
-        UpdateProjectPickerWidth();
+        UpdateProjectPickerLayout();
         ProjectPickerPopup.Visibility = Visibility.Visible;
     }
 
@@ -233,7 +233,7 @@ public sealed partial class InspirationWindow : Window
         ProjectPickerPopup.Visibility = Visibility.Collapsed;
     }
 
-    private void UpdateProjectPickerWidth()
+    private void UpdateProjectPickerLayout()
     {
         if (ContentHost.ActualWidth <= 0) return;
         try
@@ -242,7 +242,6 @@ public sealed partial class InspirationWindow : Window
                 .TransformPoint(new Windows.Foundation.Point(0, 0));
             var left = Math.Clamp(selectorOrigin.X, 0, ContentHost.ActualWidth);
             ProjectPickerBorder.Margin = new Thickness(left, 8, 8, 0);
-            ProjectPickerBorder.Width = Math.Max(0, ContentHost.ActualWidth - left - 8);
         }
         catch
         {
