@@ -35,11 +35,11 @@ public sealed class CompositeModelCostTests
     }
 
     [Theory]
-    [InlineData(null, 0.1, 2, "CNY")]
-    [InlineData(1, null, 2, "CNY")]
-    [InlineData(1, 0.1, null, "CNY")]
-    [InlineData(1, 0.1, 2, null)]
-    [InlineData(1, 0.1, 2, "EUR")]
+    [InlineData(null, 0.1, 2d, "CNY")]
+    [InlineData(1d, null, 2d, "CNY")]
+    [InlineData(1d, 0.1, null, "CNY")]
+    [InlineData(1d, 0.1, 2d, null)]
+    [InlineData(1d, 0.1, 2d, "EUR")]
     public void Returns_unknown_when_required_price_or_supported_currency_is_missing(
         double? input,
         double? cachedRead,

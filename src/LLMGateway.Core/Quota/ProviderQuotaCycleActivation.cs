@@ -81,8 +81,23 @@ public static class ProviderQuotaCycleActivation
         {
             if (working.Baseline is null)
             {
-                // 无起点：等待首次调用（武装时间由调用方查询时使用）。
-                return new(working, changed, true);
+                // 没有周期起点时，由启用开关记录的武装时间界定可启动周期的第一笔调用。
+                // 没有武装时间的旧配置无法安全区分历史调用，继续等待而不回溯账本。
+                if (working.CallActivation is not { ArmedAtUtc: { } armedAt })
+                {
+                    return new(working, changed, true);
+                }
+
+                var firstArmedAttempt = await findFirstAttemptAtOrAfterUtc(armedAt).ConfigureAwait(false);
+                if (firstArmedAttempt is null || firstArmedAttempt.Value < armedAt || firstArmedAttempt.Value > nowUtc)
+                {
+                    return new(working, changed, true);
+                }
+
+                // 首笔合格调用创建第一个周期；继续循环，以便长时间未刷新时追赶后续周期。
+                working = working with { Baseline = new ProviderQuotaBaseline(firstArmedAttempt.Value, 0m) };
+                changed = true;
+                continue;
             }
 
             var periodEnd = GetPeriodEndUtc(working, kind, nowUtc);

@@ -167,17 +167,71 @@ public sealed class ProviderQuotaCycleActivationTests
     [Fact]
     public async Task Recover_with_no_baseline_waits_until_armed_first_attempt()
     {
-        var plan = new ProviderQuotaPlan(true, 100m, null, new ProviderQuotaCallActivation(true, Now.AddMinutes(-20)));
+        var armedAt = Now.AddMinutes(-20);
+        var plan = new ProviderQuotaPlan(true, 100m, null, new ProviderQuotaCallActivation(true, armedAt));
         var firstAttempt = Now.AddMinutes(-5);
+        DateTimeOffset? queriedFrom = null;
 
         var result = await ProviderQuotaCycleActivation.RecoverAsync(
             plan, ProviderQuotaPeriodKind.FiveHours, Now,
-            from => Task.FromResult<DateTimeOffset?>(firstAttempt));
+            from =>
+            {
+                queriedFrom = from;
+                return Task.FromResult<DateTimeOffset?>(firstAttempt);
+            });
 
+        Assert.Equal(armedAt, queriedFrom);
         Assert.True(result.Changed);
         Assert.False(result.Waiting);
         Assert.Equal(firstAttempt, result.Plan.Baseline!.StartedAtUtc);
         Assert.Equal(0m, result.Plan.Baseline.InitialUsedCny);
+    }
+
+    [Fact]
+    public async Task Recover_with_no_baseline_and_no_attempt_remains_waiting()
+    {
+        var plan = new ProviderQuotaPlan(true, 100m, null,
+            new ProviderQuotaCallActivation(true, Now.AddMinutes(-20)));
+
+        var result = await ProviderQuotaCycleActivation.RecoverAsync(
+            plan, ProviderQuotaPeriodKind.FiveHours, Now,
+            _ => Task.FromResult<DateTimeOffset?>(null));
+
+        Assert.True(result.Waiting);
+        Assert.False(result.Changed);
+        Assert.Null(result.Plan.Baseline);
+    }
+
+    [Fact]
+    public async Task Recover_with_no_baseline_ignores_attempt_before_armed_at()
+    {
+        var armedAt = Now.AddMinutes(-20);
+        var plan = new ProviderQuotaPlan(true, 100m, null,
+            new ProviderQuotaCallActivation(true, armedAt));
+        var oldAttempt = armedAt.AddTicks(-1);
+
+        var result = await ProviderQuotaCycleActivation.RecoverAsync(
+            plan, ProviderQuotaPeriodKind.FiveHours, Now,
+            _ => Task.FromResult<DateTimeOffset?>(oldAttempt));
+
+        Assert.True(result.Waiting);
+        Assert.False(result.Changed);
+        Assert.Null(result.Plan.Baseline);
+    }
+
+    [Fact]
+    public async Task Recover_with_no_baseline_and_missing_arm_does_not_search_history()
+    {
+        var plan = new ProviderQuotaPlan(true, 100m, null,
+            new ProviderQuotaCallActivation(true, null));
+
+        var result = await ProviderQuotaCycleActivation.RecoverAsync(
+            plan, ProviderQuotaPeriodKind.FiveHours, Now,
+            _ => throw new InvalidOperationException("An unarmed legacy plan must not search historical calls."));
+
+        Assert.True(result.Waiting);
+        Assert.False(result.Changed);
+        Assert.Null(result.Plan.Baseline);
     }
 
     [Fact]

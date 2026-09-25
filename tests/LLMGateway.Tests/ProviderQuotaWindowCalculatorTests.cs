@@ -131,15 +131,16 @@ public sealed class ProviderQuotaWindowCalculatorTests
     }
 
     [Fact]
-    public void Baseline_activity_requires_start_inside_window_and_reached()
+    public void Baseline_activity_requires_calibration_inside_window_and_reached()
     {
         var now = Utc(2026, 9, 4, 8, 30);
-        var inside = new ProviderQuotaPlan(true, 100m, new ProviderQuotaBaseline(Utc(2026, 9, 4, 6, 0), 35m));
+        var inside = new ProviderQuotaPlan(true, 100m, new ProviderQuotaBaseline(
+            Utc(2026, 9, 4, 4, 0), 35m, Utc(2026, 9, 4, 6, 0)));
         var expired = new ProviderQuotaPlan(true, 100m, new ProviderQuotaBaseline(Utc(2026, 9, 4, 2, 0), 35m));
         var future = new ProviderQuotaPlan(true, 100m, new ProviderQuotaBaseline(Utc(2026, 9, 4, 9, 0), 35m));
         var none = new ProviderQuotaPlan(true, 100m, null);
 
-        // 5h 周期、锚点 04:00：窗口 04:00–09:00。06:00 的起点在窗口内生效；02:00 已随重置失效。
+        // 5h 周期、锚点 04:00：窗口 04:00–09:00。06:00 校准时刻在当前窗口内；02:00 已随重置失效。
         var window = ProviderQuotaWindowCalculator.GetWindow(inside, ProviderQuotaPeriodKind.FiveHours, now);
         Assert.Equal(Utc(2026, 9, 4, 4, 0), window.FromUtc);
         Assert.True(ProviderQuotaWindowCalculator.IsBaselineActive(inside, window, now));

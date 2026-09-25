@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "id": "fix-eight-baseline-tests",
+  "title": "Fix eight remaining baseline test failures",
+  "state": "VERIFIED",
+  "owner": null,
+  "paths": [
+    "src/LLMGateway.Core/Quota/ProviderQuotaCycleActivation.cs",
+    "tests/LLMGateway.Tests/ProviderQuotaCycleActivationTests.cs",
+    "tests/LLMGateway.Tests/CompositeModelCostTests.cs",
+    "tests/LLMGateway.Tests/CostCalculatorTests.cs",
+    "tests/LLMGateway.Tests/ProviderQuotaWindowCalculatorTests.cs",
+    "Directory.Build.props",
+    "src/LLMGateway.App/Package.appxmanifest",
+    "src/LLMGateway.App/app.manifest",
+    "CHANGELOG.md",
+    "HANDOFF.md",
+    "AGENTS.md",
+    ".vibe/tasks/fix-eight-baseline-tests.json"
+  ],
+  "baseSha": "7e0e4cdbb4ab2d4e2cccbc0a7369328874666c37",
+  "branch": "codex/fix-eight-baseline-tests",
+  "worktree": "E:\\07Code\\LLM gateway",
+  "createdAt": "2026-09-25T01:08:49.851Z",
+  "updatedAt": "2026-09-25T01:19:13.641Z",
+  "tests": [
+    {
+      "command": "pwsh -NoProfile -File eng/Validate-Project.ps1",
+      "exitCode": 0,
+      "at": "2026-09-25T01:18:15.552Z"
+    },
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1 -nodeReuse:false --filter \"FullyQualifiedName~CompositeModelCostTests|FullyQualifiedName~CostCalculatorTests|FullyQualifiedName~ProviderQuotaWindowCalculatorTests|FullyQualifiedName~ProviderQuotaCycleActivationTests\"",
+      "exitCode": 0,
+      "at": "2026-09-25T01:18:24.432Z"
+    },
+    {
+      "command": "dotnet test tests/LLMGateway.Tests -c Release --no-restore -m:1 -nodeReuse:false --filter \"FullyQualifiedName~CompositeModelCostTests|FullyQualifiedName~CostCalculatorTests|FullyQualifiedName~ProviderQuotaWindowCalculatorTests|FullyQualifiedName~ProviderQuotaCycleActivationTests\"",
+      "exitCode": 0,
+      "at": "2026-09-25T01:19:13.640Z"
+    }
+  ]
+}

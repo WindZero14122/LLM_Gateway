@@ -46,7 +46,9 @@ public sealed class CostCalculatorTests
         var cost = CostCalculator.Calculate(tokens, pricing);
 
         Assert.NotNull(cost);
-        Assert.Equal(0.01m + 0.09m, cost.CalculatedCost);
+        // 100K ordinary tokens at 1.00 CNY/million plus 900K cached tokens
+        // at 0.10 CNY/million.
+        Assert.Equal(0.10m + 0.09m, cost.CalculatedCost);
     }
 
     [Fact]
