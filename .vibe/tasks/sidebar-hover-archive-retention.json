@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "sidebar-hover-archive-retention",
   "title": "修复侧栏项目菜单悬停与归档七天自动清理",
-  "state": "VERIFIED",
+  "state": "CHECKPOINTED",
   "owner": null,
   "paths": [
     "src/LLMGateway.App/InspirationWindow.xaml",
@@ -23,12 +23,13 @@
   "branch": "codex/sidebar-hover-archive-retention",
   "worktree": "E:\\07Code\\LLM gateway",
   "createdAt": "2026-09-25T05:03:08.048Z",
-  "updatedAt": "2026-09-25T05:32:17.947Z",
+  "updatedAt": "2026-09-25T05:33:01.761Z",
   "tests": [
     {
       "command": "dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1",
       "exitCode": 0,
       "at": "2026-09-25T05:32:17.941Z"
     }
-  ]
+  ],
+  "headSha": "409a3e632789f383f970a52db149635697eac99f"
 }
