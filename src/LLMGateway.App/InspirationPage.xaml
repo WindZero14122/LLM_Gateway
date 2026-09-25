@@ -112,7 +112,7 @@
                           ItemTemplate="{StaticResource InspirationCardTemplate}" />
             </Grid>
 
-            <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="6" VerticalAlignment="Bottom">
+            <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="6" VerticalAlignment="Bottom">
                 <StackPanel Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
                     <ToggleSwitch x:Name="FooterAutoReviewSwitch" OnContent="" OffContent=""
                                   IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center"
@@ -125,11 +125,12 @@
                                   Width="42" MinWidth="42" FontSize="12" Margin="0" />
                     <TextBlock Text="置顶" FontSize="12" VerticalAlignment="Center" />
                 </StackPanel>
-                <Button x:Name="MergeButton" Grid.Column="2" Content="合并"
+                <Button x:Name="MergeButton" Grid.Column="3" Content="合并"
                         Click="MergeButton_Click" VerticalAlignment="Center"
                         Padding="5,3" MinWidth="0" MinHeight="28" FontSize="11"
+                        HorizontalAlignment="Right"
                         ToolTipService.ToolTip="选择至少两条灵感，再次点击生成合并提示词；无选择时再次点击退出选择" />
-                <Button x:Name="ArchiveButton" Grid.Column="3" Content="查看归档"
+                <Button x:Name="ArchiveButton" Grid.Column="4" Content="查看归档"
                         Click="ArchiveButton_Click" VerticalAlignment="Center"
                         Padding="6,3" MinWidth="0" MinHeight="28" FontSize="12"
                         HorizontalAlignment="Right" />

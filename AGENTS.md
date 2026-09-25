@@ -15,9 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.24.1，源码主线）
+## 当前状态（v0.24.2，源码主线）
 
-- 当前开发分支：`codex/inspiration-project-menu-navigation`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.24.1`。
+- 当前开发分支：`codex/sidebar-provider-card-polish`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.24.2`。
+- v0.24.2 将灵感列表底栏的“合并”移至右侧；项目名从侧边栏标签移至动态窗口标题“侧边栏-项目名”；供应商卡片名称加粗并移除 URL、测试并发/超时和启用状态文字，OAuth 卡片隐藏登录及账号管理按钮（详情页操作保留）。删除/移除两按钮仍调用同一删除处理器；无数据库迁移。
+- v0.24.2 Release 强制重编译 0 错误、3 条既有警告；受限环境全量测试 417/418（OAuth 回环监听权限），本机监听权限下 418/418。未启动桌面 UI 截图验收或触碰用户数据。
+- v0.24.2 安装器 `artifacts\LLMGateway-Setup-0.24.2.exe`：FileVersion `0.24.2.0`、75.9 MiB、SHA-256 `7C99C9B8726B23597B542B3B5AAA6ED7A985E628F2311B890FB8683DA238320B`；仅编译，不运行或安装。尚未推送到 GitHub。
 - v0.24.1 将项目菜单改由右侧导航按钮悬停触发，按钮在一级页显示三横线、二级页变为返回；主窗口入口移至项目菜单顶部。移除项目名标签上的菜单触发和编辑页独立返回按钮。新增 ISidebarPageNavigation 与 IProjectScopeAwarePage 供后续侧栏页面统一实现层级返回和项目作用域切换；无数据库迁移。
 - v0.24.1 Release 强制重编译 0 错误、3 条既有警告；全量测试受限环境 417/418（OAuth 回环监听权限），允许本机监听后 418/418。未启动 UI 或触碰用户数据。
 - v0.24.1 安装器 `artifacts\LLMGateway-Setup-0.24.1.exe`：FileVersion `0.24.1.0`、75.9 MiB、SHA-256 `3F3EA8E659A56FE4B83D758ED7218D34414F2FE17523C4DCC8ACE0BF4B729302`；只编译，未运行或安装。

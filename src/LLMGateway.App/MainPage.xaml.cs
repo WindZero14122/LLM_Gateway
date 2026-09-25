@@ -7688,25 +7688,11 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
         or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey;
     public Visibility ApiProviderVisibility => IsOAuth ? Visibility.Collapsed : Visibility.Visible;
-    public Visibility OAuthProviderVisibility => IsOAuth ? Visibility.Visible : Visibility.Collapsed;
     public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;
     public string Name => IsOAuth ? "GPT OAuth" : _source.Name;
-    public string EndpointText => _source.Kind == ProviderKind.CodexOAuth
-        ? "OpenAI 账号（Codex OAuth）"
-        : _source.BaseUrl;
-    public string DetailText => _source.Kind == ProviderKind.CodexOAuth
-        ? "OAuth 账号 · Responses 协议" + (_source.TimeoutSeconds is { } oauthTimeout ? $" · 超时 {oauthTimeout} 秒" : "")
-        : $"测试并发 {_source.TestConcurrency}" + (_source.TimeoutSeconds is { } timeout ? $" · 超时 {timeout} 秒" : "");
-    public string OAuthLoginButtonText => "登录 / 重新登录";
-    public bool OAuthLoginEnabled => _source.Enabled;
-    public string StateText => _source.Enabled ? "已启用" : "已停用";
-    public string ToggleText => _source.Enabled ? "停用" : "启用";
     public Brush CardBackground => _source.Enabled
         ? (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
         : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 92, 26, 26));
-    public Brush StateBrush => _source.Enabled
-        ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 96, 190, 120))
-        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 128, 128));
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
@@ -7714,11 +7700,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public void ApplyEnabled(bool enabled)
     {
         _source = _source with { Enabled = enabled };
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateBrush)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(OAuthLoginEnabled)));
     }
 }
 

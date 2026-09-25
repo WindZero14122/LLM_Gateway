@@ -41,7 +41,7 @@ public sealed partial class InspirationWindow : Window
         OnPageLevelChanged(_navigationPage.PageLevel);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(WindowTitleBar);
-        AppWindow.Title = "侧边栏";
+        UpdateProjectIdentity(null);
         var presenter = OverlappedPresenter.Create();
         presenter.IsResizable = true;
         presenter.IsAlwaysOnTop = false;
@@ -114,7 +114,7 @@ public sealed partial class InspirationWindow : Window
             if (selectedProject is null)
             {
                 await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.Local);
-                ProjectSelectorLabel.Text = "灵感 · 未绑定";
+                UpdateProjectIdentity(null);
             }
             else
             {
@@ -327,7 +327,7 @@ public sealed partial class InspirationWindow : Window
         HideProjectPicker();
         if (!await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.Local)) return;
         await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, InspirationWorkspace.Local);
-        ProjectSelectorLabel.Text = "灵感 · 未绑定";
+        UpdateProjectIdentity(null);
     }
 
     private async Task SelectProjectAsync(InspirationProject project)
@@ -341,7 +341,16 @@ public sealed partial class InspirationWindow : Window
 
     private void UpdateSelectedProjectLabel(InspirationProject project)
     {
-        ProjectSelectorLabel.Text = $"灵感 · {project.Name}";
+        UpdateProjectIdentity(project.Name);
+    }
+
+    private void UpdateProjectIdentity(string? projectName)
+    {
+        ProjectSelectorLabel.Text = "灵感";
+        var titleProjectName = string.IsNullOrWhiteSpace(projectName) ? "未绑定" : projectName.Trim();
+        var title = $"侧边栏-{titleProjectName}";
+        AppWindow.Title = title;
+        WindowTitleBar.Title = title;
     }
 
     private async void DeleteProjectButton_Click(object sender, RoutedEventArgs e)
@@ -375,7 +384,7 @@ public sealed partial class InspirationWindow : Window
             if (removesCurrentProject)
             {
                 await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, InspirationWorkspace.Local);
-                ProjectSelectorLabel.Text = "灵感 · 未绑定";
+                UpdateProjectIdentity(null);
             }
 
             var deletion = await _projectRepository.DeleteAndArchiveAsync(project.Id);
@@ -392,7 +401,7 @@ public sealed partial class InspirationWindow : Window
                 PageContent.Refresh();
 
             if (removesCurrentProject)
-                ProjectSelectorLabel.Text = "灵感 · 未绑定";
+                UpdateProjectIdentity(null);
 
             await RefreshProjectCardsAsync();
         }
