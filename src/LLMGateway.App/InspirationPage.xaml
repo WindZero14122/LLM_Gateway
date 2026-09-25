@@ -8,6 +8,8 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
     <Page.Resources>
+        <SolidColorBrush x:Key="InspirationSaveStateSavedBrush" Color="#FF3EB958" />
+        <SolidColorBrush x:Key="InspirationSaveStateUnsavedBrush" Color="#FFEDB820" />
         <Style x:Key="InspirationListItemStyle" TargetType="ListViewItem">
             <Setter Property="Padding" Value="0" />
             <Setter Property="Margin" Value="0,0,12,4" />
@@ -72,12 +74,18 @@
           VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
         <Grid x:Name="MainView" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="9"
               VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
-            <TextBox x:Name="ContentBox" Grid.Row="0"
-                     PlaceholderText="第一行作为标题，后续行作为正文；&#10;Ctrl+V 粘贴图片；Ctrl+S 保存"
-                     AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
-                     MinHeight="0" MaxHeight="220" MaxLength="20513"
-                     ScrollViewer.VerticalScrollBarVisibility="Auto"
-                     KeyDown="ContentBox_KeyDown" />
+            <Grid Grid.Row="0">
+                <TextBox x:Name="ContentBox"
+                         PlaceholderText="第一行作为标题，后续行作为正文；&#10;Ctrl+V 粘贴图片；Ctrl+S 保存"
+                         AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
+                         MinHeight="0" MaxHeight="220" MaxLength="20513"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         KeyDown="ContentBox_KeyDown" />
+                <Border Height="3" VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
+                        Margin="2,0,2,1" CornerRadius="0,0,3,3"
+                        Background="{StaticResource InspirationSaveStateSavedBrush}"
+                        IsHitTestVisible="False" />
+            </Grid>
 
             <Border x:Name="CreateImagePreviewArea" Grid.Row="1" Padding="6" CornerRadius="8"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
@@ -121,10 +129,17 @@
               RowSpacing="8" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
             <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Spacing="10">
-                    <TextBox x:Name="EditContentBox" AcceptsReturn="True" TextWrapping="Wrap"
-                             MinHeight="0" MaxHeight="420" MaxLength="20513" VerticalContentAlignment="Top"
-                             PlaceholderText="Ctrl+V 粘贴图片作为附件"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto" KeyDown="ContentBox_KeyDown" />
+                    <Grid>
+                        <TextBox x:Name="EditContentBox" AcceptsReturn="True" TextWrapping="Wrap"
+                                 MinHeight="0" MaxHeight="420" MaxLength="20513" VerticalContentAlignment="Top"
+                                 PlaceholderText="Ctrl+V 粘贴图片作为附件"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto" KeyDown="ContentBox_KeyDown" />
+                        <Border x:Name="EditContentStatusBar" Height="3"
+                                VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
+                                Margin="2,0,2,1" CornerRadius="0,0,3,3"
+                                Background="{StaticResource InspirationSaveStateSavedBrush}"
+                                IsHitTestVisible="False" />
+                    </Grid>
                     <Grid ColumnDefinitions="*">
                         <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                                       ZoomMode="Disabled">

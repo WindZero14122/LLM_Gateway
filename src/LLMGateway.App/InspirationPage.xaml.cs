@@ -84,7 +84,11 @@ public sealed partial class InspirationPage : Page
             if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > 0.5)
                 UpdateContentBoxHeight();
         };
-        EditContentBox.TextChanged += (_, _) => UpdateEditContentBoxHeight();
+        EditContentBox.TextChanged += (_, _) =>
+        {
+            UpdateEditContentBoxHeight();
+            UpdateEditSaveStateIndicator();
+        };
         EditContentBox.SizeChanged += (_, args) =>
         {
             if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > 0.5)
@@ -821,6 +825,12 @@ public sealed partial class InspirationPage : Page
                 return;
             }
 
+            // The content update has committed; reflect the saved text immediately even
+            // if the follow-up review reset or queue persistence reports an error.
+            _editingItem = updated;
+            _editingOriginalContent = InspirationContent.Compose(updated.Title, updated.Body);
+            EditContentBox.Text = _editingOriginalContent;
+
             // Editing an existing idea must not turn the global auto-review switch into
             // a sweep of old unreviewed cards. A changed idea is unreviewed until the user
             // explicitly asks for another review.
@@ -863,14 +873,9 @@ public sealed partial class InspirationPage : Page
             ContentDialog? dialog = null;
             var result = ContentDialogResult.None;
             var choices = new StackPanel { Spacing = 8 };
-            choices.Children.Add(new TextBlock
-            {
-                Text = "要保存修改后返回，还是放弃本次文字修改？",
-                TextWrapping = TextWrapping.Wrap
-            });
             choices.Children.Add(CreateUnsavedChoiceButton("保存并返回", ContentDialogResult.Primary));
-            choices.Children.Add(CreateUnsavedChoiceButton("放弃修改", ContentDialogResult.Secondary));
             choices.Children.Add(CreateUnsavedChoiceButton("继续编辑", ContentDialogResult.None));
+            choices.Children.Add(CreateUnsavedChoiceButton("放弃修改", ContentDialogResult.Secondary));
 
             Button CreateUnsavedChoiceButton(string text, ContentDialogResult choice)
             {
@@ -942,6 +947,17 @@ public sealed partial class InspirationPage : Page
     private void UpdateEditContentBoxHeight()
     {
         UpdateAutoGrowingTextBoxHeight(EditContentBox, _editContentMeasureBlock, 420);
+    }
+
+    private void UpdateEditSaveStateIndicator()
+    {
+        var hasUnsavedChanges = _editingId is not null &&
+            _editingOriginalContent is not null &&
+            !InspirationContent.IsEquivalent(EditContentBox.Text, _editingOriginalContent);
+        var resourceKey = hasUnsavedChanges
+            ? "InspirationSaveStateUnsavedBrush"
+            : "InspirationSaveStateSavedBrush";
+        EditContentStatusBar.Background = (Brush)Resources[resourceKey];
     }
 
     private static void UpdateAutoGrowingTextBoxHeight(TextBox textBox, TextBlock measureBlock, double fallbackMaximumHeight)
@@ -1697,6 +1713,7 @@ public sealed partial class InspirationPage : Page
         EditContentBox.Text = string.Empty;
         EditAttachmentPanel.Children.Clear();
         EditStatusText.Text = string.Empty;
+        UpdateEditSaveStateIndicator();
         EditView.Visibility = Visibility.Collapsed;
         EditorVisibilityChanged?.Invoke(false);
         MainView.Visibility = Visibility.Visible;

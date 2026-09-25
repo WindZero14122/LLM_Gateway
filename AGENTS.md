@@ -15,9 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.20.5，源码主线）
+## 当前状态（v0.20.6，源码主线）
 
-- 当前开发分支：`codex/sidebar-hover-archive-retention`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.20.5`。
+- 当前开发分支：`codex/sidebar-hover-archive-retention`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.20.6`。
+- v0.20.6 编辑页文字未保存时底部状态条为黄，未改动/保存成功为绿；新建输入框底条为绿。未保存确认框删除说明句并调整按钮顺序。项目菜单卡片扩展至与顶部按钮左右对齐，卡片内右侧以竖线隔出约两个汉字宽的删除区；双击确认文案缩短为“确认”。无数据库迁移。
+- v0.20.6 Release 强制重编译 0 错误、3 条既有警告；全量测试 372/372。安装器 `artifacts\LLMGateway-Setup-0.20.6.exe`，FileVersion `0.20.6.0`、75.9 MiB、SHA-256 `722F8BE8374914F737DB554236FB48BD2B47DBB47A6B9C1659A9417ECB1CE38C`；只编译，不运行或安装。未做桌面 UI 截图验收。
 - v0.20.5 使用不透明系统底色绘制项目菜单；活动/归档列表滚动条延至窗口内容区右缘，卡片保留滚动间隔。移除列表 InfoBar 提示卡片、创建图片暂存提示和卡片区域悬停说明；复制不做剪贴板格式回读/错误提示，点击后尽力复制并把活动条目标为在审；未保存修改对话框改为可换行的竖向操作布局。无数据库迁移。
 - v0.20.5 Release 强制重编译 0 错误、3 条既有警告；全量测试 372/372。安装器 `artifacts\LLMGateway-Setup-0.20.5.exe`，FileVersion `0.20.5.0`、75.9 MiB、SHA-256 `D10C5FAE0F07029FDFA9BF37809A7D6D6BBA6C67B1D2035BFC136CDDDA1AEF28`；只编译，不运行或安装。未做桌面 UI/剪贴板接收端验收。
 - v0.20.4 将侧栏标签行从 56 缩至 44 DIP，返回/打开主窗口按钮从 40 缩至 32 DIP，项目标签文字和间距同步收紧，主窗口图标改为房子；项目菜单统一使用卡片主题资源并自动填满标签右侧可用空间、随窗口缩放。无数据库迁移。

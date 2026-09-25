@@ -408,7 +408,7 @@ public sealed partial class InspirationWindow : Window
             timer.Stop();
         };
         _deleteConfirmations[projectId] = (startedAtUtc, button, timer);
-        button.Content = "再点删除";
+        button.Content = "确认";
         timer.Start();
     }
 
