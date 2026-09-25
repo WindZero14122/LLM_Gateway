@@ -2,6 +2,7 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Core.Inspirations;
 using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Dispatching;
@@ -20,10 +21,12 @@ public sealed partial class InspirationWindow : Window
     private const string SelectedProjectSettingKey = "Inspiration.SelectedProjectId";
     private SqliteGatewayConfigurationRepository? _settingsRepository;
     private SqliteInspirationProjectRepository? _projectRepository;
+    private readonly ISidebarPageNavigation _navigationPage;
+    private readonly IProjectScopeAwarePage _projectScopePage;
     private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
     private readonly Dictionary<string, (DateTime StartedAtUtc, Button Button, DispatcherQueueTimer Timer)> _deleteConfirmations = new(StringComparer.Ordinal);
     private DispatcherQueueTimer? _projectPickerCloseTimer;
-    private bool _pointerOverProjectSelector;
+    private bool _pointerOverProjectMenuButton;
     private bool _pointerOverProjectMenu;
     private bool _allowClose;
 
@@ -32,6 +35,10 @@ public sealed partial class InspirationWindow : Window
     public InspirationWindow()
     {
         InitializeComponent();
+        _navigationPage = PageContent;
+        _projectScopePage = PageContent;
+        _navigationPage.PageLevelChanged += OnPageLevelChanged;
+        OnPageLevelChanged(_navigationPage.PageLevel);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(WindowTitleBar);
         AppWindow.Title = "侧边栏";
@@ -42,15 +49,13 @@ public sealed partial class InspirationWindow : Window
         ApplyPreferredMinimumSize(presenter);
         PageContent.Loaded += (_, _) => ApplyPreferredMinimumSize(presenter);
         ContentHost.SizeChanged += (_, _) => UpdateProjectPickerLayout();
-        PageContent.EditorVisibilityChanged += isEditing =>
-            EditorBackButton.Visibility = isEditing ? Visibility.Visible : Visibility.Collapsed;
         _projectPickerCloseTimer = DispatcherQueue.CreateTimer();
         _projectPickerCloseTimer.Interval = TimeSpan.FromMilliseconds(300);
         _projectPickerCloseTimer.IsRepeating = false;
         _projectPickerCloseTimer.Tick += (_, _) =>
         {
             _projectPickerCloseTimer.Stop();
-            if (!_pointerOverProjectSelector && !_pointerOverProjectMenu && ProjectPickerPopup.Visibility == Visibility.Visible)
+            if (!_pointerOverProjectMenuButton && !_pointerOverProjectMenu && ProjectPickerPopup.Visibility == Visibility.Visible)
                 HideProjectPicker();
         };
         AppWindow.Resize(new SizeInt32(520, 760));
@@ -108,12 +113,12 @@ public sealed partial class InspirationWindow : Window
                 string.Equals(project.Id, selectedProjectId, StringComparison.Ordinal));
             if (selectedProject is null)
             {
-                await PageContent.SwitchWorkspaceAsync(InspirationWorkspace.Local);
+                await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.Local);
                 ProjectSelectorLabel.Text = "灵感 · 未绑定";
             }
             else
             {
-                await PageContent.SwitchWorkspaceAsync(InspirationWorkspace.ForProject(selectedProject.Id));
+                await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.ForProject(selectedProject.Id));
                 UpdateSelectedProjectLabel(selectedProject);
             }
 
@@ -169,8 +174,15 @@ public sealed partial class InspirationWindow : Window
         presenter.PreferredMinimumHeight = (int)Math.Ceiling(480 * scale);
     }
 
-    private async void ProjectSelectorButton_Click(object sender, RoutedEventArgs e)
+    private async void PageNavigationButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_navigationPage.PageLevel == SidebarPageLevel.Secondary)
+        {
+            HideProjectPicker();
+            await _navigationPage.NavigateToPrimaryPageAsync();
+            return;
+        }
+
         if (ProjectPickerPopup.Visibility == Visibility.Visible)
         {
             HideProjectPicker();
@@ -181,21 +193,27 @@ public sealed partial class InspirationWindow : Window
             ShowProjectPicker();
     }
 
-    private async void ProjectSelectorButton_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    private async void ProjectMenuButton_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
-        _pointerOverProjectSelector = true;
+        if (_navigationPage.PageLevel != SidebarPageLevel.Primary)
+        {
+            _pointerOverProjectMenuButton = false;
+            return;
+        }
+
+        _pointerOverProjectMenuButton = true;
         _projectPickerCloseTimer?.Stop();
         if (await RefreshProjectCardsAsync())
         {
             UpdateProjectPickerLayout();
-            if (_pointerOverProjectSelector)
+            if (_pointerOverProjectMenuButton && _navigationPage.PageLevel == SidebarPageLevel.Primary)
                 ShowProjectPicker();
         }
     }
 
-    private void ProjectSelectorButton_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    private void ProjectMenuButton_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
-        _pointerOverProjectSelector = false;
+        _pointerOverProjectMenuButton = false;
         ScheduleProjectPickerClose();
     }
 
@@ -213,7 +231,7 @@ public sealed partial class InspirationWindow : Window
 
     private void ScheduleProjectPickerClose()
     {
-        if (_pointerOverProjectSelector || _pointerOverProjectMenu || ProjectPickerPopup.Visibility != Visibility.Visible)
+        if (_pointerOverProjectMenuButton || _pointerOverProjectMenu || ProjectPickerPopup.Visibility != Visibility.Visible)
             return;
         _projectPickerCloseTimer?.Stop();
         _projectPickerCloseTimer?.Start();
@@ -228,7 +246,7 @@ public sealed partial class InspirationWindow : Window
     private void HideProjectPicker()
     {
         _projectPickerCloseTimer?.Stop();
-        _pointerOverProjectSelector = false;
+        _pointerOverProjectMenuButton = false;
         _pointerOverProjectMenu = false;
         ProjectPickerPopup.Visibility = Visibility.Collapsed;
     }
@@ -236,28 +254,26 @@ public sealed partial class InspirationWindow : Window
     private void UpdateProjectPickerLayout()
     {
         if (ContentHost.ActualWidth <= 0) return;
-        try
-        {
-            var selectorOrigin = ProjectSelectorButton.TransformToVisual(ContentHost)
-                .TransformPoint(new Windows.Foundation.Point(0, 0));
-            var left = Math.Clamp(selectorOrigin.X, 0, ContentHost.ActualWidth);
-            ProjectPickerBorder.Margin = new Thickness(left, 8, 8, 0);
-        }
-        catch
-        {
-            // Layout may not be ready yet; retry after the next size change or pointer entry.
-        }
+        // The menu is triggered by the trailing header button but remains full-width
+        // within the content area instead of being squeezed to that button's X position.
+        ProjectPickerBorder.Margin = new Thickness(8, 8, 8, 0);
     }
 
-    private void MainWindowButton_Click(object sender, RoutedEventArgs e)
+    private void OnPageLevelChanged(SidebarPageLevel pageLevel)
     {
+        var isPrimary = pageLevel == SidebarPageLevel.Primary;
+        PageNavigationIcon.Glyph = isPrimary ? "\uE700" : "\uE72B";
+        ToolTipService.SetToolTip(PageNavigationButton, isPrimary ? "打开项目菜单" : "返回一级页面");
+        AutomationProperties.SetName(PageNavigationButton, isPrimary ? "打开项目菜单" : "返回一级页面");
+        if (!isPrimary)
+            HideProjectPicker();
+    }
+
+    private void OpenMainWindowButton_Click(object sender, RoutedEventArgs e)
+    {
+        HideProjectPicker();
         if (Application.Current is App app)
             app.ShowMainWindow();
-    }
-
-    private async void EditorBackButton_Click(object sender, RoutedEventArgs e)
-    {
-        await PageContent.ReturnFromEditorAsync();
     }
 
     private async Task<bool> RefreshProjectCardsAsync()
@@ -309,7 +325,7 @@ public sealed partial class InspirationWindow : Window
     private async void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e)
     {
         HideProjectPicker();
-        if (!await PageContent.ShowWorkspacePageAsync(InspirationWorkspace.Local)) return;
+        if (!await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.Local)) return;
         await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, InspirationWorkspace.Local);
         ProjectSelectorLabel.Text = "灵感 · 未绑定";
     }
@@ -317,7 +333,7 @@ public sealed partial class InspirationWindow : Window
     private async Task SelectProjectAsync(InspirationProject project)
     {
         var workspaceId = InspirationWorkspace.ForProject(project.Id);
-        if (!await PageContent.SwitchWorkspaceAsync(workspaceId)) return;
+        if (!await _projectScopePage.SwitchProjectScopeAsync(workspaceId)) return;
         await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, project.Id);
         UpdateSelectedProjectLabel(project);
         HideProjectPicker();
@@ -350,11 +366,11 @@ public sealed partial class InspirationWindow : Window
         {
             var workspaceId = InspirationWorkspace.ForProject(project.Id);
             var removesCurrentProject = string.Equals(
-                PageContent.CurrentWorkspaceId,
+                _projectScopePage.CurrentProjectScopeId,
                 workspaceId,
                 StringComparison.Ordinal);
             if (removesCurrentProject &&
-                !await PageContent.SwitchWorkspaceAsync(InspirationWorkspace.Local))
+                !await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.Local))
                 return;
             if (removesCurrentProject)
             {

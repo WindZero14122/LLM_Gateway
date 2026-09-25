@@ -25,7 +25,7 @@ using Windows.System;
 
 namespace LLMGateway.App;
 
-public sealed partial class InspirationPage : Page
+public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IProjectScopeAwarePage
 {
     private IInspirationRepository? _repository;
     private IInspirationProjectRepository? _projectRepository;
@@ -80,9 +80,53 @@ public sealed partial class InspirationPage : Page
     private string _currentWorkspaceId = InspirationWorkspace.Local;
 
     public event Action<bool>? AlwaysOnTopChanged;
-    public event Action<bool>? EditorVisibilityChanged;
+    public event Action<SidebarPageLevel>? PageLevelChanged;
 
     public void SetAlwaysOnTop(bool value) => PinSwitch.IsOn = value;
+
+    public SidebarPageLevel PageLevel =>
+        EditView.Visibility == Visibility.Visible ||
+        ArchiveView.Visibility == Visibility.Visible ||
+        MergeView.Visibility == Visibility.Visible
+            ? SidebarPageLevel.Secondary
+            : SidebarPageLevel.Primary;
+
+    public string CurrentProjectScopeId => _currentWorkspaceId;
+
+    public Task<bool> SwitchProjectScopeAsync(string projectScopeId)
+        => SwitchWorkspaceAsync(projectScopeId);
+
+    public async Task NavigateToPrimaryPageAsync()
+    {
+        if (EditView.Visibility == Visibility.Visible)
+        {
+            await ReturnFromEditorAsync();
+            return;
+        }
+
+        if (ArchiveView.Visibility == Visibility.Visible)
+        {
+            _showArchived = false;
+            ArchiveView.Visibility = Visibility.Collapsed;
+            MainView.Visibility = Visibility.Visible;
+            NotifyPageLevelChanged();
+            await LoadItemsAsync();
+            return;
+        }
+
+        if (MergeView.Visibility == Visibility.Visible)
+        {
+            if (_mergeGenerationInFlight)
+                return;
+
+            MergeView.Visibility = Visibility.Collapsed;
+            MainView.Visibility = Visibility.Visible;
+            NotifyPageLevelChanged();
+        }
+    }
+
+    private void NotifyPageLevelChanged()
+        => PageLevelChanged?.Invoke(PageLevel);
 
     public InspirationPage()
     {
@@ -194,6 +238,7 @@ public sealed partial class InspirationPage : Page
         ArchiveView.Visibility = Visibility.Collapsed;
         EditView.Visibility = Visibility.Collapsed;
         MergeView.Visibility = Visibility.Collapsed;
+        NotifyPageLevelChanged();
         Refresh();
         return true;
     }
@@ -216,6 +261,7 @@ public sealed partial class InspirationPage : Page
         ArchiveView.Visibility = Visibility.Collapsed;
         EditView.Visibility = Visibility.Collapsed;
         MergeView.Visibility = Visibility.Collapsed;
+        NotifyPageLevelChanged();
         if (!workspaceChanged)
             Refresh();
         return true;
@@ -239,6 +285,7 @@ public sealed partial class InspirationPage : Page
         EditView.Visibility = Visibility.Collapsed;
         ArchiveView.Visibility = Visibility.Visible;
         MergeView.Visibility = Visibility.Collapsed;
+        NotifyPageLevelChanged();
         await LoadItemsAsync();
         return true;
     }
@@ -817,7 +864,7 @@ public sealed partial class InspirationPage : Page
         MainView.Visibility = Visibility.Collapsed;
         ArchiveView.Visibility = Visibility.Collapsed;
         EditView.Visibility = Visibility.Visible;
-        EditorVisibilityChanged?.Invoke(true);
+        NotifyPageLevelChanged();
         DispatcherQueue.TryEnqueue(UpdateEditContentBoxHeight);
         EditContentBox.Focus(FocusState.Programmatic);
         EditContentBox.SelectionStart = EditContentBox.Text.Length;
@@ -1702,6 +1749,7 @@ public sealed partial class InspirationPage : Page
         MainView.Visibility = Visibility.Collapsed;
         EditView.Visibility = Visibility.Collapsed;
         ArchiveView.Visibility = Visibility.Visible;
+        NotifyPageLevelChanged();
         await LoadItemsAsync();
     }
 
@@ -1710,6 +1758,7 @@ public sealed partial class InspirationPage : Page
         _showArchived = false;
         ArchiveView.Visibility = Visibility.Collapsed;
         MainView.Visibility = Visibility.Visible;
+        NotifyPageLevelChanged();
         await LoadItemsAsync();
     }
 
@@ -1761,6 +1810,7 @@ public sealed partial class InspirationPage : Page
         ArchiveView.Visibility = Visibility.Collapsed;
         EditView.Visibility = Visibility.Collapsed;
         MergeView.Visibility = Visibility.Visible;
+        NotifyPageLevelChanged();
         await GenerateMergePromptAsync(selectedCards.Select(static card => card.Item).ToArray());
     }
 
@@ -1774,6 +1824,7 @@ public sealed partial class InspirationPage : Page
         if (_mergeGenerationInFlight) return;
         MergeView.Visibility = Visibility.Collapsed;
         MainView.Visibility = Visibility.Visible;
+        NotifyPageLevelChanged();
     }
 
     private async Task GenerateMergePromptAsync(IReadOnlyCollection<InspirationItem>? selectedSnapshot = null)
@@ -1951,8 +2002,8 @@ public sealed partial class InspirationPage : Page
         EditStatusText.Text = string.Empty;
         UpdateEditSaveStateIndicator();
         EditView.Visibility = Visibility.Collapsed;
-        EditorVisibilityChanged?.Invoke(false);
         MainView.Visibility = Visibility.Visible;
+        NotifyPageLevelChanged();
     }
 
     private void ShowStatus(string message, InfoBarSeverity severity)
