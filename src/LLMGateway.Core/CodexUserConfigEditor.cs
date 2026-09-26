@@ -17,6 +17,15 @@ public static class CodexUserConfigEditor
     private const string ProviderHashPrefix = "# llm-gateway-provider-sha256: ";
     private const string ProviderSlot = "# llm-gateway-prior-root-slot: model_provider";
     private const string CatalogSlot = "# llm-gateway-prior-root-slot: model_catalog_json";
+    // First provider-block revision. It is still accepted so a configuration
+    // written by an earlier gateway build can always be restored.
+    private static readonly string[] LegacyProviderHashes =
+    [
+        "0C57474BA0C9A034BD42E24E7BD523E3A156497F7A4B049C19103CD9BF9B826D",
+    ];
+    private const string AuthCommand = "powershell.exe";
+    private const int AuthRefreshIntervalMilliseconds = 600_000;
+    private const int AuthTimeoutMilliseconds = 30_000;
     private static readonly Regex RootSetting = new(@"^\s*(?<key>model_provider|model_catalog_json|""model_provider""|""model_catalog_json""|'model_provider'|'model_catalog_json')\s*=", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex TableHeader = new(@"^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex GatewayTable = new(@"^\s*\[\s*model_providers\s*\.\s*(?:llm_gateway|""llm_gateway""|'llm_gateway')\s*(?:\.\s*auth)?\s*\]\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -183,8 +192,6 @@ public static class CodexUserConfigEditor
 
     private static List<string> RenderProviderBlock(int gatewayPort, string scriptPath)
     {
-        var command = "powershell.exe";
-        var arguments = new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath };
         var body = new List<string>
         {
             string.Empty,
@@ -193,11 +200,26 @@ public static class CodexUserConfigEditor
             "base_url = " + QuoteTomlString($"http://127.0.0.1:{gatewayPort}/v1"),
             "wire_api = \"responses\"",
             "[model_providers.llm_gateway.auth]",
-            "command = " + QuoteTomlString(command),
-            "args = [" + string.Join(", ", arguments.Select(QuoteTomlString)) + "]",
+            "command = " + QuoteTomlString(AuthCommand),
+            "args = [" + string.Join(", ", BuildAuthArguments(scriptPath).Select(QuoteTomlString)) + "]",
+            // The credential command must start a process, so keep the bearer
+            // token cached instead of re-running it for every request.
+            "refresh_interval_ms = " + AuthRefreshIntervalMilliseconds,
+            "timeout_ms = " + AuthTimeoutMilliseconds,
         };
         return [ProviderBegin, ProviderHashPrefix + HashLines(body), .. body, ProviderEnd];
     }
+
+    private static List<string> BuildAuthArguments(string scriptPath) =>
+    [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        scriptPath,
+    ];
 
     private static string ValidateRootBlock(IReadOnlyList<string> lines, Block block)
     {
@@ -230,9 +252,14 @@ public static class CodexUserConfigEditor
         var body = lines.Skip(block.Start + 2).Take(block.End - block.Start - 2).ToArray();
         if (body.Length < 2 || body[0].Length != 0 || !GatewayTable.IsMatch(body[1]) || !body.Any(static line => line.StartsWith("command =", StringComparison.Ordinal)))
             throw new InvalidOperationException("The managed Codex provider settings were externally edited.");
-        if (!CryptographicOperations.FixedTimeEquals(
-                Encoding.ASCII.GetBytes(hashLine[ProviderHashPrefix.Length..]),
-                Encoding.ASCII.GetBytes(HashLines(body))))
+        var recordedHash = hashLine[ProviderHashPrefix.Length..];
+        var matchesCurrentRevision = CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(recordedHash),
+            Encoding.ASCII.GetBytes(HashLines(body)));
+        // A block written by an earlier gateway build carries that revision's
+        // recorded hash. It is still intact, so restoring it stays safe.
+        var matchesLegacyRevision = LegacyProviderHashes.Contains(recordedHash, StringComparer.OrdinalIgnoreCase);
+        if (!matchesCurrentRevision && !matchesLegacyRevision)
             throw new InvalidOperationException("The managed Codex provider settings were externally edited.");
     }
 

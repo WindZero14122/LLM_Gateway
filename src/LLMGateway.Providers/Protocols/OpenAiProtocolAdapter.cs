@@ -192,6 +192,18 @@ public static class OpenAiProtocolAdapter
             output["tool_choice"] = ConvertResponsesToolChoiceToChat(toolChoice);
         }
 
+        // Same meaning on both wires, so a caller-supplied cache hint survives
+        // the protocol change instead of being dropped with the other extras.
+        if (root.TryGetProperty("prompt_cache_key", out var promptCacheKey))
+        {
+            if (promptCacheKey.ValueKind != JsonValueKind.String)
+            {
+                throw Unsupported("prompt_cache_key must be a string.", "prompt_cache_key");
+            }
+
+            output["prompt_cache_key"] = Clone(promptCacheKey);
+        }
+
         ValidateResponsesRequestUnsupported(root);
         return output.ToJsonString(JsonOptions);
     }
@@ -486,7 +498,7 @@ public static class OpenAiProtocolAdapter
                 var content = item.TryGetProperty("content", out var messageContent)
                     ? ConvertResponsesContentToChat(messageContent)
                     : throw Unsupported("A message input item requires content.", "input.content");
-                messages.Add(new JsonObject { ["role"] = role, ["content"] = content });
+                messages.Add(new JsonObject { ["role"] = MapResponsesRole(role), ["content"] = content });
                 break;
             case "function_call_output":
                 messages.Add(new JsonObject
@@ -521,6 +533,15 @@ public static class OpenAiProtocolAdapter
                 throw Unsupported($"Input item type '{type ?? "unknown"}' is not supported.", "input.type");
         }
     }
+
+    /// <summary>
+    /// Responses carries a developer role that most Chat Completions upstreams
+    /// reject outright. It is an instruction message in both protocols, so
+    /// mapping it to system keeps a replayed conversation usable after a model
+    /// switch instead of failing on the role name alone.
+    /// </summary>
+    private static string MapResponsesRole(string role) =>
+        string.Equals(role, "developer", StringComparison.OrdinalIgnoreCase) ? "system" : role;
 
     private static JsonNode ConvertResponsesContentToChat(JsonElement content)
     {
@@ -601,18 +622,55 @@ public static class OpenAiProtocolAdapter
         var result = new JsonArray();
         foreach (var tool in tools.EnumerateArray())
         {
-            if (tool.ValueKind != JsonValueKind.Object || !string.Equals(ReadString(tool, "type"), "function", StringComparison.OrdinalIgnoreCase))
+            if (tool.ValueKind != JsonValueKind.Object)
             {
-                throw Unsupported("Only function tools can be adapted.", "tools.type");
+                throw Unsupported("Each tool must be an object.", "tools.type");
             }
 
-            var function = new JsonObject { ["name"] = RequiredString(tool, "name") };
-            CopyOptional(tool, function, "description", "parameters", "strict");
-            result.Add(new JsonObject { ["type"] = "function", ["function"] = function });
+            var toolType = ReadString(tool, "type");
+            if (string.Equals(toolType, "function", StringComparison.OrdinalIgnoreCase))
+            {
+                var function = new JsonObject { ["name"] = RequiredString(tool, "name") };
+                CopyOptional(tool, function, "description", "parameters", "strict");
+                result.Add(new JsonObject { ["type"] = "function", ["function"] = function });
+                continue;
+            }
+
+            // Hosted Responses tools have no Chat Completions representation
+            // for a third-party upstream. A wrapper function would promise
+            // execution the gateway service cannot provide, so the declaration
+            // is omitted and the remaining function tools stay usable.
+            if (IsOmittableHostedTool(toolType))
+            {
+                continue;
+            }
+
+            throw Unsupported(
+                toolType is null
+                    ? "Every tool must declare a type."
+                    : $"The tool type '{toolType}' has no safe Chat Completions mapping yet.",
+                "tools.type");
         }
 
         return result;
     }
+
+    /// <summary>
+    /// Hosted tool families a third-party Chat Completions upstream can neither
+    /// run nor safely emulate: server-side search, and Codex's grouped
+    /// namespace declarations whose member functions are not callable through
+    /// the Responses wire format.
+    /// </summary>
+    private static bool IsOmittableHostedTool(string? toolType) =>
+        toolType is not null &&
+        (toolType.Equals("namespace", StringComparison.OrdinalIgnoreCase) ||
+         toolType.Equals("web_search", StringComparison.OrdinalIgnoreCase) ||
+         toolType.Equals("web_search_preview", StringComparison.OrdinalIgnoreCase) ||
+         toolType.Equals("code_interpreter", StringComparison.OrdinalIgnoreCase) ||
+         toolType.Equals("file_search", StringComparison.OrdinalIgnoreCase) ||
+         toolType.Equals("image_generation", StringComparison.OrdinalIgnoreCase) ||
+         toolType.Equals("computer_use_preview", StringComparison.OrdinalIgnoreCase) ||
+         toolType.Equals("mcp", StringComparison.OrdinalIgnoreCase));
 
     private static JsonNode ConvertResponsesToolChoiceToChat(JsonElement choice)
     {
@@ -662,8 +720,61 @@ public static class OpenAiProtocolAdapter
                 continue;
             }
 
+            // Codex always requests opaque reasoning items and sends its own
+            // client metadata. Neither carries content a Chat Completions
+            // upstream can accept or use.
+            if (property.Name == "include")
+            {
+                if (!IsIntentionallyDroppedInclude(property.Value))
+                {
+                    throw Unsupported("Only opaque-resumption include entries can be dropped safely.", "include");
+                }
+
+                continue;
+            }
+
+            if (property.Name == "client_metadata")
+            {
+                continue;
+            }
+
+            // prompt_cache_key has the same meaning upstream and is carried
+            // through below, so it must not be treated as unsupported here.
+            if (property.Name == "prompt_cache_key")
+            {
+                continue;
+            }
+
             throw Unsupported($"The Responses parameter '{property.Name}' has no safe Chat Completions mapping yet.", property.Name);
         }
+    }
+
+    /// <summary>
+    /// Recognises include entries that only ask for provider-opaque state which
+    /// is meaningless to a Chat Completions upstream: encrypted reasoning and
+    /// the cached-token usage detail the gateway already derives itself.
+    /// </summary>
+    private static bool IsIntentionallyDroppedInclude(JsonElement include)
+    {
+        if (include.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var entry in include.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            if (entry.GetString() is not ("reasoning.encrypted_content" or "message.input_image.image_url" or "message.output_text.logprobs"))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static JsonArray ConvertContent(JsonElement content, string role)

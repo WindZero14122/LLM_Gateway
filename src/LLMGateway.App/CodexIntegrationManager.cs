@@ -17,7 +17,11 @@ public sealed class CodexIntegrationManager
 
     private const string AuthScriptContents = """
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 try {
+    # Windows PowerShell 5.1 does not load System.Security by default, so
+    # ProtectedData must be resolved from that assembly before first use.
+    Add-Type -AssemblyName System.Security | Out-Null
     [System.Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     $envelopePath = Join-Path $PSScriptRoot 'api-key.dpapi'
     $envelope = [System.IO.File]::ReadAllText($envelopePath).Trim()

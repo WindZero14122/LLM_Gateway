@@ -2,9 +2,14 @@
 
 更新时间：2026-09-26
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.25.1**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.25.2**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.25.1 源码主线）
+## 当前交付状态（v0.25.2 源码主线）
+
+- v0.25.2 修复 Codex 接入第三方模型（同一 Codex provider / 同一会话内切换 GPT OAuth 与第三方上游）的三处阻塞缺陷：①凭据脚本 `get-api-key.ps1` 在 Windows PowerShell 5.1 下未加载 `System.Security`，`ProtectedData` 类型无法解析，DPAPI 解密必然失败并输出 `LLM Gateway credential retrieval failed.`（用户报错 `provider auth command 'powershell.exe' exited with status exit code: 1`）；②`auth` 区块缺少 `refresh_interval_ms`/`timeout_ms`，凭据命令按请求重复执行；③`/v1/responses` 的 Responses→Chat 适配把 Codex 的 `namespace`（multi_agent_v1）与 `web_search` 托管工具声明整次 422 拒绝。另修复跨上游续接时 Responses `developer` 角色被第三方上游 400 拒绝的问题（映射为 `system`）。
+- v0.25.2 的 `include` 处理：仅当取值全部属于上游不可表示的 `reasoning.encrypted_content` / `message.output_text.logprobs` / `message.input_image.image_url` 时丢弃，其他取值仍显式报错；`prompt_cache_key` 透传，`client_metadata` 丢弃。配置编辑器继续接受 0.25.1 及更早的 provider 管理区块哈希（白名单），恢复旧配置不会被拒。
+- v0.25.2 验证：适配器与配置编辑器定向测试覆盖新增行为；隔离副本全量 Release 测试 451/451；Release 编译 0 错误、3 条既有警告。真实端到端用独立数据目录的进程内网关（端口 8398/8399，**未触碰 8317 现有实例与真实 `%USERPROFILE%\.codex`**）配合 Codex CLI 0.156.1：抓取的真实 Codex 请求体 200、工具调用与工具结果回传 200、同会话 `previous_response_id` 跨上游切换 200，Codex CLI 实测 `gpt-6-luna` 与会话内切换 `DeepSeek/DeepSeek-V4.1-Flash` 均 200（网关记账上游分别为 `gpt-6-luna`、`deepseek-flash`）。未做桌面 UI 截图验收。
+- v0.25.2 生效方式：需在 Gateway 设置页再次点击“连接 Codex 并同步模型”以重写凭据脚本与 provider 管理区块，随后重启 Codex。安装器本轮未构建。
 
 - v0.25.1 修正 Codex Gateway 自定义 provider 认证格式：`auth.command` 使用单独的可执行文件字符串，参数写入 `auth.args`，不再与命令式认证并列写入 `requires_openai_auth`。兼容识别 0.25.0 的旧管理区块；在用户显式重新连接时替换为新格式，恢复操作仍可校验并清除旧格式。配置编辑器定向测试 14/14、全量 Release 测试 445/445；Release 强制重编译 0 错误、3 条既有警告。无数据库迁移。未读取或修改真实 Codex 用户配置；0.25.0 配置需在 Gateway 设置页显式重新连接后重启 Codex。
 - v0.25.1 管理安装器 `artifacts\LLMGateway-Setup-0.25.1.exe`：FileVersion `0.25.1.0`、76 MiB、SHA-256 `EFFAC86F6E63394AF16791E40F97CB966D62072489ECBDCCDA3C8ADAC96EF90E`；只编译，不运行或安装。

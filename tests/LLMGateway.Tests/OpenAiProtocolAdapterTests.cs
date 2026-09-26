@@ -300,4 +300,90 @@ public sealed class OpenAiProtocolAdapterTests
         Assert.Equal("lookup", functionCall.GetProperty("name").GetString());
         Assert.Equal(14, root.GetProperty("usage").GetProperty("total_tokens").GetInt32());
     }
+
+    [Fact]
+    public void Responses_request_keeps_function_tools_and_omits_hosted_codex_tool_declarations()
+    {
+        // Shape captured from Codex CLI 0.156.1 talking to a Gateway Responses
+        // provider: four function tools, one namespace group, and one hosted
+        // web_search declaration.
+        const string request = """
+            {
+              "model":"DeepSeek/DeepSeek-V4.1-Flash",
+              "input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}],
+              "tools":[
+                {"type":"function","name":"exec_command","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}},
+                {"type":"namespace","name":"multi_agent_v1","tools":[{"type":"function","name":"spawn_agent","parameters":{"type":"object"}}]},
+                {"type":"web_search","external_web_access":false}
+              ],
+              "tool_choice":"auto",
+              "include":["reasoning.encrypted_content"],
+              "prompt_cache_key":"cache-key-1",
+              "client_metadata":{"origin":"codex-cli"}
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "DeepSeek-V4.1-Flash"));
+        var root = document.RootElement;
+        var tools = root.GetProperty("tools").EnumerateArray().ToArray();
+        var tool = Assert.Single(tools);
+        Assert.Equal("exec_command", tool.GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("cache-key-1", root.GetProperty("prompt_cache_key").GetString());
+        Assert.False(root.TryGetProperty("include", out _));
+        Assert.False(root.TryGetProperty("client_metadata", out _));
+    }
+
+    [Fact]
+    public void Responses_request_still_rejects_include_entries_that_carry_content()
+    {
+        const string request = """
+            {
+              "model":"m",
+              "input":"hi",
+              "include":["message.output_text.logprobs","reasoning.encrypted_content","unexpected.entry"]
+            }
+            """;
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+
+        Assert.Equal("unsupported_protocol_parameter", exception.Code);
+        Assert.Equal("include", exception.Parameter);
+    }
+
+    [Fact]
+    public void Responses_request_rejects_an_unknown_tool_type_instead_of_dropping_it()
+    {
+        const string request = """
+            {"model":"m","input":"hi","tools":[{"type":"totally_new_tool"}]}
+            """;
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+
+        Assert.Equal("unsupported_protocol_parameter", exception.Code);
+        Assert.Equal("tools.type", exception.Parameter);
+    }
+
+    [Fact]
+    public void Responses_request_maps_the_developer_role_to_system_for_a_chat_upstream()
+    {
+        // Codex records replayed instruction items with the Responses
+        // "developer" role, which third-party Chat Completions upstreams reject
+        // with "developer is not one of ['system', 'assistant', 'user', ...]".
+        const string request = """
+            {
+              "model":"m",
+              "input":[
+                {"type":"message","role":"developer","content":[{"type":"input_text","text":"Be concise."}]},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}
+              ]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+        var messages = document.RootElement.GetProperty("messages").EnumerateArray().ToArray();
+        Assert.Equal(2, messages.Length);
+        Assert.Equal("system", messages[0].GetProperty("role").GetString());
+        Assert.Equal("Be concise.", messages[0].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("user", messages[1].GetProperty("role").GetString());
+    }
 }

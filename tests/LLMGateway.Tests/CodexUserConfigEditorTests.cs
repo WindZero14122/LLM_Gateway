@@ -67,6 +67,60 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
+    public void Apply_caches_the_credential_command_bearer_token()
+    {
+        var applied = CodexUserConfigEditor.Apply(string.Empty, "catalog.json", 8317, "auth.ps1");
+
+        var lines = applied.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        var authIndex = lines.IndexOf("[model_providers.llm_gateway.auth]");
+        Assert.True(authIndex >= 0);
+        // The credential command has to start a process; without a refresh
+        // interval Codex reruns it for every single request.
+        Assert.Equal("refresh_interval_ms = 600000", lines[authIndex + 3]);
+        Assert.Equal("timeout_ms = 30000", lines[authIndex + 4]);
+    }
+
+    [Fact]
+    public void Restore_accepts_a_provider_block_from_the_previous_gateway_revision()
+    {
+        // Exact body of the first shipped provider revision, which had no
+        // credential-cache fields and used the earlier command form.
+        const string legacyBody =
+            "\n[model_providers.llm_gateway]\n" +
+            "name = \"LLM Gateway\"\n" +
+            "base_url = \"http://127.0.0.1:8317/v1\"\n" +
+            "wire_api = \"responses\"\n" +
+            "[model_providers.llm_gateway.auth]\n" +
+            "command = \"powershell.exe\"\n" +
+            "args = [\"-NoLogo\", \"-NoProfile\", \"-NonInteractive\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"C:\\\\Users\\\\Ada\\\\.codex\\\\get-api-key.ps1\"]";
+        const string legacyHash = "0C57474BA0C9A034BD42E24E7BD523E3A156497F7A4B049C19103CD9BF9B826D";
+
+        var applied = CodexUserConfigEditor.Apply("# keep\nmodel_provider = \"openai\"\n[features]\nx = true\n", "catalog.json", 8317, "auth.ps1");
+        var lines = applied.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        var begin = lines.IndexOf("# BEGIN LLM Gateway Codex provider v1");
+        var end = lines.IndexOf("# END LLM Gateway Codex provider v1");
+        Assert.True(begin >= 0 && end > begin);
+
+        var legacyLines = lines.Take(begin + 1)
+            .Append("# llm-gateway-provider-sha256: " + legacyHash)
+            .Concat(legacyBody.Split('\n'))
+            .Append("# END LLM Gateway Codex provider v1")
+            .Concat(lines.Skip(end + 1))
+            .ToList();
+        var legacy = string.Join("\n", legacyLines);
+
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(legacy));
+        var restored = CodexUserConfigEditor.Restore(legacy);
+        Assert.Contains("model_provider = \"openai\"", restored);
+        Assert.DoesNotContain("BEGIN LLM Gateway", restored);
+
+        // Any other recorded hash still means the block was edited by hand.
+        var tampered = legacy.Replace(legacyHash, new string('A', 64), StringComparison.Ordinal);
+        Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(tampered));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Restore(tampered));
+    }
+
+    [Fact]
     public void Apply_is_idempotent_for_same_inputs()
     {
         var once = CodexUserConfigEditor.Apply("# keep\n[features]\nx = true\n", @"C:\Users\Ada\.codex\models.json", 8317, @"C:\Users\Ada\.codex\auth.ps1");

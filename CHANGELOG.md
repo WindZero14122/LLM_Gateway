@@ -2,6 +2,24 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.25.2（修复 Codex 第三方模型凭据与工具适配）
+
+### 变更
+
+- 修复 Codex 调用第三方模型时报 `provider auth command 'powershell.exe' exited with status exit code: 1: LLM Gateway credential retrieval failed.`：`get-api-key.ps1` 在 Windows PowerShell 5.1 下未预加载 `System.Security` 程序集，`[System.Security.Cryptography.ProtectedData]` 类型无法解析，DPAPI 解密在读取密钥前即失败。脚本现先 `Add-Type -AssemblyName System.Security` 并静默进度输出；真实复现与修复后均验证退出码 0、输出 52 字符 `sk-loc…` 密钥。
+- `[model_providers.llm_gateway.auth]` 新增 `refresh_interval_ms = 600000` 与 `timeout_ms = 30000`：凭据命令需要启动进程，Codex 默认按请求重复执行；缓存后由 Codex 侧复用 bearer 令牌。仍兼容 0.25.1 及更早写入的 provider 管理区块（旧区块哈希白名单），恢复操作不会因旧格式被拒。
+- `/v1/responses` 的 Responses→Chat Completions 适配不再拒绝 Codex 的托管工具声明。Codex CLI 0.156.1 会发送 `{"type":"namespace","name":"multi_agent_v1",…}` 与 `{"type":"web_search",…}`，旧实现直接以 422 `Only function tools can be adapted.` 拒绝整次请求，导致第三方模型完全不可用。现在 function 工具照常转换，无法由第三方上游执行的托管工具族（namespace/web_search/code_interpreter/file_search/image_generation/computer_use_preview/mcp）按声明省略，未知类型仍显式报错。
+- 跨上游续接修复 `developer is not one of ['system', 'assistant', 'user', 'tool', 'function']`：重放的 Responses 指令项使用 `developer` 角色，现映射为 `system`，同会话从 GPT OAuth 切到第三方模型不再因角色名被上游 400 拒绝。
+- `include` 中仅含上游不可表示的 `reasoning.encrypted_content` / `message.output_text.logprobs` / `message.input_image.image_url` 时按无内容语义丢弃；其他取值仍拒绝。`prompt_cache_key` 原样保留并透传，`client_metadata` 丢弃。
+- 版本升至 `0.25.2`；无数据库迁移。
+
+### 验证
+
+- 适配器定向测试覆盖托管工具省略、`include` 丢弃与拒绝、未知工具类型拒绝、`developer`→`system` 映射；配置编辑器测试覆盖凭据缓存字段与旧 provider 区块哈希兼容。全量 Release 测试 451/451。
+- 真实端到端（独立数据目录的进程内网关 + Codex CLI 0.156.1，未触碰 8317 现有实例与真实 Codex profile）：抓取的真实 Codex 请求体 200；工具调用轮次返回 `function_call`；工具结果回传 200；同会话 `previous_response_id` 跨上游切换（GPT OAuth → 第三方）200。Codex CLI 实测 `gpt-6-luna`（GPT OAuth 上游）与会话内切换至 `DeepSeek/DeepSeek-V4.1-Flash` 均 200，网关记账上游分别为 `gpt-6-luna` 与 `deepseek-flash`。
+- 旧实例（未含本修复）对同一 Codex 请求返回 422 `Only function tools can be adapted.`，与本修复后的 200 形成前后对照。
+- 升级方式：需在 Gateway 设置页再次点击“连接 Codex 并同步模型”，以重写凭据脚本与 provider 管理区块，然后重启 Codex。
+
 ## 0.25.1（修正 Codex Gateway provider 认证配置）
 
 ### 变更
