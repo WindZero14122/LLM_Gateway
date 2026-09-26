@@ -351,6 +351,63 @@ public sealed class OpenAiProtocolAdapterTests
     }
 
     [Fact]
+    public void Responses_request_maps_the_usage_stream_hint_codex_sends()
+    {
+        // The Codex desktop client adds stream_options to its Responses body;
+        // treating it as unmappable rejected every third-party request with 422.
+        const string request = """
+            {
+              "model":"m",
+              "input":"hi",
+              "stream":true,
+              "stream_options":{"include_usage":true}
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("stream").GetBoolean());
+        Assert.True(root.GetProperty("stream_options").GetProperty("include_usage").GetBoolean());
+    }
+
+    [Fact]
+    public void Responses_request_omits_the_usage_stream_hint_when_it_is_disabled()
+    {
+        const string request = """
+            {"model":"m","input":"hi","stream":true,"stream_options":{"include_usage":false}}
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+        var root = document.RootElement;
+        Assert.False(root.TryGetProperty("stream_options", out _));
+    }
+
+    [Fact]
+    public void Responses_request_ignores_unknown_keys_inside_stream_options()
+    {
+        const string request = """
+            {"model":"m","input":"hi","stream":true,"stream_options":{"include_usage":true,"future_hint":7}}
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("stream_options").GetProperty("include_usage").GetBoolean());
+        Assert.False(root.GetProperty("stream_options").TryGetProperty("future_hint", out _));
+    }
+
+    [Fact]
+    public void Responses_request_rejects_a_non_boolean_usage_stream_hint()
+    {
+        const string request = """
+            {"model":"m","input":"hi","stream_options":{"include_usage":"yes"}}
+            """;
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+
+        Assert.Equal("stream_options.include_usage", exception.Parameter);
+    }
+
+    [Fact]
     public void Responses_request_rejects_an_unknown_tool_type_instead_of_dropping_it()
     {
         const string request = """

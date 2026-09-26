@@ -192,6 +192,18 @@ public static class OpenAiProtocolAdapter
             output["tool_choice"] = ConvertResponsesToolChoiceToChat(toolChoice);
         }
 
+        // Codex's desktop client asks for usage in the stream. That is a
+        // response-shaping hint with the same spelling on both wires, so it is
+        // carried over instead of failing the whole request.
+        if (root.TryGetProperty("stream_options", out var streamOptions))
+        {
+            var converted = ConvertResponsesStreamOptionsToChat(streamOptions);
+            if (converted is not null)
+            {
+                output["stream_options"] = converted;
+            }
+        }
+
         // Same meaning on both wires, so a caller-supplied cache hint survives
         // the protocol change instead of being dropped with the other extras.
         if (root.TryGetProperty("prompt_cache_key", out var promptCacheKey))
@@ -745,8 +757,52 @@ public static class OpenAiProtocolAdapter
                 continue;
             }
 
+            // stream_options only asks for optional response metadata; it is
+            // mapped below and never changes what the model is asked to do.
+            if (property.Name == "stream_options")
+            {
+                if (property.Value.ValueKind != JsonValueKind.Object)
+                {
+                    throw Unsupported("stream_options must be an object.", "stream_options");
+                }
+
+                if (property.Value.TryGetProperty("include_usage", out var includeUsage) &&
+                    includeUsage.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    throw Unsupported("stream_options.include_usage must be a boolean.", "stream_options.include_usage");
+                }
+
+                continue;
+            }
+
             throw Unsupported($"The Responses parameter '{property.Name}' has no safe Chat Completions mapping yet.", property.Name);
         }
+    }
+
+    /// <summary>
+    /// Maps the Responses stream_options hint to its Chat Completions form.
+    /// Unrecognised keys are ignored: they can only request response metadata the
+    /// gateway does not forward, and treating them as fatal would block every
+    /// request from a client that adds one.
+    /// </summary>
+    private static JsonObject? ConvertResponsesStreamOptionsToChat(JsonElement streamOptions)
+    {
+        if (streamOptions.ValueKind != JsonValueKind.Object)
+        {
+            throw Unsupported("stream_options must be an object.", "stream_options");
+        }
+
+        if (!streamOptions.TryGetProperty("include_usage", out var includeUsage))
+        {
+            return null;
+        }
+
+        return includeUsage.ValueKind switch
+        {
+            JsonValueKind.True => new JsonObject { ["include_usage"] = true },
+            JsonValueKind.False => null,
+            _ => throw Unsupported("stream_options.include_usage must be a boolean.", "stream_options.include_usage")
+        };
     }
 
     /// <summary>

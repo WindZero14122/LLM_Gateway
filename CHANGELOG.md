@@ -2,6 +2,20 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.26.1（修复 Codex 桌面端第三方模型 422 与第一方重连阶梯）
+
+### 变更
+
+- **修复第三方模型每次请求 422**：Codex 桌面端会在 Responses 请求体里带 `stream_options`，而适配器把它当作"无安全映射"参数整次拒绝，报 `The Responses parameter 'stream_options' has no safe Chat Completions mapping yet.`。`codex exec` 不发该字段，所以此前抓包未暴露。现在 `stream_options.include_usage` 按同义映射为上游 Chat Completions 的 `stream_options`（`false` 时省略），嵌套未知键忽略（它们只可能请求网关不转发的响应元数据，视为致命会再次阻断所有请求），非布尔值仍显式报错。
+- **修复第一方模型"重连 5 次才成功"**：Codex 客户端会先用 `GET /v1/responses` 做 Responses WebSocket 升级探测；网关原本由 Kestrel 对只映射 POST 的路由回 405，客户端因此跑完整个重试阶梯（约 5 次 WebSocket 重连）才回退 HTTPS。`/v1/responses` 现在显式处理 GET 升级请求并以 **426 Upgrade Required + `Sec-WebSocket-Version: 13`** 应答（实测客户端首次即干净回退，WebSocket 尝试从 5 次以上降到 1 次，日志不再出现 `Reconnecting... n/5`）。非升级的 GET 仍返回 405 `method_not_allowed`。
+- 版本升至 `0.26.1`；无数据库迁移。
+
+### 验证
+
+- 全量 Release 测试 479/479（新增 4 项 `stream_options` 映射用例）。
+- 隔离网关（进程内实例 + 独立数据目录，**未触碰 8317 现有实例与真实 `~/.codex`**）实测：带 `stream_options` + `Content-Encoding: zstd` + ChatGPT 令牌的请求返回 200，网关记账上游为 `deepseek-flash`；Codex CLI 第三方模型整轮 `turn.completed`，WebSocket 升级探测 1 次（426/`sec-version=13`）后直接走 HTTPS。
+- 生效方式：替换网关程序后无需再次点击"连接 Codex"（本次仅改服务端与适配器行为），重启 Codex 即可。
+
 ## 0.26.0（Codex 集成改为保留 ChatGPT 登录的 openai_base_url 方案）
 
 ### 变更

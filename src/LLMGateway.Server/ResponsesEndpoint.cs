@@ -40,7 +40,39 @@ public static class ResponsesEndpoint
     public static IEndpointRouteBuilder MapResponsesEndpoint(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost("/v1/responses", HandleAsync);
+        // A local Codex client probes its Responses WebSocket transport with a
+        // GET upgrade first. Kestrel's own "method not allowed" answer for a
+        // POST-only route is 405, which makes the client run its whole retry
+        // ladder before falling back; 426 with the WebSocket version header
+        // makes it fall back on the first try.
+        endpoints.MapGet("/v1/responses", RejectWebSocketUpgradeAsync);
         return endpoints;
+    }
+
+    private static async Task RejectWebSocketUpgradeAsync(HttpContext context)
+    {
+        // Checked by hand: Kestrel does not surface the WebSocket feature for a
+        // route that was never mapped with WebSocket support, so
+        // IsWebSocketRequest stays false here.
+        var connection = context.Request.Headers.Connection.ToString();
+        var upgrade = context.Request.Headers.Upgrade.ToString();
+        var isUpgradeRequest =
+            connection.Contains("upgrade", StringComparison.OrdinalIgnoreCase) &&
+            upgrade.Contains("websocket", StringComparison.OrdinalIgnoreCase);
+
+        if (!isUpgradeRequest)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status405MethodNotAllowed,
+                "The Responses endpoint accepts POST requests only.", "method_not_allowed").ConfigureAwait(false);
+            return;
+        }
+
+        context.Response.StatusCode = StatusCodes.Status426UpgradeRequired;
+        context.Response.Headers["Sec-WebSocket-Version"] = "13";
+        context.Response.ContentType = "text/plain; charset=utf-8";
+        await context.Response.WriteAsync(
+            "This gateway does not serve the Responses WebSocket transport; use HTTPS.",
+            context.RequestAborted).ConfigureAwait(false);
     }
 
     private static async Task HandleAsync(
