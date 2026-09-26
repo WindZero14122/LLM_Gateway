@@ -20,6 +20,7 @@
 - 真实端到端（进程内网关 + 独立数据目录 + Codex CLI 0.156.1，**未触碰 8317 现有实例与真实 `~/.codex` 配置**）：`model_provider = "openai"` + `openai_base_url` 指向网关时，`codex login status` 报 `Logged in using ChatGPT`；抓包确认请求带 1756 字符 ChatGPT JWT 与 `chatgpt-account-id`，`Content-Encoding: zstd`。修复后 `gpt-6-luna`（GPT OAuth 上游）与会话内切换 `DeepSeek/DeepSeek-V4.1-Flash`（第三方上游）均 200，网关记账上游分别为 `gpt-6-luna`、`deepseek-flash`；使用同一 captured 真实载荷的探针回归覆盖工具调用、工具结果回传与跨上游续接，全部通过。
 - 已知限制：Codex 会先尝试 `ws://` WebSocket 传输（网关返回 405），随后自动回退到 HTTPS，每次会话可见数条 WebSocket 回退告警，不影响功能。
 - 升级方式：安装后需在 Gateway 设置页再次点击“连接 Codex 并同步模型”（会重写根配置区块、移除旧的 provider 区块并开启令牌鉴权），然后重启 Codex。
+- 管理安装器 `artifacts/LLMGateway-Setup-0.26.0.exe`：FileVersion `0.26.0.0`、76.5 MiB、SHA-256 `04372BE534BF5CE36CFBE6B8539C91086294D6FD305245DCB6A68D5399828B82`；`eng/Validate-Project.ps1` 发布门禁通过；只编译与校验，未运行或安装。为支持 zstd 请求体新增纯托管依赖 `ZstdSharp.Port 0.8.7`。
 
 ## 0.25.2（修复 Codex 第三方模型凭据与工具适配）
 
