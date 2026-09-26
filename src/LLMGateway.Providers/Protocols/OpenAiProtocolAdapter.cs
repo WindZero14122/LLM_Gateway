@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using LLMGateway.Core;
 
 namespace LLMGateway.Providers.Protocols;
 
@@ -161,6 +162,20 @@ public static class OpenAiProtocolAdapter
 
                     if (IsDroppableReplayItem(itemType))
                     {
+                        continue;
+                    }
+
+                    if (IsCompactionItemType(itemType))
+                    {
+                        // A compaction item is not replayable state to discard:
+                        // it is the compacted history itself. The Gateway decodes
+                        // its own summary envelope into text so the routed model
+                        // really receives the earlier context.
+                        messages.Add(new JsonObject
+                        {
+                            ["role"] = "user",
+                            ["content"] = CodexCompactionText.ToReplayText(ReadString(item, "encrypted_content")),
+                        });
                         continue;
                     }
 
@@ -604,10 +619,11 @@ public static class OpenAiProtocolAdapter
     /// </summary>
     private static bool IsDroppableReplayItem(string? type) =>
         type is not null &&
-        (type.Equals("compaction", StringComparison.OrdinalIgnoreCase) ||
-         type.Equals("reasoning", StringComparison.OrdinalIgnoreCase) ||
+        (type.Equals("reasoning", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("item_reference", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsCompactionItemType(string? type) => CodexCompactionText.IsCompactionItemType(type);
 
     /// <summary>
     /// Responses carries a developer role that most Chat Completions upstreams

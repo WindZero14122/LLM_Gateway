@@ -2,6 +2,25 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.27.0（第三方模型的压缩由网关自行完成）
+
+### 变更
+
+- **第三方模型现在可以压缩会话**。此前该功能不可用：Codex 按 provider 名字（内置 `openai`）判断"支持远程压缩"，因此对每个被路由的模型都会发一个远程压缩回合（input 末尾为 `{"type":"compaction_trigger"}`，turn metadata 为 `request_kind: "compaction"`），并要求流里**恰好一个** `{"type":"compaction","encrypted_content":...}` 输出项，否则整轮失败。第三方模型无法产出 OpenAI 的加密块，网关此前直接 422。现在按 OpenCodex 的思路由网关自行充当摘要器：
+  - 检测压缩回合后，丢掉触发器、去掉工具/工具选择/结构化输出等控制项、追加 codex-rs 原文的压缩提示词（`core/templates/compact/prompt.md`），并以非流式方式收集整段回答；
+  - 把回答包进网关自有信封 `lgw1:` + base64（**不是加密**，只是与 OpenAI 密文区分；前缀刻意与 OpenCodex 的 `ocx1:` 不同，避免互相误读），合成为唯一的压缩输出项；流式回合会以 `response.created` → `output_item.done` → `response.completed` 的紧凑事件序列回给客户端；
+  - 后续回合客户端会把该压缩项原样回传，网关解码信封并把摘要**以用户消息形式**注入（前缀沿用 codex-rs 的 `summary_prefix.md`），第三方模型因此真正读到压缩后的历史；无法解码的 OpenAI 原生密文退化为一句"历史已压缩但本模型无法读取"的说明，而不是静默丢弃。
+- **usage 字段按 Codex 契约补齐**：Codex 的响应解析器要求 `response.completed` 的 usage 同时含 `input_tokens`/`output_tokens`/`total_tokens`，上游只报部分字段会整轮失败；网关做 Chat→Responses 名称翻译，缺失项补 0（宁可少报也不失败）。
+- **重放缓存不再拒绝尾部控制项**：`compaction_trigger` 与 `additional_tools` 属于请求级标记而非会话内容，此前会让压缩回合在进入路由前就被 422 拒绝。
+- 新增版本升至 `0.27.0`；无数据库迁移、无配置格式变更。
+
+### 验证
+
+- 全量 Release 测试 496/496（新增 `CodexCompactionTests` 覆盖：压缩回合识别、摘要器请求改写、信封往返、合成项恰好一个、usage 翻译与补 0、重放解码注入、空摘要拒绝）。
+- 真实链路：Codex CLI 触发自动压缩后 `turn.completed`，会话文件里恰好 1 个压缩项且带 `lgw1:` 信封；下一轮恢复 `turn.completed`。
+- 上游抓包（本机替身上游记录网关实际发出的请求体）确认：压缩项在**直接请求**中也会被翻译成用户消息，摘要文本连同 codex-rs 的 summary_prefix 出现在发给路由模型的 messages 里，且 `lgw1:` 信封不会泄漏给上游。这条用例同时锁死了本次修复的一个真实缺陷——压缩项一度被当作"可丢弃状态"丢掉，路由模型因此静默失去压缩历史。
+- 生效方式：替换网关程序并重启 Codex 即可，无需再次点击“连接 Codex”。
+
 ## 0.26.2（修复压缩会话与 Code-mode 历史无法切第三方模型）
 
 ### 变更

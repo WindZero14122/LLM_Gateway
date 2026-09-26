@@ -222,6 +222,9 @@ public static class ResponsesEndpoint
             ? UpstreamProtocol.ChatCompletions
             : providerModel.ProtocolOverride ?? provider.Protocol;
         var upstreamModelId = directMapping.ResolveModelId(providerModel);
+        // A remote compaction turn needs the Gateway's own synthetic item, so it
+        // is prepared against a summarizer request and its answer is rewritten.
+        var isCompactionTurn = upstreamProtocol == UpstreamProtocol.ChatCompletions && CodexCompaction.IsCompactionTurn(rawJson);
         // A provider/model record ID can survive endpoint or protocol edits.
         // Include the effective upstream identity so a response ID from the
         // old route is replayed instead of being sent to a different endpoint.
@@ -258,6 +261,20 @@ public static class ResponsesEndpoint
         }
 
         var upstreamJson = ReplaceModelId(preparedJson, upstreamModelId);
+        MemoryStream? compactionBuffer = null;
+        Stream? originalResponseBody = null;
+        var compactionUpstreamStreaming = requestWasStreaming;
+        if (isCompactionTurn)
+        {
+            upstreamJson = CodexCompaction.PrepareUpstreamRequest(upstreamJson);
+            // The summarizer answer is collected in full so it can be rewritten
+            // as the single compaction item Codex requires.
+            compactionUpstreamStreaming = false;
+            originalResponseBody = context.Response.Body;
+            compactionBuffer = new MemoryStream();
+            context.Response.Body = compactionBuffer;
+        }
+
         var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
         CancellationTokenSource? providerTimeout = null;
         var upstreamCancellationToken = context.RequestAborted;
@@ -266,6 +283,19 @@ public static class ResponsesEndpoint
             providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
             providerTimeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             upstreamCancellationToken = providerTimeout.Token;
+        }
+
+        void RestoreCompactionBuffer()
+        {
+            // A compaction turn buffers the summarizer answer; every error path
+            // has to put the real response stream back before writing anything.
+            if (originalResponseBody is null)
+            {
+                return;
+            }
+
+            context.Response.Body = originalResponseBody;
+            originalResponseBody = null;
         }
 
         try
@@ -279,11 +309,14 @@ public static class ResponsesEndpoint
                 var adapted = await responsesChatCompletionsAdapter.ExecuteAsync(
                     context,
                     provider,
-                    preparedJson,
+                    // A compaction turn must hand the adapter the prepared
+                    // summarizer request, not the client's original body,
+                    // which still carries the compaction trigger item.
+                    isCompactionTurn ? upstreamJson : preparedJson,
                     modelId,
                     providerModel.ModelId,
                     apiKey,
-                    requestWasStreaming,
+                    compactionUpstreamStreaming,
                     upstreamCancellationToken).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
@@ -291,6 +324,56 @@ public static class ResponsesEndpoint
             else
             {
                 await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture).ConfigureAwait(false);
+            }
+
+            if (isCompactionTurn && compactionBuffer is not null && originalResponseBody is not null)
+            {
+                // The client never sees the summarizer answer itself, only the
+                // single compaction item Codex stores and replays later.
+                CodexCompactionRelay.ReplayPayload? compactPayload = null;
+                var compactionError = "The upstream model returned no compaction summary.";
+                if (context.Response.StatusCode is >= 200 and < 300)
+                {
+                    _ = CodexCompactionRelay.TryBuild(
+                        usageCapture.ResponsePayload ?? Encoding.UTF8.GetString(compactionBuffer.ToArray()),
+                        upstreamStreaming: false,
+                        downstreamStreaming: requestWasStreaming,
+                        publicModelId: modelId,
+                        out compactPayload,
+                        out compactionError);
+                }
+
+                try
+                {
+                    compactionBuffer.Dispose();
+                }
+                catch (Exception)
+                {
+                    // Disposing a MemoryStream cannot fail; never mask the turn result.
+                }
+
+                compactionBuffer = null;
+                context.Response.Body = originalResponseBody;
+                originalResponseBody = null;
+                if (compactPayload is null)
+                {
+                    await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                        compactionError, "compaction_summary_unavailable").ConfigureAwait(false);
+                    return;
+                }
+
+                usageCapture.ResponsePayload = compactPayload.ResponsePayload;
+                if (requestWasStreaming)
+                {
+                    context.Response.ContentType = "text/event-stream";
+                    context.Response.Headers.CacheControl = "no-cache";
+                }
+                else
+                {
+                    context.Response.ContentType = "application/json";
+                }
+
+                await context.Response.WriteAsync(compactPayload.ResponsePayload, context.RequestAborted).ConfigureAwait(false);
             }
 
             if (context.Response.StatusCode is >= 200 and < 300 && usageCapture.ResponsePayload is { } responsePayload)
@@ -304,6 +387,7 @@ public static class ResponsesEndpoint
         }
         catch (OperationCanceledException) when (providerTimeout?.IsCancellationRequested == true)
         {
+            RestoreCompactionBuffer();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout,
@@ -312,6 +396,7 @@ public static class ResponsesEndpoint
         }
         catch (HttpRequestException)
         {
+            RestoreCompactionBuffer();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -320,6 +405,7 @@ public static class ResponsesEndpoint
         }
         catch (TaskCanceledException) when (!context.RequestAborted.IsCancellationRequested)
         {
+            RestoreCompactionBuffer();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout,
@@ -329,32 +415,58 @@ public static class ResponsesEndpoint
         catch (UpstreamResponseTooLargeException)
         {
             upstreamResponseTooLarge = true;
+            RestoreCompactionBuffer();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
                     "The upstream provider response exceeds the 20 MiB gateway limit.", "upstream_response_too_large").ConfigureAwait(false);
             }
         }
-        catch (OAuthTokenException exception) when (!context.Response.HasStarted)
+        catch (OAuthTokenException exception)
         {
-            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
-                "The OAuth provider credential is unavailable; login may be required.", exception.Code).ConfigureAwait(false);
+            RestoreCompactionBuffer();
+            if (!context.Response.HasStarted)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
+                    "The OAuth provider credential is unavailable; login may be required.", exception.Code).ConfigureAwait(false);
+            }
         }
-        catch (ProtocolAdapterException exception) when (!context.Response.HasStarted)
+        catch (ProtocolAdapterException exception)
         {
-            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
-                exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
+            if (Environment.GetEnvironmentVariable("LLMGATEWAY_COMPACTION_PROBE") == "1")
+            {
+                Console.WriteLine($"[compaction-probe] adapter rejected: code={exception.Code} param={exception.Parameter} message={exception.Message}");
+            }
+
+            RestoreCompactionBuffer();
+            if (!context.Response.HasStarted)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                    exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
+            }
         }
-        catch (Exception) when (!context.Response.HasStarted)
+        catch (Exception)
         {
-            // Normalize transport/client implementation failures to the
-            // gateway's upstream error contract without leaking exception text.
-            await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                "The upstream Responses request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+            RestoreCompactionBuffer();
+            if (!context.Response.HasStarted)
+            {
+                // Normalize transport/client implementation failures to the
+                // gateway's upstream error contract without leaking exception text.
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                    "The upstream Responses request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+            }
         }
         finally
         {
             providerTimeout?.Dispose();
+            // A failed or cancelled compaction turn must not leave the buffering
+            // stream installed as the response body.
+            if (originalResponseBody is not null)
+            {
+                context.Response.Body = originalResponseBody;
+            }
+
+            compactionBuffer?.Dispose();
         }
         }
         finally

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using LLMGateway.Core;
 using LLMGateway.Providers.Protocols;
 
 namespace LLMGateway.Server;
@@ -247,6 +248,38 @@ public sealed class ResponsesConversationReplayStore
         foreach (var item in input.EnumerateArray())
         {
             var type = ReadString(item, "type") ?? (item.TryGetProperty("role", out _) ? "message" : null);
+            // Trailing control items are request-scoped markers, not conversation
+            // content: a compaction trigger asks the backend to summarize, and
+            // additional_tools only widens this request's tool set. Neither
+            // belongs in replayed history, and failing on them ended every
+            // compaction turn before routing.
+            if (type is "compaction_trigger" or "additional_tools")
+            {
+                continue;
+            }
+
+            if (CodexCompactionText.IsCompactionItemType(type))
+            {
+                // A compaction item is never replayed as-is to another provider:
+                // an OpenAI blob is unreadable there, and our own envelope has to
+                // become plain text so the routed model actually receives the
+                // compacted history.
+                target.Add(new JsonObject
+                {
+                    ["type"] = "message",
+                    ["role"] = "user",
+                    ["content"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["type"] = "input_text",
+                            ["text"] = CodexCompactionText.ToReplayText(ReadString(item, "encrypted_content"))
+                        }
+                    }
+                });
+                continue;
+            }
+
             if (type is not ("message" or "function_call" or "function_call_output"))
             {
                 throw new ProtocolAdapterException("unsupported_conversation_replay", "A Responses input item cannot be safely replayed across upstreams.", "input");

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LLMGateway.Core;
 using LLMGateway.Providers.Protocols;
 
 namespace LLMGateway.Tests;
@@ -410,10 +411,10 @@ public sealed class OpenAiProtocolAdapterTests
     [Fact]
     public void Responses_request_drops_provider_opaque_replay_state_from_a_resumed_codex_session()
     {
-        // A resumed Codex session sends an encrypted compaction marker, an item
-        // reference and (in code-mode sessions) JavaScript tool calls. None of
-        // that can be replayed to another provider, and failing on it locked
-        // every post-compaction session to OpenAI.
+        // A resumed Codex session sends encrypted reasoning, an item reference and
+        // (in code-mode sessions) JavaScript tool calls. None of that can be
+        // replayed to another provider. The compaction item is different: it is
+        // the compacted history itself, so it becomes a readable user message.
         const string request = """
             {
               "model":"m",
@@ -434,9 +435,10 @@ public sealed class OpenAiProtocolAdapterTests
         using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
         var messages = document.RootElement.GetProperty("messages").EnumerateArray().ToArray();
 
-        Assert.Equal(2, messages.Length);
-        Assert.Equal("user", messages[0].GetProperty("role").GetString());
-        Assert.Equal("assistant", messages[1].GetProperty("role").GetString());
+        Assert.Equal(3, messages.Length);
+        Assert.Equal(CodexCompactionText.OpaqueSummaryNote, messages[0].GetProperty("content").GetString());
+        Assert.Equal("user", messages[1].GetProperty("role").GetString());
+        Assert.Equal("assistant", messages[2].GetProperty("role").GetString());
         Assert.DoesNotContain(messages, static m => m.TryGetProperty("tool_calls", out _));
         Assert.DoesNotContain(messages, static m => m.GetProperty("role").GetString() == "tool");
     }
