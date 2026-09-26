@@ -16,6 +16,7 @@
 - 真实链路：用 Codex CLI 的**原始请求体**（23 个工具声明 + 22k 上下文）回放打网关，修复前 `completed.output` 为 `message(content=0) , function_call`，修复后为 **仅 `function_call`**，且函数调用参数流（`function_call_arguments.delta`）完整。
 - 上游对照（同一模型、同一载荷，绕开网关直连）：DeepSeek 官方 TTFT 0.7s、硅基流动 TTFT 2.0s，均在 3 秒内返回工具调用块——排除"上游过慢导致客户端重连"这一假设。
 - 生效方式：替换网关程序并重启 Codex 即可。
+- 管理安装器 `artifacts/LLMGateway-Setup-0.27.1.exe`：FileVersion `0.27.1.0`、76.5 MiB、SHA-256 `B1AC81D184BD6B96CD2BEE19B904B0E33C49AE3EC64CF115A61FB70A80E5E603`；`eng/Validate-Project.ps1` 发布门禁通过；只编译与校验，未运行或安装。
 
 ## 0.27.0（第三方模型的压缩由网关自行完成）
 
