@@ -2,10 +2,12 @@
 
 更新时间：2026-09-26
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.25.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.25.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.25.0 源码主线）
+## 当前交付状态（v0.25.1 源码主线）
 
+- v0.25.1 修正 Codex Gateway 自定义 provider 认证格式：`auth.command` 使用单独的可执行文件字符串，参数写入 `auth.args`，不再与命令式认证并列写入 `requires_openai_auth`。兼容识别 0.25.0 的旧管理区块；在用户显式重新连接时替换为新格式，恢复操作仍可校验并清除旧格式。配置编辑器定向测试 14/14、全量 Release 测试 445/445；Release 强制重编译 0 错误、3 条既有警告。无数据库迁移。未读取或修改真实 Codex 用户配置；0.25.0 配置需在 Gateway 设置页显式重新连接后重启 Codex。
+- v0.25.1 管理安装器 `artifacts\LLMGateway-Setup-0.25.1.exe`：FileVersion `0.25.1.0`、76 MiB、SHA-256 `EFFAC86F6E63394AF16791E40F97CB966D62072489ECBDCCDA3C8ADAC96EF90E`；只编译，不运行或安装。
 - v0.25.0 为 Codex 加入 Gateway Responses provider 集成：同一个 Codex provider 下以 Gateway model ID 选择上游，官方 GPT 经 Gateway Codex OAuth，第三方走配置的 Gateway 供应商。设置页支持用户显式连接、刷新目录、恢复此前 root 配置；Local API Key 以 DPAPI sidecar 存储并由 auth.command 按需解密。Codex 自身 bundled catalog 与 `/v1/models/codex` 合并成快照，需重新启动 Codex 加载变更。无数据库迁移。
 - `/v1/models/codex` 经 Local API Key 鉴权，只列出已启用直连模型；GPT OAuth 尽量沿用可解析且无冲突的原生模型 slug。Codex user config 编辑器以校验标记保护托管区块、保留原配置备份/编码/换行，并检测外部修改。Restore 恢复原 `model_provider`/`model_catalog_json`，保留加密 sidecar 和备份。**真实 `%USERPROFILE%\.codex`/`CODEX_HOME` 未被读取或修改**；只有在设置页显式执行连接后才会写配置。
 - Responses 上游切换通过进程内、按 Local API Key 哈希隔离的有界缓存重放可移植语义历史；保留文本/图片、工具调用和结果，丢弃不可移植的加密 reasoning。未知、过期、淘汰、超量历史显式返回 409，禁止静默只发送增量。缓存 2 小时/512 条/32 MiB 总量/8 MiB 单轮/64 轮链；无数据库迁移。

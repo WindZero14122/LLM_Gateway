@@ -1,4 +1,6 @@
 using LLMGateway.Core;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace LLMGateway.Tests;
 
@@ -26,6 +28,42 @@ public sealed class CodexUserConfigEditorTests
         Assert.Equal("\"C:\\\\Users\\\\Ada\\\\.codex\\\\LLM \\\"Gateway\\\"\\\\catalog.json\"", CodexUserConfigEditor.QuoteTomlString("C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\catalog.json"));
         Assert.Contains("model_catalog_json = " + CodexUserConfigEditor.QuoteTomlString("C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\catalog.json"), edited);
         Assert.Contains(CodexUserConfigEditor.QuoteTomlString("C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\auth.ps1"), edited);
+    }
+
+    [Fact]
+    public void Apply_uses_codex_command_auth_schema_and_upgrades_legacy_array_command()
+    {
+        var applied = CodexUserConfigEditor.Apply(string.Empty, "catalog.json", 8317, "auth.ps1");
+
+        Assert.Contains("command = \"powershell.exe\"", applied);
+        Assert.Contains("args = [\"-NoLogo\", \"-NoProfile\", \"-NonInteractive\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"auth.ps1\"]", applied);
+        Assert.DoesNotContain("requires_openai_auth", applied);
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(applied));
+
+        var lines = applied.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        var commandIndex = lines.IndexOf("command = \"powershell.exe\"");
+        Assert.True(commandIndex >= 0);
+        var legacyCommand = new[] { "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "auth.ps1" };
+        lines[commandIndex] = "command = [" + string.Join(", ", legacyCommand.Select(CodexUserConfigEditor.QuoteTomlString)) + "]";
+        lines.RemoveAt(commandIndex + 1);
+        var authTableIndex = lines.IndexOf("[model_providers.llm_gateway.auth]");
+        Assert.True(authTableIndex > 0);
+        lines.Insert(authTableIndex, "requires_openai_auth = false");
+
+        var providerStart = lines.IndexOf("# BEGIN LLM Gateway Codex provider v1");
+        var providerEnd = lines.IndexOf("# END LLM Gateway Codex provider v1");
+        Assert.True(providerStart >= 0 && providerEnd > providerStart);
+        var body = lines.Skip(providerStart + 2).Take(providerEnd - providerStart - 2);
+        lines[providerStart + 1] = "# llm-gateway-provider-sha256: " + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", body))));
+        var legacy = string.Join("\n", lines);
+
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(legacy));
+        Assert.DoesNotContain("BEGIN LLM Gateway", CodexUserConfigEditor.Restore(legacy));
+        var upgraded = CodexUserConfigEditor.Apply(legacy, "catalog.json", 8318, "auth-v2.ps1");
+        Assert.Contains("base_url = \"http://127.0.0.1:8318/v1\"", upgraded);
+        Assert.Contains("command = \"powershell.exe\"", upgraded);
+        Assert.Contains("args = [\"-NoLogo\"", upgraded);
+        Assert.DoesNotContain("requires_openai_auth", upgraded);
     }
 
     [Fact]

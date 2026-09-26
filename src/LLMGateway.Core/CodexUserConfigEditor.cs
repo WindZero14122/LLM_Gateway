@@ -183,7 +183,8 @@ public static class CodexUserConfigEditor
 
     private static List<string> RenderProviderBlock(int gatewayPort, string scriptPath)
     {
-        var command = new[] { "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath };
+        var command = "powershell.exe";
+        var arguments = new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath };
         var body = new List<string>
         {
             string.Empty,
@@ -191,9 +192,9 @@ public static class CodexUserConfigEditor
             "name = \"LLM Gateway\"",
             "base_url = " + QuoteTomlString($"http://127.0.0.1:{gatewayPort}/v1"),
             "wire_api = \"responses\"",
-            "requires_openai_auth = false",
             "[model_providers.llm_gateway.auth]",
-            "command = [" + string.Join(", ", command.Select(QuoteTomlString)) + "]",
+            "command = " + QuoteTomlString(command),
+            "args = [" + string.Join(", ", arguments.Select(QuoteTomlString)) + "]",
         };
         return [ProviderBegin, ProviderHashPrefix + HashLines(body), .. body, ProviderEnd];
     }
@@ -227,7 +228,7 @@ public static class CodexUserConfigEditor
         if (!hashLine.StartsWith(ProviderHashPrefix, StringComparison.Ordinal))
             throw new InvalidOperationException("The managed Codex provider integrity marker is missing.");
         var body = lines.Skip(block.Start + 2).Take(block.End - block.Start - 2).ToArray();
-        if (body.Length < 2 || body[0].Length != 0 || !GatewayTable.IsMatch(body[1]) || !body.Any(static line => line.StartsWith("command = [", StringComparison.Ordinal)))
+        if (body.Length < 2 || body[0].Length != 0 || !GatewayTable.IsMatch(body[1]) || !body.Any(static line => line.StartsWith("command =", StringComparison.Ordinal)))
             throw new InvalidOperationException("The managed Codex provider settings were externally edited.");
         if (!CryptographicOperations.FixedTimeEquals(
                 Encoding.ASCII.GetBytes(hashLine[ProviderHashPrefix.Length..]),

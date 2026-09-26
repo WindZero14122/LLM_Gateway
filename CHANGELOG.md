@@ -2,6 +2,20 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.25.1（修正 Codex Gateway provider 认证配置）
+
+### 变更
+
+- 修正 Codex 自定义 provider 的命令式认证 TOML：`auth.command` 生成为可执行文件字符串，参数独立写入 `auth.args`，移除与命令式认证冗余的 `requires_openai_auth = false`。
+- 继续识别并允许显式重新连接/恢复由 0.25.0 生成的旧管理区块；重新连接会安全替换旧认证格式，用户未点击连接前仍不修改 Codex 配置。
+- 版本升至 `0.25.1`；无数据库迁移。
+
+### 验证
+
+- Codex 配置编辑器定向测试 14/14；全量 Release 测试 445/445。
+- Release 强制重编译 0 错误、3 条既有警告。管理安装器 `artifacts/LLMGateway-Setup-0.25.1.exe`：FileVersion `0.25.1.0`、76 MiB、SHA-256 `EFFAC86F6E63394AF16791E40F97CB966D62072489ECBDCCDA3C8ADAC96EF90E`；只编译与校验，未运行或安装。
+- 未读取或修改真实 Codex 用户配置，未启动 Codex Desktop 或调用真实模型。旧 0.25.0 集成需在 Gateway 设置页显式再次点击“连接 Codex 并同步模型”以升级认证区块，然后重启 Codex。
+
 ## 0.25.0（Codex 模型选择器与 Gateway 路由）
 
 ### 变更
