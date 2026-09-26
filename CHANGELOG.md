@@ -2,6 +2,21 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.26.2（修复压缩会话与 Code-mode 历史无法切第三方模型）
+
+### 变更
+
+- **修复"压缩过的旧会话切第三方模型失败"**：Codex 在会话压缩后会把一个 `compaction` 输入项（OpenAI 加密摘要）放进请求，历史压缩过的会话切第三方模型时网关整轮 422 报 `Input item type 'compaction' is not supported.`。实测确认该标记之后 Codex 仍会发送**完整的可见消息历史**（一次恢复请求的 input 是 `compaction + 7 条 message`），所以跳过这个标记不会丢任何可见内容，只是那份加密摘要本来就无法跨供应商解读。`reasoning`（加密推理）、`item_reference`（指向已随请求重复发送的历史）、`web_search_call`（上游无法重现的托管搜索）按同一原则跳过。
+- **Code-mode 历史成对跳过**：Codex code-mode 的 `custom_tool_call`（参数是一段 JavaScript 程序）与其 `custom_tool_call_output`、以及 `local_shell_call` 一起跳过——它们对第三方上游既无法执行也无法表达，保留单侧还会产生"没有对应调用的工具结果"。
+- **新增重放完整性校验**：保留的 `function_call` 若在本请求内找不到对应的结果，网关明确报错（`input`），而不是把它透传给上游换取一个含糊的 400（实测上游会返回 "An assistant message with 'tool_calls' must be followed by tool messages"）。
+- 版本升至 `0.26.2`；无数据库迁移。
+
+### 验证
+
+- 全量 Release 测试 482/482（新增 3 项重放用例：加密/引用/托管项跳过、code-mode 成对跳过、孤立 function_call 拒绝）。
+- 真实端到端：把用户一份**真实的 Codex Desktop 会话**（其历史首项即 `compaction` 标记）复制到隔离 CODEX_HOME，用第三方模型 `DeepSeek/DeepSeek-V4.1-Flash` 恢复——修复前 422 `Input item type 'compaction' is not supported.`，修复后整轮完成并消耗约 7.2 万输入 token（完整历史已带上），网关记账上游 `deepseek-flash`。全程未触碰 8317 现有实例与真实 `~/.codex`。
+- 生效方式：替换网关程序并重启 Codex即可，无需再次点击"连接 Codex"。
+
 ## 0.26.1（修复 Codex 桌面端第三方模型 422 与第一方重连阶梯）
 
 ### 变更

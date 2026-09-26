@@ -131,9 +131,58 @@ public static class OpenAiProtocolAdapter
             }
             else if (input.ValueKind == JsonValueKind.Array)
             {
+                // Codex code-mode tool calls carry a JavaScript program a
+                // third-party upstream cannot execute, so the call and its
+                // result are dropped together instead of leaving a tool message
+                // that no assistant message asks for.
+                var droppedCallIds = new HashSet<string>(StringComparer.Ordinal);
+                var callsAwaitingResult = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var item in input.EnumerateArray())
                 {
+                    var itemType = item.ValueKind == JsonValueKind.Object ? ReadString(item, "type") : null;
+                    if (string.Equals(itemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(itemType, "local_shell_call", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (ReadString(item, "call_id") is { Length: > 0 } droppedCallId)
+                        {
+                            droppedCallIds.Add(droppedCallId);
+                        }
+
+                        continue;
+                    }
+
+                    if (string.Equals(itemType, "custom_tool_call_output", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // A code-mode result always belongs to a code-mode call,
+                        // and both are dropped; keeping the result alone would
+                        // reference a call the request no longer contains.
+                        continue;
+                    }
+
+                    if (IsDroppableReplayItem(itemType))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(itemType, "function_call", StringComparison.OrdinalIgnoreCase) &&
+                        ReadString(item, "call_id") is { Length: > 0 } callAwaitingResult)
+                    {
+                        callsAwaitingResult.Add(callAwaitingResult);
+                    }
+                    else if (string.Equals(itemType, "function_call_output", StringComparison.OrdinalIgnoreCase) &&
+                             ReadString(item, "call_id") is { Length: > 0 } answeredCall)
+                    {
+                        callsAwaitingResult.Remove(answeredCall);
+                    }
+
                     ConvertInputItem(item, messages);
+                }
+
+                if (callsAwaitingResult.Count > 0)
+                {
+                    throw Unsupported(
+                        "A replayed function call has no result in this request, which a Chat Completions upstream rejects.",
+                        "input");
                 }
             }
             else
@@ -545,6 +594,20 @@ public static class OpenAiProtocolAdapter
                 throw Unsupported($"Input item type '{type ?? "unknown"}' is not supported.", "input.type");
         }
     }
+
+    /// <summary>
+    /// Replay state that carries no content a third-party upstream can use: an
+    /// encrypted compaction summary (Codex still sends the visible messages
+    /// after it), encrypted reasoning, a reference to history already present in
+    /// the request, and hosted search calls the upstream cannot reproduce.
+    /// Dropping these keeps a resumed session usable instead of failing.
+    /// </summary>
+    private static bool IsDroppableReplayItem(string? type) =>
+        type is not null &&
+        (type.Equals("compaction", StringComparison.OrdinalIgnoreCase) ||
+         type.Equals("reasoning", StringComparison.OrdinalIgnoreCase) ||
+         type.Equals("item_reference", StringComparison.OrdinalIgnoreCase) ||
+         type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Responses carries a developer role that most Chat Completions upstreams

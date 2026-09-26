@@ -408,6 +408,80 @@ public sealed class OpenAiProtocolAdapterTests
     }
 
     [Fact]
+    public void Responses_request_drops_provider_opaque_replay_state_from_a_resumed_codex_session()
+    {
+        // A resumed Codex session sends an encrypted compaction marker, an item
+        // reference and (in code-mode sessions) JavaScript tool calls. None of
+        // that can be replayed to another provider, and failing on it locked
+        // every post-compaction session to OpenAI.
+        const string request = """
+            {
+              "model":"m",
+              "input":[
+                {"type":"compaction","id":"cmp_1","encrypted_content":"gAAAAABopaque"},
+                {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAAAABopaque"},
+                {"type":"item_reference","id":"ref_1"},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]},
+                {"type":"custom_tool_call","call_id":"call_1","name":"exec","input":"const r = await tools.exec_command({cmd:\"ls\"});"},
+                {"type":"custom_tool_call_output","call_id":"call_1","output":[{"type":"input_text","text":"file.txt"}]},
+                {"type":"local_shell_call","call_id":"call_2","action":{"type":"exec","command":["ls"]}},
+                {"type":"web_search_call","id":"ws_1","status":"completed"},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}
+              ]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+        var messages = document.RootElement.GetProperty("messages").EnumerateArray().ToArray();
+
+        Assert.Equal(2, messages.Length);
+        Assert.Equal("user", messages[0].GetProperty("role").GetString());
+        Assert.Equal("assistant", messages[1].GetProperty("role").GetString());
+        Assert.DoesNotContain(messages, static m => m.TryGetProperty("tool_calls", out _));
+        Assert.DoesNotContain(messages, static m => m.GetProperty("role").GetString() == "tool");
+    }
+
+    [Fact]
+    public void Responses_request_drops_a_code_mode_result_together_with_its_call()
+    {
+        // The pair is complete history: the call's arguments are a JavaScript
+        // program and its name is not an API tool, so both sides are dropped and
+        // the surrounding conversation is replayed unchanged.
+        const string request = """
+            {
+              "model":"m",
+              "input":[
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"list files"}]},
+                {"type":"custom_tool_call","call_id":"call_pair","name":"exec","input":"const r = await tools.exec_command({cmd:\"ls\"});"},
+                {"type":"custom_tool_call_output","call_id":"call_pair","output":[{"type":"input_text","text":"file.txt"}]},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"there is one file"}]}
+              ]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+        var messages = document.RootElement.GetProperty("messages").EnumerateArray().ToArray();
+
+        Assert.Equal(2, messages.Length);
+        Assert.Equal("user", messages[0].GetProperty("role").GetString());
+        Assert.Equal("assistant", messages[1].GetProperty("role").GetString());
+        Assert.DoesNotContain(messages, static m => m.TryGetProperty("tool_calls", out _));
+        Assert.DoesNotContain(messages, static m => m.GetProperty("role").GetString() == "tool");
+    }
+
+    [Fact]
+    public void Responses_request_rejects_a_replayed_tool_call_that_has_no_result()
+    {
+        const string request = """
+            {"model":"m","input":[{"type":"function_call","call_id":"call_orphan","name":"exec_command","arguments":"{}"}]}
+            """;
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+
+        Assert.Equal("input", exception.Parameter);
+    }
+
+    [Fact]
     public void Responses_request_rejects_an_unknown_tool_type_instead_of_dropping_it()
     {
         const string request = """
