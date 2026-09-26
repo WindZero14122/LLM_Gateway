@@ -36,7 +36,7 @@
 - 真实链路：Codex CLI 触发自动压缩后 `turn.completed`，会话文件里恰好 1 个压缩项且带 `lgw1:` 信封；下一轮恢复 `turn.completed`。
 - 上游抓包（本机替身上游记录网关实际发出的请求体）确认：压缩项在**直接请求**中也会被翻译成用户消息，摘要文本连同 codex-rs 的 summary_prefix 出现在发给路由模型的 messages 里，且 `lgw1:` 信封不会泄漏给上游。这条用例同时锁死了本次修复的一个真实缺陷——压缩项一度被当作"可丢弃状态"丢掉，路由模型因此静默失去压缩历史。
 - 生效方式：替换网关程序并重启 Codex 即可，无需再次点击“连接 Codex”。
-- 管理安装器 `artifacts/LLMGateway-Setup-0.27.0.exe`：FileVersion `0.27.0.0`、76.5 MiB、SHA-256 `FE06CB34BEB48593A9500618E2CC788FE750270DDAD04AD2B53CB2B15378CA6C`；`eng/Validate-Project.ps1` 发布门禁通过；只编译与校验，未运行或安装。
+- 管理安装器 `artifacts/LLMGateway-Setup-0.27.0.exe`：FileVersion `0.27.0.0`、76.5 MiB、SHA-256 `FE06CB34BEB48593A9500618E2CC788FE750270DDAD04AD2B53CB2B15378CA6C`；`eng/Validate-Project.ps1` 发布门禁通过；只编译与校验，未运行或安装。**注**：该文件随后从版本提交 `66ab924` 重新构建以补回本地保留位，重建件 SHA-256 为 `50FE7972FF1A5568B5CDB8C7211E969D997FAD42A3A7F0EC067F40561FD583D1`（Inno Setup 含编译期时间戳，重建哈希不保证与原件一致），当前 `artifacts/` 内文件为重建件。
 
 ## 0.26.2（修复压缩会话与 Code-mode 历史无法切第三方模型）
 
