@@ -40,7 +40,9 @@ public sealed class CodexChatCompletionsAdapter(
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
 
-        var accountId = await _accountResolver.ResolveAsync(provider, cancellationToken).ConfigureAwait(false);
+        var accountId = await _accountResolver
+            .ResolveAsync(provider, CodexClientToken.TryRead(context.Request), cancellationToken)
+            .ConfigureAwait(false);
         if (accountId is null)
         {
             throw new OAuthTokenException("oauth_account_missing", "The Codex OAuth account is not configured.");

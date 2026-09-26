@@ -74,7 +74,9 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
 
         var declared = models[0];
         Assert.Equal("Friendly/Public ID", declared.GetProperty("slug").GetString());
-        Assert.Equal("Friendly name", declared.GetProperty("display_name").GetString());
+        // Codex renders display_name verbatim, so the Gateway publishes the full
+        // public ID to show "provider/model" instead of an opaque short name.
+        Assert.Equal("Friendly/Public ID", declared.GetProperty("display_name").GetString());
         Assert.Equal("low", declared.GetProperty("default_reasoning_level").GetString());
         Assert.Equal(new[] { "low", "high" }, declared.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));
@@ -85,6 +87,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
 
         var implicitModel = models[2];
         Assert.Empty(implicitModel.GetProperty("supported_reasoning_levels").EnumerateArray());
+        Assert.Null(implicitModel.GetProperty("default_reasoning_level").GetString());
         Assert.Equal("disabled", implicitModel.GetProperty("shell_type").GetString());
         Assert.Equal(new[] { "text" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
@@ -93,6 +96,14 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         var oauthModel = models[3];
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("slug").GetString());
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("display_name").GetString());
+        // Codex only shows the reasoning-effort card for models that declare a
+        // ladder, so a reasoning-capable model without one must still get the
+        // default tiers instead of an empty list.
+        Assert.Equal(
+            new[] { "low", "medium", "high", "xhigh" },
+            oauthModel.GetProperty("supported_reasoning_levels").EnumerateArray()
+                .Select(static level => level.GetProperty("effort").GetString()));
+        Assert.Equal("medium", oauthModel.GetProperty("default_reasoning_level").GetString());
 
         using var openAiRequest = CreateAuthorizedGet("/v1/models");
         using var openAiResponse = await _client.SendAsync(openAiRequest);

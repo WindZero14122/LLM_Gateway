@@ -8,6 +8,12 @@ namespace LLMGateway.App;
 
 public sealed partial class MainPage
 {
+    /// <summary>
+    /// Lets the local Codex client authenticate with the ChatGPT token it
+    /// already holds, so its account menu and login stay intact.
+    /// </summary>
+    private const string CodexClientTokenSettingKey = "Codex.AcceptClientToken";
+
     private readonly CodexIntegrationManager _codexIntegrationManager = new();
     private bool _codexIntegrationBusy;
 
@@ -120,6 +126,14 @@ public sealed partial class MainPage
         CodexIntegrationStatusText.Text = "正在读取本机 Codex 目录并向本地 Gateway 获取已启用模型……";
         try
         {
+            // Codex keeps its own ChatGPT login and sends that token instead of
+            // a Local API Key, so the gateway has to accept it before the new
+            // configuration is written.
+            await _repository
+                .SetAppSettingAsync(CodexClientTokenSettingKey, "true")
+                .ConfigureAwait(true);
+            RequestGatewayReload();
+
             var syncService = new CodexModelCatalogSyncService(_dataDirectories, SharedHttpClient);
             var result = await syncService.SynchronizeAsync(app.GatewayPort, localApiKey);
             var catalogJson = await File.ReadAllTextAsync(result.CatalogPath);

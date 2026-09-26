@@ -17,6 +17,9 @@
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
+    <!-- Pure managed zstd, needed to read a local Codex client's compressed
+         request bodies without a native dependency in the self-contained build. -->
+    <PackageReference Include="ZstdSharp.Port" Version="0.8.7" />
   </ItemGroup>
 
 </Project>

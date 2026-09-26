@@ -29,15 +29,15 @@ public static class CodexModelCatalogEndpoint
             .Select((model, priority) => new
             {
                 slug = model!.PublicModelId,
-                display_name = model.Name,
+                // Codex renders display_name verbatim. Third-party Gateway IDs
+                // carry the provider namespace, so keeping the full public ID
+                // shows "provider/model"; GPT rows stay on their native
+                // bundled catalog entry, which the merge builder retains.
+                display_name = model.PublicModelId,
                 description = model.Description,
                 base_instructions = string.Empty,
-                default_reasoning_level = model.ReasoningEffort is { } effort && model.ReasoningEfforts is { Count: > 0 } efforts && efforts.Contains(effort)
-                    ? ToWireEffort(effort)
-                    : null,
-                supported_reasoning_levels = (model.ReasoningEfforts ?? Array.Empty<ReasoningEffort>())
-                    .Select(static effort => new { effort = ToWireEffort(effort), description = ToWireEffort(effort) })
-                    .ToArray(),
+                default_reasoning_level = ResolveDefaultReasoningLevel(model),
+                supported_reasoning_levels = ResolveSupportedReasoningLevels(model),
                 shell_type = model.SupportsToolCalling ? "shell_command" : "disabled",
                 visibility = "list",
                 supported_in_api = true,
@@ -112,6 +112,7 @@ public static class CodexModelCatalogEndpoint
             exposedModel.Description,
             reasoningEfforts,
             defaultReasoningEffort,
+            reasoningSupported,
             providerModel.Capabilities.GetState(Capability.ToolCalling) == CapabilityState.Supported,
             inputModalities);
     }
@@ -122,12 +123,69 @@ public static class CodexModelCatalogEndpoint
         _ => effort.ToString().ToLowerInvariant()
     };
 
+    /// <summary>
+    /// Codex only offers a reasoning-effort picker for levels the catalog
+    /// declares. When a reasoning-capable model has no explicit ladder, publish
+    /// the tiers its own bundled catalog uses so the picker is available, and
+    /// fall back to the full ladder for other reasoning upstreams.
+    /// </summary>
+    private static readonly ReasoningEffort[] DefaultReasoningLadder =
+    [
+        ReasoningEffort.Low,
+        ReasoningEffort.Medium,
+        ReasoningEffort.High,
+        ReasoningEffort.XHigh,
+    ];
+
+    private static object[] ResolveSupportedReasoningLevels(CodexCatalogModel model)
+    {
+        if (!model.SupportsReasoning)
+        {
+            return [];
+        }
+
+        var efforts = model.ReasoningEfforts is { Count: > 0 }
+            ? model.ReasoningEfforts
+            : DefaultReasoningLadder;
+        return efforts
+            .Distinct()
+            .OrderBy(static effort => (int)effort)
+            .Select(static effort => (object)new { effort = ToWireEffort(effort), description = ToWireEffort(effort) })
+            .ToArray();
+    }
+
+    private static string? ResolveDefaultReasoningLevel(CodexCatalogModel model)
+    {
+        if (!model.SupportsReasoning)
+        {
+            return null;
+        }
+
+        if (model.ReasoningEffort is { } effort && model.ReasoningEfforts is { Count: > 0 } efforts && efforts.Contains(effort))
+        {
+            return ToWireEffort(effort);
+        }
+
+        // An empty default level leaves Codex unable to render the in-composer
+        // effort card. Prefer the balanced tier its own catalog uses, falling
+        // back to the middle of whatever ladder the route declares.
+        var ladder = model.ReasoningEfforts is { Count: > 0 } declared ? declared : DefaultReasoningLadder;
+        if (ladder.Count == 0)
+        {
+            return null;
+        }
+
+        var preferred = ladder.Contains(ReasoningEffort.Medium);
+        return ToWireEffort(preferred ? ReasoningEffort.Medium : ladder[ladder.Count / 2]);
+    }
+
     private sealed record CodexCatalogModel(
         string PublicModelId,
         string Name,
         string? Description,
         IReadOnlyList<ReasoningEffort>? ReasoningEfforts,
         ReasoningEffort? ReasoningEffort,
+        bool SupportsReasoning,
         bool SupportsToolCalling,
         IReadOnlyList<string> InputModalities);
 }

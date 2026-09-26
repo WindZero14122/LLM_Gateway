@@ -99,7 +99,9 @@ public static class CodexModelCatalogMergeBuilder
             var slug = ReadRequiredString(native, "slug", nameof(bundledCatalogJson));
             if (exposedBySlug.ContainsKey(slug))
             {
-                merged.Add(native.DeepClone());
+                var retained = (JsonObject)native.DeepClone();
+                AdoptGatewayReasoningLevels(retained, exposedBySlug[slug]);
+                merged.Add(retained);
                 emitted.Add(slug);
             }
         }
@@ -123,8 +125,35 @@ public static class CodexModelCatalogMergeBuilder
         return result.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
     }
 
-    private static JsonObject CreateRoutedModel(JsonObject template, JsonObject gatewayModel)
+    /// <summary>
+    /// A bundled row can predate the reasoning metadata Codex needs: the GPT-6
+    /// rows shipped with Codex 0.156.1 carry an empty
+    /// <c>supported_reasoning_levels</c> and no default level, which suppresses
+    /// the reasoning-effort picker. When the gateway declares levels for the
+    /// same slug, adopt them; the gateway only advertises what the route
+    /// actually accepts.
+    /// </summary>
+    private static void AdoptGatewayReasoningLevels(JsonObject native, JsonObject gatewayModel)
     {
+        var gatewayLevels = gatewayModel["supported_reasoning_levels"] as JsonArray;
+        if (gatewayLevels is null || gatewayLevels.Count == 0)
+        {
+            return;
+        }
+
+        var nativeLevels = native["supported_reasoning_levels"] as JsonArray;
+        if (nativeLevels is null || nativeLevels.Count == 0)
+        {
+            native["supported_reasoning_levels"] = gatewayLevels.DeepClone();
+        }
+
+        if (native["default_reasoning_level"] is null && gatewayModel["default_reasoning_level"] is JsonNode defaultLevel)
+        {
+            native["default_reasoning_level"] = defaultLevel.DeepClone();
+        }
+    }
+
+    private static JsonObject CreateRoutedModel(JsonObject template, JsonObject gatewayModel)    {
         var result = (JsonObject)template.DeepClone();
 
         foreach (var field in RemovedTemplateFields)

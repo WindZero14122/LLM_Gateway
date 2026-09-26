@@ -301,6 +301,11 @@ public sealed class ChatCompletionProxy(
             await RecordRejectedAsync(StatusCodes.Status413PayloadTooLarge).ConfigureAwait(false);
             await WriteErrorAsync(context, StatusCodes.Status413PayloadTooLarge, "Request body exceeds the 20 MiB gateway limit.", "request_too_large").ConfigureAwait(false);
         }
+        catch (UnsupportedRequestBodyEncodingException)
+        {
+            await RecordRejectedAsync(StatusCodes.Status415UnsupportedMediaType).ConfigureAwait(false);
+            await WriteErrorAsync(context, StatusCodes.Status415UnsupportedMediaType, "The request Content-Encoding is not supported.", "unsupported_content_encoding").ConfigureAwait(false);
+        }
         catch (UpstreamResponseTooLargeException)
         {
             await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false).ConfigureAwait(false);

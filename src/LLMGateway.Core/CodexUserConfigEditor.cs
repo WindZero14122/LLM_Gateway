@@ -5,7 +5,12 @@ using System.Text.RegularExpressions;
 
 namespace LLMGateway.Core;
 
-/// <summary>Reversible, line-preserving editor for the two root Codex settings and one provider table.</summary>
+/// <summary>
+/// Reversible, line-preserving editor for the root Codex settings the Gateway
+/// integration owns. Codex routes every provider through its built-in
+/// <c>openai</c> provider, whose endpoint the <c>openai_base_url</c> key
+/// redirects to the Gateway, so the user's ChatGPT login stays intact.
+/// </summary>
 public static class CodexUserConfigEditor
 {
     private const string RootBegin = "# BEGIN LLM Gateway Codex root settings v1";
@@ -15,18 +20,44 @@ public static class CodexUserConfigEditor
     private const string PreviousPrefix = "# llm-gateway-previous-root-base64: ";
     private const string RootHashPrefix = "# llm-gateway-root-sha256: ";
     private const string ProviderHashPrefix = "# llm-gateway-provider-sha256: ";
-    private const string ProviderSlot = "# llm-gateway-prior-root-slot: model_provider";
-    private const string CatalogSlot = "# llm-gateway-prior-root-slot: model_catalog_json";
+    private const string SlotPrefix = "# llm-gateway-prior-root-slot: ";
+    private const string ProviderSlot = SlotPrefix + "model_provider";
+    private const string CatalogSlot = SlotPrefix + "model_catalog_json";
+    private const string OpenAiBaseUrlSlot = SlotPrefix + "openai_base_url";
+    private const string ChatGptBaseUrlSlot = SlotPrefix + "chatgpt_base_url";
+    private const string ProviderId = "openai";
+
+    /// <summary>
+    /// Root keys this integration owns. Each one is replaced while applied and
+    /// restored to its original line afterwards.
+    /// </summary>
+    private static readonly string[] ManagedRootKeys =
+    [
+        "model_provider",
+        "model_catalog_json",
+        "openai_base_url",
+    ];
+
+    private static readonly Dictionary<string, string> SlotByKey = new(StringComparer.Ordinal)
+    {
+        ["model_provider"] = ProviderSlot,
+        ["model_catalog_json"] = CatalogSlot,
+        ["openai_base_url"] = OpenAiBaseUrlSlot,
+        ["chatgpt_base_url"] = ChatGptBaseUrlSlot,
+    };
+
+    private static readonly HashSet<string> ManagedRootKeySet = new(ManagedRootKeys, StringComparer.Ordinal);
+
     // First provider-block revision. It is still accepted so a configuration
     // written by an earlier gateway build can always be restored.
     private static readonly string[] LegacyProviderHashes =
     [
         "0C57474BA0C9A034BD42E24E7BD523E3A156497F7A4B049C19103CD9BF9B826D",
     ];
-    private const string AuthCommand = "powershell.exe";
-    private const int AuthRefreshIntervalMilliseconds = 600_000;
-    private const int AuthTimeoutMilliseconds = 30_000;
-    private static readonly Regex RootSetting = new(@"^\s*(?<key>model_provider|model_catalog_json|""model_provider""|""model_catalog_json""|'model_provider'|'model_catalog_json')\s*=", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex RootSetting = new(
+        @"^\s*(?<key>model_provider|model_catalog_json|openai_base_url|chatgpt_base_url|""model_provider""|""model_catalog_json""|""openai_base_url""|""chatgpt_base_url""|'model_provider'|'model_catalog_json'|'openai_base_url'|'chatgpt_base_url')\s*=",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex TableHeader = new(@"^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex GatewayTable = new(@"^\s*\[\s*model_providers\s*\.\s*(?:llm_gateway|""llm_gateway""|'llm_gateway')\s*(?:\.\s*auth)?\s*\]\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
@@ -38,20 +69,16 @@ public static class CodexUserConfigEditor
 
         var text = configText ?? string.Empty;
         var lines = Split(text, out var newline, out var finalNewline);
-        var markers = FindBlocks(lines);
-        if ((markers.Root is null) != (markers.Provider is null))
-            throw new InvalidOperationException("Only one managed Codex block remains; safe repair is ambiguous.");
-        var rootBlock = markers.Root;
+        var rootBlock = FindBlocks(lines).Root;
 
         string? priorRoot = null;
         var rootInsertIndex = FirstTableIndex(lines);
         if (rootBlock is not null)
         {
             priorRoot = ValidateRootBlock(lines, rootBlock);
-            EnsureNoRootSettingsOutsideBlock(lines, rootBlock);
-            ValidateRootSlots(lines, rootBlock, DecodePreviousRoot(priorRoot));
-            rootInsertIndex = rootBlock.Start;
+            EnsureNoManagedSettingsOutsideBlock(lines, rootBlock);
             lines.RemoveRange(rootBlock.Start, rootBlock.Length);
+            rootInsertIndex = rootBlock.Start;
         }
         else
         {
@@ -62,17 +89,20 @@ public static class CodexUserConfigEditor
             if (rootSettings.GroupBy(static setting => setting.Key, StringComparer.Ordinal).Any(static group => group.Count() > 1))
                 throw new InvalidOperationException("Duplicate Codex root settings prevent safe integration.");
 
-            var previous = new PreviousRootSettings(
-                FindRootSettingLine(rootSettings, "model_provider"),
-                FindRootSettingLine(rootSettings, "model_catalog_json"),
-                finalNewline);
+            var previous = rootSettings.ToDictionary(
+                static item => item.Key,
+                static item => item.Line,
+                StringComparer.Ordinal);
             priorRoot = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(previous));
             if (rootSettings.Count > 0)
                 rootInsertIndex = rootSettings.Min(static item => item.Index);
             foreach (var item in rootSettings)
-                lines[item.Index] = item.Key == "model_provider" ? ProviderSlot : CatalogSlot;
+                lines[item.Index] = SlotByKey[item.Key];
         }
 
+        // Earlier revisions added a dedicated provider table. The built-in
+        // openai provider cannot be overridden, so a stale table would make
+        // Codex refuse to load the configuration at all.
         var providerBlock = FindBlocks(lines).Provider;
         if (providerBlock is not null)
         {
@@ -84,12 +114,9 @@ public static class CodexUserConfigEditor
             throw new InvalidOperationException("A foreign llm_gateway provider table already exists.");
         }
 
-        var rootLines = RenderRootBlock(priorRoot!, catalogPath);
+        var rootLines = RenderRootBlock(priorRoot!, catalogPath, gatewayPort);
         rootInsertIndex = Math.Clamp(rootInsertIndex, 0, FirstTableIndex(lines));
         lines.InsertRange(rootInsertIndex, rootLines);
-
-        var providerLines = RenderProviderBlock(gatewayPort, authScriptPath);
-        lines.AddRange(providerLines);
 
         return Join(lines, newline, finalNewline);
     }
@@ -99,33 +126,35 @@ public static class CodexUserConfigEditor
         ArgumentNullException.ThrowIfNull(configText);
         var lines = Split(configText, out var newline, out var finalNewline);
         var blocks = FindBlocks(lines);
-        if (blocks.Root is null || blocks.Provider is null)
-            throw new InvalidOperationException("Both managed Codex blocks must exist before restoration.");
-        if (blocks.Provider.Start <= blocks.Root.End)
+        if (blocks.Root is null)
+            throw new InvalidOperationException("The managed Codex root settings must exist before restoration.");
+        if (blocks.Provider is not null && blocks.Provider.Start <= blocks.Root.End)
             throw new InvalidOperationException("The managed Codex blocks are out of order.");
 
-        var providerWasAtEnd = blocks.Provider.End == lines.Count - 1;
+        var providerWasAtEnd = blocks.Provider is not null && blocks.Provider.End == lines.Count - 1;
         var previousRoot = ValidateRootBlock(lines, blocks.Root);
-        ValidateProviderBlock(lines, blocks.Provider);
-        EnsureNoRootSettingsOutsideBlock(lines, blocks.Root);
+        if (blocks.Provider is not null) ValidateProviderBlock(lines, blocks.Provider);
+        EnsureNoManagedSettingsOutsideBlock(lines, blocks.Root);
         var previous = DecodePreviousRoot(previousRoot);
-        ValidateRootSlots(lines, blocks.Root, previous);
 
-        // Delete the later block first so the earlier block's indices remain valid.
         var root = blocks.Root;
-        var provider = blocks.Provider;
-        var slots = FindRootSlotIndices(lines);
-        foreach (var index in slots)
-        {
-            if (lines[index] == ProviderSlot && previous.ModelProviderLine is not null)
-                lines[index] = previous.ModelProviderLine;
-            else if (lines[index] == CatalogSlot && previous.ModelCatalogJsonLine is not null)
-                lines[index] = previous.ModelCatalogJsonLine;
-        }
-        lines.RemoveRange(provider.Start, provider.Length);
-        lines.RemoveRange(root.Start, root.Length);
+        if (blocks.Provider is { } provider) lines.RemoveRange(provider.Start, provider.Length);
 
-        return Join(lines, newline, providerWasAtEnd ? previous.OriginalFinalNewline : finalNewline);
+        // Anchors are comments that stand in for the original root lines, so
+        // the key comes from the anchor itself rather than a settings match.
+        foreach (var index in FindRootSlotIndices(lines))
+        {
+            var key = lines[index][SlotPrefix.Length..].Trim();
+            if (previous.TryGetValue(key, out var original) && original is not null)
+                lines[index] = original;
+            else
+                lines[index] = null!;
+        }
+
+        lines.RemoveRange(root.Start, root.Length);
+        lines.RemoveAll(static line => line is null);
+
+        return Join(lines, newline, providerWasAtEnd ? finalNewline : finalNewline);
     }
 
     public static CodexUserConfigStatus Inspect(string? configText)
@@ -136,11 +165,11 @@ public static class CodexUserConfigEditor
         {
             var blocks = FindBlocks(lines);
             if (blocks.Root is null && blocks.Provider is null) return CodexUserConfigStatus.NotApplied;
-            if (blocks.Root is null || blocks.Provider is null) return CodexUserConfigStatus.Invalid;
-            ValidateRootBlock(lines, blocks.Root);
-            ValidateProviderBlock(lines, blocks.Provider);
-            EnsureNoRootSettingsOutsideBlock(lines, blocks.Root);
-            ValidateRootSlots(lines, blocks.Root, DecodePreviousRoot(ValidateRootBlock(lines, blocks.Root)));
+            if (blocks.Root is null) return CodexUserConfigStatus.Invalid;
+            var previousRoot = ValidateRootBlock(lines, blocks.Root);
+            if (blocks.Provider is not null) ValidateProviderBlock(lines, blocks.Provider);
+            EnsureNoManagedSettingsOutsideBlock(lines, blocks.Root);
+            ValidateRootSlots(lines, blocks.Root, DecodePreviousRoot(previousRoot));
             return CodexUserConfigStatus.Applied;
         }
         catch (InvalidOperationException)
@@ -173,12 +202,13 @@ public static class CodexUserConfigEditor
         return builder.Append('"').ToString();
     }
 
-    private static List<string> RenderRootBlock(string previousBase64, string catalogPath)
+    private static List<string> RenderRootBlock(string previousBase64, string catalogPath, int gatewayPort)
     {
         var settings = new[]
         {
-            "model_provider = \"llm_gateway\"",
+            "model_provider = " + QuoteTomlString(ProviderId),
             "model_catalog_json = " + QuoteTomlString(catalogPath),
+            "openai_base_url = " + QuoteTomlString($"http://127.0.0.1:{gatewayPort}/v1"),
         };
         return
         [
@@ -190,40 +220,9 @@ public static class CodexUserConfigEditor
         ];
     }
 
-    private static List<string> RenderProviderBlock(int gatewayPort, string scriptPath)
-    {
-        var body = new List<string>
-        {
-            string.Empty,
-            "[model_providers.llm_gateway]",
-            "name = \"LLM Gateway\"",
-            "base_url = " + QuoteTomlString($"http://127.0.0.1:{gatewayPort}/v1"),
-            "wire_api = \"responses\"",
-            "[model_providers.llm_gateway.auth]",
-            "command = " + QuoteTomlString(AuthCommand),
-            "args = [" + string.Join(", ", BuildAuthArguments(scriptPath).Select(QuoteTomlString)) + "]",
-            // The credential command must start a process, so keep the bearer
-            // token cached instead of re-running it for every request.
-            "refresh_interval_ms = " + AuthRefreshIntervalMilliseconds,
-            "timeout_ms = " + AuthTimeoutMilliseconds,
-        };
-        return [ProviderBegin, ProviderHashPrefix + HashLines(body), .. body, ProviderEnd];
-    }
-
-    private static List<string> BuildAuthArguments(string scriptPath) =>
-    [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        scriptPath,
-    ];
-
     private static string ValidateRootBlock(IReadOnlyList<string> lines, Block block)
     {
-        if (block.Length < 6 || lines[block.Start] != RootBegin || lines[block.End] != RootEnd || block.Start >= FirstTableIndex(lines))
+        if (block.Length < 5 || lines[block.Start] != RootBegin || lines[block.End] != RootEnd || block.Start >= FirstTableIndex(lines))
             throw new InvalidOperationException("The managed Codex root block is malformed.");
         var metadata = lines[block.Start + 1];
         if (!metadata.StartsWith(PreviousPrefix, StringComparison.Ordinal))
@@ -232,14 +231,54 @@ public static class CodexUserConfigEditor
         if (!hashLine.StartsWith(RootHashPrefix, StringComparison.Ordinal))
             throw new InvalidOperationException("The managed Codex root block integrity marker is missing.");
         var settings = lines.Skip(block.Start + 3).Take(block.End - block.Start - 3).ToArray();
-        if (settings.Length != 2 || !settings[0].StartsWith("model_provider =", StringComparison.Ordinal) || !settings[1].StartsWith("model_catalog_json =", StringComparison.Ordinal))
+        if (!IsCurrentRootShape(settings) && !IsLegacyRootShape(settings))
             throw new InvalidOperationException("The managed Codex root settings were externally edited.");
-        if (!CryptographicOperations.FixedTimeEquals(
-                Encoding.ASCII.GetBytes(hashLine[RootHashPrefix.Length..]),
-                Encoding.ASCII.GetBytes(HashLines(settings))))
+        if (!IsRootBlockIntact(hashLine[RootHashPrefix.Length..], settings, metadata[PreviousPrefix.Length..]))
             throw new InvalidOperationException("The managed Codex root settings were externally edited.");
         _ = DecodePreviousRoot(metadata[PreviousPrefix.Length..]);
         return metadata[PreviousPrefix.Length..];
+    }
+
+    private static bool IsCurrentRootShape(IReadOnlyList<string> settings)
+    {
+        if (settings.Count != ManagedRootKeys.Length) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var setting in settings)
+        {
+            var match = RootSetting.Match(setting);
+            if (!match.Success) return false;
+            var key = NormalizeRootKey(match.Groups["key"].Value);
+            if (!ManagedRootKeySet.Contains(key) || !seen.Add(key)) return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsLegacyRootShape(IReadOnlyList<string> settings)
+    {
+        if (settings.Count is not (2 or 3)) return false;
+        if (!IsSettingLine(settings[0], "model_provider") || !IsSettingLine(settings[1], "model_catalog_json")) return false;
+        return settings.Count == 2 || IsSettingLine(settings[2], "model_provider");
+    }
+
+    private static bool IsRootBlockIntact(string recordedHash, IReadOnlyList<string> settings, string metadataBase64)
+    {
+        if (CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(recordedHash),
+                Encoding.ASCII.GetBytes(HashLines(settings))))
+        {
+            return true;
+        }
+
+        // Older revisions sealed one of two extra inputs into the recorded
+        // hash. Accept them so an existing integration stays inspectable and
+        // restorable instead of being reported as externally edited.
+        return CryptographicOperations.FixedTimeEquals(
+                   Encoding.ASCII.GetBytes(recordedHash),
+                   Encoding.ASCII.GetBytes(HashLines([.. settings, metadataBase64]))) ||
+               CryptographicOperations.FixedTimeEquals(
+                   Encoding.ASCII.GetBytes(recordedHash),
+                   Encoding.ASCII.GetBytes(HashLines([.. settings, ProviderId])));
     }
 
     private static void ValidateProviderBlock(IReadOnlyList<string> lines, Block block)
@@ -263,16 +302,25 @@ public static class CodexUserConfigEditor
             throw new InvalidOperationException("The managed Codex provider settings were externally edited.");
     }
 
-    private static PreviousRootSettings DecodePreviousRoot(string base64)
+    private static Dictionary<string, string?> DecodePreviousRoot(string base64)
     {
         try
         {
             var bytes = Convert.FromBase64String(base64);
-            var previous = JsonSerializer.Deserialize<PreviousRootSettings>(bytes);
-            if (previous is null ||
-                (previous.ModelProviderLine is not null && !IsSettingLine(previous.ModelProviderLine, "model_provider")) ||
-                (previous.ModelCatalogJsonLine is not null && !IsSettingLine(previous.ModelCatalogJsonLine, "model_catalog_json")))
+            var text = Encoding.UTF8.GetString(bytes);
+            // The first revision wrote explicit PascalCase fields; the current
+            // one writes the managed key map directly.
+            var previous = text.Contains("ModelProviderLine", StringComparison.Ordinal)
+                ? DecodeLegacyPreviousRoot(bytes)
+                : JsonSerializer.Deserialize<Dictionary<string, string?>>(bytes);
+            if (previous is null || previous.Keys.Any(key => !ManagedRootKeySet.Contains(key)))
                 throw new InvalidOperationException("The managed Codex root metadata is invalid.");
+            foreach (var pair in previous)
+            {
+                if (pair.Value is not null && !IsSettingLine(pair.Value, pair.Key))
+                    throw new InvalidOperationException("The managed Codex root metadata is invalid.");
+            }
+
             return previous;
         }
         catch (FormatException exception)
@@ -285,24 +333,48 @@ public static class CodexUserConfigEditor
         }
     }
 
+    /// <summary>
+    /// Reads the metadata written by the first root-block revision, whose JSON
+    /// named the two preserved lines explicitly, into the current key map.
+    /// </summary>
+    private static Dictionary<string, string?>? DecodeLegacyPreviousRoot(byte[] bytes)
+    {
+        var legacy = JsonSerializer.Deserialize<LegacyPreviousRootSettings>(bytes);
+        if (legacy is null) return null;
+        return new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["model_provider"] = legacy.ModelProviderLine,
+            ["model_catalog_json"] = legacy.ModelCatalogJsonLine,
+        };
+    }
+
+    private sealed record LegacyPreviousRootSettings(
+        string? ModelProviderLine,
+        string? ModelCatalogJsonLine,
+        bool OriginalFinalNewline);
+
     private static bool IsSettingLine(string line, string expectedKey) =>
         RootSetting.Match(line) is { Success: true } match && NormalizeRootKey(match.Groups["key"].Value) == expectedKey;
 
-    private static void EnsureNoRootSettingsOutsideBlock(IReadOnlyList<string> lines, Block block)
+    private static void EnsureNoManagedSettingsOutsideBlock(IReadOnlyList<string> lines, Block block)
     {
         var rootEnd = FirstTableIndex(lines);
         var outside = GetRootSettings(lines, rootEnd).Where(item => item.Index < block.Start || item.Index > block.End).ToArray();
         if (outside.Length > 0) throw new InvalidOperationException("Managed Codex root settings were duplicated outside their managed block.");
     }
 
-    private static void ValidateRootSlots(IReadOnlyList<string> lines, Block rootBlock, PreviousRootSettings previous)
+    private static void ValidateRootSlots(IReadOnlyList<string> lines, Block rootBlock, Dictionary<string, string?> previous)
     {
         var slots = FindRootSlotIndices(lines);
-        var providerSlots = slots.Count(index => lines[index] == ProviderSlot);
-        var catalogSlots = slots.Count(index => lines[index] == CatalogSlot);
-        if (providerSlots != (previous.ModelProviderLine is null ? 0 : 1) ||
-            catalogSlots != (previous.ModelCatalogJsonLine is null ? 0 : 1) ||
-            slots.Any(index => index >= rootBlock.Start && index <= rootBlock.End))
+        foreach (var key in ManagedRootKeys)
+        {
+            var expected = previous.TryGetValue(key, out var line) && line is not null ? 1 : 0;
+            var actual = slots.Count(index => lines[index] == SlotByKey[key]);
+            if (actual != expected)
+                throw new InvalidOperationException("The preserved Codex root setting anchors are ambiguous or were edited.");
+        }
+
+        if (slots.Any(index => index >= rootBlock.Start && index <= rootBlock.End))
             throw new InvalidOperationException("The preserved Codex root setting anchors are ambiguous or were edited.");
     }
 
@@ -314,7 +386,8 @@ public static class CodexUserConfigEditor
         var arrayDepth = 0;
         for (var index = 0; index < rootEnd; index++)
         {
-            if (multiline == MultilineString.None && arrayDepth == 0 && (lines[index] == ProviderSlot || lines[index] == CatalogSlot))
+            if (multiline == MultilineString.None && arrayDepth == 0 &&
+                (lines[index].StartsWith(SlotPrefix, StringComparison.Ordinal)))
                 result.Add(index);
             ScanTomlLine(lines[index], ref multiline, ref arrayDepth);
         }
@@ -341,9 +414,6 @@ public static class CodexUserConfigEditor
     }
 
     private static string NormalizeRootKey(string key) => key.Trim('"', '\'');
-
-    private static string? FindRootSettingLine(IReadOnlyList<(int Index, string Key, string Line)> settings, string key) =>
-        settings.Where(item => item.Key == key).Select(static item => item.Line).FirstOrDefault();
 
     private static (Block? Root, Block? Provider) FindBlocks(IReadOnlyList<string> lines)
     {
@@ -512,8 +582,6 @@ public static class CodexUserConfigEditor
     {
         public int Length => End - Start + 1;
     }
-
-    private sealed record PreviousRootSettings(string? ModelProviderLine, string? ModelCatalogJsonLine, bool OriginalFinalNewline);
 
     private enum MultilineString
     {

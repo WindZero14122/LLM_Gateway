@@ -85,6 +85,12 @@ public static class ResponsesEndpoint
                 "Request body exceeds the 20 MiB gateway limit.", "request_too_large").ConfigureAwait(false);
             return;
         }
+        catch (UnsupportedRequestBodyEncodingException)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status415UnsupportedMediaType,
+                "The request Content-Encoding is not supported.", "unsupported_content_encoding").ConfigureAwait(false);
+            return;
+        }
         catch (DecoderFallbackException)
         {
             await WriteErrorAsync(context, StatusCodes.Status400BadRequest,
@@ -157,7 +163,11 @@ public static class ResponsesEndpoint
         {
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                oauthAccountId = await codexAccountResolver.ResolveAsync(provider, context.RequestAborted).ConfigureAwait(false);
+                // A locally installed Codex client presents its own ChatGPT
+                // token when its built-in provider points here, so bill the
+                // account it actually authenticated with.
+                var clientToken = CodexClientToken.TryRead(context.Request);
+                oauthAccountId = await codexAccountResolver.ResolveAsync(provider, clientToken, context.RequestAborted).ConfigureAwait(false);
                 if (oauthAccountId is null)
                 {
                     await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The Codex OAuth account is not configured.", "oauth_account_missing").ConfigureAwait(false);

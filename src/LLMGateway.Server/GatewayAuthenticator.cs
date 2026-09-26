@@ -15,7 +15,11 @@ public sealed record GatewayAuthenticationResult(GatewayAuthenticationStatus Sta
     public bool IsAuthenticated => Status == GatewayAuthenticationStatus.Authenticated;
 }
 
-/// <summary>Checks the hash-only Local API Key stored in local application data.</summary>
+/// <summary>
+/// Checks the hash-only Local API Key stored in local application data, and
+/// optionally the ChatGPT token a local Codex client presents when its
+/// built-in provider is redirected to this gateway.
+/// </summary>
 public sealed class GatewayAuthenticator(
     GatewayRuntimeConfiguration configuration,
     ILogger<GatewayAuthenticator>? logger = null)
@@ -28,7 +32,7 @@ public sealed class GatewayAuthenticator(
     private readonly ILogger<GatewayAuthenticator>? _logger = logger;
 
     public Task<GatewayAuthenticationResult> AuthenticateAsync(HttpRequest request, CancellationToken cancellationToken = default)
-        => AuthenticateCoreAsync(request, allowApiKeyHeader: false, cancellationToken);
+        => AuthenticateCoreAsync(request, allowApiKeyHeader: false, allowCodexClientToken: true, cancellationToken);
 
     /// <summary>
     /// Authentication variant for DSH's Anthropic-compatible web-search provider.
@@ -36,9 +40,13 @@ public sealed class GatewayAuthenticator(
     /// they must contain the same value.
     /// </summary>
     public Task<GatewayAuthenticationResult> AuthenticateSearchCompatibilityAsync(HttpRequest request, CancellationToken cancellationToken = default)
-        => AuthenticateCoreAsync(request, allowApiKeyHeader: true, cancellationToken);
+        => AuthenticateCoreAsync(request, allowApiKeyHeader: true, allowCodexClientToken: true, cancellationToken);
 
-    private async Task<GatewayAuthenticationResult> AuthenticateCoreAsync(HttpRequest request, bool allowApiKeyHeader, CancellationToken cancellationToken)
+    private async Task<GatewayAuthenticationResult> AuthenticateCoreAsync(
+        HttpRequest request,
+        bool allowApiKeyHeader,
+        bool allowCodexClientToken,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         var bearerHeader = request.Headers.Authorization.ToString();
@@ -77,6 +85,12 @@ public sealed class GatewayAuthenticator(
                 }
             }
 
+            return new GatewayAuthenticationResult(GatewayAuthenticationStatus.Authenticated);
+        }
+
+        if (allowCodexClientToken && _configuration.AcceptCodexClientToken &&
+            OAuth.CodexClientToken.TryRead(request) is not null)
+        {
             return new GatewayAuthenticationResult(GatewayAuthenticationStatus.Authenticated);
         }
 

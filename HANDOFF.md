@@ -2,9 +2,15 @@
 
 更新时间：2026-09-26
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.25.2**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.26.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.25.2 源码主线）
+## 当前交付状态（v0.26.0 源码主线）
+
+- v0.26.0 把 Codex 集成从自定义 `llm_gateway` provider 改为 **`openai_base_url` 方案**（参考 OpenCodex），以保留 Codex 的 ChatGPT 登录与账户菜单：根配置只管理 `model_provider = "openai"`、`model_catalog_json`、`openai_base_url` 三项，模型选择仍由 Gateway 目录 ID 决定上游，同一会话内可切换 GPT 与第三方模型。实测 Codex 0.156.1 无法覆盖内置 `openai` provider（`reserved built-in provider IDs`），因此 `Apply` 会移除旧 revision 写入的 `[model_providers.llm_gateway]` 区块。
+- v0.26.0 新增网关侧 **ChatGPT 客户端令牌鉴权**：`openai_base_url` 模式下 Codex 用 ChatGPT access token + `chatgpt-account-id` 头替代 Local API Key；网关仅接受可解析且账号声明与请求头一致的 JWT，由 app_settings `Codex.AcceptClientToken`（默认关，连接 Codex 时自动开启）控制。GPT 路由仍以网关 `oauth_accounts` 为准，令牌账号匹配时优先。令牌只在本机校验，不转发上游。
+- v0.26.0 修复另外三项真实缺陷：①模型选择器现在显示 `供应商/模型名称`（`display_name` = 完整公开 ID，GPT 原生行保留原名）；②思考强度选择器恢复——网关对支持推理的模型一律发布 `supported_reasoning_levels` 与 `default_reasoning_level`，合并器把档位补给 bundled 中同名的空行；③支持 Codex 的 `Content-Encoding: zstd` 请求体（约 80 KB，此前报 `Invalid UTF-8 request body`），`RequestBodyReader` 同时支持 zstd/gzip 并在解压后重新校验大小，未知编码返回 415；zstd 使用纯托管 `ZstdSharp.Port 0.8.7`。
+- v0.26.0 验证：全量 Release 测试 475/475。真实端到端（进程内网关 + 独立数据目录，**未触碰 8317 现有实例与真实 `~/.codex`**）确认 `codex login status` 仍为 `Logged in using ChatGPT`，抓包为 1756 字符 ChatGPT JWT + `Content-Encoding: zstd`；`gpt-6-luna` 与会话内切换 `DeepSeek/DeepSeek-V4.1-Flash` 均 200，网关记账上游为 `gpt-6-luna` / `deepseek-flash`。已知限制：Codex 先试 `ws://`（网关 405）再回退 HTTPS，会话内可见数条 WebSocket 回退告警。
+- v0.26.0 生效方式：安装后在 Gateway 设置页再次点击“连接 Codex 并同步模型”，然后重启 Codex。
 
 - v0.25.2 修复 Codex 接入第三方模型（同一 Codex provider / 同一会话内切换 GPT OAuth 与第三方上游）的三处阻塞缺陷：①凭据脚本 `get-api-key.ps1` 在 Windows PowerShell 5.1 下未加载 `System.Security`，`ProtectedData` 类型无法解析，DPAPI 解密必然失败并输出 `LLM Gateway credential retrieval failed.`（用户报错 `provider auth command 'powershell.exe' exited with status exit code: 1`）；②`auth` 区块缺少 `refresh_interval_ms`/`timeout_ms`，凭据命令按请求重复执行；③`/v1/responses` 的 Responses→Chat 适配把 Codex 的 `namespace`（multi_agent_v1）与 `web_search` 托管工具声明整次 422 拒绝。另修复跨上游续接时 Responses `developer` 角色被第三方上游 400 拒绝的问题（映射为 `system`）。
 - v0.25.2 的 `include` 处理：仅当取值全部属于上游不可表示的 `reasoning.encrypted_content` / `message.output_text.logprobs` / `message.input_image.image_url` 时丢弃，其他取值仍显式报错；`prompt_cache_key` 透传，`client_metadata` 丢弃。配置编辑器继续接受 0.25.1 及更早的 provider 管理区块哈希（白名单），恢复旧配置不会被拒。

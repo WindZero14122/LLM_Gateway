@@ -2,6 +2,25 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.26.0（Codex 集成改为保留 ChatGPT 登录的 openai_base_url 方案）
+
+### 变更
+
+- **保留 Codex 的 OpenAI 账号登录**。0.25.x 用自定义 `llm_gateway` provider，把根 `model_provider` 改成网关，Codex 因此失去账户菜单与 ChatGPT 登录态。实测 Codex 0.156.1 拒绝覆盖内置 provider（`model_providers contains reserved built-in provider IDs: 'openai'`），所以采用 OpenCodex 同思路：根 `model_provider` 保持 `"openai"`，只写 `openai_base_url`（外加原有 `model_catalog_json`）指向网关。Codex 仍以 ChatGPT 令牌认证，登录与账户菜单保持可用；模型选择依旧由目录里的 Gateway 模型 ID 决定上游，同一会话内可切换 GPT 与第三方模型。
+- **网关接受本机 Codex 客户端的 ChatGPT 令牌**。`openai_base_url` 模式下 Codex 不再发送 Local API Key，而是发送 ChatGPT access token 与 `chatgpt-account-id` 头。网关新增该鉴权路径：仅接受可解析、且 `chatgpt_account_id` 声明与请求头一致的 JWT（`CodexClientToken`），由 app_settings `Codex.AcceptClientToken` 显式开启（默认关，连接 Codex 时自动写入）。令牌只在本机校验、不转发给任何上游；GPT 请求仍由网关自查 `oauth_accounts` 决定计费账号，令牌声明的账号匹配时优先使用。
+- **删除过时的 provider 管理区块**。`config.toml` 中旧的 `[model_providers.llm_gateway]` 会让 Codex 拒绝加载配置，`Apply` 现在会校验并移除它；旧根区块（2/3 行）与其哈希仍被接受，`恢复原始配置` 对 0.25.x 写入的配置依然可用。
+- **修复模型选择器不显示"供应商/模型"**。`/v1/models/codex` 的 `display_name` 由短名改为完整公开模型 ID，Codex 直接渲染为 `供应商/模型名称`；GPT 原生行仍由合并器保留其原生显示名。
+- **修复 Codex 内不能切换思考强度**。Codex 只为声明了 `supported_reasoning_levels` 的模型显示强度选择器，而 bundled 目录里 GPT-6 行的该字段为空、第三方模型多数未声明。网关现在对支持推理的模型一律发布档位（未显式配置时用 low/medium/high/xhigh 默认阶梯）并给出 `default_reasoning_level`；合并器会把网关档位补给 bundled 中的同名行（仅在其为空时）。
+- **支持 Codex 压缩请求体**。`openai_base_url` 模式下 Codex 用 `Content-Encoding: zstd` 压缩请求体（体量约 80 KB），网关原先只按 UTF-8 解析，导致 `Invalid UTF-8 request body` 且请求无法进入路由。`RequestBodyReader` 现在同时支持 zstd 与 gzip 解压，解压后再按同一上限校验大小；不支持的编码返回 415 `unsupported_content_encoding`。zstd 使用纯托管 `ZstdSharp.Port 0.8.7`（无原生依赖，自包含发布不受影响）。
+- 新增适配器/配置编辑器/令牌/压缩体测试；版本升至 `0.26.0`；无数据库迁移。
+
+### 验证
+
+- 全量 Release 测试 475/475。
+- 真实端到端（进程内网关 + 独立数据目录 + Codex CLI 0.156.1，**未触碰 8317 现有实例与真实 `~/.codex` 配置**）：`model_provider = "openai"` + `openai_base_url` 指向网关时，`codex login status` 报 `Logged in using ChatGPT`；抓包确认请求带 1756 字符 ChatGPT JWT 与 `chatgpt-account-id`，`Content-Encoding: zstd`。修复后 `gpt-6-luna`（GPT OAuth 上游）与会话内切换 `DeepSeek/DeepSeek-V4.1-Flash`（第三方上游）均 200，网关记账上游分别为 `gpt-6-luna`、`deepseek-flash`；使用同一 captured 真实载荷的探针回归覆盖工具调用、工具结果回传与跨上游续接，全部通过。
+- 已知限制：Codex 会先尝试 `ws://` WebSocket 传输（网关返回 405），随后自动回退到 HTTPS，每次会话可见数条 WebSocket 回退告警，不影响功能。
+- 升级方式：安装后需在 Gateway 设置页再次点击“连接 Codex 并同步模型”（会重写根配置区块、移除旧的 provider 区块并开启令牌鉴权），然后重启 Codex。
+
 ## 0.25.2（修复 Codex 第三方模型凭据与工具适配）
 
 ### 变更

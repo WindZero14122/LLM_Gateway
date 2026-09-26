@@ -42,6 +42,7 @@ public sealed class GatewayRuntimeConfiguration(
     private bool _searchEnabled = true;
     private SearchRoutingStrategy _searchStrategy = SearchRoutingStrategy.PriorityFailover;
     private IReadOnlyList<string> _thinkingReplayHosts = Array.Empty<string>();
+    private bool _acceptCodexClientToken;
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
@@ -180,6 +181,7 @@ public sealed class GatewayRuntimeConfiguration(
         var searchStrategySetting = await _repository.GetAppSettingAsync("Search.Strategy", cancellationToken).ConfigureAwait(false);
         // 额外的「需要 reasoning_content 回传」上游主机（逗号分隔）；默认只认 DeepSeek 官方 api.deepseek.com。
         var thinkingReplayHostsSetting = await _repository.GetAppSettingAsync("Upstream.ThinkingReplayHosts", cancellationToken).ConfigureAwait(false);
+        var codexClientTokenSetting = await _repository.GetAppSettingAsync("Codex.AcceptClientToken", cancellationToken).ConfigureAwait(false);
 
         var searchStrategy = SearchRoutingStrategy.PriorityFailover;
         if (!string.IsNullOrWhiteSpace(searchStrategySetting) &&
@@ -266,6 +268,24 @@ public sealed class GatewayRuntimeConfiguration(
             _searchEnabled = !string.Equals(searchEnabledSetting, "false", StringComparison.OrdinalIgnoreCase);
             _searchStrategy = searchStrategy;
             _thinkingReplayHosts = ParseHosts(thinkingReplayHostsSetting);
+            // Opt-in: the built-in Codex provider sends the local ChatGPT token
+            // instead of a Local API Key when openai_base_url points here.
+            _acceptCodexClientToken = string.Equals(codexClientTokenSetting, "true", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// Whether a local Codex client's own ChatGPT token can authenticate a
+    /// request in place of a Local API Key（app_settings "Codex.AcceptClientToken"，默认关）。
+    /// </summary>
+    public bool AcceptCodexClientToken
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _acceptCodexClientToken;
+            }
         }
     }
 

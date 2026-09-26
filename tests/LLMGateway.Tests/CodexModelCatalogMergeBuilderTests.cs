@@ -143,6 +143,79 @@ public sealed class CodexModelCatalogMergeBuilderTests
     }
 
     [Fact]
+    public void Build_gives_a_native_row_the_reasoning_ladder_the_bundled_entry_is_missing()
+    {
+        // Codex 0.156.1 ships the GPT-6 rows with an empty reasoning ladder and
+        // no default level, which suppresses its reasoning-effort picker. The
+        // gateway declares both for the same slug, so the merged row adopts them
+        // while keeping its native identity.
+        const string bundled = """
+            {
+              "models": [
+                {
+                  "slug": "gpt-6-luna",
+                  "display_name": "GPT-6 Luna",
+                  "default_reasoning_level": null,
+                  "supported_reasoning_levels": [],
+                  "shell_type": "shell_command",
+                  "visibility": "list",
+                  "supported_in_api": true,
+                  "priority": 0
+                }
+              ]
+            }
+            """;
+        const string gateway = """
+            {
+              "models": [
+                {
+                  "slug": "gpt-6-luna",
+                  "display_name": "gpt-6-luna",
+                  "default_reasoning_level": "medium",
+                  "supported_reasoning_levels": [
+                    {"effort":"low","description":"low"},
+                    {"effort":"medium","description":"medium"},
+                    {"effort":"high","description":"high"},
+                    {"effort":"xhigh","description":"xhigh"}
+                  ],
+                  "shell_type": "shell_command",
+                  "visibility": "list",
+                  "supported_in_api": true,
+                  "priority": 0
+                }
+              ]
+            }
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!.AsObject();
+        var model = Assert.Single(output["models"]!.AsArray());
+
+        Assert.Equal("GPT-6 Luna", model!["display_name"]!.GetValue<string>());
+        Assert.Equal("medium", model["default_reasoning_level"]!.GetValue<string>());
+        Assert.Equal(
+            new[] { "low", "medium", "high", "xhigh" },
+            model["supported_reasoning_levels"]!.AsArray().Select(static level => level!["effort"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public void Build_keeps_a_native_entry_untouched_when_the_gateway_declares_no_levels()
+    {
+        const string bundled = """
+            {"models":[{"slug":"gpt-6-luna","display_name":"GPT-6 Luna","supported_reasoning_levels":[]}]}
+            """;
+        const string gateway = """
+            {"models":[{"slug":"gpt-6-luna","display_name":"gpt-6-luna","supported_reasoning_levels":[]}]}
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!.AsObject();
+        var model = Assert.Single(output["models"]!.AsArray());
+
+        Assert.Equal("GPT-6 Luna", model!["display_name"]!.GetValue<string>());
+        Assert.Empty(model["supported_reasoning_levels"]!.AsArray());
+        Assert.False(model.AsObject().ContainsKey("default_reasoning_level"));
+    }
+
+    [Fact]
     public void Build_rejects_duplicate_slugs_in_either_source()
     {
         const string singleNative = """

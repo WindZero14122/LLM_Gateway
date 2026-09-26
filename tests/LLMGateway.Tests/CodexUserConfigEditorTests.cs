@@ -6,6 +6,26 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexUserConfigEditorTests
 {
+    /// <summary>
+    /// A configuration shaped like a real user profile before the integration:
+    /// unrelated root keys, foreign tables, and no Gateway keys.
+    /// </summary>
+    private const string RealisticOriginal = """
+        model_reasoning_effort = "none"
+        model = "小米MiMo/MiMo-v2.6-Flash"
+        model_provider = "openai"
+        notify = [ "C:\\Tools\\notify.exe", "turn-ended" ]
+
+        [desktop]
+        followUpQueueMode = "queue"
+
+        [projects.'e:\07code\llm gateway']
+        trust_level = "trusted"
+
+        [mcp_servers.node_repl]
+        command = 'C:\\Tools\\node_repl.exe'
+        """;
+
     [Fact]
     public void Apply_places_managed_root_settings_before_first_table_and_preserves_other_text()
     {
@@ -21,103 +41,61 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
+    public void Apply_keeps_the_built_in_openai_provider_and_redirects_it_to_the_gateway()
+    {
+        var applied = CodexUserConfigEditor.Apply(RealisticOriginal, @"C:\Users\Ada\.codex\llm-gateway-integration\models.json", 8317, "auth.ps1");
+
+        // Codex refuses to load a configuration that overrides the built-in
+        // openai provider, and keeping the OpenAI identity is what preserves
+        // the ChatGPT login and account menu.
+        Assert.Contains("model_provider = \"openai\"", applied);
+        Assert.Contains("openai_base_url = \"http://127.0.0.1:8317/v1\"", applied);
+        Assert.DoesNotContain("[model_providers.", applied);
+        Assert.DoesNotContain("llm_gateway", applied);
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(applied));
+    }
+
+    [Fact]
+    public void Apply_preserves_unrelated_root_keys_and_tables()
+    {
+        var applied = CodexUserConfigEditor.Apply(RealisticOriginal, "catalog.json", 8317, "auth.ps1");
+
+        Assert.Contains("model_reasoning_effort = \"none\"", applied);
+        Assert.Contains("model = \"小米MiMo/MiMo-v2.6-Flash\"", applied);
+        Assert.Contains("notify = [", applied);
+        Assert.Contains("[projects.'e:\\07code\\llm gateway']", applied);
+        Assert.Contains("command = 'C:\\\\Tools\\\\node_repl.exe'", applied);
+    }
+
+    [Fact]
+    public void Apply_replaces_an_existing_openai_base_url_and_restore_puts_it_back()
+    {
+        const string original = "model_provider = \"openai\"\nopenai_base_url = \"http://127.0.0.1:8080/v1\"\nmodel = \"gpt-6-luna\"\n";
+
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        Assert.Contains("openai_base_url = \"http://127.0.0.1:8317/v1\"", applied);
+        Assert.DoesNotContain("8080", applied);
+
+        var restored = CodexUserConfigEditor.Restore(applied);
+        Assert.Contains("openai_base_url = \"http://127.0.0.1:8080/v1\"", restored);
+        Assert.DoesNotContain("8317", restored);
+        Assert.Equal(CodexUserConfigStatus.NotApplied, CodexUserConfigEditor.Inspect(restored));
+    }
+
+    [Fact]
     public void Apply_serializes_windows_paths_as_toml_basic_strings()
     {
         var edited = CodexUserConfigEditor.Apply("", "C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\catalog.json", 8317, "C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\auth.ps1");
 
         Assert.Equal("\"C:\\\\Users\\\\Ada\\\\.codex\\\\LLM \\\"Gateway\\\"\\\\catalog.json\"", CodexUserConfigEditor.QuoteTomlString("C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\catalog.json"));
         Assert.Contains("model_catalog_json = " + CodexUserConfigEditor.QuoteTomlString("C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\catalog.json"), edited);
-        Assert.Contains(CodexUserConfigEditor.QuoteTomlString("C:\\Users\\Ada\\.codex\\LLM \"Gateway\"\\auth.ps1"), edited);
     }
 
     [Fact]
-    public void Apply_uses_codex_command_auth_schema_and_upgrades_legacy_array_command()
+    public void Apply_refuses_a_foreign_llm_gateway_provider_table()
     {
-        var applied = CodexUserConfigEditor.Apply(string.Empty, "catalog.json", 8317, "auth.ps1");
-
-        Assert.Contains("command = \"powershell.exe\"", applied);
-        Assert.Contains("args = [\"-NoLogo\", \"-NoProfile\", \"-NonInteractive\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"auth.ps1\"]", applied);
-        Assert.DoesNotContain("requires_openai_auth", applied);
-        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(applied));
-
-        var lines = applied.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
-        var commandIndex = lines.IndexOf("command = \"powershell.exe\"");
-        Assert.True(commandIndex >= 0);
-        var legacyCommand = new[] { "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "auth.ps1" };
-        lines[commandIndex] = "command = [" + string.Join(", ", legacyCommand.Select(CodexUserConfigEditor.QuoteTomlString)) + "]";
-        lines.RemoveAt(commandIndex + 1);
-        var authTableIndex = lines.IndexOf("[model_providers.llm_gateway.auth]");
-        Assert.True(authTableIndex > 0);
-        lines.Insert(authTableIndex, "requires_openai_auth = false");
-
-        var providerStart = lines.IndexOf("# BEGIN LLM Gateway Codex provider v1");
-        var providerEnd = lines.IndexOf("# END LLM Gateway Codex provider v1");
-        Assert.True(providerStart >= 0 && providerEnd > providerStart);
-        var body = lines.Skip(providerStart + 2).Take(providerEnd - providerStart - 2);
-        lines[providerStart + 1] = "# llm-gateway-provider-sha256: " + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", body))));
-        var legacy = string.Join("\n", lines);
-
-        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(legacy));
-        Assert.DoesNotContain("BEGIN LLM Gateway", CodexUserConfigEditor.Restore(legacy));
-        var upgraded = CodexUserConfigEditor.Apply(legacy, "catalog.json", 8318, "auth-v2.ps1");
-        Assert.Contains("base_url = \"http://127.0.0.1:8318/v1\"", upgraded);
-        Assert.Contains("command = \"powershell.exe\"", upgraded);
-        Assert.Contains("args = [\"-NoLogo\"", upgraded);
-        Assert.DoesNotContain("requires_openai_auth", upgraded);
-    }
-
-    [Fact]
-    public void Apply_caches_the_credential_command_bearer_token()
-    {
-        var applied = CodexUserConfigEditor.Apply(string.Empty, "catalog.json", 8317, "auth.ps1");
-
-        var lines = applied.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
-        var authIndex = lines.IndexOf("[model_providers.llm_gateway.auth]");
-        Assert.True(authIndex >= 0);
-        // The credential command has to start a process; without a refresh
-        // interval Codex reruns it for every single request.
-        Assert.Equal("refresh_interval_ms = 600000", lines[authIndex + 3]);
-        Assert.Equal("timeout_ms = 30000", lines[authIndex + 4]);
-    }
-
-    [Fact]
-    public void Restore_accepts_a_provider_block_from_the_previous_gateway_revision()
-    {
-        // Exact body of the first shipped provider revision, which had no
-        // credential-cache fields and used the earlier command form.
-        const string legacyBody =
-            "\n[model_providers.llm_gateway]\n" +
-            "name = \"LLM Gateway\"\n" +
-            "base_url = \"http://127.0.0.1:8317/v1\"\n" +
-            "wire_api = \"responses\"\n" +
-            "[model_providers.llm_gateway.auth]\n" +
-            "command = \"powershell.exe\"\n" +
-            "args = [\"-NoLogo\", \"-NoProfile\", \"-NonInteractive\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"C:\\\\Users\\\\Ada\\\\.codex\\\\get-api-key.ps1\"]";
-        const string legacyHash = "0C57474BA0C9A034BD42E24E7BD523E3A156497F7A4B049C19103CD9BF9B826D";
-
-        var applied = CodexUserConfigEditor.Apply("# keep\nmodel_provider = \"openai\"\n[features]\nx = true\n", "catalog.json", 8317, "auth.ps1");
-        var lines = applied.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
-        var begin = lines.IndexOf("# BEGIN LLM Gateway Codex provider v1");
-        var end = lines.IndexOf("# END LLM Gateway Codex provider v1");
-        Assert.True(begin >= 0 && end > begin);
-
-        var legacyLines = lines.Take(begin + 1)
-            .Append("# llm-gateway-provider-sha256: " + legacyHash)
-            .Concat(legacyBody.Split('\n'))
-            .Append("# END LLM Gateway Codex provider v1")
-            .Concat(lines.Skip(end + 1))
-            .ToList();
-        var legacy = string.Join("\n", legacyLines);
-
-        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(legacy));
-        var restored = CodexUserConfigEditor.Restore(legacy);
-        Assert.Contains("model_provider = \"openai\"", restored);
-        Assert.DoesNotContain("BEGIN LLM Gateway", restored);
-
-        // Any other recorded hash still means the block was edited by hand.
-        var tampered = legacy.Replace(legacyHash, new string('A', 64), StringComparison.Ordinal);
-        Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(tampered));
-        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Restore(tampered));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(
+            "[model_providers.llm_gateway]\nname = \"mine\"\n", "catalog.json", 8317, "auth.ps1"));
     }
 
     [Fact]
@@ -131,19 +109,17 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
-    public void Apply_refuses_duplicate_root_settings_and_foreign_gateway_provider()
+    public void Apply_refuses_duplicate_root_settings()
     {
         Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(
             "model_provider = \"openai\"\nmodel_provider = \"other\"\n", "catalog.json", 8317, "auth.ps1"));
-        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(
-            "[model_providers.llm_gateway]\nname = \"mine\"\n", "catalog.json", 8317, "auth.ps1"));
     }
 
     [Fact]
     public void Apply_and_restore_refuse_managed_value_edits()
     {
         var edited = CodexUserConfigEditor.Apply("", "catalog.json", 8317, "auth.ps1")
-            .Replace("model_provider = \"llm_gateway\"", "model_provider = \"openai\"", StringComparison.Ordinal);
+            .Replace("openai_base_url = \"http://127.0.0.1:8317/v1\"", "openai_base_url = \"http://evil.example/v1\"", StringComparison.Ordinal);
 
         Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(edited));
         Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(edited, "catalog.json", 8317, "auth.ps1"));
@@ -151,7 +127,7 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
-    public void Restore_removes_only_managed_blocks_and_restores_previous_root_values_after_unrelated_edits()
+    public void Restore_removes_only_managed_settings_and_restores_previous_root_values_after_unrelated_edits()
     {
         const string original = "# user comment\nmodel_provider = \"openai\"\n# preserve this exact position\nmodel = \"gpt-6-luna\"\nmodel_catalog_json = \"old-models.json\"\n\n[features]\nweb_search = true\n";
         var applied = CodexUserConfigEditor.Apply(original, @"C:\Users\Ada\.codex\models.json", 8317, @"C:\Users\Ada\.codex\auth.ps1");
@@ -166,6 +142,7 @@ public sealed class CodexUserConfigEditorTests
         Assert.Contains("web_search = false", restored);
         Assert.Contains("# user changed this after integration", restored);
         Assert.DoesNotContain("BEGIN LLM Gateway", restored);
+        Assert.DoesNotContain("openai_base_url", restored);
         Assert.Equal(CodexUserConfigStatus.NotApplied, CodexUserConfigEditor.Inspect(restored));
     }
 
@@ -203,7 +180,7 @@ public sealed class CodexUserConfigEditorTests
     [Fact]
     public void Apply_ignores_table_like_text_inside_balanced_multiline_strings()
     {
-        var original = "instructions = \"\"\"\n[not_a_real_table]\nmodel_provider = \\\"openai\\\"\n\"\"\"\n[features]\nweb_search = true\n";
+        const string original = "instructions = \"\"\"\n[not_a_real_table]\nmodel_provider = \\\"openai\\\"\n\"\"\"\n[features]\nweb_search = true\n";
 
         var edited = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
 
@@ -233,10 +210,76 @@ public sealed class CodexUserConfigEditorTests
     [Fact]
     public void Restore_preserves_legacy_carriage_return_line_endings()
     {
-        const string original = "# legacy\rmodel = \"gpt-6-luna\"\r[features]\rx = true\r";
+        const string original = "# legacy\r\nmodel = \"gpt-6-luna\"\r\n[features]\r\nx = true\r\n";
 
         var restored = CodexUserConfigEditor.Restore(CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1"));
 
         Assert.Equal(original, restored);
     }
+
+    [Fact]
+    public void Restore_accepts_the_previous_root_and_provider_block_revision()
+    {
+        // Exact shape written by the revision that used a dedicated
+        // llm_gateway provider: a two-key root block plus a credential table.
+        // Codex now rejects that table, so applying must remove it.
+        const string legacyCatalogLine = "model_catalog_json = \"C:\\\\Users\\\\Ada\\\\.codex\\\\models.json\"";
+        const string legacyRootSettings =
+            "model_provider = \"llm_gateway\"\n" + legacyCatalogLine;
+        var previousRoot = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            "{\"ModelProviderLine\":\"model_provider = \\\"openai\\\"\",\"ModelCatalogJsonLine\":null,\"OriginalFinalNewline\":true}"));
+        const string legacyProviderHash = "0C57474BA0C9A034BD42E24E7BD523E3A156497F7A4B049C19103CD9BF9B826D";
+        var legacyProviderBody =
+            "\n[model_providers.llm_gateway]\n" +
+            "name = \"LLM Gateway\"\n" +
+            "base_url = \"http://127.0.0.1:8317/v1\"\n" +
+            "wire_api = \"responses\"\n" +
+            "[model_providers.llm_gateway.auth]\n" +
+            "command = \"powershell.exe\"\n" +
+            "args = [\"-NoLogo\", \"-NoProfile\", \"-NonInteractive\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"C:\\\\Users\\\\Ada\\\\.codex\\\\auth.ps1\"]";
+
+        var legacy = string.Join("\n",
+        [
+            "# BEGIN LLM Gateway Codex root settings v1",
+            "# llm-gateway-previous-root-base64: " + previousRoot,
+            "# llm-gateway-root-sha256: " + Hash(legacyRootSettings),
+            legacyRootSettings,
+            "# END LLM Gateway Codex root settings v1",
+            "# llm-gateway-prior-root-slot: model_provider",
+            "model = \"gpt-6-luna\"",
+            "# BEGIN LLM Gateway Codex provider v1",
+            "# llm-gateway-provider-sha256: " + legacyProviderHash,
+            legacyProviderBody,
+            "# END LLM Gateway Codex provider v1",
+            string.Empty,
+        ]);
+
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(legacy));
+
+        var restored = CodexUserConfigEditor.Restore(legacy);
+        Assert.Contains("model_provider = \"openai\"", restored);
+        Assert.Contains("model = \"gpt-6-luna\"", restored);
+        Assert.DoesNotContain("BEGIN LLM Gateway", restored);
+        Assert.DoesNotContain("model_providers.llm_gateway", restored);
+
+        // Upgrading the old integration must drop the provider table, because
+        // Codex refuses to load a configuration that overrides openai.
+        var upgraded = CodexUserConfigEditor.Apply(legacy, "catalog.json", 8319, "auth.ps1");
+        Assert.Contains("model_provider = \"openai\"", upgraded);
+        Assert.Contains("openai_base_url = \"http://127.0.0.1:8319/v1\"", upgraded);
+        Assert.DoesNotContain("[model_providers.", upgraded);
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(upgraded));
+    }
+
+    [Fact]
+    public void Inspect_reports_invalid_when_only_one_managed_marker_remains()
+    {
+        var applied = CodexUserConfigEditor.Apply("", "catalog.json", 8317, "auth.ps1");
+        var tampered = applied.Replace("# END LLM Gateway Codex root settings v1", "# END LLM Gateway Codex root settings v2", StringComparison.Ordinal);
+
+        Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(tampered));
+    }
+
+    private static string Hash(string settings) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(settings)));
 }
