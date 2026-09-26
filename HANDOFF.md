@@ -6,7 +6,8 @@
 
 ## 当前交付状态（v0.26.2 源码主线）
 
-- v0.26.2 修复"压缩过的旧会话切第三方模型失败"：Codex 压缩会话后会在请求里带 `compaction` 输入项（OpenAI 加密摘要），网关原先整轮 422。实测确认该标记之后 Codex 仍发送完整可见消息历史，因此跳过它不丢可见内容；`reasoning`/`item_reference`/`web_search_call` 及 code-mode 的 `custom_tool_call(+output)`、`local_shell_call` 按同一原则跳过（后者成对跳过）。保留的 `function_call` 若在本请求内没有对应结果则明确报错，避免上游返回含糊 400。全量测试 482/482；用用户真实的 Codex Desktop 压缩会话在隔离环境恢复第三方模型验证通过。
+- v0.26.2 修复"压缩过的旧会话切第三方模型失败"：Codex 压缩会话后会在请求里带 `compaction` 输入项（OpenAI 加密摘要），网关原先整轮 422。实测确认该标记之后 Codex 仍发送完整可见消息历史，因此跳过它不丢可见内容；`reasoning`/`item_reference`/`web_search_call` 及 code-mode 的 `custom_tool_call(+output)`、`local_shell_call` 按同一原则跳过（后者成对跳过）。保留的 `function_call` 若在本请求内没有对应结果则明确报错，避免上游返回含糊 400。全量测试 482/482；用用户真实的 Codex Desktop 压缩会话在隔离环境恢复第三方模型验证通过；生效只需替换网关程序并重启 Codex，不必再次点击“连接 Codex”。
+- v0.26.2 管理安装器 `artifacts\LLMGateway-Setup-0.26.2.exe`：FileVersion `0.26.2.0`、76.4 MiB、SHA-256 `B08EA20EEE799C379249EE49E01C61E0D62D2A95BAA774CD99FB54DB0D13D920`；只编译与校验，未运行或安装。
 - v0.26.1 修复两处 Codex 桌面端实际阻塞：①请求体里的 `stream_options` 被适配器整次 422 拒绝（`codex exec` 不发该字段，故此前未暴露），现按同义映射 `include_usage` 到上游 Chat Completions 的 `stream_options`；②`GET /v1/responses` 的 WebSocket 升级探测原本由 Kestrel 回 405，导致 Codex 跑完约 5 次重连阶梯才回退 HTTPS，现改为 426 + `Sec-WebSocket-Version: 13`，实测首次即干净回退（升级尝试 5 次以上 → 1 次）。全量测试 479/479。生效只需替换网关程序并重启 Codex，不必再次点击“连接 Codex”。
 - v0.26.0 把 Codex 集成从自定义 `llm_gateway` provider 改为 **`openai_base_url` 方案**（参考 OpenCodex），以保留 Codex 的 ChatGPT 登录与账户菜单：根配置只管理 `model_provider = "openai"`、`model_catalog_json`、`openai_base_url` 三项，模型选择仍由 Gateway 目录 ID 决定上游，同一会话内可切换 GPT 与第三方模型。实测 Codex 0.156.1 无法覆盖内置 `openai` provider（`reserved built-in provider IDs`），因此 `Apply` 会移除旧 revision 写入的 `[model_providers.llm_gateway]` 区块。
 - v0.26.0 新增网关侧 **ChatGPT 客户端令牌鉴权**：`openai_base_url` 模式下 Codex 用 ChatGPT access token + `chatgpt-account-id` 头替代 Local API Key；网关仅接受可解析且账号声明与请求头一致的 JWT，由 app_settings `Codex.AcceptClientToken`（默认关，连接 Codex 时自动开启）控制。GPT 路由仍以网关 `oauth_accounts` 为准，令牌账号匹配时优先。令牌只在本机校验，不转发上游。

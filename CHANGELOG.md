@@ -16,6 +16,7 @@
 - 全量 Release 测试 482/482（新增 3 项重放用例：加密/引用/托管项跳过、code-mode 成对跳过、孤立 function_call 拒绝）。
 - 真实端到端：把用户一份**真实的 Codex Desktop 会话**（其历史首项即 `compaction` 标记）复制到隔离 CODEX_HOME，用第三方模型 `DeepSeek/DeepSeek-V4.1-Flash` 恢复——修复前 422 `Input item type 'compaction' is not supported.`，修复后整轮完成并消耗约 7.2 万输入 token（完整历史已带上），网关记账上游 `deepseek-flash`。全程未触碰 8317 现有实例与真实 `~/.codex`。
 - 生效方式：替换网关程序并重启 Codex即可，无需再次点击"连接 Codex"。
+- 管理安装器 `artifacts/LLMGateway-Setup-0.26.2.exe`：FileVersion `0.26.2.0`、76.4 MiB、SHA-256 `B08EA20EEE799C379249EE49E01C61E0D62D2A95BAA774CD99FB54DB0D13D920`；`eng/Validate-Project.ps1` 发布门禁通过；只编译与校验，未运行或安装。
 
 ## 0.26.1（修复 Codex 桌面端第三方模型 422 与第一方重连阶梯）
 
