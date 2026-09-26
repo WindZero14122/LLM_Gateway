@@ -2,6 +2,21 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.27.1（修复第三方模型工具回合里多出的空消息项）
+
+### 变更
+
+- **第三方模型的工具调用回合不再携带空的 assistant message 项**。流式适配器原先把 `delta` 里"存在 `content` 字段"当作有文本，而 DeepSeek、硅基流动等上游**首个 chunk 就是 `content: null`**，于是适配器在 function_call 之前先注册并下发了一个 `content: []` 的 message 项。第一方平台的同一回合只返回 function_call，没有这个空项；第三方模型因此出现"回复一句就停/不调工具"的回合形态。
+  现在 message 项只在**真的收到文本**时才注册（`EnsureMessageAdded` 由文本路径触发），纯工具回合的 `output` 只有 `function_call`；先文本后工具的回合仍保持 `message` + `function_call` 两个项。
+- 版本升至 `0.27.1`；无数据库迁移、无配置格式变更。
+
+### 验证
+
+- 全量 Release 测试 498/498（新增 2 项流适配器用例：纯工具回合不含空消息项、先文本后工具仍只有一个 message 项）。
+- 真实链路：用 Codex CLI 的**原始请求体**（23 个工具声明 + 22k 上下文）回放打网关，修复前 `completed.output` 为 `message(content=0) , function_call`，修复后为 **仅 `function_call`**，且函数调用参数流（`function_call_arguments.delta`）完整。
+- 上游对照（同一模型、同一载荷，绕开网关直连）：DeepSeek 官方 TTFT 0.7s、硅基流动 TTFT 2.0s，均在 3 秒内返回工具调用块——排除"上游过慢导致客户端重连"这一假设。
+- 生效方式：替换网关程序并重启 Codex 即可。
+
 ## 0.27.0（第三方模型的压缩由网关自行完成）
 
 ### 变更

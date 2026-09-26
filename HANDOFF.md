@@ -2,9 +2,13 @@
 
 更新时间：2026-09-26
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.27.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.27.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.27.0 源码主线）
+## 当前交付状态（v0.27.1 源码主线）
+
+- v0.27.1 修复第三方模型工具回合里多出的空 assistant message 项：适配器原先把"delta 里存在 content 字段"当成有文本，而 DeepSeek、硅基流动等上游首个 chunk 就是 `content: null`，导致 function_call 之前先下发 `content: []` 的 message 项。第一方平台同一回合只有 function_call。现改为只在真的收到文本时注册 message 项（`EnsureMessageAdded`），纯工具回合的 output 只有 function_call。用 CLI 原始请求体回放验证：修复前 `message(content=0) , function_call`，修复后仅 `function_call`。全量测试 498/498。上游对照排除了"上游过慢"假设（DeepSeek 官方 TTFT 0.7s、硅基流动 2.0s，均在 3s 内返回工具调用块）。
+- v0.27.0 让第三方模型具备压缩能力：Codex 对每个路由模型都发压缩回合并要求恰好一个 `{"type":"compaction"}` 输出项；网关自行充当摘要器（去掉工具、追加 codex-rs 原文压缩提示词、非流式收集），把摘要包进自有透明信封 `lgw1:`（非加密，前缀区别于 OpenCodex 的 `ocx1:`），后续回合解码并以用户消息注入；无法解码的 OpenAI 原生密文退化为说明句。同时按 Codex 契约补齐 usage 三字段（缺失补 0），并让重放缓存跳过 `compaction_trigger`/`additional_tools`。全量测试 496/496。
+- v0.26.2 修复"压缩过的旧会话切第三方模型失败"（`compaction` 项、code-mode 成对跳过、孤立 function_call 明确报错）。v0.26.1 修复 `stream_options` 被 422 拒绝与 WebSocket 探测回 405 导致的重连阶梯（改 426）。v0.26.0 改为 `openai_base_url` 方案保留 ChatGPT 登录，新增客户端令牌鉴权、`供应商/模型名称` 显示、思考档位、zstd/gzip 请求体支持。
 
 - v0.27.0 让第三方模型具备压缩能力：Codex 按 provider 名字判定"支持远程压缩"，对每个路由模型都发压缩回合（`compaction_trigger` + `request_kind: "compaction"`）并要求恰好一个 `{"type":"compaction"}` 输出项。网关现自行充当摘要器（去掉工具、追加 codex-rs 原文压缩提示词、非流式收集），把摘要包进自有透明信封 `lgw1:`（非加密，前缀刻意区别于 OpenCodex 的 `ocx1:`），合成唯一压缩项；后续回合解码信封并以用户消息注入摘要，无法解码的 OpenAI 原生密文退化为说明句。同时按 Codex 契约补齐 usage 三字段（缺失补 0），并让重放缓存跳过 `compaction_trigger`/`additional_tools` 这类请求级标记。全量测试 496/496；真实链路（Codex CLI 触发压缩 → 恰好 1 个 `lgw1:` 项 → 下一轮恢复成功）与上游抓包（摘要以用户消息形式送达路由模型、信封不外泄）均已验证。生效只需替换网关程序并重启 Codex。
 - v0.27.0 管理安装器 `artifacts\LLMGateway-Setup-0.27.0.exe`：FileVersion `0.27.0.0`、76.5 MiB、SHA-256 `FE06CB34BEB48593A9500618E2CC788FE750270DDAD04AD2B53CB2B15378CA6C`；只编译与校验，未运行或安装。

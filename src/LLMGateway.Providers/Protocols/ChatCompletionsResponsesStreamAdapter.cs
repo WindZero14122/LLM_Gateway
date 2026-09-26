@@ -73,22 +73,14 @@ public sealed class ChatCompletionsResponsesStreamAdapter
             var choice = choices[0];
             if (choice.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object)
             {
-                var hasMessageDelta = delta.TryGetProperty("role", out _) ||
-                                      delta.TryGetProperty("content", out var contentElement) && contentElement.ValueKind == JsonValueKind.String;
-                if (hasMessageDelta && !_messageAdded)
-                {
-                    _messageAdded = true;
-                    var item = new JsonObject { ["type"] = "message", ["id"] = _responseId + "-msg", ["status"] = "in_progress", ["role"] = "assistant", ["content"] = new JsonArray() };
-                    _output.Add(item);
-                    result.Add(new ServerSentEvent(new JsonObject
-                    {
-                        ["type"] = "response.output_item.added", ["response_id"] = _responseId, ["output_index"] = 0,
-                        ["item"] = item.DeepClone()
-                    }.ToJsonString(), "response.output_item.added"));
-                }
-
+                // Register the message item only once the upstream actually
+                // streams text. Upstreams such as DeepSeek and SiliconFlow open
+                // with `content: null`, and publishing a message item then would
+                // produce an empty assistant item ahead of a function call - a
+                // turn shape the first-party platform never returns.
                 if (ReadString(delta, "content") is { Length: > 0 } content)
                 {
+                    EnsureMessageAdded(result);
                     _textParts.Add(content);
                     result.Add(new ServerSentEvent(new JsonObject
                     {
@@ -176,6 +168,37 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         if (tokens.TotalTokens is { } total) usage["total_tokens"] = total;
         if (tokens.CachedReadTokens is { } cached) usage["input_tokens_details"] = new JsonObject { ["cached_tokens"] = cached };
         return usage.Count == 0 ? null : usage;
+    }
+
+    /// <summary>
+    /// Registers the assistant message item the first time text arrives. It is
+    /// emitted from the text path only, so a pure tool-call turn carries no empty
+    /// message item, matching the first-party platform's turn shape.
+    /// </summary>
+    private void EnsureMessageAdded(List<ServerSentEvent> output)
+    {
+        if (_messageAdded)
+        {
+            return;
+        }
+
+        _messageAdded = true;
+        var item = new JsonObject
+        {
+            ["type"] = "message",
+            ["id"] = _responseId + "-msg",
+            ["status"] = "in_progress",
+            ["role"] = "assistant",
+            ["content"] = new JsonArray(),
+        };
+        _output.Add(item);
+        output.Add(new ServerSentEvent(new JsonObject
+        {
+            ["type"] = "response.output_item.added",
+            ["response_id"] = _responseId,
+            ["output_index"] = _output.Count - 1,
+            ["item"] = item.DeepClone(),
+        }.ToJsonString(), "response.output_item.added"));
     }
 
     private void ConvertToolCall(JsonElement call, List<ServerSentEvent> output)
