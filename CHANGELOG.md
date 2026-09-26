@@ -15,6 +15,7 @@
 - 全量 Release 测试 479/479（新增 4 项 `stream_options` 映射用例）。
 - 隔离网关（进程内实例 + 独立数据目录，**未触碰 8317 现有实例与真实 `~/.codex`**）实测：带 `stream_options` + `Content-Encoding: zstd` + ChatGPT 令牌的请求返回 200，网关记账上游为 `deepseek-flash`；Codex CLI 第三方模型整轮 `turn.completed`，WebSocket 升级探测 1 次（426/`sec-version=13`）后直接走 HTTPS。
 - 生效方式：替换网关程序后无需再次点击"连接 Codex"（本次仅改服务端与适配器行为），重启 Codex 即可。
+- 管理安装器 `artifacts/LLMGateway-Setup-0.26.1.exe`：FileVersion `0.26.1.0`、76.5 MiB、SHA-256 `668AC6B0959D2708DF889D31F094D35A72FD96BB6D6540B53ECF1EFB2A620777`；`eng/Validate-Project.ps1` 发布门禁通过；只编译与校验，未运行或安装。
 
 ## 0.26.0（Codex 集成改为保留 ChatGPT 登录的 openai_base_url 方案）
 
