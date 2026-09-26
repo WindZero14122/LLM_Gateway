@@ -14,6 +14,7 @@
 
 - Codex 配置编辑器定向测试 14/14；全量 Release 测试 445/445。
 - Release 强制重编译 0 错误、3 条既有警告。管理安装器 `artifacts/LLMGateway-Setup-0.25.1.exe`：FileVersion `0.25.1.0`、76 MiB、SHA-256 `EFFAC86F6E63394AF16791E40F97CB966D62072489ECBDCCDA3C8ADAC96EF90E`；只编译与校验，未运行或安装。
+- 修复提交 `6cd3db6227f467502af4fed902e7db24785adf28` 已推送至 GitHub 私有分支 `codex/sidebar-provider-card-polish` 并通过远端指针核验。0.25.0 安装器已移入回收站；本地只保留最近两版 0.24.4 与 0.25.1，Git 源码历史保留。
 - 未读取或修改真实 Codex 用户配置，未启动 Codex Desktop 或调用真实模型。旧 0.25.0 集成需在 Gateway 设置页显式再次点击“连接 Codex 并同步模型”以升级认证区块，然后重启 Codex。
 
 ## 0.25.0（Codex 模型选择器与 Gateway 路由）
