@@ -19,6 +19,8 @@
 - 真实端到端（独立数据目录的进程内网关 + Codex CLI 0.156.1，未触碰 8317 现有实例与真实 Codex profile）：抓取的真实 Codex 请求体 200；工具调用轮次返回 `function_call`；工具结果回传 200；同会话 `previous_response_id` 跨上游切换（GPT OAuth → 第三方）200。Codex CLI 实测 `gpt-6-luna`（GPT OAuth 上游）与会话内切换至 `DeepSeek/DeepSeek-V4.1-Flash` 均 200，网关记账上游分别为 `gpt-6-luna` 与 `deepseek-flash`。
 - 旧实例（未含本修复）对同一 Codex 请求返回 422 `Only function tools can be adapted.`，与本修复后的 200 形成前后对照。
 - 升级方式：需在 Gateway 设置页再次点击“连接 Codex 并同步模型”，以重写凭据脚本与 provider 管理区块，然后重启 Codex。
+- 管理安装器 `artifacts/LLMGateway-Setup-0.25.2.exe`：FileVersion `0.25.2.0`、76 MiB、SHA-256 `849EF30BB14D5087F9393FA3F7CF98002B0BBFBA0B50971D106E2F126D83DF11`；`eng/Validate-Project.ps1` 发布门禁通过；只编译与校验，未运行或安装。
+- 本机未安装 PowerShell 7，而 `eng/Build-Installer.ps1` 需要 PS7（`Path.IsPathFullyQualified`）；本次把便携版 PowerShell 7.4.6 解压到工作区 `tmp/ps7/` 临时使用，未安装或修改系统组件。
 
 ## 0.25.1（修正 Codex Gateway provider 认证配置）
 
