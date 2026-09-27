@@ -9,6 +9,7 @@
 - v0.28.0 增加 Codex OAuth Responses 视觉测试；OAuth 供应商卡片加入真实连接测试且内置供应商不可删除；额度区增加 Credits 余额获取操作并收紧文案布局；灵感编辑页在评审中锁定重新评审按钮；Codex 原生及新路由模型目录的思考档位均以 Gateway 显式标记为准。无数据库迁移。定向测试 26/26、全量测试 512/512；Release 强制重编译 0 错误、3 条既有警告。
 - 当前开发分支：`codex/sidebar-provider-card-polish`；产品版本由 `Directory.Build.props` 统一维护为 `0.28.0`。
 - v0.28.0 管理安装器 `artifacts\LLMGateway-Setup-0.28.0.exe`：FileVersion `0.28.0.0`、76.5 MiB、SHA-256 `DC982363B1695D238A4D278BF237378F74F5D8B615158242EAF9099ACAF7C6E1`；只编译与校验，未运行或安装。桌面 UI / 真实 OAuth / 实际模型调用未验收；未触碰真实 Codex 用户配置。
+- 实现提交 `c373ebd5ff5cbf1cbc7153cc2578f3ee87cb3fe0` 已推送至 GitHub 私有分支 `codex/sidebar-provider-card-polish` 并通过远端指针核验。0.27.0 安装器已移入回收站；本地仅保留最近两版 0.27.1 与 0.28.0，Git 源码历史保留。
 
 - v0.27.1 修复第三方模型工具回合里多出的空 assistant message 项：适配器原先把"delta 里存在 content 字段"当成有文本，而 DeepSeek、硅基流动等上游首个 chunk 就是 `content: null`，导致 function_call 之前先下发 `content: []` 的 message 项。第一方平台同一回合只有 function_call。现改为只在真的收到文本时注册 message 项（`EnsureMessageAdded`），纯工具回合的 output 只有 function_call。用 CLI 原始请求体回放验证：修复前 `message(content=0) , function_call`，修复后仅 `function_call`。全量测试 498/498。上游对照排除了"上游过慢"假设（DeepSeek 官方 TTFT 0.7s、硅基流动 2.0s，均在 3s 内返回工具调用块）。
 - v0.27.1 管理安装器 `artifacts\LLMGateway-Setup-0.27.1.exe`：FileVersion `0.27.1.0`、76.5 MiB、SHA-256 `B1AC81D184BD6B96CD2BEE19B904B0E33C49AE3EC64CF115A61FB70A80E5E603`；只编译与校验，未运行或安装。

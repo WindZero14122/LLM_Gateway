@@ -17,6 +17,7 @@
 
 - Codex 目录/合并器与 OAuth 视觉测试定向回归 26/26；全量 Release 测试 512/512。
 - Release 强制重编译 0 错误、3 条既有警告。管理安装器 `artifacts/LLMGateway-Setup-0.28.0.exe`：FileVersion `0.28.0.0`、76.5 MiB、SHA-256 `DC982363B1695D238A4D278BF237378F74F5D8B615158242EAF9099ACAF7C6E1`；只编译与校验，未运行或安装。
+- 实现提交 `c373ebd5ff5cbf1cbc7153cc2578f3ee87cb3fe0` 已推送至 GitHub 私有分支 `codex/sidebar-provider-card-polish` 并通过远端指针核验。0.27.0 安装器已移入回收站；本地仅保留最近两个版本 0.27.1 与 0.28.0，Git 源码历史保留。
 - 未启动桌面 UI、未进行真实 OAuth 或供应商推理，也未读取或修改真实 Codex 用户配置；无数据库迁移。
 
 ## 0.27.1（修复第三方模型工具回合里多出的空消息项）
