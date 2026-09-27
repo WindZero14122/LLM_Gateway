@@ -78,7 +78,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         // public ID to show "provider/model" instead of an opaque short name.
         Assert.Equal("Friendly/Public ID", declared.GetProperty("display_name").GetString());
         Assert.Equal("low", declared.GetProperty("default_reasoning_level").GetString());
-        Assert.Equal(new[] { "low", "high" }, declared.GetProperty("supported_reasoning_levels").EnumerateArray()
+        Assert.Equal(new[] { "high", "low" }, declared.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));
         Assert.Equal(new[] { "text", "image" }, declared.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
@@ -96,14 +96,8 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         var oauthModel = models[3];
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("slug").GetString());
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("display_name").GetString());
-        // Codex only shows the reasoning-effort card for models that declare a
-        // ladder, so a reasoning-capable model without one must still get the
-        // default tiers instead of an empty list.
-        Assert.Equal(
-            new[] { "low", "medium", "high", "xhigh" },
-            oauthModel.GetProperty("supported_reasoning_levels").EnumerateArray()
-                .Select(static level => level.GetProperty("effort").GetString()));
-        Assert.Equal("medium", oauthModel.GetProperty("default_reasoning_level").GetString());
+        Assert.Empty(oauthModel.GetProperty("supported_reasoning_levels").EnumerateArray());
+        Assert.Null(oauthModel.GetProperty("default_reasoning_level").GetString());
 
         using var openAiRequest = CreateAuthorizedGet("/v1/models");
         using var openAiResponse = await _client.SendAsync(openAiRequest);
@@ -118,6 +112,35 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
                 "Implicit Provider/Implicit Display", "GPT OAuth/gpt-6-luna"
             },
             openAiJson.RootElement.GetProperty("data").EnumerateArray().Select(static model => model.GetProperty("id").GetString()));
+    }
+
+    [Fact]
+    public async Task Reasoning_supported_without_explicit_efforts_does_not_publish_invented_levels_or_default()
+    {
+        SetCatalog();
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var model = document.RootElement.GetProperty("models").EnumerateArray()
+            .Single(static model => model.GetProperty("slug").GetString() == "Implicit Provider/Implicit Display");
+
+        Assert.Empty(model.GetProperty("supported_reasoning_levels").EnumerateArray());
+        Assert.Null(model.GetProperty("default_reasoning_level").GetString());
+    }
+
+    [Fact]
+    public async Task Explicit_reasoning_efforts_and_valid_default_are_passed_through_exactly()
+    {
+        SetCatalog();
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var model = document.RootElement.GetProperty("models").EnumerateArray()
+            .Single(static model => model.GetProperty("slug").GetString() == "Friendly/Public ID");
+
+        Assert.Equal("low", model.GetProperty("default_reasoning_level").GetString());
+        Assert.Equal(new[] { "high", "low" }, model.GetProperty("supported_reasoning_levels").EnumerateArray()
+            .Select(static level => level.GetProperty("effort").GetString()));
     }
 
     [Fact]
@@ -172,7 +195,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
                     [Capability.Reasoning] = CapabilityState.Supported
                 }),
                 displayName: "Friendly name",
-                reasoningEfforts: new[] { ReasoningEffort.Low, ReasoningEffort.High },
+                reasoningEfforts: new[] { ReasoningEffort.High, ReasoningEffort.Low },
                 defaultReasoningEffort: ReasoningEffort.Low),
             new ProviderModel("disabled-provider-model", "disabled", "hidden-model"),
             new ProviderModel("disabled-model", "enabled", "disabled-model", isEnabled: false),
@@ -184,7 +207,8 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             new ProviderModel("implicit-model", "implicit", "implicit-upstream",
                 CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
                 {
-                    [Capability.TextGeneration] = CapabilityState.Supported
+                    [Capability.TextGeneration] = CapabilityState.Supported,
+                    [Capability.Reasoning] = CapabilityState.Supported
                 }), displayName: "Implicit Display"),
             new ProviderModel("oauth-model", "oauth", "gpt-6-luna",
                 CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
@@ -211,5 +235,13 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         var request = new HttpRequestMessage(HttpMethod.Get, path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "sk-catalog-test");
         return request;
+    }
+
+    private async Task<HttpResponseMessage> SendCodexCatalogRequestAsync()
+    {
+        using var request = CreateAuthorizedGet("/v1/models/codex");
+        var response = await _client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        return response;
     }
 }

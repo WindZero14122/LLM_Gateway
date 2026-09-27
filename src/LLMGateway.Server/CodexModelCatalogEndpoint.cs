@@ -123,33 +123,14 @@ public static class CodexModelCatalogEndpoint
         _ => effort.ToString().ToLowerInvariant()
     };
 
-    /// <summary>
-    /// Codex only offers a reasoning-effort picker for levels the catalog
-    /// declares. When a reasoning-capable model has no explicit ladder, publish
-    /// the tiers its own bundled catalog uses so the picker is available, and
-    /// fall back to the full ladder for other reasoning upstreams.
-    /// </summary>
-    private static readonly ReasoningEffort[] DefaultReasoningLadder =
-    [
-        ReasoningEffort.Low,
-        ReasoningEffort.Medium,
-        ReasoningEffort.High,
-        ReasoningEffort.XHigh,
-    ];
-
     private static object[] ResolveSupportedReasoningLevels(CodexCatalogModel model)
     {
-        if (!model.SupportsReasoning)
+        if (!model.SupportsReasoning || model.ReasoningEfforts is not { Count: > 0 } efforts)
         {
             return [];
         }
 
-        var efforts = model.ReasoningEfforts is { Count: > 0 }
-            ? model.ReasoningEfforts
-            : DefaultReasoningLadder;
         return efforts
-            .Distinct()
-            .OrderBy(static effort => (int)effort)
             .Select(static effort => (object)new { effort = ToWireEffort(effort), description = ToWireEffort(effort) })
             .ToArray();
     }
@@ -161,22 +142,11 @@ public static class CodexModelCatalogEndpoint
             return null;
         }
 
-        if (model.ReasoningEffort is { } effort && model.ReasoningEfforts is { Count: > 0 } efforts && efforts.Contains(effort))
-        {
-            return ToWireEffort(effort);
-        }
-
-        // An empty default level leaves Codex unable to render the in-composer
-        // effort card. Prefer the balanced tier its own catalog uses, falling
-        // back to the middle of whatever ladder the route declares.
-        var ladder = model.ReasoningEfforts is { Count: > 0 } declared ? declared : DefaultReasoningLadder;
-        if (ladder.Count == 0)
-        {
-            return null;
-        }
-
-        var preferred = ladder.Contains(ReasoningEffort.Medium);
-        return ToWireEffort(preferred ? ReasoningEffort.Medium : ladder[ladder.Count / 2]);
+        return model.ReasoningEffort is { } effort &&
+               Enum.IsDefined(effort) &&
+               model.ReasoningEfforts?.Contains(effort) == true
+            ? ToWireEffort(effort)
+            : null;
     }
 
     private sealed record CodexCatalogModel(

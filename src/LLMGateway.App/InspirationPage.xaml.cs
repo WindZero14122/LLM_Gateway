@@ -993,6 +993,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     private void RefreshEditorReview(InspirationItem item)
     {
+        UpdateEditorReviewButtonState();
         EditReviewPriorityText.Text = item.Review.SuggestedPriority is { } priority
             ? $"评审模型建议：{priority}"
             : string.Empty;
@@ -1227,7 +1228,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     private async void EditReviewAgainButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_editingItem is null) return;
+        if (_editingItem is null || _editingId is null || _reviewInFlight.ContainsKey(_editingId))
+        {
+            UpdateEditorReviewButtonState();
+            return;
+        }
         await ReviewItemAsync(_editingItem.WorkspaceId, _editingItem.Id, autoTriggered: false);
     }
 
@@ -1247,6 +1252,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     {
         var repository = _repository;
         if (repository is null || !_reviewInFlight.TryAdd(id, 0)) return;
+        UpdateEditorReviewButtonState();
         await _reviewConcurrency.WaitAsync();
         InspirationItem? original = null;
         var keepAutoReviewRequest = false;
@@ -1396,6 +1402,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             }
             _reviewConcurrency.Release();
             _reviewInFlight.TryRemove(id, out _);
+            UpdateEditorReviewButtonState();
             await LoadItemsAsync();
             if (autoReviewPersistenceWarning is not null)
                 ShowStatus("自动评审结果已更新，但待评审队列状态同步失败。", InfoBarSeverity.Warning);
@@ -2035,6 +2042,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         _editingItem = null;
         _editingIsReviewing = false;
         _editingPriority = null;
+        UpdateEditorReviewButtonState();
         EditContentBox.Text = string.Empty;
         EditAttachmentPanel.Children.Clear();
         EditStatusText.Text = string.Empty;
@@ -2042,6 +2050,23 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         EditView.Visibility = Visibility.Collapsed;
         MainView.Visibility = Visibility.Visible;
         NotifyPageLevelChanged();
+    }
+
+    private void UpdateEditorReviewButtonState()
+    {
+        if (EditReviewAgainButton is null) return;
+
+        void UpdateState()
+        {
+            var isReviewing = _editingId is { } id && _reviewInFlight.ContainsKey(id);
+            EditReviewAgainButton.Content = isReviewing ? "评审中" : "重新评审";
+            EditReviewAgainButton.IsEnabled = _editingItem is not null && !isReviewing;
+        }
+
+        if (DispatcherQueue.HasThreadAccess)
+            UpdateState();
+        else
+            DispatcherQueue.TryEnqueue(UpdateState);
     }
 
     private void ShowStatus(string message, InfoBarSeverity severity)

@@ -126,30 +126,25 @@ public static class CodexModelCatalogMergeBuilder
     }
 
     /// <summary>
-    /// A bundled row can predate the reasoning metadata Codex needs: the GPT-6
-    /// rows shipped with Codex 0.156.1 carry an empty
-    /// <c>supported_reasoning_levels</c> and no default level, which suppresses
-    /// the reasoning-effort picker. When the gateway declares levels for the
-    /// same slug, adopt them; the gateway only advertises what the route
-    /// actually accepts.
+    /// A matching bundled row keeps its native identity and instructions, but
+    /// reasoning metadata is authoritative from Gateway so Codex only offers
+    /// the levels the user explicitly configured for this routed model.
     /// </summary>
     private static void AdoptGatewayReasoningLevels(JsonObject native, JsonObject gatewayModel)
     {
-        var gatewayLevels = gatewayModel["supported_reasoning_levels"] as JsonArray;
-        if (gatewayLevels is null || gatewayLevels.Count == 0)
+        if (gatewayModel.TryGetPropertyValue("supported_reasoning_levels", out var gatewayLevelsNode))
         {
-            return;
+            native["supported_reasoning_levels"] = gatewayLevelsNode is JsonArray gatewayLevels
+                ? gatewayLevels.DeepClone()
+                : new JsonArray();
         }
 
-        var nativeLevels = native["supported_reasoning_levels"] as JsonArray;
-        if (nativeLevels is null || nativeLevels.Count == 0)
+        if (gatewayModel.TryGetPropertyValue("default_reasoning_level", out var defaultLevelNode))
         {
-            native["supported_reasoning_levels"] = gatewayLevels.DeepClone();
-        }
-
-        if (native["default_reasoning_level"] is null && gatewayModel["default_reasoning_level"] is JsonNode defaultLevel)
-        {
-            native["default_reasoning_level"] = defaultLevel.DeepClone();
+            if (defaultLevelNode is JsonNode defaultLevel)
+                native["default_reasoning_level"] = defaultLevel.DeepClone();
+            else
+                native.Remove("default_reasoning_level");
         }
     }
 

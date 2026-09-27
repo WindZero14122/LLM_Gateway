@@ -371,14 +371,10 @@
                                                     </StackPanel>
                                                 </Border>
                                                 <TextBlock x:Name="QuotaOAuthMetaText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
+                                                <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                                 <TextBlock x:Name="QuotaOAuthEstimateText" Opacity="0.72" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
-                                                <Grid ColumnSpacing="8">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" MinWidth="0" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                                    <StackPanel x:Name="QuotaOAuthActions" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                                <Grid>
+                                                    <StackPanel x:Name="QuotaOAuthActions" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                                                         <Button x:Name="QuotaOAuthEstimateButton" Content="推算套餐额度" Visibility="Collapsed" Click="QuotaOAuthEstimateButton_Click" Padding="12,6" />
                                                         <Button x:Name="QuotaRefreshButton" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" />
                                                     </StackPanel>
@@ -387,7 +383,7 @@
                                          </StackPanel>
                                          <StackPanel Orientation="Horizontal" Spacing="8">
                                             <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" />
-                                            <Button x:Name="ProviderOAuthLoginButton" Content="浏览器登录 OpenAI 账号" Click="ProviderOAuthLogin_Click" Padding="16,8" />
+                                            <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" />
                                             <Button x:Name="ProviderOAuthManageButton" Content="账号管理" Click="ProviderOAuthManage_Click" Padding="16,8" />
                                             <Button x:Name="ProviderDetailDeleteButton" Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" />
                                         </StackPanel>

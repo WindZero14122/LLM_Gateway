@@ -3064,7 +3064,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         var version = ++_oauthQuotaLoadVersion;
         QuotaRefreshButton.IsEnabled = false;
-        QuotaUpdatedText.Text = "正在获取 OpenAI 账号额度…";
+        QuotaUpdatedText.Text = "正在获取 OpenAI 账号额度与 Credits 余额…";
         try
         {
             var app = (App)Application.Current;
@@ -3443,7 +3443,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthMetaText.Text = metadata.Count > 0
             ? "账号信息：" + string.Join(" · ", metadata)
             : "账号实时额度已获取";
-        QuotaUpdatedText.Text = $"账号额度最后更新 {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        var balanceStatus = snapshot.Credits is null
+            ? "账号额度已更新；接口未返回 Credits 余额"
+            : "账号额度与 Credits 信息已更新";
+        QuotaUpdatedText.Text = $"{balanceStatus} · {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
     }
 
     private void ResetOAuthQuotaDisplay()
@@ -3852,8 +3855,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _oauthQuotaEstimateLoadVersion++;
         var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
         QuotaReferenceDescriptionText.Text = isOAuth
-            ? "显示 OpenAI 账号返回的实时额度窗口；仅用于展示和提醒，不会阻止下游调用。"
+            ? string.Empty
             : "改动自动保存；按网关请求记录估算供应商额度使用情况，仅用于展示和提醒，不会阻止下游调用。";
+        QuotaReferenceDescriptionText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaMasterToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaFiveHourToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaWeekToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
@@ -3864,7 +3868,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthMetaText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthEstimateText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthEstimateButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
-        QuotaRefreshButton.Content = isOAuth ? "刷新账号额度" : "刷新用量";
+        QuotaRefreshButton.Content = isOAuth ? "获取余额" : "刷新用量";
         ResetOAuthQuotaDisplay();
         QuotaFiveHourWindowText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaFiveHourBaselineText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
@@ -4440,7 +4444,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        if (!HasConfiguredApiKey(provider))
+        if (provider.Kind != ProviderKind.CodexOAuth && !HasConfiguredApiKey(provider))
         {
             await ShowMessageAsync("尚未配置 API Key", "请先打开供应商详情并保存有效的 API Key，再测试连接。", null);
             return;
@@ -4465,7 +4469,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     {
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
-            await ShowMessageAsync("OAuth 供应商无需 API 探测", "请使用“登录 OpenAI 账号”完成 OAuth 登录；Responses 请求是否可用会在实际调用时验证。", null);
+            await TestCodexOAuthConnectionAsync(provider);
             return;
         }
         if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
@@ -4487,6 +4491,81 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         catch (Exception exception)
         {
             await ShowMessageAsync("供应商测试失败", exception.Message + "\n（模型保持「未测试」状态，不会标记为不支持。）", null);
+        }
+    }
+
+    /// <summary>通过网关已有的本地 OAuth usage API 校验登录态并读取额度/余额，不调用模型推理端点。</summary>
+    private async Task TestCodexOAuthConnectionAsync(StoredProvider provider)
+    {
+        var app = (App)Application.Current;
+        if (!app.GatewayRunning)
+        {
+            await ShowMessageAsync("GPT OAuth 连接测试失败", "网关未运行，无法验证本机 OAuth 状态。", null);
+            return;
+        }
+
+        var localApiKey = ResolveLocalApiKeyForDisplay();
+        if (string.IsNullOrWhiteSpace(localApiKey))
+        {
+            await ShowMessageAsync("GPT OAuth 连接测试失败", "没有可用的 Local API Key，无法访问网关 OAuth 状态接口。", null);
+            return;
+        }
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var usageUrl = GatewayHost.BuildListenUrl(app.GatewayPort) +
+                           "/admin/oauth/codex/usage?providerId=" + Uri.EscapeDataString(provider.Id);
+            using var request = new HttpRequestMessage(HttpMethod.Get, usageUrl);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var response = await SharedHttpClient.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
+            stopwatch.Stop();
+            if (!response.IsSuccessStatusCode)
+            {
+                var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
+                await ShowMessageAsync("GPT OAuth 连接测试失败", "网关 OAuth 状态接口未能验证账号：" + code, null);
+                return;
+            }
+
+            if (!TryParseOAuthQuotaSnapshot(body, out var snapshot))
+            {
+                await ShowMessageAsync("GPT OAuth 连接测试失败", "网关返回的 OAuth 额度状态格式无效，无法确认登录连接。", null);
+                return;
+            }
+
+            var balanceSummary = snapshot.Credits switch
+            {
+                { Unlimited: true } => "Credits 为无限额度",
+                { Balance.Length: > 0 } credits => "Credits 余额 " + credits.Balance,
+                { HasCredits: false } => "账号没有可用 Credits",
+                _ => "额度接口未返回 Credits 余额"
+            };
+            var planSummary = string.IsNullOrWhiteSpace(snapshot.PlanType) ? string.Empty : $"；方案 {snapshot.PlanType}";
+            await ShowMessageAsync(
+                "GPT OAuth 连接正常",
+                $"网关已通过本机 OAuth 状态接口验证登录并读取账号额度{planSummary}；{balanceSummary}。耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}。此测试不发送模型推理请求。",
+                null);
+        }
+        catch (HttpRequestException)
+        {
+            stopwatch.Stop();
+            await ShowMessageAsync("GPT OAuth 连接测试失败", "无法连接网关本机 OAuth 状态接口。", null);
+        }
+        catch (JsonException)
+        {
+            stopwatch.Stop();
+            await ShowMessageAsync("GPT OAuth 连接测试失败", "网关 OAuth 状态响应无法解析。", null);
+        }
+        catch (OperationCanceledException)
+        {
+            stopwatch.Stop();
+            await ShowMessageAsync("GPT OAuth 连接测试失败", "读取网关 OAuth 状态超时或已取消。", null);
+        }
+        catch (Exception)
+        {
+            stopwatch.Stop();
+            await ShowMessageAsync("GPT OAuth 连接测试失败", "读取网关 OAuth 状态时发生错误。", null);
         }
     }
 
@@ -7731,7 +7810,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public bool IsOAuth => _source.Kind == ProviderKind.CodexOAuth;
     public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
         or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.CodexOAuth;
-    public Visibility ApiProviderVisibility => IsOAuth || !HasConfiguredApiKey || !IsPersisted ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility ApiProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey) ? Visibility.Collapsed : Visibility.Visible;
     public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ToggleProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey)
         ? Visibility.Collapsed

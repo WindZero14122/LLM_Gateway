@@ -77,6 +77,7 @@ public sealed class CodexOAuthModelTestService(
             TestCapabilityKeys.Streaming => await TestStreamingAsync(provider, model, accountId, cancellationToken).ConfigureAwait(false),
             TestCapabilityKeys.Reasoning => await TestReasoningAsync(provider, model, accountId, cancellationToken).ConfigureAwait(false),
             TestCapabilityKeys.ToolCalling => await TestToolsAsync(provider, model, accountId, cancellationToken).ConfigureAwait(false),
+            TestCapabilityKeys.Vision => await TestVisionAsync(provider, model, accountId, cancellationToken).ConfigureAwait(false),
             _ => ModelTestResult.Inconclusive(
                 key,
                 "Codex OAuth 当前使用 Responses 协议；该测试项没有等价的安全探针，未判定，不代表模型不支持。",
@@ -275,6 +276,129 @@ public sealed class CodexOAuthModelTestService(
             return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
         }
     }
+
+    private async Task<ModelTestResult> TestVisionAsync(
+        Provider provider,
+        ProviderModel model,
+        string accountId,
+        CancellationToken cancellationToken)
+    {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var imageData = VisionTestImage.BlueCircleRedTriangle();
+            var payload = JsonSerializer.Serialize(new
+            {
+                model = model.UpstreamModelId,
+                input = new object[]
+                {
+                    new
+                    {
+                        role = "user",
+                        content = new object[]
+                        {
+                            new
+                            {
+                                type = "input_text",
+                                text = "请读取图片并回答：左侧是蓝色圆形，右侧是红色三角形。请只返回 BLUE_CIRCLE_RED_TRIANGLE；如果你无法读取图片则返回 IMAGE_UNREADABLE。不要根据文字猜测。"
+                            },
+                            new
+                            {
+                                type = "input_image",
+                                image_url = "data:image/png;base64," + imageData
+                            }
+                        }
+                    }
+                },
+                store = false,
+                stream = true,
+                text = new { format = new { type = "text" } }
+            });
+            var response = await SendAsync(provider, accountId, payload, streaming: true, model.UseFastMode, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return ModelTestResult.Inconclusive(
+                    TestCapabilityKeys.Vision,
+                    $"HTTP {response.StatusCode}：Responses API 未能完成视觉探针。",
+                    TestSource.AutoTest,
+                    stopwatch.ElapsedMilliseconds,
+                    "{\"judge\":\"request_inconclusive\"}");
+            }
+
+            var answer = ExtractText(response.Body).Trim();
+            if (IsExpectedVisionAnswer(answer))
+            {
+                return ModelTestResult.Passed(
+                    TestCapabilityKeys.Vision,
+                    "识别出蓝色圆形和红色三角形。",
+                    TestSource.AutoTest,
+                    stopwatch.ElapsedMilliseconds,
+                    "{\"judge\":\"blue_circle_red_triangle\",\"answerChars\":" + answer.Length + "}");
+            }
+
+            if (IsImageUnreadableAnswer(answer))
+            {
+                return ModelTestResult.Inconclusive(
+                    TestCapabilityKeys.Vision,
+                    "Responses API 接受了图片请求，但模型明确表示无法读取图片。",
+                    TestSource.AutoTest,
+                    stopwatch.ElapsedMilliseconds,
+                    "{\"judge\":\"image_unreadable\"}");
+            }
+
+            return ModelTestResult.Inconclusive(
+                TestCapabilityKeys.Vision,
+                answer.Length == 0
+                    ? "Responses API 请求成功但没有返回可判断的视觉文本。"
+                    : "Responses API 请求成功，但回答未能确认图片中的蓝色圆形和红色三角形。",
+                TestSource.AutoTest,
+                stopwatch.ElapsedMilliseconds,
+                "{\"judge\":\"unrecognized\",\"answerChars\":" + answer.Length + "}");
+        }
+        catch (OAuthTokenException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+        }
+        catch (Exception exception)
+        {
+            return ModelTestResult.Failed(TestCapabilityKeys.Vision, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+        }
+    }
+
+    private static bool IsExpectedVisionAnswer(string answer)
+    {
+        if (answer.Contains("BLUE_CIRCLE_RED_TRIANGLE", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var hasBlueCircle = ContainsAny(answer,
+            "蓝色圆", "蓝色的圆", "blue circle", "blue-colored circle", "circle is blue");
+        var hasRedTriangle = ContainsAny(answer,
+            "红色三角", "红色的三角", "red triangle", "red-colored triangle", "triangle is red");
+        return hasBlueCircle && hasRedTriangle;
+    }
+
+    private static bool IsImageUnreadableAnswer(string answer)
+        => answer.Contains("IMAGE_UNREADABLE", StringComparison.OrdinalIgnoreCase) ||
+           answer.Contains("无法读取图片", StringComparison.Ordinal) ||
+           answer.Contains("无法识别图片", StringComparison.Ordinal) ||
+           answer.Contains("无法查看图片", StringComparison.Ordinal) ||
+           answer.Contains("无法看到图片", StringComparison.Ordinal) ||
+           answer.Contains("看不清图片", StringComparison.Ordinal) ||
+           answer.Contains("cannot read the image", StringComparison.OrdinalIgnoreCase) ||
+           answer.Contains("unable to read the image", StringComparison.OrdinalIgnoreCase) ||
+           answer.Contains("can't read the image", StringComparison.OrdinalIgnoreCase) ||
+           answer.Contains("cannot see the image", StringComparison.OrdinalIgnoreCase) ||
+           answer.Contains("can't see the image", StringComparison.OrdinalIgnoreCase) ||
+           answer.Contains("unable to view the image", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ContainsAny(string value, params string[] candidates)
+        => candidates.Any(candidate => value.Contains(candidate, StringComparison.OrdinalIgnoreCase));
 
     private async Task<ProbeResponse> SendAsync(
         Provider provider,

@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.24.4，源码主线）
+## 当前状态（v0.28.0，源码主线）
+
+- v0.28.0 为 Codex OAuth 的 Responses 视觉探针补齐 `input_image` 测试；GPT OAuth 内置卡片加入连接测试且不可删除；额度区可获取 OAuth Credits 余额；灵感评审中编辑页锁定重新评审；Codex 目录思考档位只使用用户在 Gateway 模型设置中的显式标注。无数据库迁移。
+- 当前开发分支：`codex/sidebar-provider-card-polish`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.28.0`。发布测试/安装器信息见 `HANDOFF.md` 与 `CHANGELOG.md`。
+- v0.28.0 全量测试 512/512，Release 强制重编译 0 错误、3 条既有警告；安装器只构建与校验，未运行或安装。未进行桌面 UI / 真实 OAuth 验收。
 
 - v0.24.4 将 OpenCode Zen/Go、商汤日日新新版/旧版与 GPT OAuth 作为固定内置卡片显示；缺少记录的卡片首次打开时才保存默认配置。移除“添加内置供应商”“GPT OAuth”和列表“刷新”按钮；详情返回移至页头原刷新按钮位置。GPT OAuth 不能删除，API Key 未配置时不显示启用/测试操作并阻止模型测试。无数据库迁移。
 - v0.24.4 Release 强制重编译 0 错误、3 条既有警告；全量测试受限环境 417/418（OAuth 回环监听），提升本机监听权限后 418/418；版本门禁通过。未启动桌面 UI 或触碰现有本机实例/用户数据，因此未做真实窗口验收。
