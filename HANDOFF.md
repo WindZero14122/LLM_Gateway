@@ -9,7 +9,7 @@
 - v0.28.2 的 OAuth 异步时序修补未消除实机闪退。v0.28.3 通过已安装版复现、源码诊断构建逐项隐藏控件，定位到供应商编辑卡底部 `WrapGrid` 按钮行在 GPT OAuth 详情首次布局时触发 WinUI `E_UNEXPECTED`；改用横向 `StackPanel`，原事件与 OAuth 按钮互斥逻辑不变。临时诊断逻辑已清除，无数据库迁移。
 - 自包含源码构建的桌面 UI 已验证进入、返回、再次进入 GPT OAuth 详情均不闪退；性能统计、5 小时/周额度、账号管理和模型列表正常显示。全量测试 516/516；受限环境唯一失败项为 OAuth 回环监听权限，授权后通过。
 - 安装器 `artifacts\LLMGateway-Setup-0.28.3.exe`：FileVersion `0.28.3.0`、80,195,432 字节、SHA-256 `A6D19411C65B22610012ECA1B7B1FF06B9B0291DE2DF564B5C99BEB1862A205D`；项目发布目录门禁通过。已覆盖安装到原目录 `D:\LLM Gateway\LLMGateway`，已安装版实际点击 GPT OAuth 卡片成功进入详情并更新 OAuth 额度；`GET /` 报告版本 0.28.3。
-- 当前开发分支：`codex/sidebar-provider-card-polish`；版本统一由 `Directory.Build.props` 维护。源码历史保留；本地安装包清理需在 GitHub 推送核验后执行。
+- 当前开发分支：`codex/sidebar-provider-card-polish`；版本统一由 `Directory.Build.props` 维护。实现提交 `ddb54b1a25c9b9f63da21e769b3aca515b427622` 已推送并核对远端指针；之后将 0.28.1 安装包移入回收站，本地仅保留 0.28.2 与 0.28.3，Git 源码历史保留。
 
 ## 历史交付状态（v0.28.2）
 

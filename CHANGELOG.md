@@ -15,6 +15,7 @@
 - 自包含源码构建在实际桌面完成进入 GPT OAuth 详情、返回并再次进入；性能数据、OAuth 额度及模型列表正常显示，未再闪退。
 - 全量测试 516/516；受限环境中的 OAuth 回环监听用例需本机监听权限，授权后通过。项目发布目录门禁通过。
 - 安装器 `artifacts/LLMGateway-Setup-0.28.3.exe`：FileVersion `0.28.3.0`、80,195,432 字节（76.5 MiB）、SHA-256 `A6D19411C65B22610012ECA1B7B1FF06B9B0291DE2DF564B5C99BEB1862A205D`。已在原目录 `D:\LLM Gateway\LLMGateway` 覆盖安装，实际运行的 `/` 接口返回版本 `0.28.3`；已安装版点击 GPT OAuth 卡片可进入详情并加载实时额度。
+- 实现提交 `ddb54b1a25c9b9f63da21e769b3aca515b427622` 已推送至 GitHub 私有分支 `codex/sidebar-provider-card-polish` 并核对远端指针。核验后将 0.28.1 安装包移入回收站，本地保留 0.28.2 与 0.28.3；Git 源码历史不清理。
 
 ## 0.28.2（修复打开 GPT OAuth 详情页崩溃）
 
