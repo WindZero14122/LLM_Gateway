@@ -13,7 +13,8 @@
 
 ### 验证
 
-- Release 构建 0 错误、3 条既有警告；自包含发布目录校验通过。安装器 `artifacts/LLMGateway-Setup-0.28.4.exe`：FileVersion `0.28.4.0`、80,211,733 字节（76.5 MiB）、SHA-256 `B984E03AD271A3DEB2CA7AF98EAFEE79B9805232F38244B2336D05521C414E46`；仅编译，未安装。按本轮约定未运行测试套件；桌面运行时验收待用户确认是否可短暂停止现有实例。
+- Release 构建 0 错误、3 条既有警告；自包含发布目录校验通过。安装器 `artifacts/LLMGateway-Setup-0.28.4.exe`：FileVersion `0.28.4.0`、80,211,733 字节（76.5 MiB）、SHA-256 `B984E03AD271A3DEB2CA7AF98EAFEE79B9805232F38244B2336D05521C414E46`；仅编译，未安装。按本轮约定未运行测试套件；桌面运行时验收待用户是否允许短暂停止当前实例。
+- 实现提交 `4e122ca68d5137ed2a3549384d81a67aae42c8af` 已推送至 GitHub 私有分支 `codex/sidebar-provider-card-polish` 并核验远端指针；核验后将 0.28.2 安装包移入回收站，本地保留 0.28.3 与 0.28.4；Git 源码历史不清理。
 
 ## 0.28.3（修复 GPT OAuth 详情页首次布局闪退）
 

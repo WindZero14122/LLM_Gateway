@@ -18,7 +18,7 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 ## 当前状态（v0.28.4，源码主线）
 
 - v0.28.4 优化模型编辑页布局和能力设置：隐藏公开/上游模型 ID 及启用开关；以开关选择能力与思考强度，其他能力折叠，按新默认值填充未指定项；性能卡片置底并内联样本量，TTFT 改用秒。无数据库迁移。
-- Release 构建 0 错误、3 条既有警告，自包含发布目录校验通过；安装器 `artifacts\LLMGateway-Setup-0.28.4.exe`（SHA-256 `B984E03AD271A3DEB2CA7AF98EAFEE79B9805232F38244B2336D05521C414E46`）只编译、未安装。本轮未运行测试套件；桌面验收与 GitHub 状态见 `HANDOFF.md`。
+- Release 构建 0 错误、3 条既有警告，自包含发布目录校验通过；安装器 `artifacts\LLMGateway-Setup-0.28.4.exe`（SHA-256 `B984E03AD271A3DEB2CA7AF98EAFEE79B9805232F38244B2336D05521C414E46`）只编译、未安装。本轮未运行测试套件；版本已推送至 GitHub 私有分支，运行时验收与交付细节见 `HANDOFF.md`。
 
 ## 历史状态（v0.28.3，源码主线）
 
