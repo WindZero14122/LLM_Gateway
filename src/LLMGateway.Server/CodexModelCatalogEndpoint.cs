@@ -117,7 +117,8 @@ public static class CodexModelCatalogEndpoint
             reasoningEfforts,
             defaultReasoningEffort,
             reasoningSupported,
-            providerModel.Capabilities.GetState(Capability.ToolCalling) == CapabilityState.Supported,
+            ModelCapabilityEditorDefaults.IsEnabled(
+                Capability.ToolCalling, providerModel.Capabilities.GetState(Capability.ToolCalling)),
             inputModalities);
     }
 

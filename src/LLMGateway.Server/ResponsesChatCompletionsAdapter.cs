@@ -41,7 +41,7 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
 
-        var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId);
+        var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId, out var toolNames);
         chatJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, chatJson);
         var request = new UpstreamRequest(
             ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider),
@@ -61,8 +61,8 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         }
 
         return streaming
-            ? await ForwardStreamingAsync(context, response, provider, downstreamModelId, cancellationToken).ConfigureAwait(false)
-            : await ForwardJsonAsync(context, response, provider, downstreamModelId, cancellationToken).ConfigureAwait(false);
+            ? await ForwardStreamingAsync(context, response, provider, downstreamModelId, toolNames, cancellationToken).ConfigureAwait(false)
+            : await ForwardJsonAsync(context, response, provider, downstreamModelId, toolNames, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<ResponsesChatCompletionsResult> ForwardJsonAsync(
@@ -70,11 +70,12 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         UpstreamResponse response,
         Provider provider,
         string downstreamModelId,
+        ResponsesToolNameMap toolNames,
         CancellationToken cancellationToken)
     {
         var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
         body = ProviderUpstreamRequestFactory.AdaptChatResponse(provider, body);
-        var converted = OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(body, downstreamModelId);
+        var converted = OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(body, downstreamModelId, toolNames);
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(converted, cancellationToken).ConfigureAwait(false);
@@ -91,12 +92,13 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         UpstreamResponse response,
         Provider provider,
         string downstreamModelId,
+        ResponsesToolNameMap toolNames,
         CancellationToken cancellationToken)
     {
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache";
-        var adapter = new ChatCompletionsResponsesStreamAdapter(downstreamModelId);
+        var adapter = new ChatCompletionsResponsesStreamAdapter(downstreamModelId, toolNames);
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
         var bodyLog = new StringBuilder(32 * 1024);

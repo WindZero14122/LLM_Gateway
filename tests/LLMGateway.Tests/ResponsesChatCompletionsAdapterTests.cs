@@ -66,6 +66,40 @@ public sealed class ResponsesChatCompletionsAdapterTests
     }
 
     [Fact]
+    public async Task Codex_namespaced_tool_crosses_gateway_and_returns_dispatchable_stream_events()
+    {
+        var client = new FakeUpstreamClient("""
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1"}]},"finish_reason":null}]}
+
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"gateway_tool_0","arguments":"{\"cmd\":\"dir\"}"}}]},"finish_reason":null}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+
+            """);
+        var adapter = new ResponsesChatCompletionsAdapter(client);
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var provider = new Provider("p", "Provider", "https://example.test/v1");
+        const string request = """
+            {"model":"public-model","stream":true,"input":"list files","tools":[
+              {"type":"namespace","name":"functions","tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}]}
+            ]}
+            """;
+
+        var result = await adapter.ExecuteAsync(context, provider, request, "public-model", "upstream-model", "secret", streaming: true);
+        context.Response.Body.Position = 0;
+        var body = await new StreamReader(context.Response.Body).ReadToEndAsync();
+        using var upstream = JsonDocument.Parse(client.Payloads.Single());
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal("gateway_tool_0", upstream.RootElement.GetProperty("tools")[0].GetProperty("function").GetProperty("name").GetString());
+        Assert.Contains("response.output_item.done", body, StringComparison.Ordinal);
+        Assert.Contains("\"namespace\":\"functions\"", body, StringComparison.Ordinal);
+        Assert.Contains("\"name\":\"exec_command\"", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"name\":\"\"", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Responses_function_call_metadata_is_not_emitted_until_name_and_id_are_available()
     {
         var adapter = new ResponsesChatCompletionStreamAdapter("public-model");

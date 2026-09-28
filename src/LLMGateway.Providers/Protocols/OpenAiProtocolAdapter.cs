@@ -107,11 +107,19 @@ public static class OpenAiProtocolAdapter
 
     /// <summary>Converts a Responses request to the Chat Completions request shape.</summary>
     public static string ResponsesRequestToChatCompletions(string rawJson, string upstreamModelId)
+        => ResponsesRequestToChatCompletions(rawJson, upstreamModelId, out _);
+
+    public static string ResponsesRequestToChatCompletions(string rawJson, string upstreamModelId, out ResponsesToolNameMap toolNames)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
         using var document = ParseObject(rawJson, "The Responses request must be a JSON object.");
         var root = document.RootElement;
         _ = RequiredString(root, "model");
+        toolNames = new ResponsesToolNameMap();
+        if (root.TryGetProperty("tools", out var declaredTools))
+        {
+            RegisterResponsesTools(declaredTools, toolNames);
+        }
 
         var messages = new JsonArray();
         if (root.TryGetProperty("instructions", out var instructions))
@@ -132,31 +140,12 @@ public static class OpenAiProtocolAdapter
             }
             else if (input.ValueKind == JsonValueKind.Array)
             {
-                // Codex code-mode tool calls carry a JavaScript program a
-                // third-party upstream cannot execute, so the call and its
-                // result are dropped together instead of leaving a tool message
-                // that no assistant message asks for.
-                var droppedCallIds = new HashSet<string>(StringComparer.Ordinal);
                 var callsAwaitingResult = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var item in input.EnumerateArray())
                 {
                     var itemType = item.ValueKind == JsonValueKind.Object ? ReadString(item, "type") : null;
-                    if (string.Equals(itemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(itemType, "local_shell_call", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(itemType, "local_shell_call", StringComparison.OrdinalIgnoreCase))
                     {
-                        if (ReadString(item, "call_id") is { Length: > 0 } droppedCallId)
-                        {
-                            droppedCallIds.Add(droppedCallId);
-                        }
-
-                        continue;
-                    }
-
-                    if (string.Equals(itemType, "custom_tool_call_output", StringComparison.OrdinalIgnoreCase))
-                    {
-                        // A code-mode result always belongs to a code-mode call,
-                        // and both are dropped; keeping the result alone would
-                        // reference a call the request no longer contains.
                         continue;
                     }
 
@@ -179,18 +168,18 @@ public static class OpenAiProtocolAdapter
                         continue;
                     }
 
-                    if (string.Equals(itemType, "function_call", StringComparison.OrdinalIgnoreCase) &&
+                    if (itemType is "function_call" or "custom_tool_call" &&
                         ReadString(item, "call_id") is { Length: > 0 } callAwaitingResult)
                     {
                         callsAwaitingResult.Add(callAwaitingResult);
                     }
-                    else if (string.Equals(itemType, "function_call_output", StringComparison.OrdinalIgnoreCase) &&
+                    else if (itemType is "function_call_output" or "custom_tool_call_output" &&
                              ReadString(item, "call_id") is { Length: > 0 } answeredCall)
                     {
                         callsAwaitingResult.Remove(answeredCall);
                     }
 
-                    ConvertInputItem(item, messages);
+                    ConvertInputItem(item, messages, toolNames);
                 }
 
                 if (callsAwaitingResult.Count > 0)
@@ -248,12 +237,12 @@ public static class OpenAiProtocolAdapter
 
         if (root.TryGetProperty("tools", out var tools))
         {
-            output["tools"] = ConvertResponsesToolsToChat(tools);
+            output["tools"] = ConvertResponsesToolsToChat(tools, toolNames);
         }
 
         if (root.TryGetProperty("tool_choice", out var toolChoice))
         {
-            output["tool_choice"] = ConvertResponsesToolChoiceToChat(toolChoice);
+            output["tool_choice"] = ConvertResponsesToolChoiceToChat(toolChoice, toolNames);
         }
 
         // Codex's desktop client asks for usage in the stream. That is a
@@ -286,6 +275,9 @@ public static class OpenAiProtocolAdapter
 
     /// <summary>Converts one Chat Completions JSON response to a Responses response.</summary>
     public static string ChatCompletionsResponseToResponses(string rawJson, string downstreamModelId)
+        => ChatCompletionsResponseToResponses(rawJson, downstreamModelId, new ResponsesToolNameMap());
+
+    public static string ChatCompletionsResponseToResponses(string rawJson, string downstreamModelId, ResponsesToolNameMap toolNames)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(downstreamModelId);
         using var document = ParseObject(rawJson, "The Chat Completions response must be a JSON object.");
@@ -332,15 +324,22 @@ public static class OpenAiProtocolAdapter
                     throw Unsupported("Only function tool calls can be adapted.", "choices.message.tool_calls");
                 }
 
-                output.Add(new JsonObject
+                var chatName = RequiredString(function, "name");
+                var mappedTool = toolNames.Resolve(chatName);
+                var arguments = ReadString(function, "arguments") ?? "{}";
+                var callId = ReadString(call, "id") ?? Guid.NewGuid().ToString("N");
+                var callItem = new JsonObject
                 {
-                    ["type"] = "function_call",
-                    ["id"] = ReadString(call, "id") ?? Guid.NewGuid().ToString("N"),
-                    ["call_id"] = ReadString(call, "id") ?? Guid.NewGuid().ToString("N"),
-                    ["name"] = ReadString(function, "name") ?? string.Empty,
-                    ["arguments"] = ReadString(function, "arguments") ?? "{}",
+                    ["type"] = mappedTool?.IsCustom == true ? "custom_tool_call" : "function_call",
+                    ["id"] = callId,
+                    ["call_id"] = callId,
+                    ["name"] = mappedTool?.Name ?? chatName,
                     ["status"] = "completed"
-                });
+                };
+                if (mappedTool?.Namespace is { } toolNamespace) callItem["namespace"] = toolNamespace;
+                if (mappedTool?.IsCustom == true) callItem["input"] = CustomToolInput(arguments);
+                else callItem["arguments"] = arguments;
+                output.Add(callItem);
             }
         }
 
@@ -559,7 +558,7 @@ public static class OpenAiProtocolAdapter
         return result;
     }
 
-    private static void ConvertInputItem(JsonElement item, JsonArray messages)
+    private static void ConvertInputItem(JsonElement item, JsonArray messages, ResponsesToolNameMap toolNames)
     {
         if (item.ValueKind != JsonValueKind.Object)
         {
@@ -577,6 +576,7 @@ public static class OpenAiProtocolAdapter
                 messages.Add(new JsonObject { ["role"] = MapResponsesRole(role), ["content"] = content });
                 break;
             case "function_call_output":
+            case "custom_tool_call_output":
                 messages.Add(new JsonObject
                 {
                     ["role"] = "tool",
@@ -585,24 +585,35 @@ public static class OpenAiProtocolAdapter
                 });
                 break;
             case "function_call":
+            case "custom_tool_call":
                 var callId = ReadString(item, "call_id") ?? ReadString(item, "id") ?? throw Unsupported("function_call requires call_id.", "input.call_id");
-                messages.Add(new JsonObject
+                var custom = type == "custom_tool_call";
+                var name = ResponsesToolNameMap.ReadName(item);
+                var toolNamespace = ReadString(item, "namespace");
+                var chatName = toolNames.Find(toolNamespace, name, custom)?.ChatName
+                    ?? toolNames.Add(toolNamespace, name, custom).ChatName;
+                var chatCall = new JsonObject
                 {
-                    ["role"] = "assistant",
-                    ["content"] = null,
-                    ["tool_calls"] = new JsonArray
+                    ["id"] = callId,
+                    ["type"] = "function",
+                    ["function"] = new JsonObject
                     {
-                        new JsonObject
-                        {
-                            ["id"] = callId,
-                            ["type"] = "function",
-                            ["function"] = new JsonObject
-                            {
-                                ["name"] = RequiredString(item, "name"),
-                                ["arguments"] = ReadString(item, "arguments") ?? "{}"
-                            }
-                        }
+                        ["name"] = chatName,
+                        ["arguments"] = custom
+                            ? new JsonObject { ["input"] = ReadString(item, "input") ?? string.Empty }.ToJsonString()
+                            : ReadString(item, "arguments") ?? "{}"
                     }
+                };
+                if (messages.LastOrDefault() is JsonObject previous &&
+                    previous["role"]?.GetValue<string>() == "assistant" &&
+                    previous["content"] is null && previous["tool_calls"] is JsonArray previousCalls)
+                {
+                    previousCalls.Add(chatCall);
+                }
+                else messages.Add(new JsonObject
+                {
+                    ["role"] = "assistant", ["content"] = null,
+                    ["tool_calls"] = new JsonArray(chatCall)
                 });
                 break;
             default:
@@ -703,14 +714,12 @@ public static class OpenAiProtocolAdapter
         return output.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? string.Empty : output.GetRawText();
     }
 
-    private static JsonArray ConvertResponsesToolsToChat(JsonElement tools)
+    private static void RegisterResponsesTools(JsonElement tools, ResponsesToolNameMap toolNames)
     {
         if (tools.ValueKind != JsonValueKind.Array)
         {
             throw Unsupported("tools must be an array.", "tools");
         }
-
-        var result = new JsonArray();
         foreach (var tool in tools.EnumerateArray())
         {
             if (tool.ValueKind != JsonValueKind.Object)
@@ -719,43 +728,91 @@ public static class OpenAiProtocolAdapter
             }
 
             var toolType = ReadString(tool, "type");
-            if (string.Equals(toolType, "function", StringComparison.OrdinalIgnoreCase))
+            if (toolType == "namespace")
             {
-                var function = new JsonObject { ["name"] = RequiredString(tool, "name") };
-                CopyOptional(tool, function, "description", "parameters", "strict");
-                result.Add(new JsonObject { ["type"] = "function", ["function"] = function });
+                var name = RequiredString(tool, "name");
+                if (!tool.TryGetProperty("tools", out var members) || members.ValueKind != JsonValueKind.Array)
+                    throw Unsupported("namespace requires a tools array.", "tools");
+                foreach (var member in members.EnumerateArray()) RegisterTool(member, name, toolNames);
                 continue;
             }
-
-            // Hosted Responses tools have no Chat Completions representation
-            // for a third-party upstream. A wrapper function would promise
-            // execution the gateway service cannot provide, so the declaration
-            // is omitted and the remaining function tools stay usable.
-            if (IsOmittableHostedTool(toolType))
-            {
-                continue;
-            }
-
-            throw Unsupported(
-                toolType is null
-                    ? "Every tool must declare a type."
-                    : $"The tool type '{toolType}' has no safe Chat Completions mapping yet.",
-                "tools.type");
+            RegisterTool(tool, null, toolNames);
         }
+    }
 
+    private static void RegisterTool(JsonElement tool, string? toolNamespace, ResponsesToolNameMap toolNames)
+    {
+        var type = ReadString(tool, "type");
+        if (type is "function" or "custom")
+        {
+            toolNames.Add(toolNamespace, ResponsesToolNameMap.ReadName(tool), type == "custom");
+        }
+        else if (!IsOmittableHostedTool(type))
+        {
+            throw Unsupported(type is null ? "Every tool must declare a type." : $"The tool type '{type}' has no safe Chat Completions mapping yet.", "tools.type");
+        }
+    }
+
+    private static JsonArray ConvertResponsesToolsToChat(JsonElement tools, ResponsesToolNameMap toolNames)
+    {
+        var result = new JsonArray();
+        foreach (var tool in tools.EnumerateArray())
+        {
+            if (ReadString(tool, "type") == "namespace")
+            {
+                var toolNamespace = RequiredString(tool, "name");
+                foreach (var member in tool.GetProperty("tools").EnumerateArray()) AddChatTool(member, toolNamespace, toolNames, result);
+            }
+            else AddChatTool(tool, null, toolNames, result);
+        }
         return result;
     }
 
+    private static void AddChatTool(JsonElement tool, string? toolNamespace, ResponsesToolNameMap toolNames, JsonArray result)
+    {
+        var type = ReadString(tool, "type");
+        if (type is "function" or "custom")
+        {
+            var mapped = toolNames.Find(toolNamespace, ResponsesToolNameMap.ReadName(tool), type == "custom")!;
+            var function = new JsonObject { ["name"] = mapped.ChatName };
+            if (type == "function")
+            {
+                CopyOptional(tool, function, "description", "parameters", "strict");
+                if (tool.TryGetProperty("function", out var nested) && nested.ValueKind == JsonValueKind.Object)
+                    CopyOptional(nested, function, "description", "parameters", "strict");
+            }
+            else
+            {
+                function["description"] = (ReadString(tool, "description") ?? string.Empty) + " Supply the complete freeform tool input in the input string.";
+                function["parameters"] = new JsonObject
+                {
+                    ["type"] = "object", ["properties"] = new JsonObject { ["input"] = new JsonObject { ["type"] = "string" } },
+                    ["required"] = new JsonArray("input")
+                };
+            }
+            result.Add(new JsonObject { ["type"] = "function", ["function"] = function });
+        }
+    }
+
+    internal static string CustomToolInput(string arguments)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(arguments);
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                ReadString(document.RootElement, "input") is { } input) return input;
+        }
+        catch (JsonException) { }
+        return arguments;
+    }
+
     /// <summary>
-    /// Hosted tool families a third-party Chat Completions upstream can neither
-    /// run nor safely emulate: server-side search, and Codex's grouped
-    /// namespace declarations whose member functions are not callable through
-    /// the Responses wire format.
+    /// Hosted Responses tools that a third-party Chat upstream cannot execute.
+    /// Codex namespace functions and freeform tools are mapped above instead.
     /// </summary>
     private static bool IsOmittableHostedTool(string? toolType) =>
         toolType is not null &&
-        (toolType.Equals("namespace", StringComparison.OrdinalIgnoreCase) ||
-         toolType.Equals("web_search", StringComparison.OrdinalIgnoreCase) ||
+        (toolType.Equals("web_search", StringComparison.OrdinalIgnoreCase) ||
          toolType.Equals("web_search_preview", StringComparison.OrdinalIgnoreCase) ||
          toolType.Equals("code_interpreter", StringComparison.OrdinalIgnoreCase) ||
          toolType.Equals("file_search", StringComparison.OrdinalIgnoreCase) ||
@@ -763,7 +820,7 @@ public static class OpenAiProtocolAdapter
          toolType.Equals("computer_use_preview", StringComparison.OrdinalIgnoreCase) ||
          toolType.Equals("mcp", StringComparison.OrdinalIgnoreCase));
 
-    private static JsonNode ConvertResponsesToolChoiceToChat(JsonElement choice)
+    private static JsonNode ConvertResponsesToolChoiceToChat(JsonElement choice, ResponsesToolNameMap toolNames)
     {
         if (choice.ValueKind == JsonValueKind.String)
         {
@@ -773,9 +830,11 @@ public static class OpenAiProtocolAdapter
                 : throw Unsupported($"tool_choice '{value}' is not supported.", "tool_choice");
         }
 
-        if (choice.ValueKind == JsonValueKind.Object && string.Equals(ReadString(choice, "type"), "function", StringComparison.OrdinalIgnoreCase))
+        if (choice.ValueKind == JsonValueKind.Object && ReadString(choice, "type") is "function" or "custom")
         {
-            return new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = RequiredString(choice, "name") } };
+            var name = ResponsesToolNameMap.ReadName(choice);
+            var mapped = toolNames.Find(ReadString(choice, "namespace"), name, ReadString(choice, "type") == "custom");
+            return new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = mapped?.ChatName ?? name } };
         }
 
         throw Unsupported("Only none, auto, required, or a named function tool_choice is supported.", "tool_choice");

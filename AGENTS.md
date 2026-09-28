@@ -15,7 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.28.6，源码主线）
+## 当前状态（v0.29.0，源码主线）
+
+- v0.29.0 修复 Codex 经 Chat 协议第三方供应商调用工具：命名空间函数与自由格式工具可转换并恢复原名，流式工具名延迟发布且补齐完成事件，并行调用正确回放；模型目录按编辑页默认/显式能力声明工具支持。无数据库迁移。
+- 定向测试 46/46、全量测试 524/524（本机回环权限）；WinUI Release 构建、发布目录及版本门禁通过。安装器 `artifacts\LLMGateway-Setup-0.29.0.exe`（FileVersion `0.29.0.0`，80,187,255 字节，SHA-256 `9CC953EB738EA03C8E09C9E7416FFEB9AF59AF83744297AD72683E2E45086906`）仅编译，未安装；真实 Codex/第三方上游工具调用尚未验收。详情见 `HANDOFF.md`。
+
+## 历史状态（v0.28.6，源码主线）
 
 - v0.28.6 修复 Codex 中大多数模型缺少思考强度选项的问题：Codex reasoning 档位、文本与图片输入模态沿用“编辑模型”页的显式值和默认规则；合并同 slug 原生目录时也覆盖图片模态声明。无数据库迁移。
 - Codex 模型目录/合并定向测试 12/12；WinUI Release 构建 0 错误、3 条既有警告；发布目录校验和版本门禁通过。安装器 `artifacts\LLMGateway-Setup-0.28.6.exe`（FileVersion `0.28.6.0`，80,236,980 字节，SHA-256 `2D487CF0CD1C39422400475F755CF77FDCD04B69FC2902D6E0E67B6D10DBC19F`）仅编译、未安装。

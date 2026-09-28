@@ -303,7 +303,7 @@ public sealed class OpenAiProtocolAdapterTests
     }
 
     [Fact]
-    public void Responses_request_keeps_function_tools_and_omits_hosted_codex_tool_declarations()
+    public void Responses_request_keeps_codex_function_and_namespace_tools_but_omits_hosted_tools()
     {
         // Shape captured from Codex CLI 0.156.1 talking to a Gateway Responses
         // provider: four function tools, one namespace group, and one hosted
@@ -327,11 +327,96 @@ public sealed class OpenAiProtocolAdapterTests
         using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "DeepSeek-V4.1-Flash"));
         var root = document.RootElement;
         var tools = root.GetProperty("tools").EnumerateArray().ToArray();
-        var tool = Assert.Single(tools);
-        Assert.Equal("exec_command", tool.GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal(2, tools.Length);
+        Assert.Equal("exec_command", tools[0].GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("gateway_tool_1", tools[1].GetProperty("function").GetProperty("name").GetString());
         Assert.Equal("cache-key-1", root.GetProperty("prompt_cache_key").GetString());
         Assert.False(root.TryGetProperty("include", out _));
         Assert.False(root.TryGetProperty("client_metadata", out _));
+    }
+
+    [Fact]
+    public void Namespaced_function_call_round_trips_through_chat_and_replays_into_next_turn()
+    {
+        const string request = """
+            {"model":"m","input":"Find files","tools":[
+              {"type":"namespace","name":"functions","tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}]},
+              {"type":"namespace","name":"multi_agent_v1","tools":[{"type":"function","name":"spawn_agent","parameters":{"type":"object"}}]}
+            ]}
+            """;
+        using var converted = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "upstream", out var names));
+        var tools = converted.RootElement.GetProperty("tools");
+        Assert.Equal(2, tools.GetArrayLength());
+        Assert.Equal("gateway_tool_0", tools[0].GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("gateway_tool_1", tools[1].GetProperty("function").GetProperty("name").GetString());
+
+        const string upstream = """
+            {"id":"chat_1","choices":[{"message":{"role":"assistant","tool_calls":[
+              {"id":"call_1","type":"function","function":{"name":"gateway_tool_1","arguments":"{}"}}
+            ]},"finish_reason":"tool_calls"}]}
+            """;
+        using var response = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(upstream, "m", names));
+        var call = Assert.Single(response.RootElement.GetProperty("output").EnumerateArray());
+        Assert.Equal("multi_agent_v1", call.GetProperty("namespace").GetString());
+        Assert.Equal("spawn_agent", call.GetProperty("name").GetString());
+
+        const string followUp = """
+            {"model":"m","input":[{"type":"function_call","namespace":"multi_agent_v1","name":"spawn_agent","call_id":"call_1","arguments":"{}"},
+              {"type":"function_call_output","call_id":"call_1","output":"done"}],
+             "tools":[{"type":"namespace","name":"multi_agent_v1","tools":[{"type":"function","name":"spawn_agent","parameters":{"type":"object"}}]}]}
+            """;
+        using var replay = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(followUp, "upstream"));
+        var messages = replay.RootElement.GetProperty("messages");
+        Assert.Equal("gateway_tool_0", messages[0].GetProperty("tool_calls")[0].GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("tool", messages[1].GetProperty("role").GetString());
+    }
+
+    [Fact]
+    public void Chat_shaped_function_declaration_has_a_name_and_does_not_fail_before_upstream_call()
+    {
+        const string request = """
+            {"model":"m","input":"hi","tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}
+            """;
+        using var converted = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "upstream"));
+        Assert.Equal("lookup", converted.RootElement.GetProperty("tools")[0].GetProperty("function").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public void Custom_tool_round_trips_freeform_input_without_executing_it_in_gateway()
+    {
+        const string request = """
+            {"model":"m","input":"run","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec","description":"Run JavaScript"}]}]}
+            """;
+        using var converted = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "upstream", out var names));
+        Assert.Equal("gateway_tool_0", converted.RootElement.GetProperty("tools")[0].GetProperty("function").GetProperty("name").GetString());
+        const string upstream = """
+            {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"gateway_tool_0","arguments":"{\"input\":\"text(1)\"}"}}]},"finish_reason":"tool_calls"}]}
+            """;
+        using var response = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(upstream, "m", names));
+        var call = Assert.Single(response.RootElement.GetProperty("output").EnumerateArray());
+        Assert.Equal("custom_tool_call", call.GetProperty("type").GetString());
+        Assert.Equal("functions", call.GetProperty("namespace").GetString());
+        Assert.Equal("exec", call.GetProperty("name").GetString());
+        Assert.Equal("text(1)", call.GetProperty("input").GetString());
+    }
+
+    [Fact]
+    public void Parallel_responses_tool_calls_replay_as_one_chat_assistant_message()
+    {
+        const string request = """
+            {"model":"m","input":[
+              {"type":"function_call","call_id":"call_1","name":"one","arguments":"{}"},
+              {"type":"function_call","call_id":"call_2","name":"two","arguments":"{}"},
+              {"type":"function_call_output","call_id":"call_1","output":"1"},
+              {"type":"function_call_output","call_id":"call_2","output":"2"}
+            ]}
+            """;
+        using var converted = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "upstream"));
+        var messages = converted.RootElement.GetProperty("messages");
+        Assert.Equal(3, messages.GetArrayLength());
+        Assert.Equal(2, messages[0].GetProperty("tool_calls").GetArrayLength());
+        Assert.Equal("tool", messages[1].GetProperty("role").GetString());
+        Assert.Equal("tool", messages[2].GetProperty("role").GetString());
     }
 
     [Fact]
@@ -411,10 +496,8 @@ public sealed class OpenAiProtocolAdapterTests
     [Fact]
     public void Responses_request_drops_provider_opaque_replay_state_from_a_resumed_codex_session()
     {
-        // A resumed Codex session sends encrypted reasoning, an item reference and
-        // (in code-mode sessions) JavaScript tool calls. None of that can be
-        // replayed to another provider. The compaction item is different: it is
-        // the compacted history itself, so it becomes a readable user message.
+        // Encrypted reasoning and references are opaque. A completed custom
+        // tool call is replayable as a Chat function call and its tool result.
         const string request = """
             {
               "model":"m",
@@ -435,20 +518,20 @@ public sealed class OpenAiProtocolAdapterTests
         using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
         var messages = document.RootElement.GetProperty("messages").EnumerateArray().ToArray();
 
-        Assert.Equal(3, messages.Length);
+        Assert.Equal(5, messages.Length);
         Assert.Equal(CodexCompactionText.OpaqueSummaryNote, messages[0].GetProperty("content").GetString());
         Assert.Equal("user", messages[1].GetProperty("role").GetString());
         Assert.Equal("assistant", messages[2].GetProperty("role").GetString());
-        Assert.DoesNotContain(messages, static m => m.TryGetProperty("tool_calls", out _));
-        Assert.DoesNotContain(messages, static m => m.GetProperty("role").GetString() == "tool");
+        Assert.Equal("tool", messages[3].GetProperty("role").GetString());
+        Assert.Equal("assistant", messages[4].GetProperty("role").GetString());
     }
 
     [Fact]
-    public void Responses_request_drops_a_code_mode_result_together_with_its_call()
+    public void Responses_request_replays_a_code_mode_result_together_with_its_call()
     {
-        // The pair is complete history: the call's arguments are a JavaScript
-        // program and its name is not an API tool, so both sides are dropped and
-        // the surrounding conversation is replayed unchanged.
+        // A custom-tool program is only passed back to Codex for execution;
+        // when replaying history, the Chat upstream receives it as an ordinary
+        // assistant function call followed by its result.
         const string request = """
             {
               "model":"m",
@@ -464,11 +547,12 @@ public sealed class OpenAiProtocolAdapterTests
         using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
         var messages = document.RootElement.GetProperty("messages").EnumerateArray().ToArray();
 
-        Assert.Equal(2, messages.Length);
+        Assert.Equal(4, messages.Length);
         Assert.Equal("user", messages[0].GetProperty("role").GetString());
         Assert.Equal("assistant", messages[1].GetProperty("role").GetString());
-        Assert.DoesNotContain(messages, static m => m.TryGetProperty("tool_calls", out _));
-        Assert.DoesNotContain(messages, static m => m.GetProperty("role").GetString() == "tool");
+        Assert.Equal("gateway_tool_0", messages[1].GetProperty("tool_calls")[0].GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("tool", messages[2].GetProperty("role").GetString());
+        Assert.Equal("assistant", messages[3].GetProperty("role").GetString());
     }
 
     [Fact]

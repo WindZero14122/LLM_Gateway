@@ -76,4 +76,50 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
         Assert.Equal(new[] { "message", "function_call" }, kinds);
         Assert.Contains("thinking out loud", completed.Data, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Split_tool_name_is_not_published_empty_and_namespace_is_restored()
+    {
+        var names = new ResponsesToolNameMap();
+        names.Add("multi_agent_v1", "spawn_agent", false);
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model", names);
+        _ = adapter.Start();
+        var first = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\"}]},\"finish_reason\":null}]}"));
+        Assert.DoesNotContain(first, item => item.Event == "response.output_item.added");
+
+        var second = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"gateway_tool_0\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}"));
+        var added = Assert.Single(second, item => item.Event == "response.output_item.added");
+        using var addedJson = JsonDocument.Parse(added.Data);
+        var item = addedJson.RootElement.GetProperty("item");
+        Assert.Equal("spawn_agent", item.GetProperty("name").GetString());
+        Assert.Equal("multi_agent_v1", item.GetProperty("namespace").GetString());
+
+        var finished = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"));
+        Assert.Contains(finished, e => e.Event == "response.function_call_arguments.done");
+        Assert.Contains(finished, e => e.Event == "response.output_item.done");
+    }
+
+    [Fact]
+    public void Interleaved_tool_calls_keep_their_own_output_indices()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("m");
+        _ = adapter.Start();
+        _ = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"name\":\"a\"}},{\"index\":1,\"id\":\"call_b\",\"function\":{\"name\":\"b\"}}]},\"finish_reason\":null}]}"));
+        var deltas = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}},{\"index\":1,\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}"));
+        var indices = deltas.Where(e => e.Event == "response.function_call_arguments.delta")
+            .Select(e => JsonDocument.Parse(e.Data).RootElement.GetProperty("output_index").GetInt32()).ToArray();
+        Assert.Equal(new[] { 0, 1 }, indices);
+    }
+
+    [Fact]
+    public void Tool_call_waits_for_id_even_if_name_arrives_first()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("m");
+        _ = adapter.Start();
+        var first = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"lookup\"}}]},\"finish_reason\":null}]}"));
+        Assert.DoesNotContain(first, e => e.Event == "response.output_item.added");
+        var second = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}"));
+        var added = Assert.Single(second, e => e.Event == "response.output_item.added");
+        Assert.Contains("\"call_id\":\"call_1\"", added.Data, StringComparison.Ordinal);
+    }
 }

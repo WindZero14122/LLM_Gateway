@@ -89,7 +89,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(new[] { "low", "high", "max" }, implicitModel.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));
         Assert.Null(implicitModel.GetProperty("default_reasoning_level").GetString());
-        Assert.Equal("disabled", implicitModel.GetProperty("shell_type").GetString());
+        Assert.Equal("shell_command", implicitModel.GetProperty("shell_type").GetString());
         Assert.Equal(new[] { "text" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
         Assert.False(implicitModel.TryGetProperty("context_window", out _));
