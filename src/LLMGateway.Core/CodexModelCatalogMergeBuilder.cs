@@ -100,7 +100,7 @@ public static class CodexModelCatalogMergeBuilder
             if (exposedBySlug.ContainsKey(slug))
             {
                 var retained = (JsonObject)native.DeepClone();
-                AdoptGatewayReasoningLevels(retained, exposedBySlug[slug]);
+                AdoptGatewayModelCapabilities(retained, exposedBySlug[slug]);
                 merged.Add(retained);
                 emitted.Add(slug);
             }
@@ -127,10 +127,10 @@ public static class CodexModelCatalogMergeBuilder
 
     /// <summary>
     /// A matching bundled row keeps its native identity and instructions, but
-    /// reasoning metadata is authoritative from Gateway so Codex only offers
-    /// the levels the user explicitly configured for this routed model.
+    /// reasoning levels and input modalities are authoritative from Gateway,
+    /// matching the declarations in the model editor.
     /// </summary>
-    private static void AdoptGatewayReasoningLevels(JsonObject native, JsonObject gatewayModel)
+    private static void AdoptGatewayModelCapabilities(JsonObject native, JsonObject gatewayModel)
     {
         if (gatewayModel.TryGetPropertyValue("supported_reasoning_levels", out var gatewayLevelsNode))
         {
@@ -145,6 +145,13 @@ public static class CodexModelCatalogMergeBuilder
                 native["default_reasoning_level"] = defaultLevel.DeepClone();
             else
                 native.Remove("default_reasoning_level");
+        }
+
+        if (gatewayModel.TryGetPropertyValue("input_modalities", out var modalitiesNode))
+        {
+            native["input_modalities"] = modalitiesNode is JsonArray modalities
+                ? modalities.DeepClone()
+                : new JsonArray();
         }
     }
 

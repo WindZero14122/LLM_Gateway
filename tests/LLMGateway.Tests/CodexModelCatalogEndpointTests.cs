@@ -86,7 +86,8 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.False(declared.TryGetProperty("context_window", out _));
 
         var implicitModel = models[2];
-        Assert.Empty(implicitModel.GetProperty("supported_reasoning_levels").EnumerateArray());
+        Assert.Equal(new[] { "low", "high", "max" }, implicitModel.GetProperty("supported_reasoning_levels").EnumerateArray()
+            .Select(static level => level.GetProperty("effort").GetString()));
         Assert.Null(implicitModel.GetProperty("default_reasoning_level").GetString());
         Assert.Equal("disabled", implicitModel.GetProperty("shell_type").GetString());
         Assert.Equal(new[] { "text" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
@@ -96,7 +97,8 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         var oauthModel = models[3];
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("slug").GetString());
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("display_name").GetString());
-        Assert.Empty(oauthModel.GetProperty("supported_reasoning_levels").EnumerateArray());
+        Assert.Equal(new[] { "low", "high", "max" }, oauthModel.GetProperty("supported_reasoning_levels").EnumerateArray()
+            .Select(static level => level.GetProperty("effort").GetString()));
         Assert.Null(oauthModel.GetProperty("default_reasoning_level").GetString());
 
         using var openAiRequest = CreateAuthorizedGet("/v1/models");
@@ -115,7 +117,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Reasoning_supported_without_explicit_efforts_does_not_publish_invented_levels_or_default()
+    public async Task Unconfigured_capabilities_publish_the_same_defaults_as_the_model_editor()
     {
         SetCatalog();
 
@@ -124,8 +126,11 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         var model = document.RootElement.GetProperty("models").EnumerateArray()
             .Single(static model => model.GetProperty("slug").GetString() == "Implicit Provider/Implicit Display");
 
-        Assert.Empty(model.GetProperty("supported_reasoning_levels").EnumerateArray());
+        Assert.Equal(new[] { "low", "high", "max" }, model.GetProperty("supported_reasoning_levels").EnumerateArray()
+            .Select(static level => level.GetProperty("effort").GetString()));
         Assert.Null(model.GetProperty("default_reasoning_level").GetString());
+        Assert.Equal(new[] { "text" }, model.GetProperty("input_modalities").EnumerateArray()
+            .Select(static modality => modality.GetString()));
     }
 
     [Fact]
@@ -205,11 +210,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
                     [Capability.TextGeneration] = CapabilityState.Unsupported
                 })),
             new ProviderModel("implicit-model", "implicit", "implicit-upstream",
-                CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
-                {
-                    [Capability.TextGeneration] = CapabilityState.Supported,
-                    [Capability.Reasoning] = CapabilityState.Supported
-                }), displayName: "Implicit Display"),
+                displayName: "Implicit Display"),
             new ProviderModel("oauth-model", "oauth", "gpt-6-luna",
                 CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
                 {

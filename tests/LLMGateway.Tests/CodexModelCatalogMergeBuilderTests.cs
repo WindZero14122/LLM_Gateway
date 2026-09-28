@@ -109,6 +109,8 @@ public sealed class CodexModelCatalogMergeBuilderTests
         Assert.Equal("low", nativeOutput["default_reasoning_level"]!.GetValue<string>());
         Assert.Equal(new[] { "low" }, nativeOutput["supported_reasoning_levels"]!.AsArray()
             .Select(static level => level!["effort"]!.GetValue<string>()));
+        Assert.Equal(new[] { "text" }, nativeOutput["input_modalities"]!.AsArray()
+            .Select(static modality => modality!.GetValue<string>()));
         Assert.Equal("SENTINEL_MODEL_MESSAGES", nativeOutput["model_messages"]!["instructions"]!.GetValue<string>());
         Assert.Equal("SENTINEL_BASE_INSTRUCTIONS", nativeOutput["base_instructions"]!.GetValue<string>());
         Assert.Equal(128000, nativeOutput["context_window"]!.GetValue<int>());
@@ -184,6 +186,7 @@ public sealed class CodexModelCatalogMergeBuilderTests
                     {"effort":"high","description":"high"},
                     {"effort":"xhigh","description":"xhigh"}
                   ],
+                  "input_modalities": ["text","image"],
                   "shell_type": "shell_command",
                   "visibility": "list",
                   "supported_in_api": true,
@@ -201,6 +204,8 @@ public sealed class CodexModelCatalogMergeBuilderTests
         Assert.Equal(
             new[] { "low", "medium", "high", "xhigh" },
             model["supported_reasoning_levels"]!.AsArray().Select(static level => level!["effort"]!.GetValue<string>()));
+        Assert.Equal(new[] { "text", "image" }, model["input_modalities"]!.AsArray()
+            .Select(static modality => modality!.GetValue<string>()));
     }
 
     [Fact]

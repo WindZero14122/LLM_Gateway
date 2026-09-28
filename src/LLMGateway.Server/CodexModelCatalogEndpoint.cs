@@ -73,17 +73,21 @@ public static class CodexModelCatalogEndpoint
             return null;
         }
 
-        var reasoningSupported = providerModel.Capabilities.GetState(Capability.Reasoning) == CapabilityState.Supported;
-        var reasoningEfforts = reasoningSupported
-            ? providerModel.ReasoningEfforts
-            : null;
+        var reasoningEfforts = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
+            providerModel.Capabilities.GetState(Capability.Reasoning),
+            providerModel.ReasoningEfforts);
+        var reasoningSupported = reasoningEfforts.Count > 0;
         var defaultReasoningEffort = reasoningSupported ? providerModel.DefaultReasoningEffort : null;
         var inputModalities = new List<string>(2);
-        if (providerModel.Capabilities.GetState(Capability.TextGeneration) == CapabilityState.Supported)
+        if (ModelCapabilityEditorDefaults.IsEnabled(
+                Capability.TextGeneration,
+                providerModel.Capabilities.GetState(Capability.TextGeneration)))
         {
             inputModalities.Add("text");
         }
-        if (providerModel.Capabilities.GetState(Capability.Vision) == CapabilityState.Supported)
+        if (ModelCapabilityEditorDefaults.IsEnabled(
+                Capability.Vision,
+                providerModel.Capabilities.GetState(Capability.Vision)))
         {
             inputModalities.Add("image");
         }

@@ -7718,11 +7718,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         panel.Children.Add(BuildCapabilitySwitchGrid(CoreCapabilityLabels, profile, capabilitySwitches));
 
         var configuredEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
-        IReadOnlyList<ReasoningEffort> defaultEfforts = configuredEfforts.Count > 0
-            ? configuredEfforts
-            : profile.GetState(Capability.Reasoning) == CapabilityState.Unsupported
-                ? Array.Empty<ReasoningEffort>()
-                : new[] { ReasoningEffort.Low, ReasoningEffort.High, ReasoningEffort.Max };
+        var defaultEfforts = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
+            profile.GetState(Capability.Reasoning),
+            configuredEfforts);
         var selectedEfforts = new HashSet<ReasoningEffort>(defaultEfforts);
         var reasoningSwitches = new List<ToggleSwitch>(ReasoningEffortLabels.Length);
         var reasoningPanel = new StackPanel { Spacing = 4 };
@@ -7782,12 +7780,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var toggle = new ToggleSwitch
             {
                 Header = label,
-                IsOn = profile.GetState(capability) switch
-                {
-                    CapabilityState.Supported => true,
-                    CapabilityState.Unsupported => false,
-                    _ => DefaultCapabilitySupport(capability)
-                },
+                IsOn = ModelCapabilityEditorDefaults.IsEnabled(capability, profile.GetState(capability)),
                 Tag = capability,
                 OnContent = string.Empty,
                 OffContent = string.Empty,
@@ -7808,9 +7801,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         return grid;
     }
-
-    private static bool DefaultCapabilitySupport(Capability capability)
-        => capability is not (Capability.Vision or Capability.Video);
 
     private static IReadOnlyList<ReasoningEffort> ReadReasoningEfforts(ModelCapabilityEditor editor)
         => editor.ReasoningEffortSwitches
