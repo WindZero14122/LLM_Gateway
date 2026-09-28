@@ -18,7 +18,8 @@ public sealed record UsagePerformanceMetrics(
 /// <summary>Performance metrics grouped independently by provider and provider model.</summary>
 public sealed record UsagePerformanceSnapshot(
     IReadOnlyDictionary<string, UsagePerformanceMetrics> ByProviderId,
-    IReadOnlyDictionary<string, UsagePerformanceMetrics> ByProviderModelId);
+    IReadOnlyDictionary<string, UsagePerformanceMetrics> ByProviderModelId,
+    UsagePerformanceMetrics? Overall = null);
 
 /// <summary>Aggregates request-attempt performance without depending on storage or UI.</summary>
 public static class UsagePerformanceAggregator
@@ -29,6 +30,7 @@ public static class UsagePerformanceAggregator
 
         var provider = new Dictionary<string, Accumulator>(StringComparer.OrdinalIgnoreCase);
         var model = new Dictionary<string, Accumulator>(StringComparer.OrdinalIgnoreCase);
+        var overall = new Accumulator();
 
         foreach (var record in records)
         {
@@ -45,12 +47,13 @@ public static class UsagePerformanceAggregator
                     continue;
                 }
 
+                overall.Add("overall", attempt);
                 Add(provider, attempt.ProviderId, attempt);
                 Add(model, attempt.ProviderModelId, attempt);
             }
         }
 
-        return new UsagePerformanceSnapshot(ToSnapshot(provider), ToSnapshot(model));
+        return new UsagePerformanceSnapshot(ToSnapshot(provider), ToSnapshot(model), overall.ToMetrics());
     }
 
     private static void Add(

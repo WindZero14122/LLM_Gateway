@@ -360,7 +360,6 @@ private void UpdateGatewayStatus()
         _updatingGatewaySwitch = false;
         if (running)
         {
-            GatewayStatusText.Text = "● Running";
             GatewayInfoBar.Severity = InfoBarSeverity.Success;
             GatewayInfoBar.Title = "网关已启动";
             GatewayInfoBar.Message = "OpenAI Compatible API 与本管理窗口在同一进程内运行；配置保存后自动热重载。";
@@ -371,7 +370,6 @@ private void UpdateGatewayStatus()
         else
         {
             _gatewayInfoBarHideTimer.Stop();
-            GatewayStatusText.Text = "● 未启动";
             GatewayInfoBar.Severity = InfoBarSeverity.Error;
             GatewayInfoBar.Title = "网关未启动";
             GatewayInfoBar.Message = $"网关服务已停止。打开「网关服务」开关可重新启动；端口 {app.GatewayPort} 被占用或旧版进程残留时请先关闭旧进程。";
@@ -383,7 +381,6 @@ private void UpdateGatewayStatus()
     {
         var port = ((App)Application.Current).GatewayPort;
         var apiBaseUrl = GatewayHost.BuildApiBaseUrl(port);
-        GatewayAddressText.Text = apiBaseUrl;
         LocalApiUsageHint.Text = $"客户端统一填写：Base URL {apiBaseUrl}，API Key sk-local-xxxx。Key 使用当前 Windows 用户 DPAPI 加密保存。";
         SettingsApiBaseUrlText.Text = apiBaseUrl;
 LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新。客户端（Agent）向 {apiBaseUrl} 发起请求后，这里会显示请求记录。";
@@ -398,7 +395,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         try
         {
             var package = new DataPackage();
-            package.SetText(GatewayAddressText.Text);
+            package.SetText(GatewayHost.BuildApiBaseUrl(((App)Application.Current).GatewayPort));
             Clipboard.SetContent(package);
             CopyApiBaseUrlButtonFeedback(sender as Button);
         }
@@ -833,11 +830,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 LocalApiKeys.Add(new LocalApiKeyCard(key));
             }
-
-            var enabledProviders = snapshot.Providers.Count(static provider => provider.Enabled);
-            var enabledModels = snapshot.ProviderModels.Count(static model => model.Enabled);
-            EnabledProviderCountText.Text = enabledProviders.ToString();
-            EnabledModelCountText.Text = enabledModels.ToString();
 
             // 设置：详细请求记录开关（§49）。
             _updatingDetailedLogging = true;
@@ -1502,22 +1494,26 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             await _repository.InitializeAsync();
             var snapshot = await _repository.LoadAsync();
-            var today = await _usageLedger.GetSummaryAsync(DateTimeOffset.UtcNow.Date);
+            var lookbackFrom = DateTimeOffset.UtcNow.AddHours(-24);
+            var summary = await _usageLedger.GetSummaryAsync(lookbackFrom);
+            var performance = await _usageLedger.GetPerformanceSnapshotAsync(lookbackFrom);
             var recent = await _usageLedger.GetRecentAsync(20);
             if (version != _homeLoadVersion)
             {
                 return;
             }
 
-            EnabledProviderCountText.Text = snapshot.Providers.Count(static provider => provider.Enabled).ToString();
-            EnabledModelCountText.Text = snapshot.ProviderModels.Count(static model => model.Enabled).ToString();
-            TodayRequestCountText.Text = today.RequestCount.ToString("N0");
-            TodayTokenText.Text = FormatTokens(today.InputTokens, today.OutputTokens, 1);
-            TodayCostText.Text = DisplayFormatters.FormatCost(today.EstimatedCost, 1);
-            TodayCacheHitRateText.Text = today.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
-            TodayCacheSavingsText.Text = DisplayFormatters.FormatCost(today.CacheSavings, 1);
-            TodaySuccessRateText.Text = today.RequestCount > 0 ? $"{(double)today.SuccessfulRequestCount / today.RequestCount:P1}" : "未知";
-            TodayAverageTtftText.Text = DisplayFormatters.FormatDurationMilliseconds(today.AverageTimeToFirstMeaningfulOutputMilliseconds, 1);
+            TodayRequestCountText.Text = summary.RequestCount.ToString("N0");
+            TodayInputTokenText.Text = DisplayFormatters.FormatTokens(summary.InputTokens, 1, unit: "");
+            TodayCachedInputTokenText.Text = DisplayFormatters.FormatTokens(summary.CachedReadTokens, 1, unit: "");
+            TodayOutputTokenText.Text = DisplayFormatters.FormatTokens(summary.OutputTokens, 1, unit: "");
+            TodayCostText.Text = DisplayFormatters.FormatCost(summary.EstimatedCost, 1);
+            TodayCacheHitRateText.Text = summary.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
+            TodaySuccessRateText.Text = summary.RequestCount > 0 ? $"{(double)summary.SuccessfulRequestCount / summary.RequestCount:P1}" : "未知";
+            TodayAverageTtftText.Text = DisplayFormatters.FormatDurationMilliseconds(performance.Overall?.AverageTimeToFirstTokenMilliseconds, 1);
+            TodayAverageOutputSpeedText.Text = performance.Overall?.AverageOutputTokensPerSecond is { } speed
+                ? $"{speed.ToString("N1", CultureInfo.CurrentCulture)} Token/s"
+                : "未知";
 
             RecentRequests.Clear();
             foreach (var record in recent)
@@ -4428,7 +4424,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                             .Select(item => item.Id == provider.Id ? item with { Enabled = enabled } : item)
                             .ToArray()
                     };
-                    EnabledProviderCountText.Text = _snapshot.Providers.Count(static item => item.Enabled).ToString();
                 }
 
                 Providers.FirstOrDefault(card => card.Source.Id == provider.Id)?.ApplyEnabled(enabled);
@@ -5182,7 +5177,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                             .Select(item => item.Id == model.Id ? updatedModel : item)
                             .ToArray()
                     };
-                    EnabledModelCountText.Text = _snapshot.ProviderModels.Count(static item => item.Enabled).ToString();
                 }
 
                 ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyEnabled(enabled);
@@ -8116,11 +8110,14 @@ public string TimeText => record.StartedAt.ToLocalTime().ToString("HH:mm:ss");
     };
     public string ModelText => record.PublicModelId;
 
-    /// <summary>用量与耗时明细（缓存·输入·输出·TTFT·耗时·流式），首页卡片第二行使用。</summary>
+    /// <summary>完整请求明细，供请求日志页使用。</summary>
     public string UsageText => string.Join(" · ", BuildDetailParts());
 
+    /// <summary>首页最近请求明细，不重复显示流式状态。</summary>
+    public string RecentUsageText => string.Join(" · ", BuildDetailParts(includeStreaming: false));
+
 /// <summary>从缓存开始的用量段：缓存·输入(非缓存)·输出·TTFT·耗时·流式。未知段整段跳过。</summary>
-private IEnumerable<string> BuildDetailParts()
+private IEnumerable<string> BuildDetailParts(bool includeStreaming = true)
     {
         var winner = record.Attempts.FirstOrDefault(static attempt => attempt.IsWinner) ?? record.Attempts.FirstOrDefault();
         if (winner is null)
@@ -8162,7 +8159,11 @@ private IEnumerable<string> BuildDetailParts()
             parts.Add(DisplayFormatters.FormatDurationMilliseconds(duration, 1));
         }
 
-        parts.Add(record.IsStreaming ? "流式" : "非流式");
+        if (includeStreaming)
+        {
+            parts.Add(record.IsStreaming ? "流式" : "非流式");
+        }
+
         return parts;
     }
     public string CostText
