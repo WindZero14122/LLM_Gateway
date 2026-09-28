@@ -1967,31 +1967,31 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var requestText = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var ttftText = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var speedText = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var samplesText = new TextBlock { Opacity = 0.68, FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        ApplyPerformanceMetrics(metrics, requestText, ttftText, speedText, samplesText);
         if (unavailable)
         {
             requestText.Text = "成功率：统计暂不可用";
-            ttftText.Text = "首字响应：统计暂不可用";
-            speedText.Text = "生成速度：统计暂不可用";
-            samplesText.Text = string.Empty;
+            ttftText.Text = "平均 TTFT：统计暂不可用";
+            speedText.Text = "输出速度：统计暂不可用";
         }
-
-        var details = new StackPanel
+        else if (metrics is null || metrics.RequestCount == 0)
         {
-            Spacing = 2,
-            Children =
-            {
-                samplesText,
-                new TextBlock
-                {
-                    Text = "成功率按未取消的上游请求统计；模型测试请求不计入。",
-                    Opacity = 0.68,
-                    FontSize = 12,
-                    TextWrapping = TextWrapping.Wrap
-                }
-            }
-        };
+            requestText.Text = "成功率：暂无请求";
+            ttftText.Text = "平均 TTFT：暂无样本";
+            speedText.Text = "输出速度：暂无样本";
+        }
+        else
+        {
+            var successRate = metrics.SuccessRate is { } rate
+                ? rate.ToString("P1", CultureInfo.CurrentCulture)
+                : "未知";
+            requestText.Text = $"成功率 {successRate}（{metrics.SuccessfulRequestCount}/{metrics.RequestCount}）";
+            ttftText.Text = metrics.AverageTimeToFirstTokenMilliseconds is { } ttft
+                ? $"平均 TTFT {(ttft / 1000d).ToString("N2", CultureInfo.CurrentCulture)} s（n={metrics.TimeToFirstTokenSampleCount}）"
+                : "平均 TTFT：暂无样本";
+            speedText.Text = metrics.AverageOutputTokensPerSecond is { } speed
+                ? $"输出速度 {speed.ToString("N1", CultureInfo.CurrentCulture)} Token/s（n={metrics.OutputTokenSpeedSampleCount}）"
+                : "输出速度：暂无样本";
+        }
 
         return new Border
         {
@@ -2006,8 +2006,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     new TextBlock { Text = title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
                     requestText,
                     ttftText,
-                    speedText,
-                    new Expander { Header = "统计依据", Content = details }
+                    speedText
                 }
             }
         };
@@ -5048,11 +5047,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             performanceUnavailable = true;
         }
 
-        var performancePanel = BuildPerformanceMetricsPanel("API 性能 · 近 7 天", modelPerformance, performanceUnavailable);
+        var performancePanel = BuildPerformanceMetricsPanel("API 性能统计（最近 7 天）", modelPerformance, performanceUnavailable);
         var displayNameBox = new TextBox { Text = model.DisplayName, Header = "显示名称" };
-        var upstreamBox = new TextBox { Text = model.UpstreamModelId, Header = "上游模型 ID", IsEnabled = false };
-        var publicModelBox = new TextBox { Text = model.PublicModelId ?? string.Empty, Header = "公开模型 ID（可选）", PlaceholderText = "留空则使用上游模型 ID" };
-        var enabledBox = new ToggleSwitch { Header = "启用", IsOn = model.Enabled };
         var protocolCombo = new ComboBox { Header = "该模型的上游协议", HorizontalAlignment = HorizontalAlignment.Stretch };
         protocolCombo.Items.Add(new ComboBoxItem { Content = "继承供应商设置", Tag = null });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "Chat Completions", Tag = UpstreamProtocol.ChatCompletions });
@@ -5068,42 +5064,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             // OAuth 自有执行器不使用该设置；旧版融合模态 API 也仅实现 Chat 风格接口。
             protocolCombo.Visibility = Visibility.Collapsed;
         }
-        var capabilityPanel = BuildCapabilityEditor(model);
+        var capabilityEditor = BuildCapabilityEditor(model);
         var pricingPanel = BuildPricingEditor(model);
-        // 支持的思考强度：多选下拉（包含 OpenAI 新模型的 max 档位）。
-        var effortOptions = new (ReasoningEffort Effort, string Label)[]
-        {
-            (ReasoningEffort.None, "none"),
-            (ReasoningEffort.Minimal, "minimal"),
-            (ReasoningEffort.Low, "low"),
-            (ReasoningEffort.Medium, "medium"),
-            (ReasoningEffort.High, "high"),
-            (ReasoningEffort.XHigh, "xhigh"),
-            (ReasoningEffort.Max, "max")
-        };
-        var existingEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
-        var effortFlyout = new MenuFlyout();
-        var effortButton = new DropDownButton { HorizontalAlignment = HorizontalAlignment.Stretch };
-        void UpdateEffortButtonText()
-        {
-            var selected = effortFlyout.Items.OfType<ToggleMenuFlyoutItem>().Where(static item => item.IsChecked).Select(static item => item.Text).ToArray();
-            effortButton.Content = selected.Length == 0 ? "支持的思考强度：未指定" : "支持的思考强度：" + string.Join(" / ", selected);
-        }
-
-        foreach (var (effort, label) in effortOptions)
-        {
-            var item = new ToggleMenuFlyoutItem
-            {
-                Text = label,
-                IsChecked = existingEfforts?.Contains(effort) == true,
-                Tag = effort
-            };
-            item.Click += (_, _) => UpdateEffortButtonText();
-            effortFlyout.Items.Add(item);
-        }
-
-        UpdateEffortButtonText();
-        effortButton.Flyout = effortFlyout;
         var reasoningPolicyCombo = new ComboBox { Header = "Reasoning 参数处理", HorizontalAlignment = HorizontalAlignment.Stretch };
         reasoningPolicyCombo.Items.Add("透传（客户端发什么就发什么）");
         reasoningPolicyCombo.Items.Add("缺省补充（客户端未指定时加默认档）");
@@ -5125,13 +5087,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     Spacing = 8,
                     Children =
                     {
-                        displayNameBox, upstreamBox, publicModelBox, enabledBox, protocolCombo,
-                        performancePanel,
-                        new TextBlock { Text = "能力声明（未知 = 请求时不假定支持）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
-                        capabilityPanel,
+                        displayNameBox, protocolCombo,
+                        new TextBlock { Text = "模型能力", Opacity = 0.78, TextWrapping = TextWrapping.Wrap },
+                        capabilityEditor.Root,
                         new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                         pricingPanel,
-                        effortButton, reasoningPolicyCombo
+                        reasoningPolicyCombo,
+                        performancePanel
                     }
                 }
             }
@@ -5151,12 +5113,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         try
         {
-            // 多选下拉：勾选的思考强度（v0.8.6）；未勾选 = 不声明（null）。
-            var efforts = effortFlyout.Items.OfType<ToggleMenuFlyoutItem>()
-                .Where(static item => item.IsChecked)
-                .Select(static item => (ReasoningEffort)item.Tag!)
-                .Distinct()
-                .ToArray();
+            var efforts = ReadReasoningEfforts(capabilityEditor);
             var policy = reasoningPolicyCombo.SelectedIndex switch
             {
                 1 => ReasoningHandlingPolicy.DefaultIfMissing,
@@ -5167,9 +5124,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var updated = model with
             {
                 DisplayName = displayName,
-                PublicModelId = string.IsNullOrWhiteSpace(publicModelBox.Text) ? null : publicModelBox.Text.Trim(),
-                Enabled = enabledBox.IsOn,
-                CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(ReadCapabilityEditor(capabilityPanel)),
+                CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(ReadCapabilityEditor(capabilityEditor)),
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
@@ -7731,60 +7686,153 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     // ---------- 能力与价格编辑器 ----------
 
-    private static readonly (Capability Capability, string Label)[] CapabilityLabels =
+    private sealed record ModelCapabilityEditor(
+        StackPanel Root,
+        IReadOnlyDictionary<Capability, ToggleSwitch> CapabilitySwitches,
+        IReadOnlyList<ToggleSwitch> ReasoningEffortSwitches);
+
+    private static readonly (Capability Capability, string Label)[] CoreCapabilityLabels =
     [
         (Capability.TextGeneration, "文本"),
+        (Capability.Vision, "图片")
+    ];
+
+    private static readonly (Capability Capability, string Label)[] AdditionalCapabilityLabels =
+    [
         (Capability.Streaming, "流式"),
-        (Capability.Reasoning, "推理"),
         (Capability.ToolCalling, "工具调用"),
-        (Capability.Vision, "视觉（图片输入）"),
         (Capability.Video, "视频输入"),
         (Capability.StructuredOutput, "结构化输出")
     ];
 
-    private static StackPanel BuildCapabilityEditor(StoredProviderModel model)
+    private static readonly (ReasoningEffort Effort, string Label)[] ReasoningEffortLabels =
+    [
+        (ReasoningEffort.None, "none"),
+        (ReasoningEffort.Minimal, "minimal"),
+        (ReasoningEffort.Low, "low"),
+        (ReasoningEffort.Medium, "medium"),
+        (ReasoningEffort.High, "high"),
+        (ReasoningEffort.XHigh, "xhigh"),
+        (ReasoningEffort.Max, "max")
+    ];
+
+    private static ModelCapabilityEditor BuildCapabilityEditor(StoredProviderModel model)
     {
         var profile = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
-        var panel = new StackPanel { Spacing = 4 };
-        foreach (var (capability, label) in CapabilityLabels)
+        var capabilitySwitches = new Dictionary<Capability, ToggleSwitch>();
+        var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(BuildCapabilitySwitchGrid(CoreCapabilityLabels, profile, capabilitySwitches));
+
+        var configuredEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
+        IReadOnlyList<ReasoningEffort> defaultEfforts = configuredEfforts.Count > 0
+            ? configuredEfforts
+            : profile.GetState(Capability.Reasoning) == CapabilityState.Unsupported
+                ? Array.Empty<ReasoningEffort>()
+                : new[] { ReasoningEffort.Low, ReasoningEffort.High, ReasoningEffort.Max };
+        var selectedEfforts = new HashSet<ReasoningEffort>(defaultEfforts);
+        var reasoningSwitches = new List<ToggleSwitch>(ReasoningEffortLabels.Length);
+        var reasoningPanel = new StackPanel { Spacing = 4 };
+        reasoningPanel.Children.Add(new TextBlock { Text = "支持的思考强度", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
+        var reasoningGrid = new Grid { ColumnSpacing = 8, RowSpacing = 2 };
+        reasoningGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        reasoningGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var index = 0; index < ReasoningEffortLabels.Length; index++)
         {
-            var combo = new ComboBox
+            var (effort, label) = ReasoningEffortLabels[index];
+            var toggle = new ToggleSwitch
             {
                 Header = label,
+                IsOn = selectedEfforts.Contains(effort),
+                Tag = effort,
+                OnContent = string.Empty,
+                OffContent = string.Empty,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Tag = capability,
-                SelectedIndex = profile.GetState(capability) switch
-                {
-                    CapabilityState.Supported => 1,
-                    CapabilityState.Unsupported => 2,
-                    _ => 0
-                }
+                MinWidth = 0
             };
-            combo.Items.Add("未知");
-            combo.Items.Add("支持");
-            combo.Items.Add("不支持");
-            panel.Children.Add(combo);
+            reasoningSwitches.Add(toggle);
+            var row = index / 2;
+            if (reasoningGrid.RowDefinitions.Count <= row)
+            {
+                reasoningGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            }
+
+            Grid.SetRow(toggle, row);
+            Grid.SetColumn(toggle, index % 2);
+            reasoningGrid.Children.Add(toggle);
         }
 
-        return panel;
+        reasoningPanel.Children.Add(reasoningGrid);
+        panel.Children.Add(reasoningPanel);
+        panel.Children.Add(new Expander
+        {
+            Header = "其他能力",
+            IsExpanded = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = BuildCapabilitySwitchGrid(AdditionalCapabilityLabels, profile, capabilitySwitches)
+        });
+
+        return new ModelCapabilityEditor(panel, capabilitySwitches, reasoningSwitches);
     }
 
-    private static CapabilityProfile ReadCapabilityEditor(Panel panel)
+    private static Grid BuildCapabilitySwitchGrid(
+        IReadOnlyList<(Capability Capability, string Label)> labels,
+        CapabilityProfile profile,
+        IDictionary<Capability, ToggleSwitch> switches)
     {
-        var states = new Dictionary<Capability, CapabilityState>();
-        foreach (var child in panel.Children)
+        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 2 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var index = 0; index < labels.Count; index++)
         {
-            if (child is ComboBox { Tag: Capability capability } combo)
+            var (capability, label) = labels[index];
+            var toggle = new ToggleSwitch
             {
-                states[capability] = combo.SelectedIndex switch
+                Header = label,
+                IsOn = profile.GetState(capability) switch
                 {
-                    1 => CapabilityState.Supported,
-                    2 => CapabilityState.Unsupported,
-                    _ => CapabilityState.Unknown
-                };
+                    CapabilityState.Supported => true,
+                    CapabilityState.Unsupported => false,
+                    _ => DefaultCapabilitySupport(capability)
+                },
+                Tag = capability,
+                OnContent = string.Empty,
+                OffContent = string.Empty,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                MinWidth = 0
+            };
+            switches[capability] = toggle;
+            var row = index / 2;
+            if (grid.RowDefinitions.Count <= row)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             }
+
+            Grid.SetRow(toggle, row);
+            Grid.SetColumn(toggle, index % 2);
+            grid.Children.Add(toggle);
         }
 
+        return grid;
+    }
+
+    private static bool DefaultCapabilitySupport(Capability capability)
+        => capability is not (Capability.Vision or Capability.Video);
+
+    private static IReadOnlyList<ReasoningEffort> ReadReasoningEfforts(ModelCapabilityEditor editor)
+        => editor.ReasoningEffortSwitches
+            .Where(static toggle => toggle.IsOn)
+            .Select(static toggle => (ReasoningEffort)toggle.Tag!)
+            .Distinct()
+            .ToArray();
+
+    private static CapabilityProfile ReadCapabilityEditor(ModelCapabilityEditor editor)
+    {
+        var states = editor.CapabilitySwitches.ToDictionary(
+            static pair => pair.Key,
+            static pair => pair.Value.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported);
+        states[Capability.Reasoning] = ReadReasoningEfforts(editor).Count > 0
+            ? CapabilityState.Supported
+            : CapabilityState.Unsupported;
         return new CapabilityProfile(states);
     }
 

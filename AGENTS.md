@@ -15,7 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.28.3，源码主线）
+## 当前状态（v0.28.4，源码主线）
+
+- v0.28.4 优化模型编辑页布局和能力设置：隐藏公开/上游模型 ID 及启用开关；以开关选择能力与思考强度，其他能力折叠，按新默认值填充未指定项；性能卡片置底并内联样本量，TTFT 改用秒。无数据库迁移。
+- Release 构建 0 错误、3 条既有警告，自包含发布目录校验通过；安装器 `artifacts\LLMGateway-Setup-0.28.4.exe`（SHA-256 `B984E03AD271A3DEB2CA7AF98EAFEE79B9805232F38244B2336D05521C414E46`）只编译、未安装。本轮未运行测试套件；桌面验收与 GitHub 状态见 `HANDOFF.md`。
+
+## 历史状态（v0.28.3，源码主线）
 
 - v0.28.3 实机定位并修复 GPT OAuth 供应商详情首次布局闪退：底部 `WrapGrid` 按钮行改为横向 `StackPanel`，事件绑定及功能不变。临时诊断逻辑已清除；无数据库迁移。
 - 源码构建与已安装版均已实际点击进入详情，性能、额度和模型列表正常加载；全量测试 516/516。安装器 `artifacts\LLMGateway-Setup-0.28.3.exe`，FileVersion `0.28.3.0`，SHA-256 `A6D19411C65B22610012ECA1B7B1FF06B9B0291DE2DF564B5C99BEB1862A205D`；已覆盖安装到原 D 盘目录，`GET /` 返回 0.28.3。GitHub 与旧安装包清理状态见 `HANDOFF.md`。
