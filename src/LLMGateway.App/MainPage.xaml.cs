@@ -2036,7 +2036,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
         }
 
-        await ShowProviderDetailAsync(provider);
+        try
+        {
+            await ShowProviderDetailAsync(provider);
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog($"Unable to open provider detail '{provider.Id}': {exception}");
+        }
     }
 
     private async Task RefreshProviderOAuthActionButtonsAsync(StoredProvider provider)
@@ -2059,9 +2066,18 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (Exception exception)
         {
-            ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
-            ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
-            await ShowMessageAsync("无法读取 GPT OAuth 状态", "本机 OAuth 账号记录暂时无法读取。", exception);
+            App.WriteDiagnosticLog($"Unable to read OAuth action state for provider '{provider.Id}': {exception}");
+            if (_currentProvider?.Id == provider.Id && IsProviderDetailVisible())
+            {
+                ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
+                ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
+            }
+
+            return;
+        }
+
+        if (_currentProvider?.Id != provider.Id || !IsProviderDetailVisible())
+        {
             return;
         }
 
@@ -2863,10 +2879,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
-        if (isOAuth)
-        {
-            await RefreshProviderOAuthActionButtonsAsync(provider);
-        }
         ProviderDetailDeleteButton.Visibility = isBuiltIn ? Visibility.Collapsed : Visibility.Visible;
         try
         {
@@ -2905,6 +2917,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ProviderPerformanceSpeedText.Text = "生成速度：读取中…";
         ProviderPerformanceSamplesText.Text = string.Empty;
         _ = LoadProviderPerformanceAsync(provider.Id);
+        if (isOAuth)
+        {
+            // Show and lay out the detail page before the async account lookup mutates its controls.
+            await RefreshProviderOAuthActionButtonsAsync(provider);
+        }
+
+        if (_currentProvider?.Id != provider.Id || !IsProviderDetailVisible())
+        {
+            return;
+        }
+
         await RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
     }
 

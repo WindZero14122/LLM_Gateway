@@ -393,7 +393,7 @@ public partial class App : Application
         _trayIcon?.UpdateTip(GatewayRunning ? "LLM Gateway — Running" : "LLM Gateway — Stopped");
     }
 
-    private static void WriteDiagnosticLog(string message)
+    internal static void WriteDiagnosticLog(string message)
     {
         try
         {
