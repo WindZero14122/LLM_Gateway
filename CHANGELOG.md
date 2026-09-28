@@ -18,6 +18,7 @@
 - OAuth 额度配对、同段服务估算与端点测试定向回归 7/7；全量 Release 测试 516/516。
 - Release 强制重编译 0 错误、6 条警告（既有 XAML/App 警告及 CodexCompactionTests 空引用警告）。管理安装器 `artifacts/LLMGateway-Setup-0.28.1.exe`：FileVersion `0.28.1.0`、80,189,730 字节（76.5 MiB）、SHA-256 `17CEF7D47739B0144EF7BC1D59959F773865BD5843C5673A48832FC3C24E2595`；项目发布门禁通过，只构建与校验，未运行或安装。
 - 未启动桌面 UI 或真实 OAuth 会话，按钮多分辨率运行时表现未验收；无数据库迁移。
+- 实现提交 `4484ff7140be7ee0eb9dad858d6a15f84f623bc2` 已推送至 GitHub 私有分支 `codex/sidebar-provider-card-polish`，并通过远端分支指针核验。`0.27.1` 安装器已移入回收站；本地仅保留最近两个安装器 `0.28.0` 与 `0.28.1`，Git 源码历史保留。
 
 ## 0.28.0（Responses 视觉探针、OAuth 供应商与 Codex 档位对齐）
 
