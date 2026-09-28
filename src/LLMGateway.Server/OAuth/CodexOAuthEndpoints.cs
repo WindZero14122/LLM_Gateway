@@ -313,7 +313,7 @@ public static class CodexOAuthEndpoints
             observedToUtc = result.LookbackToUtc,
             pricedModelCount = pricing.Count,
             message = result.Primary is null && result.Secondary is null
-                ? "Not enough same-window quota change and priced gateway usage has been observed yet."
+                ? "Insufficient comparable quota observations, fully priced gateway usage, or consistent window estimates."
                 : null,
             primary = ToEstimateResponse(result.Primary),
             secondary = ToEstimateResponse(result.Secondary)

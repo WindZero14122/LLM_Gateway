@@ -235,12 +235,16 @@
                                         <ToggleSwitch x:Name="DetailEnabledBox" Header="启用" />
                                         <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                             <StackPanel Spacing="4">
-                                                <TextBlock Text="API 性能统计（近 30 天）" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                                <TextBlock x:Name="ProviderPerformanceRequestText" Text="上游请求成功率：读取中…" TextWrapping="Wrap" />
-                                                <TextBlock x:Name="ProviderPerformanceTtftText" Text="平均 TTFT：读取中…" TextWrapping="Wrap" />
-                                                <TextBlock x:Name="ProviderPerformanceSpeedText" Text="输出 Token 速度：读取中…" TextWrapping="Wrap" />
-                                                <TextBlock x:Name="ProviderPerformanceSamplesText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
-                                                <TextBlock Text="模型测试请求不计入；成功率按未取消的上游请求统计。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                <TextBlock Text="API 性能 · 近 7 天" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                <TextBlock x:Name="ProviderPerformanceRequestText" Text="成功率：读取中…" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="ProviderPerformanceTtftText" Text="首字响应：读取中…" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="ProviderPerformanceSpeedText" Text="生成速度：读取中…" TextWrapping="Wrap" />
+                                                <Expander Header="统计依据">
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock x:Name="ProviderPerformanceSamplesText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                        <TextBlock Text="成功率按未取消的上游请求统计；模型测试请求不计入。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </Expander>
                                             </StackPanel>
                                         </Border>
                                         <!-- 限额参考（v0.9.10）：纯展示与提醒，不参与路由/鉴权/启停，不影响下游调用 -->
@@ -370,23 +374,33 @@
                                                         </StackPanel>
                                                     </StackPanel>
                                                 </Border>
-                                                <TextBlock x:Name="QuotaOAuthMetaText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" MinWidth="0" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="QuotaOAuthMetaText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" VerticalAlignment="Center" />
+                                                    <Button x:Name="QuotaRefreshButton" Grid.Column="1" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" VerticalAlignment="Center" />
+                                                </Grid>
                                                 <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
-                                                <TextBlock x:Name="QuotaOAuthEstimateText" Opacity="0.72" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
-                                                <Grid>
-                                                    <StackPanel x:Name="QuotaOAuthActions" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" MinWidth="0" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="QuotaOAuthEstimateText" Opacity="0.72" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" VerticalAlignment="Center" />
+                                                    <StackPanel x:Name="QuotaOAuthActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                         <Button x:Name="QuotaOAuthEstimateButton" Content="推算套餐额度" Visibility="Collapsed" Click="QuotaOAuthEstimateButton_Click" Padding="12,6" />
-                                                        <Button x:Name="QuotaRefreshButton" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" />
                                                     </StackPanel>
                                                 </Grid>
                                              </StackPanel>
                                          </StackPanel>
-                                         <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" />
-                                            <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" />
-                                            <Button x:Name="ProviderOAuthManageButton" Content="账号管理" Click="ProviderOAuthManage_Click" Padding="16,8" />
-                                            <Button x:Name="ProviderDetailDeleteButton" Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" />
-                                        </StackPanel>
+                                         <WrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3" HorizontalAlignment="Stretch">
+                                            <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" Margin="0,4,8,4" />
+                                            <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" Margin="0,4,8,4" />
+                                            <Button x:Name="ProviderOAuthManageButton" Content="账号管理" Click="ProviderOAuthManage_Click" Padding="16,8" Margin="0,4,8,4" />
+                                            <Button x:Name="ProviderDetailDeleteButton" Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" Margin="0,4,8,4" />
+                                         </WrapGrid>
                                     </StackPanel>
                                 </Border>
                                 <Border x:Name="ProviderDetailModelsPanel" Grid.Column="1" Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">

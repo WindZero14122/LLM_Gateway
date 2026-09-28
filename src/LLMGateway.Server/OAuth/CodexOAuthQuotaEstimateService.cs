@@ -31,82 +31,65 @@ public sealed class CodexOAuthQuotaEstimateService(
         var snapshots = await _historyStore
             .GetAsync(providerId, accountId, fromUtc, toUtc, cancellationToken)
             .ConfigureAwait(false);
-        var primary = await EstimateWindowAsync(
-                providerId,
-                snapshots,
-                static snapshot => snapshot.Primary,
-                pricingByProviderModelId,
-                cancellationToken)
-            .ConfigureAwait(false);
-        var secondary = await EstimateWindowAsync(
-                providerId,
-                snapshots,
-                static snapshot => snapshot.Secondary,
-                pricingByProviderModelId,
-                cancellationToken)
-            .ConfigureAwait(false);
-
-        return new(snapshots.Count, fromUtc, toUtc, primary, secondary);
-    }
-
-    private async Task<CodexOAuthQuotaWindowEstimate?> EstimateWindowAsync(
-        string providerId,
-        IReadOnlyList<CodexOAuthUsageSnapshot> snapshots,
-        Func<CodexOAuthUsageSnapshot, CodexOAuthUsageWindow?> selector,
-        IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
-        CancellationToken cancellationToken)
-    {
-        var candidates = FindSegments(snapshots, selector)
-            .Where(static segment => segment.Count >= 2)
-            .OrderByDescending(static segment => segment.PercentDelta)
-            .ThenByDescending(static segment => segment.To.FetchedAtUtc - segment.From.FetchedAtUtc)
-            .ToArray();
-
-        foreach (var candidate in candidates)
+        var candidate = FindComparableSegments(snapshots)
+            .OrderByDescending(static segment => segment.To.FetchedAtUtc)
+            .FirstOrDefault();
+        if (candidate is null || candidate.Count < 2)
         {
-            var cost = await _usageReader.GetCostWithPricingAsync(
-                    providerId,
-                    candidate.From.FetchedAtUtc,
-                    candidate.To.FetchedAtUtc,
-                    pricingByProviderModelId,
-                    cancellationToken)
-                .ConfigureAwait(false);
-            var estimate = CodexOAuthQuotaEstimator.EstimateWindow(
-                candidate.From.Window,
-                candidate.From.FetchedAtUtc,
-                candidate.To.Window,
-                candidate.To.FetchedAtUtc,
-                cost.KnownCostCny,
-                cost.UnknownAttemptCount,
-                candidate.Count);
-            if (estimate is not null)
-            {
-                return estimate;
-            }
+            return new(snapshots.Count, fromUtc, toUtc, null, null);
         }
 
-        return null;
+        var cost = await _usageReader.GetCostWithPricingAsync(
+                providerId,
+                candidate.From.FetchedAtUtc,
+                candidate.To.FetchedAtUtc,
+                pricingByProviderModelId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        var pair = CodexOAuthQuotaEstimator.EstimateComparablePair(
+            candidate.From.Primary,
+            candidate.To.Primary,
+            candidate.From.Secondary,
+            candidate.To.Secondary,
+            candidate.From.FetchedAtUtc,
+            candidate.To.FetchedAtUtc,
+            cost.KnownCostCny,
+            cost.UnknownAttemptCount,
+            candidate.Count);
+
+        return pair is null
+            ? new(snapshots.Count, fromUtc, toUtc, null, null)
+            : new(snapshots.Count, fromUtc, toUtc, pair.Primary, pair.Secondary);
     }
 
-    private static IEnumerable<WindowSegment> FindSegments(
-        IReadOnlyList<CodexOAuthUsageSnapshot> snapshots,
-        Func<CodexOAuthUsageSnapshot, CodexOAuthUsageWindow?> selector)
+    private static IEnumerable<ComparableWindowSegment> FindComparableSegments(
+        IReadOnlyList<CodexOAuthUsageSnapshot> snapshots)
     {
-        var current = new List<WindowObservation>();
+        var current = new List<ComparableWindowObservation>();
         foreach (var snapshot in snapshots.OrderBy(static item => item.FetchedAtUtc))
         {
-            var window = selector(snapshot);
-            if (window?.UsedPercent is null)
+            if (snapshot.Primary?.UsedPercent is null || snapshot.Secondary?.UsedPercent is null)
             {
+                if (current.Count > 0)
+                {
+                    yield return new(current.ToArray());
+                    current.Clear();
+                }
+
                 continue;
             }
 
-            var observation = new WindowObservation(snapshot.FetchedAtUtc, window);
+            var observation = new ComparableWindowObservation(
+                snapshot.FetchedAtUtc,
+                snapshot.Primary,
+                snapshot.Secondary);
             if (current.Count > 0)
             {
                 var previous = current[^1];
-                if (!SameMeasurementEpoch(previous.Window, observation.Window) ||
-                    observation.Window.UsedPercent < previous.Window.UsedPercent)
+                if (!SameMeasurementEpoch(previous.Primary, observation.Primary) ||
+                    !SameMeasurementEpoch(previous.Secondary, observation.Secondary) ||
+                    observation.Primary.UsedPercent < previous.Primary.UsedPercent ||
+                    observation.Secondary.UsedPercent < previous.Secondary.UsedPercent)
                 {
                     yield return new(current.ToArray());
                     current.Clear();
@@ -140,18 +123,17 @@ public sealed class CodexOAuthQuotaEstimateService(
         return left.ResetsAtUtc is null && right.ResetsAtUtc is null;
     }
 
-    private sealed record WindowObservation(
+    private sealed record ComparableWindowObservation(
         DateTimeOffset FetchedAtUtc,
-        CodexOAuthUsageWindow Window);
+        CodexOAuthUsageWindow Primary,
+        CodexOAuthUsageWindow Secondary);
 
-    private sealed record WindowSegment(IReadOnlyList<WindowObservation> Observations)
+    private sealed record ComparableWindowSegment(IReadOnlyList<ComparableWindowObservation> Observations)
     {
         public int Count => Observations.Count;
 
-        public WindowObservation From => Observations[0];
+        public ComparableWindowObservation From => Observations[0];
 
-        public WindowObservation To => Observations[^1];
-
-        public decimal PercentDelta => To.Window.UsedPercent!.Value - From.Window.UsedPercent!.Value;
+        public ComparableWindowObservation To => Observations[^1];
     }
 }

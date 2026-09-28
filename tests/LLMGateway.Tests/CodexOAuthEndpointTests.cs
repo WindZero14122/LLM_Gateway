@@ -120,6 +120,7 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         const string providerModelId = "codex-model";
         var now = DateTimeOffset.UtcNow;
         var resetAt = now.AddHours(3);
+        var weeklyResetAt = now.AddDays(6);
 
         await _repository.UpsertProviderAsync(new StoredProvider(
             providerId,
@@ -161,10 +162,12 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         var history = new SqliteCodexOAuthQuotaHistoryStore(_directories);
         await history.RecordAsync(providerId, accountId, new CodexOAuthUsageSnapshot(
             now.AddHours(-2), "limit", "plus",
-            new CodexOAuthUsageWindow(10m, 300, resetAt), null, null));
+            new CodexOAuthUsageWindow(10m, 300, resetAt),
+            new CodexOAuthUsageWindow(5m, 10_080, weeklyResetAt), null));
         await history.RecordAsync(providerId, accountId, new CodexOAuthUsageSnapshot(
             now, "limit", "plus",
-            new CodexOAuthUsageWindow(20m, 300, resetAt), null, null));
+            new CodexOAuthUsageWindow(20m, 300, resetAt),
+            new CodexOAuthUsageWindow(10m, 10_080, weeklyResetAt), null));
 
         var ledger = new SqliteUsageLedger(_directories);
         await ledger.RecordAsync(new UsageRecord(
@@ -194,6 +197,7 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         using var document = System.Text.Json.JsonDocument.Parse(body);
         Assert.Equal(120m, document.RootElement.GetProperty("primary").GetProperty("estimatedCycleLimitCny").GetDecimal());
         Assert.Equal(10m, document.RootElement.GetProperty("primary").GetProperty("observedPercentDelta").GetDecimal());
+        Assert.Equal(240m, document.RootElement.GetProperty("secondary").GetProperty("estimatedCycleLimitCny").GetDecimal());
     }
 
     [Fact]

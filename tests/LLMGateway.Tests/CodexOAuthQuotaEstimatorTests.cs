@@ -50,4 +50,61 @@ public sealed class CodexOAuthQuotaEstimatorTests
             0,
             2));
     }
+
+    [Fact]
+    public void Comparable_windows_use_one_interval_and_reject_weekly_limit_below_five_hour_limit()
+    {
+        var from = new DateTimeOffset(2026, 9, 22, 0, 0, 0, TimeSpan.Zero);
+        var to = from.AddHours(2);
+        var primaryReset = from.AddHours(3);
+        var secondaryReset = from.AddDays(4);
+
+        var valid = CodexOAuthQuotaEstimator.EstimateComparablePair(
+            new CodexOAuthUsageWindow(10m, 300, primaryReset),
+            new CodexOAuthUsageWindow(20m, 300, primaryReset),
+            new CodexOAuthUsageWindow(5m, 10080, secondaryReset),
+            new CodexOAuthUsageWindow(10m, 10080, secondaryReset),
+            from,
+            to,
+            12m,
+            0,
+            3);
+
+        Assert.NotNull(valid);
+        Assert.Equal(120m, valid.Primary.EstimatedCycleLimitCny);
+        Assert.Equal(240m, valid.Secondary.EstimatedCycleLimitCny);
+
+        var contradictory = CodexOAuthQuotaEstimator.EstimateComparablePair(
+            new CodexOAuthUsageWindow(10m, 300, primaryReset),
+            new CodexOAuthUsageWindow(20m, 300, primaryReset),
+            new CodexOAuthUsageWindow(5m, 10080, secondaryReset),
+            new CodexOAuthUsageWindow(25m, 10080, secondaryReset),
+            from,
+            to,
+            12m,
+            0,
+            3);
+
+        Assert.Null(contradictory);
+    }
+
+    [Fact]
+    public void Comparable_windows_reject_partially_priced_gateway_usage()
+    {
+        var from = new DateTimeOffset(2026, 9, 22, 0, 0, 0, TimeSpan.Zero);
+        var to = from.AddHours(2);
+        var primaryReset = from.AddHours(3);
+        var secondaryReset = from.AddDays(4);
+
+        Assert.Null(CodexOAuthQuotaEstimator.EstimateComparablePair(
+            new CodexOAuthUsageWindow(10m, 300, primaryReset),
+            new CodexOAuthUsageWindow(20m, 300, primaryReset),
+            new CodexOAuthUsageWindow(5m, 10080, secondaryReset),
+            new CodexOAuthUsageWindow(10m, 10080, secondaryReset),
+            from,
+            to,
+            12m,
+            1,
+            3));
+    }
 }

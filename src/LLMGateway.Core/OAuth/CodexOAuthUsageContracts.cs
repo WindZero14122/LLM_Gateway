@@ -80,6 +80,11 @@ public sealed record CodexOAuthQuotaEstimateResult(
     CodexOAuthQuotaWindowEstimate? Primary,
     CodexOAuthQuotaWindowEstimate? Secondary);
 
+/// <summary>Estimates for the two quota windows, derived from the same observations.</summary>
+public sealed record CodexOAuthQuotaEstimatePair(
+    CodexOAuthQuotaWindowEstimate Primary,
+    CodexOAuthQuotaWindowEstimate Secondary);
+
 /// <summary>
 /// Pure formula for inferring a cycle limit from an account percentage delta
 /// and the gateway's known CNY cost over the same interval.
@@ -133,5 +138,47 @@ public static class CodexOAuthQuotaEstimator
             toWindow.WindowMinutes ?? fromWindow.WindowMinutes,
             toWindow.ResetsAtUtc ?? fromWindow.ResetsAtUtc,
             confidence);
+    }
+
+    public static CodexOAuthQuotaEstimatePair? EstimateComparablePair(
+        CodexOAuthUsageWindow primaryFromWindow,
+        CodexOAuthUsageWindow primaryToWindow,
+        CodexOAuthUsageWindow secondaryFromWindow,
+        CodexOAuthUsageWindow secondaryToWindow,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        decimal? gatewayCostCny,
+        int unknownAttemptCount,
+        int sampleCount)
+    {
+        if (unknownAttemptCount > 0)
+        {
+            return null;
+        }
+
+        var primary = EstimateWindow(
+            primaryFromWindow,
+            fromUtc,
+            primaryToWindow,
+            toUtc,
+            gatewayCostCny,
+            unknownAttemptCount,
+            sampleCount);
+        var secondary = EstimateWindow(
+            secondaryFromWindow,
+            fromUtc,
+            secondaryToWindow,
+            toUtc,
+            gatewayCostCny,
+            unknownAttemptCount,
+            sampleCount);
+
+        if (primary is null || secondary is null ||
+            secondary.EstimatedCycleLimitCny < primary.EstimatedCycleLimitCny)
+        {
+            return null;
+        }
+
+        return new(primary, secondary);
     }
 }

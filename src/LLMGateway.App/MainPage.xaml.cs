@@ -60,6 +60,7 @@ public sealed partial class MainPage : Page
     private bool _microsoftToDoLoginInProgress;
     private readonly SemaphoreSlim _inspirationReviewModelLoadLock = new(1, 1);
     private readonly SemaphoreSlim _usagePerformanceLoadLock = new(1, 1);
+    private const int ProviderPerformanceLookbackDays = 7;
     private UsagePerformanceSnapshot? _usagePerformanceSnapshot;
     private DateTimeOffset _usagePerformanceSnapshotLoadedAtUtc;
     private bool _updatingMcpEnabled;
@@ -1889,7 +1890,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 return _usagePerformanceSnapshot;
             }
 
-            var snapshot = await _usageLedger.GetPerformanceSnapshotAsync(now.AddDays(-30));
+            var snapshot = await _usageLedger.GetPerformanceSnapshotAsync(now.AddDays(-ProviderPerformanceLookbackDays));
             _usagePerformanceSnapshot = snapshot;
             _usagePerformanceSnapshotLoadedAtUtc = DateTimeOffset.UtcNow;
             return snapshot;
@@ -1925,9 +1926,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 return;
             }
 
-            ProviderPerformanceRequestText.Text = "上游请求成功率：统计暂时不可用";
-            ProviderPerformanceTtftText.Text = "平均 TTFT：统计暂时不可用";
-            ProviderPerformanceSpeedText.Text = "输出 Token 速度：统计暂时不可用";
+            ProviderPerformanceRequestText.Text = "成功率：统计暂不可用";
+            ProviderPerformanceTtftText.Text = "首字响应：统计暂不可用";
+            ProviderPerformanceSpeedText.Text = "生成速度：统计暂不可用";
             ProviderPerformanceSamplesText.Text = string.Empty;
         }
     }
@@ -1941,9 +1942,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     {
         if (metrics is null || metrics.RequestCount == 0)
         {
-            requestText.Text = "上游请求成功率：暂无请求记录";
-            ttftText.Text = "平均 TTFT：暂无有效样本";
-            speedText.Text = "输出 Token 速度：暂无有效样本";
+            requestText.Text = "成功率：暂无请求";
+            ttftText.Text = "首字响应：暂无样本";
+            speedText.Text = "生成速度：暂无样本";
             samplesText.Text = "TTFT 样本 0 · 速度样本 0";
             return;
         }
@@ -1951,13 +1952,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var successRate = metrics.SuccessRate is { } rate
             ? rate.ToString("P1", CultureInfo.CurrentCulture)
             : "未知";
-        requestText.Text = $"上游请求成功率：{successRate}（{metrics.SuccessfulRequestCount}/{metrics.RequestCount}）";
+        requestText.Text = $"成功率 {successRate}（{metrics.SuccessfulRequestCount}/{metrics.RequestCount}）";
         ttftText.Text = metrics.AverageTimeToFirstTokenMilliseconds is { } ttft
-            ? $"平均 TTFT：{ttft.ToString("N0", CultureInfo.CurrentCulture)} ms"
-            : "平均 TTFT：暂无有效样本";
+            ? $"首字响应 {ttft.ToString("N0", CultureInfo.CurrentCulture)} ms"
+            : "首字响应：暂无样本";
         speedText.Text = metrics.AverageOutputTokensPerSecond is { } speed
-            ? $"输出 Token 速度：{speed.ToString("N1", CultureInfo.CurrentCulture)} Token/s"
-            : "输出 Token 速度：暂无有效样本";
+            ? $"生成速度 {speed.ToString("N1", CultureInfo.CurrentCulture)} Token/s"
+            : "生成速度：暂无样本";
         samplesText.Text = $"TTFT 样本 {metrics.TimeToFirstTokenSampleCount} · 速度样本 {metrics.OutputTokenSpeedSampleCount}";
     }
 
@@ -1970,11 +1971,27 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ApplyPerformanceMetrics(metrics, requestText, ttftText, speedText, samplesText);
         if (unavailable)
         {
-            requestText.Text = "上游请求成功率：统计暂时不可用";
-            ttftText.Text = "平均 TTFT：统计暂时不可用";
-            speedText.Text = "输出 Token 速度：统计暂时不可用";
+            requestText.Text = "成功率：统计暂不可用";
+            ttftText.Text = "首字响应：统计暂不可用";
+            speedText.Text = "生成速度：统计暂不可用";
             samplesText.Text = string.Empty;
         }
+
+        var details = new StackPanel
+        {
+            Spacing = 2,
+            Children =
+            {
+                samplesText,
+                new TextBlock
+                {
+                    Text = "成功率按未取消的上游请求统计；模型测试请求不计入。",
+                    Opacity = 0.68,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            }
+        };
 
         return new Border
         {
@@ -1990,14 +2007,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     requestText,
                     ttftText,
                     speedText,
-                    samplesText,
-                    new TextBlock
-                    {
-                        Text = "模型测试请求不计入；成功率按未取消的上游请求统计。",
-                        Opacity = 0.68,
-                        FontSize = 12,
-                        TextWrapping = TextWrapping.Wrap
-                    }
+                    new Expander { Header = "统计依据", Content = details }
                 }
             }
         };
@@ -2027,6 +2037,38 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         await ShowProviderDetailAsync(provider);
+    }
+
+    private async Task RefreshProviderOAuthActionButtonsAsync(StoredProvider provider)
+    {
+        if (provider.Kind != ProviderKind.CodexOAuth)
+        {
+            ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
+            ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        OAuthAccount? account;
+        OAuthCredential? credential;
+        try
+        {
+            account = await _oauthRepository.FindAccountAsync(provider.Id);
+            credential = account is null
+                ? null
+                : await _oauthRepository.GetCredentialAsync(account.Id);
+        }
+        catch (Exception exception)
+        {
+            ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
+            ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
+            await ShowMessageAsync("无法读取 GPT OAuth 状态", "本机 OAuth 账号记录暂时无法读取。", exception);
+            return;
+        }
+
+        var loginRequired = account is null || credential is null || account.State is
+            OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid;
+        ProviderOAuthLoginButton.Visibility = loginRequired ? Visibility.Visible : Visibility.Collapsed;
+        ProviderOAuthManageButton.Visibility = loginRequired ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private static string FormatOAuthAccountText(OAuthAccount? account)
@@ -2069,6 +2111,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (provider is not null)
         {
             await ShowCodexOAuthManagementAsync(provider);
+            if (_currentProvider?.Id == provider.Id)
+            {
+                await RefreshProviderOAuthActionButtonsAsync(provider);
+            }
         }
     }
 
@@ -2306,6 +2352,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             if (result.Status == "succeeded")
             {
                 await ReloadAsync();
+                await RefreshProviderOAuthActionButtonsAsync(provider);
             }
             else if (dialogResult == ContentDialogResult.Primary)
             {
@@ -2519,6 +2566,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             if (result.Status == "succeeded")
             {
                 await ReloadAsync();
+                await RefreshProviderOAuthActionButtonsAsync(provider);
                 return;
             }
 
@@ -2813,8 +2861,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) == UpstreamProtocol.Responses ? 1 : 0;
         DetailProtocolBox.IsEnabled = !isOAuth;
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
-        ProviderOAuthLoginButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
-        ProviderOAuthManageButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
+        ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
+        if (isOAuth)
+        {
+            await RefreshProviderOAuthActionButtonsAsync(provider);
+        }
         ProviderDetailDeleteButton.Visibility = isBuiltIn ? Visibility.Collapsed : Visibility.Visible;
         try
         {
@@ -2848,9 +2900,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         // 限额参考：填充编辑器、先恢复 OAuth 缓存后立即刷新，并在详情页停留期间每分钟刷新。
         LoadQuotaEditor(provider);
-        ProviderPerformanceRequestText.Text = "上游请求成功率：读取中…";
-        ProviderPerformanceTtftText.Text = "平均 TTFT：读取中…";
-        ProviderPerformanceSpeedText.Text = "输出 Token 速度：读取中…";
+        ProviderPerformanceRequestText.Text = "成功率：读取中…";
+        ProviderPerformanceTtftText.Text = "首字响应：读取中…";
+        ProviderPerformanceSpeedText.Text = "生成速度：读取中…";
         ProviderPerformanceSamplesText.Text = string.Empty;
         _ = LoadProviderPerformanceAsync(provider.Id);
         await RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
@@ -3256,22 +3308,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         if (lines.Count == 0)
         {
-            QuotaOAuthEstimateText.Text = estimate.Message ??
-                $"暂未形成可用推算；已采集 {estimate.SnapshotCount} 个额度快照。请确认模型已设置价格，并持续调用一段时间后再试。";
+            QuotaOAuthEstimateText.Text = "额度数据不足或两档结果不一致，暂不显示估算。";
             return;
         }
 
-        lines.Add($"基于最近 {estimate.LookbackDays} 天的 {estimate.SnapshotCount} 个账号额度快照；仅展示推算结果，不会修改限额配置。");
         QuotaOAuthEstimateText.Text = string.Join(Environment.NewLine, lines);
     }
 
     private static string FormatOAuthQuotaEstimateWindow(string label, OAuthQuotaEstimateWindowView estimate)
     {
-        var lowerBound = estimate.IsLowerBound ? "；存在未计费调用，结果为下界" : string.Empty;
-        return $"推算 {label}套餐额度：约 {FormatQuotaCny(estimate.EstimatedCycleLimitCny)}；" +
-               $"账号已用增加 {FormatOAuthQuotaPercent(estimate.ObservedPercentDelta)}，" +
-               $"网关计费 {FormatQuotaCny(estimate.GatewayCostCny)}，" +
-               $"置信度 {estimate.Confidence}{lowerBound}";
+        return $"{label}额度：约 {FormatQuotaCny(estimate.EstimatedCycleLimitCny)}";
     }
 
     private bool IsCurrentOAuthQuotaRequest(int version, StoredProvider provider)
@@ -4979,7 +5025,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             performanceUnavailable = true;
         }
 
-        var performancePanel = BuildPerformanceMetricsPanel("API 性能统计（近 30 天）", modelPerformance, performanceUnavailable);
+        var performancePanel = BuildPerformanceMetricsPanel("API 性能 · 近 7 天", modelPerformance, performanceUnavailable);
         var displayNameBox = new TextBox { Text = model.DisplayName, Header = "显示名称" };
         var upstreamBox = new TextBox { Text = model.UpstreamModelId, Header = "上游模型 ID", IsEnabled = false };
         var publicModelBox = new TextBox { Text = model.PublicModelId ?? string.Empty, Header = "公开模型 ID（可选）", PlaceholderText = "留空则使用上游模型 ID" };
