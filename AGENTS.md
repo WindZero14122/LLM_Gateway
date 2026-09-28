@@ -18,7 +18,7 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 ## 当前状态（v0.28.5，源码主线）
 
 - v0.28.5 调整首页标题与复制 Base URL/端口设置入口，隐藏运行状态与 URL 明文行；统计按最近 24 小时展示九项指标，新增缓存输入与平均输出速度，最近请求改为框内滚动并隐藏流式状态（仅首页）。无数据库迁移。
-- Release 构建 0 错误、3 条既有警告；版本门禁及自包含发布目录校验通过。安装器 `artifacts\LLMGateway-Setup-0.28.5.exe`（FileVersion `0.28.5.0`，约 76.5 MiB，SHA-256 `BE4F511DC280E50727175C9DAFB75B683C1E032D14D86E542A4B168AFAC3E329`）仅编译、未安装；未运行测试、未做桌面 UI 验收。GitHub 推送校验待完成；远端核验后清理旧安装包。交付细节见 `HANDOFF.md`。
+- Release 构建 0 错误、3 条既有警告；版本门禁及自包含发布目录校验通过。安装器 `artifacts\LLMGateway-Setup-0.28.5.exe`（FileVersion `0.28.5.0`，约 76.5 MiB，SHA-256 `BE4F511DC280E50727175C9DAFB75B683C1E032D14D86E542A4B168AFAC3E329`）仅编译、未安装；未运行测试、未做桌面 UI 验收。实现提交 `b1a6e92bc29485ec61bc67c20c1d3d7e8f031f13` 已创建，待 GitHub 推送核验；远端核验后清理旧安装包。交付细节见 `HANDOFF.md`。
 
 ## 历史状态（v0.28.4，源码主线）
 
