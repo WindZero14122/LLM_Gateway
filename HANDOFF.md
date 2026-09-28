@@ -10,7 +10,7 @@
 - v0.28.2 Release 全量构建 0 错误、6 条既有警告；受限权限下测试 515/516（OAuth loopback listener 无本机监听权限），提升权限后全量测试 516/516。
 - v0.28.2 管理安装器 `artifacts\LLMGateway-Setup-0.28.2.exe`：FileVersion `0.28.2.0`、80,183,119 字节（76.5 MiB）、SHA-256 `56B149ECB9534B4DD00827C3750CB4B7D9AE551BA7878F31D8A58DF1D10B3D62`；发布目录门禁通过，仅编译与校验，未运行或安装。未在桌面运行时点击验收，也未触碰现存实例/用户数据。
 - 当前开发分支：`codex/sidebar-provider-card-polish`；产品版本由 `Directory.Build.props` 统一维护为 `0.28.2`。
-- GitHub 推送/远端指针核验及旧安装器清理待完成；完成后本地仅保留最近两个安装器，Git 源码历史保留。
+- 修复提交 `4e5599f4aef5ad13889ef6a2bde725082a08f17d` 已推送至 GitHub 私有分支 `codex/sidebar-provider-card-polish`，并核验远端指针一致。推送后将 `0.28.0` 安装器移入回收站；本地仅保留最近两个安装器 `0.28.1`、`0.28.2`，Git 源码历史保留。
 
 ## 历史交付状态（v0.28.0）
 
