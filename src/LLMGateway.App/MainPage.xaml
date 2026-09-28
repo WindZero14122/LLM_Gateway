@@ -395,12 +395,12 @@
                                                 </Grid>
                                              </StackPanel>
                                          </StackPanel>
-                                         <WrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3" HorizontalAlignment="Stretch">
-                                            <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" Margin="0,4,8,4" />
-                                            <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" Margin="0,4,8,4" />
-                                            <Button x:Name="ProviderOAuthManageButton" Content="账号管理" Click="ProviderOAuthManage_Click" Padding="16,8" Margin="0,4,8,4" />
-                                            <Button x:Name="ProviderDetailDeleteButton" Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" Margin="0,4,8,4" />
-                                         </WrapGrid>
+                                         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
+                                            <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" Margin="0,4,0,4" />
+                                            <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" Margin="0,4,0,4" />
+                                            <Button x:Name="ProviderOAuthManageButton" Content="账号管理" Click="ProviderOAuthManage_Click" Padding="16,8" Margin="0,4,0,4" />
+                                            <Button x:Name="ProviderDetailDeleteButton" Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" Margin="0,4,0,4" />
+                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
                                 <Border x:Name="ProviderDetailModelsPanel" Grid.Column="1" Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">

@@ -15,7 +15,13 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.28.1，源码主线）
+## 当前状态（v0.28.3，源码主线）
+
+- v0.28.3 实机定位并修复 GPT OAuth 供应商详情首次布局闪退：底部 `WrapGrid` 按钮行改为横向 `StackPanel`，事件绑定及功能不变。临时诊断逻辑已清除；无数据库迁移。
+- 源码构建与已安装版均已实际点击进入详情，性能、额度和模型列表正常加载；全量测试 516/516。安装器 `artifacts\LLMGateway-Setup-0.28.3.exe`，FileVersion `0.28.3.0`，SHA-256 `A6D19411C65B22610012ECA1B7B1FF06B9B0291DE2DF564B5C99BEB1862A205D`；已覆盖安装到原 D 盘目录，`GET /` 返回 0.28.3。GitHub 与旧安装包清理状态见 `HANDOFF.md`。
+- 当前开发分支：`codex/sidebar-provider-card-polish`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.28.3`。
+
+## 历史状态（v0.28.1）
 
 - v0.28.1 修正 GPT OAuth 套餐额度估算为同一组 5 小时/周额度观测、同一计费区间；观测或计费不完整、两档推算矛盾时不显示金额。统计区间统一改为近 7 天；性能样本说明折叠，供应商详情按钮重排，OAuth 登录/账号管理按钮按账号凭据状态互斥显示。无数据库迁移。
 - 当前开发分支：`codex/sidebar-provider-card-polish`；产品版本由根目录 `Directory.Build.props` 统一维护为 `0.28.1`。发布测试/安装器信息见 `HANDOFF.md` 与 `CHANGELOG.md`。
