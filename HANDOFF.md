@@ -2,9 +2,14 @@
 
 更新时间：2026-09-29
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.32.1**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.32.2**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.32.1 源码主线）
+## 当前交付状态（v0.32.2 源码主线）
+
+- v0.32.2 排查 OpenCode Zen `deepseek-v4.1-flash` 基础测试 HTTP 401：上游端点与协议匹配官方文档；本机保存的 Zen 凭据为含 17 个空白字符的 18 段文本，无法作为单个 Bearer API Key。Zen/Go 保存时现拒绝此类值，模型测试对旧异常值提前提示；连接测试保留失败状态，基础测试对 401/403 说明密钥被拒。无数据库迁移；脱敏记录见 `docs/research/opencode-zen-401-2026-09-29.md`。
+- 定向凭据回归 2/2，全量测试 574/574（本机回环监听权限）；WinUI 自包含发布与版本门禁通过，3 条既有警告。安装器 `artifacts\LLMGateway-Setup-0.32.2.exe`：FileVersion `0.32.2.0`、80,388,820 字节、SHA-256 `11D74EF98B29DDAFCE8C90DD6D248ED374A44D8C8F8FAD609DD1025561CB7A5E`，只编译未安装。真实 Zen 调用待用户在应用中换入专用 API Key 后验证；构建时当前运行实例 `GET /` 为 0.32.1，尚未运行本轮修复版本。
+
+## 历史交付状态（v0.32.1 源码主线）
 
 - v0.32.1 修正 Antigravity 非 Gemini 请求的协议差异：推理默认改用 CPA 的 daily 主机，删除请求体顶层 `stream`，Claude 使用 SSE 路径并将非流式结果聚合，工具模式改为 `VALIDATED`。测试失败时展示规范化上游错误状态，不泄露错误正文。无数据库迁移；调研记录见 `docs/research/antigravity-claude-cpa-2026-09-29.md`。
 - Antigravity 定向测试 24/24、全量测试 572/572；WinUI 自包含发布与版本门禁通过，3 条既有构建警告。安装器 `artifacts\LLMGateway-Setup-0.32.1.exe`：FileVersion `0.32.1.0`、80,361,836 字节、SHA-256 `5E7D4EC4B132EAEDD8BCE31B0A08D8FD0C10DA5503729E50CFCE83F019C25823`，只编译未安装。当前运行实例 `GET /` 仍为 0.32.0；真实 Google 账号端到端尚未验收，Gemini 地区限制不在本次修复范围。

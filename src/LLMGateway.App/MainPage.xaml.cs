@@ -3073,6 +3073,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     return;
                 }
             }
+
+            if (_currentProvider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
+                !OpenCodeApiKeyFormat.IsSingleToken(DetailKeyBox.Password))
+            {
+                await ShowMessageAsync("OpenCode API Key 格式无效",
+                    "请从对应的 OpenCode Zen 或 Go 控制台复制单个 API Key；不要粘贴说明文字、空格或整段配置。", null);
+                return;
+            }
         }
 
         try
@@ -7705,11 +7713,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
+        if (provider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
+            !OpenCodeApiKeyFormat.IsSingleToken(apiKey))
+        {
+            throw new InvalidOperationException("已保存的 OpenCode API Key 不是单个密钥。请在供应商详情页粘贴对应服务控制台的 API Key 并保存。");
+        }
         var baseUrl = provider.BaseUrl.TrimEnd('/');
         var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
             ? new[] { baseUrl + "/models" }
             : new[] { baseUrl + "/models", baseUrl + "/v1/models" };
         HttpResponseMessage? response = null;
+        int? failedStatusCode = null;
         foreach (var candidate in candidates)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, candidate);
@@ -7728,13 +7742,19 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 break;
             }
 
+            failedStatusCode = (int)response.StatusCode;
             response.Dispose();
             response = null;
+            if (provider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
+                failedStatusCode is 401 or 403)
+            {
+                throw new InvalidOperationException($"HTTP {failedStatusCode}：OpenCode 拒绝了 API Key。请确认密钥来自对应的 Zen 或 Go 服务控制台。");
+            }
         }
 
         if (response is null || !response.IsSuccessStatusCode)
         {
-            var detail = response is null ? "请求失败" : $"HTTP {(int)response.StatusCode}（{response.ReasonPhrase}）";
+            var detail = failedStatusCode is null ? "请求失败" : $"HTTP {failedStatusCode}";
             throw new InvalidOperationException($"供应商返回 {detail}。请确认 Base URL 与 API Key 有效，且供应商提供 OpenAI 兼容的 /models 接口。");
         }
 

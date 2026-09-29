@@ -161,7 +161,8 @@ public sealed class ModelTestService(
             if (statusCode is < 200 or >= 300)
             {
                 return ModelTestResult.Failed(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text,
-                    $"请求失败：HTTP {statusCode}。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    OpenCodeAuthenticationFailure(provider, statusCode) ?? $"请求失败：HTTP {statusCode}。",
+                    TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
             if (stream)
@@ -281,7 +282,9 @@ public sealed class ModelTestService(
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
-                return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling, $"请求失败：HTTP {statusCode}。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling,
+                    OpenCodeAuthenticationFailure(provider, statusCode) ?? $"请求失败：HTTP {statusCode}。",
+                    TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
             using var document = JsonDocument.Parse(body);
@@ -402,9 +405,26 @@ public sealed class ModelTestService(
         return null;
     }
 
+    private static string? OpenCodeAuthenticationFailure(Provider provider, int statusCode)
+    {
+        if (statusCode is not (401 or 403) ||
+            provider.Kind is not (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey))
+        {
+            return null;
+        }
+
+        var service = provider.Kind == ProviderKind.OpenCodeZenApiKey ? "Zen" : "Go";
+        return $"HTTP {statusCode}：OpenCode {service} 拒绝了 API Key。请从对应服务控制台复制专用密钥。";
+    }
+
     private async Task<(int StatusCode, string Body)> SendAsync(Provider provider, ProviderModel model, string payload, CancellationToken cancellationToken)
     {
         var apiKey = credentialResolver.GetProviderApiKey(provider.Id);
+        if (provider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
+            !OpenCodeApiKeyFormat.IsSingleToken(apiKey))
+        {
+            throw new InvalidOperationException("已保存的 OpenCode API Key 不是单个密钥。请在供应商详情页粘贴对应服务控制台的 API Key 并保存。");
+        }
         using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
         var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
         var baseUrl = provider.BaseUrl.TrimEnd('/');
@@ -575,7 +595,8 @@ public sealed class ModelTestService(
             if (statusCode is < 200 or >= 300)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
-                    $"HTTP {statusCode}：API 可能不接受图像输入。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    OpenCodeAuthenticationFailure(provider, statusCode) ?? $"HTTP {statusCode}：API 可能不接受图像输入。",
+                    TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
             using var document = JsonDocument.Parse(body);
