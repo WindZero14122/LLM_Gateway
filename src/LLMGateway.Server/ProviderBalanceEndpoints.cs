@@ -1,0 +1,112 @@
+using System.Net;
+using System.Security.Cryptography;
+using LLMGateway.Core;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers;
+
+namespace LLMGateway.Server;
+
+public static class ProviderBalanceEndpoints
+{
+    public static IEndpointRouteBuilder MapProviderBalanceEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        endpoints.MapGet("/admin/providers/{providerId}/balance", GetBalanceAsync);
+        return endpoints;
+    }
+
+    private static async Task<IResult> GetBalanceAsync(
+        string providerId,
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        IStoredGatewayConfigurationRepository configuration,
+        IReversibleSecretProtector secretProtector,
+        ProviderBalanceClient balanceClient,
+        CancellationToken cancellationToken)
+    {
+        if (!IsLoopback(context))
+        {
+            return Results.Json(
+                OpenAiApiErrorResponse.Create("Provider balance management is limited to loopback clients.", "provider_balance_loopback_only", "authentication_error"),
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(providerId))
+        {
+            return Error(StatusCodes.Status400BadRequest, "provider_balance_provider_required", "A provider ID is required.");
+        }
+
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var provider = snapshot.Providers.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, providerId, StringComparison.OrdinalIgnoreCase));
+        if (provider is null)
+        {
+            return Error(StatusCodes.Status404NotFound, "provider_balance_provider_not_found", "The provider was not found.");
+        }
+
+        if (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth)
+        {
+            return Error(StatusCodes.Status400BadRequest, "provider_balance_unsupported", "This OAuth provider has no verified account-balance API.");
+        }
+
+        if (!ProviderBalanceClient.TryResolve(provider.BaseUrl, out _))
+        {
+            return Error(StatusCodes.Status400BadRequest, "provider_balance_unsupported", "No documented balance endpoint is available for this provider.");
+        }
+
+        string apiKey;
+        try
+        {
+            apiKey = secretProtector.Unprotect(provider.ProtectedApiKey);
+        }
+        catch (Exception exception) when (exception is CryptographicException or InvalidOperationException or ArgumentException or FormatException)
+        {
+            return Error(StatusCodes.Status400BadRequest, "provider_balance_key_unavailable", "The saved provider API key could not be read.");
+        }
+
+        if (string.IsNullOrWhiteSpace(apiKey) ||
+            string.Equals(apiKey, ProviderApiKeyConstants.UnconfiguredMarker, StringComparison.Ordinal))
+        {
+            return Error(StatusCodes.Status400BadRequest, "provider_balance_api_key_required", "Save a valid provider API key before querying its balance.");
+        }
+
+        try
+        {
+            var result = await balanceClient.GetBalanceAsync(provider.BaseUrl, apiKey, cancellationToken).ConfigureAwait(false);
+            return Results.Ok(result);
+        }
+        catch (ProviderBalanceQueryException exception)
+        {
+            var statusCode = exception.Code is "provider_balance_auth_failed"
+                or "provider_balance_management_key_required"
+                or "provider_balance_minimax_secret_key_required"
+                    ? StatusCodes.Status400BadRequest
+                    : exception.Code == "provider_balance_unsupported"
+                        ? StatusCodes.Status400BadRequest
+                        : StatusCodes.Status502BadGateway;
+            return Error(statusCode, exception.Code, exception.Message);
+        }
+        catch (HttpRequestException)
+        {
+            return Error(StatusCodes.Status503ServiceUnavailable, "provider_balance_unreachable", "The provider balance API could not be reached.");
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return Error(StatusCodes.Status504GatewayTimeout, "provider_balance_timeout", "The provider balance request timed out.");
+        }
+    }
+
+    private static IResult Error(int statusCode, string code, string message)
+        => Results.Json(OpenAiApiErrorResponse.Create(message, code, statusCode >= 500 ? "server_error" : "invalid_request_error"), statusCode: statusCode);
+
+    private static bool IsLoopback(HttpContext context)
+    {
+        var address = context.Connection.RemoteIpAddress;
+        return address is not null && IPAddress.IsLoopback(address);
+    }
+}

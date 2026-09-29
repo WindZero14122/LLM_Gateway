@@ -15,7 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.29.0，源码主线）
+## 当前状态（v0.30.0，源码主线）
+
+- v0.30.0 在供应商详情额度参考区新增独立的官方余额读取，适配 DeepSeek、Kimi/Moonshot、硅基流动、OpenRouter、MiniMax；其他未验证官方余额接口的供应商明确显示不支持，GPT OAuth 仍用既有额度接口。余额密钥仅由服务器解密并投递至固定官方 HTTPS 主机；无数据库迁移。研究记录见 `docs/provider-balance-research-20260929.md`。
+- ProviderBalanceClient 定向测试 19/19；本机回环权限下全量测试 543/543；WinUI Release 构建 0 错误、3 条既有警告，发布门禁通过。安装器 `artifacts\LLMGateway-Setup-0.30.0.exe`（80,262,248 字节，SHA-256 `2700E76D384EC6691DB7D578522CD054CF82F65FC5E965B25736D93969421EFB`）仅编译、未安装；真实供应商 API 与桌面运行时尚未验收。
+
+## 历史状态（v0.29.0，源码主线）
 
 - v0.29.0 修复 Codex 经 Chat 协议第三方供应商调用工具：命名空间函数与自由格式工具可转换并恢复原名，流式工具名延迟发布且补齐完成事件，并行调用正确回放；模型目录按编辑页默认/显式能力声明工具支持。无数据库迁移。
 - 定向测试 46/46、全量测试 524/524（本机回环权限）；WinUI Release 构建、发布目录及版本门禁通过。安装器 `artifacts\LLMGateway-Setup-0.29.0.exe`（FileVersion `0.29.0.0`，80,187,255 字节，SHA-256 `9CC953EB738EA03C8E09C9E7416FFEB9AF59AF83744297AD72683E2E45086906`）仅编译，未安装；真实 Codex/第三方上游工具调用尚未验收。详情见 `HANDOFF.md`。

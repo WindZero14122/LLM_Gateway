@@ -6,6 +6,12 @@ using System.Text;
 
 namespace LLMGateway.Infrastructure;
 
+/// <summary>Stored marker used when a provider exists before its API key is configured.</summary>
+public static class ProviderApiKeyConstants
+{
+    public const string UnconfiguredMarker = "LLMGateway:provider-api-key-unconfigured:v1";
+}
+
 /// <summary>Reversible protection for provider credentials.</summary>
 public interface IReversibleSecretProtector
 {

@@ -13,6 +13,7 @@ using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ToDo;
+using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Server.Testing;
 using LLMGateway.Server;
@@ -84,6 +85,7 @@ public sealed partial class MainPage : Page
     private int _quotaLoadVersion;
     private int _oauthQuotaLoadVersion;
     private int _oauthQuotaEstimateLoadVersion;
+    private int _providerBalanceLoadVersion;
     private bool _oauthQuotaHasDisplayedSnapshot;
     // 限额参考自动保存：任何编辑去抖 600ms 后定向写库；加载表单时抑制，避免回显触发保存。
     private readonly DispatcherTimer _quotaAutoSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
@@ -1833,7 +1835,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private const string UnconfiguredProviderApiKeyMarker = "LLMGateway:provider-api-key-unconfigured:v1";
+    private const string UnconfiguredProviderApiKeyMarker = ProviderApiKeyConstants.UnconfiguredMarker;
 
     private IReadOnlyList<StoredProvider> CreateBuiltInProviderPlaceholders(int sortOrder)
     {
@@ -2843,6 +2845,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _quotaRefreshTimer.Stop();
         _quotaLoadVersion++; // 使在途的限额用量加载结果失效。
         _oauthQuotaLoadVersion++;
+        _providerBalanceLoadVersion++;
         _currentProvider = null;
         _currentProviderId = string.Empty;
         AddProviderButton.Visibility = Visibility.Visible;
@@ -3048,6 +3051,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             await _repository.UpsertProviderAsync(updated);
             await AfterSaveAsync();
             // AfterSaveAsync → ReloadAsync 已把 _currentProvider 换成最新快照项（含限额 JSON）。
+            if (_currentProvider is { } savedProvider)
+            {
+                LoadProviderBalancePanel(savedProvider);
+            }
             await RefreshQuotaUsageAsync();
         }
         catch (Exception exception)
@@ -3106,9 +3113,201 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    // ---------- 供应商限额参考（v0.9.10） ----------
-    // 展示型功能：配置存 providers.QuotaReferenceJson，网关运行时永不读取；
-    // 达到或超过限额不改变任何路由、鉴权与启停行为。
+    // ---------- 供应商限额参考与官方余额 ----------
+    // 本地限额估算只读取网关请求账本，不影响路由；官方余额由独立的只读接口按需获取。
+
+    private async void ProviderBalanceRefresh_Click(object sender, RoutedEventArgs e)
+        => await RefreshProviderBalanceAsync(_currentProvider);
+
+    private async Task RefreshProviderBalanceAsync(StoredProvider? provider)
+    {
+        if (provider is null || !ProviderBalanceClient.TryResolve(provider.BaseUrl, out _))
+        {
+            return;
+        }
+
+        var version = ++_providerBalanceLoadVersion;
+        ProviderBalanceRefreshButton.IsEnabled = false;
+        ProviderBalanceText.Text = "正在读取供应商账户余额…";
+        try
+        {
+            var app = (App)Application.Current;
+            if (!app.GatewayRunning)
+            {
+                ApplyProviderBalanceError(version, provider, "gateway_not_running");
+                return;
+            }
+
+            var localApiKey = ResolveLocalApiKeyForDisplay();
+            if (string.IsNullOrWhiteSpace(localApiKey))
+            {
+                ApplyProviderBalanceError(version, provider, "local_api_key_required");
+                return;
+            }
+
+            var balanceUrl = GatewayHost.BuildListenUrl(app.GatewayPort) +
+                             "/admin/providers/" + Uri.EscapeDataString(provider.Id) + "/balance";
+            using var request = new HttpRequestMessage(HttpMethod.Get, balanceUrl);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+            using var response = await SharedHttpClient.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                ApplyProviderBalanceError(version, provider, ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}");
+                return;
+            }
+
+            if (!TryParseProviderBalanceSnapshot(body, out var snapshot) || !IsCurrentProviderBalanceRequest(version, provider))
+            {
+                if (IsCurrentProviderBalanceRequest(version, provider))
+                {
+                    ApplyProviderBalanceError(version, provider, "provider_balance_response_invalid");
+                }
+
+                return;
+            }
+
+            var lines = snapshot.Values.Select(FormatProviderBalanceValue).ToList();
+            if (!string.IsNullOrWhiteSpace(snapshot.StatusText))
+            {
+                lines.Insert(0, snapshot.StatusText);
+            }
+
+            var updatedAt = snapshot.FetchedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture);
+            lines.Add("更新于 " + updatedAt);
+            ProviderBalanceText.Text = string.Join(Environment.NewLine, lines);
+        }
+        catch (HttpRequestException)
+        {
+            ApplyProviderBalanceError(version, provider, "provider_balance_unreachable");
+        }
+        catch (TaskCanceledException)
+        {
+            ApplyProviderBalanceError(version, provider, "provider_balance_timeout");
+        }
+        catch (JsonException)
+        {
+            ApplyProviderBalanceError(version, provider, "provider_balance_response_invalid");
+        }
+        catch (InvalidOperationException)
+        {
+            ApplyProviderBalanceError(version, provider, "provider_balance_response_invalid");
+        }
+        finally
+        {
+            if (IsCurrentProviderBalanceRequest(version, provider))
+            {
+                ProviderBalanceRefreshButton.IsEnabled = true;
+            }
+        }
+    }
+
+    private static string FormatProviderBalanceValue(ProviderBalanceValue value)
+    {
+        var amount = value.Amount.ToString("0.####", CultureInfo.CurrentCulture);
+        var formatted = value.Currency switch
+        {
+            "CNY" => "¥" + amount,
+            "USD" => "$" + amount,
+            "Credits" => amount + " Credits",
+            _ => amount
+        };
+        return $"{value.Label}：{formatted}";
+    }
+
+    private void LoadProviderBalancePanel(StoredProvider provider)
+    {
+        _providerBalanceLoadVersion++;
+        ProviderBalanceRefreshButton.IsEnabled = true;
+        ProviderBalanceText.Text = "尚未获取";
+
+        if (provider.Kind == ProviderKind.CodexOAuth)
+        {
+            ProviderBalancePanel.Visibility = Visibility.Collapsed;
+            ProviderBalanceRefreshButton.Visibility = Visibility.Collapsed;
+            ProviderBalanceHintText.Text = string.Empty;
+            return;
+        }
+
+        ProviderBalancePanel.Visibility = Visibility.Visible;
+        var supported = ProviderBalanceClient.TryResolve(provider.BaseUrl, out _);
+        ProviderBalanceRefreshButton.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        ProviderBalanceText.Text = supported ? "尚未获取" : "暂无可用的官方余额查询接口";
+        ProviderBalanceHintText.Text = ProviderBalanceClient.GetSupportHint(provider.BaseUrl);
+    }
+
+    private bool IsCurrentProviderBalanceRequest(int version, StoredProvider provider)
+        => version == _providerBalanceLoadVersion &&
+           _currentProvider?.Id == provider.Id &&
+           IsProviderDetailVisible();
+
+    private void ApplyProviderBalanceError(int version, StoredProvider provider, string code)
+    {
+        if (!IsCurrentProviderBalanceRequest(version, provider))
+        {
+            return;
+        }
+
+        ProviderBalanceText.Text = code switch
+        {
+            "provider_balance_management_key_required" => "OpenRouter 余额接口需要 Management Key。",
+            "provider_balance_minimax_secret_key_required" => "MiniMax 账户余额查询仅支持 sk-api- 开头的 Secret API Key。",
+            "provider_balance_auth_failed" => "供应商拒绝了 API Key，请检查密钥和账户权限。",
+            "provider_balance_api_key_required" => "请先填写并保存有效的供应商 API Key。",
+            "provider_balance_key_unavailable" => "保存的 API Key 无法读取，请重新保存密钥。",
+            "provider_balance_unreachable" => "暂时无法连接供应商余额接口。",
+            "provider_balance_timeout" => "供应商余额查询超时。",
+            "provider_balance_response_invalid" => "供应商返回的余额数据格式无法识别。",
+            "provider_balance_upstream_error" => "供应商余额接口暂时不可用。",
+            "gateway_not_running" => "网关未运行。",
+            "local_api_key_required" => "请先创建并启用 Local API Key。",
+            _ => "获取余额失败，请检查网关和供应商配置。"
+        };
+    }
+
+    private static bool TryParseProviderBalanceSnapshot(string body, out ProviderBalanceSnapshot snapshot)
+    {
+        snapshot = default!;
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("values", out var valuesElement) || valuesElement.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        var values = new List<ProviderBalanceValue>();
+        foreach (var element in valuesElement.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.Object ||
+                !element.TryGetProperty("label", out var labelElement) || labelElement.ValueKind != JsonValueKind.String ||
+                !element.TryGetProperty("amount", out var amountElement) || amountElement.ValueKind != JsonValueKind.Number ||
+                !amountElement.TryGetDecimal(out var amount))
+            {
+                return false;
+            }
+
+            var currency = element.TryGetProperty("currency", out var currencyElement) && currencyElement.ValueKind == JsonValueKind.String
+                ? currencyElement.GetString() ?? string.Empty
+                : string.Empty;
+            values.Add(new ProviderBalanceValue(labelElement.GetString() ?? "余额", amount, currency));
+        }
+
+        var statusText = root.TryGetProperty("statusText", out var statusElement) && statusElement.ValueKind == JsonValueKind.String
+            ? statusElement.GetString()
+            : null;
+        if (values.Count == 0 && string.IsNullOrWhiteSpace(statusText))
+        {
+            return false;
+        }
+
+        var fetchedAt = root.TryGetProperty("fetchedAtUtc", out var fetchedElement) && fetchedElement.ValueKind == JsonValueKind.String &&
+                        DateTimeOffset.TryParse(fetchedElement.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedFetchedAt)
+            ? parsedFetchedAt
+            : DateTimeOffset.UtcNow;
+        snapshot = new ProviderBalanceSnapshot(fetchedAt, values, statusText);
+        return true;
+    }
 
     private async void QuotaRefresh_Click(object sender, RoutedEventArgs e)
     {
@@ -3917,6 +4116,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private void LoadQuotaEditor(StoredProvider provider)
     {
         _oauthQuotaEstimateLoadVersion++;
+        LoadProviderBalancePanel(provider);
         var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
         QuotaReferenceDescriptionText.Text = isOAuth
             ? string.Empty

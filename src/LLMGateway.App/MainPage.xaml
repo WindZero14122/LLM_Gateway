@@ -429,6 +429,20 @@
                                                     </StackPanel>
                                                 </Grid>
                                              </StackPanel>
+                                             <Border x:Name="ProviderBalancePanel" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Visibility="Collapsed">
+                                                 <StackPanel Spacing="6">
+                                                     <Grid ColumnSpacing="8">
+                                                         <Grid.ColumnDefinitions>
+                                                             <ColumnDefinition Width="*" MinWidth="0" />
+                                                             <ColumnDefinition Width="Auto" />
+                                                         </Grid.ColumnDefinitions>
+                                                         <TextBlock Text="供应商账户余额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                         <Button x:Name="ProviderBalanceRefreshButton" Grid.Column="1" Content="获取余额" Click="ProviderBalanceRefresh_Click" Padding="12,6" VerticalAlignment="Center" Visibility="Collapsed" />
+                                                     </Grid>
+                                                     <TextBlock x:Name="ProviderBalanceText" Text="尚未获取" TextWrapping="Wrap" />
+                                                     <TextBlock x:Name="ProviderBalanceHintText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                 </StackPanel>
+                                             </Border>
                                          </StackPanel>
                                          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
                                             <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" Margin="0,4,0,4" />

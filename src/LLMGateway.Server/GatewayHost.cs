@@ -163,6 +163,12 @@ public static class GatewayHost
                 // let an inherited machine/sandbox proxy rewrite these calls.
                 UseProxy = false
             });
+        builder.Services.AddHttpClient<ProviderBalanceClient>(static client => client.Timeout = TimeSpan.FromSeconds(20))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false
+            });
         builder.Services.AddHttpClient("ResponsesProxy", static client => client.Timeout = TimeSpan.FromSeconds(120))
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
             {
@@ -220,6 +226,7 @@ public static class GatewayHost
         app.MapCodexModelCatalogEndpoint();
         app.MapResponsesEndpoint();
         app.MapUsageEndpoints();
+        app.MapProviderBalanceEndpoints();
         app.MapSearchEndpoints();
         app.MapCodexOAuthEndpoints();
         app.MapMcpEndpoint();

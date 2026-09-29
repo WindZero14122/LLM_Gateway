@@ -2,6 +2,20 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.30.0（供应商官方账户余额）
+
+### 变更
+
+- 供应商详情“限额参考”增加独立的“供应商账户余额”卡片和“获取余额”按钮，与网关本地请求记录估算明确分开；不改路由/限额行为，不持久化余额，不新增数据库迁移。
+- 按官方接口适配 DeepSeek、Kimi/Moonshot、硅基流动、OpenRouter、MiniMax。OpenRouter 需 Management Key；MiniMax 账户余额接口只接受 `sk-api-` Secret API Key。未发现可验证官方余额接口的供应商显示不支持；GPT OAuth 保留既有账户额度/余额读取。
+- API Key 只在网关服务端解密，余额请求发往固定 HTTPS 官方主机且禁止重定向；管理接口限回环并要求 Local API Key，响应只返回余额字段，不回传密钥或原始上游错误正文。
+- 官方端点调研记录：`docs/provider-balance-research-20260929.md`。
+
+### 验证
+
+- ProviderBalanceClient 定向测试 19/19；全量测试在允许本机 OAuth 回环监听后 543/543；WinUI Release 构建 0 错误、3 条警告（包含既有警告），发布目录校验与版本门禁通过。
+- 安装器 `artifacts/LLMGateway-Setup-0.30.0.exe`：FileVersion `0.30.0.0`、80,262,248 字节、SHA-256 `2700E76D384EC6691DB7D578522CD054CF82F65FC5E965B25736D93969421EFB`；仅编译，未安装。没有使用真实供应商凭据做联网余额请求，也未做桌面运行时验收。
+
 ## 0.29.0（Codex 第三方模型工具调用适配）
 
 ### 变更
