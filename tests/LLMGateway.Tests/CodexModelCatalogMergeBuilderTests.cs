@@ -54,6 +54,8 @@ public sealed class CodexModelCatalogMergeBuilderTests
                   "description":"Gateway description",
                   "default_reasoning_level":"low",
                   "supported_reasoning_levels":[{"effort":"low","description":"Low"}],
+                  "context_window":64000,
+                  "max_context_window":64000,
                   "shell_type":"shell_command",
                   "visibility":"list",
                   "supported_in_api":true,
@@ -78,6 +80,8 @@ public sealed class CodexModelCatalogMergeBuilderTests
                   "apply_patch_tool_type":null,
                   "truncation_policy":{"mode":"bytes","limit":10000},
                   "experimental_supported_tools":[],
+                  "context_window":273000,
+                  "max_context_window":273000,
                   "input_modalities":["text","image"]
                 },
                 {
@@ -113,7 +117,8 @@ public sealed class CodexModelCatalogMergeBuilderTests
             .Select(static modality => modality!.GetValue<string>()));
         Assert.Equal("SENTINEL_MODEL_MESSAGES", nativeOutput["model_messages"]!["instructions"]!.GetValue<string>());
         Assert.Equal("SENTINEL_BASE_INSTRUCTIONS", nativeOutput["base_instructions"]!.GetValue<string>());
-        Assert.Equal(128000, nativeOutput["context_window"]!.GetValue<int>());
+        Assert.Equal(64000, nativeOutput["context_window"]!.GetValue<int>());
+        Assert.Equal(64000, nativeOutput["max_context_window"]!.GetValue<int>());
         Assert.True(nativeOutput["vendor_future_field"]!["kept"]!.GetValue<bool>());
 
         var routed = models[1]!.AsObject();
@@ -130,8 +135,8 @@ public sealed class CodexModelCatalogMergeBuilderTests
         Assert.Equal("SENTINEL_MODEL_MESSAGES", routed["model_messages"]!["instructions"]!.GetValue<string>());
         Assert.Equal("SENTINEL_BASE_INSTRUCTIONS", routed["base_instructions"]!.GetValue<string>());
         Assert.True(routed["vendor_future_field"]!["kept"]!.GetValue<bool>());
-        Assert.False(routed.ContainsKey("context_window"));
-        Assert.False(routed.ContainsKey("max_context_window"));
+        Assert.Equal(273000, routed["context_window"]!.GetValue<int>());
+        Assert.Equal(273000, routed["max_context_window"]!.GetValue<int>());
         Assert.Empty(routed["service_tiers"]!.AsArray());
         Assert.Empty(routed["additional_speed_tiers"]!.AsArray());
         Assert.False(routed["supports_image_detail_original"]!.GetValue<bool>());

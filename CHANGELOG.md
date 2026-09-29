@@ -2,6 +2,20 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.31.0（首页与模型上下文设置）
+
+### 变更
+
+- 首页网关服务开关改为播放/停止图标按钮，与 Base URL 控件一起靠右排列；最近 24 小时首张统计卡改为输入 + 输出 Token 总量，原成本和成功率卡片顺序右移。
+- 模型编辑页隐藏 none/minimal 思考挡位；Low、Medium、High、Xhigh、Max 按每行三个开关展示。
+- 新增“上下文”档位下拉，默认 256k，可选 4k、8k、16k、32k、128k、200k、256k、273k、400k、512k、1024k。档位持久化并发布到 Codex 目录的 `context_window` / `max_context_window`；此项只向客户端声明上下文，不改变上游实际限制。
+- 新增 SQLite 迁移 `202609290019_ProviderModelContextWindow`；旧模型无设置时按 256k 默认。无其他数据迁移或调用行为变化。
+
+### 验证
+
+- 相关 Codex 目录、合并器、SQLite 迁移和档位定向测试 27/27；全量测试 549/549；WinUI Release 构建 0 错误、3 条警告（包含既有警告），自包含发布目录与版本门禁通过。
+- 安装器 `artifacts/LLMGateway-Setup-0.31.0.exe`：FileVersion `0.31.0.0`、80,242,814 字节、SHA-256 `803851C8A9D42F93C91ADD65021874919ED60135E15EB39FFEDDDBEB5CEA98AB`；只编译，未安装或运行。未进行桌面 UI/多分辨率实机验收。
+
 ## 0.30.0（供应商官方账户余额）
 
 ### 变更

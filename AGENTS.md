@@ -15,9 +15,14 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.30.0，源码主线）
+## 当前状态（v0.31.0，源码主线）
 
-- v0.30.0 在供应商详情额度参考区新增独立的官方余额读取，适配 DeepSeek、Kimi/Moonshot、硅基流动、OpenRouter、MiniMax；其他未验证官方余额接口的供应商明确显示不支持，GPT OAuth 仍用既有额度接口。余额密钥仅由服务器解密并投递至固定官方 HTTPS 主机；无数据库迁移。研究记录见 `docs/provider-balance-research-20260929.md`。
+- v0.31.0 调整首页服务控制与 24 小时总 Token 卡片；模型编辑页移除 none/minimal 思考挡位并改为三列，新增可持久化上下文档位并同步至 Codex 目录。SQLite migration `202609290019_ProviderModelContextWindow`；旧模型默认 256k。
+- Codex 目录/合并器、SQLite 迁移及上下文档位定向测试 27/27；全量测试 549/549；WinUI Release 构建 0 错误、3 条警告，自包含发布与版本门禁通过。安装器 `artifacts\LLMGateway-Setup-0.31.0.exe`（80,242,814 字节，SHA-256 `803851C8A9D42F93C91ADD65021874919ED60135E15EB39FFEDDDBEB5CEA98AB`）仅编译、未安装；未做桌面运行时验收。
+
+## 历史状态（v0.30.0，源码主线）
+
+- v0.30.0 在供应商详情额度参考区新增独立官方余额读取，适配 DeepSeek、Kimi/Moonshot、硅基流动、OpenRouter、MiniMax；未验证官方余额接口的供应商明确显示不支持，GPT OAuth 保留既有额度接口。余额密钥仅由服务器解密并投递至固定官方 HTTPS 主机；无数据库迁移。研究记录见 `docs/provider-balance-research-20260929.md`。
 - ProviderBalanceClient 定向测试 19/19；本机回环权限下全量测试 543/543；WinUI Release 构建 0 错误、3 条既有警告，发布门禁通过。安装器 `artifacts\LLMGateway-Setup-0.30.0.exe`（80,262,248 字节，SHA-256 `2700E76D384EC6691DB7D578522CD054CF82F65FC5E965B25736D93969421EFB`）仅编译、未安装；真实供应商 API 与桌面运行时尚未验收。
 
 ## 历史状态（v0.29.0，源码主线）

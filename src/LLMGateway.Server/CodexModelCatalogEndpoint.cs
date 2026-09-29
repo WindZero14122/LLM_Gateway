@@ -38,6 +38,8 @@ public static class CodexModelCatalogEndpoint
                 base_instructions = string.Empty,
                 default_reasoning_level = ResolveDefaultReasoningLevel(model),
                 supported_reasoning_levels = ResolveSupportedReasoningLevels(model),
+                context_window = model.ContextWindowTokens,
+                max_context_window = model.ContextWindowTokens,
                 shell_type = model.SupportsToolCalling ? "shell_command" : "disabled",
                 visibility = "list",
                 supported_in_api = true,
@@ -119,7 +121,8 @@ public static class CodexModelCatalogEndpoint
             reasoningSupported,
             ModelCapabilityEditorDefaults.IsEnabled(
                 Capability.ToolCalling, providerModel.Capabilities.GetState(Capability.ToolCalling)),
-            inputModalities);
+            inputModalities,
+            providerModel.ContextWindowTokens);
     }
 
     private static string ToWireEffort(ReasoningEffort effort) => effort switch
@@ -162,5 +165,6 @@ public static class CodexModelCatalogEndpoint
         ReasoningEffort? ReasoningEffort,
         bool SupportsReasoning,
         bool SupportsToolCalling,
-        IReadOnlyList<string> InputModalities);
+        IReadOnlyList<string> InputModalities,
+        int ContextWindowTokens);
 }

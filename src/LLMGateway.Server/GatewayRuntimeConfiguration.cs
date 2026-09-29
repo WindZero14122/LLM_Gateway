@@ -90,7 +90,8 @@ public sealed class GatewayRuntimeConfiguration(
                     reasoningHandling,
                     defaultEffort,
                     stored.Protocol,
-                    stored.UseFastMode));
+                    stored.UseFastMode,
+                    stored.ContextWindowTokens));
             }
             catch (Exception exception) when (exception is ArgumentException or InvalidDataException)
             {

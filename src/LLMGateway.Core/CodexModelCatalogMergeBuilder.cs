@@ -5,9 +5,9 @@ namespace LLMGateway.Core;
 
 /// <summary>
 /// Builds the Codex 0.153-compatible, static model catalog used by Codex's
-/// <c>model_catalog_json</c> setting. Native rows are retained verbatim when
-/// the gateway exposes the same slug; gateway-routed rows are derived from a
-/// stable bundled template and only advertise metadata supplied by the gateway.
+/// <c>model_catalog_json</c> setting. Native identity/instructions are retained
+/// for matching slugs, while gateway capability and context declarations are
+/// authoritative; routed rows are derived from a stable bundled template.
 /// </summary>
 public static class CodexModelCatalogMergeBuilder
 {
@@ -33,6 +33,8 @@ public static class CodexModelCatalogMergeBuilder
         "description",
         "default_reasoning_level",
         "supported_reasoning_levels",
+        "context_window",
+        "max_context_window",
         "shell_type",
         "visibility",
         "supported_in_api",
@@ -127,8 +129,8 @@ public static class CodexModelCatalogMergeBuilder
 
     /// <summary>
     /// A matching bundled row keeps its native identity and instructions, but
-    /// reasoning levels and input modalities are authoritative from Gateway,
-    /// matching the declarations in the model editor.
+    /// reasoning levels, context window and input modalities are authoritative
+    /// from Gateway, matching the declarations in the model editor.
     /// </summary>
     private static void AdoptGatewayModelCapabilities(JsonObject native, JsonObject gatewayModel)
     {
@@ -152,6 +154,21 @@ public static class CodexModelCatalogMergeBuilder
             native["input_modalities"] = modalitiesNode is JsonArray modalities
                 ? modalities.DeepClone()
                 : new JsonArray();
+        }
+
+        foreach (var field in new[] { "context_window", "max_context_window" })
+        {
+            if (gatewayModel.TryGetPropertyValue(field, out var contextWindowNode))
+            {
+                if (contextWindowNode is JsonNode contextWindow)
+                {
+                    native[field] = contextWindow.DeepClone();
+                }
+                else
+                {
+                    native.Remove(field);
+                }
+            }
         }
     }
 

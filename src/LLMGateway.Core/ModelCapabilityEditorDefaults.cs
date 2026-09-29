@@ -32,7 +32,10 @@ public static class ModelCapabilityEditorDefaults
     {
         if (configuredEfforts is { Count: > 0 })
         {
-            return Array.AsReadOnly(configuredEfforts.Distinct().ToArray());
+            return Array.AsReadOnly(configuredEfforts
+                .Where(static effort => Enum.IsDefined(effort) && effort is not (ReasoningEffort.None or ReasoningEffort.Minimal))
+                .Distinct()
+                .ToArray());
         }
 
         return reasoningState == CapabilityState.Unsupported

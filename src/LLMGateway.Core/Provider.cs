@@ -127,6 +127,9 @@ public sealed record ProviderModel
     /// <summary>Requests the OpenAI fast service tier when this model is sent through Codex OAuth.</summary>
     public bool UseFastMode { get; }
 
+    /// <summary>Context-window size advertised to Codex in tokens; this does not constrain upstream requests.</summary>
+    public int ContextWindowTokens { get; }
+
     public ProviderModel(
         string id,
         string providerId,
@@ -140,7 +143,8 @@ public sealed record ProviderModel
         ReasoningHandlingPolicy reasoningHandling = ReasoningHandlingPolicy.Passthrough,
         ReasoningEffort? defaultReasoningEffort = null,
         UpstreamProtocol? protocolOverride = null,
-        bool useFastMode = false)
+        bool useFastMode = false,
+        int? contextWindowTokens = null)
     {
         Id = DomainGuard.Required(id, nameof(id));
         ProviderId = DomainGuard.Required(providerId, nameof(providerId));
@@ -155,6 +159,7 @@ public sealed record ProviderModel
         DefaultReasoningEffort = defaultReasoningEffort;
         ProtocolOverride = protocolOverride;
         UseFastMode = useFastMode;
+        ContextWindowTokens = ModelContextWindowTiers.Normalize(contextWindowTokens);
     }
 
     public ProviderModel(

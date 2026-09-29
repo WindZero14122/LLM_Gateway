@@ -67,7 +67,6 @@ public sealed partial class MainPage : Page
     private bool _updatingMcpEnabled;
     private string _currentProviderId = string.Empty;
     private StoredProvider? _currentProvider;
-    private bool _updatingGatewaySwitch;
     private bool _modelTestRunning;
     private string _usageRangeKey = "today";
     // 页面加载版本号守卫：快速切页/多次触发时丢弃过期加载，避免叠加的全量
@@ -357,9 +356,10 @@ private void UpdateGatewayStatus()
     {
         var app = (App)Application.Current;
         var running = app.GatewayRunning;
-        _updatingGatewaySwitch = true;
-        GatewaySwitch.IsOn = running;
-        _updatingGatewaySwitch = false;
+        GatewayStartStopButton.Content = new SymbolIcon { Symbol = running ? Symbol.Stop : Symbol.Play };
+        var gatewayAction = running ? "停止网关服务" : "启动网关服务";
+        AutomationProperties.SetName(GatewayStartStopButton, gatewayAction);
+        ToolTipService.SetToolTip(GatewayStartStopButton, gatewayAction);
         if (running)
         {
             GatewayInfoBar.Severity = InfoBarSeverity.Success;
@@ -490,22 +490,19 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async void GatewaySwitch_Toggled(object sender, RoutedEventArgs e)
+    private async void GatewayStartStopButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_updatingGatewaySwitch)
-        {
-            return;
-        }
-
+        GatewayStartStopButton.IsEnabled = false;
         try
         {
-            if (GatewaySwitch.IsOn)
+            var app = (App)Application.Current;
+            if (app.GatewayRunning)
             {
-                await ((App)Application.Current).StartGatewayAsync();
+                await app.StopGatewayAsync();
             }
             else
             {
-                await ((App)Application.Current).StopGatewayAsync();
+                await app.StartGatewayAsync();
             }
         }
         catch (Exception exception)
@@ -514,6 +511,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         finally
         {
+            GatewayStartStopButton.IsEnabled = true;
             UpdateGatewayStatus();
         }
     }
@@ -1505,7 +1503,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 return;
             }
 
-            TodayRequestCountText.Text = summary.RequestCount.ToString("N0");
+            TodayTotalTokenText.Text = summary.InputTokens is { } inputTokens && summary.OutputTokens is { } outputTokens
+                ? DisplayFormatters.FormatTokens(inputTokens + outputTokens, 1, unit: "")
+                : "未知";
             TodayInputTokenText.Text = DisplayFormatters.FormatTokens(summary.InputTokens, 1, unit: "");
             TodayCachedInputTokenText.Text = DisplayFormatters.FormatTokens(summary.CachedReadTokens, 1, unit: "");
             TodayOutputTokenText.Text = DisplayFormatters.FormatTokens(summary.OutputTokens, 1, unit: "");
@@ -5323,6 +5323,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
+                ContextWindowTokens = ReadContextWindow(capabilityEditor),
                 Protocol = provider?.Kind == ProviderKind.SenseNovaLegacyApiKey
                     ? UpstreamProtocol.ChatCompletions
                     : protocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol selectedProtocol }
@@ -7883,7 +7884,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private sealed record ModelCapabilityEditor(
         StackPanel Root,
         IReadOnlyDictionary<Capability, ToggleSwitch> CapabilitySwitches,
-        IReadOnlyList<ToggleSwitch> ReasoningEffortSwitches);
+        IReadOnlyList<ToggleSwitch> ReasoningEffortSwitches,
+        ComboBox ContextWindowCombo);
 
     private static readonly (Capability Capability, string Label)[] CoreCapabilityLabels =
     [
@@ -7901,13 +7903,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private static readonly (ReasoningEffort Effort, string Label)[] ReasoningEffortLabels =
     [
-        (ReasoningEffort.None, "none"),
-        (ReasoningEffort.Minimal, "minimal"),
-        (ReasoningEffort.Low, "low"),
-        (ReasoningEffort.Medium, "medium"),
-        (ReasoningEffort.High, "high"),
-        (ReasoningEffort.XHigh, "xhigh"),
-        (ReasoningEffort.Max, "max")
+        (ReasoningEffort.Low, "Low"),
+        (ReasoningEffort.Medium, "Medium"),
+        (ReasoningEffort.High, "High"),
+        (ReasoningEffort.XHigh, "Xhigh"),
+        (ReasoningEffort.Max, "Max")
     ];
 
     private static ModelCapabilityEditor BuildCapabilityEditor(StoredProviderModel model)
@@ -7926,8 +7926,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var reasoningPanel = new StackPanel { Spacing = 4 };
         reasoningPanel.Children.Add(new TextBlock { Text = "支持的思考强度", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
         var reasoningGrid = new Grid { ColumnSpacing = 8, RowSpacing = 2 };
-        reasoningGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        reasoningGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var column = 0; column < 3; column++)
+        {
+            reasoningGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        }
         for (var index = 0; index < ReasoningEffortLabels.Length; index++)
         {
             var (effort, label) = ReasoningEffortLabels[index];
@@ -7942,19 +7944,36 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 MinWidth = 0
             };
             reasoningSwitches.Add(toggle);
-            var row = index / 2;
+            var row = index / 3;
             if (reasoningGrid.RowDefinitions.Count <= row)
             {
                 reasoningGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             }
 
             Grid.SetRow(toggle, row);
-            Grid.SetColumn(toggle, index % 2);
+            Grid.SetColumn(toggle, index % 3);
             reasoningGrid.Children.Add(toggle);
         }
 
         reasoningPanel.Children.Add(reasoningGrid);
         panel.Children.Add(reasoningPanel);
+        var contextWindowCombo = new ComboBox
+        {
+            Header = "上下文",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var selectedContextWindow = ModelContextWindowTiers.Normalize(model.ContextWindowTokens);
+        foreach (var tier in ModelContextWindowTiers.Options)
+        {
+            var item = new ComboBoxItem { Content = tier.Label, Tag = tier.TokenCount };
+            contextWindowCombo.Items.Add(item);
+            if (tier.TokenCount == selectedContextWindow)
+            {
+                contextWindowCombo.SelectedItem = item;
+            }
+        }
+
+        panel.Children.Add(contextWindowCombo);
         panel.Children.Add(new Expander
         {
             Header = "其他能力",
@@ -7963,7 +7982,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Content = BuildCapabilitySwitchGrid(AdditionalCapabilityLabels, profile, capabilitySwitches)
         });
 
-        return new ModelCapabilityEditor(panel, capabilitySwitches, reasoningSwitches);
+        return new ModelCapabilityEditor(panel, capabilitySwitches, reasoningSwitches, contextWindowCombo);
     }
 
     private static Grid BuildCapabilitySwitchGrid(
@@ -8008,6 +8027,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             .Select(static toggle => (ReasoningEffort)toggle.Tag!)
             .Distinct()
             .ToArray();
+
+    private static int ReadContextWindow(ModelCapabilityEditor editor)
+        => editor.ContextWindowCombo.SelectedItem is ComboBoxItem { Tag: int tokenCount }
+            ? ModelContextWindowTiers.Normalize(tokenCount)
+            : ModelContextWindowTiers.DefaultTokenCount;
 
     private static CapabilityProfile ReadCapabilityEditor(ModelCapabilityEditor editor)
     {

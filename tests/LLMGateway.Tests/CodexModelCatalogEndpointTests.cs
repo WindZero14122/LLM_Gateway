@@ -83,16 +83,18 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(new[] { "text", "image" }, declared.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
         Assert.Equal("shell_command", declared.GetProperty("shell_type").GetString());
-        Assert.False(declared.TryGetProperty("context_window", out _));
+        Assert.Equal(128_000, declared.GetProperty("context_window").GetInt32());
+        Assert.Equal(128_000, declared.GetProperty("max_context_window").GetInt32());
 
         var implicitModel = models[2];
         Assert.Equal(new[] { "low", "high", "max" }, implicitModel.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));
         Assert.Null(implicitModel.GetProperty("default_reasoning_level").GetString());
         Assert.Equal("shell_command", implicitModel.GetProperty("shell_type").GetString());
+        Assert.Equal(ModelContextWindowTiers.DefaultTokenCount, implicitModel.GetProperty("context_window").GetInt32());
+        Assert.Equal(ModelContextWindowTiers.DefaultTokenCount, implicitModel.GetProperty("max_context_window").GetInt32());
         Assert.Equal(new[] { "text" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
-        Assert.False(implicitModel.TryGetProperty("context_window", out _));
 
         var oauthModel = models[3];
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("slug").GetString());
@@ -134,7 +136,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Explicit_reasoning_efforts_and_valid_default_are_passed_through_exactly()
+    public async Task Explicit_reasoning_efforts_omit_removed_tiers_and_preserve_valid_default()
     {
         SetCatalog();
 
@@ -200,8 +202,9 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
                     [Capability.Reasoning] = CapabilityState.Supported
                 }),
                 displayName: "Friendly name",
-                reasoningEfforts: new[] { ReasoningEffort.High, ReasoningEffort.Low },
-                defaultReasoningEffort: ReasoningEffort.Low),
+                reasoningEfforts: new[] { ReasoningEffort.None, ReasoningEffort.Minimal, ReasoningEffort.High, ReasoningEffort.Low },
+                defaultReasoningEffort: ReasoningEffort.Low,
+                contextWindowTokens: 128_000),
             new ProviderModel("disabled-provider-model", "disabled", "hidden-model"),
             new ProviderModel("disabled-model", "enabled", "disabled-model", isEnabled: false),
             new ProviderModel("no-text-model", "enabled", "no-text-model",

@@ -2,13 +2,17 @@
 
 更新时间：2026-09-29
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.30.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.31.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.30.0 源码主线）
+## 当前交付状态（v0.31.0 源码主线）
 
-- v0.30.0 增加供应商详情的官方账户余额卡片，与网关本地用量估算分开；DeepSeek、Kimi/Moonshot、硅基流动、OpenRouter、MiniMax 接官方余额 API，未确认官方余额 API 的供应商显示不支持，GPT OAuth 保留既有账号额度读取。余额请求使用固定 HTTPS 官方 host，不跟随重定向；仅回环管理接口可访问；不保存余额、无数据库迁移。
-- ProviderBalanceClient 定向测试 19/19；全量测试在允许本机 OAuth 回环监听后 543/543；WinUI Release 构建 0 错误、3 条警告，发布目录校验与版本门禁通过。安装器 `artifacts\LLMGateway-Setup-0.30.0.exe`：FileVersion `0.30.0.0`、80,262,248 字节、SHA-256 `2700E76D384EC6691DB7D578522CD054CF82F65FC5E965B25736D93969421EFB`，仅编译未安装。没有使用真实供应商凭据联网，也未做桌面运行时验收。
-- 实现提交 `d79d24b324bdbe93ca7adc32c25e513b64b8c6ba` 已推送并核验 GitHub 分支指针；随后将 0.28.6 安装包移入回收站，仅保留 0.29.0 与 0.30.0，Git 源码历史保留。
+- v0.31.0 更新首页网关服务按钮与最近 24 小时统计；模型编辑页移除 none/minimal 思考挡位，改为五挡每行三列；新增上下文档位与 256k 默认值，通过 SQLite 迁移保存，并同步声明到 Codex 目录。此项只声明客户端上下文窗口，不限制上游请求。迁移 ID：`202609290019_ProviderModelContextWindow`。
+- Codex 目录/合并器、SQLite 迁移与上下文档位定向测试 27/27；全量测试 549/549；WinUI Release 构建 0 错误、3 条警告，自包含发布目录与版本门禁通过。安装器 `artifacts\LLMGateway-Setup-0.31.0.exe`：FileVersion `0.31.0.0`、80,242,814 字节、SHA-256 `803851C8A9D42F93C91ADD65021874919ED60135E15EB39FFEDDDBEB5CEA98AB`，仅编译未安装。未做桌面 UI/运行时验收。
+
+## 历史交付状态（v0.30.0 源码主线）
+
+- v0.30.0 增加供应商详情官方余额卡片，与网关本地用量估算分开；适配 DeepSeek、Kimi/Moonshot、硅基流动、OpenRouter、MiniMax；未确认官方余额 API 的供应商显示不支持，GPT OAuth 保留既有账号额度读取。请求只发固定 HTTPS 官方 host、不跟随重定向；管理端点仅限回环；不保存余额、无数据库迁移。
+- 余额定向测试 19/19；全量测试在本机 OAuth 回环监听权限下 543/543；WinUI Release 构建 0 错误、3 条警告，发布包版本门禁通过。安装器 `artifacts\LLMGateway-Setup-0.30.0.exe`：FileVersion `0.30.0.0`、80,262,248 字节、SHA-256 `2700E76D384EC6691DB7D578522CD054CF82F65FC5E965B25736D93969421EFB`，仅编译未安装。源码提交 `d79d24b324bdbe93ca7adc32c25e513b64b8c6ba` 和交付记录提交 `103cbe74dc2359f5965d46d61507358c22f7d08d` 已推送并核验；0.28.6 安装包移入回收站，仅保留 0.29.0 与 0.30.0，Git 源码历史保留。
 - 官方端点与鉴权差异见 `docs/provider-balance-research-20260929.md`。OpenRouter 查询需 Management Key，MiniMax 余额查询需 `sk-api-` Secret API Key。
 
 ## 历史交付状态（v0.29.0 源码主线）

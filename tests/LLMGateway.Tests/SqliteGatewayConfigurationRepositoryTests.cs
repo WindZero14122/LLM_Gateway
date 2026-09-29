@@ -22,7 +22,8 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         await repository.UpsertProviderModelAsync(new StoredProviderModel(
             "fast-model", "fast", "upstream-fast", "Fast model",
             GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Streaming)), true, 0,
-            UseFastMode: true));
+            UseFastMode: true,
+            ContextWindowTokens: 512_000));
 
         var race = new RaceModelConfig(new RaceModelMember("fast-model", priority: 0));
         await repository.UpsertExposedModelAsync(new StoredExposedModel(
@@ -43,6 +44,7 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         Assert.Equal(CapabilityState.Supported,
             GatewayConfigurationJson.DeserializeCapabilities(snapshot.ProviderModels.Single().CapabilitiesJson).GetState(Capability.Streaming));
         Assert.True(snapshot.ProviderModels.Single().UseFastMode);
+        Assert.Equal(512_000, snapshot.ProviderModels.Single().ContextWindowTokens);
         Assert.Equal("fast-model", Assert.Single(GatewayConfigurationJson.DeserializeRace(snapshot.ExposedModels.Single().RaceConfigJson!).Members).ProviderModelId);
 
         await repository.RecordLocalApiKeyUseAsync("key-1", DateTime.UtcNow);
