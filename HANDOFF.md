@@ -8,6 +8,7 @@
 
 - v0.32.0 新增 Antigravity OAuth 内置供应商：浏览器 PKCE 登录、Google token 刷新、Cloud Code Assist 项目/模型发现，Chat/Responses 请求与流式/工具/图片转换，并复用 GPT OAuth 前端交互。不可删除；首次登录前提示项目初始化与内部接口风险。无数据库迁移；实现参考与验证边界见 `docs/research/antigravity-oauth-cpa-2026-09-29.md`。
 - 自动化测试 568/568（包含本机 OAuth 回环监听）；WinUI 自包含发布与版本门禁通过，3 条既有构建警告。安装器 `artifacts\LLMGateway-Setup-0.32.0.exe`：FileVersion `0.32.0.0`、80,357,974 字节、SHA-256 `0BAC896CE87FCD03BD5A7465495F482F991CF7F82456FE4E203CBFE43EF088D8`，只编译未安装。尚未使用真实 Google 账号授权或发起上游推理，也未启动新版本做桌面 UI 验收。此功能依赖未找到稳定公开合同的 Cloud Code Assist 内部端点，应视为实验性适配。
+- 实现提交 `7ec0dd235be72b8cab553cc3a7c1e2da7c450510` 已推送至 GitHub 私有分支并核验远端指针；核验后将 0.31.0 安装包移入回收站，本地只保留 0.31.1 和 0.32.0 安装包，Git 源码历史保留。
 
 ## 历史交付状态（v0.31.1 源码主线）
 
