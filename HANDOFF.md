@@ -2,9 +2,14 @@
 
 更新时间：2026-09-29
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.31.1**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.32.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.31.1 源码主线）
+## 当前交付状态（v0.32.0 源码主线）
+
+- v0.32.0 新增 Antigravity OAuth 内置供应商：浏览器 PKCE 登录、Google token 刷新、Cloud Code Assist 项目/模型发现，Chat/Responses 请求与流式/工具/图片转换，并复用 GPT OAuth 前端交互。不可删除；首次登录前提示项目初始化与内部接口风险。无数据库迁移；实现参考与验证边界见 `docs/research/antigravity-oauth-cpa-2026-09-29.md`。
+- 自动化测试 568/568（包含本机 OAuth 回环监听）；WinUI 自包含发布与版本门禁通过，3 条既有构建警告。安装器 `artifacts\LLMGateway-Setup-0.32.0.exe`：FileVersion `0.32.0.0`、80,357,974 字节、SHA-256 `0BAC896CE87FCD03BD5A7465495F482F991CF7F82456FE4E203CBFE43EF088D8`，只编译未安装。尚未使用真实 Google 账号授权或发起上游推理，也未启动新版本做桌面 UI 验收。此功能依赖未找到稳定公开合同的 Cloud Code Assist 内部端点，应视为实验性适配。
+
+## 历史交付状态（v0.31.1 源码主线）
 
 - v0.31.1 修复已连接 Codex 后模型上下文目录滞后：编辑模型保存后等待 Gateway 热重载完成，再自动同步静态 Codex 模型目录；运行中的 Codex 仍需重启才能读入新目录。热重载/目录同步失败时保留现有 Codex 目录，集成页可手动刷新。首页删除播放/停止按钮上方的“网关服务”文字。无数据库迁移。
 - 全量测试 549/549；WinUI Release 构建 0 错误、3 条既有警告。安装器 `artifacts\LLMGateway-Setup-0.31.1.exe`：FileVersion `0.31.1.0`、80,225,536 字节、SHA-256 `4884FA3A72DF8CF42EDDF369E379DA4B3B753722E364C357A9CD94C4493A8936`，仅编译未安装。未启动应用或做桌面运行时验收。

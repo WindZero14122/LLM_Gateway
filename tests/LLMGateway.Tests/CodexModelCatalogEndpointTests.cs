@@ -181,6 +181,46 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Codex_catalog_uses_antigravity_model_editor_context_and_capability_declarations()
+    {
+        var provider = new Provider("antigravity", "Antigravity OAuth", string.Empty, ProviderKind.AntigravityOAuth);
+        var model = new ProviderModel(
+            "antigravity-model",
+            provider.Id,
+            "gemini-3-pro",
+            CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+            {
+                [Capability.TextGeneration] = CapabilityState.Supported,
+                [Capability.ToolCalling] = CapabilityState.Supported,
+                [Capability.Vision] = CapabilityState.Supported,
+                [Capability.Reasoning] = CapabilityState.Supported
+            }),
+            displayName: "Gemini 3 Pro",
+            reasoningEfforts: [ReasoningEffort.Low, ReasoningEffort.High],
+            defaultReasoningEffort: ReasoningEffort.High,
+            contextWindowTokens: 512_000);
+        _catalog.ReplaceAll(
+            [provider],
+            [model],
+            [ExposedModel.Direct("Antigravity OAuth/Gemini 3 Pro", "Gemini 3 Pro", new DirectModelMapping(model.Id))]);
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var declared = document.RootElement.GetProperty("models").EnumerateArray()
+            .Single(static entry => entry.GetProperty("slug").GetString() == "Antigravity OAuth/Gemini 3 Pro");
+
+        Assert.Equal("Antigravity OAuth/Gemini 3 Pro", declared.GetProperty("slug").GetString());
+        Assert.Equal(512_000, declared.GetProperty("context_window").GetInt32());
+        Assert.Equal(512_000, declared.GetProperty("max_context_window").GetInt32());
+        Assert.Equal("high", declared.GetProperty("default_reasoning_level").GetString());
+        Assert.Equal(new[] { "low", "high" }, declared.GetProperty("supported_reasoning_levels").EnumerateArray()
+            .Select(static level => level.GetProperty("effort").GetString()));
+        Assert.Equal(new[] { "text", "image" }, declared.GetProperty("input_modalities").EnumerateArray()
+            .Select(static modality => modality.GetString()));
+        Assert.Equal("shell_command", declared.GetProperty("shell_type").GetString());
+    }
+
     private void SetCatalog()
     {
         var providers = new[]

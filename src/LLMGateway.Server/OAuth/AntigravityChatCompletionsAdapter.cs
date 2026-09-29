@@ -1,0 +1,342 @@
+using System.Diagnostics;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using LLMGateway.Providers;
+using LLMGateway.Providers.Antigravity;
+using LLMGateway.Providers.Protocols;
+
+namespace LLMGateway.Server.OAuth;
+
+public sealed record AntigravityChatCompletionResult(
+    int StatusCode,
+    bool IsSuccessStatusCode,
+    UsageTokens Tokens,
+    long? TimeToFirstMeaningfulOutputMilliseconds,
+    string? Body);
+
+public interface IAntigravityChatStreamBridge
+{
+    string Body { get; }
+    bool HasError { get; }
+    Task StartAsync(HttpContext context, CancellationToken cancellationToken);
+    Task WriteChatChunkAsync(string chunk, CancellationToken cancellationToken);
+    Task ReportErrorAsync(AntigravityProtocolException exception, CancellationToken cancellationToken);
+    Task CompleteAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>Executes OpenAI Chat Completions through Antigravity OAuth and Cloud Code Assist.</summary>
+public sealed class AntigravityChatCompletionsAdapter(
+    IHttpClientFactory httpClientFactory,
+    AntigravityOAuthAccountResolver accountResolver,
+    IOAuthTokenCoordinator tokenCoordinator,
+    AntigravityOAuthOptions oauthOptions)
+{
+    private const string GenerateContentEndpoint = "https://cloudcode-pa.googleapis.com/v1internal:generateContent";
+    private const string StreamGenerateContentEndpoint = "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+
+    private readonly IHttpClientFactory _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
+    private readonly AntigravityOAuthAccountResolver _accountResolver = accountResolver ?? throw new ArgumentNullException(nameof(accountResolver));
+    private readonly IOAuthTokenCoordinator _tokenCoordinator = tokenCoordinator ?? throw new ArgumentNullException(nameof(tokenCoordinator));
+    private readonly AntigravityOAuthOptions _oauthOptions = oauthOptions ?? throw new ArgumentNullException(nameof(oauthOptions));
+
+    public async Task<AntigravityChatCompletionResult> ExecuteAsync(
+        HttpContext context,
+        Provider provider,
+        string rawJson,
+        string upstreamModelId,
+        bool streaming,
+        CancellationToken cancellationToken = default,
+        IAntigravityChatStreamBridge? streamBridge = null)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
+        ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
+
+        var lease = await _accountResolver.ResolveAsync(provider, cancellationToken).ConfigureAwait(false);
+        if (lease is null)
+        {
+            throw new OAuthTokenException("oauth_account_missing", "The Antigravity OAuth account is not configured.");
+        }
+
+        var projectId = lease.Metadata?.GetValueOrDefault("projectId");
+        if (string.IsNullOrWhiteSpace(projectId))
+        {
+            throw new OAuthTokenException("oauth_project_missing", "The Antigravity account is missing its Cloud Code Assist project ID; sign in again.");
+        }
+
+        using var response = await SendAsync(lease, projectId, rawJson, upstreamModelId, streaming, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            context.Response.StatusCode = (int)response.StatusCode;
+            context.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/json";
+            var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
+            await context.Response.WriteAsync(errorBody, cancellationToken).ConfigureAwait(false);
+            return new AntigravityChatCompletionResult((int)response.StatusCode, false, UsageTokens.Unknown, null, errorBody);
+        }
+
+        return streaming
+            ? await ForwardStreamingAsync(context, response, upstreamModelId, cancellationToken, streamBridge).ConfigureAwait(false)
+            : await ForwardJsonAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(
+        OAuthAccessTokenLease lease,
+        string projectId,
+        string rawJson,
+        string upstreamModelId,
+        bool streaming,
+        CancellationToken cancellationToken)
+    {
+        var client = _httpClientFactory.CreateClient("AntigravityApi");
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var requestJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
+            var envelope = AntigravityRequestAdapter.ChatCompletionsToAntigravity(
+                requestJson,
+                projectId,
+                "agent-" + Guid.NewGuid().ToString("D"));
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                streaming ? StreamGenerateContentEndpoint : GenerateContentEndpoint)
+            {
+                Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+            };
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", lease.AccessToken);
+            request.Headers.TryAddWithoutValidation("User-Agent", _oauthOptions.UserAgent);
+            request.Headers.Accept.ParseAdd(streaming ? "text/event-stream" : "application/json");
+
+            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode != HttpStatusCode.Unauthorized || attempt != 0)
+            {
+                return response;
+            }
+
+            response.Dispose();
+            await _tokenCoordinator.InvalidateAsync(lease.AccountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
+            lease = await _tokenCoordinator.AcquireAsync(lease.AccountId, cancellationToken).ConfigureAwait(false);
+            projectId = lease.Metadata?.GetValueOrDefault("projectId") ?? projectId;
+        }
+
+        throw new InvalidOperationException("The Antigravity request retry loop ended unexpectedly.");
+    }
+
+    private static async Task<AntigravityChatCompletionResult> ForwardJsonAsync(
+        HttpContext context,
+        HttpResponseMessage response,
+        string model,
+        CancellationToken cancellationToken)
+    {
+        var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
+        string converted;
+        try
+        {
+            converted = AntigravityResponseAdapter.AntigravityResponseToChatCompletions(body, model);
+        }
+        catch (AntigravityProtocolException exception)
+        {
+            return await WriteAdapterErrorAsync(context, exception, cancellationToken).ConfigureAwait(false);
+        }
+
+        context.Response.StatusCode = (int)response.StatusCode;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(converted, cancellationToken).ConfigureAwait(false);
+        return new AntigravityChatCompletionResult(
+            (int)response.StatusCode,
+            true,
+            OpenAiUsageParser.Parse(converted),
+            null,
+            converted);
+    }
+
+    private static async Task<AntigravityChatCompletionResult> ForwardStreamingAsync(
+        HttpContext context,
+        HttpResponseMessage response,
+        string model,
+        CancellationToken cancellationToken,
+        IAntigravityChatStreamBridge? streamBridge)
+    {
+        context.Response.StatusCode = (int)response.StatusCode;
+        if (streamBridge is null)
+        {
+            context.Response.ContentType = "text/event-stream";
+            context.Response.Headers.CacheControl = "no-cache";
+        }
+        else
+        {
+            await streamBridge.StartAsync(context, cancellationToken).ConfigureAwait(false);
+        }
+        var stopwatch = Stopwatch.StartNew();
+        var completionId = "chatcmpl-" + Guid.NewGuid().ToString("N");
+        var bodyLog = new StringBuilder(16 * 1024);
+        var tokens = UsageTokens.Unknown;
+        long? ttft = null;
+        var sentDone = false;
+        var streamFailed = false;
+
+        await using var upstream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using var limited = UpstreamResponseReader.Limit(upstream);
+        await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
+        await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(limited, cancellationToken).ConfigureAwait(false))
+        {
+            string chunk;
+            try
+            {
+                chunk = AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(upstreamEvent.Data, model, completionId);
+            }
+            catch (AntigravityProtocolException exception)
+            {
+                if (streamBridge is not null)
+                {
+                    await streamBridge.ReportErrorAsync(exception, cancellationToken).ConfigureAwait(false);
+                    sentDone = true;
+                    streamFailed = true;
+                    break;
+                }
+
+                if (bodyLog.Length == 0)
+                {
+                    return await WriteAdapterErrorAsync(context, exception, cancellationToken).ConfigureAwait(false);
+                }
+
+                await WriteAdapterStreamErrorAsync(writer, exception, bodyLog, cancellationToken).ConfigureAwait(false);
+                sentDone = true;
+                streamFailed = true;
+                break;
+            }
+
+            if (chunk == "[DONE]")
+            {
+                if (streamBridge is null)
+                {
+                    await WriteSseDataAsync(writer, chunk, bodyLog, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await streamBridge.WriteChatChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
+                }
+                sentDone = true;
+                break;
+            }
+
+            if (ttft is null && IsMeaningfulChunk(chunk))
+            {
+                ttft = stopwatch.ElapsedMilliseconds;
+            }
+            var chunkTokens = OpenAiUsageParser.Parse(chunk);
+            if (chunkTokens.TotalTokens is not null || chunkTokens.InputTokens is not null || chunkTokens.OutputTokens is not null)
+            {
+                tokens = chunkTokens;
+            }
+            if (streamBridge is null)
+            {
+                await WriteSseDataAsync(writer, chunk, bodyLog, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await streamBridge.WriteChatChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        if (!sentDone)
+        {
+            if (streamBridge is null)
+            {
+                await WriteSseDataAsync(writer, "[DONE]", bodyLog, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await streamBridge.WriteChatChunkAsync("[DONE]", cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        if (streamBridge is not null)
+        {
+            await streamBridge.CompleteAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return new AntigravityChatCompletionResult(
+            streamFailed || streamBridge?.HasError == true ? StatusCodes.Status502BadGateway : (int)response.StatusCode,
+            !streamFailed && streamBridge?.HasError != true,
+            tokens,
+            ttft,
+            streamBridge?.Body ?? bodyLog.ToString());
+    }
+
+    private static async Task<AntigravityChatCompletionResult> WriteAdapterErrorAsync(
+        HttpContext context,
+        AntigravityProtocolException exception,
+        CancellationToken cancellationToken)
+    {
+        context.Response.StatusCode = StatusCodes.Status502BadGateway;
+        context.Response.ContentType = "application/json";
+        var body = JsonSerializer.Serialize(new
+        {
+            error = new
+            {
+                message = exception.Message,
+                type = "upstream_protocol_error",
+                param = exception.Parameter,
+                code = exception.Code
+            }
+        });
+        await context.Response.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+        return new AntigravityChatCompletionResult(StatusCodes.Status502BadGateway, false, UsageTokens.Unknown, null, body);
+    }
+
+    private static async Task WriteSseDataAsync(
+        StreamWriter writer,
+        string data,
+        StringBuilder bodyLog,
+        CancellationToken cancellationToken)
+    {
+        await writer.WriteLineAsync($"data: {data}".AsMemory(), cancellationToken).ConfigureAwait(false);
+        await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);
+        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+        if (bodyLog.Length < 1_000_000)
+        {
+            bodyLog.Append("data: ").Append(data).Append("\n\n");
+        }
+    }
+
+    private static async Task WriteAdapterStreamErrorAsync(
+        StreamWriter writer,
+        AntigravityProtocolException exception,
+        StringBuilder bodyLog,
+        CancellationToken cancellationToken)
+    {
+        var error = JsonSerializer.Serialize(new
+        {
+            error = new
+            {
+                message = exception.Message,
+                type = "upstream_protocol_error",
+                param = exception.Parameter,
+                code = exception.Code
+            }
+        });
+        await WriteSseDataAsync(writer, error, bodyLog, cancellationToken).ConfigureAwait(false);
+        await WriteSseDataAsync(writer, "[DONE]", bodyLog, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool IsMeaningfulChunk(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var choices = document.RootElement.GetProperty("choices");
+            if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0) return false;
+            var delta = choices[0].GetProperty("delta");
+            return (delta.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(content.GetString())) ||
+                   (delta.TryGetProperty("tool_calls", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0);
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return false;
+        }
+    }
+
+}

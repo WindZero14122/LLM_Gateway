@@ -6,6 +6,7 @@ using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Antigravity;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server.OAuth;
 
@@ -28,7 +29,8 @@ public sealed class ChatCompletionProxy(
     GatewayRuntimeConfiguration runtimeConfiguration,
     DeepSeekReasoningCache? deepSeekReasoningCache = null,
     CodexChatCompletionsAdapter? codexChatCompletionsAdapter = null,
-    ResponsesChatCompletionsAdapter? responsesChatCompletionsAdapter = null)
+    ResponsesChatCompletionsAdapter? responsesChatCompletionsAdapter = null,
+    AntigravityChatCompletionsAdapter? antigravityChatCompletionsAdapter = null)
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
 
@@ -44,6 +46,7 @@ public sealed class ChatCompletionProxy(
     private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
     private readonly CodexChatCompletionsAdapter _codexChatCompletionsAdapter = codexChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(codexChatCompletionsAdapter));
     private readonly ResponsesChatCompletionsAdapter _responsesChatCompletionsAdapter = responsesChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(responsesChatCompletionsAdapter));
+    private readonly AntigravityChatCompletionsAdapter _antigravityChatCompletionsAdapter = antigravityChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(antigravityChatCompletionsAdapter));
 
     public async Task ForwardAsync(HttpContext context)
     {
@@ -177,6 +180,44 @@ public sealed class ChatCompletionProxy(
                 _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
                     adapted.IsSuccessStatusCode ? "chat.completions.adapted" : "chat.completions.adapted.failed",
                     provider.Id, requestId, adaptedStatus, stopwatch.ElapsedMilliseconds, "responses_adapter"));
+                return;
+            }
+
+            if (provider.Kind == ProviderKind.AntigravityOAuth)
+            {
+                var adapted = await _antigravityChatCompletionsAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    rawJson,
+                    upstreamModelId,
+                    isStreaming,
+                    upstreamCancellationToken).ConfigureAwait(false);
+                captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
+                var adaptedCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
+                if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
+                {
+                    await DetailedBodyLogger.WriteAsync(
+                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        adapted.StatusCode, isStreaming, adapted.Body,
+                        context.RequestAborted).ConfigureAwait(false);
+                }
+
+                await _usageLedger.RecordAsync(new UsageRecord(
+                    requestId,
+                    startedAt,
+                    publicModelId,
+                    isStreaming,
+                    adapted.StatusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
+                        IsWinner: adapted.IsSuccessStatusCode, WasCancelled: false, adapted.Tokens,
+                        adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource)],
+                    adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
+                    CancellationToken.None).ConfigureAwait(false);
+                _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
+                    adapted.IsSuccessStatusCode ? "chat.completions.antigravity" : "chat.completions.antigravity.failed",
+                    provider.Id, requestId, adapted.StatusCode, stopwatch.ElapsedMilliseconds, "cloud_code_assist"));
                 return;
             }
 
@@ -326,6 +367,20 @@ public sealed class ChatCompletionProxy(
             await RecordRejectedAsync(StatusCodes.Status422UnprocessableEntity);
             await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
                 exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
+        }
+        catch (AntigravityProtocolException exception) when (!context.Response.HasStarted)
+        {
+            var isClientError = exception.Code == "invalid_request_error";
+            var status = isClientError ? StatusCodes.Status400BadRequest : StatusCodes.Status502BadGateway;
+            if (isClientError)
+            {
+                await RecordRejectedAsync(status).ConfigureAwait(false);
+            }
+            else
+            {
+                await RecordUnsuccessfulAttemptAsync(status, wasCancelled: false).ConfigureAwait(false);
+            }
+            await WriteErrorAsync(context, status, exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is JsonException or DecoderFallbackException or InvalidOperationException)
         {

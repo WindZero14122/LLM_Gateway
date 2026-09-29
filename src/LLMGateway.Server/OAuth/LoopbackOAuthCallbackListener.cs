@@ -11,23 +11,32 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
 {
     private readonly HttpListener _listener;
     private readonly string _transactionId;
+    private readonly string _callbackPath;
     private int _disposed;
 
-    private LoopbackOAuthCallbackListener(HttpListener listener, Uri redirectUri, string transactionId)
+    private LoopbackOAuthCallbackListener(HttpListener listener, Uri redirectUri, string transactionId, string callbackPath)
     {
         _listener = listener;
         RedirectUri = redirectUri;
         _transactionId = transactionId;
+        _callbackPath = callbackPath;
     }
 
     public Uri RedirectUri { get; }
 
-    public static LoopbackOAuthCallbackListener Start(string transactionId, int port = 0)
+    public static LoopbackOAuthCallbackListener Start(string transactionId, int port = 0, string? callbackPath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(transactionId);
         if (port is < 0 or > 65535)
         {
             throw new ArgumentOutOfRangeException(nameof(port));
+        }
+        callbackPath = string.IsNullOrWhiteSpace(callbackPath)
+            ? CodexOAuthDefaults.BrowserCallbackPath
+            : callbackPath.Trim();
+        if (!callbackPath.StartsWith('/') || callbackPath.Contains('?') || callbackPath.Contains('#'))
+        {
+            throw new ArgumentException("The OAuth callback path must be an absolute local path.", nameof(callbackPath));
         }
 
         // OpenAI's Codex client only accepts its registered localhost callback
@@ -48,8 +57,9 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
                 listener.Start();
                 return new LoopbackOAuthCallbackListener(
                     listener,
-                    CodexOAuthDefaults.CreateBrowserCallbackUri(selectedPort),
-                    transactionId);
+                    new Uri($"http://localhost:{selectedPort}{callbackPath}", UriKind.Absolute),
+                    transactionId,
+                    callbackPath);
             }
             catch (HttpListenerException exception)
             {
@@ -64,7 +74,9 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
         }
 
         throw new InvalidOperationException(
-            "Unable to start the local Codex OAuth callback listener on the registered ports 1455 or 1457.",
+            port == 0
+                ? "Unable to start the local OAuth callback listener on its default loopback ports."
+                : $"Unable to start the local OAuth callback listener on port {port}.",
             lastException);
     }
 
@@ -90,7 +102,7 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
                 throw new TimeoutException("The OAuth callback timed out.");
             }
 
-            if (!string.Equals(context.Request.Url?.AbsolutePath, CodexOAuthDefaults.BrowserCallbackPath, StringComparison.Ordinal))
+            if (!string.Equals(context.Request.Url?.AbsolutePath, _callbackPath, StringComparison.Ordinal))
             {
                 context.Response.StatusCode = 404;
                 context.Response.Close();

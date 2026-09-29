@@ -278,6 +278,16 @@ public sealed class LoopbackOAuthCallbackListenerFactory : IOAuthCallbackListene
     public IOAuthCallbackListener Start(string transactionId) => LoopbackOAuthCallbackListener.Start(transactionId);
 }
 
+/// <summary>CPA-compatible loopback callback on Antigravity's installed-app port/path.</summary>
+public sealed class AntigravityOAuthCallbackListenerFactory : IOAuthCallbackListenerFactory
+{
+    public const int CallbackPort = 51121;
+    public const string CallbackPath = "/oauth-callback";
+
+    public IOAuthCallbackListener Start(string transactionId)
+        => LoopbackOAuthCallbackListener.Start(transactionId, CallbackPort, CallbackPath);
+}
+
 public interface IOAuthBrowserLauncher
 {
     Task OpenAsync(Uri authorizationUri, CancellationToken cancellationToken = default);

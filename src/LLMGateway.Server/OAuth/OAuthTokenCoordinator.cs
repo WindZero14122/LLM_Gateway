@@ -41,7 +41,8 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                 accountId,
                 _protector.Unprotect(credential.ProtectedAccessToken),
                 credential.ExpiresAtUtc,
-                ReadChatGptAccountId(account.MetadataJson));
+                ReadChatGptAccountId(account.MetadataJson),
+                ParseMetadata(account.MetadataJson));
         }
 
         var gate = _locks.GetOrAdd(accountId, static _ => new SemaphoreSlim(1, 1));
@@ -59,7 +60,8 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                     accountId,
                     _protector.Unprotect(credential.ProtectedAccessToken),
                     credential.ExpiresAtUtc,
-                    ReadChatGptAccountId(account.MetadataJson));
+                    ReadChatGptAccountId(account.MetadataJson),
+                    ParseMetadata(account.MetadataJson));
             }
 
             if (string.IsNullOrWhiteSpace(credential.ProtectedRefreshToken))
@@ -95,7 +97,8 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                     accountId,
                     _protector.Unprotect(next.ProtectedAccessToken),
                     next.ExpiresAtUtc,
-                    ReadChatGptAccountId(account.MetadataJson));
+                    ReadChatGptAccountId(account.MetadataJson),
+                    ParseMetadata(account.MetadataJson));
             }
             catch (OAuthTokenException exception)
             {
@@ -156,9 +159,43 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
 
     private static IReadOnlyDictionary<string, string> ParseMetadata(string json)
     {
-        // Metadata is deliberately not interpreted by the generic coordinator yet;
-        // provider adapters can add a typed bootstrap layer without exposing tokens.
-        return new Dictionary<string, string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return new Dictionary<string, string>(StringComparer.Ordinal);
+            }
+
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (property.Value.ValueKind != JsonValueKind.String ||
+                    property.Name.Contains("token", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Contains("code", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var value = property.Value.GetString();
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    values[property.Name] = value;
+                }
+            }
+
+            return values;
+        }
+        catch (JsonException)
+        {
+            return new Dictionary<string, string>(StringComparer.Ordinal);
+        }
     }
 
     private static string? ReadChatGptAccountId(string json)
@@ -194,4 +231,5 @@ public sealed record OAuthAccessTokenLease(
     string AccountId,
     string AccessToken,
     DateTimeOffset ExpiresAtUtc,
-    string? ChatGptAccountId = null);
+    string? ChatGptAccountId = null,
+    IReadOnlyDictionary<string, string>? Metadata = null);

@@ -1,0 +1,286 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Providers.Antigravity;
+using LLMGateway.Server;
+using LLMGateway.Server.OAuth;
+using Microsoft.AspNetCore.Http;
+
+namespace LLMGateway.Tests;
+
+public sealed class AntigravityChatCompletionsAdapterTests
+{
+    [Fact]
+    public async Task ExecuteAsync_SendsCloudCodeEnvelopeAndConvertsJsonResponse()
+    {
+        Uri? sentUri = null;
+        string? sentAuthorization = null;
+        string? sentUserAgent = null;
+        string? sentBody = null;
+        var handler = new Handler(request =>
+        {
+            sentUri = request.RequestUri;
+            sentAuthorization = request.Headers.Authorization?.ToString();
+            sentUserAgent = request.Headers.UserAgent.ToString();
+            sentBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return JsonResponse("""
+                {"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+                """);
+        });
+        var adapter = CreateAdapter(handler, new FakeTokenCoordinator());
+        var context = CreateContext();
+
+        var result = await adapter.ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"public-model","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "gemini-3-pro",
+            streaming: false);
+
+        Assert.Equal(200, result.StatusCode);
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal(3, result.Tokens.InputTokens);
+        Assert.Equal(2, result.Tokens.OutputTokens);
+        Assert.Equal("Bearer access-token", sentAuthorization);
+        Assert.Equal("antigravity/hub/2.9.1 darwin/arm64", sentUserAgent);
+        Assert.Equal("https://cloudcode-pa.googleapis.com/v1internal:generateContent", sentUri!.AbsoluteUri);
+        using var upstream = JsonDocument.Parse(sentBody!);
+        Assert.Equal("gateway-project", upstream.RootElement.GetProperty("project").GetString());
+        Assert.Equal("gemini-3-pro", upstream.RootElement.GetProperty("model").GetString());
+        Assert.Equal("antigravity", upstream.RootElement.GetProperty("userAgent").GetString());
+        Assert.Equal("agent", upstream.RootElement.GetProperty("requestType").GetString());
+        Assert.StartsWith("agent-", upstream.RootElement.GetProperty("requestId").GetString());
+        Assert.StartsWith("-", upstream.RootElement.GetProperty("request").GetProperty("sessionId").GetString());
+        Assert.Contains("hello", await ReadResponseAsync(context));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RetriesOnceAfterUnauthorizedToken()
+    {
+        var coordinator = new FakeTokenCoordinator();
+        var seenTokens = new List<string?>();
+        var handler = new Handler(request =>
+        {
+            seenTokens.Add(request.Headers.Authorization?.Parameter);
+            return seenTokens.Count == 1
+                ? new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("{}") }
+                : JsonResponse("""{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""");
+        });
+        var adapter = CreateAdapter(handler, coordinator);
+        var context = CreateContext();
+
+        var result = await adapter.ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "m",
+            streaming: false);
+
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal(new[] { "access-token", "refreshed-token" }, seenTokens);
+        Assert.Equal(1, coordinator.InvalidationCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ConvertsAntigravitySseIntoOpenAiChunks()
+    {
+        var handler = new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}}\n\n" +
+                "data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":1,\"totalTokenCount\":5}}}\n\n",
+                Encoding.UTF8,
+                "text/event-stream")
+        });
+        var adapter = CreateAdapter(handler, new FakeTokenCoordinator());
+        var context = CreateContext();
+
+        var result = await adapter.ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}""",
+            "m",
+            streaming: true);
+
+        var body = await ReadResponseAsync(context);
+        Assert.Equal(200, result.StatusCode);
+        Assert.Equal("text/event-stream", context.Response.ContentType);
+        Assert.Contains("\"object\":\"chat.completion.chunk\"", body);
+        Assert.Contains("\"content\":\"hello\"", body);
+        Assert.Contains("\"finish_reason\":\"stop\"", body);
+        Assert.EndsWith("data: [DONE]\r\n\r\n", body, StringComparison.Ordinal);
+        Assert.Equal(4, result.Tokens.InputTokens);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ReportsMalformedEventAfterStartingStreamAsAnErrorFrame()
+    {
+        var handler = new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}}\n\n" +
+                "data: this-is-not-json\n\n",
+                Encoding.UTF8,
+                "text/event-stream")
+        });
+        var adapter = CreateAdapter(handler, new FakeTokenCoordinator());
+        var context = CreateContext();
+
+        var result = await adapter.ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}""",
+            "m",
+            streaming: true);
+
+        var body = await ReadResponseAsync(context);
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal(502, result.StatusCode);
+        Assert.Contains("upstream_protocol_error", body);
+        Assert.Contains("[DONE]", body);
+    }
+
+    [Fact]
+    public async Task ModelTestService_RunsTextToolAndImageProbesThroughAntigravityAdapter()
+    {
+        var call = 0;
+        var handler = new Handler(_ =>
+        {
+            call++;
+            var body = call switch
+            {
+                1 => """{"candidates":[{"content":{"parts":[{"text":"2"}]},"finishReason":"STOP"}]}""",
+                2 => """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup_test_value","args":{"code":"42"}}}]},"finishReason":"STOP"}]}""",
+                _ => """{"candidates":[{"content":{"parts":[{"text":"BLUE_CIRCLE_RED_TRIANGLE"}]},"finishReason":"STOP"}]}"""
+            };
+            return JsonResponse(body);
+        });
+        var adapter = CreateAdapter(handler, new FakeTokenCoordinator());
+        var service = new AntigravityOAuthModelTestService(adapter, new LLMGateway.Server.Testing.TestConcurrencyGate());
+        var provider = CreateProvider();
+        var model = new ProviderModel("model", provider.Id, "upstream-model");
+
+        var results = await service.RunAsync(provider, model,
+            [TestCapabilityKeys.Text, TestCapabilityKeys.ToolCalling, TestCapabilityKeys.Vision]);
+
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Text].Status);
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
+        Assert.Equal(3, call);
+    }
+
+    [Fact]
+    public async Task ResponsesAdapter_ForwardsConvertedEventsAsTheUpstreamStreamArrives()
+    {
+        var handler = new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}}\n\n" +
+                "data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":1,\"totalTokenCount\":3}}}\n\n",
+                Encoding.UTF8,
+                "text/event-stream")
+        });
+        var adapter = new AntigravityResponsesAdapter(CreateAdapter(handler, new FakeTokenCoordinator()));
+        var context = CreateContext();
+
+        var result = await adapter.ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"public-model","input":"hi","stream":true}""",
+            "public-model",
+            "upstream-model",
+            streaming: true);
+
+        var body = await ReadResponseAsync(context);
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal("text/event-stream", context.Response.ContentType);
+        Assert.Contains("response.output_text.delta", body);
+        Assert.Contains("response.completed", body);
+        Assert.Contains("hello", body);
+        Assert.Equal(2, result.Tokens.InputTokens);
+    }
+
+    private static AntigravityChatCompletionsAdapter CreateAdapter(Handler handler, FakeTokenCoordinator coordinator)
+    {
+        var account = new OAuthAccount("provider", "provider", OAuthProviderKind.Antigravity,
+            "Antigravity", "user@example.test", "subject", true, OAuthAccountState.Ready,
+            DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}");
+        var credentials = new FakeCredentialRepository(account);
+        var resolver = new AntigravityOAuthAccountResolver(credentials, coordinator);
+        var client = new HttpClient(handler, disposeHandler: false);
+        return new AntigravityChatCompletionsAdapter(new FakeHttpClientFactory(client), resolver, coordinator, AntigravityOAuthOptions.CreateDefault());
+    }
+
+    private static Provider CreateProvider()
+        => new("provider", "Antigravity OAuth", string.Empty, ProviderKind.AntigravityOAuth);
+
+    private static DefaultHttpContext CreateContext()
+    {
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+        return context;
+    }
+
+    private static async Task<string> ReadResponseAsync(HttpContext context)
+    {
+        context.Response.Body.Position = 0;
+        using var reader = new StreamReader(context.Response.Body, leaveOpen: true);
+        return await reader.ReadToEndAsync();
+    }
+
+    private static HttpResponseMessage JsonResponse(string json)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+        return response;
+    }
+
+    private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> create) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(create(request));
+    }
+
+    private sealed class FakeHttpClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
+    }
+
+    private sealed class FakeCredentialRepository(OAuthAccount account) : IOAuthCredentialRepository
+    {
+        public Task<OAuthAccount?> FindAccountAsync(string accountId, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthAccount?>(string.Equals(accountId, account.Id, StringComparison.Ordinal) ? account : null);
+        public Task<OAuthCredential?> GetCredentialAsync(string accountId, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthCredential?>(null);
+        public Task SaveAsync(OAuthAccount value, OAuthCredential credential, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+        public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task UpdateAccountStateAsync(string accountId, OAuthAccountState state, string? errorCode = null,
+            DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+        public Task DeleteAsync(string accountId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
+    private sealed class FakeTokenCoordinator : IOAuthTokenCoordinator
+    {
+        private int _acquireCount;
+        public int InvalidationCount { get; private set; }
+
+        public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
+        {
+            _acquireCount++;
+            var token = _acquireCount == 1 ? "access-token" : "refreshed-token";
+            return Task.FromResult(new OAuthAccessTokenLease(accountId, token, DateTimeOffset.UtcNow.AddHours(1),
+                Metadata: new Dictionary<string, string> { ["projectId"] = "gateway-project" }));
+        }
+
+        public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+        {
+            InvalidationCount++;
+            return Task.CompletedTask;
+        }
+    }
+}

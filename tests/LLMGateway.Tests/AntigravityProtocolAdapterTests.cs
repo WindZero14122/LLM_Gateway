@@ -1,0 +1,162 @@
+using System.Text.Json;
+using LLMGateway.Providers.Antigravity;
+
+namespace LLMGateway.Tests;
+
+public sealed class AntigravityProtocolAdapterTests
+{
+    [Fact]
+    public void Chat_request_maps_roles_text_image_generation_and_stream_options()
+    {
+        const string input = """
+            {
+              "model":"google/antigravity-model",
+              "stream":true,
+              "messages":[
+                {"role":"system","content":"System rule"},
+                {"role":"developer","content":"Developer rule"},
+                {"role":"user","content":[
+                  {"type":"text","text":"What is in this image?"},
+                  {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}
+                ]},
+                {"role":"assistant","content":"A cat."}
+              ],
+              "temperature":0.25,
+              "top_p":0.8,
+              "max_tokens":120,
+              "stop":["END"]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "cloud-project", "request-123"));
+        var root = document.RootElement;
+        Assert.Equal("google/antigravity-model", root.GetProperty("model").GetString());
+        Assert.Equal("antigravity", root.GetProperty("userAgent").GetString());
+        Assert.Equal("request-123", root.GetProperty("requestId").GetString());
+        Assert.Equal("agent", root.GetProperty("requestType").GetString());
+        Assert.Equal("cloud-project", root.GetProperty("project").GetString());
+        Assert.True(root.GetProperty("stream").GetBoolean());
+
+        var request = root.GetProperty("request");
+        Assert.StartsWith("-", request.GetProperty("sessionId").GetString());
+        Assert.Equal("System rule", request.GetProperty("systemInstruction").GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal("Developer rule", request.GetProperty("systemInstruction").GetProperty("parts")[1].GetProperty("text").GetString());
+        Assert.Equal("user", request.GetProperty("contents")[0].GetProperty("role").GetString());
+        Assert.Equal("What is in this image?", request.GetProperty("contents")[0].GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal("image/png", request.GetProperty("contents")[0].GetProperty("parts")[1].GetProperty("inlineData").GetProperty("mimeType").GetString());
+        Assert.Equal("model", request.GetProperty("contents")[1].GetProperty("role").GetString());
+        Assert.Equal(0.25, request.GetProperty("generationConfig").GetProperty("temperature").GetDouble());
+        Assert.Equal(0.8, request.GetProperty("generationConfig").GetProperty("topP").GetDouble());
+        Assert.Equal(120, request.GetProperty("generationConfig").GetProperty("maxOutputTokens").GetInt32());
+        Assert.Equal("END", request.GetProperty("generationConfig").GetProperty("stopSequences")[0].GetString());
+    }
+
+    [Fact]
+    public void Chat_tool_choice_is_translated_to_antigravity_function_calling_config()
+    {
+        const string input = """
+            {
+              "model":"m",
+              "messages":[{"role":"user","content":"run it"}],
+              "tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],
+              "tool_choice":{"type":"function","function":{"name":"lookup"}}
+            }
+            """;
+
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "project"));
+        var config = document.RootElement.GetProperty("request").GetProperty("toolConfig").GetProperty("functionCallingConfig");
+        Assert.Equal("ANY", config.GetProperty("mode").GetString());
+        Assert.Equal("lookup", config.GetProperty("allowedFunctionNames")[0].GetString());
+    }
+
+    [Fact]
+    public void Chat_tools_map_declarations_calls_and_tool_results_without_renaming()
+    {
+        const string input = """
+            {
+              "model":"m",
+              "messages":[
+                {"role":"user","content":"Find a file"},
+                {"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"multi_agent_v1.spawn_agent","arguments":"{\"task\":\"search\"}"}}]},
+                {"role":"tool","tool_call_id":"call-1","content":"done"}
+              ],
+              "tools":[{"type":"function","function":{"name":"multi_agent_v1.spawn_agent","description":"Start a worker","parameters":{"type":"object","properties":{"task":{"type":"string"}}}}}]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "project"));
+        var request = document.RootElement.GetProperty("request");
+        var contents = request.GetProperty("contents");
+        var call = contents[1].GetProperty("parts")[0].GetProperty("functionCall");
+        Assert.Equal("multi_agent_v1.spawn_agent", call.GetProperty("name").GetString());
+        Assert.Equal("search", call.GetProperty("args").GetProperty("task").GetString());
+        var functionResponse = contents[2].GetProperty("parts")[0].GetProperty("functionResponse");
+        Assert.Equal("multi_agent_v1.spawn_agent", functionResponse.GetProperty("name").GetString());
+        Assert.Equal("done", functionResponse.GetProperty("response").GetProperty("content").GetString());
+        var declaration = request.GetProperty("tools")[0].GetProperty("functionDeclarations")[0];
+        Assert.Equal("multi_agent_v1.spawn_agent", declaration.GetProperty("name").GetString());
+        Assert.Equal("Start a worker", declaration.GetProperty("description").GetString());
+        Assert.Equal("object", declaration.GetProperty("parameters").GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void Antigravity_non_stream_response_maps_text_tools_usage_and_finish_reason()
+    {
+        const string input = """
+            {
+              "responseId":"resp-1",
+              "candidates":[{"content":{"role":"model","parts":[
+                {"text":"Searching."},
+                {"functionCall":{"name":"lookup","args":{"id":7}}}
+              ]},"finishReason":"STOP"}],
+              "usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":5,"totalTokenCount":16}
+            }
+            """;
+
+        using var document = JsonDocument.Parse(AntigravityResponseAdapter.AntigravityResponseToChatCompletions(input, "public-model"));
+        var root = document.RootElement;
+        Assert.Equal("chat.completion", root.GetProperty("object").GetString());
+        Assert.Equal("public-model", root.GetProperty("model").GetString());
+        var choice = root.GetProperty("choices")[0];
+        Assert.Equal("Searching.", choice.GetProperty("message").GetProperty("content").GetString());
+        Assert.Equal("tool_calls", choice.GetProperty("finish_reason").GetString());
+        var tool = choice.GetProperty("message").GetProperty("tool_calls")[0];
+        Assert.Equal("lookup", tool.GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("{\"id\":7}", tool.GetProperty("function").GetProperty("arguments").GetString());
+        Assert.Equal(16, root.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+    }
+
+    [Fact]
+    public void Antigravity_stream_events_map_text_tool_calls_and_finish_reason()
+    {
+        const string textEvent = """
+            {"responseId":"resp-stream","candidates":[{"content":{"parts":[{"text":"Hello"}]}}]}
+            """;
+        using var textChunk = JsonDocument.Parse(AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(textEvent, "m", "chat-stream"));
+        Assert.Equal("chat.completion.chunk", textChunk.RootElement.GetProperty("object").GetString());
+        Assert.Equal("Hello", textChunk.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("content").GetString());
+
+        const string toolEvent = """
+            {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"run_task","args":{"cmd":"go"}}}]},"finishReason":"STOP"}]}}
+            """;
+        using var toolChunk = JsonDocument.Parse(AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(toolEvent, "m", "chat-stream"));
+        var choice = toolChunk.RootElement.GetProperty("choices")[0];
+        Assert.Equal("tool_calls", choice.GetProperty("finish_reason").GetString());
+        Assert.Equal("run_task", choice.GetProperty("delta").GetProperty("tool_calls")[0].GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("[DONE]", AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk("[DONE]", "m"));
+    }
+
+    [Fact]
+    public void Malformed_payloads_throw_sanitized_protocol_errors()
+    {
+        var requestException = Assert.Throws<AntigravityProtocolException>(() =>
+            AntigravityRequestAdapter.ChatCompletionsToAntigravity("secret malformed body {", "project"));
+        Assert.Equal("invalid_request_error", requestException.Code);
+        Assert.DoesNotContain("secret", requestException.Message, StringComparison.Ordinal);
+
+        var responseException = Assert.Throws<AntigravityProtocolException>(() =>
+            AntigravityResponseAdapter.AntigravityResponseToChatCompletions("not json", "m"));
+        Assert.Equal("invalid_protocol_payload", responseException.Code);
+        Assert.DoesNotContain("not json", responseException.Message, StringComparison.Ordinal);
+    }
+}

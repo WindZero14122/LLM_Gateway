@@ -2,6 +2,17 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.32.0（Antigravity OAuth 适配）
+
+### 变更
+
+- 参照 CLIProxyAPI 的 Antigravity 实现新增不可删除的内置 OAuth 供应商，沿用 GPT OAuth 卡片与浏览器登录/账户管理交互；登录前提示用户项目初始化与内部接口风险。使用 Google authorization-code + PKCE 和本机回调，令牌沿用现有 DPAPI 加密存储与刷新机制。
+- 独立适配 Cloud Code Assist 项目发现、模型目录、Chat/Responses 非流式与流式请求、工具和图片内容转换，并接入 Codex 模型目录及基础模型测试。没有数据库迁移。调研和接口风险见 `docs/research/antigravity-oauth-cpa-2026-09-29.md`。
+
+### 验证
+
+- 自动化测试 568/568（允许本机 OAuth 回环监听）；WinUI 自包含发布与版本门禁通过，3 条既有构建警告。安装器 `artifacts/LLMGateway-Setup-0.32.0.exe`：FileVersion `0.32.0.0`、80,357,974 字节、SHA-256 `0BAC896CE87FCD03BD5A7465495F482F991CF7F82456FE4E203CBFE43EF088D8`；仅编译未安装。真实 Google 授权、上游推理与桌面运行时尚未验收；内部接口未找到稳定公开合同。
+
 ## 0.31.1（Codex 上下文同步）
 
 ### 变更

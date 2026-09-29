@@ -90,8 +90,10 @@ public static class GatewayHost
         builder.Services.AddSingleton<IOAuthCredentialRepository, SqliteOAuthCredentialRepository>();
         builder.Services.AddSingleton<IOAuthLoginTransactionStore, InMemoryOAuthLoginTransactionStore>();
         builder.Services.AddSingleton<IOAuthCallbackListenerFactory, LoopbackOAuthCallbackListenerFactory>();
+        builder.Services.AddSingleton<AntigravityOAuthCallbackListenerFactory>();
         builder.Services.AddSingleton<IOAuthBrowserLauncher, SystemOAuthBrowserLauncher>();
         builder.Services.AddSingleton<CodexOAuthLoginService>();
+        builder.Services.AddSingleton<AntigravityOAuthLoginService>();
         builder.Services.AddSingleton<CodexOAuthBrowserLoginSessionStore>();
         builder.Services.AddSingleton<CodexOAuthDeviceCodeSessionStore>();
         builder.Services.AddHttpClient("CodexOAuthClient", static client => client.Timeout = TimeSpan.FromSeconds(30))
@@ -116,12 +118,36 @@ public static class GatewayHost
             services.GetRequiredService<ICodexConfigurationAccessor>()));
         builder.Services.AddSingleton<CodexOAuthProvider>();
         builder.Services.AddSingleton<IOAuthProvider>(static services => services.GetRequiredService<CodexOAuthProvider>());
+        builder.Services.AddSingleton(_ => AntigravityOAuthOptions.CreateDefault());
+        builder.Services.AddHttpClient("AntigravityOAuthClient", static client => client.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = true,
+                AutomaticDecompression = System.Net.DecompressionMethods.All
+            });
+        builder.Services.AddSingleton<AntigravityOAuthClient>(services => new AntigravityOAuthClient(
+            services.GetRequiredService<IHttpClientFactory>().CreateClient("AntigravityOAuthClient"),
+            services.GetRequiredService<AntigravityOAuthOptions>()));
+        builder.Services.AddSingleton<AntigravityOAuthProvider>();
+        builder.Services.AddSingleton<IOAuthProvider>(static services => services.GetRequiredService<AntigravityOAuthProvider>());
         builder.Services.AddSingleton<IOAuthTokenCoordinator, OAuthTokenCoordinator>();
         builder.Services.AddSingleton<CodexResponsesExecutor>();
         builder.Services.AddSingleton<ICodexResponsesExecutor>(static services => services.GetRequiredService<CodexResponsesExecutor>());
         builder.Services.AddSingleton<CodexAccountResolver>();
         builder.Services.AddSingleton<CodexChatCompletionsAdapter>();
         builder.Services.AddSingleton<ResponsesChatCompletionsAdapter>();
+        builder.Services.AddSingleton<AntigravityOAuthAccountResolver>();
+        builder.Services.AddHttpClient("AntigravityApi", static client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = true,
+                AutomaticDecompression = System.Net.DecompressionMethods.All
+            });
+        builder.Services.AddSingleton<AntigravityChatCompletionsAdapter>();
+        builder.Services.AddSingleton<AntigravityResponsesAdapter>();
+        builder.Services.AddSingleton<AntigravityOAuthModelTestService>();
         builder.Services.AddSingleton<CodexOAuthModelTestService>();
         builder.Services.AddSingleton<CodexOAuthQuotaEstimateService>();
         builder.Services.AddHttpClient<AntigravityOAuthProbe>(static client => client.Timeout = TimeSpan.FromSeconds(10))
@@ -229,6 +255,7 @@ public static class GatewayHost
         app.MapProviderBalanceEndpoints();
         app.MapSearchEndpoints();
         app.MapCodexOAuthEndpoints();
+        app.MapAntigravityOAuthEndpoints();
         app.MapMcpEndpoint();
         return app;
     }

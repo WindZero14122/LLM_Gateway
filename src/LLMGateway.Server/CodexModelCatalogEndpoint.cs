@@ -63,8 +63,7 @@ public static class CodexModelCatalogEndpoint
         if (exposedModel.DirectMapping is not { IsEnabled: true } mapping ||
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||
             providerModel.Capabilities.GetState(Capability.TextGeneration) == CapabilityState.Unsupported ||
-            catalog.FindProviderById(providerModel.ProviderId) is not { IsEnabled: true } provider ||
-            provider.Kind == ProviderKind.AntigravityOAuth)
+            catalog.FindProviderById(providerModel.ProviderId) is not { IsEnabled: true } provider)
         {
             return null;
         }

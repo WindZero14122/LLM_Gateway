@@ -19,6 +19,24 @@ public sealed class OAuthTokenCoordinatorTests
     }
 
     [Fact]
+    public async Task Account_metadata_is_available_to_adapters_and_preserved_during_refresh()
+    {
+        var account = Account() with
+        {
+            MetadataJson = """{"projectId":"cloud-project","accessToken":"must-not-leak"}"""
+        };
+        var repository = new FakeRepository(account, Credential(DateTimeOffset.UtcNow.AddMinutes(1)));
+        var provider = new FakeProvider();
+        var coordinator = new OAuthTokenCoordinator(repository, new PassthroughProtector(), [provider]);
+
+        var lease = await coordinator.AcquireAsync("account");
+
+        Assert.Equal("cloud-project", lease.Metadata!["projectId"]);
+        Assert.DoesNotContain("accessToken", lease.Metadata.Keys);
+        Assert.Equal("cloud-project", provider.LastRefreshContext!.Metadata!["projectId"]);
+    }
+
+    [Fact]
     public async Task Expiring_token_refreshes_and_preserves_old_refresh_token_when_omitted()
     {
         var repository = new FakeRepository(Account(), Credential(DateTimeOffset.UtcNow.AddMinutes(1)));
@@ -92,12 +110,14 @@ public sealed class OAuthTokenCoordinatorTests
         public TimeSpan Delay { get; init; }
         public OAuthTokenSet? Result { get; init; }
         public OAuthTokenException? Exception { get; init; }
+        public OAuthRefreshContext? LastRefreshContext { get; private set; }
 
         public Task<OAuthLoginStartResult> StartLoginAsync(OAuthLoginOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<OAuthLoginResult> CompleteLoginAsync(OAuthCallback callback, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public async Task<OAuthTokenSet> RefreshAsync(OAuthRefreshContext context, CancellationToken cancellationToken = default)
         {
             RefreshCount++;
+            LastRefreshContext = context;
             if (Delay > TimeSpan.Zero) await Task.Delay(Delay, cancellationToken);
             if (Exception is not null) throw Exception;
             return Result ?? new OAuthTokenSet("access-2", "refresh-2", null, "Bearer", DateTimeOffset.UtcNow.AddHours(1), null);

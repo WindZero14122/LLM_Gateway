@@ -85,7 +85,8 @@ public static class ResponsesEndpoint
         ILoggerFactory loggerFactory,
         ResponsesChatCompletionsAdapter responsesChatCompletionsAdapter,
         ICodexResponsesExecutor codexResponsesExecutor,
-        CodexAccountResolver codexAccountResolver)
+        CodexAccountResolver codexAccountResolver,
+        AntigravityResponsesAdapter antigravityResponsesAdapter)
     {
         var stopwatch = Stopwatch.StartNew();
         var startedAt = DateTimeOffset.UtcNow;
@@ -206,6 +207,12 @@ public static class ResponsesEndpoint
                     return;
                 }
             }
+            else if (provider.Kind == ProviderKind.AntigravityOAuth)
+            {
+                // The Antigravity account is resolved by its adapter. The stable
+                // provider ID still partitions stored replay history correctly.
+                oauthAccountId = provider.Id;
+            }
             else
             {
                 apiKey = runtime.GetProviderApiKey(provider.Id);
@@ -303,6 +310,19 @@ public static class ResponsesEndpoint
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
                 await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, requestWasStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture, providerModel.UseFastMode).ConfigureAwait(false);
+            }
+            else if (provider.Kind == ProviderKind.AntigravityOAuth)
+            {
+                var adapted = await antigravityResponsesAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    isCompactionTurn ? upstreamJson : preparedJson,
+                    modelId,
+                    providerModel.ModelId,
+                    requestWasStreaming,
+                    upstreamCancellationToken).ConfigureAwait(false);
+                usageCapture.Tokens = adapted.Tokens;
+                usageCapture.ResponsePayload = adapted.Body;
             }
             else if (upstreamProtocol == UpstreamProtocol.ChatCompletions)
             {
@@ -442,6 +462,17 @@ public static class ResponsesEndpoint
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                    exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
+            }
+        }
+        catch (AntigravityProtocolException exception)
+        {
+            RestoreCompactionBuffer();
+            if (!context.Response.HasStarted)
+            {
+                var isClientError = exception.Code == "invalid_request_error";
+                await WriteErrorAsync(context,
+                    isClientError ? StatusCodes.Status400BadRequest : StatusCodes.Status502BadGateway,
                     exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
             }
         }
