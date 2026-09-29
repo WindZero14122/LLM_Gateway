@@ -6,7 +6,7 @@ namespace LLMGateway.Tests;
 public sealed class AntigravityProtocolAdapterTests
 {
     [Fact]
-    public void Chat_request_maps_roles_text_image_generation_and_stream_options()
+    public void Chat_request_maps_roles_text_image_and_generation_without_transport_stream_field()
     {
         const string input = """
             {
@@ -35,10 +35,11 @@ public sealed class AntigravityProtocolAdapterTests
         Assert.Equal("request-123", root.GetProperty("requestId").GetString());
         Assert.Equal("agent", root.GetProperty("requestType").GetString());
         Assert.Equal("cloud-project", root.GetProperty("project").GetString());
-        Assert.True(root.GetProperty("stream").GetBoolean());
+        Assert.False(root.TryGetProperty("stream", out _));
 
         var request = root.GetProperty("request");
         Assert.StartsWith("-", request.GetProperty("sessionId").GetString());
+        Assert.Equal("user", request.GetProperty("systemInstruction").GetProperty("role").GetString());
         Assert.Equal("System rule", request.GetProperty("systemInstruction").GetProperty("parts")[0].GetProperty("text").GetString());
         Assert.Equal("Developer rule", request.GetProperty("systemInstruction").GetProperty("parts")[1].GetProperty("text").GetString());
         Assert.Equal("user", request.GetProperty("contents")[0].GetProperty("role").GetString());
@@ -49,6 +50,19 @@ public sealed class AntigravityProtocolAdapterTests
         Assert.Equal(0.8, request.GetProperty("generationConfig").GetProperty("topP").GetDouble());
         Assert.Equal(120, request.GetProperty("generationConfig").GetProperty("maxOutputTokens").GetInt32());
         Assert.Equal("END", request.GetProperty("generationConfig").GetProperty("stopSequences")[0].GetString());
+    }
+
+    [Fact]
+    public void Claude_request_uses_validated_function_mode()
+    {
+        const string input = """
+            {"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"tool_choice":"required"}
+            """;
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "project"));
+        var root = document.RootElement;
+        Assert.False(root.TryGetProperty("stream", out _));
+        Assert.Equal("VALIDATED", root.GetProperty("request").GetProperty("toolConfig")
+            .GetProperty("functionCallingConfig").GetProperty("mode").GetString());
     }
 
     [Fact]

@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.32.0，源码主线）
+## 当前状态（v0.32.1，源码主线）
+
+- v0.32.1 修正 Antigravity 普通账号推理域名、上游请求体与 Claude SSE 调用方式；测试摘要增加安全的上游状态码。无数据库迁移；真实账号端到端未验收。交付状态见 `HANDOFF.md`。
+
+## 历史状态（v0.32.0，源码主线）
 
 - v0.32.0 新增 Antigravity OAuth 内置供应商、Google PKCE 登录和 Cloud Code Assist 专用协议适配，复用 GPT OAuth 前端规范；无数据库迁移。上游为未找到稳定公开合同的内部端点，真实账号端到端未验收。自动化测试 568/568；发布与同步状态见 `HANDOFF.md`。
 

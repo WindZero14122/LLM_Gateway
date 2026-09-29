@@ -2,9 +2,14 @@
 
 更新时间：2026-09-29
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.32.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.32.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.32.0 源码主线）
+## 当前交付状态（v0.32.1 源码主线）
+
+- v0.32.1 修正 Antigravity 非 Gemini 请求的协议差异：推理默认改用 CPA 的 daily 主机，删除请求体顶层 `stream`，Claude 使用 SSE 路径并将非流式结果聚合，工具模式改为 `VALIDATED`。测试失败时展示规范化上游错误状态，不泄露错误正文。无数据库迁移；调研记录见 `docs/research/antigravity-claude-cpa-2026-09-29.md`。
+- Antigravity 定向测试 24/24、全量测试 572/572；WinUI 自包含发布与版本门禁通过，3 条既有构建警告。安装器 `artifacts\LLMGateway-Setup-0.32.1.exe`：FileVersion `0.32.1.0`、80,361,836 字节、SHA-256 `5E7D4EC4B132EAEDD8BCE31B0A08D8FD0C10DA5503729E50CFCE83F019C25823`，只编译未安装。当前运行实例 `GET /` 仍为 0.32.0；真实 Google 账号端到端尚未验收，Gemini 地区限制不在本次修复范围。
+
+## 历史交付状态（v0.32.0 源码主线）
 
 - v0.32.0 新增 Antigravity OAuth 内置供应商：浏览器 PKCE 登录、Google token 刷新、Cloud Code Assist 项目/模型发现，Chat/Responses 请求与流式/工具/图片转换，并复用 GPT OAuth 前端交互。不可删除；首次登录前提示项目初始化与内部接口风险。无数据库迁移；实现参考与验证边界见 `docs/research/antigravity-oauth-cpa-2026-09-29.md`。
 - 自动化测试 568/568（包含本机 OAuth 回环监听）；WinUI 自包含发布与版本门禁通过，3 条既有构建警告。安装器 `artifacts\LLMGateway-Setup-0.32.0.exe`：FileVersion `0.32.0.0`、80,357,974 字节、SHA-256 `0BAC896CE87FCD03BD5A7465495F482F991CF7F82456FE4E203CBFE43EF088D8`，只编译未安装。尚未使用真实 Google 账号授权或发起上游推理，也未启动新版本做桌面 UI 验收。此功能依赖未找到稳定公开合同的 Cloud Code Assist 内部端点，应视为实验性适配。

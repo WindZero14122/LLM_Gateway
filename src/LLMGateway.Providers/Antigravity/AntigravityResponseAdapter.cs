@@ -8,6 +8,71 @@ public static class AntigravityResponseAdapter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    /// <summary>Combines Claude's upstream SSE-only response into one Chat Completions result.</summary>
+    public static string AntigravitySseEventsToChatCompletions(IEnumerable<string> events, string model)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        var parts = new JsonArray();
+        JsonNode? usage = null;
+        string? responseId = null;
+        string? finishReason = null;
+        foreach (var data in events)
+        {
+            if (string.Equals(data.Trim(), "[DONE]", StringComparison.Ordinal)) break;
+            using var document = ParseObject(data, "The Antigravity stream event must be a JSON object.");
+            var root = document.RootElement;
+            if (root.TryGetProperty("error", out _))
+            {
+                throw InvalidPayload("The Antigravity stream returned an upstream error.");
+            }
+
+            var payload = ResponsePayload(root);
+            responseId ??= ReadString(payload, "responseId") ?? ReadString(root, "responseId");
+            if (payload.TryGetProperty("usageMetadata", out var eventUsage) && eventUsage.ValueKind == JsonValueKind.Object)
+            {
+                usage = JsonNode.Parse(eventUsage.GetRawText());
+            }
+
+            var candidate = FirstCandidate(payload);
+            finishReason = ReadString(candidate, "finishReason") ?? finishReason;
+            if (candidate.ValueKind != JsonValueKind.Object ||
+                !candidate.TryGetProperty("content", out var content) ||
+                !content.TryGetProperty("parts", out var eventParts) || eventParts.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var part in eventParts.EnumerateArray())
+            {
+                if (part.ValueKind != JsonValueKind.Object ||
+                    (part.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True))
+                {
+                    continue;
+                }
+                parts.Add(JsonNode.Parse(part.GetRawText()));
+            }
+        }
+
+        if (parts.Count == 0)
+        {
+            throw InvalidPayload("The Antigravity stream completed without a text or tool response.");
+        }
+
+        var candidateResult = new JsonObject
+        {
+            ["content"] = new JsonObject { ["role"] = "model", ["parts"] = parts },
+            ["finishReason"] = finishReason ?? "STOP"
+        };
+        var response = new JsonObject
+        {
+            ["responseId"] = responseId ?? "chatcmpl-antigravity",
+            ["candidates"] = new JsonArray(candidateResult)
+        };
+        if (usage is not null) response["usageMetadata"] = usage;
+        return AntigravityResponseToChatCompletions(response.ToJsonString(JsonOptions), model);
+    }
+
     public static string AntigravityResponseToChatCompletions(string rawJson, string model)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
@@ -39,7 +104,12 @@ public static class AntigravityResponseAdapter
             var index = 0;
             foreach (var part in parts.EnumerateArray())
             {
-                if (part.ValueKind != JsonValueKind.Object) { index++; continue; }
+                if (part.ValueKind != JsonValueKind.Object ||
+                    (part.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True))
+                {
+                    index++;
+                    continue;
+                }
                 if (part.TryGetProperty("text", out var textPart) && textPart.ValueKind == JsonValueKind.String)
                 {
                     text.Append(textPart.GetString());
@@ -114,7 +184,12 @@ public static class AntigravityResponseAdapter
             var partIndex = 0;
             foreach (var part in parts.EnumerateArray())
             {
-                if (part.ValueKind != JsonValueKind.Object) { partIndex++; continue; }
+                if (part.ValueKind != JsonValueKind.Object ||
+                    (part.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True))
+                {
+                    partIndex++;
+                    continue;
+                }
                 if (part.TryGetProperty("text", out var textPart) && textPart.ValueKind == JsonValueKind.String)
                 {
                     text.Append(textPart.GetString());

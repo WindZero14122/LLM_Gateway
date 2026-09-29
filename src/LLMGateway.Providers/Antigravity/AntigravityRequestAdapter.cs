@@ -82,7 +82,7 @@ public static class AntigravityRequestAdapter
         var request = new JsonObject { ["contents"] = contents };
         if (systemParts.Count > 0)
         {
-            request["systemInstruction"] = new JsonObject { ["parts"] = systemParts };
+            request["systemInstruction"] = new JsonObject { ["role"] = "user", ["parts"] = systemParts };
         }
 
         var generationConfig = new JsonObject();
@@ -128,6 +128,16 @@ public static class AntigravityRequestAdapter
             request["tools"] = ConvertTools(tools);
         }
 
+        // CPA's Antigravity executor sends Claude through VALIDATED tool mode,
+        // including requests without declared tools. The regular Gemini modes
+        // are rejected by Claude-backed models on this endpoint.
+        if (model.Contains("claude", StringComparison.OrdinalIgnoreCase))
+        {
+            request["toolConfig"] ??= new JsonObject();
+            ((JsonObject)request["toolConfig"]!)["functionCallingConfig"] ??= new JsonObject();
+            ((JsonObject)((JsonObject)request["toolConfig"]!)["functionCallingConfig"]!)["mode"] = "VALIDATED";
+        }
+
         var isImageGeneration = model.Contains("image", StringComparison.OrdinalIgnoreCase);
         var envelope = new JsonObject
         {
@@ -136,8 +146,7 @@ public static class AntigravityRequestAdapter
             ["requestId"] = string.IsNullOrWhiteSpace(requestId) ? "agent-" + Guid.NewGuid().ToString("D") : requestId,
             ["requestType"] = isImageGeneration ? "image_gen" : "agent",
             ["project"] = project,
-            ["request"] = request,
-            ["stream"] = ReadBoolean(root, "stream")
+            ["request"] = request
         };
         request["sessionId"] = ResolveSessionId(root, messages);
         return envelope.ToJsonString(JsonOptions);
@@ -424,9 +433,6 @@ public static class AntigravityRequestAdapter
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
-
-    private static bool ReadBoolean(JsonElement element, string property)
-        => element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.True;
 
     private static void Copy(JsonElement source, JsonObject target, string sourceName, string targetName)
     {

@@ -90,7 +90,7 @@ public sealed class AntigravityOAuthModelTestService(
             var response = await ExecuteAsync(provider, model, body, stream, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                return ModelTestResult.Inconclusive(key, $"Antigravity 请求未完成（HTTP {response.StatusCode}）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                return ModelTestResult.Inconclusive(key, DescribeUpstreamFailure("Antigravity 请求未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
             var output = stream ? ExtractStreamedText(response.Body) : ExtractMessageText(response.Body);
@@ -147,7 +147,7 @@ public sealed class AntigravityOAuthModelTestService(
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling,
-                    $"Antigravity 工具探针未完成（HTTP {response.StatusCode}）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    DescribeUpstreamFailure("Antigravity 工具探针未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
             return ContainsToolCall(response.Body, "lookup_test_value")
@@ -196,7 +196,7 @@ public sealed class AntigravityOAuthModelTestService(
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
-                    $"Antigravity 视觉探针未完成（HTTP {response.StatusCode}）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    DescribeUpstreamFailure("Antigravity 视觉探针未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
             var answer = ExtractMessageText(response.Body) ?? string.Empty;
@@ -253,6 +253,34 @@ public sealed class AntigravityOAuthModelTestService(
         return message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String
             ? content.GetString()
             : null;
+    }
+
+    private static string DescribeUpstreamFailure(string prefix, AntigravityChatCompletionResult response)
+    {
+        var status = string.Empty;
+        if (!string.IsNullOrWhiteSpace(response.Body))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(response.Body);
+                if (document.RootElement.TryGetProperty("error", out var error) &&
+                    error.ValueKind == JsonValueKind.Object &&
+                    error.TryGetProperty("status", out var value) && value.ValueKind == JsonValueKind.String)
+                {
+                    var candidate = value.GetString();
+                    if (candidate is { Length: > 0 and <= 80 } &&
+                        candidate.All(static c => c is >= 'A' and <= 'Z' or >= '0' and <= '9' or '_'))
+                    {
+                        status = $" · {candidate}";
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Untrusted upstream text is never shown verbatim in test details.
+            }
+        }
+        return $"{prefix}（HTTP {response.StatusCode}{status}）。";
     }
 
     private static bool ContainsToolCall(string? body, string name)

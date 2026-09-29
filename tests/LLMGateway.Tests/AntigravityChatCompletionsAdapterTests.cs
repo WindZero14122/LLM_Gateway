@@ -45,7 +45,7 @@ public sealed class AntigravityChatCompletionsAdapterTests
         Assert.Equal(2, result.Tokens.OutputTokens);
         Assert.Equal("Bearer access-token", sentAuthorization);
         Assert.Equal("antigravity/hub/2.9.1 darwin/arm64", sentUserAgent);
-        Assert.Equal("https://cloudcode-pa.googleapis.com/v1internal:generateContent", sentUri!.AbsoluteUri);
+        Assert.Equal("https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent", sentUri!.AbsoluteUri);
         using var upstream = JsonDocument.Parse(sentBody!);
         Assert.Equal("gateway-project", upstream.RootElement.GetProperty("project").GetString());
         Assert.Equal("gemini-3-pro", upstream.RootElement.GetProperty("model").GetString());
@@ -53,7 +53,50 @@ public sealed class AntigravityChatCompletionsAdapterTests
         Assert.Equal("agent", upstream.RootElement.GetProperty("requestType").GetString());
         Assert.StartsWith("agent-", upstream.RootElement.GetProperty("requestId").GetString());
         Assert.StartsWith("-", upstream.RootElement.GetProperty("request").GetProperty("sessionId").GetString());
+        Assert.False(upstream.RootElement.TryGetProperty("stream", out _));
         Assert.Contains("hello", await ReadResponseAsync(context));
+    }
+
+    [Fact]
+    public async Task ClaudeNonStreamingModelTest_UsesDailySseAndCombinesTextToolAndVisionResults()
+    {
+        var call = 0;
+        var handler = new Handler(request =>
+        {
+            Assert.Equal("https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse",
+                request.RequestUri!.AbsoluteUri);
+            var envelope = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            using var document = JsonDocument.Parse(envelope);
+            Assert.False(document.RootElement.TryGetProperty("stream", out _));
+            Assert.Equal("VALIDATED", document.RootElement.GetProperty("request").GetProperty("toolConfig")
+                .GetProperty("functionCallingConfig").GetProperty("mode").GetString());
+            call++;
+            var firstEvent = call switch
+            {
+                1 => """{"response":{"candidates":[{"content":{"parts":[{"text":"1"}]}}]}}""",
+                2 => """{"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup_test_value","args":{"code":"42"}}}]}}]}}""",
+                _ => """{"response":{"candidates":[{"content":{"parts":[{"text":"BLUE_CIRCLE_RED_TRIANGLE"}]}}]}}"""
+            };
+            var secondEvent = call == 1
+                ? """{"response":{"candidates":[{"content":{"parts":[{"text":"2"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}}}"""
+                : """{"response":{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}}}""";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($"data: {firstEvent}\n\ndata: {secondEvent}\n\n", Encoding.UTF8, "text/event-stream")
+            };
+        });
+        var service = new AntigravityOAuthModelTestService(
+            CreateAdapter(handler, new FakeTokenCoordinator()), new LLMGateway.Server.Testing.TestConcurrencyGate());
+        var provider = CreateProvider();
+        var model = new ProviderModel("model", provider.Id, "claude-sonnet-4-6");
+
+        var results = await service.RunAsync(provider, model,
+            [TestCapabilityKeys.Text, TestCapabilityKeys.ToolCalling, TestCapabilityKeys.Vision]);
+
+        Assert.Equal(3, call);
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Text].Status);
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
     }
 
     [Fact]
@@ -169,6 +212,53 @@ public sealed class AntigravityChatCompletionsAdapterTests
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
         Assert.Equal(3, call);
+    }
+
+    [Fact]
+    public async Task ModelTestService_ReportsUpstreamStatusWithoutExposingMessage()
+    {
+        var handler = new Handler(_ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("""{"error":{"status":"INVALID_ARGUMENT","message":"private account detail"}}""")
+        });
+        var provider = CreateProvider();
+        var service = new AntigravityOAuthModelTestService(
+            CreateAdapter(handler, new FakeTokenCoordinator()), new LLMGateway.Server.Testing.TestConcurrencyGate());
+
+        var results = await service.RunAsync(provider, new ProviderModel("model", provider.Id, "claude-sonnet-4-6"),
+            [TestCapabilityKeys.Text]);
+
+        Assert.Equal(TestStatus.Inconclusive, results[TestCapabilityKeys.Text].Status);
+        Assert.Contains("HTTP 400 · INVALID_ARGUMENT", results[TestCapabilityKeys.Text].Detail);
+        Assert.DoesNotContain("private account detail", results[TestCapabilityKeys.Text].Detail);
+    }
+
+    [Fact]
+    public async Task ResponsesAdapter_ConvertsClaudeNonStreamingSseToResponsesJson()
+    {
+        var handler = new Handler(request =>
+        {
+            Assert.Equal("https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse",
+                request.RequestUri!.AbsoluteUri);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}}\n\n" +
+                    "data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":1,\"totalTokenCount\":3}}}\n\n",
+                    Encoding.UTF8, "text/event-stream")
+            };
+        });
+        var adapter = new AntigravityResponsesAdapter(CreateAdapter(handler, new FakeTokenCoordinator()));
+        var context = CreateContext();
+
+        var result = await adapter.ExecuteAsync(context, CreateProvider(),
+            """{"model":"public-model","input":"hi","stream":false}""",
+            "public-model", "claude-sonnet-4-6", streaming: false);
+
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal("application/json", context.Response.ContentType);
+        Assert.Contains("hello", await ReadResponseAsync(context));
+        Assert.Equal(2, result.Tokens.InputTokens);
     }
 
     [Fact]

@@ -34,8 +34,10 @@ public sealed class AntigravityChatCompletionsAdapter(
     IOAuthTokenCoordinator tokenCoordinator,
     AntigravityOAuthOptions oauthOptions)
 {
-    private const string GenerateContentEndpoint = "https://cloudcode-pa.googleapis.com/v1internal:generateContent";
-    private const string StreamGenerateContentEndpoint = "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+    // CPA routes consumer-account inference to daily; cloudcode-pa is used for
+    // account/project discovery and is not the default inference endpoint.
+    private const string GenerateContentEndpoint = "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent";
+    private const string StreamGenerateContentEndpoint = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
 
     private readonly IHttpClientFactory _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
     private readonly AntigravityOAuthAccountResolver _accountResolver = accountResolver ?? throw new ArgumentNullException(nameof(accountResolver));
@@ -68,7 +70,10 @@ public sealed class AntigravityChatCompletionsAdapter(
             throw new OAuthTokenException("oauth_project_missing", "The Antigravity account is missing its Cloud Code Assist project ID; sign in again.");
         }
 
-        using var response = await SendAsync(lease, projectId, rawJson, upstreamModelId, streaming, cancellationToken).ConfigureAwait(false);
+        // Claude-backed Antigravity models use the SSE endpoint even when the
+        // downstream caller asks for a non-streaming Chat/Responses result.
+        var claudeModel = upstreamModelId.Contains("claude", StringComparison.OrdinalIgnoreCase);
+        using var response = await SendAsync(lease, projectId, rawJson, upstreamModelId, streaming || claudeModel, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             context.Response.StatusCode = (int)response.StatusCode;
@@ -80,7 +85,9 @@ public sealed class AntigravityChatCompletionsAdapter(
 
         return streaming
             ? await ForwardStreamingAsync(context, response, upstreamModelId, cancellationToken, streamBridge).ConfigureAwait(false)
-            : await ForwardJsonAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false);
+            : claudeModel
+                ? await ForwardClaudeNonStreamingAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false)
+                : await ForwardJsonAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<HttpResponseMessage> SendAsync(
@@ -150,6 +157,52 @@ public sealed class AntigravityChatCompletionsAdapter(
             OpenAiUsageParser.Parse(converted),
             null,
             converted);
+    }
+
+    private static async Task<AntigravityChatCompletionResult> ForwardClaudeNonStreamingAsync(
+        HttpContext context,
+        HttpResponseMessage response,
+        string model,
+        CancellationToken cancellationToken)
+    {
+        var events = new List<string>();
+        var stopwatch = Stopwatch.StartNew();
+        long? ttft = null;
+        await using var upstream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using var limited = UpstreamResponseReader.Limit(upstream);
+        await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(limited, cancellationToken).ConfigureAwait(false))
+        {
+            if (upstreamEvent.IsDone) break;
+            events.Add(upstreamEvent.Data);
+            if (ttft is null)
+            {
+                try
+                {
+                    var chunk = AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(upstreamEvent.Data, model);
+                    if (IsMeaningfulChunk(chunk)) ttft = stopwatch.ElapsedMilliseconds;
+                }
+                catch (AntigravityProtocolException exception)
+                {
+                    return await WriteAdapterErrorAsync(context, exception, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        string converted;
+        try
+        {
+            converted = AntigravityResponseAdapter.AntigravitySseEventsToChatCompletions(events, model);
+        }
+        catch (AntigravityProtocolException exception)
+        {
+            return await WriteAdapterErrorAsync(context, exception, cancellationToken).ConfigureAwait(false);
+        }
+
+        context.Response.StatusCode = (int)response.StatusCode;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(converted, cancellationToken).ConfigureAwait(false);
+        return new AntigravityChatCompletionResult((int)response.StatusCode, true,
+            OpenAiUsageParser.Parse(converted), ttft, converted);
     }
 
     private static async Task<AntigravityChatCompletionResult> ForwardStreamingAsync(

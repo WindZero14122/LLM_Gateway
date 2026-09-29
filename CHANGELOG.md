@@ -2,6 +2,17 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.32.1（Antigravity 非 Gemini 调用修复）
+
+### 变更
+
+- 对齐 CPA 的 Antigravity 请求：普通账号推理使用 `daily-cloudcode-pa`，移除上游请求体多余的顶层 `stream` 字段；Claude 模型改用 `streamGenerateContent?alt=sse`，非流式下游调用聚合 SSE 后再返回，工具模式为 `VALIDATED`。
+- 模型测试在上游失败时只展示 HTTP 状态与规范化的错误状态码，不泄露上游原始错误正文。Gemini 的账号地区限制不在本次协议修复范围。对照依据及尚未验证的事项见 `docs/research/antigravity-claude-cpa-2026-09-29.md`。无数据库迁移。
+
+### 验证
+
+- Antigravity 定向测试 24/24、全量测试 572/572；WinUI 自包含发布与版本门禁通过，3 条既有构建警告。安装器 `artifacts/LLMGateway-Setup-0.32.1.exe`：FileVersion `0.32.1.0`、80,361,836 字节、SHA-256 `5E7D4EC4B132EAEDD8BCE31B0A08D8FD0C10DA5503729E50CFCE83F019C25823`；仅编译未安装。真实 Google 账号及地区限制下的调用仍需运行时验收。
+
 ## 0.32.0（Antigravity OAuth 适配）
 
 ### 变更
