@@ -5331,7 +5331,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                         : null
             };
             await _repository.UpsertProviderModelAsync(updated);
-            await AfterSaveAsync();
+            await ReloadAsync();
+            var gatewayReloadToken = RequestGatewayReload();
+            await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
         }
         catch (Exception exception)
         {
@@ -7838,17 +7840,20 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         RequestGatewayReload();
     }
 
-    private void RequestGatewayReload()
+    private string? RequestGatewayReload()
     {
         // 通知运行中的网关热重载（同进程信号文件机制）。
         try
         {
             var dataDirectories = _dataDirectories;
-            File.WriteAllText(dataDirectories.GetFilePath("reload.requested"), DateTimeOffset.UtcNow.ToString("O"));
+            var token = DateTimeOffset.UtcNow.ToString("O");
+            File.WriteAllText(dataDirectories.GetFilePath("reload.requested"), token);
+            return token;
         }
         catch
         {
             // 信号失败不阻塞保存；下次启动会重新加载。
+            return null;
         }
     }
 

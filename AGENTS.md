@@ -15,7 +15,12 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.31.0，源码主线）
+## 当前状态（v0.31.1，源码主线）
+
+- v0.31.1：编辑模型保存后，若 Codex 集成有效且网关运行，等待热重载完成后自动刷新 Codex 静态模型目录，确保上下文窗口及能力声明与编辑页一致；失败时保留既有目录并提示手动刷新。首页移除开关上方“网关服务”文字。无数据库迁移。
+- 全量测试 549/549；WinUI Release 构建 0 错误、3 条既有警告。安装器与远端交付状态见 `HANDOFF.md`。
+
+## 历史状态（v0.31.0，源码主线）
 
 - v0.31.0 调整首页服务控制与 24 小时总 Token 卡片；模型编辑页移除 none/minimal 思考挡位并改为三列，新增可持久化上下文档位并同步至 Codex 目录。SQLite migration `202609290019_ProviderModelContextWindow`；旧模型默认 256k。
 - Codex 目录/合并器、SQLite 迁移及上下文档位定向测试 27/27；全量测试 549/549；WinUI Release 构建 0 错误、3 条警告，自包含发布与版本门禁通过。安装器 `artifacts\LLMGateway-Setup-0.31.0.exe`（80,242,814 字节，SHA-256 `803851C8A9D42F93C91ADD65021874919ED60135E15EB39FFEDDDBEB5CEA98AB`）仅编译、未安装；未做桌面运行时验收。

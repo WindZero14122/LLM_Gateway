@@ -75,16 +75,13 @@
                                         </Button>
                                     </Grid>
                                 </Border>
-                                <StackPanel Spacing="4" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                    <TextBlock Text="网关服务" Style="{ThemeResource BodyStrongTextBlockStyle}" HorizontalAlignment="Center" />
-                                    <Button x:Name="GatewayStartStopButton"
-                                            Click="GatewayStartStopButton_Click"
-                                            Style="{StaticResource AccentButtonStyle}"
-                                            Width="56" Height="56" MinWidth="56" Padding="0"
-                                            AutomationProperties.Name="启动网关服务">
-                                        <SymbolIcon Symbol="Play" />
-                                    </Button>
-                                </StackPanel>
+                                <Button x:Name="GatewayStartStopButton"
+                                        Click="GatewayStartStopButton_Click"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Width="56" Height="56" MinWidth="56" Padding="0"
+                                        AutomationProperties.Name="启动网关服务">
+                                    <SymbolIcon Symbol="Play" />
+                                </Button>
                             </StackPanel>
                         </Grid>
                         <InfoBar x:Name="GatewayInfoBar"

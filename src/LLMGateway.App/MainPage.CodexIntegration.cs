@@ -27,7 +27,7 @@ public sealed partial class MainPage
         CodexIntegrationStatusText.Text = status.ConfigStatus switch
         {
             CodexUserConfigStatus.Invalid => "检测到网关管理区外的配置修改或冲突。为保护现有内容，连接/恢复操作已禁用；请先人工校准 config.toml。",
-            CodexUserConfigStatus.Applied when status.SupportFilesPresent => "已连接 Codex。单一 Gateway provider 保持不变，模型选择决定网关上游；模型或 Local API Key 变更后请点“刷新模型目录”。",
+            CodexUserConfigStatus.Applied when status.SupportFilesPresent => "已连接 Codex。编辑模型并保存后会自动同步上下文、思考挡位和图片声明；运行中的 Codex 需重启以读取新目录。Local API Key 变更后请手动刷新模型目录。",
             CodexUserConfigStatus.Applied => "config.toml 中仍存在网关集成，但目录、脚本或加密密钥文件缺失/已改变。为避免覆盖人工修改，当前不会刷新配置。",
             _ => "尚未连接 Codex。连接会在 Codex 配置中新增受校验的管理区，并先备份原配置。"
         };
@@ -41,6 +41,61 @@ public sealed partial class MainPage
     private async void CodexIntegrationRefreshButton_Click(object sender, RoutedEventArgs e)
     {
         await SynchronizeCodexIntegrationAsync(applyConfiguration: false);
+    }
+
+    private async Task RefreshCodexCatalogAfterModelSaveAsync(string? gatewayReloadToken)
+    {
+        var status = _codexIntegrationManager.GetStatus();
+        if (!status.IsApplied || !status.SupportFilesPresent)
+        {
+            return;
+        }
+
+        var app = (App)Application.Current;
+        if (!app.GatewayRunning)
+        {
+            CodexIntegrationStatusText.Text = "模型设置已保存；Gateway 当前未运行，启动后请刷新 Codex 模型目录。";
+            return;
+        }
+
+        if (gatewayReloadToken is null || !await WaitForGatewayReloadAsync())
+        {
+            CodexIntegrationStatusText.Text = "模型设置已保存，但 Gateway 尚未完成热重载；请稍后手动刷新 Codex 模型目录。";
+            return;
+        }
+
+        if (_snapshot?.LocalApiKeys.Any(static key =>
+                key.Enabled && WindowsDpapiSecretProtector.IsProtectedEnvelope(key.ProtectedRawKey)) != true)
+        {
+            CodexIntegrationStatusText.Text = "模型设置已保存；没有可用于目录同步的已启用 Local API Key，请检查密钥后刷新 Codex 模型目录。";
+            return;
+        }
+
+        await SynchronizeCodexIntegrationAsync(applyConfiguration: false);
+    }
+
+    private async Task<bool> WaitForGatewayReloadAsync()
+    {
+        var signalPath = _dataDirectories.GetFilePath("reload.requested");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        while (!timeout.IsCancellationRequested)
+        {
+            if (!File.Exists(signalPath))
+            {
+                return true;
+            }
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        return !File.Exists(signalPath);
     }
 
     private async void CodexIntegrationRestoreButton_Click(object sender, RoutedEventArgs e)

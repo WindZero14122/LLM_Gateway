@@ -2,9 +2,14 @@
 
 更新时间：2026-09-29
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.31.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.31.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.31.0 源码主线）
+## 当前交付状态（v0.31.1 源码主线）
+
+- v0.31.1 修复已连接 Codex 后模型上下文目录滞后：编辑模型保存后等待 Gateway 热重载完成，再自动同步静态 Codex 模型目录；运行中的 Codex 仍需重启才能读入新目录。热重载/目录同步失败时保留现有 Codex 目录，集成页可手动刷新。首页删除播放/停止按钮上方的“网关服务”文字。无数据库迁移。
+- 全量测试 549/549；WinUI Release 构建 0 错误、3 条既有警告。安装器 `artifacts\LLMGateway-Setup-0.31.1.exe`：FileVersion `0.31.1.0`、80,225,536 字节、SHA-256 `4884FA3A72DF8CF42EDDF369E379DA4B3B753722E364C357A9CD94C4493A8936`，仅编译未安装。未启动应用或做桌面运行时验收。
+
+## 历史交付状态（v0.31.0 源码主线）
 
 - v0.31.0 更新首页网关服务按钮与最近 24 小时统计；模型编辑页移除 none/minimal 思考挡位，改为五挡每行三列；新增上下文档位与 256k 默认值，通过 SQLite 迁移保存，并同步声明到 Codex 目录。此项只声明客户端上下文窗口，不限制上游请求。迁移 ID：`202609290019_ProviderModelContextWindow`。
 - Codex 目录/合并器、SQLite 迁移与上下文档位定向测试 27/27；全量测试 549/549；WinUI Release 构建 0 错误、3 条警告，自包含发布目录与版本门禁通过。安装器 `artifacts\LLMGateway-Setup-0.31.0.exe`：FileVersion `0.31.0.0`、80,242,814 字节、SHA-256 `803851C8A9D42F93C91ADD65021874919ED60135E15EB39FFEDDDBEB5CEA98AB`，仅编译未安装。未做桌面 UI/运行时验收。
