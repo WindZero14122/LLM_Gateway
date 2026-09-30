@@ -162,7 +162,9 @@ public sealed record OAuthCallback(
     string? Code,
     string? State,
     string? Error,
-    string? ErrorDescription);
+    string? ErrorDescription,
+    string? ClientId = null,
+    string? Scope = null);
 
 public sealed record OAuthLoginResult(
     OAuthIdentity Identity,

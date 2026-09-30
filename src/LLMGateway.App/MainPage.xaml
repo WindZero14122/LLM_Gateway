@@ -451,6 +451,7 @@
                                             <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" Margin="0,4,0,4" />
                                             <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" Margin="0,4,0,4" />
                                             <Button x:Name="ProviderOAuthManageButton" Content="账号管理" Click="ProviderOAuthManage_Click" Padding="16,8" Margin="0,4,0,4" />
+                                            <Button x:Name="ProviderOAuthCatalogButton" Content="授权模型列表" Click="ProviderOAuthCatalog_Click" Padding="12,6" Margin="0,4,0,4" Visibility="Collapsed" />
                                             <Button x:Name="QuotaOAuthRefreshButton" Content="获取余额" Click="QuotaRefresh_Click" Padding="12,6" VerticalAlignment="Center" Visibility="Collapsed" />
                                             <StackPanel x:Name="QuotaOAuthActions" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <Button x:Name="QuotaOAuthEstimateButton" Content="推算额度" Visibility="Collapsed" Click="QuotaOAuthEstimateButton_Click" Padding="12,6" />

@@ -23,6 +23,9 @@ public static class CodexOAuthEndpoints
         endpoints.MapPost("/admin/oauth/codex/browser/start", StartBrowserLoginAsync);
         endpoints.MapGet("/admin/oauth/codex/browser/{transactionId}", GetBrowserLoginStatusAsync);
         endpoints.MapDelete("/admin/oauth/codex/browser/{transactionId}", CancelBrowserLoginAsync);
+        endpoints.MapPost("/admin/oauth/codex/catalog/browser/start", StartCatalogBrowserLoginAsync);
+        endpoints.MapGet("/admin/oauth/codex/catalog/browser/{transactionId}", GetCatalogBrowserLoginStatusAsync);
+        endpoints.MapDelete("/admin/oauth/codex/catalog/browser/{transactionId}", CancelCatalogBrowserLoginAsync);
         endpoints.MapPost("/admin/oauth/codex/device/start", StartDeviceLoginAsync);
         endpoints.MapGet("/admin/oauth/codex/device/{transactionId}", GetDeviceLoginStatusAsync);
         endpoints.MapDelete("/admin/oauth/codex/device/{transactionId}", CancelDeviceLoginAsync);
@@ -50,9 +53,7 @@ public static class CodexOAuthEndpoints
         HttpContext context,
         GatewayAuthenticator authenticator,
         IStoredGatewayConfigurationRepository configuration,
-        IOAuthCredentialRepository credentials,
-        IOAuthTokenCoordinator tokenCoordinator,
-        IEnumerable<IOAuthProvider> oauthProviders,
+        CodexSiwcCatalogService catalogService,
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
@@ -79,48 +80,16 @@ public static class CodexOAuthEndpoints
                 "invalid_request"));
         }
 
-        var account = await credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
-        if (account is null || !string.Equals(account.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
-        {
-            return Results.NotFound(OpenAiApiErrorResponse.Create(
-                "The Codex OAuth account has not completed login.",
-                "oauth_account_missing",
-                "invalid_request"));
-        }
-
-        var oauthProvider = oauthProviders.FirstOrDefault(candidate => candidate.Kind == account.Kind);
-        if (oauthProvider is null)
-        {
-            return Results.BadRequest(OpenAiApiErrorResponse.Create(
-                "The Codex OAuth provider is not registered.",
-                "oauth_provider_unsupported",
-                "invalid_request"));
-        }
-
         try
         {
-            var lease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
-            var metadata = string.IsNullOrWhiteSpace(lease.ChatGptAccountId)
-                ? null
-                : new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["chatgptAccountId"] = lease.ChatGptAccountId
-                };
-            var identity = new OAuthIdentity(
-                account.SubjectId ?? account.Id,
-                account.Email,
-                account.DisplayName,
-                lease.ChatGptAccountId);
-            var discovered = await oauthProvider.DiscoverModelsAsync(
-                new OAuthAccountContext(account.Id, identity, lease.AccessToken, metadata),
-                cancellationToken).ConfigureAwait(false);
+            var discovered = await catalogService.GetModelsAsync(provider.Id, cancellationToken).ConfigureAwait(false);
             return Results.Ok(new
             {
                 models = discovered.Select(model => new
                 {
-                    id = model.UpstreamModelId,
+                    id = model.Id,
                     displayName = model.DisplayName,
-                    reasoningEfforts = model.ReasoningEfforts?.Select(static effort => effort.ToString()).ToArray()
+                    reasoningEfforts = Array.Empty<string>()
                 }).ToArray()
             });
         }
@@ -138,6 +107,124 @@ public static class CodexOAuthEndpoints
                 "oauth_models_unreachable",
                 "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
         }
+    }
+
+    private static async Task<IResult> StartCatalogBrowserLoginAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        IStoredGatewayConfigurationRepository configuration,
+        CodexSiwcCatalogService catalogService,
+        CodexOAuthBrowserLoginSessionStore sessions,
+        CancellationToken cancellationToken)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false)) return Results.Empty;
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false)) return Results.Empty;
+
+        var timeout = ParseTimeout(context.Request.Query["timeoutSeconds"]);
+        var requestedProviderId = context.Request.Query["providerId"].ToString();
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var storedProvider = snapshot.Providers.FirstOrDefault(provider =>
+            provider.Kind == ProviderKind.CodexOAuth && provider.Enabled &&
+            (string.IsNullOrWhiteSpace(requestedProviderId) ||
+             string.Equals(provider.Id, requestedProviderId, StringComparison.OrdinalIgnoreCase)));
+        if (storedProvider is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "An enabled GPT OAuth provider is not configured.",
+                "oauth_provider_missing",
+                "invalid_request"));
+        }
+
+        var provider = new Provider(
+            storedProvider.Id,
+            storedProvider.Name,
+            storedProvider.BaseUrl,
+            storedProvider.Kind,
+            storedProvider.Enabled,
+            storedProvider.TestConcurrency,
+            storedProvider.TimeoutSeconds);
+        CodexOAuthBrowserLoginSession session;
+        try
+        {
+            session = await catalogService.StartBrowserLoginAsync(provider, timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OAuthTokenException exception)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(exception.Message, exception.Code, "invalid_request"));
+        }
+        catch (HttpRequestException)
+        {
+            return Results.Json(OpenAiApiErrorResponse.Create(
+                "The OpenAI model-catalog authorization service could not be reached.",
+                "oauth_provider_unreachable",
+                "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return Results.Json(OpenAiApiErrorResponse.Create(
+                "The system browser could not be opened.",
+                "oauth_browser_unavailable",
+                "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (!sessions.TryAdd(session))
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            return Results.Conflict(OpenAiApiErrorResponse.Create(
+                "A model-catalog authorization transaction with the same ID already exists.",
+                "oauth_login_transaction_exists",
+                "invalid_request"));
+        }
+
+        var transactionId = session.Instructions.TransactionId;
+        return Results.Accepted(
+            $"/admin/oauth/codex/catalog/browser/{Uri.EscapeDataString(transactionId)}",
+            new
+            {
+                transactionId,
+                authorizationUri = session.Instructions.AuthorizationUri,
+                redirectUri = session.Instructions.RedirectUri,
+                expiresAtUtc = session.Instructions.ExpiresAtUtc,
+                status = "pending"
+            });
+    }
+
+    private static async Task<IResult> GetCatalogBrowserLoginStatusAsync(
+        string transactionId,
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        CodexOAuthBrowserLoginSessionStore sessions)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false)) return Results.Empty;
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false)) return Results.Empty;
+        if (!sessions.TryGet(transactionId, out var session) || session is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The model-catalog authorization transaction was not found.",
+                "oauth_login_transaction_missing",
+                "invalid_request"));
+        }
+        return Results.Ok(ReadStatus(session));
+    }
+
+    private static async Task<IResult> CancelCatalogBrowserLoginAsync(
+        string transactionId,
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        CodexOAuthBrowserLoginSessionStore sessions)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false)) return Results.Empty;
+        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false)) return Results.Empty;
+        if (!sessions.TryRemove(transactionId, out var session) || session is null)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The model-catalog authorization transaction was not found.",
+                "oauth_login_transaction_missing",
+                "invalid_request"));
+        }
+        session.Cancel();
+        await session.DisposeAsync().ConfigureAwait(false);
+        return Results.NoContent();
     }
 
     private static async Task<IResult> GetUsageAsync(

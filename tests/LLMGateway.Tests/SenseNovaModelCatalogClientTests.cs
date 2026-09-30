@@ -47,8 +47,7 @@ public sealed class SenseNovaModelCatalogClientTests
             return requestCount switch
             {
                 1 when request.RequestUri?.AbsoluteUri == "https://token.sensenova.cn/v1/models" => new HttpResponseMessage(preferredStatusCode),
-                2 when request.RequestUri?.AbsoluteUri == "https://api.sensenova.cn/v1/llm/models" =>
-                    Respond(HttpStatusCode.OK, """{"data":[{"id":"chat-model","permission":[{"allow_chat":true}]},{"id":"embedding-model","permission":[{"allow_chat":false}]},{"id":"legacy-model"}],"object":"LIST"}"""),
+                2 when request.RequestUri?.AbsoluteUri == "https://api.sensenova.cn/v1/llm/models" => RespondToFallback(request),
                 _ => throw new Xunit.Sdk.XunitException("Unexpected extra model-catalog request.")
             };
         });
@@ -59,6 +58,12 @@ public sealed class SenseNovaModelCatalogClientTests
 
         Assert.Equal(2, requestCount);
         Assert.Equal(["chat-model", "legacy-model"], modelIds);
+
+        static HttpResponseMessage RespondToFallback(HttpRequestMessage request)
+        {
+            Assert.Equal("application/json", request.Content?.Headers.ContentType?.MediaType);
+            return Respond(HttpStatusCode.OK, """{"data":[{"id":"chat-model","permission":[{"allow_chat":true}]},{"id":"embedding-model","permission":[{"allow_chat":false}]},{"id":"legacy-model"}],"object":"LIST"}""");
+        }
     }
 
     [Fact]
@@ -84,10 +89,18 @@ public sealed class SenseNovaModelCatalogClientTests
     public async Task FetchModelIdsAsync_ReportsBothStatusCodesWhenOfficialFallbackFails()
     {
         var requestCount = 0;
-        var handler = new Handler(_ => new HttpResponseMessage(
-            Interlocked.Increment(ref requestCount) == 1 ? HttpStatusCode.Forbidden : HttpStatusCode.Unauthorized)
+        var handler = new Handler(request =>
         {
-            Content = new StringContent("must not be included in the exception")
+            var responseNumber = Interlocked.Increment(ref requestCount);
+            if (responseNumber == 1)
+            {
+                return Respond(HttpStatusCode.Forbidden,
+                    """{"error":{"code":"access_denied","message":"Rejected key sensenova-test-token; Authorization: Bearer primary-secret-token"},"request_id":"private-request-id","debug":"private-debug-data"}""");
+            }
+
+            Assert.Equal("application/json", request.Content?.Headers.ContentType?.MediaType);
+            return Respond(HttpStatusCode.Unauthorized,
+                """{"code":"invalid_token","message":"Fallback rejected Bearer fallback-secret-token","private":"must not be included"}""");
         });
         using var httpClient = new HttpClient(handler);
         var sut = new SenseNovaModelCatalogClient(httpClient);
@@ -98,6 +111,15 @@ public sealed class SenseNovaModelCatalogClientTests
         Assert.Equal(2, requestCount);
         Assert.Contains("HTTP 403", exception.Message);
         Assert.Contains("HTTP 401", exception.Message);
+        Assert.Contains("code=access_denied", exception.Message);
+        Assert.Contains("Rejected key [REDACTED]", exception.Message);
+        Assert.Contains("Bearer [REDACTED]", exception.Message);
+        Assert.Contains("code=invalid_token", exception.Message);
+        Assert.DoesNotContain("sensenova-test-token", exception.Message);
+        Assert.DoesNotContain("primary-secret-token", exception.Message);
+        Assert.DoesNotContain("fallback-secret-token", exception.Message);
+        Assert.DoesNotContain("private-request-id", exception.Message);
+        Assert.DoesNotContain("private-debug-data", exception.Message);
         Assert.DoesNotContain("must not be included", exception.Message);
     }
 
@@ -116,6 +138,30 @@ public sealed class SenseNovaModelCatalogClientTests
 
         Assert.Contains("HTTP 401", exception.Message);
         Assert.DoesNotContain("private upstream diagnostic", exception.Message);
+    }
+
+    [Fact]
+    public async Task FetchModelIdsAsync_PreservesSafeAuthMessageAndTruncatesIt()
+    {
+        var longMessage = "Permission denied for Bearer upstream-secret-token. " + new string('x', 400);
+        var handler = new Handler(_ => Respond(HttpStatusCode.Unauthorized,
+            System.Text.Json.JsonSerializer.Serialize(new
+            {
+                error = new { message = longMessage },
+                diagnostic = "not allowlisted"
+            })));
+        using var httpClient = new HttpClient(handler);
+        var sut = new SenseNovaModelCatalogClient(httpClient);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => sut.FetchModelIdsAsync("https://custom.example/v1", "sensenova-test-token"));
+
+        Assert.Contains("HTTP 401", exception.Message);
+        Assert.Contains("Permission denied for Bearer [REDACTED]", exception.Message);
+        Assert.DoesNotContain("upstream-secret-token", exception.Message);
+        Assert.DoesNotContain("not allowlisted", exception.Message);
+        Assert.DoesNotContain(new string('x', 300), exception.Message);
+        Assert.EndsWith("…）。请检查 Base URL 和已保存的商汤 API Key。", exception.Message);
     }
 
     private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> callback) : HttpMessageHandler

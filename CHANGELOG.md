@@ -2,6 +2,19 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.34.0（OpenAI 模型目录独立授权与商汤目录诊断）
+
+### 变更
+
+- GPT OAuth 模型目录改为使用独立 SIWC 授权：新增“授权模型列表”浏览器流程，保存独立加密的账号目录凭据，验证动态注册 client ID、PKCE/state/nonce 与 OIDC ID token；校验授权账号与 GPT OAuth 当前账号一致，支持刷新令牌。此凭据仅用于 `GET https://api.openai.com/v1/models`，并筛选 `visibility == "list"`；原 Codex OAuth 推理令牌、Responses 推理地址及调用路径保持不变。依据：[OpenAI SIWC 登录流程](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[SIWC 模型目录](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)、[OpenAI OIDC 元数据](https://auth.openai.com/.well-known/openid-configuration)。
+- 商汤内置目录官方接口回退请求补充官方示例中的 JSON 内容类型头；双接口仍返回 401/403 时，仅展示上游 JSON 的 `code`/`message` 白名单字段，并脱敏 Bearer/API Key、截断过长信息，便于区分 API_TOKEN 鉴权和接口问题。依据：[商汤查询模型列表](https://console.sensecore.cn/micro/help/docs/model-as-a-service/nova/overview/Models/GetModelList/)、[商汤接口鉴权](https://console.sensecore.cn/micro/help/docs/model-as-a-service/nova/overview/Authorization/)。该改动不会凭静态测试宣称真实账户 401 已解决。
+- 无数据库 schema 迁移。
+
+### 验证
+
+- Codex SIWC 与商汤目录专项、回调 state/ID token 校验回归均纳入全量测试；全量 **638/638**（开放本机 OAuth 回环监听后）。WinUI Release 构建 0 错误、3 条既有警告（`CS9113`、`WMC1506`）。
+- 自包含安装器和版本门禁通过。安装器 `artifacts/LLMGateway-Setup-0.34.0.exe`：FileVersion `0.34.0.0`、80,524,236 字节（76.8 MiB）、SHA-256 `F1B20750745BE161836E959F5B13B836E0D9E8A1F607AC735499758E89E0EA23`；仅编译，未运行或安装。未调用真实 OpenAI/SenseNova API；SIWC 真实账号授权、GPT-6.1 列表获取以及商汤 401 结果需用户更新后验收。
+
 ## 0.33.4（模型目录兼容与供应商详情保存）
 
 ### 变更

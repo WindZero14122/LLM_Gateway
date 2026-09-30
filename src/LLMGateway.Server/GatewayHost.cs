@@ -96,6 +96,21 @@ public static class GatewayHost
         builder.Services.AddSingleton<AntigravityOAuthLoginService>();
         builder.Services.AddSingleton<CodexOAuthBrowserLoginSessionStore>();
         builder.Services.AddSingleton<CodexOAuthDeviceCodeSessionStore>();
+        builder.Services.AddHttpClient("CodexSiwcCatalogClient", static client => client.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = true,
+                AutomaticDecompression = System.Net.DecompressionMethods.All
+            });
+        builder.Services.AddSingleton<CodexSiwcCatalogClient>(services => new CodexSiwcCatalogClient(
+            services.GetRequiredService<IHttpClientFactory>().CreateClient("CodexSiwcCatalogClient")));
+        builder.Services.AddSingleton<CodexSiwcCatalogCredentialStore>();
+        builder.Services.AddSingleton<CodexSiwcCatalogService>(services => new CodexSiwcCatalogService(
+            services.GetRequiredService<CodexSiwcCatalogClient>(),
+            services.GetRequiredService<CodexSiwcCatalogCredentialStore>(),
+            services.GetRequiredService<IOAuthCredentialRepository>(),
+            services.GetRequiredService<IOAuthBrowserLauncher>()));
         builder.Services.AddHttpClient("CodexOAuthClient", static client => client.Timeout = TimeSpan.FromSeconds(30))
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
             {

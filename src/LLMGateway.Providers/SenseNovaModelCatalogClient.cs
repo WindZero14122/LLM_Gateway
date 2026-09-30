@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace LLMGateway.Providers;
 
@@ -8,6 +9,11 @@ public sealed class SenseNovaModelCatalogClient(HttpClient httpClient)
 {
     private static readonly Uri OfficialModelManagementEndpoint =
         new("https://api.sensenova.cn/v1/llm/models", UriKind.Absolute);
+    private static readonly Regex BearerCredentialPattern = new(
+        @"\bBearer\s+\S+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
+    private const int MaxDiagnosticFieldLength = 240;
 
     private readonly HttpClient _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
@@ -34,24 +40,41 @@ public sealed class SenseNovaModelCatalogClient(HttpClient httpClient)
         if (response.StatusCode is not (System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden) ||
             !IsOfficialDefaultOrigin(baseUrl))
         {
-            throw CreateStatusException(response.StatusCode);
+            throw await CreateStatusExceptionAsync(response, token, cancellationToken).ConfigureAwait(false);
         }
 
-        using var fallbackResponse = await SendAsync(OfficialModelManagementEndpoint, token, cancellationToken).ConfigureAwait(false);
+        using var fallbackResponse = await SendAsync(
+            OfficialModelManagementEndpoint,
+            token,
+            cancellationToken,
+            includeJsonContentType: true).ConfigureAwait(false);
         if (!fallbackResponse.IsSuccessStatusCode)
         {
+            var preferredDiagnostic = await ReadSafeAuthDiagnosticAsync(response, token, cancellationToken).ConfigureAwait(false);
+            var fallbackDiagnostic = await ReadSafeAuthDiagnosticAsync(fallbackResponse, token, cancellationToken).ConfigureAwait(false);
             throw new InvalidOperationException(
-                $"商汤模型目录请求失败：OpenAI 兼容接口返回 HTTP {(int)response.StatusCode}；官方模型管理接口返回 HTTP {(int)fallbackResponse.StatusCode}。");
+                $"商汤模型目录请求失败：OpenAI 兼容接口返回 HTTP {(int)response.StatusCode}{preferredDiagnostic}；" +
+                $"官方模型管理接口返回 HTTP {(int)fallbackResponse.StatusCode}{fallbackDiagnostic}。");
         }
 
         var fallbackJson = await fallbackResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         return ParseModelIds(fallbackJson);
     }
 
-    private async Task<HttpResponseMessage> SendAsync(Uri endpoint, string token, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> SendAsync(
+        Uri endpoint,
+        string token,
+        CancellationToken cancellationToken,
+        bool includeJsonContentType = false)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (includeJsonContentType)
+        {
+            request.Content = new ByteArrayContent([]);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        }
+
         return await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
@@ -61,8 +84,91 @@ public sealed class SenseNovaModelCatalogClient(HttpClient httpClient)
            baseUri.Port == 443 &&
            string.Equals(baseUri.IdnHost, "token.sensenova.cn", StringComparison.OrdinalIgnoreCase);
 
-    private static InvalidOperationException CreateStatusException(System.Net.HttpStatusCode statusCode)
-        => new($"商汤模型列表接口返回 HTTP {(int)statusCode}。请检查 Base URL 和已保存的商汤 API Key。");
+    private static async Task<InvalidOperationException> CreateStatusExceptionAsync(
+        HttpResponseMessage response,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        var diagnostic = await ReadSafeAuthDiagnosticAsync(response, apiKey, cancellationToken).ConfigureAwait(false);
+        return new InvalidOperationException(
+            $"商汤模型列表接口返回 HTTP {(int)response.StatusCode}{diagnostic}。请检查 Base URL 和已保存的商汤 API Key。");
+    }
+
+    private static async Task<string> ReadSafeAuthDiagnosticAsync(
+        HttpResponseMessage response,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        if (response.StatusCode is not (System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return string.Empty;
+            }
+
+            var root = document.RootElement;
+            var error = root.TryGetProperty("error", out var errorValue) && errorValue.ValueKind == JsonValueKind.Object
+                ? errorValue
+                : default;
+            var code = ReadAllowlistedField(error, "code") ?? ReadAllowlistedField(root, "code");
+            var message = ReadAllowlistedField(error, "message") ?? ReadAllowlistedField(root, "message");
+            if (code is null && message is null)
+            {
+                return string.Empty;
+            }
+
+            var parts = new List<string>(2);
+            if (code is not null)
+            {
+                parts.Add("code=" + SanitizeDiagnosticValue(code, apiKey));
+            }
+
+            if (message is not null)
+            {
+                parts.Add("message=" + SanitizeDiagnosticValue(message, apiKey));
+            }
+
+            return $"（上游错误：{string.Join("; ", parts)}）";
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or NotSupportedException)
+        {
+            // Do not include arbitrary response text when it is malformed or not JSON.
+            return string.Empty;
+        }
+    }
+
+    private static string? ReadAllowlistedField(JsonElement element, string propertyName)
+    {
+        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(propertyName, out var value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            return value.GetString();
+        }
+
+        return string.Equals(propertyName, "code", StringComparison.Ordinal) && value.ValueKind == JsonValueKind.Number
+            ? value.GetRawText()
+            : null;
+    }
+
+    private static string SanitizeDiagnosticValue(string value, string apiKey)
+    {
+        var sanitized = value.Replace(apiKey, "[REDACTED]", StringComparison.Ordinal);
+        sanitized = BearerCredentialPattern.Replace(sanitized, "Bearer [REDACTED]");
+        sanitized = string.Concat(sanitized.Select(static character => char.IsControl(character) ? ' ' : character)).Trim();
+        return sanitized.Length <= MaxDiagnosticFieldLength
+            ? sanitized
+            : sanitized[..MaxDiagnosticFieldLength] + "…";
+    }
 
     public static Uri BuildModelsEndpoint(string baseUrl)
     {

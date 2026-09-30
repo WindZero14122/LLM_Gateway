@@ -2067,6 +2067,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
             ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
+            ProviderOAuthCatalogButton.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -2086,6 +2087,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
                 ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
+                ProviderOAuthCatalogButton.Visibility = provider.Kind == ProviderKind.CodexOAuth && provider.Enabled
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
             }
 
             return;
@@ -2100,6 +2104,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid;
         ProviderOAuthLoginButton.Visibility = loginRequired ? Visibility.Visible : Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = loginRequired ? Visibility.Collapsed : Visibility.Visible;
+        ProviderOAuthCatalogButton.Visibility = provider.Kind == ProviderKind.CodexOAuth && provider.Enabled
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private static string FormatOAuthAccountText(OAuthAccount? account, StoredProvider provider)
@@ -2257,12 +2264,44 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         await StartOAuthBrowserLoginAsync(provider);
     }
 
-    /// <summary>Starts the provider-specific browser OAuth flow through the embedded gateway.</summary>
-    private async Task StartOAuthBrowserLoginAsync(StoredProvider provider)
+    private async void ProviderOAuthCatalog_Click(object sender, RoutedEventArgs e)
     {
-        var providerName = GetOAuthProviderDisplayName(provider);
-        var route = provider.Kind == ProviderKind.AntigravityOAuth ? "antigravity" : "codex";
-        var supportsDeviceCodeFallback = provider.Kind == ProviderKind.CodexOAuth;
+        var provider = (sender as Button)?.Tag as StoredProvider ?? _currentProvider;
+        if (provider?.Kind != ProviderKind.CodexOAuth)
+        {
+            return;
+        }
+        if (!provider.Enabled)
+        {
+            await ShowMessageAsync("GPT OAuth 已停用", "请先启用供应商，再授权读取账号模型列表。", null);
+            return;
+        }
+
+        var notice = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "授权 OpenAI 模型列表",
+            Content = new TextBlock
+            {
+                Text = "OpenAI 会要求授权 ChatGPT plan direct 权限。网关会将此授权凭据单独加密保存，并且只用于读取账号可用模型列表；现有 GPT OAuth 推理凭据保持不变，此授权不会用于模型推理或第三方供应商。",
+                TextWrapping = TextWrapping.Wrap
+            },
+            PrimaryButtonText = "继续授权",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await notice.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await StartOAuthBrowserLoginAsync(provider, modelCatalogOnly: true);
+        }
+    }
+
+    /// <summary>Starts the provider-specific browser OAuth flow through the embedded gateway.</summary>
+    private async Task StartOAuthBrowserLoginAsync(StoredProvider provider, bool modelCatalogOnly = false)
+    {
+        var providerName = modelCatalogOnly ? "OpenAI 模型列表" : GetOAuthProviderDisplayName(provider);
+        var route = modelCatalogOnly ? "codex/catalog" : provider.Kind == ProviderKind.AntigravityOAuth ? "antigravity" : "codex";
+        var supportsDeviceCodeFallback = !modelCatalogOnly && provider.Kind == ProviderKind.CodexOAuth;
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
@@ -2299,7 +2338,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         var listenUrl = GatewayHost.BuildListenUrl(app.GatewayPort);
-        var startUrl = listenUrl + $"/admin/oauth/{route}/browser/start?providerId=" + Uri.EscapeDataString(provider.Id)
+        var startPath = modelCatalogOnly
+            ? "/admin/oauth/codex/catalog/browser/start"
+            : $"/admin/oauth/{route}/browser/start";
+        var statusPath = modelCatalogOnly
+            ? "/admin/oauth/codex/catalog/browser/"
+            : $"/admin/oauth/{route}/browser/";
+        var startUrl = listenUrl + startPath + "?providerId=" + Uri.EscapeDataString(provider.Id)
                        + (supportsDeviceCodeFallback ? "&timeoutSeconds=600" : string.Empty);
         try
         {
@@ -2319,7 +2364,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 return;
             }
 
-            var statusUrl = listenUrl + $"/admin/oauth/{route}/browser/" + Uri.EscapeDataString(start.TransactionId);
+            var statusUrl = listenUrl + statusPath + Uri.EscapeDataString(start.TransactionId);
             var statusText = new TextBlock
             {
                 Text = $"已打开 {providerName} 登录页面，等待浏览器回调…",
@@ -2369,6 +2414,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 statusText,
                 accountText,
                 dialog,
+                modelCatalogOnly,
                 pollingCancellation.Token);
             var dialogResult = await dialog.ShowAsync();
 
@@ -2442,6 +2488,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         TextBlock statusText,
         TextBlock accountText,
         ContentDialog dialog,
+        bool modelCatalogOnly,
         CancellationToken cancellationToken)
     {
         while (true)
@@ -2473,7 +2520,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 if (result.Status == "succeeded")
                 {
-                    statusText.Text = "登录成功，OAuth 凭据已加密保存到本机。";
+                    statusText.Text = modelCatalogOnly
+                        ? "授权成功，模型列表凭据已单独加密保存；不会用于推理。"
+                        : "登录成功，OAuth 凭据已加密保存到本机。";
                     accountText.Text = string.IsNullOrWhiteSpace(result.Email)
                         ? $"账号：{result.DisplayName ?? providerName + " 账号"}"
                         : $"账号：{result.DisplayName ?? providerName + " 账号"} · {result.Email}";
@@ -2931,6 +2980,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
+        ProviderOAuthCatalogButton.Visibility = Visibility.Collapsed;
         ProviderDetailDeleteButton.Visibility = isBuiltIn ? Visibility.Collapsed : Visibility.Visible;
         try
         {
@@ -5278,7 +5328,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var supportsModelDiscovery = true;
         if (IsOAuthProviderKind(provider.Kind))
         {
-            statusText.Text = "OAuth 模型目录会通过本机网关使用已登录账号获取，不会把访问令牌交给桌面 UI。";
+            statusText.Text = provider.Kind == ProviderKind.CodexOAuth
+                ? "OpenAI 模型列表需要单独授权；授权凭据只用于获取列表，不用于推理。"
+                : "OAuth 模型目录会通过本机网关使用已登录账号获取，不会把访问令牌交给桌面 UI。";
         }
         else if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
         {
@@ -7946,6 +7998,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var detail = code switch
             {
                 "oauth_account_missing" or "oauth_login_required" => GetOAuthProviderDisplayName(provider) + " 尚未完成登录，请先在供应商详情页完成登录。",
+                "codex_siwc_catalog_login_required" => "尚未授权 OpenAI 模型目录。请先关闭此窗口，在 GPT OAuth 详情页点击“授权模型列表”，完成一次授权后重试。",
+                "codex_siwc_account_mismatch" => "模型目录授权的 OpenAI 账号与当前 GPT OAuth 账号不同。请在浏览器中选择当前 GPT OAuth 使用的账号后重试。",
+                "codex_siwc_permission_missing" => "OpenAI 未授予读取模型目录所需权限；请重新点击“授权模型列表”并同意所需授权。",
                 "oauth_account_disabled" => GetOAuthProviderDisplayName(provider) + " 本机账号已停用，请先启用账号。",
                 "oauth_models_unreachable" => provider.Kind == ProviderKind.AntigravityOAuth
                     ? "Antigravity 模型目录暂时无法连接，请检查网络后重试。"

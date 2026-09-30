@@ -24,7 +24,11 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
 
     public Uri RedirectUri { get; }
 
-    public static LoopbackOAuthCallbackListener Start(string transactionId, int port = 0, string? callbackPath = null)
+    public static LoopbackOAuthCallbackListener Start(
+        string transactionId,
+        int port = 0,
+        string? callbackPath = null,
+        string callbackHost = "localhost")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(transactionId);
         if (port is < 0 or > 65535)
@@ -37,6 +41,10 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
         if (!callbackPath.StartsWith('/') || callbackPath.Contains('?') || callbackPath.Contains('#'))
         {
             throw new ArgumentException("The OAuth callback path must be an absolute local path.", nameof(callbackPath));
+        }
+        if (callbackHost is not ("localhost" or "127.0.0.1"))
+        {
+            throw new ArgumentException("The OAuth callback host must be loopback.", nameof(callbackHost));
         }
 
         // OpenAI's Codex client only accepts its registered localhost callback
@@ -57,7 +65,7 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
                 listener.Start();
                 return new LoopbackOAuthCallbackListener(
                     listener,
-                    new Uri($"http://localhost:{selectedPort}{callbackPath}", UriKind.Absolute),
+                    new Uri($"http://{callbackHost}:{selectedPort}{callbackPath}", UriKind.Absolute),
                     transactionId,
                     callbackPath);
             }
@@ -115,7 +123,9 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
                 query["code"],
                 query["state"],
                 query["error"],
-                query["error_description"]);
+                query["error_description"],
+                query["client_id"],
+                query["scope"]);
 
             var succeeded = string.IsNullOrWhiteSpace(callback.Error) && !string.IsNullOrWhiteSpace(callback.Code);
             var body = succeeded
