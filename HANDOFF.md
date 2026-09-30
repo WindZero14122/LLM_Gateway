@@ -13,6 +13,7 @@
 - 当前运行版 GET / 核实为0.34.2，未替换用户实例；0.34.3不自动安装或重启。无 UI 布局变更，未做新版桌面点击验收。
 - 验证：子代理先完成商汤路由定向17/17，主代理补充Chat截断与Vision 429边界后最终全量 **670/670**（本机回环权限）；测试构建有3条既有CodexCompactionTests nullable警告。WinUI Release/自包含发布0错误、3条既有CS9113/WMC1506警告，版本与发布资源门禁通过。
 - 安装器 `artifacts\LLMGateway-Setup-0.34.3.exe`：FileVersion `0.34.3.0`，80,593,320字节，SHA-256 `F270EAFA6D6019A27ABE9AFDC0BB5BA9E34CF71AE2F801D04D6E891F75C1FF4F`；只编译，不运行/安装。远端核验与安装包保留结果另记于交付尾注。
+- 交付尾注：实现提交 `e38b22f8bc93cc8e4415953f3c0e96723c96c1bc` 已同步私有 GitHub 分支 `codex/sidebar-provider-card-polish` 并核验精确远端指针。预览后仅将旧 `LLMGateway-Setup-0.34.1.exe` 移入 Windows 回收站，可恢复；保留0.34.2/0.34.3，源码历史和用户数据库未动。该交付只完成视觉测试与安全诊断修复，不宣称解决 DeepSeek 上游 RPM 限流。
 
 ## 历史交付状态（v0.34.2 源码主线）
 
