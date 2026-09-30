@@ -9,7 +9,7 @@
 - GPT OAuth 模型目录先请求 SIWC `GET https://api.openai.com/v1/models`；若旧 Codex OAuth 凭据返回 401/403，则回退 v0.33.2 使用的 Codex 模型目录请求，成功路径仍保留原目录解析。登录范围、Responses 推理端点与推理请求均不变；没有使用真实 OAuth 令牌验收。
 - 非 OAuth 供应商在“添加模型”前会先保存当前详情表单，因此使用当前显示的 Base URL/API Key，而非可能过期的快照；API Key 保存时裁掉首尾空白，与通用供应商创建保持一致。
 - 商汤主目录与管理目录仍都曾返回 401。源码对比确认内置首请求与通用抓取请求使用相同 URL、Bearer 头和 HttpClient；新增的目录解析只在 2xx 后运行。未使用真实账号调用，因此商汤仍需在新版中实测，不能宣称已验收。
-- Codex OAuth/商汤目录定向测试 24/24；全量测试 619/619（允许本机 OAuth 回环监听）。WinUI Release 构建 0 错误、3 条既有警告（`CS9113`、`WMC1506`）。安装器 `artifacts\LLMGateway-Setup-0.33.4.exe`：FileVersion `0.33.4.0`、76.7 MiB、SHA-256 `77D1D5952DE0A2276BA4083B32F0BADAFD01AA5007512482B3CA94C63C2E76E8`；仅编译、未运行或安装。无数据库 schema 迁移；源码发布不等于已安装，运行实例仍需以实际 `GET /` 核验。GitHub 推送与安装器保留状态待最后核验。
+- Codex OAuth/商汤目录定向测试 24/24；全量测试 619/619（允许本机 OAuth 回环监听）。WinUI Release 构建 0 错误、3 条既有警告（`CS9113`、`WMC1506`）。安装器 `artifacts\LLMGateway-Setup-0.33.4.exe`：FileVersion `0.33.4.0`、76.7 MiB、SHA-256 `77D1D5952DE0A2276BA4083B32F0BADAFD01AA5007512482B3CA94C63C2E76E8`；仅编译、未运行或安装。实现提交 `2b156cf2d453c826756ac59054707c7657fc33e5` 已推送至 GitHub 私有分支 `codex/sidebar-provider-card-polish` 并核验远端指针；上传后将 0.33.2 安装器移入回收站，目前只保留 0.33.3/0.33.4 安装器，Git 源码历史不变。无数据库 schema 迁移；源码发布不等于已安装，运行实例仍需以实际 `GET /` 核验。
 
 ## 历史交付状态（v0.33.2 源码主线）
 
