@@ -30,6 +30,9 @@ public static class CodexOAuthDefaults
 
     public static Uri ResponsesEndpoint => new("https://chatgpt.com/backend-api/codex/responses");
 
+    /// <summary>Account-scoped model catalog for the Sign in with ChatGPT flow.</summary>
+    public static Uri ModelsEndpoint => new("https://api.openai.com/v1/models");
+
     /// <summary>OpenAI/Codex account quota endpoint used by the official client surfaces.</summary>
     public static Uri UsageEndpoint => new("https://chatgpt.com/backend-api/wham/usage");
 

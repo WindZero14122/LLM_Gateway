@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.33.2，源码主线）
+## 当前状态（v0.33.3，源码主线）
+
+- v0.33.3 商汤内置模型目录在官方兼容路径 401/403 时，对精确官方 host 回退官方模型管理目录；GPT OAuth 目录改用 SIWC `api.openai.com/v1/models`，仅用于账号模型发现，不改变 Responses 推理地址。测试与发布状态见 `HANDOFF.md`。
+
+## 历史状态（v0.33.2，源码主线）
 
 - v0.33.2 修复商汤内置模型列表请求与成功的通用供应商请求头不一致：移除专用客户端额外添加的 Accept 头，保留官方 HTTPS `/v1/models` 与 Bearer 鉴权。无数据库迁移；验证与交付状态见 `HANDOFF.md`。
 

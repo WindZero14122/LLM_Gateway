@@ -297,28 +297,11 @@ public sealed class CodexOAuthClient
         EnsureConfigured(_configuration.OAuthOptions);
         ArgumentException.ThrowIfNullOrWhiteSpace(account.AccessToken);
 
-        var profile = _configuration.CompatibilityProfile;
-        var responsesEndpoint = profile.Enabled ? profile.ResponsesEndpoint : CodexOAuthDefaults.ResponsesEndpoint;
-        var originator = profile.Enabled ? profile.Originator : CodexOAuthDefaults.Originator;
-        var userAgent = profile.Enabled ? profile.UserAgent : CodexOAuthDefaults.UserAgent;
-        var clientVersion = profile.Enabled ? profile.ClientVersion : CodexOAuthDefaults.ClientVersion;
-        var modelsEndpoint = BuildModelsEndpoint(responsesEndpoint, clientVersion);
-        var chatGptAccountId = TryGetChatGptAccountId(account.Metadata)
-                               ?? account.Identity?.AccountId
-                               ?? TryReadJwtIdentity(account.AccessToken)?.AccountId;
-
-        using var request = new HttpRequestMessage(HttpMethod.Get, modelsEndpoint);
+        // Account model discovery is independent from the Codex Responses
+        // compatibility endpoint and must not inherit its client-version filter.
+        using var request = new HttpRequestMessage(HttpMethod.Get, CodexOAuthDefaults.ModelsEndpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessToken);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.TryAddWithoutValidation("originator", originator);
-        request.Headers.TryAddWithoutValidation("User-Agent", userAgent);
-        request.Headers.TryAddWithoutValidation("Version", clientVersion);
-        request.Headers.TryAddWithoutValidation("OpenAI-Beta", CodexOAuthDefaults.ResponsesBeta);
-        request.Headers.TryAddWithoutValidation("x-client-request-id", Guid.NewGuid().ToString("D"));
-        if (chatGptAccountId is not null)
-        {
-            request.Headers.TryAddWithoutValidation("ChatGPT-Account-Id", chatGptAccountId);
-        }
 
         using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         var body = await ReadResponseBodyAsync(response.Content, cancellationToken).ConfigureAwait(false);
@@ -577,18 +560,6 @@ public sealed class CodexOAuthClient
         return null;
     }
 
-    private static Uri BuildModelsEndpoint(Uri responsesEndpoint, string clientVersion)
-    {
-        var builder = new UriBuilder(responsesEndpoint);
-        var path = builder.Path.TrimEnd('/');
-        var slash = path.LastIndexOf('/');
-        builder.Path = (slash >= 0 ? path[..(slash + 1)] : "/") + "models";
-        var query = builder.Query.TrimStart('?');
-        var clientVersionQuery = "client_version=" + Uri.EscapeDataString(clientVersion);
-        builder.Query = string.IsNullOrWhiteSpace(query) ? clientVersionQuery : query + "&" + clientVersionQuery;
-        return builder.Uri;
-    }
-
     private static IReadOnlyList<DiscoveredOAuthModel> ParseModels(string body)
     {
         try
@@ -600,9 +571,7 @@ public sealed class CodexOAuthClient
                 throw new JsonException();
             }
 
-            var modelsElement = root.TryGetProperty("models", out var models)
-                ? models
-                : root.TryGetProperty("data", out var data) ? data : default;
+            var modelsElement = root.TryGetProperty("models", out var models) ? models : default;
             if (modelsElement.ValueKind != JsonValueKind.Array)
             {
                 throw new JsonException();
@@ -616,13 +585,18 @@ public sealed class CodexOAuthClient
                     continue;
                 }
 
-                var modelId = GetStringAny(model, "slug", "id", "name");
+                if (!string.Equals(GetString(model, "visibility"), "list", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var modelId = GetString(model, "slug");
                 if (string.IsNullOrWhiteSpace(modelId))
                 {
                     continue;
                 }
 
-                var visibility = GetStringAny(model, "visibility", "model_visibility");
+                var visibility = GetString(model, "visibility");
                 bool? supportedInApi = model.TryGetProperty("supported_in_api", out var supportedInApiElement)
                     ? supportedInApiElement.ValueKind switch
                     {
@@ -636,7 +610,11 @@ public sealed class CodexOAuthClient
                 var capabilities = reasoningEfforts is { Count: > 0 }
                     ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Streaming, Capability.Reasoning)
                     : CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Streaming);
-                var displayName = GetStringAny(model, "display_name", "name", "slug", "id") ?? modelId;
+                var displayName = GetString(model, "display_name");
+                if (string.IsNullOrWhiteSpace(displayName))
+                {
+                    displayName = modelId;
+                }
                 var metadata = JsonSerializer.Serialize(new
                 {
                     source = "codex_models",
@@ -649,7 +627,6 @@ public sealed class CodexOAuthClient
             return discovered
                 .GroupBy(model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.First())
-                .OrderBy(model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
         catch (JsonException exception)

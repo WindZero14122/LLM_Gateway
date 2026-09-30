@@ -2,9 +2,15 @@
 
 更新时间：2026-09-30
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.33.2**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.33.3**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.33.2 源码主线）
+## 当前交付状态（v0.33.3 源码主线）
+
+- 商汤内置供应商先请求配置的兼容 `/v1/models`；仅 HTTPS `token.sensenova.cn:443` 返回 401/403 时才将同一供应商 API Key 发往官方固定目录 `https://api.sensenova.cn/v1/llm/models`。仅自定义 host 不发生此回退；解析 `data[].id` 并排除显式 `allow_chat=false` 的模型。用户尚未使用真实账户验收。
+- GPT OAuth 模型发现使用独立的官方 SIWC `GET https://api.openai.com/v1/models`；筛选 `visibility=list`，ID 取 `slug`、显示名取 `display_name`，保留服务端顺序。访问令牌只用于这次模型列表请求，Responses 推理端点/代码未改。用户已明确授权此目录用途；未用真实令牌进行请求。
+- 商汤与 Codex OAuth 定向测试 86/86，全量测试 616/616（允许本机 OAuth 回环监听）；无数据库 schema 迁移。WinUI Release/自包含安装器与版本门禁通过，0 错误、2 类既有警告（`CS9113`、`WMC1506`）。安装器 `artifacts\LLMGateway-Setup-0.33.3.exe`：FileVersion `0.33.3.0`、76.7 MiB、SHA-256 `BBA0CCCB3CBE58096C555DB053F9DA43E932B1F7D3211F1E618E82775E0C5C7F`；只编译、未运行或安装。远端推送核验及旧安装器保留规则执行结果在最终交付后补记。
+
+## 历史交付状态（v0.33.2 源码主线）
 
 - 商汤内置 Responses 供应商通过官方 `GET /v1/models` 获取模型。用户确认成功的自定义商汤卡片与内置卡片使用相同 Base URL 和 API Key；对比发现内置目录请求额外指定了 `Accept: application/json`，通用成功路径没有，本版移除该额外请求头。定向回归 2/2，全量测试 612/612（需本机回环监听权限）。真实 API 尚未用新版重试验收。
 - “余额”卡片移入限额参考展开区，必须打开限额参考才能看到，再由卡片开关控制详情；OpenAI OAuth 的“获取余额”“推算额度”移至详情页底部，与“保存”“账号管理”同行，并按该顺序显示；更新时间改为“更新时间: …”。

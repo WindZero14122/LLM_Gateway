@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.31.1**。
+当前源码版本：**0.33.3**。
 
 ## 核心原则
 
@@ -46,13 +46,15 @@ Authorization: Bearer <local-api-key>
 - `/admin/oauth/codex/browser/start`、`GET/DELETE /admin/oauth/codex/browser/{transactionId}`：仅接受 loopback + Local API Key 的浏览器授权码 + PKCE 登录管理接口。启动后自动打开系统浏览器，OpenAI 回调固定使用 `http://localhost:1455/auth/callback`（1455 被占用时回退 1457），UI 轮询事务状态并保存加密凭据。
 - `/admin/oauth/codex/device/start`、`GET/DELETE /admin/oauth/codex/device/{transactionId}`：仅接受 loopback + Local API Key 的 Codex Device Code 备用登录管理接口；设备码端点作为可选高级覆盖，浏览器登录不依赖它。未配置、上游不可达等情况返回稳定 OAuth 错误码，不伪装成未分类 500。
 
+商汤内置供应商的模型目录优先读取配置的 OpenAI-compatible `/v1/models`。如果精确官方兼容主机 `token.sensenova.cn:443` 返回 401/403，网关会使用同一供应商 API Key 请求商汤官方 `api.sensenova.cn/v1/llm/models`；此回退不会用于自定义 Host。
+
 `/v1/search/messages` 的 Anthropic `max_uses` 用作最多尝试搜索源的调度提示，不会错误地限制每个上游返回的结果数量。搜索源支持优先级、配额轮换、权重、成本优先和竞速策略；每个源可配置每日、每月、总量及每分钟请求限制。
 
 ### Codex OAuth 配置
 
-正常使用不需要填写 OAuth 信息。在 WinUI「供应商」页点击右上角「GPT OAuth」，网关会创建或复用一个本机 GPT OAuth 账号供应商，使用内置的 OpenAI/Codex 授权地址、公开 client_id、PKCE、官方 scope 和 Codex Responses 参数打开系统浏览器；登录完成后通过本机 loopback 回调自动换取并 DPAPI 加密保存凭据。点击 OAuth 供应商卡片进入详情页后，可在详情页统一管理模型获取、手动添加、启用/停用、编辑和删除；列表卡片只保留账号状态、登录、账号管理和移除入口。OAuth 不要求填写 Base URL 或 API Key。详情页点击“获取模型”时，网关使用已保存的 OAuth 凭据请求 Codex 模型目录，模型选择后仍按普通供应商模型方式去重保存。账号身份优先从 ID token 解析，不要求额外的 User-info 端点。
+正常使用不需要填写 OAuth 信息。在 WinUI「供应商」页点击右上角「GPT OAuth」，网关会创建或复用一个本机 GPT OAuth 账号供应商，使用内置的 OpenAI/Codex 授权地址、公开 client_id、PKCE、官方 scope 和 Codex Responses 参数打开系统浏览器；登录完成后通过本机 loopback 回调自动换取并 DPAPI 加密保存凭据。点击 OAuth 供应商卡片进入详情页后，可在详情页统一管理模型获取、手动添加、启用/停用、编辑和删除；列表卡片只保留账号状态、登录、账号管理和移除入口。OAuth 不要求填写 Base URL 或 API Key。详情页点击“获取模型”时，网关只为模型发现使用已保存的 OAuth access token 调用 OpenAI 官方 `GET https://api.openai.com/v1/models`；仅导入 `visibility == "list"` 的条目，以 `slug` 作为模型 ID、`display_name` 作为显示名称并保留服务端顺序。该目录请求与推理分离，GPT OAuth 推理路由未因此改变。账号身份优先从 ID token 解析，不要求额外的 User-info 端点。
 
-OAuth 模型详情页的“测试”和“测试所有模型”现在也可直接使用 Responses 测试链路；基础测试支持文本、流式、reasoning 和工具调用，Responses 没有等价探针的高级项目会明确标记为“未判定”，不会伪装成不支持。内置 Codex 客户端标识更新到 `0.156.1`，模型目录请求的 `client_version`、`User-Agent` 与 Responses 请求的 `Version` 一致；目录仍以账号实际返回的模型为准，不添加静态 GPT-6 模型兜底。OAuth/Responses 参数仍可在「高级 OAuth 覆盖（可选）」中调整；高级对话框默认勾选「使用内置 OpenAI/Codex 参数」，因此旧版本遗留的手填值也不会劫持正常登录。只有主动取消该勾选并保存后，才会启用自定义覆盖。配置保存到 SQLite `app_settings`，网关通过现有 `reload.requested` 信号无重启热更新；`client_secret` 只以当前 Windows 用户 DPAPI 密文保存。应用不会读取浏览器 Cookie、Codex `auth.json` 或其他外部凭据文件；真实账号目录与调用仍须由用户安装后验收。
+OAuth 模型详情页的“测试”和“测试所有模型”现在也可直接使用 Responses 测试链路；基础测试支持文本、流式、reasoning 和工具调用，Responses 没有等价探针的高级项目会明确标记为“未判定”，不会伪装成不支持。账号专属模型目录按 [Sign in with ChatGPT 官方模型目录说明](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)调用 `api.openai.com/v1/models`；GPT OAuth Responses 推理端点仍是单独的配置项。OAuth/Responses 参数仍可在「高级 OAuth 覆盖（可选）」中调整；高级对话框默认勾选「使用内置 OpenAI/Codex 参数」，因此旧版本遗留的手填值也不会劫持正常登录。只有主动取消该勾选并保存后，才会启用自定义覆盖。配置保存到 SQLite `app_settings`，网关通过现有 `reload.requested` 信号无重启热更新；`client_secret` 只以当前 Windows 用户 DPAPI 密文保存。应用不会读取浏览器 Cookie、Codex `auth.json` 或其他外部凭据文件；真实账号目录与调用仍须由用户安装后验收。
 
 OAuth 供应商详情页的每个模型卡片底部新增“1.5x”开关，按模型单独保存；开启后 OAuth Responses 上游请求使用 `service_tier=fast`，包括 Chat→Responses 转换、原生 Responses 与模型测试。关闭时保留调用方原有 `service_tier`。该开关仅对 OAuth 模型显示；Fast tier 是否可用、实际速度及额度倍率取决于模型与账号，界面标签不代表所有模型都保证 1.5 倍速度或同一计费倍率。
 

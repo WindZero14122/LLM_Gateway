@@ -105,7 +105,7 @@ public sealed class CodexOAuthClientTests
     }
 
     [Fact]
-    public async Task Discover_models_uses_codex_catalog_endpoint_and_keeps_all_catalog_entries()
+    public async Task Discover_models_uses_oauth_account_catalog_and_maps_visible_models_in_server_order()
     {
         HttpRequestMessage? captured = null;
         var handler = new StubHandler(request =>
@@ -124,6 +124,17 @@ public sealed class CodexOAuthClientTests
                             supported_in_api = true,
                             visibility = "list",
                             supported_reasoning_levels = new[] { new { effort = "low" }, new { effort = "high" } }
+                        },
+                        new
+                        {
+                            slug = "gpt-6.1-sol",
+                            display_name = "GPT-6.1 Sol",
+                            visibility = "list",
+                            supported_reasoning_levels = new[]
+                            {
+                                new { effort = "low" }, new { effort = "medium" }, new { effort = "high" },
+                                new { effort = "xhigh" }, new { effort = "max" }
+                            }
                         },
                         new
                         {
@@ -158,46 +169,49 @@ public sealed class CodexOAuthClientTests
             "access-token",
             new Dictionary<string, string> { ["chatgptAccountId"] = "chatgpt-account" }));
 
-        Assert.Equal(3, models.Count);
+        Assert.Equal(2, models.Count);
         Assert.Equal("gpt-codex", models[0].UpstreamModelId);
         Assert.Equal("GPT Codex", models[0].DisplayName);
         Assert.Equal(CapabilityState.Supported, models[0].Capabilities[Capability.Reasoning]);
         Assert.Contains(ReasoningEffort.Low, models[0].ReasoningEfforts!);
         Assert.Contains(ReasoningEffort.High, models[0].ReasoningEfforts!);
-        Assert.Contains(models, model => model.UpstreamModelId == "hidden-model");
-        Assert.Contains(models, model => model.UpstreamModelId == "private-model");
+        Assert.Equal("gpt-6.1-sol", models[1].UpstreamModelId);
+        Assert.Equal("GPT-6.1 Sol", models[1].DisplayName);
+        Assert.Equal(5, models[1].ReasoningEfforts!.Count);
+        Assert.DoesNotContain(models, model => model.UpstreamModelId == "hidden-model");
+        Assert.DoesNotContain(models, model => model.UpstreamModelId == "private-model");
         Assert.NotNull(captured);
-        Assert.Equal("/backend-api/codex/models", captured!.RequestUri!.AbsolutePath);
-        Assert.Contains("client_version=" + CodexOAuthDefaults.ClientVersion, captured.RequestUri.Query, StringComparison.Ordinal);
+        Assert.Equal("https", captured!.RequestUri!.Scheme);
+        Assert.Equal("api.openai.com", captured.RequestUri.Host);
+        Assert.Equal("/v1/models", captured.RequestUri.AbsolutePath);
+        Assert.Empty(captured.RequestUri.Query);
         Assert.Equal("Bearer", captured.Headers.Authorization!.Scheme);
         Assert.Equal("access-token", captured.Headers.Authorization.Parameter);
-        Assert.Contains(CodexOAuthDefaults.UserAgent, captured.Headers.GetValues("User-Agent"));
-        Assert.Contains(CodexOAuthDefaults.ClientVersion, captured.Headers.GetValues("Version"));
+        Assert.False(captured.Headers.Contains("Version"));
+        Assert.False(captured.Headers.Contains("ChatGPT-Account-Id"));
         Assert.Contains(captured.Headers.Accept, header => header.MediaType == "application/json");
-        Assert.True(captured.Headers.Contains("x-client-request-id"));
-        Assert.Contains("chatgpt-account", captured.Headers.GetValues("ChatGPT-Account-Id"));
+        Assert.Equal("https://chatgpt.com/backend-api/codex/responses", CodexOAuthDefaults.ResponsesEndpoint.ToString());
     }
 
     [Fact]
-    public async Task Discover_models_recovers_chatgpt_account_id_from_access_token_when_metadata_is_missing()
+    public async Task Discover_models_with_no_valid_visible_entries_returns_empty_catalog()
     {
-        HttpRequestMessage? captured = null;
         var handler = new StubHandler(request =>
         {
-            captured = request;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = JsonContent.Create(new
                 {
-                    models = new[]
+                    models = new object[]
                     {
                         new
                         {
-                            slug = "gpt-codex",
-                            display_name = "GPT Codex",
-                            supported_in_api = true,
-                            supported_reasoning_efforts = new[] { "medium" }
-                        }
+                            slug = "hidden-model",
+                            display_name = "Hidden",
+                            visibility = "hide"
+                        },
+                        new { display_name = "Missing slug", visibility = "list" },
+                        new { slug = "missing-visibility", display_name = "No visibility" }
                     }
                 })
             };
@@ -209,13 +223,12 @@ public sealed class CodexOAuthClientTests
             CodexOAuthDefaults.UserAgent);
         var client = new CodexOAuthClient(new HttpClient(handler), new FixedCodexConfigurationAccessor(options, profile));
 
-        await client.DiscoverModelsAsync(new OAuthAccountContext(
+        var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
             "account-id",
             null,
-            Jwt("{\"sub\":\"subject\",\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"acct-from-token\"}}")));
+            "test-account-access-token"));
 
-        Assert.NotNull(captured);
-        Assert.Contains("acct-from-token", captured!.Headers.GetValues("ChatGPT-Account-Id"));
+        Assert.Empty(models);
     }
 
     [Fact]

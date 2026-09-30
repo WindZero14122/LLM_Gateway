@@ -6,6 +6,9 @@ namespace LLMGateway.Providers;
 /// <summary>Discovers model IDs through SenseNova's documented model catalog API.</summary>
 public sealed class SenseNovaModelCatalogClient(HttpClient httpClient)
 {
+    private static readonly Uri OfficialModelManagementEndpoint =
+        new("https://api.sensenova.cn/v1/llm/models", UriKind.Absolute);
+
     private readonly HttpClient _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
     public async Task<string[]> FetchModelIdsAsync(
@@ -21,24 +24,45 @@ public sealed class SenseNovaModelCatalogClient(HttpClient httpClient)
         }
 
         var endpoint = BuildModelsEndpoint(baseUrl);
-        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await SendAsync(endpoint, token, cancellationToken).ConfigureAwait(false);
+        if (response.IsSuccessStatusCode)
+        {
+            var preferredJson = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            return ParseModelIds(preferredJson);
+        }
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+        if (response.StatusCode is not (System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden) ||
+            !IsOfficialDefaultOrigin(baseUrl))
+        {
+            throw CreateStatusException(response.StatusCode);
+        }
+
+        using var fallbackResponse = await SendAsync(OfficialModelManagementEndpoint, token, cancellationToken).ConfigureAwait(false);
+        if (!fallbackResponse.IsSuccessStatusCode)
         {
             throw new InvalidOperationException(
-                $"商汤模型列表接口返回 HTTP {(int)response.StatusCode}。官方接口使用 GET https://token.sensenova.cn/v1/models 并通过 Bearer API Key 鉴权；请检查 Base URL 和是否已保存有效的商汤 API Key。密钥应为控制台生成的单个令牌，不要包含“Bearer”前缀。");
+                $"商汤模型目录请求失败：OpenAI 兼容接口返回 HTTP {(int)response.StatusCode}；官方模型管理接口返回 HTTP {(int)fallbackResponse.StatusCode}。");
         }
 
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new InvalidOperationException($"商汤模型列表接口返回 HTTP {(int)response.StatusCode}。请确认 Base URL 为 HTTPS 并可访问。");
-        }
-
-        var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return ParseModelIds(json);
+        var fallbackJson = await fallbackResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        return ParseModelIds(fallbackJson);
     }
+
+    private async Task<HttpResponseMessage> SendAsync(Uri endpoint, string token, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool IsOfficialDefaultOrigin(string baseUrl)
+        => Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var baseUri) &&
+           baseUri.Scheme == Uri.UriSchemeHttps &&
+           baseUri.Port == 443 &&
+           string.Equals(baseUri.IdnHost, "token.sensenova.cn", StringComparison.OrdinalIgnoreCase);
+
+    private static InvalidOperationException CreateStatusException(System.Net.HttpStatusCode statusCode)
+        => new($"商汤模型列表接口返回 HTTP {(int)statusCode}。请检查 Base URL 和已保存的商汤 API Key。");
 
     public static Uri BuildModelsEndpoint(string baseUrl)
     {
@@ -80,12 +104,39 @@ public sealed class SenseNovaModelCatalogClient(HttpClient httpClient)
         }
 
         return data.EnumerateArray()
-            .Where(static item => item.ValueKind == JsonValueKind.Object)
+            .Where(static item => item.ValueKind == JsonValueKind.Object && AllowsChat(item))
             .Select(static item => item.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null)
             .Where(static id => !string.IsNullOrWhiteSpace(id))
             .Select(static id => id!.Trim())
             .Distinct(StringComparer.Ordinal)
             .OrderBy(static id => id, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    private static bool AllowsChat(JsonElement model)
+    {
+        if (!model.TryGetProperty("permission", out var permissions) || permissions.ValueKind != JsonValueKind.Array)
+        {
+            return true;
+        }
+
+        var hasExplicitPermission = false;
+        foreach (var permission in permissions.EnumerateArray())
+        {
+            if (permission.ValueKind != JsonValueKind.Object ||
+                !permission.TryGetProperty("allow_chat", out var allowChat) ||
+                allowChat.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                continue;
+            }
+
+            hasExplicitPermission = true;
+            if (allowChat.GetBoolean())
+            {
+                return true;
+            }
+        }
+
+        return !hasExplicitPermission;
     }
 }

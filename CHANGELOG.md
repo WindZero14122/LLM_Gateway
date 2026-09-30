@@ -2,6 +2,18 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.33.3（商汤目录回退与 GPT OAuth 实时模型目录）
+
+### 变更
+
+- 商汤内置供应商先请求配置的 OpenAI-compatible `/v1/models`；仅当 HTTPS `token.sensenova.cn:443` 返回 401/403 时，才使用同一 Bearer API Key 回退到官方 `https://api.sensenova.cn/v1/llm/models`。仅返回可聊天模型；自定义 Host 不会触发跨 Host 回退。依据：[商汤查询模型列表](https://console.sensecore.cn/micro/help/docs/model-as-a-service/nova/overview/Models/GetModelList/)、[官方 API Key 鉴权](https://console.sensecore.cn/micro/help/docs/model-as-a-service/nova/overview/Authorization/)。
+- GPT OAuth 模型目录改用官方 Sign in with ChatGPT 目录 `GET https://api.openai.com/v1/models`，只筛选 `visibility == "list"`，以 `slug` 保存 ID、以 `display_name` 展示名称，并保留服务端顺序。访问令牌仅用于模型目录发现；Responses 推理地址与推理流程不变。依据：[OpenAI SIWC 模型目录](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)。
+- 无数据库迁移。
+
+### 验证
+
+- 商汤与 Codex OAuth 定向测试 86/86；全量测试 616/616（允许本机 OAuth 回环监听）。WinUI 自包含安装器和版本门禁通过，0 错误、2 类既有警告（`CS9113`、`WMC1506`）。安装器 `artifacts/LLMGateway-Setup-0.33.3.exe`：FileVersion `0.33.3.0`、76.7 MiB、SHA-256 `BBA0CCCB3CBE58096C555DB053F9DA43E932B1F7D3211F1E618E82775E0C5C7F`；仅构建，未运行或安装。真实商汤/OpenAI API 未调用；远端交付状态见 `HANDOFF.md`。
+
 ## 0.33.2（商汤内置模型目录鉴权兼容）
 
 ### 变更

@@ -125,6 +125,8 @@ public sealed partial class MainPage : Page
         bool HasClientSecret,
         bool ClientSecretUsable);
 
+    private sealed record OAuthModelOption(string Id, string DisplayName);
+
 public MainPage()
     {
         _repository = new SqliteGatewayConfigurationRepository(_dataDirectories);
@@ -5246,6 +5248,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var modelList = new ListView
         {
             SelectionMode = ListViewSelectionMode.Multiple,
+            DisplayMemberPath = nameof(OAuthModelOption.DisplayName),
             MinHeight = 160,
             MaxHeight = 300
         };
@@ -5272,10 +5275,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 var models = IsOAuthProviderKind(provider.Kind)
                     ? await FetchOAuthProviderModelsAsync(provider)
-                    : await FetchProviderModelsAsync(provider);
-                foreach (var modelId in models)
+                    : (await FetchProviderModelsAsync(provider))
+                        .Select(static id => new OAuthModelOption(id, id))
+                        .ToArray();
+                foreach (var model in models)
                 {
-                    modelList.Items.Add(modelId);
+                    modelList.Items.Add(model);
                 }
 
                 statusText.Text = models.Length == 0
@@ -5319,10 +5324,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var deferral = args.GetDeferral();
             try
             {
-            var selectedModels = modelList.SelectedItems.Cast<string>().ToList();
-            var manual = manualBox.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var selectedModels = modelList.SelectedItems.Cast<OAuthModelOption>().ToList();
+            var manual = manualBox.Text
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(static id => new OAuthModelOption(id, id));
             selectedModels.AddRange(manual);
-            selectedModels = selectedModels.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            selectedModels = selectedModels
+                .GroupBy(static model => model.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(static group => group.First())
+                .ToList();
             if (selectedModels.Count == 0)
             {
                 args.Cancel = true;
@@ -5337,9 +5347,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var sortOrder = snapshot.ProviderModels.Count(model => model.ProviderId == provider.Id) * 10;
                 var imported = 0;
-                foreach (var modelId in selectedModels)
+                foreach (var model in selectedModels)
                 {
-                    if (existingIds.Contains(modelId))
+                    if (existingIds.Contains(model.Id))
                     {
                         continue;
                     }
@@ -5347,12 +5357,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     await _repository.UpsertProviderModelAsync(new StoredProviderModel(
                         "provider-model-" + Guid.NewGuid().ToString("N"),
                         provider.Id,
-                        modelId,
-                        modelId,
+                        model.Id,
+                        model.DisplayName,
                         GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
                         true,
                         sortOrder,
-                        ModelPricePresets.TryGet(modelId) is { } preset
+                        ModelPricePresets.TryGet(model.Id) is { } preset
                             ? GatewayConfigurationJson.SerializePricing(preset)
                             : null));
                     sortOrder += 10;
@@ -7886,7 +7896,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async Task<string[]> FetchOAuthProviderModelsAsync(StoredProvider provider)
+    private async Task<OAuthModelOption[]> FetchOAuthProviderModelsAsync(StoredProvider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
         var app = (App)Application.Current;
@@ -7942,11 +7952,23 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             return models.EnumerateArray()
-                .Select(static model => model.TryGetProperty("id", out var id) ? id.GetString() : null)
-                .Where(static id => !string.IsNullOrWhiteSpace(id))
-                .Select(static id => id!)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(static id => id, StringComparer.OrdinalIgnoreCase)
+                .Where(static model => model.ValueKind == JsonValueKind.Object)
+                .Select(static model =>
+                {
+                    var id = model.TryGetProperty("id", out var idElement) && idElement.ValueKind == JsonValueKind.String
+                        ? idElement.GetString()
+                        : null;
+                    var displayName = model.TryGetProperty("displayName", out var displayNameElement) && displayNameElement.ValueKind == JsonValueKind.String
+                        ? displayNameElement.GetString()
+                        : null;
+                    return string.IsNullOrWhiteSpace(id)
+                        ? null
+                        : new OAuthModelOption(id, string.IsNullOrWhiteSpace(displayName) ? id : displayName);
+                })
+                .Where(static model => model is not null)
+                .Select(static model => model!)
+                .GroupBy(static model => model.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(static group => group.First())
                 .ToArray();
         }
         catch (JsonException exception)
