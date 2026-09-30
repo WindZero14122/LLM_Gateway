@@ -1,10 +1,18 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-09-29
+更新时间：2026-09-30
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.32.2**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.33.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.32.2 源码主线）
+## 当前交付状态（v0.33.0 源码主线）
+
+- 商汤新内置卡片改用官方 Responses endpoint；旧两张内置卡片退出供应商列表和运行时路由，既有数据库记录、模型和历史数据保留。非 OAuth 的 Chat→Responses 协议转换方向已纠正，商汤无状态 Responses 会话通过网关已有有界历史回放适配。官方接口依据：`docs/research/sensenova-responses-2026-09-30.md`。
+- Antigravity OAuth 旧 10 秒超时导致的 504 改为至少 300 秒（显式无限时不变）；覆盖普通请求、竞争池和模型测试。此项只修复过早取消，不能保证远端一定在 300 秒内完成。
+- Codex 第三方目录对中文模型 ID 使用 ASCII slug、保留原显示名，旧配置刷新时映射并支持恢复；第三方目录显式声明 `effective_context_window_percent` 与编辑页上下文窗口。仍需更新程序、刷新模型目录并重启 Codex，新旧进行中的会话实际显示/重连行为尚未桌面验收。
+- 余额卡片移入限额参考顶部，可单独开关并手填自定义 HTTPS 接口。仅手动点击时使用 Bearer 密钥；无自动请求。URL 与返回字段有限验证，不保证任意供应商余额接口都兼容。
+- 无数据库 schema 迁移。模拟上游已验证商汤 Chat→Responses、Responses 历史重放、流式转换及旧卡片退出路由；全量测试 610/610（含本机 OAuth 回环监听）。WinUI 自包含发布、安装器及版本门禁通过，3 条既有警告。安装器 `artifacts\LLMGateway-Setup-0.33.0.exe`：FileVersion `0.33.0.0`、80,413,650 字节、SHA-256 `74407878117E4036157B963E61073DEDD293224CA9A48652A0ABC42095C9536C`；仅编译，未安装。真实商汤和 Antigravity 账户、本机 Codex UI、余额接口未调用验收；构建后本机 `GET /` 仍是 0.32.2，非本轮新版。GitHub 交付结果待同步。
+
+## 历史交付状态（v0.32.2 源码主线）
 
 - v0.32.2 排查 OpenCode Zen `deepseek-v4.1-flash` 基础测试 HTTP 401：上游端点与协议匹配官方文档；本机保存的 Zen 凭据为含 17 个空白字符的 18 段文本，无法作为单个 Bearer API Key。Zen/Go 保存时现拒绝此类值，模型测试对旧异常值提前提示；连接测试保留失败状态，基础测试对 401/403 说明密钥被拒。无数据库迁移；脱敏记录见 `docs/research/opencode-zen-401-2026-09-29.md`。
 - 定向凭据回归 2/2，全量测试 574/574（本机回环监听权限）；WinUI 自包含发布与版本门禁通过，3 条既有警告。安装器 `artifacts\LLMGateway-Setup-0.32.2.exe`：FileVersion `0.32.2.0`、80,388,820 字节、SHA-256 `11D74EF98B29DDAFCE8C90DD6D248ED374A44D8C8F8FAD609DD1025561CB7A5E`，只编译未安装。真实 Zen 调用待用户在应用中换入专用 API Key 后验证；构建时当前运行实例 `GET /` 为 0.32.1，尚未运行本轮修复版本。

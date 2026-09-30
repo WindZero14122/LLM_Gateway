@@ -112,7 +112,7 @@ catch {
         if (configState == CodexUserConfigStatus.Invalid)
             throw new InvalidOperationException("Codex integration settings were changed or are ambiguous; no changes were applied.");
 
-        var updated = CodexUserConfigEditor.Apply(current, paths.CatalogPath, gatewayPort, paths.AuthScriptPath);
+        var updated = CodexUserConfigEditor.Apply(current, paths.CatalogPath, gatewayPort, paths.AuthScriptPath, catalogJson);
         if (configState == CodexUserConfigStatus.NotApplied && File.Exists(paths.ConfigPath))
             CreateOriginalBackup(paths.ConfigPath, paths.BackupPath);
 
@@ -129,8 +129,11 @@ catch {
             throw new ArgumentException("A valid DPAPI-protected Gateway API key is required.", nameof(protectedApiKeyEnvelope));
         ValidateCatalog(catalogJson);
         var paths = GetPaths();
-        if (!File.Exists(paths.ConfigPath) ||
-            CodexUserConfigEditor.Inspect(ReadConfig(paths.ConfigPath).Text) != CodexUserConfigStatus.Applied)
+        if (!File.Exists(paths.ConfigPath))
+            throw new InvalidOperationException("The Codex integration is not intact; the model catalog was not synchronized.");
+        var configSnapshot = ReadConfig(paths.ConfigPath);
+        var currentConfig = configSnapshot.Text;
+        if (CodexUserConfigEditor.Inspect(currentConfig) != CodexUserConfigStatus.Applied)
             throw new InvalidOperationException("The Codex integration is not intact; the model catalog was not synchronized.");
         if (!File.Exists(paths.ProtectedKeyPath) ||
             !WindowsDpapiSecretProtector.IsProtectedEnvelope(File.ReadAllText(paths.ProtectedKeyPath, Encoding.UTF8).Trim()) ||
@@ -139,18 +142,29 @@ catch {
 
         var previousEnvelope = File.ReadAllText(paths.ProtectedKeyPath, Encoding.UTF8);
         var previousCatalog = File.ReadAllText(paths.CatalogPath, Encoding.UTF8);
+        var updatedConfig = CodexUserConfigEditor.Apply(
+            currentConfig,
+            paths.CatalogPath,
+            CodexUserConfigEditor.ReadManagedGatewayPort(currentConfig),
+            paths.AuthScriptPath,
+            catalogJson);
+        var configWritten = false;
         try
         {
             AtomicWrite(paths.ProtectedKeyPath, protectedApiKeyEnvelope.Trim() + Environment.NewLine, new UTF8Encoding(false));
             AtomicWrite(paths.CatalogPath, FormatCatalog(catalogJson), new UTF8Encoding(false));
+            AtomicWriteConfig(paths.ConfigPath, updatedConfig, configSnapshot.Encoding, expectedExists: true, expectedText: currentConfig);
+            configWritten = true;
         }
         catch
         {
-            // Best-effort rollback keeps the previously active key/catalog pair together.
+            // Best-effort rollback keeps config, catalog and key on one revision.
             try
             {
                 AtomicWrite(paths.ProtectedKeyPath, previousEnvelope, new UTF8Encoding(false));
                 AtomicWrite(paths.CatalogPath, previousCatalog, new UTF8Encoding(false));
+                if (configWritten)
+                    AtomicWriteConfig(paths.ConfigPath, currentConfig, configSnapshot.Encoding, expectedExists: true, expectedText: updatedConfig);
             }
             catch
             {

@@ -36,7 +36,27 @@ public sealed class ProviderBalanceQueryException(string code, string message) :
 public sealed class ProviderBalanceClient(HttpClient httpClient)
 {
     private const int MaximumResponseBytes = 64 * 1024;
+    private const int MaximumCustomEndpointLength = 2048;
     private readonly HttpClient _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+
+    public static bool TryValidateCustomEndpoint(string? endpoint, out Uri? uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(endpoint) || endpoint.Length > MaximumCustomEndpointLength ||
+            !Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var parsed) ||
+            parsed.Scheme != Uri.UriSchemeHttps || !parsed.IsDefaultPort ||
+            !string.IsNullOrEmpty(parsed.UserInfo) || !string.IsNullOrEmpty(parsed.Fragment) ||
+            parsed.HostNameType != UriHostNameType.Dns ||
+            parsed.IsLoopback || string.Equals(parsed.DnsSafeHost, "localhost", StringComparison.OrdinalIgnoreCase) ||
+            parsed.DnsSafeHost.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
+            parsed.DnsSafeHost.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        uri = parsed;
+        return true;
+    }
 
     public static bool TryResolve(string? baseUrl, out ProviderBalanceKind kind)
     {
@@ -80,20 +100,37 @@ public sealed class ProviderBalanceClient(HttpClient httpClient)
     public async Task<ProviderBalanceSnapshot> GetBalanceAsync(
         string baseUrl,
         string apiKey,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? customEndpointUrl = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
-        if (!TryResolve(baseUrl, out var kind))
+        ProviderBalanceKind? kind = null;
+        Uri uri;
+        if (!string.IsNullOrWhiteSpace(customEndpointUrl))
         {
-            throw new ProviderBalanceQueryException("provider_balance_unsupported", "No documented balance endpoint is available for this provider.");
+            if (!TryValidateCustomEndpoint(customEndpointUrl, out var customUri))
+            {
+                throw new ProviderBalanceQueryException("provider_balance_custom_endpoint_invalid", "The custom balance endpoint must be an HTTPS URL on the standard port without credentials or a fragment.");
+            }
+
+            uri = customUri!;
+        }
+        else
+        {
+            if (!TryResolve(baseUrl, out var resolvedKind))
+            {
+                throw new ProviderBalanceQueryException("provider_balance_unsupported", "No documented balance endpoint is available for this provider.");
+            }
+
+            kind = resolvedKind;
+            if (resolvedKind == ProviderBalanceKind.MiniMax && !apiKey.StartsWith("sk-api-", StringComparison.Ordinal))
+            {
+                throw new ProviderBalanceQueryException("provider_balance_minimax_secret_key_required", "MiniMax account-balance queries require a Secret API Key.");
+            }
+
+            uri = BuildOfficialEndpoint(resolvedKind, new Uri(baseUrl, UriKind.Absolute).IdnHost);
         }
 
-        if (kind == ProviderBalanceKind.MiniMax && !apiKey.StartsWith("sk-api-", StringComparison.Ordinal))
-        {
-            throw new ProviderBalanceQueryException("provider_balance_minimax_secret_key_required", "MiniMax account-balance queries require a Secret API Key.");
-        }
-
-        var uri = BuildOfficialEndpoint(kind, new Uri(baseUrl, UriKind.Absolute).IdnHost);
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -114,7 +151,105 @@ public sealed class ProviderBalanceClient(HttpClient httpClient)
         }
 
         var body = await ReadBoundedBodyAsync(response.Content, cancellationToken).ConfigureAwait(false);
-        return Parse(kind, body, DateTimeOffset.UtcNow);
+        return kind is { } officialKind
+            ? Parse(officialKind, body, DateTimeOffset.UtcNow)
+            : ParseCommonBalanceFields(body, DateTimeOffset.UtcNow);
+    }
+
+    public static ProviderBalanceSnapshot ParseCommonBalanceFields(string body, DateTimeOffset fetchedAtUtc)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException();
+            }
+
+            var fields = new (string Name, string Label)[]
+            {
+                ("available_balance", "可用余额"), ("availableBalance", "可用余额"),
+                ("available", "可用余额"),
+                ("remaining_balance", "剩余余额"), ("remainingBalance", "剩余余额"),
+                ("remaining", "剩余余额"),
+                ("balance", "账户余额"), ("total_balance", "总余额"), ("totalBalance", "总余额"),
+                ("credits", "余额"), ("credit", "余额"), ("amount", "余额"),
+                ("quota", "额度"), ("total", "总额")
+            };
+            var values = new List<ProviderBalanceValue>();
+            var seenLabels = new HashSet<string>(StringComparer.Ordinal);
+            var currency = TryFindString(document.RootElement, "currency", 0, out var detectedCurrency)
+                ? detectedCurrency
+                : string.Empty;
+            foreach (var (name, label) in fields)
+            {
+                if (TryFindNumericValue(document.RootElement, name, 0, out var amount) && seenLabels.Add(label))
+                {
+                    values.Add(new ProviderBalanceValue(label, amount, currency));
+                }
+            }
+
+            if (values.Count == 0)
+            {
+                throw new JsonException();
+            }
+
+            return new ProviderBalanceSnapshot(fetchedAtUtc, values);
+        }
+        catch (JsonException)
+        {
+            throw new ProviderBalanceQueryException("provider_balance_response_invalid", "The custom endpoint response did not contain a recognized balance field.");
+        }
+    }
+
+    private static bool TryFindNumericValue(JsonElement element, string propertyName, int depth, out decimal value)
+    {
+        value = 0;
+        if (depth > 6 || element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (element.TryGetProperty(propertyName, out var property) && TryReadDecimal(property, out value))
+        {
+            return true;
+        }
+
+        foreach (var child in element.EnumerateObject())
+        {
+            if (child.Value.ValueKind == JsonValueKind.Object && TryFindNumericValue(child.Value, propertyName, depth + 1, out value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryFindString(JsonElement element, string propertyName, int depth, out string value)
+    {
+        value = string.Empty;
+        if (depth > 6 || element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (element.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(property.GetString()))
+        {
+            value = property.GetString()!.Trim();
+            return true;
+        }
+
+        foreach (var child in element.EnumerateObject())
+        {
+            if (child.Value.ValueKind == JsonValueKind.Object && TryFindString(child.Value, propertyName, depth + 1, out value))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static ProviderBalanceSnapshot Parse(ProviderBalanceKind kind, string body, DateTimeOffset fetchedAtUtc)
@@ -290,6 +425,13 @@ public sealed class ProviderBalanceClient(HttpClient httpClient)
         {
             return false;
         }
+
+        return TryReadDecimal(element, out value);
+    }
+
+    private static bool TryReadDecimal(JsonElement element, out decimal value)
+    {
+        value = default;
 
         if (element.ValueKind == JsonValueKind.Number)
         {

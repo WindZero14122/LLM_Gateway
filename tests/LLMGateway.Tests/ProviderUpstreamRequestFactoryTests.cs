@@ -65,4 +65,15 @@ public sealed class ProviderUpstreamRequestFactoryTests
 
         Assert.Equal(expected, ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider).ToString());
     }
+
+    [Theory]
+    [InlineData("https://token.sensenova.cn/v1", "https://token.sensenova.cn/v1/responses")]
+    [InlineData("https://token.sensenova.cn/v1/", "https://token.sensenova.cn/v1/responses")]
+    [InlineData("https://token.sensenova.cn/v1/responses", "https://token.sensenova.cn/v1/responses")]
+    public void ResponsesEndpoint_AppendsOrPreservesResponsesPath(string baseUrl, string expected)
+    {
+        var provider = new Provider("provider", "SenseNova", baseUrl, ProviderKind.SenseNovaResponsesApiKey);
+
+        Assert.Equal(expected, ProviderUpstreamRequestFactory.ResponsesEndpoint(provider).ToString());
+    }
 }

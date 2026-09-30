@@ -124,7 +124,9 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         row.TestConcurrency = provider.TestConcurrency;
         row.TimeoutSeconds = provider.TimeoutSeconds;
         row.QuotaReferenceJson = provider.QuotaReferenceJson;
-        row.Protocol = provider.Protocol ?? (provider.Kind == ProviderKind.CodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
+        row.Protocol = provider.Kind == ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses
+            : provider.Protocol ?? (provider.Kind == ProviderKind.CodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
         row.SortOrder = provider.SortOrder;
         row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);

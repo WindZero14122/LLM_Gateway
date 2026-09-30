@@ -85,7 +85,12 @@ public sealed record ProviderQuotaPlanSet(
 /// 供应商「限额参考」配置，持久化于 providers.QuotaReferenceJson。
 /// 硬边界：该配置仅供桌面 UI 展示与提醒，不参与路由、鉴权、启停或任何下游调用判断。
 /// </summary>
-public sealed record ProviderQuotaReference(int Version, bool Enabled, ProviderQuotaPlanSet Plans)
+public sealed record ProviderQuotaReference(
+    int Version,
+    bool Enabled,
+    ProviderQuotaPlanSet Plans,
+    bool BalanceEnabled = false,
+    string? CustomBalanceEndpointUrl = null)
 {
     public const int CurrentVersion = 1;
 

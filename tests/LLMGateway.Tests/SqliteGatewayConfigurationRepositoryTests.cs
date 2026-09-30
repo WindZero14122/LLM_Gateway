@@ -88,6 +88,22 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task SenseNova_responses_provider_cannot_be_saved_with_chat_protocol()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1",
+            "dpapi:v1:a2V5", true, 0,
+            Kind: ProviderKind.SenseNovaResponsesApiKey,
+            Protocol: UpstreamProtocol.ChatCompletions));
+
+        var provider = Assert.Single((await repository.LoadAsync()).Providers);
+        Assert.Equal(UpstreamProtocol.Responses, provider.Protocol);
+    }
+
+    [Fact]
     public async Task Race_pool_persists_with_members_across_instances()
     {
         var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);

@@ -137,6 +137,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<CodexAccountResolver>();
         builder.Services.AddSingleton<CodexChatCompletionsAdapter>();
         builder.Services.AddSingleton<ResponsesChatCompletionsAdapter>();
+        builder.Services.AddSingleton<ChatCompletionsResponsesAdapter>();
         builder.Services.AddSingleton<AntigravityOAuthAccountResolver>();
         builder.Services.AddHttpClient("AntigravityApi", static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler

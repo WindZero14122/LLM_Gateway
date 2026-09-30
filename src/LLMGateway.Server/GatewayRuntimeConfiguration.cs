@@ -62,6 +62,9 @@ public sealed class GatewayRuntimeConfiguration(
         await _codexOAuthConfiguration.ReloadAsync(cancellationToken).ConfigureAwait(false);
         var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
         var providers = snapshot.Providers
+            // Retire the two former built-in cards from routing as well as the UI.
+            // Keep their stored records, credentials and usage history recoverable.
+            .Where(static provider => !IsRetiredSenseNovaBuiltIn(provider.Id))
             .Select(static provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol))
             .ToArray();
         var providerIds = providers.Select(static provider => provider.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -171,10 +174,12 @@ public sealed class GatewayRuntimeConfiguration(
             }
         }
 
-        var protectedKeys = snapshot.Providers.ToDictionary(
-            static provider => provider.Id,
-            static provider => provider.ProtectedApiKey,
-            StringComparer.OrdinalIgnoreCase);
+        var protectedKeys = snapshot.Providers
+            .Where(static provider => !IsRetiredSenseNovaBuiltIn(provider.Id))
+            .ToDictionary(
+                static provider => provider.Id,
+                static provider => provider.ProtectedApiKey,
+                StringComparer.OrdinalIgnoreCase);
         var detailedLogging = await _repository.GetAppSettingAsync("DetailedRequestLogging", cancellationToken).ConfigureAwait(false);
         var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled", cancellationToken).ConfigureAwait(false);
         var mcpVisionModel = await _repository.GetAppSettingAsync("Mcp.VisionModel", cancellationToken).ConfigureAwait(false);
@@ -274,6 +279,10 @@ public sealed class GatewayRuntimeConfiguration(
             _acceptCodexClientToken = string.Equals(codexClientTokenSetting, "true", StringComparison.OrdinalIgnoreCase);
         }
     }
+
+    private static bool IsRetiredSenseNovaBuiltIn(string providerId)
+        => providerId.Equals("provider-builtin-sensenova", StringComparison.OrdinalIgnoreCase)
+            || providerId.Equals("provider-builtin-sensenova-legacy", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether a local Codex client's own ChatGPT token can authenticate a

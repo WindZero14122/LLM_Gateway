@@ -137,6 +137,8 @@ public sealed class CodexModelCatalogMergeBuilderTests
         Assert.True(routed["vendor_future_field"]!["kept"]!.GetValue<bool>());
         Assert.Equal(273000, routed["context_window"]!.GetValue<int>());
         Assert.Equal(273000, routed["max_context_window"]!.GetValue<int>());
+        Assert.Equal(95, routed["effective_context_window_percent"]!.GetValue<int>());
+        Assert.False(routed.ContainsKey("auto_compact_token_limit"));
         Assert.Empty(routed["service_tiers"]!.AsArray());
         Assert.Empty(routed["additional_speed_tiers"]!.AsArray());
         Assert.False(routed["supports_image_detail_original"]!.GetValue<bool>());

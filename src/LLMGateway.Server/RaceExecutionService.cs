@@ -398,7 +398,7 @@ public sealed class RaceExecutionService(
         try
         {
             var requestCancellationToken = session.Cancellation.Token;
-            if (session.Candidate.Provider.TimeoutSeconds is int timeoutSeconds)
+            if (UpstreamRequestTimeoutPolicy.ResolveSeconds(session.Candidate.Provider) is int timeoutSeconds)
             {
                 providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(session.Cancellation.Token);
                 providerTimeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));

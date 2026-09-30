@@ -428,18 +428,19 @@ public sealed class ModelTestService(
         using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
         var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
         var baseUrl = provider.BaseUrl.TrimEnd('/');
-        var useResponses = provider.Kind != ProviderKind.SenseNovaLegacyApiKey &&
-                           (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses;
+        var useResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
+                           (provider.Kind != ProviderKind.SenseNovaLegacyApiKey &&
+                            (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses);
         var outboundPayload = useResponses
             ? OpenAiProtocolAdapter.ChatCompletionsToResponses(payload, model.UpstreamModelId)
             : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
         var candidates = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
             ? new[] { ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider).ToString() }
             : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
-            ? new[] { baseUrl + (useResponses ? "/responses" : "/chat/completions") }
+            ? new[] { (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString() }
             : new[]
             {
-                baseUrl + (useResponses ? "/responses" : "/chat/completions"),
+                (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString(),
                 baseUrl + "/v1" + (useResponses ? "/responses" : "/chat/completions")
             };
 
@@ -965,14 +966,23 @@ public sealed class ModelTestService(
                 max_tokens = 128,
                 stream = true
             });
-            payload = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
+            var useResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
+                               (provider.Kind != ProviderKind.SenseNovaLegacyApiKey &&
+                                (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses);
+            payload = useResponses
+                ? OpenAiProtocolAdapter.ChatCompletionsToResponses(payload, model.UpstreamModelId)
+                : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
             var apiKey = credentialResolver.GetProviderApiKey(provider.Id);
             var baseUrl = provider.BaseUrl.TrimEnd('/');
             var endpoints = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
                 ? new[] { ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider).ToString() }
                 : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
-                ? new[] { baseUrl + "/chat/completions" }
-                : new[] { baseUrl + "/chat/completions", baseUrl + "/v1/chat/completions" };
+                ? new[] { (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString() }
+                : new[]
+                {
+                    (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString(),
+                    baseUrl + "/v1" + (useResponses ? "/responses" : "/chat/completions")
+                };
             using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
             var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
             HttpResponseMessage? response = null;
@@ -980,6 +990,10 @@ public sealed class ModelTestService(
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                if (useResponses)
+                {
+                    request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+                }
                 ApplyProviderHeaders(request, provider, payload);
                 request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
                 response = await HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellationToken).ConfigureAwait(false);
@@ -1009,22 +1023,37 @@ public sealed class ModelTestService(
             long? firstContentMs = null;
             long outputTokens = 0;
             using var stream = await response.Content.ReadAsStreamAsync(requestCancellationToken).ConfigureAwait(false);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            while (await reader.ReadLineAsync(requestCancellationToken).ConfigureAwait(false) is { } line)
+            if (useResponses)
             {
-                line = line.Trim();
-                if (!line.StartsWith("data:", StringComparison.Ordinal) || line.StartsWith("data: [DONE]", StringComparison.Ordinal))
+                await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(stream, requestCancellationToken).ConfigureAwait(false))
                 {
-                    continue;
+                    var text = ExtractResponsesDeltaContent(upstreamEvent.Data);
+                    if (text is { Length: > 0 })
+                    {
+                        firstContentMs ??= totalStopwatch.ElapsedMilliseconds;
+                        outputTokens += Math.Max(1, text.Length / 4);
+                    }
                 }
-
-                line = ProviderUpstreamRequestFactory.AdaptChatStreamingData(provider, line);
-                var data = line.StartsWith("data:", StringComparison.Ordinal) ? line["data:".Length..].Trim() : line;
-                var delta = ExtractDeltaContent(data);
-                if (delta is { Length: > 0 })
+            }
+            else
+            {
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                while (await reader.ReadLineAsync(requestCancellationToken).ConfigureAwait(false) is { } line)
                 {
-                    firstContentMs ??= totalStopwatch.ElapsedMilliseconds;
-                    outputTokens += Math.Max(1, delta.Length / 4);
+                    line = line.Trim();
+                    if (!line.StartsWith("data:", StringComparison.Ordinal) || line.StartsWith("data: [DONE]", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    line = ProviderUpstreamRequestFactory.AdaptChatStreamingData(provider, line);
+                    var data = line.StartsWith("data:", StringComparison.Ordinal) ? line["data:".Length..].Trim() : line;
+                    var delta = ExtractDeltaContent(data);
+                    if (delta is { Length: > 0 })
+                    {
+                        firstContentMs ??= totalStopwatch.ElapsedMilliseconds;
+                        outputTokens += Math.Max(1, delta.Length / 4);
+                    }
                 }
             }
 
@@ -1046,9 +1075,26 @@ public sealed class ModelTestService(
             body.Contains("token", StringComparison.OrdinalIgnoreCase) ||
             body.Contains("length", StringComparison.OrdinalIgnoreCase));
 
+    private static string? ExtractResponsesDeltaContent(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            return root.TryGetProperty("type", out var type) && type.GetString() == "response.output_text.delta" &&
+                   root.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.String
+                ? delta.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private static CancellationTokenSource? CreateProviderTimeout(Provider provider, CancellationToken cancellationToken)
     {
-        if (provider.TimeoutSeconds is not int timeoutSeconds)
+        if (UpstreamRequestTimeoutPolicy.ResolveSeconds(provider) is not int timeoutSeconds)
         {
             return null;
         }

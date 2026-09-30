@@ -71,7 +71,7 @@ public sealed class CodexChatCompletionsAdapter(
             : await ForwardJsonAsync(context, response, rawJson, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<CodexChatCompletionResult> ForwardJsonAsync(
+    internal static async Task<CodexChatCompletionResult> ForwardJsonAsync(
         HttpContext context,
         UpstreamResponse response,
         string rawChatRequest,
@@ -91,7 +91,7 @@ public sealed class CodexChatCompletionsAdapter(
             converted);
     }
 
-    private static async Task<CodexChatCompletionResult> ForwardStreamingAsync(
+    internal static async Task<CodexChatCompletionResult> ForwardStreamingAsync(
         HttpContext context,
         UpstreamResponse response,
         string downstreamModelId,

@@ -106,6 +106,14 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
                 return exposed;
             }
 
+            var isHashedCodexAlias = CodexModelIdAlias.IsHashedSlug(publicModelId);
+            var hasDecodedCodexAlias = CodexModelIdAlias.TryDecode(publicModelId, out var decodedPublicModelId);
+            if (hasDecodedCodexAlias &&
+                _exposedModels.GetValueOrDefault(decodedPublicModelId) is { IsEnabled: true } decodedExposed)
+            {
+                return decodedExposed;
+            }
+
             var usedIds = new HashSet<string>(
                 _exposedModels.Values
                     .Where(static model => model.IsEnabled)
@@ -116,7 +124,9 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
             // 同时兼容旧格式（PublicModelId / 上游模型 ID），避免客户端升级后立刻失效。
             foreach (var implicitModel in BuildImplicitModelsLocked(usedIds))
             {
-                if (string.Equals(implicitModel.PublicModelId, publicModelId, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(implicitModel.PublicModelId, publicModelId, StringComparison.OrdinalIgnoreCase) ||
+                    (hasDecodedCodexAlias && string.Equals(implicitModel.PublicModelId, decodedPublicModelId, StringComparison.OrdinalIgnoreCase)) ||
+                    (isHashedCodexAlias && string.Equals(CodexModelIdAlias.ToSlug(implicitModel.PublicModelId), publicModelId, StringComparison.Ordinal)))
                 {
                     return CreateDirectFromProviderModel(implicitModel.Model, implicitModel.PublicModelId);
                 }
@@ -127,6 +137,18 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
                 if (string.Equals(legacyId, publicModelId, StringComparison.OrdinalIgnoreCase))
                 {
                     return CreateDirectFromProviderModel(implicitModel.Model, implicitModel.PublicModelId);
+                }
+            }
+
+            if (isHashedCodexAlias)
+            {
+                var hashedExposed = _exposedModels.Values.FirstOrDefault(model =>
+                    model.IsEnabled &&
+                    model.DirectMapping is { IsEnabled: true } &&
+                    string.Equals(CodexModelIdAlias.ToSlug(model.PublicModelId), publicModelId, StringComparison.Ordinal));
+                if (hashedExposed is not null)
+                {
+                    return hashedExposed;
                 }
             }
 

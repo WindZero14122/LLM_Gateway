@@ -25,6 +25,7 @@ public static class CodexUserConfigEditor
     private const string CatalogSlot = SlotPrefix + "model_catalog_json";
     private const string OpenAiBaseUrlSlot = SlotPrefix + "openai_base_url";
     private const string ChatGptBaseUrlSlot = SlotPrefix + "chatgpt_base_url";
+    private const string ModelSlot = SlotPrefix + "model";
     private const string ProviderId = "openai";
 
     /// <summary>
@@ -36,6 +37,7 @@ public static class CodexUserConfigEditor
         "model_provider",
         "model_catalog_json",
         "openai_base_url",
+        "model",
     ];
 
     private static readonly Dictionary<string, string> SlotByKey = new(StringComparer.Ordinal)
@@ -44,6 +46,7 @@ public static class CodexUserConfigEditor
         ["model_catalog_json"] = CatalogSlot,
         ["openai_base_url"] = OpenAiBaseUrlSlot,
         ["chatgpt_base_url"] = ChatGptBaseUrlSlot,
+        ["model"] = ModelSlot,
     };
 
     private static readonly HashSet<string> ManagedRootKeySet = new(ManagedRootKeys, StringComparer.Ordinal);
@@ -56,12 +59,17 @@ public static class CodexUserConfigEditor
     ];
 
     private static readonly Regex RootSetting = new(
-        @"^\s*(?<key>model_provider|model_catalog_json|openai_base_url|chatgpt_base_url|""model_provider""|""model_catalog_json""|""openai_base_url""|""chatgpt_base_url""|'model_provider'|'model_catalog_json'|'openai_base_url'|'chatgpt_base_url')\s*=",
+        @"^\s*(?<key>model_provider|model_catalog_json|openai_base_url|chatgpt_base_url|model|""model_provider""|""model_catalog_json""|""openai_base_url""|""chatgpt_base_url""|""model""|'model_provider'|'model_catalog_json'|'openai_base_url'|'chatgpt_base_url'|'model')\s*=",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex TableHeader = new(@"^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex GatewayTable = new(@"^\s*\[\s*model_providers\s*\.\s*(?:llm_gateway|""llm_gateway""|'llm_gateway')\s*(?:\.\s*auth)?\s*\]\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    public static string Apply(string? configText, string catalogPath, int gatewayPort, string authScriptPath)
+    public static string Apply(
+        string? configText,
+        string catalogPath,
+        int gatewayPort,
+        string authScriptPath,
+        string? gatewayCatalogJson = null)
     {
         if (string.IsNullOrWhiteSpace(catalogPath)) throw new ArgumentException("A local model catalog path is required.", nameof(catalogPath));
         if (string.IsNullOrWhiteSpace(authScriptPath)) throw new ArgumentException("An authentication script path is required.", nameof(authScriptPath));
@@ -72,11 +80,33 @@ public static class CodexUserConfigEditor
         var rootBlock = FindBlocks(lines).Root;
 
         string? priorRoot = null;
+        string? selectedModel = null;
+        string? selectedModelLine = null;
         var rootInsertIndex = FirstTableIndex(lines);
         if (rootBlock is not null)
         {
             priorRoot = ValidateRootBlock(lines, rootBlock);
-            EnsureNoManagedSettingsOutsideBlock(lines, rootBlock);
+            var priorSettings = DecodePreviousRoot(priorRoot);
+            selectedModelLine = FindModelSettingLine(lines, rootBlock.Start + 3, rootBlock.End);
+            selectedModel = selectedModelLine is null ? null : ReadTomlStringValue(selectedModelLine, "model");
+            var legacyModel = GetRootSettings(lines, FirstTableIndex(lines))
+                .Where(item => item.Key == "model" && (item.Index < rootBlock.Start || item.Index > rootBlock.End))
+                .ToArray();
+            if (legacyModel.Length > 1)
+                throw new InvalidOperationException("Duplicate Codex model settings prevent safe integration.");
+            if (legacyModel.Length == 1)
+            {
+                selectedModelLine ??= legacyModel[0].Line;
+                selectedModel ??= ReadTomlStringValue(legacyModel[0].Line, "model");
+                if (!priorSettings.ContainsKey("model"))
+                {
+                    priorSettings["model"] = legacyModel[0].Line;
+                    lines[legacyModel[0].Index] = ModelSlot;
+                    priorRoot = EncodePreviousRoot(priorSettings);
+                }
+            }
+
+            EnsureNoManagedSettingsOutsideBlock(lines, rootBlock, priorSettings);
             lines.RemoveRange(rootBlock.Start, rootBlock.Length);
             rootInsertIndex = rootBlock.Start;
         }
@@ -91,9 +121,15 @@ public static class CodexUserConfigEditor
 
             var previous = rootSettings.ToDictionary(
                 static item => item.Key,
-                static item => item.Line,
+                static item => (string?)item.Line,
                 StringComparer.Ordinal);
-            priorRoot = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(previous));
+            selectedModel = rootSettings.FirstOrDefault(static item => item.Key == "model") is { Line: { } modelLine }
+                ? ReadTomlStringValue(modelLine, "model")
+                : null;
+            selectedModelLine = rootSettings.FirstOrDefault(static item => item.Key == "model") is { Line: { } originalModelLine }
+                ? originalModelLine
+                : null;
+            priorRoot = EncodePreviousRoot(previous);
             if (rootSettings.Count > 0)
                 rootInsertIndex = rootSettings.Min(static item => item.Index);
             foreach (var item in rootSettings)
@@ -114,7 +150,14 @@ public static class CodexUserConfigEditor
             throw new InvalidOperationException("A foreign llm_gateway provider table already exists.");
         }
 
-        var rootLines = RenderRootBlock(priorRoot!, catalogPath, gatewayPort);
+        if (selectedModel is not null && gatewayCatalogJson is not null &&
+            ResolveCatalogModelSlug(selectedModel, gatewayCatalogJson) is { } catalogSlug)
+        {
+            selectedModel = catalogSlug;
+            selectedModelLine = "model = " + QuoteTomlString(catalogSlug);
+        }
+
+        var rootLines = RenderRootBlock(priorRoot!, catalogPath, gatewayPort, selectedModelLine);
         rootInsertIndex = Math.Clamp(rootInsertIndex, 0, FirstTableIndex(lines));
         lines.InsertRange(rootInsertIndex, rootLines);
 
@@ -134,7 +177,7 @@ public static class CodexUserConfigEditor
         var providerWasAtEnd = blocks.Provider is not null && blocks.Provider.End == lines.Count - 1;
         var previousRoot = ValidateRootBlock(lines, blocks.Root);
         if (blocks.Provider is not null) ValidateProviderBlock(lines, blocks.Provider);
-        EnsureNoManagedSettingsOutsideBlock(lines, blocks.Root);
+        EnsureNoManagedSettingsOutsideBlock(lines, blocks.Root, DecodePreviousRoot(previousRoot));
         var previous = DecodePreviousRoot(previousRoot);
 
         var root = blocks.Root;
@@ -168,7 +211,7 @@ public static class CodexUserConfigEditor
             if (blocks.Root is null) return CodexUserConfigStatus.Invalid;
             var previousRoot = ValidateRootBlock(lines, blocks.Root);
             if (blocks.Provider is not null) ValidateProviderBlock(lines, blocks.Provider);
-            EnsureNoManagedSettingsOutsideBlock(lines, blocks.Root);
+            EnsureNoManagedSettingsOutsideBlock(lines, blocks.Root, DecodePreviousRoot(previousRoot));
             ValidateRootSlots(lines, blocks.Root, DecodePreviousRoot(previousRoot));
             return CodexUserConfigStatus.Applied;
         }
@@ -202,19 +245,39 @@ public static class CodexUserConfigEditor
         return builder.Append('"').ToString();
     }
 
-    private static List<string> RenderRootBlock(string previousBase64, string catalogPath, int gatewayPort)
+    public static int ReadManagedGatewayPort(string configText)
     {
-        var settings = new[]
+        ArgumentNullException.ThrowIfNull(configText);
+        var lines = Split(configText, out _, out _);
+        var block = FindBlocks(lines).Root ?? throw new InvalidOperationException("The managed Codex root settings must exist before refreshing the model selection.");
+        _ = ValidateRootBlock(lines, block);
+        for (var index = block.Start + 3; index < block.End; index++)
+        {
+            if (!IsSettingLine(lines[index], "openai_base_url")) continue;
+            var value = ReadTomlStringValue(lines[index], "openai_base_url");
+            if (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+                uri.Scheme == Uri.UriSchemeHttp && uri.Host == "127.0.0.1" &&
+                uri.AbsolutePath == "/v1" && uri.Port is >= 1 and <= 65535)
+                return uri.Port;
+        }
+        throw new InvalidOperationException("The managed Codex Gateway URL is invalid.");
+    }
+
+    private static List<string> RenderRootBlock(string previousBase64, string catalogPath, int gatewayPort, string? selectedModelLine)
+    {
+        var settings = new List<string>
         {
             "model_provider = " + QuoteTomlString(ProviderId),
             "model_catalog_json = " + QuoteTomlString(catalogPath),
             "openai_base_url = " + QuoteTomlString($"http://127.0.0.1:{gatewayPort}/v1"),
         };
+        if (selectedModelLine is not null)
+            settings.Add(selectedModelLine);
         return
         [
             RootBegin,
             PreviousPrefix + previousBase64,
-            RootHashPrefix + HashLines(settings),
+            RootHashPrefix + HashManagedRootSettings(settings),
             .. settings,
             RootEnd,
         ];
@@ -241,7 +304,7 @@ public static class CodexUserConfigEditor
 
     private static bool IsCurrentRootShape(IReadOnlyList<string> settings)
     {
-        if (settings.Count != ManagedRootKeys.Length) return false;
+        if (settings.Count is not (3 or 4)) return false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var setting in settings)
         {
@@ -251,7 +314,7 @@ public static class CodexUserConfigEditor
             if (!ManagedRootKeySet.Contains(key) || !seen.Add(key)) return false;
         }
 
-        return true;
+        return seen.Contains("model_provider") && seen.Contains("model_catalog_json") && seen.Contains("openai_base_url");
     }
 
     private static bool IsLegacyRootShape(IReadOnlyList<string> settings)
@@ -265,7 +328,7 @@ public static class CodexUserConfigEditor
     {
         if (CryptographicOperations.FixedTimeEquals(
                 Encoding.ASCII.GetBytes(recordedHash),
-                Encoding.ASCII.GetBytes(HashLines(settings))))
+                Encoding.ASCII.GetBytes(HashManagedRootSettings(settings))))
         {
             return true;
         }
@@ -356,16 +419,120 @@ public static class CodexUserConfigEditor
     private static bool IsSettingLine(string line, string expectedKey) =>
         RootSetting.Match(line) is { Success: true } match && NormalizeRootKey(match.Groups["key"].Value) == expectedKey;
 
-    private static void EnsureNoManagedSettingsOutsideBlock(IReadOnlyList<string> lines, Block block)
+    private static void EnsureNoManagedSettingsOutsideBlock(
+        IReadOnlyList<string> lines,
+        Block block,
+        IReadOnlyDictionary<string, string?> previous)
     {
         var rootEnd = FirstTableIndex(lines);
         var outside = GetRootSettings(lines, rootEnd).Where(item => item.Index < block.Start || item.Index > block.End).ToArray();
-        if (outside.Length > 0) throw new InvalidOperationException("Managed Codex root settings were duplicated outside their managed block.");
+        var managedSettings = lines.Skip(block.Start + 3).Take(block.End - block.Start - 3).ToArray();
+        var hasLegacyModelOutside = !managedSettings.Any(line => IsSettingLine(line, "model")) &&
+                                    !previous.ContainsKey("model") &&
+                                    FindRootSlotIndices(lines).All(index => lines[index] != ModelSlot) &&
+                                    outside.Count(item => item.Key == "model") == 1;
+        foreach (var item in outside)
+        {
+            if (item.Key == "model" && hasLegacyModelOutside)
+                continue;
+            throw new InvalidOperationException("Managed Codex root settings were duplicated outside their managed block.");
+        }
+    }
+
+    private static string? FindModelSettingLine(IReadOnlyList<string> lines, int start, int end)
+    {
+        for (var index = start; index < end; index++)
+        {
+            var match = RootSetting.Match(lines[index]);
+            if (match.Success && NormalizeRootKey(match.Groups["key"].Value) == "model")
+                return lines[index];
+        }
+        return null;
+    }
+
+    private static string? ReadTomlStringValue(string line, string expectedKey)
+    {
+        var match = RootSetting.Match(line);
+        if (!match.Success || NormalizeRootKey(match.Groups["key"].Value) != expectedKey) return null;
+        var value = line[(match.Length)..].TrimStart();
+        if (value.Length < 2) return null;
+        if (value[0] == '\'')
+        {
+            var closing = value.IndexOf('\'', 1);
+            if (closing <= 0) return null;
+            var suffix = value[(closing + 1)..].TrimStart();
+            return suffix.Length == 0 || suffix.StartsWith('#') ? value[1..closing] : null;
+        }
+        if (value[0] != '"') return null;
+        var escaped = false;
+        for (var index = 1; index < value.Length; index++)
+        {
+            if (value[index] == '"' && !escaped)
+            {
+                var suffix = value[(index + 1)..].TrimStart();
+                if (suffix.Length > 0 && !suffix.StartsWith('#')) return null;
+                try { return JsonSerializer.Deserialize<string>(value[..(index + 1)]); }
+                catch (JsonException) { return null; }
+            }
+            if (value[index] == '\\' && !escaped) escaped = true;
+            else escaped = false;
+        }
+        return null;
+    }
+
+    private static string EncodePreviousRoot(IReadOnlyDictionary<string, string?> previous) =>
+        Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(previous));
+
+    private static string? ResolveCatalogModelSlug(string selectedModel, string catalogJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(catalogJson);
+            if (!document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+                return null;
+            foreach (var model in models.EnumerateArray())
+            {
+                if (model.ValueKind != JsonValueKind.Object ||
+                    !model.TryGetProperty("slug", out var slug) || slug.ValueKind != JsonValueKind.String ||
+                    !model.TryGetProperty("display_name", out var displayName) || displayName.ValueKind != JsonValueKind.String)
+                    continue;
+                var display = displayName.GetString();
+                var modelSlug = slug.GetString();
+                if (display is not null && modelSlug is not null &&
+                    string.Equals(display, selectedModel, StringComparison.Ordinal) &&
+                    string.Equals(modelSlug, CodexModelIdAlias.ToSlug(display), StringComparison.Ordinal))
+                    return modelSlug;
+            }
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        return null;
     }
 
     private static void ValidateRootSlots(IReadOnlyList<string> lines, Block rootBlock, Dictionary<string, string?> previous)
     {
         var slots = FindRootSlotIndices(lines);
+        var rootSettings = lines.Skip(rootBlock.Start + 3).Take(rootBlock.End - rootBlock.Start - 3).ToArray();
+        if (IsLegacyRootShape(rootSettings))
+        {
+            foreach (var key in ManagedRootKeys.Where(static key => key != "model"))
+            {
+                var expected = previous.TryGetValue(key, out var previousLine) && previousLine is not null ? 1 : 0;
+                if (slots.Count(index => lines[index] == SlotByKey[key]) != expected)
+                    throw new InvalidOperationException("The preserved Codex root setting anchors are ambiguous or were edited.");
+            }
+            var legacyModelSlots = slots.Count(index => lines[index] == ModelSlot);
+            var legacyModelLines = GetRootSettings(lines, FirstTableIndex(lines)).Count(item => item.Key == "model");
+            var hasPreviousModel = previous.TryGetValue("model", out var previousModel) && previousModel is not null;
+            if (legacyModelLines > 1 ||
+                (hasPreviousModel && legacyModelSlots != 1) ||
+                (!hasPreviousModel && (legacyModelSlots > 1 || (legacyModelSlots == 1 && legacyModelLines != 1))))
+                throw new InvalidOperationException("The preserved Codex root setting anchors are ambiguous or were edited.");
+            return;
+        }
+
         foreach (var key in ManagedRootKeys)
         {
             var expected = previous.TryGetValue(key, out var line) && line is not null ? 1 : 0;
@@ -557,6 +724,11 @@ public static class CodexUserConfigEditor
     }
 
     private static string HashLines(IEnumerable<string> lines) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", lines))));
+
+    // Codex may update its selected model in place while the integration is
+    // active. Protect the Gateway-owned routing settings, not that user choice.
+    private static string HashManagedRootSettings(IEnumerable<string> settings) =>
+        HashLines(settings.Where(static line => !IsSettingLine(line, "model")));
 
     private static List<string> Split(string text, out string newline, out bool finalNewline)
     {

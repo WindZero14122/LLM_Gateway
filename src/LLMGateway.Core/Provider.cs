@@ -52,7 +52,9 @@ public sealed record Provider
         IsEnabled = isEnabled;
         TestConcurrency = testConcurrency is >= 1 and <= 128 ? testConcurrency : throw new ArgumentOutOfRangeException(nameof(testConcurrency));
         TimeoutSeconds = timeoutSeconds is > 0 ? timeoutSeconds : null;
-        Protocol = protocol ?? (kind == ProviderKind.CodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
+        Protocol = protocol ?? (kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses
+            : UpstreamProtocol.ChatCompletions);
     }
 
     public Provider(string id, string name, Uri baseUrl, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)

@@ -68,6 +68,84 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
+    public void Apply_migrates_unicode_model_to_catalog_slug_and_restore_recovers_exact_original_line()
+    {
+        const string original = "# model choice\r\nmodel = \"小米MiMo/MiMo-v2.6-Flash\" # keep spacing\r\n[features]\r\nx = true\r\n";
+        var slug = CodexModelIdAlias.ToSlug("小米MiMo/MiMo-v2.6-Flash");
+        var catalog = $$"""{"models":[{"slug":"{{slug}}","display_name":"小米MiMo/MiMo-v2.6-Flash"}]}""";
+
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1", catalog);
+
+        Assert.Contains($"model = \"{slug}\"", applied);
+        Assert.DoesNotContain("model = \"小米MiMo/MiMo-v2.6-Flash\"", applied);
+        Assert.Equal(original, CodexUserConfigEditor.Restore(applied));
+    }
+
+    [Fact]
+    public void Apply_keeps_unknown_unicode_model_and_restore_preserves_its_original_line()
+    {
+        const string original = "model = \"未知模型/不在目录\"  # user's comment\n[features]\nx = true\n";
+        const string catalog = """{"models":[{"slug":"known","display_name":"Known model"}]}""";
+
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1", catalog);
+
+        Assert.Contains("model = \"未知模型/不在目录\"  # user's comment", applied);
+        Assert.Equal(original, CodexUserConfigEditor.Restore(applied));
+    }
+
+    [Fact]
+    public void Apply_and_refresh_style_reapply_migrate_selection_inside_existing_v1_block_without_duplicate_keys()
+    {
+        const string original = "model = \"小米MiMo/MiMo-v2.6-Flash\"\n[features]\nx = true\n";
+        var slug = CodexModelIdAlias.ToSlug("小米MiMo/MiMo-v2.6-Flash");
+        var catalog = $$"""{"models":[{"slug":"{{slug}}","display_name":"小米MiMo/MiMo-v2.6-Flash"}]}""";
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        var refreshed = CodexUserConfigEditor.Apply(applied, "catalog.json", 8317, "auth.ps1", catalog);
+
+        Assert.Equal(1, refreshed.Split("model =", StringSplitOptions.None).Length - 1);
+        Assert.Contains($"model = \"{slug}\"", refreshed);
+        Assert.Equal(original, CodexUserConfigEditor.Restore(refreshed));
+    }
+
+    [Fact]
+    public void Refresh_migrates_model_left_outside_the_previous_three_key_managed_block()
+    {
+        const string original = "# keep\nmodel = \"小米MiMo/MiMo-v2.6-Flash\"\n[features]\nx = true\n";
+        var oldBlock = CodexUserConfigEditor.Apply("# keep\n[features]\nx = true\n", "catalog.json", 8317, "auth.ps1");
+        var legacy = oldBlock.Replace(
+            "# END LLM Gateway Codex root settings v1\n",
+            "# END LLM Gateway Codex root settings v1\nmodel = \"小米MiMo/MiMo-v2.6-Flash\"\n",
+            StringComparison.Ordinal);
+        var slug = CodexModelIdAlias.ToSlug("小米MiMo/MiMo-v2.6-Flash");
+        var catalog = $$"""{"models":[{"slug":"{{slug}}","display_name":"小米MiMo/MiMo-v2.6-Flash"}]}""";
+
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(legacy));
+        var refreshed = CodexUserConfigEditor.Apply(legacy, "catalog.json", 8317, "auth.ps1", catalog);
+        Assert.Equal(1, refreshed.Split("model =", StringSplitOptions.None).Length - 1);
+        Assert.Contains($"model = \"{slug}\"", refreshed);
+        Assert.Equal(original, CodexUserConfigEditor.Restore(refreshed));
+    }
+
+    [Fact]
+    public void ReadManagedGatewayPort_preserves_the_current_port_for_catalog_refresh()
+    {
+        var applied = CodexUserConfigEditor.Apply("", "catalog.json", 8321, "auth.ps1");
+
+        Assert.Equal(8321, CodexUserConfigEditor.ReadManagedGatewayPort(applied));
+    }
+
+    [Fact]
+    public void Codex_can_change_selected_model_without_invalidating_gateway_routing_block()
+    {
+        const string original = "model = \"gpt-6-luna\"\n";
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        var changed = applied.Replace("model = \"gpt-6-luna\"", "model = \"gpt-6-sol\"", StringComparison.Ordinal);
+
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(changed));
+        Assert.Equal(original, CodexUserConfigEditor.Restore(changed));
+    }
+
+    [Fact]
     public void Apply_replaces_an_existing_openai_base_url_and_restore_puts_it_back()
     {
         const string original = "model_provider = \"openai\"\nopenai_base_url = \"http://127.0.0.1:8080/v1\"\nmodel = \"gpt-6-luna\"\n";

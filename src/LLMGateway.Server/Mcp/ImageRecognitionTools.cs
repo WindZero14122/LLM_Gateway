@@ -85,7 +85,7 @@ public sealed class ImageRecognitionTools(
 
         string body;
         int statusCode;
-        using (var timeout = provider.TimeoutSeconds is int seconds
+        using (var timeout = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider) is int seconds
                    ? new CancellationTokenSource(TimeSpan.FromSeconds(seconds))
                    : null)
         {

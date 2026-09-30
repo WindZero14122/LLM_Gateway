@@ -31,6 +31,67 @@ public sealed class ProviderBalanceClientTests
     public void Resolve_rejects_unverified_or_unsafe_destinations(string baseUrl)
         => Assert.False(ProviderBalanceClient.TryResolve(baseUrl, out _));
 
+    [Theory]
+    [InlineData("https://balance.example.com/v1/account")]
+    [InlineData("https://balance.example.com/query?account=primary")]
+    public void Custom_endpoint_accepts_explicit_https_urls(string endpoint)
+    {
+        Assert.True(ProviderBalanceClient.TryValidateCustomEndpoint(endpoint, out var uri));
+        Assert.Equal(endpoint, uri!.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("http://balance.example.com/account")]
+    [InlineData("https://user:password@balance.example.com/account")]
+    [InlineData("https://balance.example.com:8443/account")]
+    [InlineData("https://localhost/account")]
+    [InlineData("https://balance.example.com/account#fragment")]
+    [InlineData("https://127.0.0.1/account")]
+    public void Custom_endpoint_rejects_non_https_credentials_nonstandard_ports_and_local_targets(string endpoint)
+        => Assert.False(ProviderBalanceClient.TryValidateCustomEndpoint(endpoint, out _));
+
+    [Fact]
+    public async Task Custom_balance_uses_only_explicit_https_endpoint_and_bearer_key()
+    {
+        HttpRequestMessage? observedRequest = null;
+        var client = new ProviderBalanceClient(new HttpClient(new StubHttpMessageHandler(request =>
+        {
+            observedRequest = request;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":{"available_balance":"12.5","currency":"CNY"}}""")
+            };
+        })));
+
+        var result = await client.GetBalanceAsync(
+            "https://unrecognized-provider.example/v1",
+            "provider-secret",
+            customEndpointUrl: "https://balance.example.com/custom/query");
+
+        Assert.NotNull(observedRequest);
+        Assert.Equal("https://balance.example.com/custom/query", observedRequest!.RequestUri!.AbsoluteUri);
+        Assert.Equal("Bearer", observedRequest.Headers.Authorization!.Scheme);
+        Assert.Equal("provider-secret", observedRequest.Headers.Authorization.Parameter);
+        Assert.Equal(new ProviderBalanceValue("可用余额", 12.5m, "CNY"), result.Values[0]);
+    }
+
+    [Fact]
+    public async Task Invalid_custom_endpoint_is_rejected_before_sending_key()
+    {
+        var requestCount = 0;
+        var client = new ProviderBalanceClient(new HttpClient(new StubHttpMessageHandler(_ =>
+        {
+            requestCount++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        })));
+
+        var exception = await Assert.ThrowsAsync<ProviderBalanceQueryException>(() =>
+            client.GetBalanceAsync("https://provider.example/v1", "provider-secret", customEndpointUrl: "http://attacker.example/collect"));
+
+        Assert.Equal("provider_balance_custom_endpoint_invalid", exception.Code);
+        Assert.Equal(0, requestCount);
+    }
+
     [Fact]
     public async Task GetBalance_uses_fixed_documented_endpoint_and_bearer_key()
     {

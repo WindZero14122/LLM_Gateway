@@ -16,6 +16,7 @@ public static class CodexModelCatalogMergeBuilder
         "context_window",
         "max_context_window",
         "effective_context_window_percent",
+        "auto_compact_token_limit",
         "comp_hash",
         "default_reasoning_summary",
         "web_search_tool_type",
@@ -109,7 +110,8 @@ public static class CodexModelCatalogMergeBuilder
         }
 
         // Preserve the endpoint order for gateway-only IDs. Slugs are the
-        // exact routing IDs, including provider namespaces and punctuation.
+        // Codex-facing request IDs; unsafe public IDs use a Gateway-resolvable
+        // ASCII alias, while display_name retains their readable original.
         foreach (var gatewayModel in gatewayModels)
         {
             var slug = ReadRequiredString(gatewayModel, "slug", nameof(gatewayCatalogJson));
@@ -202,6 +204,12 @@ public static class CodexModelCatalogMergeBuilder
                 result.Remove(field);
             }
         }
+
+        // Codex uses this percentage when computing the usable context budget.
+        // Routed models need an explicit value because inheriting the bundled
+        // template's value (or omitting it) can suppress the context indicator
+        // and make behavior depend on Codex's catalog normalization path.
+        result["effective_context_window_percent"] = 95;
 
         return result;
     }

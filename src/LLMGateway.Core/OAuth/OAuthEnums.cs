@@ -9,7 +9,8 @@ public enum ProviderKind
     OpenCodeZenApiKey = 3,
     OpenCodeGoApiKey = 4,
     SenseNovaApiKey = 5,
-    SenseNovaLegacyApiKey = 6
+    SenseNovaLegacyApiKey = 6,
+    SenseNovaResponsesApiKey = 7
 }
 
 /// <summary>OAuth-backed upstream families supported by the gateway.</summary>

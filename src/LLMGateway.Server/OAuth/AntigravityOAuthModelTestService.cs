@@ -229,12 +229,13 @@ public sealed class AntigravityOAuthModelTestService(
         bool streaming,
         CancellationToken cancellationToken)
     {
-        using var timeout = provider.TimeoutSeconds is int seconds
+        var timeoutSeconds = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider);
+        using var timeout = timeoutSeconds is int
             ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
             : null;
         if (timeout is not null)
         {
-            timeout.CancelAfter(TimeSpan.FromSeconds(provider.TimeoutSeconds!.Value));
+            timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds!.Value));
         }
 
         var context = new DefaultHttpContext();

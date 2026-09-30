@@ -1,0 +1,37 @@
+using LLMGateway.Core;
+using LLMGateway.Server;
+
+namespace LLMGateway.Tests;
+
+public sealed class UpstreamRequestTimeoutPolicyTests
+{
+    [Theory]
+    [InlineData(10, 300)]
+    [InlineData(120, 300)]
+    [InlineData(600, 600)]
+    public void Antigravity_short_configured_timeout_does_not_cut_off_inference(int configured, int expected)
+    {
+        var provider = new Provider("antigravity", "Antigravity", string.Empty,
+            ProviderKind.AntigravityOAuth, timeoutSeconds: configured);
+
+        Assert.Equal(expected, UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
+    }
+
+    [Fact]
+    public void Antigravity_unlimited_timeout_remains_unlimited()
+    {
+        var provider = new Provider("antigravity", "Antigravity", string.Empty,
+            ProviderKind.AntigravityOAuth);
+
+        Assert.Null(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
+    }
+
+    [Fact]
+    public void Other_providers_keep_their_configured_timeout()
+    {
+        var provider = new Provider("third-party", "Third party", "https://example.test/v1",
+            timeoutSeconds: 10);
+
+        Assert.Equal(10, UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
+    }
+}

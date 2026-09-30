@@ -225,9 +225,12 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var upstreamProtocol = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
-            ? UpstreamProtocol.ChatCompletions
-            : providerModel.ProtocolOverride ?? provider.Protocol;
+        var upstreamProtocol = provider.Kind switch
+        {
+            ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
+            ProviderKind.SenseNovaResponsesApiKey => UpstreamProtocol.Responses,
+            _ => providerModel.ProtocolOverride ?? provider.Protocol
+        };
         var upstreamModelId = directMapping.ResolveModelId(providerModel);
         // A remote compaction turn needs the Gateway's own synthetic item, so it
         // is prepared against a summarizer request and its answer is rewritten.
@@ -257,7 +260,8 @@ public static class ResponsesEndpoint
             preparedJson = ConversationReplayStore.PrepareRequest(
                 rawJson,
                 routeKey,
-                statelessUpstream: provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions,
+                statelessUpstream: provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
+                    (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
                 conversationPartition);
         }
         catch (ProtocolAdapterException exception)
@@ -285,7 +289,7 @@ public static class ResponsesEndpoint
         var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
         CancellationTokenSource? providerTimeout = null;
         var upstreamCancellationToken = context.RequestAborted;
-        if (provider.TimeoutSeconds is int timeoutSeconds)
+        if (UpstreamRequestTimeoutPolicy.ResolveSeconds(provider) is int timeoutSeconds)
         {
             providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
             providerTimeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));

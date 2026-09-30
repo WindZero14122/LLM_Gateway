@@ -26,6 +26,29 @@ public sealed class OAuthContractsTests
     }
 
     [Fact]
+    public void SenseNova_Responses_provider_defaults_to_the_responses_protocol()
+    {
+        var provider = new Provider(
+            "sensenova-responses",
+            "商汤日日新 Responses",
+            "https://token.sensenova.cn/v1",
+            ProviderKind.SenseNovaResponsesApiKey);
+
+        Assert.Equal(ProviderKind.SenseNovaResponsesApiKey, provider.Kind);
+        Assert.Equal(UpstreamProtocol.Responses, provider.Protocol);
+    }
+
+    [Fact]
+    public void Existing_SenseNova_provider_kinds_keep_chat_completions_default()
+    {
+        var current = new Provider("current", "SenseNova", "https://example.test/v1", ProviderKind.SenseNovaApiKey);
+        var legacy = new Provider("legacy", "SenseNova Legacy", "https://example.test/v1", ProviderKind.SenseNovaLegacyApiKey);
+
+        Assert.Equal(UpstreamProtocol.ChatCompletions, current.Protocol);
+        Assert.Equal(UpstreamProtocol.ChatCompletions, legacy.Protocol);
+    }
+
+    [Fact]
     public void Codex_provider_can_leave_api_key_endpoint_empty()
     {
         var provider = new Provider("codex", "Codex", string.Empty, ProviderKind.CodexOAuth);

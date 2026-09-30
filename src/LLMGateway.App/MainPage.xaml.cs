@@ -89,6 +89,7 @@ public sealed partial class MainPage : Page
     // 限额参考自动保存：任何编辑去抖 600ms 后定向写库；加载表单时抑制，避免回显触发保存。
     private readonly DispatcherTimer _quotaAutoSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private bool _quotaEditorLoading;
+    private bool _providerBalanceEditorLoading;
     private bool _quotaAutoSavePending;
     // 会话内缓存已解密的 Local API Key；持久化副本始终是当前 Windows
     // 用户 DPAPI 密文，不把明文写入数据库。
@@ -776,7 +777,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 static model => model.DisplayName,
                 StringComparer.OrdinalIgnoreCase);
             Providers.Clear();
-            foreach (var provider in snapshot.Providers)
+            foreach (var provider in snapshot.Providers.Where(static provider => !IsRetiredSenseNovaBuiltIn(provider)))
             {
                 Providers.Add(new ProviderCard(provider, isPersisted: true, hasConfiguredApiKey: HasConfiguredApiKey(provider)));
             }
@@ -1848,8 +1849,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         [
             new("provider-builtin-opencode-zen", "OpenCode Zen", "https://opencode.ai/zen/v1", protectedPlaceholderKey, false, sortOrder, 4, 10, ProviderKind.OpenCodeZenApiKey),
             new("provider-builtin-opencode-go", "OpenCode Go", "https://opencode.ai/zen/go/v1", protectedPlaceholderKey, false, sortOrder + 1, 4, 10, ProviderKind.OpenCodeGoApiKey),
-            new("provider-builtin-sensenova", "商汤日日新（新版）", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 4, 10, ProviderKind.SenseNovaApiKey),
-            new("provider-builtin-sensenova-legacy", "商汤日日新（旧版）", "https://api.sensenova.cn/v1/llm", protectedPlaceholderKey, false, sortOrder + 3, 4, 10, ProviderKind.SenseNovaLegacyApiKey),
+            new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 4, null, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
             new("provider-builtin-codex-oauth", "GPT OAuth", string.Empty, string.Empty, true, sortOrder + 4, 4, null, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
             new("provider-builtin-antigravity-oauth", "Antigravity OAuth", string.Empty, string.Empty, true, sortOrder + 5, 4, null, ProviderKind.AntigravityOAuth)
         ];
@@ -1857,6 +1857,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private static bool IsOAuthProviderKind(ProviderKind providerKind)
         => providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
+
+    // Retire the two former built-in cards without deleting their stored keys,
+    // models or usage. Non-built-in providers of the same legacy kinds remain visible.
+    private static bool IsRetiredSenseNovaBuiltIn(StoredProvider provider)
+        => provider.Id is "provider-builtin-sensenova" or "provider-builtin-sensenova-legacy";
 
     private bool HasConfiguredApiKey(StoredProvider provider)
     {
@@ -1878,6 +1883,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private static bool IsBuiltInProvider(ProviderKind providerKind)
         => providerKind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
             or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey
+            or ProviderKind.SenseNovaResponsesApiKey
             or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
 
     private async Task<UsagePerformanceSnapshot> GetRecentUsagePerformanceSnapshotAsync()
@@ -2916,8 +2922,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 ? "Antigravity OAuth 地址（由网关管理）"
             : "OpenAI Compatible Base URL";
         DetailUrlBox.IsEnabled = !isOAuth;
-        DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isCodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) == UpstreamProtocol.Responses ? 1 : 0;
-        DetailProtocolBox.IsEnabled = !isOAuth;
+        var isFixedResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey;
+        DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isCodexOAuth || isFixedResponses ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) == UpstreamProtocol.Responses ? 1 : 0;
+        DetailProtocolBox.IsEnabled = !isOAuth && !isFixedResponses;
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
@@ -3090,7 +3097,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Name = name,
                 BaseUrl = baseUrl,
                 Enabled = DetailEnabledBox.IsOn,
-                Protocol = _currentProvider.Kind == ProviderKind.CodexOAuth || (!isOAuth && DetailProtocolBox.SelectedIndex == 1)
+                Protocol = _currentProvider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey || (!isOAuth && DetailProtocolBox.SelectedIndex == 1)
                     ? UpstreamProtocol.Responses
                     : isOAuth ? _currentProvider.Protocol ?? UpstreamProtocol.ChatCompletions : UpstreamProtocol.ChatCompletions
             };
@@ -3173,7 +3180,23 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async Task RefreshProviderBalanceAsync(StoredProvider? provider)
     {
-        if (provider is null || !ProviderBalanceClient.TryResolve(provider.BaseUrl, out _))
+        if (provider is null || IsOAuthProviderKind(provider.Kind))
+        {
+            return;
+        }
+
+        await SaveQuotaReferenceAsync();
+        provider = _currentProvider;
+        if (provider is null)
+        {
+            return;
+        }
+
+        var balanceConfiguration = GatewayConfigurationJson.DeserializeQuotaReference(provider.QuotaReferenceJson);
+        var customEndpoint = balanceConfiguration.CustomBalanceEndpointUrl?.Trim();
+        if (!balanceConfiguration.BalanceEnabled ||
+            (string.IsNullOrWhiteSpace(customEndpoint) && !ProviderBalanceClient.TryResolve(provider.BaseUrl, out _)) ||
+            (!string.IsNullOrWhiteSpace(customEndpoint) && !ProviderBalanceClient.TryValidateCustomEndpoint(customEndpoint, out _)))
         {
             return;
         }
@@ -3282,10 +3305,69 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         ProviderBalancePanel.Visibility = Visibility.Visible;
-        var supported = ProviderBalanceClient.TryResolve(provider.BaseUrl, out _);
-        ProviderBalanceRefreshButton.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
-        ProviderBalanceText.Text = supported ? "尚未获取" : "暂无可用的官方余额查询接口";
-        ProviderBalanceHintText.Text = ProviderBalanceClient.GetSupportHint(provider.BaseUrl);
+        var isOAuth = IsOAuthProviderKind(provider.Kind);
+        _providerBalanceEditorLoading = true;
+        try
+        {
+            var reference = GatewayConfigurationJson.DeserializeQuotaReference(provider.QuotaReferenceJson);
+            ProviderBalanceEnabledToggle.IsOn = reference.BalanceEnabled;
+            ProviderBalanceEndpointBox.Text = reference.CustomBalanceEndpointUrl ?? string.Empty;
+            ProviderBalanceBody.Visibility = reference.BalanceEnabled ? Visibility.Visible : Visibility.Collapsed;
+            ProviderBalancePanel.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+            ProviderBalanceText.Text = "尚未获取";
+            UpdateProviderBalanceControls(provider.BaseUrl);
+        }
+        finally
+        {
+            _providerBalanceEditorLoading = false;
+        }
+    }
+
+    private void ProviderBalanceEnabledToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_providerBalanceEditorLoading || _currentProvider is null)
+        {
+            return;
+        }
+
+        ProviderBalanceBody.Visibility = ProviderBalanceEnabledToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProviderBalanceControls(_currentProvider.BaseUrl);
+        ScheduleQuotaAutoSave();
+    }
+
+    private void ProviderBalanceEndpoint_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_providerBalanceEditorLoading || _currentProvider is null)
+        {
+            return;
+        }
+
+        UpdateProviderBalanceControls(_currentProvider.BaseUrl);
+        ScheduleQuotaAutoSave();
+    }
+
+    private void UpdateProviderBalanceControls(string baseUrl)
+    {
+        var endpoint = ProviderBalanceEndpointBox.Text.Trim();
+        var hasCustomEndpoint = !string.IsNullOrWhiteSpace(endpoint);
+        var customValid = hasCustomEndpoint && ProviderBalanceClient.TryValidateCustomEndpoint(endpoint, out _);
+        var officialSupported = ProviderBalanceClient.TryResolve(baseUrl, out _);
+        var enabled = ProviderBalanceEnabledToggle.IsOn;
+        ProviderBalanceRefreshButton.Visibility = enabled && (customValid || (!hasCustomEndpoint && officialSupported))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        ProviderBalanceHintText.Text = hasCustomEndpoint
+            ? customValid
+                ? "仅在点击“获取余额”时向此 HTTPS 地址发送 Bearer 供应商 API Key。"
+                : "地址无效：必须使用 HTTPS 标准端口，且不能包含用户名、密码或片段。"
+            : officialSupported
+                ? ProviderBalanceClient.GetSupportHint(baseUrl) + " 点击“获取余额”后才会请求。"
+                : "请填写并保存 HTTPS 查询接口地址；不会自动向未配置地址发送 API Key。";
+        if (enabled && !hasCustomEndpoint && !officialSupported)
+        {
+            ProviderBalanceText.Text = "请配置自定义 HTTPS 查询接口";
+        }
     }
 
     private bool IsCurrentProviderBalanceRequest(int version, StoredProvider provider)
@@ -3302,6 +3384,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         ProviderBalanceText.Text = code switch
         {
+            "provider_balance_disabled" => "请先启用供应商账户余额卡片。",
+            "provider_balance_custom_endpoint_invalid" => "自定义查询地址必须是有效的 HTTPS 标准端口地址。",
             "provider_balance_management_key_required" => "OpenRouter 余额接口需要 Management Key。",
             "provider_balance_minimax_secret_key_required" => "MiniMax 账户余额查询仅支持 sk-api- 开头的 Secret API Key。",
             "provider_balance_auth_failed" => "供应商拒绝了 API Key，请检查密钥和账户权限。",
@@ -4245,7 +4329,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var fiveHour = BuildQuotaPlanFromEditor(current.Plans.FiveHour, QuotaFiveHourToggle.IsOn, QuotaFiveHourLimitBox);
         var weekly = BuildQuotaPlanFromEditor(current.Plans.Weekly, QuotaWeekToggle.IsOn, QuotaWeekLimitBox);
         var monthly = BuildQuotaPlanFromEditor(current.Plans.Monthly, QuotaMonthToggle.IsOn, QuotaMonthLimitBox);
-        return new(ProviderQuotaReference.CurrentVersion, QuotaMasterToggle.IsOn, new ProviderQuotaPlanSet(fiveHour, weekly, monthly));
+        return new(
+            ProviderQuotaReference.CurrentVersion,
+            QuotaMasterToggle.IsOn,
+            new ProviderQuotaPlanSet(fiveHour, weekly, monthly),
+            ProviderBalanceEnabledToggle.IsOn,
+            string.IsNullOrWhiteSpace(ProviderBalanceEndpointBox.Text) ? null : ProviderBalanceEndpointBox.Text.Trim());
     }
 
     private static ProviderQuotaPlan BuildQuotaPlanFromEditor(
@@ -5331,7 +5420,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             UpstreamProtocol.Responses => 2,
             _ => 0
         };
-        if (provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey)
+        if (provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey)
         {
             // OAuth 自有执行器不使用该设置；旧版融合模态 API 也仅实现 Chat 风格接口。
             protocolCombo.Visibility = Visibility.Collapsed;
@@ -5401,11 +5490,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
                 ContextWindowTokens = ReadContextWindow(capabilityEditor),
-                Protocol = provider?.Kind == ProviderKind.SenseNovaLegacyApiKey
-                    ? UpstreamProtocol.ChatCompletions
-                    : protocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol selectedProtocol }
+                Protocol = provider?.Kind switch
+                {
+                    ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
+                    ProviderKind.SenseNovaResponsesApiKey => UpstreamProtocol.Responses,
+                    _ => protocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol selectedProtocol }
                         ? selectedProtocol
                         : null
+                }
             };
             await _repository.UpsertProviderModelAsync(updated);
             await ReloadAsync();
@@ -8237,7 +8329,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public bool HasConfiguredApiKey { get; }
     public bool IsOAuth => _source.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
     public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
-        or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey
+        or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey
         or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
     public Visibility ApiProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey) ? Visibility.Collapsed : Visibility.Visible;
     public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;

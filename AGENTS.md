@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.32.2，源码主线）
+## 当前状态（v0.33.0，源码主线）
+
+- v0.33.0 将商汤内置卡片切换为官方 Responses API（旧卡片退出列表及运行时路由，但保留历史数据），修复非 OAuth Chat→Responses 上游路由方向、Antigravity 10 秒截断、Codex 中文模型 ID 请求头重连，并补充 Codex 第三方上下文目录字段与余额卡片开关/自定义 HTTPS 查询地址。无数据库迁移；验证与交付状态见 `HANDOFF.md`。
+
+## 历史状态（v0.32.2，源码主线）
 
 - v0.32.2 核查 OpenCode Zen 401：端点协议与官方文档一致，本机已保存的 Zen 凭据为含空白字符的多段文本；Zen/Go 供应商现拒绝保存此类值，测试给出明确鉴权提示。无数据库迁移。有效密钥需要用户在应用中替换并进行真实调用验收；交付状态见 `HANDOFF.md`。
 

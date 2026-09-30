@@ -151,7 +151,12 @@ public static class GatewayConfigurationJson
 
     // ---------- 供应商限额参考（v0.9.10；v0.9.11 移除滚动窗口；v0.9.12 校准起点兼任锚点；v0.9.14 调用启动） ----------
 
-    private sealed record PersistedQuotaReference(int Version, bool Enabled, PersistedQuotaPlanSet Plans);
+    private sealed record PersistedQuotaReference(
+        int Version,
+        bool Enabled,
+        PersistedQuotaPlanSet? Plans,
+        bool BalanceEnabled = false,
+        string? CustomBalanceEndpointUrl = null);
     private sealed record PersistedQuotaPlanSet(PersistedQuotaPlan? FiveHour, PersistedQuotaPlan? Weekly, PersistedQuotaPlan? Monthly);
     // v0.9.11 起不序列化 mode；v0.9.12 起不序列化 cycleAnchorUtc（读取时映射为 Baseline）。
     // v0.9.16 新增 calibratedAtUtc：记录当前已用额度对应的校准时刻。
@@ -177,7 +182,9 @@ public static class GatewayConfigurationJson
             new PersistedQuotaPlanSet(
                 ToPersisted(reference.Plans.FiveHour),
                 ToPersisted(reference.Plans.Weekly),
-                ToPersisted(reference.Plans.Monthly)));
+                ToPersisted(reference.Plans.Monthly)),
+            reference.BalanceEnabled,
+            reference.CustomBalanceEndpointUrl);
         return JsonSerializer.Serialize(persisted, Options);
     }
 
@@ -207,7 +214,9 @@ public static class GatewayConfigurationJson
                 new ProviderQuotaPlanSet(
                     FromPersisted(plans.FiveHour),
                     FromPersisted(plans.Weekly),
-                    FromPersisted(plans.Monthly)));
+                    FromPersisted(plans.Monthly)),
+                persisted.BalanceEnabled,
+                persisted.CustomBalanceEndpointUrl);
         }
         catch (JsonException)
         {

@@ -19,7 +19,9 @@ public sealed class ProviderQuotaJsonTests
                         new DateTimeOffset(2026, 9, 4, 9, 30, 0, TimeSpan.Zero)),
                     new ProviderQuotaCallActivation(true, new DateTimeOffset(2026, 9, 4, 7, 0, 0, TimeSpan.Zero))),
                 new ProviderQuotaPlan(true, 500m, null),
-                new ProviderQuotaPlan(false, null, null)));
+                new ProviderQuotaPlan(false, null, null)),
+            BalanceEnabled: true,
+            CustomBalanceEndpointUrl: "https://balance.example.com/query");
 
         var json = GatewayConfigurationJson.SerializeQuotaReference(reference);
         var restored = GatewayConfigurationJson.DeserializeQuotaReference(json);
@@ -29,9 +31,21 @@ public sealed class ProviderQuotaJsonTests
         Assert.Equal(reference.Plans.FiveHour, restored.Plans.FiveHour);
         Assert.Equal(reference.Plans.Weekly, restored.Plans.Weekly);
         Assert.Equal(reference.Plans.Monthly, restored.Plans.Monthly);
+        Assert.Equal(reference.BalanceEnabled, restored.BalanceEnabled);
+        Assert.Equal(reference.CustomBalanceEndpointUrl, restored.CustomBalanceEndpointUrl);
         Assert.Equal(new DateTimeOffset(2026, 9, 4, 9, 30, 0, TimeSpan.Zero), restored.Plans.FiveHour.Baseline!.CalibratedAtUtc);
         // v0.9.12 起新 JSON 不再包含 cycleAnchorUtc。
         Assert.DoesNotContain("cycleAnchorUtc", json);
+    }
+
+    [Fact]
+    public void Legacy_balance_fields_default_to_disabled_and_unconfigured()
+    {
+        var reference = GatewayConfigurationJson.DeserializeQuotaReference(
+            """{"version":1,"enabled":true,"plans":{}}""");
+
+        Assert.False(reference.BalanceEnabled);
+        Assert.Null(reference.CustomBalanceEndpointUrl);
     }
 
     [Fact]

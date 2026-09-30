@@ -31,6 +31,17 @@ internal static class ProviderUpstreamRequestFactory
         return builder.Uri;
     }
 
+    public static Uri ResponsesEndpoint(Provider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var builder = new UriBuilder(provider.EndpointUri);
+        var path = builder.Path.TrimEnd('/');
+        builder.Path = path.EndsWith("/responses", StringComparison.OrdinalIgnoreCase)
+            ? path
+            : path + "/responses";
+        return builder.Uri;
+    }
+
     public static string AdaptChatRequest(Provider provider, string json)
         => provider.Kind == ProviderKind.SenseNovaLegacyApiKey
             ? SenseNovaLegacyChatAdapter.AdaptRequest(json)

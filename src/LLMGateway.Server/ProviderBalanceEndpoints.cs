@@ -54,9 +54,21 @@ public static class ProviderBalanceEndpoints
             return Error(StatusCodes.Status400BadRequest, "provider_balance_unsupported", "This OAuth provider has no verified account-balance API.");
         }
 
-        if (!ProviderBalanceClient.TryResolve(provider.BaseUrl, out _))
+        var balanceConfiguration = GatewayConfigurationJson.DeserializeQuotaReference(provider.QuotaReferenceJson);
+        if (!balanceConfiguration.BalanceEnabled)
+        {
+            return Error(StatusCodes.Status400BadRequest, "provider_balance_disabled", "Enable the provider balance card before querying the balance.");
+        }
+
+        var customEndpoint = balanceConfiguration.CustomBalanceEndpointUrl?.Trim();
+        if (string.IsNullOrWhiteSpace(customEndpoint) && !ProviderBalanceClient.TryResolve(provider.BaseUrl, out _))
         {
             return Error(StatusCodes.Status400BadRequest, "provider_balance_unsupported", "No documented balance endpoint is available for this provider.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(customEndpoint) && !ProviderBalanceClient.TryValidateCustomEndpoint(customEndpoint, out _))
+        {
+            return Error(StatusCodes.Status400BadRequest, "provider_balance_custom_endpoint_invalid", "The custom balance endpoint must be a valid HTTPS URL.");
         }
 
         string apiKey;
@@ -77,7 +89,7 @@ public static class ProviderBalanceEndpoints
 
         try
         {
-            var result = await balanceClient.GetBalanceAsync(provider.BaseUrl, apiKey, cancellationToken).ConfigureAwait(false);
+            var result = await balanceClient.GetBalanceAsync(provider.BaseUrl, apiKey, cancellationToken, customEndpoint).ConfigureAwait(false);
             return Results.Ok(result);
         }
         catch (ProviderBalanceQueryException exception)
@@ -85,6 +97,7 @@ public static class ProviderBalanceEndpoints
             var statusCode = exception.Code is "provider_balance_auth_failed"
                 or "provider_balance_management_key_required"
                 or "provider_balance_minimax_secret_key_required"
+                or "provider_balance_custom_endpoint_invalid"
                     ? StatusCodes.Status400BadRequest
                     : exception.Code == "provider_balance_unsupported"
                         ? StatusCodes.Status400BadRequest

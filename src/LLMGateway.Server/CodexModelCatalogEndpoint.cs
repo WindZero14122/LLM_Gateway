@@ -28,11 +28,12 @@ public static class CodexModelCatalogEndpoint
             .DistinctBy(static model => model!.PublicModelId, StringComparer.OrdinalIgnoreCase)
             .Select((model, priority) => new
             {
-                slug = model!.PublicModelId,
+                slug = CodexModelIdAlias.ToSlug(model!.PublicModelId),
                 // Codex renders display_name verbatim. Third-party Gateway IDs
                 // carry the provider namespace, so keeping the full public ID
-                // shows "provider/model"; GPT rows stay on their native
-                // bundled catalog entry, which the merge builder retains.
+                // preserves the readable provider/model name. The slug is
+                // ASCII-safe when the public ID cannot be sent in Codex's
+                // x-codex-routing-hint header; GatewayCatalog maps it back.
                 display_name = model.PublicModelId,
                 description = model.Description,
                 base_instructions = string.Empty,

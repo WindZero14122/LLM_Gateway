@@ -29,7 +29,7 @@ public sealed class ChatCompletionProxy(
     GatewayRuntimeConfiguration runtimeConfiguration,
     DeepSeekReasoningCache? deepSeekReasoningCache = null,
     CodexChatCompletionsAdapter? codexChatCompletionsAdapter = null,
-    ResponsesChatCompletionsAdapter? responsesChatCompletionsAdapter = null,
+    ChatCompletionsResponsesAdapter? chatCompletionsResponsesAdapter = null,
     AntigravityChatCompletionsAdapter? antigravityChatCompletionsAdapter = null)
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
@@ -45,7 +45,7 @@ public sealed class ChatCompletionProxy(
     private readonly GatewayRuntimeConfiguration _runtimeConfiguration = runtimeConfiguration ?? throw new ArgumentNullException(nameof(runtimeConfiguration));
     private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
     private readonly CodexChatCompletionsAdapter _codexChatCompletionsAdapter = codexChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(codexChatCompletionsAdapter));
-    private readonly ResponsesChatCompletionsAdapter _responsesChatCompletionsAdapter = responsesChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(responsesChatCompletionsAdapter));
+    private readonly ChatCompletionsResponsesAdapter _chatCompletionsResponsesAdapter = chatCompletionsResponsesAdapter ?? throw new ArgumentNullException(nameof(chatCompletionsResponsesAdapter));
     private readonly AntigravityChatCompletionsAdapter _antigravityChatCompletionsAdapter = antigravityChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(antigravityChatCompletionsAdapter));
 
     public async Task ForwardAsync(HttpContext context)
@@ -136,7 +136,7 @@ public sealed class ChatCompletionProxy(
             // DeepSeek 思考模式的工具循环要求每条 assistant(tool_calls) 都回传 reasoning_content；
             // 客户端序列化时普遍会丢，网关在这里补齐（缓存命中用真实推理，否则空串）。
             var upstreamCancellationToken = context.RequestAborted;
-            if (provider.TimeoutSeconds is int timeoutSeconds)
+            if (UpstreamRequestTimeoutPolicy.ResolveSeconds(provider) is int timeoutSeconds)
             {
                 providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
                 providerTimeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
@@ -222,12 +222,15 @@ public sealed class ChatCompletionProxy(
             }
 
             var providerKey = _configuration.GetProviderApiKey(provider.Id);
-            var upstreamProtocol = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
-                ? UpstreamProtocol.ChatCompletions
-                : providerModel.ProtocolOverride ?? provider.Protocol;
+            var upstreamProtocol = provider.Kind switch
+            {
+                ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
+                ProviderKind.SenseNovaResponsesApiKey => UpstreamProtocol.Responses,
+                _ => providerModel.ProtocolOverride ?? provider.Protocol
+            };
             if (upstreamProtocol == UpstreamProtocol.Responses)
             {
-                var adapted = await _responsesChatCompletionsAdapter.ExecuteAsync(
+                var adapted = await _chatCompletionsResponsesAdapter.ExecuteAsync(
                     context,
                     provider,
                     rawJson,

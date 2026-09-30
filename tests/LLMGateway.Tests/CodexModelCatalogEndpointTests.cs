@@ -68,14 +68,20 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         var models = catalogJson.RootElement.GetProperty("models").EnumerateArray().ToArray();
 
         Assert.Equal(
-            new[] { "Friendly/Public ID", "Enabled Provider/Friendly name", "Implicit Provider/Implicit Display", "gpt-6-luna" },
+            new[]
+            {
+                CodexModelIdAlias.ToSlug("Friendly/Public ID"),
+                CodexModelIdAlias.ToSlug("Enabled Provider/Friendly name"),
+                CodexModelIdAlias.ToSlug("Implicit Provider/Implicit Display"),
+                "gpt-6-luna"
+            },
             models.Select(static model => model.GetProperty("slug").GetString()));
         Assert.All(models, static model => Assert.True(model.GetProperty("supported_in_api").GetBoolean()));
 
         var declared = models[0];
-        Assert.Equal("Friendly/Public ID", declared.GetProperty("slug").GetString());
-        // Codex renders display_name verbatim, so the Gateway publishes the full
-        // public ID to show "provider/model" instead of an opaque short name.
+        Assert.Equal(CodexModelIdAlias.ToSlug("Friendly/Public ID"), declared.GetProperty("slug").GetString());
+        // Codex renders display_name verbatim, preserving the readable public ID
+        // while the slug remains safe for request headers.
         Assert.Equal("Friendly/Public ID", declared.GetProperty("display_name").GetString());
         Assert.Equal("low", declared.GetProperty("default_reasoning_level").GetString());
         Assert.Equal(new[] { "high", "low" }, declared.GetProperty("supported_reasoning_levels").EnumerateArray()
@@ -119,6 +125,44 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Codex_catalog_uses_ascii_slug_for_unicode_public_id_and_keeps_original_display_name()
+    {
+        const string publicId = "商汤日日新/DeepSeek-V4-Flash";
+        var provider = new Provider("sensenova", "商汤日日新", "http://127.0.0.1:1/v1");
+        var model = new ProviderModel(
+            "deepseek-model",
+            provider.Id,
+            "deepseek-v4-flash",
+            displayName: "DeepSeek-V4-Flash",
+            contextWindowTokens: 256_000);
+        _catalog.ReplaceAll(
+            [provider],
+            [model],
+            [ExposedModel.Direct(publicId, "DeepSeek-V4-Flash", new DirectModelMapping(model.Id))]);
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var entry = document.RootElement.GetProperty("models").EnumerateArray()
+            .Single(modelEntry => modelEntry.GetProperty("slug").GetString() == CodexModelIdAlias.ToSlug(publicId));
+        var slug = entry.GetProperty("slug").GetString()!;
+
+        Assert.Equal(CodexModelIdAlias.ToSlug(publicId), slug);
+        Assert.All(slug, static character => Assert.InRange(character, (char)0x21, (char)0x7e));
+        Assert.Equal(publicId, entry.GetProperty("display_name").GetString());
+        Assert.Equal(model.Id, _catalog.FindEnabledByPublicModelId(slug)!.DirectMapping!.ProviderModelId);
+        Assert.Equal(model.Id, _catalog.FindEnabledByPublicModelId(publicId)!.DirectMapping!.ProviderModelId);
+
+        using var routeRequest = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { model = slug, input = "probe" }), System.Text.Encoding.UTF8, "application/json")
+        };
+        routeRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "sk-catalog-test");
+        using var routeResponse = await _client.SendAsync(routeRequest);
+        var routeBody = await routeResponse.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("model_not_found", routeBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Unconfigured_capabilities_publish_the_same_defaults_as_the_model_editor()
     {
         SetCatalog();
@@ -126,7 +170,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         using var response = await SendCodexCatalogRequestAsync();
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var model = document.RootElement.GetProperty("models").EnumerateArray()
-            .Single(static model => model.GetProperty("slug").GetString() == "Implicit Provider/Implicit Display");
+            .Single(static model => model.GetProperty("slug").GetString() == CodexModelIdAlias.ToSlug("Implicit Provider/Implicit Display"));
 
         Assert.Equal(new[] { "low", "high", "max" }, model.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));
@@ -143,7 +187,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         using var response = await SendCodexCatalogRequestAsync();
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var model = document.RootElement.GetProperty("models").EnumerateArray()
-            .Single(static model => model.GetProperty("slug").GetString() == "Friendly/Public ID");
+            .Single(static model => model.GetProperty("slug").GetString() == CodexModelIdAlias.ToSlug("Friendly/Public ID"));
 
         Assert.Equal("low", model.GetProperty("default_reasoning_level").GetString());
         Assert.Equal(new[] { "high", "low" }, model.GetProperty("supported_reasoning_levels").EnumerateArray()
@@ -208,9 +252,9 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         using var response = await SendCodexCatalogRequestAsync();
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var declared = document.RootElement.GetProperty("models").EnumerateArray()
-            .Single(static entry => entry.GetProperty("slug").GetString() == "Antigravity OAuth/Gemini 3 Pro");
+            .Single(static entry => entry.GetProperty("slug").GetString() == CodexModelIdAlias.ToSlug("Antigravity OAuth/Gemini 3 Pro"));
 
-        Assert.Equal("Antigravity OAuth/Gemini 3 Pro", declared.GetProperty("slug").GetString());
+        Assert.Equal(CodexModelIdAlias.ToSlug("Antigravity OAuth/Gemini 3 Pro"), declared.GetProperty("slug").GetString());
         Assert.Equal(512_000, declared.GetProperty("context_window").GetInt32());
         Assert.Equal(512_000, declared.GetProperty("max_context_window").GetInt32());
         Assert.Equal("high", declared.GetProperty("default_reasoning_level").GetString());
