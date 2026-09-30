@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.34.3，源码主线）
+## 当前状态（v0.34.4，源码主线）
+
+- v0.34.4：灵感评审正文按 Markdown 渲染，Markdig AST 转原生可选中 RichTextBlock，兼容既有三段中文标题；右键可复制选中文字或原始 Markdown。HTML/脚本不执行，远程图片不加载，仅显式 HTTP(S) 链接可由用户点击打开；超长/过深内容完整纯文本回退。只改查看器，无数据库迁移，不执行评审正文中的开发要求。定向10/10、全量680/680；WinUI Release通过，原生隔离窗口宽窄/深浅色与原文复制通过，不等同于安装后侧栏验收。安装包与远端状态见 `HANDOFF.md`。
+
+## 历史状态（v0.34.3，源码主线）
 
 - v0.34.3：真实对照确认 Responses 视觉探针的 32 Token 被思考耗尽，改为固定 512，普通 Chat 保持 32；空答案截断明确说明预算耗尽。Text/Streaming/Tool/Vision 的 HTTP 429 使用安全 TPM/RPM 诊断并保持 Inconclusive，不覆盖模型能力、不回显上游正文、不自动重试或切协议。修复后真实 flash-lite Vision Passed，DeepSeek 单独文本复验仍上游 RPM 429，未宣称解决供应商限额。无迁移；验证及交付见 `HANDOFF.md`。
 

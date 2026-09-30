@@ -1,4 +1,5 @@
 using LLMGateway.Core.Inspirations;
+using LLMGateway.App.Markdown;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ToDo;
@@ -999,17 +1000,17 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             : string.Empty;
         if (!string.IsNullOrWhiteSpace(item.ReviewResultText))
         {
-            EditReviewResultText.Text = item.ReviewResultText;
+            ReviewMarkdownRenderer.Render(EditReviewResultText, item.ReviewResultText);
             EditReviewResultText.Opacity = 1;
         }
         else if (item.Review.State is InspirationReviewState.Failed)
         {
-            EditReviewResultText.Text = item.Review.LastError ?? "评审失败。";
+            ReviewMarkdownRenderer.RenderPlainText(EditReviewResultText, item.Review.LastError ?? "评审失败。");
             EditReviewResultText.Opacity = 1;
         }
         else
         {
-            EditReviewResultText.Text = "未评审";
+            ReviewMarkdownRenderer.RenderPlainText(EditReviewResultText, "未评审");
             EditReviewResultText.Opacity = 0.58;
         }
     }

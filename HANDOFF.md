@@ -2,9 +2,19 @@
 
 更新时间：2026-09-30
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.34.3**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.34.4**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.34.3 源码主线）
+## 当前交付状态（v0.34.4 源码主线）
+
+- 用户样例正文是 Markdown，外层是 JSON 风格的存储包装；样例中账本/Responses 修复要求仅为被展示内容，没有执行。只修改 `InspirationPage` 的只读评审正文与新增 App Markdown 解析/渲染器，未改服务层、评审生成/存储、用户优先级、评审按钮锁定规则、凭据和模型配置，无数据库迁移。
+- 使用 Markdig 1.4.0 AST 映射原生 `RichTextBlock` 的 `Paragraph`/`Run`/`Hyperlink`，支持 Markdown 基本排版及既有三段中文标题，自动换行、选中复制和“复制评审原文”。原文保留，未评审/失败保持纯文本及原有灰化。HTML/脚本不执行，图片只显示 alt、不下载；仅无 userinfo 的显式绝对 HTTP(S) 地址可点击，其他地址显示文本。超过64K字符或嵌套深度上限回退完整纯文本，不截断；不是完整 GFM 表格或 HTML 渲染器。
+- 自动化：解析器定向10/10，主代理全量 **680/680**（本机回环监听权限），最终结果位于忽略目录 `tmp/markdown-test-results/markdown-0.34.4-final.trx`。最终审阅限定只启用删除线扩展，普通 `++`/`==`/上下标符号保持原文，并再次全量通过。WinUI Release 0错误、3条既有CS9113/WMC1506警告。BSD-2-Clause 版权/许可列入 App 发布内容。
+- 桌面：忽略目录 `tmp/markdown-ui-smoke` 建立独立 WinUI 窗口，链接生产 parser/renderer，无数据库和 Kestrel。以用户提供的长正文确认宽/窄窗口段落换行、加粗/代码/列表、深/浅色显示及右键复制原文完全一致。测试窗口主题资源取值错误曾造成浅色黑字黑底，修正测试窗口为与生产同类 ThemeResource 后复验正常，生产页面背景未改变。未操作用户的生产侧边栏，没有自动安装/重启，已安装版完整页面点击仍需用户更新后验收。
+- 官方研究、支持范围及安全边界见 `docs/research/inspiration-review-markdown-2026-09-30.md`。安装器与精确远端同步信息追加于本版本交付尾注。
+- 桌面边界：宽/窄窗口及深浅色样例排版、菜单和原文复制一致性已有实际截图/控件状态证据，长文本部分滚动已观察到；最后一次工具返回了与所选验收窗口不一致的截图，停止进一步界面输入，因此不宣称最后一屏完整滚动、跨段选中复制或生产侧栏页面已验收。隔离测试窗口可能仍保留，用户生产窗口/数据库未被操作。
+- 发布：最终 WinUI 自包含发布及版本/资源门禁通过，新增 `Markdig.dll` 和 `ThirdPartyNotices/Markdig-LICENSE.txt` 均已核实包含。安装器 `artifacts\LLMGateway-Setup-0.34.4.exe`，FileVersion `0.34.4.0`，81,131,879字节，SHA-256 `B329B72AF1FE76638232695599FE9EB41B1DDFDF8A977873788B695CE25620EA`；只编译、未运行或安装。
+
+## 历史交付状态（v0.34.3 源码主线）
 
 - Responses 的视觉测试输出上限从 32 调整为固定 512，普通 Chat 仍为 32；共用实际协议判定，既有商汤强制 Responses 与自定义模型 override 保持一致。空答案且 finish_reason=length 明确预算耗尽，维持 Inconclusive。没有改测试并发、供应商协议或自动重试策略。
 - 基础 Text/Streaming/Tool/Vision 遇 429 使用白名单 TPM/RPM 诊断，非 JSON/error:null/数字 code/根数组均不回显任意上游正文；保持 Inconclusive，既有 UI 不会将其采纳为 Unsupported。凭据、模型能力与用户配置不改，无数据库迁移。

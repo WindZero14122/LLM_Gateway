@@ -171,8 +171,11 @@
                     <Border Padding="12" CornerRadius="8" MinHeight="180"
                             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                        <TextBlock x:Name="EditReviewResultText" Text="未评审"
-                                   TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                        <RichTextBlock x:Name="EditReviewResultText" FontSize="14"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                       HorizontalAlignment="Stretch" AutomationProperties.Name="灵感评审正文">
+                            <Paragraph><Run Text="未评审" /></Paragraph>
+                        </RichTextBlock>
                     </Border>
                     <TextBlock x:Name="EditStatusText" TextWrapping="Wrap" Opacity="0.72" />
                 </StackPanel>
