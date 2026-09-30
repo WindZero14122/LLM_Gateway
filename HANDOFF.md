@@ -8,7 +8,7 @@
 
 - GPT OAuth 模型发现现使用独立 SIWC 浏览器授权，凭据单独 DPAPI 加密、subject 必须与当前 GPT OAuth 账号一致；目录凭据只发往 OpenAI `GET /v1/models`，旧 Codex OAuth 凭据与 Responses 推理路径不变。首次使用/令牌无效时，更新到本版后在 GPT OAuth 详情点“授权模型列表”，用当前 GPT OAuth 同一账号完成浏览器授权；本轮未调用真实 OpenAI 服务，也未用用户令牌验收。
 - 商汤内置目录官方回退请求加入官方示例的 JSON Content-Type；双接口仍 401/403 时，仅显示经过白名单筛选和密钥脱敏的上游 `code`/`message`。此前首请求与通用供应商请求的 URL、Bearer 头和 HttpClient 已核对一致，故该版本只能改善官方回退兼容与诊断，**商汤账户的 401 是否消失仍待用户用新版重试**；若仍失败，请提供新错误完整文案（不要包含密钥）。
-- OAuth 安全校验还覆盖回调错误先验 state、多受众 ID token 检查 azp。无数据库 schema 迁移。全量测试 **639/639**（本机 OAuth 回环监听已获准）；WinUI Release 构建 0 错误、3 条警告（既有 `CS9113`/`WMC1506`）。安装器 `artifacts\LLMGateway-Setup-0.34.0.exe`：FileVersion `0.34.0.0`、80,524,236 字节（76.8 MiB）、SHA-256 `F1B20750745BE161836E959F5B13B836E0D9E8A1F607AC735499758E89E0EA23`；仅编译，未运行或安装。GitHub 推送与安装包保留核验待完成。
+- OAuth 安全校验还覆盖回调错误先验 state、多受众 ID token 检查 azp。无数据库 schema 迁移。全量测试 **639/639**（本机 OAuth 回环监听已获准）；WinUI Release 构建 0 错误、3 条警告（既有 `CS9113`/`WMC1506`）。安装器 `artifacts\LLMGateway-Setup-0.34.0.exe`：FileVersion `0.34.0.0`、80,524,236 字节（76.8 MiB）、SHA-256 `F1B20750745BE161836E959F5B13B836E0D9E8A1F607AC735499758E89E0EA23`；仅编译，未运行或安装。实现提交 `e8b4bb47cfef554ef253460a96130e2e183476a2` 已推送并核验 GitHub 私有分支指针；核验后将 0.33.3 安装包移入回收站，本地仅保留 0.33.4 和 0.34.0 安装包，Git 源码历史完整保留。未安装或启动本版。
 
 ## 历史交付状态（v0.33.4 源码主线）
 
