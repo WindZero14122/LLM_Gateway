@@ -16,6 +16,12 @@
 - 成功响应为 JSON 对象，其中 `data` 是模型对象数组，模型调用 ID 是每项的字符串 `id`；`name`、能力、上下文长度和价格是附加资料。同步模型只需导入 ID，不能把 `name` 或 OpenRouter slug 当成请求 ID。
 - 用户截图中的 401 表示目录请求未通过认证。接口合同与通用 OpenAI-compatible `/models` 相同，但错误提示应提示有效的商汤 `sk-` API Key 和官方 Base URL；代码不能绕过上游鉴权。
 
+### 2026-09-30 内置目录 401 复查
+
+- 用户确认：可成功导入的自定义商汤供应商与内置卡片使用相同的官方 Base URL `https://token.sensenova.cn/v1` 和同一把 API Key（不记录密钥内容）。内置详情页也显示已有已保存密钥掩码，且协议为 Responses。
+- 对比客户端实现，二者都使用同一 `HttpClient`、向 `https://token.sensenova.cn/v1/models` 发出 GET，并设置相同 Bearer API Key；只有内置专用目录客户端额外声明了 `Accept: application/json`，而成功的通用目录路径不设置该头。
+- 修复为移除这项额外请求头，以匹配用户已验证成功的通用请求。自动化测试验证 URI、Bearer 认证、无额外 Accept 头及模型 ID 解析；真实商汤请求仍需更新版本后由用户复试确认。
+
 ## 实现与验证边界
 
 - 新内置卡片默认上游协议为 Responses，base URL 为 `https://token.sensenova.cn/v1`。

@@ -2,6 +2,17 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.33.2（商汤内置模型目录鉴权兼容）
+
+### 变更
+
+- 商汤内置模型目录请求不再额外声明 `Accept: application/json`，与已验证可用的通用供应商 `GET /models` 请求保持一致；Base URL、Bearer API Key 与模型解析规则不变。
+- 无数据库迁移。
+
+### 验证
+
+- 商汤模型目录定向测试 2/2；全量测试 612/612（本机 OAuth 回环监听权限）；WinUI Release 构建 0 错误、3 条既有警告。安装器 `artifacts/LLMGateway-Setup-0.33.2.exe`：FileVersion `0.33.2.0`、80,422,074 字节、SHA-256 `1B9BE11DD6256493D2D49FF62C95CB006BD144BD6AA53A4C891697DD696F473E`，仅编译未安装。真实商汤 API 验收需更新应用后由用户重试模型获取。
+
 ## 0.33.1（商汤模型目录与供应商额度 UI）
 
 ### 变更
