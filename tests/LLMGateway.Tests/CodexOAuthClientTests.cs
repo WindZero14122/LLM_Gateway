@@ -193,6 +193,108 @@ public sealed class CodexOAuthClientTests
         Assert.Equal("https://chatgpt.com/backend-api/codex/responses", CodexOAuthDefaults.ResponsesEndpoint.ToString());
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task Discover_models_falls_back_to_v0332_codex_catalog_on_siwc_auth_failure(HttpStatusCode siwcStatus)
+    {
+        var requests = new List<HttpRequestMessage>();
+        var handler = new StubHandler(request =>
+        {
+            requests.Add(request);
+            return request.RequestUri!.AbsolutePath == "/v1/models"
+                ? new HttpResponseMessage(siwcStatus)
+                {
+                    Content = new StringContent("{\"error\":\"sensitive-token-detail\"}", Encoding.UTF8, "application/json")
+                }
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                    {
+                      "data": [
+                        { "id": "gpt-6.1-sol", "name": "GPT-6.1 Sol", "visibility": "list", "supported_in_api": true,
+                          "supported_reasoning_levels": [{ "effort": "low" }, { "effort": "high" }] },
+                        { "slug": "legacy-hidden", "display_name": "Legacy Hidden", "visibility": "hide", "supported_in_api": false }
+                      ]
+                    }
+                    """, Encoding.UTF8, "application/json")
+                };
+        });
+        var options = CodexOAuthOptions.Create(
+            CodexOAuthDefaults.AuthorizationEndpoint,
+            CodexOAuthDefaults.TokenEndpoint,
+            CodexOAuthDefaults.ClientId);
+        var profile = CodexCompatibilityProfile.Create(
+            CodexOAuthDefaults.ResponsesEndpoint,
+            CodexOAuthDefaults.Originator,
+            CodexOAuthDefaults.UserAgent,
+            clientVersion: CodexOAuthDefaults.ClientVersion);
+        var client = new CodexOAuthClient(
+            new HttpClient(handler),
+            new FixedCodexConfigurationAccessor(options, profile));
+
+        var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
+            "account-id",
+            null,
+            "access-token",
+            new Dictionary<string, string> { ["chatgptAccountId"] = "chatgpt-account" }));
+
+        Assert.Equal(2, requests.Count);
+        Assert.Equal("https://api.openai.com/v1/models", requests[0].RequestUri!.ToString());
+        var legacyRequest = requests[1];
+        Assert.Equal("https", legacyRequest.RequestUri!.Scheme);
+        Assert.Equal("chatgpt.com", legacyRequest.RequestUri.Host);
+        Assert.Equal("/backend-api/codex/models", legacyRequest.RequestUri.AbsolutePath);
+        Assert.Contains("client_version=" + CodexOAuthDefaults.ClientVersion, legacyRequest.RequestUri.Query, StringComparison.Ordinal);
+        Assert.Equal("Bearer", legacyRequest.Headers.Authorization!.Scheme);
+        Assert.Equal("access-token", legacyRequest.Headers.Authorization.Parameter);
+        Assert.Contains("chatgpt-account", legacyRequest.Headers.GetValues("ChatGPT-Account-Id"));
+        Assert.Contains(CodexOAuthDefaults.Originator, legacyRequest.Headers.GetValues("originator"));
+        Assert.Contains(CodexOAuthDefaults.UserAgent, legacyRequest.Headers.GetValues("User-Agent"));
+        Assert.Contains(CodexOAuthDefaults.ClientVersion, legacyRequest.Headers.GetValues("Version"));
+        Assert.Contains(CodexOAuthDefaults.ResponsesBeta, legacyRequest.Headers.GetValues("OpenAI-Beta"));
+        Assert.True(legacyRequest.Headers.Contains("x-client-request-id"));
+        Assert.Equal(2, models.Count);
+        Assert.Equal("gpt-6.1-sol", models[0].UpstreamModelId);
+        Assert.Equal("GPT-6.1 Sol", models[0].DisplayName);
+        Assert.Equal("legacy-hidden", models[1].UpstreamModelId);
+        Assert.DoesNotContain("sensitive-token-detail", string.Join(" ", models.Select(model => model.MetadataJson)));
+    }
+
+    [Fact]
+    public async Task Discover_models_keeps_fallback_failure_sanitized()
+    {
+        var requestCount = 0;
+        var handler = new StubHandler(request =>
+        {
+            requestCount++;
+            return requestCount == 1
+                ? new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                {
+                    Content = new StringContent("{\"error\":\"primary-secret\"}")
+                }
+                : new HttpResponseMessage(HttpStatusCode.Forbidden)
+                {
+                    Content = new StringContent("{\"error\":\"fallback-secret\"}")
+                };
+        });
+        var client = new CodexOAuthClient(
+            new HttpClient(handler),
+            CodexOAuthOptions.Create(
+                CodexOAuthDefaults.AuthorizationEndpoint,
+                CodexOAuthDefaults.TokenEndpoint,
+                CodexOAuthDefaults.ClientId));
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() => client.DiscoverModelsAsync(
+            new OAuthAccountContext("account-id", null, "access-token")));
+
+        Assert.Equal(2, requestCount);
+        Assert.Equal("codex_models_http_403", exception.Code);
+        Assert.DoesNotContain("primary-secret", exception.Message);
+        Assert.DoesNotContain("fallback-secret", exception.Message);
+        Assert.DoesNotContain("access-token", exception.Message);
+    }
+
     [Fact]
     public async Task Discover_models_with_no_valid_visible_entries_returns_empty_catalog()
     {

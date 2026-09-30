@@ -3044,21 +3044,27 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async void ProviderDetailSave_Click(object sender, RoutedEventArgs e)
     {
+        await SaveCurrentProviderDetailsAsync(refreshQuota: true);
+    }
+
+    private async Task<bool> SaveCurrentProviderDetailsAsync(bool refreshQuota)
+    {
         if (_currentProvider is null)
         {
-            return;
+            return false;
         }
 
         var name = DetailNameBox.Text.Trim();
         var baseUrl = DetailUrlBox.Text.Trim();
         var isOAuth = IsOAuthProviderKind(_currentProvider.Kind);
+        var enteredKey = DetailKeyBox.Password.Trim();
         var validBaseUrl = string.IsNullOrWhiteSpace(baseUrl) || Uri.TryCreate(baseUrl, UriKind.Absolute, out _);
         if (string.IsNullOrWhiteSpace(name) || (!isOAuth && !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)) || !validBaseUrl)
         {
             await ShowMessageAsync("请检查输入", isOAuth
                 ? "名称必填；Base URL 可留空，但填写时必须是绝对 URI。"
                 : "名称和有效的 Base URL 是必填项。", null);
-            return;
+            return false;
         }
 
         var currentKey = string.Empty;
@@ -3077,19 +3083,19 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 string.IsNullOrWhiteSpace(currentKey))
             {
                 currentKey = string.Empty;
-                if (string.IsNullOrWhiteSpace(DetailKeyBox.Password))
+                if (string.IsNullOrWhiteSpace(enteredKey))
                 {
                     await ShowMessageAsync("请填写 API Key", "首次配置 API Key 供应商时需要输入有效的 API Key。", null);
-                    return;
+                    return false;
                 }
             }
 
             if (_currentProvider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
-                !OpenCodeApiKeyFormat.IsSingleToken(DetailKeyBox.Password))
+                !OpenCodeApiKeyFormat.IsSingleToken(enteredKey))
             {
                 await ShowMessageAsync("OpenCode API Key 格式无效",
                     "请从对应的 OpenCode Zen 或 Go 控制台复制单个 API Key；不要粘贴说明文字、空格或整段配置。", null);
-                return;
+                return false;
             }
         }
 
@@ -3105,9 +3111,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     : isOAuth ? _currentProvider.Protocol ?? UpstreamProtocol.ChatCompletions : UpstreamProtocol.ChatCompletions
             };
             // Key 与解密后的当前值不同才重新加密存储。
-            if (!isOAuth && !string.IsNullOrWhiteSpace(DetailKeyBox.Password) && !string.Equals(DetailKeyBox.Password, currentKey, StringComparison.Ordinal))
+            if (!isOAuth && !string.IsNullOrWhiteSpace(enteredKey) && !string.Equals(enteredKey, currentKey, StringComparison.Ordinal))
             {
-                updated = updated with { ProtectedApiKey = _secretProtector.Protect(DetailKeyBox.Password) };
+                updated = updated with { ProtectedApiKey = _secretProtector.Protect(enteredKey) };
             }
 
             await _repository.UpsertProviderAsync(updated);
@@ -3117,11 +3123,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 LoadProviderBalancePanel(savedProvider);
             }
-            await RefreshQuotaUsageAsync();
+            if (refreshQuota)
+            {
+                await RefreshQuotaUsageAsync();
+            }
+
+            return true;
         }
         catch (Exception exception)
         {
             await ShowMessageAsync("未能保存供应商", "配置未保存，请重试。", exception);
+            return false;
         }
     }
 
@@ -5234,6 +5246,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             await ShowMessageAsync("请先进入供应商详情", "请先在「供应商」页点击一个供应商卡片进入详情，再为其添加模型。", null);
             return;
+        }
+
+        if (!IsOAuthProviderKind(_currentProvider.Kind))
+        {
+            // Model discovery must use the Base URL and API Key currently shown
+            // in the editor, not a stale persisted snapshot.
+            if (!await SaveCurrentProviderDetailsAsync(refreshQuota: false) || _currentProvider is null)
+            {
+                return;
+            }
         }
 
         await AddProviderModelsFromProviderAsync(_currentProvider);

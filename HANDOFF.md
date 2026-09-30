@@ -2,13 +2,14 @@
 
 更新时间：2026-09-30
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.33.3**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.33.4**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.33.3 源码主线）
+## 当前交付状态（v0.33.4 源码主线）
 
-- 商汤内置供应商先请求配置的兼容 `/v1/models`；仅 HTTPS `token.sensenova.cn:443` 返回 401/403 时才将同一供应商 API Key 发往官方固定目录 `https://api.sensenova.cn/v1/llm/models`。仅自定义 host 不发生此回退；解析 `data[].id` 并排除显式 `allow_chat=false` 的模型。用户尚未使用真实账户验收。
-- GPT OAuth 模型发现使用独立的官方 SIWC `GET https://api.openai.com/v1/models`；筛选 `visibility=list`，ID 取 `slug`、显示名取 `display_name`，保留服务端顺序。访问令牌只用于这次模型列表请求，Responses 推理端点/代码未改。用户已明确授权此目录用途；未用真实令牌进行请求。
-- 商汤与 Codex OAuth 定向测试 86/86，全量测试 616/616（允许本机 OAuth 回环监听）；无数据库 schema 迁移。WinUI Release/自包含安装器与版本门禁通过，0 错误、2 类既有警告（`CS9113`、`WMC1506`）。安装器 `artifacts\LLMGateway-Setup-0.33.3.exe`：FileVersion `0.33.3.0`、76.7 MiB、SHA-256 `BBA0CCCB3CBE58096C555DB053F9DA43E932B1F7D3211F1E618E82775E0C5C7F`；只编译、未运行或安装。实现提交 `0536387204eeb2f56884d0d6ed5eac3cae8a2e64` 已推送并核验 GitHub 分支指针；按规则将 0.33.1 安装器移入回收站，本地只保留 0.33.2/0.33.3 安装器，Git 源码历史保留。真实供应商 API 未验收；请安装新版后分别重试目录获取。
+- GPT OAuth 模型目录先请求 SIWC `GET https://api.openai.com/v1/models`；若旧 Codex OAuth 凭据返回 401/403，则回退 v0.33.2 使用的 Codex 模型目录请求，成功路径仍保留原目录解析。登录范围、Responses 推理端点与推理请求均不变；没有使用真实 OAuth 令牌验收。
+- 非 OAuth 供应商在“添加模型”前会先保存当前详情表单，因此使用当前显示的 Base URL/API Key，而非可能过期的快照；API Key 保存时裁掉首尾空白，与通用供应商创建保持一致。
+- 商汤主目录与管理目录仍都曾返回 401。源码对比确认内置首请求与通用抓取请求使用相同 URL、Bearer 头和 HttpClient；新增的目录解析只在 2xx 后运行。未使用真实账号调用，因此商汤仍需在新版中实测，不能宣称已验收。
+- Codex OAuth/商汤目录定向测试 24/24；全量测试 619/619（允许本机 OAuth 回环监听）。WinUI Release 构建 0 错误、3 条既有警告（`CS9113`、`WMC1506`）。安装器 `artifacts\LLMGateway-Setup-0.33.4.exe`：FileVersion `0.33.4.0`、76.7 MiB、SHA-256 `77D1D5952DE0A2276BA4083B32F0BADAFD01AA5007512482B3CA94C63C2E76E8`；仅编译、未运行或安装。无数据库 schema 迁移；源码发布不等于已安装，运行实例仍需以实际 `GET /` 核验。GitHub 推送与安装器保留状态待最后核验。
 
 ## 历史交付状态（v0.33.2 源码主线）
 

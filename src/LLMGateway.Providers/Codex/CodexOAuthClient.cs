@@ -297,22 +297,67 @@ public sealed class CodexOAuthClient
         EnsureConfigured(_configuration.OAuthOptions);
         ArgumentException.ThrowIfNullOrWhiteSpace(account.AccessToken);
 
-        // Account model discovery is independent from the Codex Responses
-        // compatibility endpoint and must not inherit its client-version filter.
-        using var request = new HttpRequestMessage(HttpMethod.Get, CodexOAuthDefaults.ModelsEndpoint);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessToken);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var siwcRequest = new HttpRequestMessage(HttpMethod.Get, CodexOAuthDefaults.ModelsEndpoint);
+        siwcRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessToken);
+        siwcRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var body = await ReadResponseBodyAsync(response.Content, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
+        using var siwcResponse = await _httpClient.SendAsync(
+            siwcRequest,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+        if (siwcResponse.IsSuccessStatusCode)
+        {
+            var siwcBody = await ReadResponseBodyAsync(siwcResponse.Content, cancellationToken).ConfigureAwait(false);
+            return ParseModels(siwcBody);
+        }
+
+        if (siwcResponse.StatusCode is not (System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden))
         {
             throw new OAuthTokenException(
-                $"codex_models_http_{(int)response.StatusCode}",
+                $"codex_models_http_{(int)siwcResponse.StatusCode}",
                 "The Codex model catalog request failed.");
         }
 
-        return ParseModels(body);
+        // Existing Codex OAuth credentials may not be accepted by the SIWC
+        // public catalog. Preserve the v0.33.2 account-scoped catalog request
+        // as a narrowly-triggered compatibility fallback.
+        var profile = _configuration.CompatibilityProfile;
+        var responsesEndpoint = profile.Enabled ? profile.ResponsesEndpoint : CodexOAuthDefaults.ResponsesEndpoint;
+        var originator = profile.Enabled ? profile.Originator : CodexOAuthDefaults.Originator;
+        var userAgent = profile.Enabled ? profile.UserAgent : CodexOAuthDefaults.UserAgent;
+        var clientVersion = profile.Enabled ? profile.ClientVersion : CodexOAuthDefaults.ClientVersion;
+        var accountId = TryGetChatGptAccountId(account.Metadata)
+                        ?? account.Identity?.AccountId
+                        ?? TryReadJwtIdentity(account.AccessToken)?.AccountId;
+
+        using var legacyRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            BuildModelsEndpoint(responsesEndpoint, clientVersion));
+        legacyRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessToken);
+        legacyRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        legacyRequest.Headers.TryAddWithoutValidation("originator", originator);
+        legacyRequest.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+        legacyRequest.Headers.TryAddWithoutValidation("Version", clientVersion);
+        legacyRequest.Headers.TryAddWithoutValidation("OpenAI-Beta", CodexOAuthDefaults.ResponsesBeta);
+        legacyRequest.Headers.TryAddWithoutValidation("x-client-request-id", Guid.NewGuid().ToString("D"));
+        if (accountId is not null)
+        {
+            legacyRequest.Headers.TryAddWithoutValidation("ChatGPT-Account-Id", accountId);
+        }
+
+        using var legacyResponse = await _httpClient.SendAsync(
+            legacyRequest,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+        if (!legacyResponse.IsSuccessStatusCode)
+        {
+            throw new OAuthTokenException(
+                $"codex_models_http_{(int)legacyResponse.StatusCode}",
+                "The Codex model catalog request failed.");
+        }
+
+        var legacyBody = await ReadResponseBodyAsync(legacyResponse.Content, cancellationToken).ConfigureAwait(false);
+        return ParseLegacyModels(legacyBody);
     }
 
     /// <summary>
@@ -558,6 +603,93 @@ public sealed class CodexOAuthClient
         }
 
         return null;
+    }
+
+    private static Uri BuildModelsEndpoint(Uri responsesEndpoint, string clientVersion)
+    {
+        var builder = new UriBuilder(responsesEndpoint);
+        var path = builder.Path.TrimEnd('/');
+        var slash = path.LastIndexOf('/');
+        builder.Path = (slash >= 0 ? path[..(slash + 1)] : "/") + "models";
+        var query = builder.Query.TrimStart('?');
+        var clientVersionQuery = "client_version=" + Uri.EscapeDataString(clientVersion);
+        builder.Query = string.IsNullOrWhiteSpace(query) ? clientVersionQuery : query + "&" + clientVersionQuery;
+        return builder.Uri;
+    }
+
+    // The v0.33.2 Codex catalog used a `models`/`data` collection, tolerated
+    // legacy ID/display-name property names and preserved all returned entries.
+    // Keep it separate from the SIWC parser, whose contract requires
+    // visibility=list and whose ordering follows the server response.
+    private static IReadOnlyList<DiscoveredOAuthModel> ParseLegacyModels(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException();
+            }
+
+            var modelsElement = root.TryGetProperty("models", out var models)
+                ? models
+                : root.TryGetProperty("data", out var data) ? data : default;
+            if (modelsElement.ValueKind != JsonValueKind.Array)
+            {
+                throw new JsonException();
+            }
+
+            var discovered = new List<DiscoveredOAuthModel>();
+            foreach (var model in modelsElement.EnumerateArray())
+            {
+                if (model.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var modelId = GetStringAny(model, "slug", "id", "name");
+                if (string.IsNullOrWhiteSpace(modelId))
+                {
+                    continue;
+                }
+
+                var visibility = GetStringAny(model, "visibility", "model_visibility");
+                bool? supportedInApi = model.TryGetProperty("supported_in_api", out var supportedInApiElement)
+                    ? supportedInApiElement.ValueKind switch
+                    {
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        _ => null
+                    }
+                    : null;
+                var reasoningEfforts = ParseReasoningEfforts(model);
+                var capabilities = reasoningEfforts is { Count: > 0 }
+                    ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Streaming, Capability.Reasoning)
+                    : CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Streaming);
+                var displayName = GetStringAny(model, "display_name", "name", "slug", "id") ?? modelId;
+                var metadata = JsonSerializer.Serialize(new
+                {
+                    source = "codex_models",
+                    visibility,
+                    supportedInApi
+                });
+                discovered.Add(new DiscoveredOAuthModel(modelId, displayName, capabilities, reasoningEfforts, metadata));
+            }
+
+            return discovered
+                .GroupBy(model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First())
+                .OrderBy(model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch (JsonException exception)
+        {
+            throw new OAuthTokenException("codex_models_response_invalid", "The Codex model catalog response is invalid.")
+            {
+                Source = exception.Source
+            };
+        }
     }
 
     private static IReadOnlyList<DiscoveredOAuthModel> ParseModels(string body)
