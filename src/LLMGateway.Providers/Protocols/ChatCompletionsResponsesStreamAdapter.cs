@@ -56,7 +56,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         {
             using var document = JsonDocument.Parse(upstream.Data);
             var root = document.RootElement;
-            if (root.TryGetProperty("error", out var error))
+            if (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
             {
                 result.Add(Failure(ReadString(error, "message") ?? "The upstream Chat Completions request failed."));
                 return result;

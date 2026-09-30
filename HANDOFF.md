@@ -2,9 +2,19 @@
 
 更新时间：2026-09-30
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.34.1**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.34.2**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.34.1 源码主线）
+## 当前交付状态（v0.34.2 源码主线）
+
+- 真实内置商汤 `/v1/responses` 成功响应包含 `error:null`，旧转换器误走 error envelope 透传，模型测试读取 choices 时抛 KeyNotFoundException。共享转换器现只在 error 非 null 时判错，正常下游 Chat 也使用同一修复。镜像 JSON 转换和 Chat→Responses SSE 同步判空，真实错误不被吞掉。
+- 用已保存内置 Key 做有界真实请求，Key 仅在内存解密、只发往固定商汤 HTTPS 主机；不修改凭据和用户数据库，不保留完整响应正文。修复后实际 `ModelTestService` 的 flash-lite Text/ToolCalling Passed，Vision HTTP 成功但无可判断文本，Inconclusive；DeepSeek 请求仍 HTTP 429/code `RateLimitExceeded.EndpointTPMExceeded`（TPM/RPM 限流），不是本地异常或 401。
+- 新增协议、模型测试和本机假上游路由回归；既有目录取消用例改为进入假 handler 后取消，避免 50 ms 墙钟假设导致请求未发出。生产目录服务、模型测试调度、能力声明和供应商配置不改，无数据库迁移。
+- 普通下游处理链真实 flash-lite 非流式 HTTP 200，正确返回 Chat choices 和文本；同轮真实 SSE 请求受 HTTP 429 限流，流式成功只完成本机假上游回归，未宣称真实流式验收通过。
+- 当前真实运行实例 `GET /` 为 0.34.1（2026-09-30 本轮核验）；0.34.2 包仅构建，不自动安装/重启用户实例。全量测试与安装包摘要如下；研究记录见 `docs/research/sensenova-call-error-null-2026-09-30.md`。
+- 验证：协议/商汤路由定向 51/51，最终全量测试 **658/658**（本机回环权限）。首次全量的既有 50 ms 目录取消用例失败，改为信号协调后复跑通过；没有改目录生产服务。WinUI Release/自包含发布 0 错误、3 条既有警告（CS9113/WMC1506），版本与发布资源门禁通过。
+- 安装器 `artifacts\LLMGateway-Setup-0.34.2.exe`：FileVersion `0.34.2.0`，80,564,427 字节，SHA-256 `6D89AE5DBA8A62D52EF9808DD0D8830CD81060EB1E996E6A5A3A95BA1EA4E024`；仅编译，未运行或安装。无 UI 变更，未进行新版桌面点击验收；推送与安装包保留结果另记于本版本尾注。
+
+## 历史交付状态（v0.34.1 源码主线）
 
 - OpenAI 目录获取恢复无独立 SIWC grant 时的已登录 Codex OAuth 路径；已经授权 SIWC 的账号仍使用独立目录 token，不改变推理授权。目录版本 0.159.2 与推理版本 0.156.1 分开维护，并在实际 `CodexOAuthRuntimeConfiguration` 分离快照，避免内置启用 profile 覆盖目录版本。高级自定义 profile 仍有效。
 - 用户授权已保存凭据的真实目录请求：相同 OpenAI token，0.156.1 返回 9 个模型（没有 6.1）；0.159.2 返回 10 个模型（包含 `gpt-6.1-sol`）。修复后用 GatewayHost 的真实依赖注册和持久化配置验收统一目录服务，同样返回 10 个并包含 6.1。没有真实推理或新增 SIWC 授权。

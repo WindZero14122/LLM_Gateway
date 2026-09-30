@@ -282,7 +282,7 @@ public static class OpenAiProtocolAdapter
         ArgumentException.ThrowIfNullOrWhiteSpace(downstreamModelId);
         using var document = ParseObject(rawJson, "The Chat Completions response must be a JSON object.");
         var root = document.RootElement;
-        if (root.TryGetProperty("error", out _))
+        if (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
         {
             return rawJson;
         }
@@ -385,11 +385,15 @@ public static class OpenAiProtocolAdapter
     {
         using var document = ParseObject(rawJson, "The Responses response must be a JSON object.");
         var root = document.RootElement;
-        if (root.TryGetProperty("error", out _))
+        if (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
         {
             // Error envelopes are already understood by OpenAI-compatible clients.
             return rawJson;
         }
+
+        // A successful Responses object normally includes error: null. Its
+        // presence alone must not bypass conversion and leak a Responses
+        // payload to a Chat Completions caller (or the model test center).
 
         var text = new System.Text.StringBuilder();
         var reasoning = new System.Text.StringBuilder();

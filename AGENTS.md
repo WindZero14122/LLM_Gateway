@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.34.1，源码主线）
+## 当前状态（v0.34.2，源码主线）
+
+- v0.34.2：共享 Responses/Chat JSON 与 Chat→Responses SSE 转换仅将非 null error 判为错误，修复商汤成功响应含 error:null 导致 choices 缺失的本地字典异常。旧源码通过真实 flash-lite 请求复现，修复后实际模型测试文本/工具通过；Vision 无可判定文本，DeepSeek 另受 TPM/RPM 429 限流。凭据/端点/能力配置未改，无迁移。验证和包交付见 `HANDOFF.md`。
+
+## 历史状态（v0.34.1，源码主线）
 
 - v0.34.1：OpenAI 目录优先 SIWC；本地缺 grant 时使用已登录 Codex OAuth 的 backend 目录，目录请求版本单独为 0.159.2，运行配置也分离目录/推理快照。真实已保存令牌验证获取 10 个模型并包含 GPT-6.1 Sol，推理配置不变。商汤真实 401 原因为内置/自定义 Key 不同；用户授权仅替换内置加密凭据后，重新读库并通过内置目录客户端获取 9 个模型。全量测试 648/648；无 schema migration，包与远端状态见 `HANDOFF.md`。
 

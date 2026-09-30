@@ -166,6 +166,64 @@ public sealed class OpenAiProtocolAdapterTests
     }
 
     [Fact]
+    public void Responses_response_with_null_error_maps_text_and_usage()
+    {
+        const string response = """
+            {
+              "id": "resp_null_error_text",
+              "status": "completed",
+              "error": null,
+              "output": [
+                { "type": "message", "role": "assistant", "content": [ { "type": "output_text", "text": "Hello" } ] }
+              ],
+              "usage": { "input_tokens": 3, "output_tokens": 2, "total_tokens": 5 }
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesToChatCompletions(response, "public-model"));
+        var root = document.RootElement;
+
+        Assert.Equal("Hello", root.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
+        Assert.Equal(3, root.GetProperty("usage").GetProperty("prompt_tokens").GetInt32());
+        Assert.Equal(2, root.GetProperty("usage").GetProperty("completion_tokens").GetInt32());
+        Assert.Equal(5, root.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+    }
+
+    [Fact]
+    public void Responses_response_with_null_error_maps_function_call()
+    {
+        const string response = """
+            {
+              "id": "resp_null_error_tool",
+              "status": "completed",
+              "error": null,
+              "output": [
+                { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"id\":1}" }
+              ]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesToChatCompletions(response, "public-model"));
+        var choice = document.RootElement.GetProperty("choices")[0];
+        var call = choice.GetProperty("message").GetProperty("tool_calls")[0];
+
+        Assert.Equal("tool_calls", choice.GetProperty("finish_reason").GetString());
+        Assert.Equal("call_1", call.GetProperty("id").GetString());
+        Assert.Equal("lookup", call.GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("{\"id\":1}", call.GetProperty("function").GetProperty("arguments").GetString());
+    }
+
+    [Fact]
+    public void Responses_non_null_error_envelope_is_preserved_verbatim()
+    {
+        const string response = """
+            {"error":{"message":"request failed","type":"server_error","code":"upstream_failure"}}
+            """;
+
+        Assert.Equal(response, OpenAiProtocolAdapter.ResponsesToChatCompletions(response, "public-model"));
+    }
+
+    [Fact]
     public void Responses_function_call_falls_back_to_id_when_call_id_is_missing()
     {
         const string response = """
@@ -300,6 +358,28 @@ public sealed class OpenAiProtocolAdapterTests
         Assert.Equal("output_text", message.GetProperty("content")[0].GetProperty("type").GetString());
         Assert.Equal("lookup", functionCall.GetProperty("name").GetString());
         Assert.Equal(14, root.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+    }
+
+    [Fact]
+    public void Chat_response_with_null_error_maps_text_and_usage_to_responses()
+    {
+        const string response = """
+            {
+              "id":"chatcmpl_null_error","model":"upstream-model","error":null,
+              "choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],
+              "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(response, "public-model"));
+        var root = document.RootElement;
+        var message = Assert.Single(root.GetProperty("output").EnumerateArray());
+
+        Assert.Equal("message", message.GetProperty("type").GetString());
+        Assert.Equal("hello", message.GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal(3, root.GetProperty("usage").GetProperty("input_tokens").GetInt32());
+        Assert.Equal(2, root.GetProperty("usage").GetProperty("output_tokens").GetInt32());
+        Assert.Equal(5, root.GetProperty("usage").GetProperty("total_tokens").GetInt32());
     }
 
     [Fact]

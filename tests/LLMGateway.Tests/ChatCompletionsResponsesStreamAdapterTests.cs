@@ -23,6 +23,49 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
     }
 
     [Fact]
+    public void Chat_sse_with_null_error_preserves_text_delta_and_usage()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Start()
+            .Concat(adapter.Convert(new ServerSentEvent("""
+                {"id":"chatcmpl_null_error","error":null,"choices":[{"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}
+                """)))
+            .Concat(adapter.Convert(new ServerSentEvent("""
+                {"error":null,"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
+                """)))
+            .Concat(adapter.Convert(new ServerSentEvent("""
+                {"error":null,"choices":[{"delta":{},"finish_reason":"stop"}]}
+                """)))
+            .ToArray();
+
+        Assert.False(adapter.HasError);
+        Assert.Contains(events, item => item.Event == "response.output_text.delta" && item.Data.Contains("hello", StringComparison.Ordinal));
+        var completed = Assert.Single(events, item => item.Event == "response.completed");
+        using var json = JsonDocument.Parse(completed.Data);
+        var response = json.RootElement.GetProperty("response");
+        Assert.Equal("completed", response.GetProperty("status").GetString());
+        Assert.Equal(3, response.GetProperty("usage").GetProperty("input_tokens").GetInt32());
+        Assert.Equal(2, response.GetProperty("usage").GetProperty("output_tokens").GetInt32());
+        Assert.Equal(5, response.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+    }
+
+    [Fact]
+    public void Chat_sse_with_non_null_error_emits_failed_response()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Convert(new ServerSentEvent("""
+            {"error":{"message":"upstream failed","type":"server_error"},"choices":[]}
+            """));
+
+        Assert.True(adapter.HasError);
+        var failed = Assert.Single(events, item => item.Event == "response.failed");
+        using var json = JsonDocument.Parse(failed.Data);
+        var response = json.RootElement.GetProperty("response");
+        Assert.Equal("failed", response.GetProperty("status").GetString());
+        Assert.Equal("upstream failed", response.GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
     public void Chat_function_chunks_become_responses_function_events()
     {
         var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");

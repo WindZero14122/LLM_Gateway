@@ -105,15 +105,19 @@ public sealed class CodexAccountModelCatalogServiceTests : IDisposable
     public async Task Cancellation_is_passed_to_legacy_catalog_request()
     {
         using var fixture = await CreateFixtureAsync();
+        var requestReceived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var legacyHandler = new RecordingHandler(async (_, cancellationToken) =>
         {
+            requestReceived.TrySetResult(true);
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return JsonResponse("{}");
         });
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var cancellation = new CancellationTokenSource();
+        var requestTask = fixture.CreateService(legacyHandler).GetModelsAsync("codex-provider", cancellation.Token);
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            fixture.CreateService(legacyHandler).GetModelsAsync("codex-provider", cancellation.Token));
+        await requestReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => requestTask.WaitAsync(TimeSpan.FromSeconds(5)));
 
         Assert.True(Assert.Single(legacyHandler.Requests).CancellationTokenCanCancel);
     }

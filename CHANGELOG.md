@@ -2,6 +2,19 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.34.2（商汤 Responses 成功响应转换修复）
+
+### 变更
+
+- 修复 Responses→Chat 转换将 `error:null` 成功响应原样返回的问题，避免商汤模型测试抛出 “The given key was not present in the dictionary”，同时修复普通下游非流式调用收到错误协议形态的问题。
+- Chat→Responses JSON/SSE 对同类空 error 字段使用一致判定；真实非空错误仍保留，不隐藏上游失败。未更改商汤凭据、端点、模型能力或测试调度；无数据库迁移。
+- 新增成功文本、工具、用量、视觉测试及下游路由回归；既有目录取消测试移除依赖 50 ms 墙钟的时序假设，确认假请求已进入后取消，生产目录服务不变。
+
+### 验证
+
+- 已用保存的内置商汤凭据复现旧转换器异常；修复后的实际模型测试服务中，`sensenova-6.8-flash-lite` 文本/工具通过，图片请求成功但无可判定文本，仍为未判定。`deepseek-flash` 另受官方 TPM/RPM HTTP 429 限流，不把此结果宣称为通过。
+- 真实诊断与官方来源见 `docs/research/sensenova-call-error-null-2026-09-30.md`；全量测试、安装包及交付状态见 `HANDOFF.md`。
+
 ## 0.34.1（真实模型目录验收与 OpenAI 获取回归修复）
 
 ### 变更

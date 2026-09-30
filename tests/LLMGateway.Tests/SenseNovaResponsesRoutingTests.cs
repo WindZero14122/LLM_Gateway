@@ -6,6 +6,7 @@ using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Server;
+using LLMGateway.Server.Testing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -41,13 +42,22 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
                     data: {"type":"response.output_text.delta","delta":"hello","output_index":0,"content_index":0}
 
                     event: response.completed
-                    data: {"type":"response.completed","response":{"id":"resp_sensenova_stream","object":"response","status":"completed","usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}}
+                    data: {"type":"response.completed","response":{"id":"resp_sensenova_stream","object":"response","status":"completed","error":null,"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}}
 
                     """, "text/event-stream");
             }
-            return Results.Text("""
-                {"id":"resp_sensenova_1","object":"response","status":"completed","model":"glm-5.2","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}
-                """, "application/json");
+            var responseBody = request.RootElement.TryGetProperty("tools", out _)
+                ? """
+                  {"id":"resp_sensenova_tool","object":"response","status":"completed","model":"glm-5.2","error":null,"output":[{"type":"function_call","id":"fc_sensenova_1","call_id":"call_sensenova_1","name":"lookup_test_value","arguments":"{\"code\":\"42\"}"}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}
+                  """
+                : request.RootElement.GetProperty("input").ToString().Contains("input_image", StringComparison.Ordinal)
+                ? """
+                  {"id":"resp_sensenova_vision","object":"response","status":"completed","model":"glm-5.2","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"BLUE_CIRCLE_RED_TRIANGLE"}]}],"usage":{"input_tokens":88,"output_tokens":17,"total_tokens":105}}
+                  """
+                : """
+                  {"id":"resp_sensenova_1","object":"response","status":"completed","model":"glm-5.2","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}
+                  """;
+            return Results.Text(responseBody, "application/json");
         });
         await _upstream.StartAsync();
 
@@ -63,7 +73,7 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
             Protocol: UpstreamProtocol.ChatCompletions));
         await repository.UpsertProviderModelAsync(new StoredProviderModel(
             "sensenova-model", "sensenova", "glm-5.2", "GLM 5.2",
-            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.ToolCalling)),
             true, 0, Protocol: UpstreamProtocol.ChatCompletions));
 
         _gateway = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
@@ -106,6 +116,70 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.Equal("glm-5.2", upstream.RootElement.GetProperty("model").GetString());
         Assert.True(upstream.RootElement.TryGetProperty("input", out _));
         Assert.False(upstream.RootElement.TryGetProperty("messages", out _));
+    }
+
+    [Fact]
+    public async Task Chat_downstream_converts_responses_function_call_with_null_error()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = new StringContent("""
+                {"model":"商汤日日新/GLM 5.2","messages":[{"role":"user","content":"lookup 42"}],"tools":[{"type":"function","function":{"name":"lookup_test_value","parameters":{"type":"object"}}}],"stream":false}
+                """, Encoding.UTF8, "application/json")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "sk-local-sensenova");
+
+        using var response = await _client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+        using var chat = JsonDocument.Parse(body);
+        var choice = chat.RootElement.GetProperty("choices")[0];
+        var call = choice.GetProperty("message").GetProperty("tool_calls")[0];
+        Assert.Equal("tool_calls", choice.GetProperty("finish_reason").GetString());
+        Assert.Equal("lookup_test_value", call.GetProperty("function").GetProperty("name").GetString());
+        Assert.Contains("42", call.GetProperty("function").GetProperty("arguments").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Model_text_test_accepts_responses_success_with_null_error()
+    {
+        var provider = new Provider("sensenova-test", "商汤日日新", _upstream.Urls.First() + "/v1", ProviderKind.SenseNovaResponsesApiKey);
+        var model = new ProviderModel("sensenova-test-model", provider.Id, "glm-5.2");
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver());
+
+        var results = await service.RunAsync(provider, model, [TestCapabilityKeys.Text], CancellationToken.None);
+
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Text].Status);
+        Assert.Contains("文本生成正常", results[TestCapabilityKeys.Text].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Model_tool_test_accepts_responses_function_call_with_null_error()
+    {
+        var provider = new Provider("sensenova-test", "商汤日日新", _upstream.Urls.First() + "/v1", ProviderKind.SenseNovaResponsesApiKey);
+        var model = new ProviderModel("sensenova-test-model", provider.Id, "glm-5.2");
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver());
+
+        var results = await service.RunAsync(provider, model, [TestCapabilityKeys.ToolCalling], CancellationToken.None);
+
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
+        Assert.Contains("lookup_test_value", results[TestCapabilityKeys.ToolCalling].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Model_vision_test_accepts_responses_success_with_null_error()
+    {
+        var provider = new Provider("sensenova-test", "商汤日日新", _upstream.Urls.First() + "/v1", ProviderKind.SenseNovaResponsesApiKey);
+        var model = new ProviderModel("sensenova-test-model", provider.Id, "glm-5.2");
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver());
+
+        var results = await service.RunAsync(provider, model, [TestCapabilityKeys.Vision], CancellationToken.None);
+
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
+        Assert.Contains("识别出蓝色圆形和红色三角形", results[TestCapabilityKeys.Vision].Detail, StringComparison.Ordinal);
+        using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
+        Assert.Contains("input_image", upstream.RootElement.GetProperty("input").ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -156,5 +230,10 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.Contains("[DONE]", body, StringComparison.Ordinal);
         using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
         Assert.True(upstream.RootElement.GetProperty("stream").GetBoolean());
+    }
+
+    private sealed class FixedCredentialResolver : IProviderCredentialResolver
+    {
+        public string GetProviderApiKey(string providerId) => "provider-secret";
     }
 }
