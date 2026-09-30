@@ -2,9 +2,15 @@
 
 更新时间：2026-09-30
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.33.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.33.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.33.0 源码主线）
+## 当前交付状态（v0.33.1 源码主线）
+
+- 商汤内置 Responses 供应商专用 `GET /v1/models` 获取模型，按官方文档用 Bearer Key 并读取 `data[].id`；401/403 提示已改为商汤专属诊断。官方接口在本机账户上尚未真实调用。
+- “余额”卡片移入限额参考展开区，必须打开限额参考才能看到，再由卡片开关控制详情；OpenAI OAuth 的“获取余额”“推算额度”移至详情页底部，与“保存”“账号管理”同行，并按该顺序显示；更新时间改为“更新时间: …”。
+- 无数据库 schema 迁移。WinUI Release/自包含安装包及版本门禁通过，存在 2 类既有警告（`CS9113`、`WMC1506`）；本轮未运行测试。安装器 `artifacts\LLMGateway-Setup-0.33.1.exe`：FileVersion `0.33.1.0`、80,427,287 字节、SHA-256 `9A54F2EE6BDAC6E54C6D8FC05FE7762CFDD2C7D46263EF0E9BCFEF92CC0AB976`，仅构建未安装。商汤账户接口与桌面布局未做运行时验收；需在应用更新后用有效商汤 Key 实测 `/models`，401 会按专属诊断提示检查密钥/Base URL。
+
+## 历史交付状态（v0.33.0 源码主线）
 
 - 商汤新内置卡片改用官方 Responses endpoint；旧两张内置卡片退出供应商列表和运行时路由，既有数据库记录、模型和历史数据保留。非 OAuth 的 Chat→Responses 协议转换方向已纠正，商汤无状态 Responses 会话通过网关已有有界历史回放适配。官方接口依据：`docs/research/sensenova-responses-2026-09-30.md`。
 - Antigravity OAuth 旧 10 秒超时导致的 504 改为至少 300 秒（显式无限时不变）；覆盖普通请求、竞争池和模型测试。此项只修复过早取消，不能保证远端一定在 300 秒内完成。

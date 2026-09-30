@@ -49,6 +49,7 @@ public sealed partial class MainPage : Page
     {
         Timeout = TimeSpan.FromSeconds(30)
     };
+    private static readonly SenseNovaModelCatalogClient SenseNovaModelCatalogClient = new(SharedHttpClient);
     private StoredGatewaySnapshot? _snapshot;
     private ModelTestService? _testService;
     private bool _isLoaded;
@@ -3304,7 +3305,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        ProviderBalancePanel.Visibility = Visibility.Visible;
         var isOAuth = IsOAuthProviderKind(provider.Kind);
         _providerBalanceEditorLoading = true;
         try
@@ -3313,7 +3313,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ProviderBalanceEnabledToggle.IsOn = reference.BalanceEnabled;
             ProviderBalanceEndpointBox.Text = reference.CustomBalanceEndpointUrl ?? string.Empty;
             ProviderBalanceBody.Visibility = reference.BalanceEnabled ? Visibility.Visible : Visibility.Collapsed;
-            ProviderBalancePanel.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+            ProviderBalancePanel.Visibility = !isOAuth && QuotaMasterToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
             ProviderBalanceText.Text = "尚未获取";
             UpdateProviderBalanceControls(provider.BaseUrl);
         }
@@ -3469,6 +3469,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         var version = ++_oauthQuotaLoadVersion;
         QuotaRefreshButton.IsEnabled = false;
+        QuotaOAuthRefreshButton.IsEnabled = false;
         QuotaUpdatedText.Text = "正在获取 OpenAI 账号额度与 Credits 余额…";
         try
         {
@@ -3528,6 +3529,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             if (IsCurrentOAuthQuotaRequest(version, provider))
             {
                 QuotaRefreshButton.IsEnabled = true;
+                QuotaOAuthRefreshButton.IsEnabled = true;
             }
         }
     }
@@ -3842,10 +3844,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthMetaText.Text = metadata.Count > 0
             ? "账号信息：" + string.Join(" · ", metadata)
             : "账号实时额度已获取";
-        var balanceStatus = snapshot.Credits is null
-            ? "账号额度已更新；接口未返回 Credits 余额"
-            : "账号额度与 Credits 信息已更新";
-        QuotaUpdatedText.Text = $"{balanceStatus} · {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        QuotaUpdatedText.Text = $"更新时间: {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
     }
 
     private void ResetOAuthQuotaDisplay()
@@ -3858,6 +3857,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthEstimateText.Text = string.Empty;
         QuotaUpdatedText.Text = string.Empty;
         QuotaRefreshButton.IsEnabled = true;
+        QuotaOAuthRefreshButton.IsEnabled = true;
         QuotaOAuthEstimateButton.IsEnabled = true;
     }
 
@@ -4084,6 +4084,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         QuotaPlansPanel.Visibility = QuotaMasterToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        ProviderBalancePanel.Visibility = _currentProvider is not null &&
+            !IsOAuthProviderKind(_currentProvider.Kind) && QuotaMasterToggle.IsOn
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         ScheduleQuotaAutoSave();
     }
 
@@ -4268,7 +4272,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthMetaText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthEstimateText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthEstimateButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
-        QuotaRefreshButton.Content = isOAuth ? "获取余额" : "刷新用量";
+        QuotaRefreshButton.Content = "刷新用量";
+        QuotaRefreshButton.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaOAuthRefreshButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        QuotaOAuthRefreshButton.Content = "获取余额";
         ResetOAuthQuotaDisplay();
         QuotaFiveHourWindowText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaFiveHourBaselineText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
@@ -4292,6 +4299,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         // OAuth 没有本地 CNY 方案开关，直接展开已有圆环；API 供应商仍按原配置控制展开状态。
         QuotaPlansPanel.Visibility = isOAuth || QuotaMasterToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        ProviderBalancePanel.Visibility = !IsOAuthProviderKind(provider.Kind) && QuotaMasterToggle.IsOn
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         QuotaFiveHourBody.Visibility = isOAuth || QuotaFiveHourToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         QuotaWeekBody.Visibility = isOAuth || QuotaWeekToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
 
@@ -7805,6 +7815,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
+        if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
+        {
+            return await SenseNovaModelCatalogClient
+                .FetchModelIdsAsync(provider.BaseUrl, apiKey)
+                .ConfigureAwait(false);
+        }
+
         if (provider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
             !OpenCodeApiKeyFormat.IsSingleToken(apiKey))
         {

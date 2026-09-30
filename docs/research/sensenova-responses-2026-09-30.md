@@ -10,8 +10,15 @@
 - 当前为无状态实现：不支持 `previous_response_id`、Conversations、后台任务、Webhook、服务端上下文压缩；调用方需发送完整历史。内置工具、视频和 `input_file` 均不支持。推理模式可能较慢，官方建议 `stream=true`。
 - 思考强度目前不可细调；`none` 可关闭，其余强度值多数仅兼容接受而不改变实际强度。模型的实际能力仍应以真实测试为准。
 
+## 模型目录接口
+
+- 官方同一文档的 “List Models” 章节定义 `GET https://token.sensenova.cn/v1/models`，鉴权仍为 `Authorization: Bearer $SENSENOVA_API_KEY`。
+- 成功响应为 JSON 对象，其中 `data` 是模型对象数组，模型调用 ID 是每项的字符串 `id`；`name`、能力、上下文长度和价格是附加资料。同步模型只需导入 ID，不能把 `name` 或 OpenRouter slug 当成请求 ID。
+- 用户截图中的 401 表示目录请求未通过认证。接口合同与通用 OpenAI-compatible `/models` 相同，但错误提示应提示有效的商汤 `sk-` API Key 和官方 Base URL；代码不能绕过上游鉴权。
+
 ## 实现与验证边界
 
 - 新内置卡片默认上游协议为 Responses，base URL 为 `https://token.sensenova.cn/v1`。
+- 商汤模型同步现使用专用客户端，规范化 `/v1/models` 路径，并依据官方 `data[].id` 结构提取唯一模型 ID。
 - 旧两张内置卡片退出列表，但不自动删除本机历史记录、密钥或模型映射；若需清理旧数据，应另行明确迁移/删除策略。
 - 公开文档证实协议形态，不代表本机账户已获权限；真实调用、流式、工具和图片需使用用户账户逐项验收。

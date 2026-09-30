@@ -15,9 +15,13 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.33.0，源码主线）
+## 当前状态（v0.33.1，源码主线）
 
-- v0.33.0 将商汤内置卡片切换为官方 Responses API（旧卡片退出列表及运行时路由，但保留历史数据），修复非 OAuth Chat→Responses 上游路由方向、Antigravity 10 秒截断、Codex 中文模型 ID 请求头重连，并补充 Codex 第三方上下文目录字段与余额卡片开关/自定义 HTTPS 查询地址。无数据库迁移；验证与交付状态见 `HANDOFF.md`。
+- v0.33.1 为商汤内置 Responses 供应商接入官方 `/v1/models` 模型目录接口；余额卡片收进限额参考展开内容并改名“余额”；GPT OAuth 的获取余额、推算额度按钮与保存/账号管理同行，更新时间文案简化。无数据库迁移；WinUI Release/自包含包构建通过，本轮未跑测试；交付状态见 `HANDOFF.md`。
+
+## 历史状态（v0.33.0，源码主线）
+
+- v0.33.0 切换商汤内置卡片至官方 Responses API，修复非 OAuth Chat→Responses 上游方向、Antigravity 10 秒截断与 Codex 中文模型 ID 路由头，补充 Codex 上下文目录字段和余额卡片自定义 HTTPS 查询。无数据库迁移；详见 `HANDOFF.md`。
 
 ## 历史状态（v0.32.2，源码主线）
 
