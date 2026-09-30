@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.34.2，源码主线）
+## 当前状态（v0.34.3，源码主线）
+
+- v0.34.3：真实对照确认 Responses 视觉探针的 32 Token 被思考耗尽，改为固定 512，普通 Chat 保持 32；空答案截断明确说明预算耗尽。Text/Streaming/Tool/Vision 的 HTTP 429 使用安全 TPM/RPM 诊断并保持 Inconclusive，不覆盖模型能力、不回显上游正文、不自动重试或切协议。修复后真实 flash-lite Vision Passed，DeepSeek 单独文本复验仍上游 RPM 429，未宣称解决供应商限额。无迁移；验证及交付见 `HANDOFF.md`。
+
+## 历史状态（v0.34.2，源码主线）
 
 - v0.34.2：共享 Responses/Chat JSON 与 Chat→Responses SSE 转换仅将非 null error 判为错误，修复商汤成功响应含 error:null 导致 choices 缺失的本地字典异常。旧源码通过真实 flash-lite 请求复现，修复后实际模型测试文本/工具通过；Vision 无可判定文本，DeepSeek 另受 TPM/RPM 429 限流。凭据/端点/能力配置未改，无迁移。验证和包交付见 `HANDOFF.md`。
 

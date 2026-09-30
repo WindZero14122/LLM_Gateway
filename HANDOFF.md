@@ -2,9 +2,19 @@
 
 更新时间：2026-09-30
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.34.2**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.34.3**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.34.2 源码主线）
+## 当前交付状态（v0.34.3 源码主线）
+
+- Responses 的视觉测试输出上限从 32 调整为固定 512，普通 Chat 仍为 32；共用实际协议判定，既有商汤强制 Responses 与自定义模型 override 保持一致。空答案且 finish_reason=length 明确预算耗尽，维持 Inconclusive。没有改测试并发、供应商协议或自动重试策略。
+- 基础 Text/Streaming/Tool/Vision 遇 429 使用白名单 TPM/RPM 诊断，非 JSON/error:null/数字 code/根数组均不回显任意上游正文；保持 Inconclusive，既有 UI 不会将其采纳为 Unsupported。凭据、模型能力与用户配置不改，无数据库迁移。
+- 使用已保存的内置商汤 Key 做有限请求，仅内存解密、固定官方 HTTPS 主机、不保存完整正文。相同 flash-lite 图与提示，上限32时 output=32/reasoning=32且无答案，512时 completed/output=96/reasoning=88且正常回答；修复后实际 ModelTestService Vision Passed。之前 Text/Tool 成功证据保留，不重复整批。
+- DeepSeek 的8 Token Responses 不满足最小16限制，不能与 Chat 成功作对照结论；同预算16/256的两种协议随后均429。停止连续探测、间隔数分钟后单独真实 Text 复验仍 EndpointRPMExceeded。DeepSeek 可用性仍被供应商侧限额阻挡，不把诊断改进当成上游调用已修复。研究记录：`docs/research/sensenova-vision-budget-rate-limits-2026-09-30.md`。
+- 当前运行版 GET / 核实为0.34.2，未替换用户实例；0.34.3不自动安装或重启。无 UI 布局变更，未做新版桌面点击验收。
+- 验证：子代理先完成商汤路由定向17/17，主代理补充Chat截断与Vision 429边界后最终全量 **670/670**（本机回环权限）；测试构建有3条既有CodexCompactionTests nullable警告。WinUI Release/自包含发布0错误、3条既有CS9113/WMC1506警告，版本与发布资源门禁通过。
+- 安装器 `artifacts\LLMGateway-Setup-0.34.3.exe`：FileVersion `0.34.3.0`，80,593,320字节，SHA-256 `F270EAFA6D6019A27ABE9AFDC0BB5BA9E34CF71AE2F801D04D6E891F75C1FF4F`；只编译，不运行/安装。远端核验与安装包保留结果另记于交付尾注。
+
+## 历史交付状态（v0.34.2 源码主线）
 
 - 真实内置商汤 `/v1/responses` 成功响应包含 `error:null`，旧转换器误走 error envelope 透传，模型测试读取 choices 时抛 KeyNotFoundException。共享转换器现只在 error 非 null 时判错，正常下游 Chat 也使用同一修复。镜像 JSON 转换和 Chat→Responses SSE 同步判空，真实错误不被吞掉。
 - 用已保存内置 Key 做有界真实请求，Key 仅在内存解密、只发往固定商汤 HTTPS 主机；不修改凭据和用户数据库，不保留完整响应正文。修复后实际 `ModelTestService` 的 flash-lite Text/ToolCalling Passed，Vision HTTP 成功但无可判断文本，Inconclusive；DeepSeek 请求仍 HTTP 429/code `RateLimitExceeded.EndpointTPMExceeded`（TPM/RPM 限流），不是本地异常或 401。

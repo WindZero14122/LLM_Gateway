@@ -18,6 +18,11 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
 {
     private readonly string _temporaryRoot = Path.Combine(Path.GetTempPath(), "llm-gateway-sensenova-tests-" + Guid.NewGuid().ToString("N"));
     private readonly List<string> _upstreamBodies = [];
+    private readonly List<string> _upstreamPaths = [];
+    private HttpStatusCode _upstreamStatusCode = HttpStatusCode.OK;
+    private string? _rateLimitErrorCode;
+    private string? _rateLimitBodyOverride;
+    private bool _truncateVisionResponse;
     private WebApplication _upstream = null!;
     private WebApplication _gateway = null!;
     private HttpClient _client = null!;
@@ -28,37 +33,8 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         upstreamBuilder.WebHost.UseUrls("http://127.0.0.1:0");
         upstreamBuilder.Logging.ClearProviders();
         _upstream = upstreamBuilder.Build();
-        _upstream.MapPost("/v1/responses", async (HttpContext context) =>
-        {
-            Assert.Equal("Bearer provider-secret", context.Request.Headers.Authorization.ToString());
-            using var reader = new StreamReader(context.Request.Body);
-            var body = await reader.ReadToEndAsync();
-            _upstreamBodies.Add(body);
-            using var request = JsonDocument.Parse(body);
-            if (request.RootElement.TryGetProperty("stream", out var stream) && stream.ValueKind == JsonValueKind.True)
-            {
-                return Results.Text("""
-                    event: response.output_text.delta
-                    data: {"type":"response.output_text.delta","delta":"hello","output_index":0,"content_index":0}
-
-                    event: response.completed
-                    data: {"type":"response.completed","response":{"id":"resp_sensenova_stream","object":"response","status":"completed","error":null,"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}}
-
-                    """, "text/event-stream");
-            }
-            var responseBody = request.RootElement.TryGetProperty("tools", out _)
-                ? """
-                  {"id":"resp_sensenova_tool","object":"response","status":"completed","model":"glm-5.2","error":null,"output":[{"type":"function_call","id":"fc_sensenova_1","call_id":"call_sensenova_1","name":"lookup_test_value","arguments":"{\"code\":\"42\"}"}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}
-                  """
-                : request.RootElement.GetProperty("input").ToString().Contains("input_image", StringComparison.Ordinal)
-                ? """
-                  {"id":"resp_sensenova_vision","object":"response","status":"completed","model":"glm-5.2","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"BLUE_CIRCLE_RED_TRIANGLE"}]}],"usage":{"input_tokens":88,"output_tokens":17,"total_tokens":105}}
-                  """
-                : """
-                  {"id":"resp_sensenova_1","object":"response","status":"completed","model":"glm-5.2","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}
-                  """;
-            return Results.Text(responseBody, "application/json");
-        });
+        _upstream.MapPost("/v1/responses", (Delegate)((HttpContext context) => HandleUpstreamRequestAsync(context, responsesProtocol: true)));
+        _upstream.MapPost("/v1/chat/completions", (Delegate)((HttpContext context) => HandleUpstreamRequestAsync(context, responsesProtocol: false)));
         await _upstream.StartAsync();
 
         var directories = new LocalAppDataDirectoryProvider("LLMGateway", _temporaryRoot);
@@ -180,6 +156,104 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.Contains("识别出蓝色圆形和红色三角形", results[TestCapabilityKeys.Vision].Detail, StringComparison.Ordinal);
         using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
         Assert.Contains("input_image", upstream.RootElement.GetProperty("input").ToString(), StringComparison.Ordinal);
+        Assert.Equal(512, upstream.RootElement.GetProperty("max_output_tokens").GetInt32());
+    }
+
+    [Fact]
+    public async Task Model_vision_test_uses_512_tokens_for_model_responses_override()
+    {
+        var provider = new Provider("compatible-test", "Compatible", _upstream.Urls.First() + "/v1",
+            ProviderKind.OpenAiCompatibleApiKey, protocol: UpstreamProtocol.ChatCompletions);
+        var model = new ProviderModel("compatible-model", provider.Id, "glm-5.2",
+            protocolOverride: UpstreamProtocol.Responses);
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver());
+
+        var results = await service.RunAsync(provider, model, [TestCapabilityKeys.Vision], CancellationToken.None);
+
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
+        Assert.Equal("/v1/responses", Assert.Single(_upstreamPaths));
+        using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
+        Assert.Equal(512, upstream.RootElement.GetProperty("max_output_tokens").GetInt32());
+    }
+
+    [Fact]
+    public async Task Model_vision_test_keeps_32_token_budget_for_chat_upstream()
+    {
+        var provider = new Provider("compatible-test", "Compatible", _upstream.Urls.First() + "/v1",
+            ProviderKind.OpenAiCompatibleApiKey, protocol: UpstreamProtocol.ChatCompletions);
+        var model = new ProviderModel("compatible-model", provider.Id, "glm-5.2");
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver());
+
+        var results = await service.RunAsync(provider, model, [TestCapabilityKeys.Vision], CancellationToken.None);
+
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
+        Assert.Equal("/v1/chat/completions", Assert.Single(_upstreamPaths));
+        using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
+        Assert.Equal(32, upstream.RootElement.GetProperty("max_tokens").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Truncated_vision_response_is_inconclusive_instead_of_claiming_image_support(bool responsesProtocol)
+    {
+        _truncateVisionResponse = true;
+        var provider = new Provider("sensenova-test", "商汤日日新", _upstream.Urls.First() + "/v1",
+            responsesProtocol ? ProviderKind.SenseNovaResponsesApiKey : ProviderKind.OpenAiCompatibleApiKey);
+        var model = new ProviderModel("sensenova-test-model", provider.Id, "glm-5.2");
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver());
+
+        var results = await service.RunAsync(provider, model, [TestCapabilityKeys.Vision], CancellationToken.None);
+
+        Assert.Equal(TestStatus.Inconclusive, results[TestCapabilityKeys.Vision].Status);
+        Assert.Contains("预算", results[TestCapabilityKeys.Vision].Detail, StringComparison.Ordinal);
+        Assert.Contains("耗尽", results[TestCapabilityKeys.Vision].Detail, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(TestCapabilityKeys.Text, "RateLimitExceeded.EndpointTPMExceeded", "TPM")]
+    [InlineData(TestCapabilityKeys.Streaming, "RateLimitExceeded.EndpointRPMExceeded", "RPM")]
+    [InlineData(TestCapabilityKeys.ToolCalling, "RateLimitExceeded.EndpointTPMExceeded", "TPM")]
+    [InlineData(TestCapabilityKeys.Vision, "RateLimitExceeded.EndpointRPMExceeded", "RPM")]
+    public async Task Basic_model_tests_treat_429_as_inconclusive_without_leaking_body_or_retrying(
+        string testKey, string errorCode, string expectedDiagnostic)
+    {
+        _upstreamStatusCode = HttpStatusCode.TooManyRequests;
+        _rateLimitErrorCode = errorCode;
+        var provider = new Provider("sensenova-test", "商汤日日新", _upstream.Urls.First() + "/v1", ProviderKind.SenseNovaResponsesApiKey);
+        var model = new ProviderModel("sensenova-test-model", provider.Id, "glm-5.2");
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver());
+
+        var results = await service.RunAsync(provider, model, [testKey], CancellationToken.None);
+        var result = results[testKey];
+
+        Assert.Equal(TestStatus.Inconclusive, result.Status);
+        Assert.Contains(expectedDiagnostic, result.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("FAKE_UPSTREAM_SECRET", result.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("unsupported", result.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(_upstreamBodies);
+    }
+
+    [Theory]
+    [InlineData("not-json FAKE_UPSTREAM_SECRET")]
+    [InlineData("{\"error\":null,\"message\":\"FAKE_UPSTREAM_SECRET\"}")]
+    [InlineData("{\"error\":{\"code\":429,\"message\":\"FAKE_UPSTREAM_SECRET\"}}")]
+    [InlineData("[{\"error\":{\"code\":\"RateLimitExceeded.EndpointTPMExceeded\",\"message\":\"FAKE_UPSTREAM_SECRET\"}}]")]
+    public async Task Unexpected_429_body_shapes_are_safe_and_not_retried(string responseBody)
+    {
+        _upstreamStatusCode = HttpStatusCode.TooManyRequests;
+        _rateLimitBodyOverride = responseBody;
+        var provider = new Provider("sensenova-test", "商汤日日新", _upstream.Urls.First() + "/v1", ProviderKind.SenseNovaResponsesApiKey);
+        var model = new ProviderModel("sensenova-test-model", provider.Id, "glm-5.2");
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver());
+
+        var results = await service.RunAsync(provider, model, [TestCapabilityKeys.Text], CancellationToken.None);
+        var result = results[TestCapabilityKeys.Text];
+
+        Assert.Equal(TestStatus.Inconclusive, result.Status);
+        Assert.DoesNotContain("FAKE_UPSTREAM_SECRET", result.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("unsupported", result.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(_upstreamBodies);
     }
 
     [Fact]
@@ -235,5 +309,97 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
     private sealed class FixedCredentialResolver : IProviderCredentialResolver
     {
         public string GetProviderApiKey(string providerId) => "provider-secret";
+    }
+
+    private async Task<IResult> HandleUpstreamRequestAsync(HttpContext context, bool responsesProtocol)
+    {
+        Assert.Equal("Bearer provider-secret", context.Request.Headers.Authorization.ToString());
+        using var reader = new StreamReader(context.Request.Body);
+        var body = await reader.ReadToEndAsync();
+        _upstreamBodies.Add(body);
+        _upstreamPaths.Add(context.Request.Path.Value ?? string.Empty);
+        using var request = JsonDocument.Parse(body);
+
+        if (_upstreamStatusCode != HttpStatusCode.OK)
+        {
+            var errorCode = _rateLimitErrorCode ?? "RateLimitExceeded.EndpointTPMExceeded";
+            var errorBody = _rateLimitBodyOverride ?? JsonSerializer.Serialize(new
+            {
+                error = new { code = errorCode, message = "FAKE_UPSTREAM_SECRET must not be exposed" }
+            });
+            return Results.Text(errorBody, "application/json", statusCode: (int)_upstreamStatusCode);
+        }
+
+        if (request.RootElement.TryGetProperty("stream", out var stream) && stream.ValueKind == JsonValueKind.True)
+        {
+            var streamBody = responsesProtocol
+                ? """
+                  event: response.output_text.delta
+                  data: {"type":"response.output_text.delta","delta":"hello","output_index":0,"content_index":0}
+
+                  event: response.completed
+                  data: {"type":"response.completed","response":{"id":"resp_sensenova_stream","object":"response","status":"completed","error":null,"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}}
+
+                  """
+                : """
+                  data: {"id":"chatcmpl_stream","choices":[{"delta":{"content":"hello"},"finish_reason":null}]}
+
+                  data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+                  data: [DONE]
+
+                  """;
+            return Results.Text(streamBody, "text/event-stream");
+        }
+
+        var hasTools = request.RootElement.TryGetProperty("tools", out _);
+        var inputContainsImage = request.RootElement.GetRawText().Contains("input_image", StringComparison.Ordinal) ||
+                                 request.RootElement.GetRawText().Contains("image_url", StringComparison.Ordinal);
+        if (responsesProtocol)
+        {
+            var responseBody = hasTools
+                ? """
+                  {"id":"resp_sensenova_tool","object":"response","status":"completed","model":"glm-5.2","error":null,"output":[{"type":"function_call","id":"fc_sensenova_1","call_id":"call_sensenova_1","name":"lookup_test_value","arguments":"{\"code\":\"42\"}"}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}
+                  """
+                : inputContainsImage && _truncateVisionResponse
+                ? """
+                  {"id":"resp_sensenova_vision_cutoff","object":"response","status":"incomplete","model":"glm-5.2","error":null,"incomplete_details":{"reason":"max_output_tokens"},"output":[],"usage":{"input_tokens":88,"output_tokens":512,"total_tokens":600}}
+                  """
+                : inputContainsImage
+                ? """
+                  {"id":"resp_sensenova_vision","object":"response","status":"completed","model":"glm-5.2","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"BLUE_CIRCLE_RED_TRIANGLE"}]}],"usage":{"input_tokens":88,"output_tokens":17,"total_tokens":105}}
+                  """
+                : """
+                  {"id":"resp_sensenova_1","object":"response","status":"completed","model":"glm-5.2","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}
+                  """;
+            return Results.Text(responseBody, "application/json");
+        }
+
+        var chatResponse = hasTools
+            ? """
+              {"id":"chatcmpl_tool","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup_test_value","arguments":"{\"code\":\"42\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+              """
+            : inputContainsImage
+            ? JsonSerializer.Serialize(new
+            {
+                id = "chatcmpl_vision",
+                choices = new[]
+                {
+                    new
+                    {
+                        message = new
+                        {
+                            role = "assistant",
+                            content = _truncateVisionResponse ? string.Empty : "BLUE_CIRCLE_RED_TRIANGLE"
+                        },
+                        finish_reason = _truncateVisionResponse ? "length" : "stop"
+                    }
+                },
+                usage = new { prompt_tokens = 88, completion_tokens = 17, total_tokens = 105 }
+            })
+            : """
+              {"id":"chatcmpl_text","choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+              """;
+        return Results.Text(chatResponse, "application/json");
     }
 }

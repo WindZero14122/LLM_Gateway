@@ -160,6 +160,10 @@ public sealed class ModelTestService(
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
+                if (statusCode == 429)
+                {
+                    return RateLimitedTest(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text, body, stopwatch.ElapsedMilliseconds);
+                }
                 return ModelTestResult.Failed(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text,
                     OpenCodeAuthenticationFailure(provider, statusCode) ?? $"请求失败：HTTP {statusCode}。",
                     TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
@@ -282,6 +286,10 @@ public sealed class ModelTestService(
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
+                if (statusCode == 429)
+                {
+                    return RateLimitedTest(TestCapabilityKeys.ToolCalling, body, stopwatch.ElapsedMilliseconds);
+                }
                 return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling,
                     OpenCodeAuthenticationFailure(provider, statusCode) ?? $"请求失败：HTTP {statusCode}。",
                     TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
@@ -417,6 +425,39 @@ public sealed class ModelTestService(
         return $"HTTP {statusCode}：OpenCode {service} 拒绝了 API Key。请从对应服务控制台复制专用密钥。";
     }
 
+    private static ModelTestResult RateLimitedTest(string capability, string body, long durationMilliseconds)
+    {
+        var limit = "请求频率或 Token 配额";
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+                error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
+            {
+                limit = code.GetString() switch
+                {
+                    "RateLimitExceeded.EndpointTPMExceeded" => "每分钟 Token 配额（TPM）",
+                    "RateLimitExceeded.EndpointRPMExceeded" => "每分钟请求配额（RPM）",
+                    _ => limit
+                };
+            }
+        }
+        catch (JsonException)
+        {
+            // Only known codes are translated; arbitrary upstream bodies are never echoed.
+        }
+
+        return ModelTestResult.Inconclusive(capability,
+            $"HTTP 429：上游{limit}受限。请稍后单独测试，或检查供应商控制台限额；不能据此判定模型不支持该能力。",
+            TestSource.AutoTest, durationMilliseconds, "{\"httpStatus\":429,\"judge\":\"rate_limited\"}");
+    }
+
+    private static bool UsesResponses(Provider provider, ProviderModel model) =>
+        provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
+        (provider.Kind != ProviderKind.SenseNovaLegacyApiKey &&
+         (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses);
+
     private async Task<(int StatusCode, string Body)> SendAsync(Provider provider, ProviderModel model, string payload, CancellationToken cancellationToken)
     {
         var apiKey = credentialResolver.GetProviderApiKey(provider.Id);
@@ -428,9 +469,7 @@ public sealed class ModelTestService(
         using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
         var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
         var baseUrl = provider.BaseUrl.TrimEnd('/');
-        var useResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
-                           (provider.Kind != ProviderKind.SenseNovaLegacyApiKey &&
-                            (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses);
+        var useResponses = UsesResponses(provider, model);
         var outboundPayload = useResponses
             ? OpenAiProtocolAdapter.ChatCompletionsToResponses(payload, model.UpstreamModelId)
             : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
@@ -589,12 +628,18 @@ public sealed class ModelTestService(
                         }
                     }
                 },
-                max_tokens = 32,
+                // Responses output limits include reasoning tokens. 32 was entirely
+                // consumed by flash-lite reasoning before any visible answer.
+                max_tokens = UsesResponses(provider, model) ? 512 : 32,
                 stream = false
             });
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
+                if (statusCode == 429)
+                {
+                    return RateLimitedTest(TestCapabilityKeys.Vision, body, stopwatch.ElapsedMilliseconds);
+                }
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
                     OpenCodeAuthenticationFailure(provider, statusCode) ?? $"HTTP {statusCode}：API 可能不接受图像输入。",
                     TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
@@ -623,6 +668,14 @@ public sealed class ModelTestService(
 
             if (normalizedAnswer.Length == 0)
             {
+                if (document.RootElement.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array &&
+                    choices.GetArrayLength() > 0 && choices[0].TryGetProperty("finish_reason", out var finishReason) &&
+                    finishReason.ValueKind == JsonValueKind.String && finishReason.GetString() == "length")
+                {
+                    return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
+                        "输出预算耗尽，未生成可判断的视觉答案（预算包含思考 Token）；不能据此判定不支持图片。",
+                        TestSource.AutoTest, stopwatch.ElapsedMilliseconds, "{\"judge\":\"output_budget_exhausted\"}");
+                }
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision, "接口成功但没有返回可判断的视觉文本。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds,
                     "{\"judge\":\"empty\"}");
             }
