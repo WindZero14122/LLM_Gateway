@@ -13,6 +13,7 @@
 - 官方研究、支持范围及安全边界见 `docs/research/inspiration-review-markdown-2026-09-30.md`。安装器与精确远端同步信息追加于本版本交付尾注。
 - 桌面边界：宽/窄窗口及深浅色样例排版、菜单和原文复制一致性已有实际截图/控件状态证据，长文本部分滚动已观察到；最后一次工具返回了与所选验收窗口不一致的截图，停止进一步界面输入，因此不宣称最后一屏完整滚动、跨段选中复制或生产侧栏页面已验收。隔离测试窗口可能仍保留，用户生产窗口/数据库未被操作。
 - 发布：最终 WinUI 自包含发布及版本/资源门禁通过，新增 `Markdig.dll` 和 `ThirdPartyNotices/Markdig-LICENSE.txt` 均已核实包含。安装器 `artifacts\LLMGateway-Setup-0.34.4.exe`，FileVersion `0.34.4.0`，81,131,879字节，SHA-256 `B329B72AF1FE76638232695599FE9EB41B1DDFDF8A977873788B695CE25620EA`；只编译、未运行或安装。
+- 交付尾注：实现提交 `ef56bfa9643b25e9c5b39ef2c508e16edfd4ea96` 已同步私有 GitHub 分支 `codex/sidebar-provider-card-polish`，精确远端指针一致。首轮 Windows schannel TLS 握手失败，仅本次命令使用 OpenSSL TLS 后端（保持证书校验、未改全局 Git/代理设置）后成功。远端核验后先预览，仅将 `LLMGateway-Setup-0.34.2.exe` 移入 Windows 回收站，可恢复；保留0.34.3/0.34.4。用户数据库、凭据、忽略的 UI 测试窗口和安装包未上传，源码历史保留。
 
 ## 历史交付状态（v0.34.3 源码主线）
 
