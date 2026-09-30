@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.34.0，源码主线）
+## 当前状态（v0.34.1，源码主线）
+
+- v0.34.1：OpenAI 目录优先 SIWC；本地缺 grant 时使用已登录 Codex OAuth 的 backend 目录，目录请求版本单独为 0.159.2，运行配置也分离目录/推理快照。真实已保存令牌验证获取 10 个模型并包含 GPT-6.1 Sol，推理配置不变。商汤真实 401 原因为内置/自定义 Key 不同；用户授权仅替换内置加密凭据后，重新读库并通过内置目录客户端获取 9 个模型。全量测试 648/648；无 schema migration，包与远端状态见 `HANDOFF.md`。
+
+## 历史状态（v0.34.0，源码主线）
 
 - v0.34.0：OpenAI 模型目录新增独立 SIWC 浏览器授权和 DPAPI 加密 token 存储，账号 subject 匹配；目录 token 只用于 `api.openai.com/v1/models`，不进入 Codex Responses 推理。OAuth 回调先验 state，多受众 ID token 校验 azp。商汤官方目录回退包含 JSON Content-Type，401/403 提示白名单化且脱敏的诊断字段。无 schema migration；真实 OpenAI 授权与商汤请求需要用户在新版实测，交付状态见 `HANDOFF.md`。
 

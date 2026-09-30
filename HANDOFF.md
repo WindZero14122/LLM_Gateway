@@ -2,9 +2,18 @@
 
 更新时间：2026-09-30
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.34.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.34.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.34.0 源码主线）
+## 当前交付状态（v0.34.1 源码主线）
+
+- OpenAI 目录获取恢复无独立 SIWC grant 时的已登录 Codex OAuth 路径；已经授权 SIWC 的账号仍使用独立目录 token，不改变推理授权。目录版本 0.159.2 与推理版本 0.156.1 分开维护，并在实际 `CodexOAuthRuntimeConfiguration` 分离快照，避免内置启用 profile 覆盖目录版本。高级自定义 profile 仍有效。
+- 用户授权已保存凭据的真实目录请求：相同 OpenAI token，0.156.1 返回 9 个模型（没有 6.1）；0.159.2 返回 10 个模型（包含 `gpt-6.1-sol`）。修复后用 GatewayHost 的真实依赖注册和持久化配置验收统一目录服务，同样返回 10 个并包含 6.1。没有真实推理或新增 SIWC 授权。
+- 商汤内置 Responses / 自定义卡片实际保存 Key 不同：内置原 Key 返回 401/code16，成功自定义 Key 返回 200/9 个模型。用户单独确认后，以并发条件仅更新内置卡片 `ProtectedApiKey`，不动其余列；从 DB 重新加载后通过现有内置客户端真实验收成功，9 个模型。旧退休卡片的数据未动。运行中的 0.34.0 UI 仍可能有旧快照，需完全退出重开或更新新包，避免旧表单重新保存覆盖已修正 Key。
+- 定向测试 31/31，全量测试 648/648（本机 OAuth 回环监听权限）；无数据库 schema migration。真实调用记录及官方来源见 `docs/research/model-catalog-live-2026-09-30.md`。
+- WinUI Release/自包含发布与版本门禁通过，0 错误，3 条既有警告（CS9113/WMC1506）。安装包 `artifacts\LLMGateway-Setup-0.34.1.exe`：FileVersion `0.34.1.0`，80,577,391 字节，SHA-256 `DD32912626B8303E7B0B3EB7B863F02537736BFC59E13B7B24A4EB68288A0729`；仅编译，未运行或安装。
+- 桌面控制被用户 Esc 停止后未再操作窗口。当前安装运行版仍是 0.34.0；新版桌面模型导入和 SIWC 浏览器授权未验收。源码/交接记录待本轮提交推送并核验；未核验前保留全部安装包。
+
+## 历史交付状态（v0.34.0 源码主线）
 
 - GPT OAuth 模型发现现使用独立 SIWC 浏览器授权，凭据单独 DPAPI 加密、subject 必须与当前 GPT OAuth 账号一致；目录凭据只发往 OpenAI `GET /v1/models`，旧 Codex OAuth 凭据与 Responses 推理路径不变。首次使用/令牌无效时，更新到本版后在 GPT OAuth 详情点“授权模型列表”，用当前 GPT OAuth 同一账号完成浏览器授权；本轮未调用真实 OpenAI 服务，也未用用户令牌验收。
 - 商汤内置目录官方回退请求加入官方示例的 JSON Content-Type；双接口仍 401/403 时，仅显示经过白名单筛选和密钥脱敏的上游 `code`/`message`。此前首请求与通用供应商请求的 URL、Bearer 头和 HttpClient 已核对一致，故该版本只能改善官方回退兼容与诊断，**商汤账户的 401 是否消失仍待用户用新版重试**；若仍失败，请提供新错误完整文案（不要包含密钥）。

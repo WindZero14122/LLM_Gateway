@@ -319,13 +319,43 @@ public sealed class CodexOAuthClient
         }
 
         // Existing Codex OAuth credentials may not be accepted by the SIWC
-        // public catalog. Preserve the v0.33.2 account-scoped catalog request
-        // as a narrowly-triggered compatibility fallback.
-        var profile = _configuration.CompatibilityProfile;
+        // public catalog. Keep this public+legacy discovery path on its
+        // original built-in request version for backwards compatibility.
+        return await DiscoverCodexModelsCoreAsync(
+            account,
+            CodexOAuthDefaults.ClientVersion,
+            CodexOAuthDefaults.UserAgent,
+            false,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Fetches only the account-scoped Codex catalog using the supplied legacy OAuth lease.</summary>
+    public async Task<IReadOnlyList<DiscoveredOAuthModel>> DiscoverCodexModelsAsync(
+        OAuthAccountContext account,
+        CancellationToken cancellationToken = default)
+        => await DiscoverCodexModelsCoreAsync(
+            account,
+            CodexOAuthDefaults.ModelsClientVersion,
+            "codex_cli_rs/" + CodexOAuthDefaults.ModelsClientVersion,
+            true,
+            cancellationToken).ConfigureAwait(false);
+
+    private async Task<IReadOnlyList<DiscoveredOAuthModel>> DiscoverCodexModelsCoreAsync(
+        OAuthAccountContext account,
+        string builtInClientVersion,
+        string builtInUserAgent,
+        bool useModelCatalogProfile,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        EnsureConfigured(_configuration.OAuthOptions);
+        ArgumentException.ThrowIfNullOrWhiteSpace(account.AccessToken);
+
+        var profile = useModelCatalogProfile ? _configuration.ModelCatalogProfile : _configuration.CompatibilityProfile;
         var responsesEndpoint = profile.Enabled ? profile.ResponsesEndpoint : CodexOAuthDefaults.ResponsesEndpoint;
         var originator = profile.Enabled ? profile.Originator : CodexOAuthDefaults.Originator;
-        var userAgent = profile.Enabled ? profile.UserAgent : CodexOAuthDefaults.UserAgent;
-        var clientVersion = profile.Enabled ? profile.ClientVersion : CodexOAuthDefaults.ClientVersion;
+        var userAgent = profile.Enabled ? profile.UserAgent : builtInUserAgent;
+        var clientVersion = profile.Enabled ? profile.ClientVersion : builtInClientVersion;
         var accountId = TryGetChatGptAccountId(account.Metadata)
                         ?? account.Identity?.AccountId
                         ?? TryReadJwtIdentity(account.AccessToken)?.AccountId;

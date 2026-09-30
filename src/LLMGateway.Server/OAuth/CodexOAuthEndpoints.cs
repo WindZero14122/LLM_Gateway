@@ -53,7 +53,7 @@ public static class CodexOAuthEndpoints
         HttpContext context,
         GatewayAuthenticator authenticator,
         IStoredGatewayConfigurationRepository configuration,
-        CodexSiwcCatalogService catalogService,
+        CodexAccountModelCatalogService catalogService,
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))

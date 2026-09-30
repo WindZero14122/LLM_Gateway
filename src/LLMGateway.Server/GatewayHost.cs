@@ -147,6 +147,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<AntigravityOAuthProvider>();
         builder.Services.AddSingleton<IOAuthProvider>(static services => services.GetRequiredService<AntigravityOAuthProvider>());
         builder.Services.AddSingleton<IOAuthTokenCoordinator, OAuthTokenCoordinator>();
+        builder.Services.AddSingleton<CodexAccountModelCatalogService>();
         builder.Services.AddSingleton<CodexResponsesExecutor>();
         builder.Services.AddSingleton<ICodexResponsesExecutor>(static services => services.GetRequiredService<CodexResponsesExecutor>());
         builder.Services.AddSingleton<CodexAccountResolver>();

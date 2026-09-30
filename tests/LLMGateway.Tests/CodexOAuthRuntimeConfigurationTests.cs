@@ -1,4 +1,5 @@
 using System.Net;
+using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers.Codex;
@@ -11,6 +12,33 @@ namespace LLMGateway.Tests;
 public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
 {
     private readonly string _temporaryRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task Built_in_catalog_uses_new_version_without_changing_inference_profile()
+    {
+        var repository = await CreateRepositoryAsync();
+        var runtime = CreateRuntime(new ConfigurationBuilder().Build(), repository, new TestSecretProtector());
+        await runtime.ReloadAsync();
+        var handler = new CapturingHandler { ResponseBody = "{\"models\":[{\"slug\":\"gpt-6.1-sol\",\"display_name\":\"GPT-6.1 Sol\"}]}" };
+        var client = new CodexOAuthClient(new HttpClient(handler), runtime);
+
+        var model = Assert.Single(await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access")));
+
+        Assert.Equal("gpt-6.1-sol", model.UpstreamModelId);
+        Assert.Contains("client_version=" + CodexOAuthDefaults.ModelsClientVersion, handler.LastRequestUri!.Query);
+        Assert.Equal(CodexOAuthDefaults.ModelsClientVersion, handler.LastVersion);
+        Assert.Equal("codex_cli_rs/" + CodexOAuthDefaults.ModelsClientVersion, handler.LastUserAgent);
+        Assert.Equal(CodexOAuthDefaults.ClientVersion, runtime.CompatibilityProfile.ClientVersion);
+        Assert.Equal(CodexOAuthDefaults.UserAgent, runtime.CompatibilityProfile.UserAgent);
+
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.UseBuiltInDefaults, "false");
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientVersion, "0.155.7");
+        await repository.SetAppSettingAsync(CodexOAuthSettingKeys.UserAgent, "custom-client/0.155.7");
+        await runtime.ReloadAsync();
+        await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access"));
+        Assert.Equal("0.155.7", handler.LastVersion);
+        Assert.Equal("custom-client/0.155.7", handler.LastUserAgent);
+    }
 
     [Fact]
     public async Task Persisted_settings_override_static_configuration_and_decrypt_client_secret()
@@ -173,6 +201,9 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
 
     private sealed class CapturingHandler : HttpMessageHandler
     {
+        public string ResponseBody { get; set; } = "{}";
+        public string? LastVersion { get; private set; }
+        public string? LastUserAgent { get; private set; }
         public Uri? LastRequestUri { get; private set; }
 
         public string? LastOriginator { get; private set; }
@@ -181,9 +212,11 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
         {
             LastRequestUri = request.RequestUri;
             LastOriginator = request.Headers.TryGetValues("originator", out var values) ? values.SingleOrDefault() : null;
+            LastVersion = request.Headers.TryGetValues("Version", out var versions) ? versions.SingleOrDefault() : null;
+            LastUserAgent = request.Headers.UserAgent.ToString();
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("{}")
+                Content = new StringContent(ResponseBody)
             });
         }
     }

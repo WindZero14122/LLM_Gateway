@@ -10,6 +10,9 @@ public interface ICodexConfigurationAccessor
     CodexOAuthOptions OAuthOptions { get; }
 
     CodexCompatibilityProfile CompatibilityProfile { get; }
+
+    /// <summary>Catalog-only request settings, independent of the inference profile.</summary>
+    CodexCompatibilityProfile ModelCatalogProfile => CompatibilityProfile;
 }
 
 /// <summary>Adapter used by unit tests and callers with a fixed configuration.</summary>

@@ -59,6 +59,7 @@ public sealed class CodexOAuthRuntimeConfiguration : ICodexConfigurationAccessor
     private readonly object _sync = new();
     private CodexOAuthOptions _oauthOptions = CodexOAuthOptions.Unconfigured();
     private CodexCompatibilityProfile _compatibilityProfile = CodexCompatibilityProfile.Unconfigured();
+    private CodexCompatibilityProfile _modelCatalogProfile = CodexCompatibilityProfile.Unconfigured();
 
     public CodexOAuthRuntimeConfiguration(
         IConfiguration configuration,
@@ -95,6 +96,11 @@ public sealed class CodexOAuthRuntimeConfiguration : ICodexConfigurationAccessor
     }
 
     public bool IsOAuthConfigured => OAuthOptions.IsConfigured;
+
+    public CodexCompatibilityProfile ModelCatalogProfile
+    {
+        get { lock (_sync) { return _modelCatalogProfile; } }
+    }
 
     public bool IsCompatibilityProfileConfigured => CompatibilityProfile.Enabled;
 
@@ -160,6 +166,13 @@ public sealed class CodexOAuthRuntimeConfiguration : ICodexConfigurationAccessor
         {
             _oauthOptions = oauthOptions;
             _compatibilityProfile = compatibilityProfile;
+            _modelCatalogProfile = useBuiltInDefaults
+                ? compatibilityProfile with
+                {
+                    ClientVersion = CodexOAuthDefaults.ModelsClientVersion,
+                    UserAgent = "codex_cli_rs/" + CodexOAuthDefaults.ModelsClientVersion
+                }
+                : compatibilityProfile;
         }
     }
 

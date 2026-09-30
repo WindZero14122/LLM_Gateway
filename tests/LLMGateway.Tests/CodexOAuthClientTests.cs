@@ -14,6 +14,44 @@ public sealed class CodexOAuthClientTests
     {
         Assert.Equal("0.156.1", CodexOAuthDefaults.ClientVersion);
         Assert.Equal("codex_cli_rs/0.156.1", CodexOAuthDefaults.UserAgent);
+        Assert.Equal("0.159.2", CodexOAuthDefaults.ModelsClientVersion);
+    }
+
+    [Fact]
+    public async Task Direct_catalog_uses_explicit_advanced_profile_version_and_user_agent()
+    {
+        HttpRequestMessage? captured = null;
+        var handler = new StubHandler(request =>
+        {
+            captured = request;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"data\":[{\"id\":\"gpt-6.1-sol\",\"name\":\"GPT-6.1 Sol\"}]}", Encoding.UTF8, "application/json")
+            };
+        });
+        var options = CodexOAuthOptions.Create(
+            CodexOAuthDefaults.AuthorizationEndpoint,
+            CodexOAuthDefaults.TokenEndpoint,
+            CodexOAuthDefaults.ClientId);
+        var profile = CodexCompatibilityProfile.Create(
+            new Uri("https://chatgpt.example/backend-api/codex/responses"),
+            "custom-originator",
+            "custom-codex-agent/9.8.7",
+            clientVersion: "9.8.7");
+        var client = new CodexOAuthClient(
+            new HttpClient(handler),
+            new FixedCodexConfigurationAccessor(options, profile));
+
+        var model = Assert.Single(await client.DiscoverCodexModelsAsync(new OAuthAccountContext(
+            "account-id", null, "legacy-token", new Dictionary<string, string> { ["chatgptAccountId"] = "chatgpt-account" })));
+
+        Assert.Equal("gpt-6.1-sol", model.UpstreamModelId);
+        Assert.Equal("https://chatgpt.example/backend-api/codex/models?client_version=9.8.7", captured!.RequestUri!.AbsoluteUri);
+        Assert.Contains("9.8.7", captured.Headers.GetValues("Version"));
+        Assert.Contains("custom-codex-agent/9.8.7", captured.Headers.GetValues("User-Agent"));
+        Assert.Contains("custom-originator", captured.Headers.GetValues("originator"));
+        Assert.Equal("Bearer", captured.Headers.Authorization!.Scheme);
+        Assert.Equal("legacy-token", captured.Headers.Authorization.Parameter);
     }
 
     [Fact]
