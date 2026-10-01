@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.36.2，源码主线）
+## 当前状态（v0.36.3，源码主线）
+
+- v0.36.3：OAuth详情“获取余额/推算额度”独立第二行，解决窄卡片溢出隐藏按钮；重置倒计时后追加括号本地完整日期时间，更新时间移至限额参考标题括号中。正常时间不占底部行，刷新/失败状态仍保留。无迁移，未改授权和推算服务；最终验证与安装器见HANDOFF。
+
+## 历史状态（v0.36.2，源码主线）
 
 - v0.36.2：GPT OAuth短超时至少300秒与原生Responses SSE逐段刷新；商汤input删除Codex私有metadata；新请求记录保存规范模型ID、历史别名显示友好名称。独立网关真实Sol/flash-lite流式和真实Codex CLI对话通过；deepseek-flash实测上游429仍未恢复。无迁移，生产实例未自动部署；最终验证与安装器见HANDOFF。
 

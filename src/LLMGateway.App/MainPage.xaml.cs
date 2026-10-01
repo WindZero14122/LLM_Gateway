@@ -3534,7 +3534,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var version = ++_oauthQuotaLoadVersion;
         QuotaRefreshButton.IsEnabled = false;
         QuotaOAuthRefreshButton.IsEnabled = false;
-        QuotaUpdatedText.Text = "正在获取 OpenAI 账号额度与 Credits 余额…";
+        SetQuotaStatus("正在获取 OpenAI 账号额度与 Credits 余额…");
         try
         {
             var app = (App)Application.Current;
@@ -3616,8 +3616,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             ApplyOAuthQuotaSnapshot(ToOAuthQuotaSnapshotView(snapshot));
-            QuotaUpdatedText.Text =
-                $"上次记录 {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}，正在刷新账号额度…";
+            SetQuotaStatus("正在刷新账号额度…");
         }
         catch
         {
@@ -3753,14 +3752,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         if (_oauthQuotaHasDisplayedSnapshot)
         {
-            QuotaUpdatedText.Text = "实时刷新失败，保留上次额度：" + code;
+            SetQuotaStatus("实时刷新失败，保留上次额度：" + code);
             return;
         }
 
         ResetOAuthQuotaRing(QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText, "暂不可用");
         ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "暂不可用");
         QuotaOAuthMetaText.Text = string.Empty;
-        QuotaUpdatedText.Text = "账号额度暂时无法获取：" + code;
+        SetQuotaStatus("账号额度暂时无法获取：" + code);
     }
 
     private static bool TryParseOAuthQuotaSnapshot(string body, out OAuthQuotaSnapshotView snapshot)
@@ -3908,7 +3907,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthMetaText.Text = metadata.Count > 0
             ? "账号信息：" + string.Join(" · ", metadata)
             : "账号实时额度已获取";
-        QuotaUpdatedText.Text = $"更新时间: {snapshot.FetchedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        QuotaReferenceUpdatedRun.Text = ProviderQuotaText.UpdatedAt(snapshot.FetchedAtUtc);
+        SetQuotaStatus(string.Empty);
     }
 
     private void ResetOAuthQuotaDisplay()
@@ -3919,7 +3919,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
         QuotaOAuthMetaText.Text = string.Empty;
         QuotaOAuthEstimateText.Text = string.Empty;
-        QuotaUpdatedText.Text = string.Empty;
+        QuotaReferenceUpdatedRun.Text = string.Empty;
+        SetQuotaStatus(string.Empty);
         QuotaRefreshButton.IsEnabled = true;
         QuotaOAuthRefreshButton.IsEnabled = true;
         QuotaOAuthEstimateButton.IsEnabled = true;
@@ -4004,36 +4005,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     private static string FormatOAuthQuotaResetCountdown(DateTimeOffset resetAtUtc)
+        => ProviderQuotaText.ResetCountdown(resetAtUtc, DateTimeOffset.UtcNow);
+
+    private void SetQuotaStatus(string message)
     {
-        var remaining = resetAtUtc - DateTimeOffset.UtcNow;
-        if (remaining <= TimeSpan.Zero)
-        {
-            return "下次重置:即将重置";
-        }
-
-        // 向上取整，避免显示“0 分”；按总分钟拆分可避免 59 分 59 秒进位后出现 60 分。
-        var totalMinutes = Math.Max(1L, (long)Math.Ceiling(remaining.TotalMinutes));
-        var days = totalMinutes / (24L * 60L);
-        var hours = (totalMinutes % (24L * 60L)) / 60L;
-        var minutes = totalMinutes % 60L;
-        var parts = new List<string>(capacity: 3);
-        if (days > 0)
-        {
-            parts.Add(days + "天");
-            parts.Add(hours + "小时");
-            parts.Add(minutes + "分");
-        }
-        else if (hours > 0)
-        {
-            parts.Add(hours + "小时");
-            parts.Add(minutes + "分");
-        }
-        else
-        {
-            parts.Add(minutes + "分");
-        }
-
-        return "下次重置:" + string.Join(string.Empty, parts);
+        QuotaUpdatedText.Text = message;
+        QuotaUpdatedText.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private static string FormatOAuthQuotaPercent(decimal percent)
@@ -4336,6 +4313,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthMetaText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthEstimateText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthEstimateButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        QuotaOAuthActions.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaRefreshButton.Content = "刷新用量";
         QuotaRefreshButton.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaOAuthRefreshButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
@@ -4576,7 +4554,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var workingReference = BuildQuotaReferenceFromEditor();
         if (!workingReference.Enabled)
         {
-            QuotaUpdatedText.Text = string.Empty;
+            QuotaReferenceUpdatedRun.Text = string.Empty;
+            SetQuotaStatus(string.Empty);
             return;
         }
 
@@ -4775,7 +4754,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             QuotaMonthBaselineText.Text = monthly.BaselineText;
         }
 
-        QuotaUpdatedText.Text = $"最后更新 {ProviderQuotaTime.ToLocal(now):HH:mm:ss}";
+        QuotaReferenceUpdatedRun.Text = ProviderQuotaText.UpdatedAt(now);
+        SetQuotaStatus(string.Empty);
     }
 
     private static string QuotaKindName(ProviderQuotaPeriodKind kind) => kind switch

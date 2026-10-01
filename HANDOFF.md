@@ -2,9 +2,18 @@
 
 更新时间：2026-10-01
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.36.2**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.36.3**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.36.2 源码主线）
+## 当前交付状态（v0.36.3 源码主线）
+
+- 用户截图“推算额度”并未删除：原横向StackPanel同时放保存/账号/目录授权/余额/推算按钮，窄卡片将后两项挤出可见区域。“获取余额/推算额度”现在独立第二行，沿用全部既有handlers/visibility/disabled状态，不采用此前首布局崩溃的WrapGrid。
+- `ProviderQuotaText`负责格式：标题Run显示 `（更新时间：yyyy-MM-dd HH:mm:ss）`，OAuth5小时/周重置倒计时显示 `下次重置:倒计时（yyyy-MM-dd HH:mm:ss）`，按本机本地时间，剩余不足一分钟向上取整，已过重置显示即将重置但仍保留实际时间。正常更新时间不再占底部正文，加载/缓存刷新/失败状态仍保留；刷新失败保留上次成功标题时间，切换供应商清空标题。
+- 授权模型列表按钮的本机实现是独立SIWC目录授权，凭据DPAPI另存，仅用于获取模型目录；当前CodexOAuth模型目录另有已登录账号backend回退，所以日常已能获取列表时不需要重新授权。本轮仅解释此功能，未改变授权实现/权限，未点击真实授权、余额或推算接口。
+- 改动仅App展示、版本与文档，无数据库迁移。本轮不为简单文案/布局镜像添加测试；未运行全量测试，不自动安装/停止当前用户实例，不push。
+- 隔离原生WinUI预览直接提取生产 `QuotaReferenceSection` 与 `ProviderDetailActionsPanel` XAML、复用生产QuotaRing及ProviderQuotaText，固定模拟数据不读用户账号。Computer Use实际检查400/680 DIP窗口和深/浅主题四种组合：标题更新时间、两条重置时间完整；周重置行在窄窗自动换行；获取余额/推算额度在第二行完整可见（推算按钮82×33 DIP，行内右端172 DIP）。夹具的名字作用域、动态XAML类型注册、诊断LayoutUpdated循环和静态背景问题已仅在tmp修复；不将夹具截图称为安装后生产验收。
+- 正式 `eng/Build-Installer.ps1 -SkipRestore` 完成 Release、自包含发布、XBF/PRI与版本门禁；0错误，保留既有WMC1506警告。安装器 `artifacts/LLMGateway-Setup-0.36.3.exe`，FileVersion `0.36.3.0`，81,224,419字节，SHA-256 `F17C1F317CAE06DD6F7895C9EE426019C50CF62F531174976B231AB745A6843C`；只编译、未运行或安装。本轮只读GET显示生产0.36.2，源码/安装包0.36.3仍需用户部署。
+
+## 历史交付状态（v0.36.2 源码主线）
 
 - 当前生产版本本轮只读GET确认是0.36.1；保存的OpenAI和商汤超时均10秒。只读查询最近20条OpenAI请求，全部504，耗时10015～10338ms，未获得output usage。截图中的缺response.completed由网关提前取消解释，不归咎于客户端网络。
 - CodexOAuth执行策略将已配置的短推理超时提升至至少300秒，保留更长与null不限时；CodexResponsesClient命名HTTP客户端改为无限超时，由provider策略及客户端取消控制期限。原生Responses每段写入后FlushAsync，原始字节保持，不制造完成事件。上游无终结/断流/取消仍按既有tracker判断，不把200当成功。

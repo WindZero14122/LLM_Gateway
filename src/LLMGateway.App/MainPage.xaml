@@ -293,7 +293,10 @@
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Spacing="0">
-                                                    <TextBlock Text="限额参考" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                    <TextBlock Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap">
+                                                        <Run Text="限额参考" />
+                                                        <Run x:Name="QuotaReferenceUpdatedRun" FontWeight="Normal" FontSize="12" />
+                                                    </TextBlock>
                                                     <TextBlock x:Name="QuotaReferenceDescriptionText" Text="改动自动保存；按网关请求记录估算供应商额度使用情况，仅用于展示和提醒，不会阻止下游调用。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
                                                 </StackPanel>
                                                 <ToggleSwitch x:Name="QuotaMasterToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaMasterToggle_Toggled" Margin="0,-6,0,0" />
@@ -438,7 +441,7 @@
                                                     <TextBlock x:Name="QuotaOAuthMetaText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" VerticalAlignment="Center" />
                                                     <Button x:Name="QuotaRefreshButton" Grid.Column="1" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" VerticalAlignment="Center" />
                                                 </Grid>
-                                                <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
                                                 <Grid ColumnSpacing="8">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*" MinWidth="0" />
@@ -447,16 +450,18 @@
                                                 </Grid>
                                              </StackPanel>
                                          </StackPanel>
-                                         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
+                                         <StackPanel x:Name="ProviderDetailActionsPanel" Spacing="4">
+                                          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
                                             <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" Margin="0,4,0,4" />
                                             <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" Margin="0,4,0,4" />
                                             <Button x:Name="ProviderOAuthManageButton" Content="账号管理" Click="ProviderOAuthManage_Click" Padding="16,8" Margin="0,4,0,4" />
                                             <Button x:Name="ProviderOAuthCatalogButton" Content="授权模型列表" Click="ProviderOAuthCatalog_Click" Padding="12,6" Margin="0,4,0,4" Visibility="Collapsed" />
-                                            <Button x:Name="QuotaOAuthRefreshButton" Content="获取余额" Click="QuotaRefresh_Click" Padding="12,6" VerticalAlignment="Center" Visibility="Collapsed" />
-                                            <StackPanel x:Name="QuotaOAuthActions" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <Button x:Name="QuotaOAuthEstimateButton" Content="推算额度" Visibility="Collapsed" Click="QuotaOAuthEstimateButton_Click" Padding="12,6" />
-                                            </StackPanel>
                                             <Button x:Name="ProviderDetailDeleteButton" Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" Margin="0,4,0,4" />
+                                          </StackPanel>
+                                          <StackPanel x:Name="QuotaOAuthActions" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left" Visibility="Collapsed">
+                                            <Button x:Name="QuotaOAuthRefreshButton" Content="获取余额" Click="QuotaRefresh_Click" Padding="12,6" VerticalAlignment="Center" Visibility="Collapsed" />
+                                            <Button x:Name="QuotaOAuthEstimateButton" Content="推算额度" Visibility="Collapsed" Click="QuotaOAuthEstimateButton_Click" Padding="12,6" />
+                                          </StackPanel>
                                          </StackPanel>
                                     </StackPanel>
                                 </Border>
