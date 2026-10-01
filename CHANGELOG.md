@@ -2,6 +2,12 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.37.1（CommandCode Responses 兼容与推理超时保护）
+
+- CommandCode Provider API 走 Responses 直通时，网关现按该上游的公开兼容约束清洗请求：DeepSeek 思考模式下将强制 `tool_choice`（对象或 `required`）降级为 `auto`，移除其不支持的 `store`，并把 `input` 直接条目的 `developer` 角色改为 `system`。其余模型、工具、reasoning 与内容字段保持透传。
+- CommandCode 保存的短推理超时按至少 300 秒执行，保留更长或不限时设置，避免 10 秒截断流后 Codex 出现 `response.completed` 缺失和重连。
+- 无数据库迁移；兼容依据、定向测试和构建状态见研究记录与 HANDOFF。
+
 ## 0.37.0（灵感附图交互与评审输出约束）
 
 - 供应商详情删除“授权模型列表”按钮，“账号管理”改为“管理”；保存/管理/获取余额/推算额度同一行，统一按钮内边距、外边距和高度。

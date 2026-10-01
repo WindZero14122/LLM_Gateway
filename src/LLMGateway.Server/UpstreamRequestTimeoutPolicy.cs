@@ -10,6 +10,7 @@ internal static class UpstreamRequestTimeoutPolicy
     // values for this OAuth upstream so a normal inference is not cut off.
     internal const int AntigravityMinimumSeconds = 300;
     internal const int CodexMinimumSeconds = 300;
+    internal const int CommandCodeMinimumSeconds = 300;
 
     internal static int? ResolveSeconds(Provider provider)
     {
@@ -19,7 +20,12 @@ internal static class UpstreamRequestTimeoutPolicy
         {
             (ProviderKind.AntigravityOAuth, int seconds) => Math.Max(seconds, AntigravityMinimumSeconds),
             (ProviderKind.CodexOAuth, int seconds) => Math.Max(seconds, CodexMinimumSeconds),
+            (_, int seconds) when IsCommandCode(provider) => Math.Max(seconds, CommandCodeMinimumSeconds),
             _ => configured
         };
     }
+
+    private static bool IsCommandCode(Provider provider)
+        => Uri.TryCreate(provider.BaseUrl, UriKind.Absolute, out var endpoint) &&
+           string.Equals(endpoint.Host, "api.commandcode.ai", StringComparison.OrdinalIgnoreCase);
 }

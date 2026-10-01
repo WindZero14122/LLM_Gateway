@@ -38,6 +38,26 @@ public sealed class UpstreamRequestTimeoutPolicyTests
         Assert.Null(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
     }
 
+    [Theory]
+    [InlineData(10, 300)]
+    [InlineData(120, 300)]
+    [InlineData(600, 600)]
+    public void Command_code_short_configured_timeout_does_not_cut_off_inference(int configured, int expected)
+    {
+        var provider = new Provider("commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1",
+            timeoutSeconds: configured);
+
+        Assert.Equal(expected, UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
+    }
+
+    [Fact]
+    public void Command_code_unlimited_timeout_remains_unlimited()
+    {
+        var provider = new Provider("commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1");
+
+        Assert.Null(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
+    }
+
     [Fact]
     public void Other_providers_keep_their_configured_timeout()
     {

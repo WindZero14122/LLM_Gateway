@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.37.0，源码主线）
+## 当前状态（v0.37.1，源码主线）
+
+- v0.37.1：CommandCode Provider API 的 Responses 直通增加精确主机兼容清洗，强制 `tool_choice` 降为 `auto`、移除不支持的 `store`、`developer` 角色改 `system`；保存的短推理超时按至少300秒执行。无迁移，定向23/23、全量797/797通过，发布/安装器门禁通过；真实 CommandCode 工具回合仍需部署后复验。
+
+## 历史状态（v0.37.0，源码主线）
 
 - v0.37.0：供应商操作统一一行/按钮高度，删除目录授权入口、管理文案缩短；灵感三阶段附图单击预览/双击复制及右下角应用内toast；评审强制P0–P3 JSON字段和Markdown正文，校验失败不写成功/不改优先级，移除完成长说明。无迁移，既有目录授权服务保留；最终验证和交付见HANDOFF。
 

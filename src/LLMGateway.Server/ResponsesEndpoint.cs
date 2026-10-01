@@ -634,6 +634,10 @@ public static class ResponsesEndpoint
         {
             upstreamJson = LLMGateway.Server.Compatibility.SenseNovaResponsesRequestNormalizer.Normalize(upstreamJson);
         }
+        else if (LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.AppliesTo(provider))
+        {
+            upstreamJson = LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.Normalize(upstreamJson);
+        }
         var baseUrl = provider.BaseUrl.TrimEnd('/');
         var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
             ? new[] { baseUrl + "/responses" }

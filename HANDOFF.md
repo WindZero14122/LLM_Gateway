@@ -2,9 +2,16 @@
 
 更新时间：2026-10-01
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.37.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.37.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.37.0 源码主线）
+## 当前交付状态（v0.37.1 源码主线）
+
+- 本机会话实际错误为工具调用结果回传后的 CommandCode HTTP 400（`invalid request error trace_id: d8215230...`），同时账本记录约10秒的HTTP 504；客户端随后报 `stream closed before response.completed`。公开兼容证据指向 CommandCode Responses 端点拒绝对象/`required` 形式的强制 `tool_choice`，且不适合第一方 `store`/`developer` 形状；10秒配置则正好覆盖其思考回合耗时。
+- `ResponsesEndpoint.ForwardAsync` 现在只对精确主机 `api.commandcode.ai` 应用窄兼容层：对象或 `required` 的 `tool_choice` 降为 `auto`，移除 `store`，`input` 直接条目的 `developer` 角色改为 `system`，其余模型、工具、reasoning 和正文保持不变。`UpstreamRequestTimeoutPolicy` 对该主机把已保存短超时按至少300秒执行，`null` 仍不限时。
+- 无数据库迁移；未修改其他供应商的Responses透传。依据与数据缺口见 `docs/research/commandcode-responses-compat-2026-10-01.md`。
+- 定向 **23/23**、提升本机回环监听权限后的全量 **797/797** 通过；正式 `eng/Build-Installer.ps1 -SkipRestore` 完成 Release、自包含发布、XBF/PRI和版本门禁，安装包 `artifacts/LLMGateway-Setup-0.37.1.exe`，FileVersion `0.37.1.0`，81,219,806字节，SHA-256 `60A6AAF102CE214322F62F5FF0D7537ED0BC40C6A453BB3B28957859775BB200`。安装包仅编译，未运行或安装；当前生产实例仍为v0.37.0，真实CommandCode工具回合需部署后复验。
+
+## 历史交付状态（v0.37.0 源码主线）
 
 - 删除供应商详情目录授权按钮与仅UI使用的处理器，管理文案缩短；保存/管理/获取余额/推算额度统一一行与Padding16,8/Margin0,4，原账户/按钮可见性仍沿用，不清理独立SIWC服务或已存授权。
 - 灵感创建、展示、编辑附图要求单击预览/双击复制，双击必须取消首次单击待预览并防冒泡；成功复制当前窗口右下角toast，失败不可显示成功。图片数据/删除/粘贴/文字复制在审规则保持。
