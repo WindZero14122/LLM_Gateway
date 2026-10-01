@@ -2,9 +2,22 @@
 
 更新时间：2026-10-01
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.36.1**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.36.2**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.36.1 源码主线）
+## 当前交付状态（v0.36.2 源码主线）
+
+- 当前生产版本本轮只读GET确认是0.36.1；保存的OpenAI和商汤超时均10秒。只读查询最近20条OpenAI请求，全部504，耗时10015～10338ms，未获得output usage。截图中的缺response.completed由网关提前取消解释，不归咎于客户端网络。
+- CodexOAuth执行策略将已配置的短推理超时提升至至少300秒，保留更长与null不限时；CodexResponsesClient命名HTTP客户端改为无限超时，由provider策略及客户端取消控制期限。原生Responses每段写入后FlushAsync，原始字节保持，不制造完成事件。上游无终结/断流/取消仍按既有tracker判断，不把200当成功。
+- 商汤内置Responses只清理input数组直接对象的internal_chat_message_metadata_passthrough，无论null/object值；不递归删除content和arguments业务JSON。默认其他供应商与CodexOAuth仍原样透传该字段。
+- Responses新账本写canonical exposed.PublicModelId；App统一标题解析兼容已保存alias，显式映射/竞争池优先，implicit ID按目录命名规则重算，最后按已保存attempt恢复provider/model名称；不改历史DB与协议响应model。
+- 当前已保存凭据仅复制加密provider/OAuth配置到忽略目录的独立临时库，生产数据未写入；临时随机Local API Key只在进程环境中使用。GPT-6.1 Sol两次真实SSE HTTP200/completed（4303/3034ms，首段2070/1839ms），flash-lite HTTP200/completed（1825ms，首段1418ms），deepseek-flash HTTP429未完成。不得把flash-lite通过等同deepseek-flash恢复。
+- 实际桌面端bundled Codex CLI经独立CODEX_HOME与修复临时网关：Sol和flash-lite均exit0、turn.completed、答复标记命中，无重连、无私有字段错误。PATH里的npm Codex缺可选平台依赖，未重装；用已安装桌面端codex.exe继续完成验证。没有更改当前Codex配置或现有聊天。正式CLI验收限短文本对话，不宣称本轮全部工具往返/截图。
+- 首轮全量768/768，含模拟11秒响应在保存10秒超时下完成、SSE阻塞读取前flush、严格商汤私有字段和日志名称测试。日志resolver随后补两例，最终结果和包交付尾注随后记录。无migration，不自动安装/停止生产实例，不自动push。
+- 协议依据与数据缺口见 `docs/research/codex-reconnect-sensenova-titles-2026-10-01.md`。
+- 最终验证：全量 **770/770**（本机回环权限），结果 `tmp/codex-reconnect-tests/codex-reconnect-0.36.2.trx`；正式WinUI Release与自包含发布、XBF/PRI、版本门禁通过。初次SkipRestore因临时探针还原缺win-x64资产失败，正式脚本重新还原后成功；存在既有WMC1506警告。
+- 最终安装器 `artifacts/LLMGateway-Setup-0.36.2.exe`，FileVersion `0.36.2.0`，81,184,690字节，SHA-256 `E2E1569E319C08D519882B63E737685F987CC197060D081821B362D8EC5C9F3B`；只编译，未运行/安装。生产仍0.36.1，未做新版生产UI截图。上一轮0.36.1修改独立检查点 `bf52fc7` 已保留；本轮本地提交，不push或清理历史安装包。
+
+## 历史交付状态（v0.36.1 源码主线）
 
 - Codex 第三方兼容实测发现 Chat Completions 上游的结构化输出稳定复现 `json_schema response_format requires a json_schema object`：Responses 扁平 `text.format` 被按 Chat 嵌套 `response_format` 解析。`OpenAiProtocolAdapter` 现在按方向转换，保留 `name/schema/strict`，同时兼容已嵌套输入。
 - 真实运行中的0.36.0网关复现：DeepSeek 结构化输出200，火山方舟/Seed-2.1-Turbo、阿里云百炼/Qwen3.8-Flash、小米MiMo/MiMo-v2.6-Flash均422。修复源码新增定向回归；未改安装中的0.36.0实例，因此生产端修复尚未部署验收。

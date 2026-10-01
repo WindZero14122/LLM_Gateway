@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.36.2（Codex 重连、商汤字段与请求标题修复）
+
+- GPT OAuth 长推理保护：供应商保存的短超时按至少300秒执行，保留更长或不限时设置；HTTP客户端不再叠加120秒响应头超时。原生Responses SSE逐段刷新下游，保留原始事件与取消语义。本机最近20条第一方请求均在10秒左右504，确认网关短超时是反复重连主因。
+- 商汤内置Responses请求仅删除顶层input直接条目的Codex私有字段 `internal_chat_message_metadata_passthrough`，保留正文与工具参数中的同名业务字段。
+- Responses新记录保存规范公开模型ID；首页和请求日志解析历史Codex别名，优先保留显式映射/竞争池名称，再按模型与供应商配置恢复可读名称，不改写历史数据库。
+- 独立临时网关真实GPT-6.1 Sol流式请求两次完成，商汤flash-lite流式完成；真实Codex CLI经修复网关的两种模型对话完成，无重连/私有字段错误。商汤deepseek-flash实测上游429，未宣称该模型恢复。无数据库迁移；生产实例未替换，未做新版生产窗口截图验收。最终测试与安装器摘要见HANDOFF。
+- 最终全量770/770，WinUI Release、自包含发布和版本门禁通过；安装器 `artifacts/LLMGateway-Setup-0.36.2.exe`（0.36.2.0，81,184,690字节，SHA-256 `E2E1569E319C08D519882B63E737685F987CC197060D081821B362D8EC5C9F3B`）仅编译，未安装。
+
 ## 0.36.1（Codex 第三方结构化输出兼容修复）
 
 - 修复 Responses→Chat Completions 转换把 Codex 扁平的 `text.format.json_schema` 错当成 Chat 嵌套 `response_format.json_schema` 的问题；火山方舟、阿里云百炼和小米MiMo 此前稳定返回 HTTP 422，现保留 `name/schema/strict` 并生成正确的嵌套结构。

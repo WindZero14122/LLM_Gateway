@@ -23,6 +23,7 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
     private string? _rateLimitErrorCode;
     private string? _rateLimitBodyOverride;
     private bool _truncateVisionResponse;
+    private bool _rejectCodexPrivateInputMetadata;
     private WebApplication _upstream = null!;
     private WebApplication _gateway = null!;
     private HttpClient _client = null!;
@@ -286,6 +287,74 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.True(history.GetArrayLength() >= 3);
     }
 
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{\"source\":\"codex\"}")]
+    public async Task Responses_request_removes_codex_private_input_metadata_and_preserves_business_payload(string privateMetadata)
+    {
+        _rejectCodexPrivateInputMetadata = true;
+        var payload = """
+            {
+              "model":"商汤日日新/GLM 5.2",
+              "input":[
+                {
+                  "type":"message",
+                  "role":"user",
+                  "internal_chat_message_metadata_passthrough": PRIVATE_METADATA,
+                  "content":[{"type":"input_text","text":"retain business content"}]
+                },
+                {
+                  "type":"function_call",
+                  "call_id":"call_1",
+                  "name":"lookup_test_value",
+                  "arguments":"{\"internal_chat_message_metadata_passthrough\":\"business argument\"}"
+                }
+              ],
+              "stream":false
+            }
+            """.Replace("PRIVATE_METADATA", privateMetadata, StringComparison.Ordinal);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "sk-local-sensenova");
+
+        using var response = await _client.SendAsync(request);
+        var responseBody = await response.Content.ReadAsStringAsync();
+
+        Assert.True(response.StatusCode == HttpStatusCode.OK, responseBody);
+        using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal(2, input.GetArrayLength());
+        Assert.False(input[0].TryGetProperty("internal_chat_message_metadata_passthrough", out _));
+        Assert.False(input[1].TryGetProperty("internal_chat_message_metadata_passthrough", out _));
+        Assert.Equal("retain business content", input[0].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("{\"internal_chat_message_metadata_passthrough\":\"business argument\"}",
+            input[1].GetProperty("arguments").GetString());
+    }
+
+    [Fact]
+    public async Task Responses_request_without_codex_private_metadata_still_passes_strict_upstream()
+    {
+        _rejectCodexPrivateInputMetadata = true;
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")
+        {
+            Content = new StringContent("""
+                {"model":"商汤日日新/GLM 5.2","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"ordinary request"}]}],"stream":false}
+                """, Encoding.UTF8, "application/json")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "sk-local-sensenova");
+
+        using var response = await _client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+        using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
+        Assert.Equal("ordinary request", upstream.RootElement.GetProperty("input")[0]
+            .GetProperty("content")[0].GetProperty("text").GetString());
+    }
+
     [Fact]
     public async Task Streaming_chat_downstream_receives_converted_chat_chunks()
     {
@@ -319,6 +388,15 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         _upstreamBodies.Add(body);
         _upstreamPaths.Add(context.Request.Path.Value ?? string.Empty);
         using var request = JsonDocument.Parse(body);
+
+        if (_rejectCodexPrivateInputMetadata &&
+            request.RootElement.TryGetProperty("input", out var inputItems) && inputItems.ValueKind == JsonValueKind.Array &&
+            inputItems.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.Object &&
+                item.TryGetProperty("internal_chat_message_metadata_passthrough", out _)))
+        {
+            return Results.Text("{\"error\":{\"message\":\"unknown field internal_chat_message_metadata_passthrough\"}}",
+                "application/json", statusCode: StatusCodes.Status400BadRequest);
+        }
 
         if (_upstreamStatusCode != HttpStatusCode.OK)
         {

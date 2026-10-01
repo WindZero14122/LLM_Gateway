@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.36.1，源码主线）
+## 当前状态（v0.36.2，源码主线）
+
+- v0.36.2：GPT OAuth短超时至少300秒与原生Responses SSE逐段刷新；商汤input删除Codex私有metadata；新请求记录保存规范模型ID、历史别名显示友好名称。独立网关真实Sol/flash-lite流式和真实Codex CLI对话通过；deepseek-flash实测上游429仍未恢复。无迁移，生产实例未自动部署；最终验证与安装器见HANDOFF。
+
+## 历史状态（v0.36.1，源码主线）
 
 - v0.36.1：修复 Codex Responses→Chat 的 `text.format.json_schema` 方向转换，火山方舟、阿里云百炼、小米MiMo 结构化输出此前422；定向34/34、相关315/315通过，全量745/746（唯一失败为沙箱OAuth回环权限）。无迁移；0.36.1安装器仅编译，未部署到运行中的0.36.0实例。
 

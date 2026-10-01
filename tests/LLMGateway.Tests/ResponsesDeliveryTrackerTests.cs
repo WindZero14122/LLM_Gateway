@@ -110,6 +110,45 @@ public sealed class ResponsesDeliveryTrackerTests
     }
 
     [Fact]
+    public async Task Streaming_copy_flushes_delta_before_next_upstream_read_and_flushes_completion()
+    {
+        const string delta = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n";
+        var upstream = new BlockingAfterFirstReadStream(Encoding.UTF8.GetBytes(delta), Encoding.UTF8.GetBytes(Complete));
+        using var content = new StreamContent(upstream);
+        var downstream = new FlushCountingStream();
+        var context = new DefaultHttpContext { Response = { Body = downstream } };
+        var capture = new ResponsesEndpoint.UsageCapture();
+
+        var copy = ResponsesEndpoint.CopyResponsesBodyAsync(context, content, true, default, capture);
+        await upstream.SecondReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(copy.IsCompleted);
+        Assert.Equal(1, downstream.FlushCount);
+        Assert.Equal(delta, Encoding.UTF8.GetString(downstream.ToArray()));
+
+        upstream.ReleaseSecondRead.TrySetResult();
+        await copy;
+
+        Assert.Equal(delta + Complete, Encoding.UTF8.GetString(downstream.ToArray()));
+        Assert.True(downstream.FlushCount >= 2);
+        Assert.True(capture.Delivery!.Completed);
+    }
+
+    [Fact]
+    public async Task Non_streaming_copy_does_not_force_flushes()
+    {
+        const string payload = "{\"status\":\"completed\",\"error\":null}";
+        using var content = new StringContent(payload);
+        var downstream = new FlushCountingStream();
+        var context = new DefaultHttpContext { Response = { Body = downstream } };
+        var capture = new ResponsesEndpoint.UsageCapture();
+
+        await ResponsesEndpoint.CopyResponsesBodyAsync(context, content, false, default, capture);
+
+        Assert.Equal(0, downstream.FlushCount);
+        Assert.Equal(payload, Encoding.UTF8.GetString(downstream.ToArray()));
+    }
+
+    [Fact]
     public async Task Failed_downstream_write_does_not_count_unsent_completion()
     {
         using var content = new StringContent(Complete);
@@ -125,6 +164,70 @@ public sealed class ResponsesDeliveryTrackerTests
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
             => Position >= Length ? ValueTask.FromException<int>(new IOException("synthetic upstream disconnect")) : base.ReadAsync(buffer, cancellationToken);
+    }
+
+    private sealed class BlockingAfterFirstReadStream(byte[] firstChunk, byte[] secondChunk) : Stream
+    {
+        private int _readCount;
+        public TaskCompletionSource SecondReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseSecondRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => ReadCoreAsync(buffer, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        private async ValueTask<int> ReadCoreAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            var read = Interlocked.Increment(ref _readCount);
+            if (read == 1)
+            {
+                return Copy(firstChunk, buffer.Span);
+            }
+
+            if (read == 2)
+            {
+                SecondReadStarted.TrySetResult();
+                await ReleaseSecondRead.Task.WaitAsync(cancellationToken);
+                return Copy(secondChunk, buffer.Span);
+            }
+
+            return 0;
+        }
+
+        private static int Copy(byte[] source, Span<byte> destination)
+        {
+            var count = Math.Min(source.Length, destination.Length);
+            source.AsSpan(0, count).CopyTo(destination);
+            return count;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            ReleaseSecondRead.TrySetResult();
+            base.Dispose(disposing);
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class FlushCountingStream : MemoryStream
+    {
+        public int FlushCount { get; private set; }
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            FlushCount++;
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class RejectWritesStream : MemoryStream

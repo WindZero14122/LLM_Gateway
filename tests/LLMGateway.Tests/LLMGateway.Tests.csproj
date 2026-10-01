@@ -30,6 +30,7 @@
     <Compile Include="..\..\src\LLMGateway.App\Markdown\ReviewMarkdownDocument.cs" Link="Markdown\ReviewMarkdownDocument.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostPresentation.cs" Link="Sidebar\SidebarCostPresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostDataSource.cs" Link="Sidebar\SidebarCostDataSource.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\RequestLogModelText.cs" Link="RequestLog\RequestLogModelText.cs" />
   </ItemGroup>
 
 </Project>

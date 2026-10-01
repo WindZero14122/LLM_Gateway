@@ -8612,7 +8612,7 @@ public string TimeText => record.StartedAt.ToLocalTime().ToString("HH:mm:ss");
         499 => "✓取消",
         _ => $"✗{record.FinalStatusCode}"
     };
-    public string ModelText => record.PublicModelId;
+    public string ModelText => RequestLogModelText.Resolve(record, snapshot);
 
     /// <summary>完整请求明细，供请求日志页使用。</summary>
     public string UsageText => string.Join(" · ", BuildDetailParts());

@@ -121,7 +121,9 @@ public static class GatewayHost
         builder.Services.AddSingleton<CodexOAuthClient>(services => new CodexOAuthClient(
             services.GetRequiredService<IHttpClientFactory>().CreateClient("CodexOAuthClient"),
             services.GetRequiredService<ICodexConfigurationAccessor>()));
-        builder.Services.AddHttpClient("CodexResponsesClient", static client => client.Timeout = TimeSpan.FromSeconds(120))
+        // The provider policy owns inference deadlines, including unlimited.
+        // HttpClient's separate header timeout must not override that policy.
+        builder.Services.AddHttpClient("CodexResponsesClient", static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,

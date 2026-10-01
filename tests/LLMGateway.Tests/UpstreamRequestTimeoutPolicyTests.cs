@@ -9,6 +9,18 @@ public sealed class UpstreamRequestTimeoutPolicyTests
     [InlineData(10, 300)]
     [InlineData(120, 300)]
     [InlineData(600, 600)]
+    [InlineData(null, null)]
+    public void Codex_inference_protects_short_test_timeouts_and_preserves_long_or_unlimited(int? configured, int? expected)
+    {
+        var provider = new Provider("codex", "OpenAI", string.Empty,
+            ProviderKind.CodexOAuth, timeoutSeconds: configured);
+        Assert.Equal(expected, UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
+    }
+
+    [Theory]
+    [InlineData(10, 300)]
+    [InlineData(120, 300)]
+    [InlineData(600, 600)]
     public void Antigravity_short_configured_timeout_does_not_cut_off_inference(int configured, int expected)
     {
         var provider = new Provider("antigravity", "Antigravity", string.Empty,

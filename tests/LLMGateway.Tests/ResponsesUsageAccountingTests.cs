@@ -17,6 +17,7 @@ public sealed class ResponsesUsageAccountingTests
 {
     [Theory]
     [InlineData("completed", true, false, false, 200, LogicalRequestStatus.Succeeded)]
+    [InlineData("completed", true, false, false, 200, LogicalRequestStatus.Succeeded, 11)]
     [InlineData("completed", true, true, false, 200, LogicalRequestStatus.Succeeded)]
     [InlineData("completed", true, false, true, 200, LogicalRequestStatus.Succeeded)]
     [InlineData("completed", false, false, false, 200, LogicalRequestStatus.Succeeded)]
@@ -26,7 +27,7 @@ public sealed class ResponsesUsageAccountingTests
     [InlineData("in_progress", true, true, false, 499, LogicalRequestStatus.Cancelled)]
     [InlineData("in_progress", true, false, true, 502, LogicalRequestStatus.Failed)]
     public async Task Codex_endpoint_records_protocol_outcome_and_preserves_usage(
-        string status, bool streaming, bool abort, bool disconnect, int expectedCode, LogicalRequestStatus expectedStatus)
+        string status, bool streaming, bool abort, bool disconnect, int expectedCode, LogicalRequestStatus expectedStatus, int delaySeconds = 0)
     {
         var root = Path.Combine(Path.GetTempPath(), "llmgateway-accounting-" + Guid.NewGuid().ToString("N"));
         try
@@ -35,7 +36,7 @@ public sealed class ResponsesUsageAccountingTests
             var repository = new SqliteGatewayConfigurationRepository(directories);
             await repository.InitializeAsync();
             await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey("local", "Test", LocalApiKey.ComputeSecretHash("sk-test"), true, DateTime.UtcNow, null));
-            await repository.UpsertProviderAsync(new StoredProvider("oauth", "OpenAI", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+            await repository.UpsertProviderAsync(new StoredProvider("oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
             await repository.UpsertProviderModelAsync(new StoredProviderModel("model", "oauth", "gpt-test", "GPT", "{}", true, 0));
             await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
             var services = app.Services;
@@ -53,7 +54,7 @@ public sealed class ResponsesUsageAccountingTests
             var payload = streaming
                 ? $"data: {{\"type\":\"response.{(status == "in_progress" ? "in_progress" : status)}\",\"response\":{json}}}\n\n"
                 : json;
-            var executor = new FakeExecutor(payload, streaming, abort ? cancellation : null, disconnect);
+            var executor = new FakeExecutor(payload, streaming, abort ? cancellation : null, disconnect, delaySeconds);
             await ResponsesEndpoint.HandleAsync(context,
                 services.GetRequiredService<GatewayAuthenticator>(), runtime, catalog,
                 services.GetRequiredService<IHttpClientFactory>(), ledger,
@@ -80,13 +81,14 @@ public sealed class ResponsesUsageAccountingTests
         }
     }
 
-    private sealed class FakeExecutor(string payload, bool streaming, CancellationTokenSource? abort, bool disconnect) : ICodexResponsesExecutor
+    private sealed class FakeExecutor(string payload, bool streaming, CancellationTokenSource? abort, bool disconnect, int delaySeconds) : ICodexResponsesExecutor
     {
-        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool requestStreaming, CancellationToken cancellationToken = default)
+        public async Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool requestStreaming, CancellationToken cancellationToken = default)
         {
+            if (delaySeconds > 0) await Task.Delay(TimeSpan.FromSeconds(delaySeconds), cancellationToken);
             var content = new StreamContent(new TailActionStream(Encoding.UTF8.GetBytes(payload), abort, disconnect));
             content.Headers.ContentType = new(streaming ? "TEXT/EVENT-STREAM" : "application/json");
-            return Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK) { Content = content }));
+            return new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }
     }
 

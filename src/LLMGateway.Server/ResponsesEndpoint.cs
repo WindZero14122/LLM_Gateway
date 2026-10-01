@@ -167,6 +167,11 @@ public static class ResponsesEndpoint
             return;
         }
 
+        // Codex may send an ASCII-safe alias for the configured public ID.
+        // Keep the caller's modelId for routing and response rewriting, while
+        // persisting the canonical exposed ID in the usage ledger.
+        publicModelId = exposedModel.PublicModelId;
+
         if (exposedModel.DirectMapping is not { } directMapping)
         {
             await WriteErrorAsync(context, StatusCodes.Status501NotImplemented,
@@ -625,6 +630,10 @@ public static class ResponsesEndpoint
         CancellationToken cancellationToken,
         UsageCapture usageCapture)
     {
+        if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
+        {
+            upstreamJson = LLMGateway.Server.Compatibility.SenseNovaResponsesRequestNormalizer.Normalize(upstreamJson);
+        }
         var baseUrl = provider.BaseUrl.TrimEnd('/');
         var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
             ? new[] { baseUrl + "/responses" }
@@ -705,11 +714,16 @@ public static class ResponsesEndpoint
     {
         capture.Delivery = new ResponsesDeliveryTracker(streaming);
         using var mirror = new MemoryStream();
-        await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror, capture.Delivery);
+        await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror, capture.Delivery, streaming);
         var fullyCopied = false;
         try
         {
             await UpstreamResponseReader.CopyToAsync(content, mirroredBody, cancellationToken).ConfigureAwait(false);
+            if (streaming)
+            {
+                await mirroredBody.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             fullyCopied = true;
         }
         finally
@@ -721,7 +735,8 @@ public static class ResponsesEndpoint
         }
     }
 
-    private sealed class MirroredWriteStream(Stream inner, MemoryStream mirror, ResponsesDeliveryTracker delivery) : Stream
+    private sealed class MirroredWriteStream(Stream inner, MemoryStream mirror, ResponsesDeliveryTracker delivery,
+        bool flushEachWrite) : Stream
     {
         private const long MaxMirrorBytes = UpstreamResponseReader.MaxResponseBodyBytes;
 
@@ -732,6 +747,9 @@ public static class ResponsesEndpoint
         public override long Position { get => inner.Position; set => throw new NotSupportedException(); }
 
         public override void Flush() => inner.Flush();
+
+        public override Task FlushAsync(CancellationToken cancellationToken)
+            => inner.FlushAsync(cancellationToken);
 
         public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
 
@@ -748,12 +766,22 @@ public static class ResponsesEndpoint
         public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
             await inner.WriteAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
+            if (flushEachWrite)
+            {
+                await inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             AppendMirror(buffer, offset, count);
         }
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             await inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (flushEachWrite)
+            {
+                await inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             mirror.Write(buffer.Span);
             delivery.Append(buffer.Span);
         }
