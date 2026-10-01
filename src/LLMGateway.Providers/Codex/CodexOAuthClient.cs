@@ -319,8 +319,8 @@ public sealed class CodexOAuthClient
         }
 
         // Existing Codex OAuth credentials may not be accepted by the SIWC
-        // public catalog. Keep this public+legacy discovery path on its
-        // original built-in request version for backwards compatibility.
+        // public catalog. Use the same current compatibility version as
+        // inference so a discovered model is not rejected by an older profile.
         return await DiscoverCodexModelsCoreAsync(
             account,
             CodexOAuthDefaults.ClientVersion,

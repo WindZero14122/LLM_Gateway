@@ -2,7 +2,22 @@
 
 更新时间：2026-10-01
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.35.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.36.0**（版本源：`Directory.Build.props`）
+
+## 当前交付状态（v0.36.0 源码主线）
+
+- 外置侧栏新增成本页，最近12小时全网关统计为半开窗口 `[now-12h, now)`，SQL限定时间只读一次、不截断最近10000条，排除两类 `test-` 标识。卡片固定总量/成本、缓存/命中率、输入/输出、速度/成功率；输入包含缓存、总量不重复相加。消耗覆盖所有实际尝试，成功率只算逻辑 `Succeeded` + 2xx，速度复用加权指标。未知数据不假零，部分已知成本语义以tooltip说明。
+- 峰谷按DeepSeek官方北京时间工作日09–12/14–18及周末/节假日规则；2026假期来自国务院办公厅正式通知。春节首日跨9天的切换已补回归；未知年度/跨未知年度不虚构结果。用户文案为“梁文峰/梁文谷”。
+- OpenAI额度通过原有本地管理接口和已存账户绑定快照，UI不读取OAuth access token。Antigravity仅预留UI、不读取凭据、不发限额请求。统计10s/额度60s/时钟1s，成本页隐藏或侧栏最小化时取消；恢复刷新，防止过期任务覆盖。
+- 6.1 Sol以已保存同一未过期Codex凭据、同请求/档位/端点真实A/B：0.156.1为HTTP400且拒绝模型，0.159.3为HTTP200、有文本及response.completed。因此内置目录/推理兼容标识统一0.159.3，保留高级显式profile；不将SIWC目录token移入推理。正式运行配置+CodexResponsesExecutor+CodexOAuthModelTestService真实Text/Streaming/ToolCalling/Vision均Passed，不写生产账本或模型能力。
+- 模块分工：子代理实现App/统计与时钟，主代理修复推理标识、真实验证、格式与安全回归并整体验收。首轮全量742/742；最终UI/发布包/远端结果随后追加。无schema migration；未自动安装或重启用户实例，取消关机仍有效。
+- 研究依据见 `docs/research/sidebar-cost-sol-2026-10-01.md`。源码、构建、安装、真实后端探针与Codex桌面会话验收分别说明，真实探针通过不意味着用户已安装此版本。
+- 最终全量回归 **745/745**，记录为忽略目录 `tmp/sidebar-cost-test-results/sidebar-cost-0.36.0-final.trx`。正式WinUI Release、自包含发布、版本与XBF/PRI门禁通过，0错误/3条既有CS9113/WMC1506警告；测试另有3条既有nullable警告。首次安装包SkipRestore缺Server RID assets，完整restore重建后成功，不涉及源码修复。
+- 原生隔离成本页链接生产页面/额度卡，使用模拟数据而非生产数据库：宽窄窗口、320 DIP最小内容宽度、深浅色、卡片顺序、长供应商名换行、额度圆环与Antigravity无百分比占位均已观察。空数据Token/成本为0、命中率/速度/成功率为“—”；切走tab超过60秒统计和额度计数保持不变，Antigravity请求计数恒为0。最初夹具把物理像素当DIP，修正夹具DPI缩放后复验；生产侧栏已有最小宽度缩放，未修改它。不等同于已安装版侧栏完整导航、真实账号额度或Codex桌面会话验收。
+- 安装器 `artifacts\\LLMGateway-Setup-0.36.0.exe`，FileVersion `0.36.0.0`，81,194,967字节，SHA-256 `634502414C1CB63BEE7AF3033B7EE240CD8865B31993D59276BBC71AA492D9B2`；只编译、未运行或安装。用户生产实例未停止，凭据与配置未修改；取消关机有效。远端和安装包保留结果另记尾注。
+- 最终全量回归 **745/745**，记录为忽略目录 `tmp/sidebar-cost-test-results/sidebar-cost-0.36.0-final.trx`。正式WinUI Release、自包含发布、版本与XBF/PRI门禁通过，0错误/3条既有CS9113/WMC1506警告；测试另有3条既有nullable警告。首次安装包SkipRestore缺Server RID assets，完整restore重建后成功，不涉及源码修复。
+- 原生隔离成本页链接生产页面/额度卡，使用模拟数据而非生产数据库：宽窄窗口、320 DIP最小内容宽度、深浅色、卡片顺序、长供应商名换行、额度圆环与Antigravity无百分比占位均已观察。空数据Token/成本为0、命中率/速度/成功率为“—”；切走tab超过60秒统计和额度计数保持不变，Antigravity请求计数恒为0。最初夹具把物理像素当DIP，修正夹具DPI缩放后复验；生产侧栏已有最小宽度缩放，未修改它。不等同于已安装版侧栏完整导航、真实账号额度或Codex桌面会话验收。
+- 安装器 `artifacts\\LLMGateway-Setup-0.36.0.exe`，FileVersion `0.36.0.0`，81,194,967字节，SHA-256 `634502414C1CB63BEE7AF3033B7EE240CD8865B31993D59276BBC71AA492D9B2`；只编译、未运行或安装。用户生产实例未停止，凭据与配置未修改；取消关机有效。远端和安装包保留结果另记尾注。
 
 ## 当前交付状态（v0.35.0 源码主线）
 

@@ -1,0 +1,103 @@
+using System.Text;
+using LLMGateway.App;
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure;
+
+namespace LLMGateway.Tests;
+
+public sealed class SidebarCostPresentationTests
+{
+    [Fact]
+    public void Empty_window_uses_requested_card_order_and_does_not_invent_rates()
+    {
+        var metrics = SidebarCostPresentation.Format(SidebarCostAggregator.Aggregate([], DateTimeOffset.UtcNow));
+        Assert.Equal(["总量", "成本", "缓存", "命中率", "输入", "输出", "速度", "成功率"], metrics.Select(m => m.Label));
+        Assert.Equal("¥0.00", metrics[1].Value);
+        foreach (var index in new[] { 0, 2, 4, 5 }) Assert.Equal("0", metrics[index].Value);
+        foreach (var index in new[] { 3, 6, 7 }) Assert.Equal("—", metrics[index].Value);
+    }
+
+    [Fact]
+    public void Total_includes_input_and_output_but_does_not_double_count_cached_input()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var record = new UsageRecord("r", now.AddMinutes(-1), "m", true, 200, 1000,
+            [new UsageAttempt("p", "m", "u", 200, true, false,
+                new UsageTokens(100, 80, null, 20, null, 120), 100, 1000)]);
+        var metrics = SidebarCostPresentation.Format(SidebarCostAggregator.Aggregate([record], now));
+        Assert.Equal("120", metrics[0].Value);
+        Assert.Equal("80", metrics[2].Value);
+        Assert.Equal("100", metrics[4].Value);
+        Assert.Equal("20", metrics[5].Value);
+    }
+
+    [Fact]
+    public void Real_unknown_usage_is_not_presented_as_free_or_zero_tokens()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var record = new UsageRecord("r", now.AddMinutes(-1), "m", true, 500, 1000,
+            [new UsageAttempt("p", "m", "u", 500, false, false, UsageTokens.Unknown, null, 1000)], LogicalRequestStatus.Failed);
+        var metrics = SidebarCostPresentation.Format(SidebarCostAggregator.Aggregate([record], now));
+        foreach (var index in new[] { 0, 1, 2, 3, 4, 5, 6 }) Assert.Equal("—", metrics[index].Value);
+        Assert.DoesNotContain("—", metrics[7].Value);
+    }
+
+    [Fact]
+    public void Quota_payload_preserves_real_timestamp_and_partial_window_information()
+    {
+        var snapshot = SidebarCostDataSource.ParseQuota(Encoding.UTF8.GetBytes(
+            "{\"fetchedAtUtc\":\"2026-10-01T03:00:00Z\",\"planType\":\"plus\",\"primary\":{\"remainingPercent\":77,\"windowMinutes\":300,\"resetsAtUtc\":\"2026-10-01T06:00:00Z\"}}"));
+        Assert.Equal(23m, snapshot.Primary!.UsedPercent);
+        Assert.Equal(77m, snapshot.Primary.RemainingPercent);
+        Assert.Equal(300, snapshot.Primary.WindowMinutes);
+        Assert.Null(snapshot.Secondary);
+        Assert.Equal(new DateTimeOffset(2026, 10, 1, 3, 0, 0, TimeSpan.Zero), snapshot.FetchedAtUtc);
+    }
+
+    [Theory]
+    [InlineData(10, "梁文峰", "梁文谷")]
+    [InlineData(13, "梁文谷", "梁文峰")]
+    public void Pricing_uses_requested_names_beijing_time_and_real_countdown(int hour, string state, string next)
+    {
+        var now = new DateTimeOffset(2026, 9, 30, hour, 0, 0, TimeSpan.FromHours(8));
+        var value = SidebarCostPresentation.FormatPricing(DeepSeekPricingClock.GetStatus(now.ToUniversalTime()), now);
+        Assert.Equal(state, value.State);
+        Assert.Contains($"2026-09-30 {hour:00}:00:00", value.BeijingTime);
+        Assert.Contains(next, value.Countdown);
+        Assert.DoesNotContain("未知", value.Countdown);
+    }
+
+    [Fact]
+    public void Unknown_calendar_never_invents_pricing_state_or_countdown()
+    {
+        var now = new DateTimeOffset(2027, 1, 4, 10, 0, 0, TimeSpan.Zero);
+        var value = SidebarCostPresentation.FormatPricing(DeepSeekPricingClock.GetStatus(now), now);
+        Assert.Null(value.IsPeak);
+        Assert.Equal("时段未知", value.State);
+        Assert.DoesNotContain("还有", value.Countdown);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"fetchedAtUtc\":\"not-a-date\"}")]
+    [InlineData("{\"fetchedAtUtc\":\"2026-10-01T03:00:00Z\"}")]
+    public void Empty_or_invalid_quota_is_rejected_instead_of_inventing_zero_percent(string json)
+        => Assert.Throws<System.Text.Json.JsonException>(() => SidebarCostDataSource.ParseQuota(Encoding.UTF8.GetBytes(json)));
+
+    [Fact]
+    public async Task Antigravity_placeholder_never_reads_database_credentials_or_calls_network()
+    {
+        // This nonexistent directory must not be touched by either unsupported operation.
+        using var source = new SidebarCostDataSource(new MissingDirectories(), () => throw new InvalidOperationException("Gateway state must not be queried."));
+        var provider = new SidebarQuotaProvider("agy", null, "Antigravity", true);
+        Assert.Null(await source.ReadSavedQuotaAsync(provider, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => source.RefreshQuotaAsync(provider, CancellationToken.None));
+    }
+
+    private sealed class MissingDirectories : IDataDirectoryProvider
+    {
+        public string DirectoryPath { get; } = Path.Combine(Path.GetTempPath(), "LLMGateway.NoAccess", Guid.NewGuid().ToString("N"));
+        public string GetFilePath(string relativePath) => Path.Combine(DirectoryPath, relativePath);
+    }
+}

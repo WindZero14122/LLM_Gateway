@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LLMGateway.App.SidebarCostQuotaCard"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:LLMGateway.App">
+    <Border Padding="12" CornerRadius="8" BorderThickness="1"
+            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+        <StackPanel Spacing="10">
+            <TextBlock x:Name="ProviderTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBlock x:Name="UnsupportedText" Text="周期限额 · 暂未适配" Visibility="Collapsed"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+            <StackPanel x:Name="SupportedBody" Spacing="12">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                    <local:QuotaRing x:Name="PrimaryRing" Width="68" Height="68" />
+                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                        <TextBlock x:Name="PrimaryLabel" Text="5 小时额度" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock x:Name="PrimaryUsedText" Text="已用 —" TextWrapping="Wrap" />
+                        <TextBlock x:Name="PrimaryRemainingText" Text="剩余 —" TextWrapping="Wrap" />
+                        <TextBlock x:Name="PrimaryResetText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                    <local:QuotaRing x:Name="SecondaryRing" Width="68" Height="68" />
+                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                        <TextBlock x:Name="SecondaryLabel" Text="周额度" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock x:Name="SecondaryUsedText" Text="已用 —" TextWrapping="Wrap" />
+                        <TextBlock x:Name="SecondaryRemainingText" Text="剩余 —" TextWrapping="Wrap" />
+                        <TextBlock x:Name="SecondaryResetText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock x:Name="MetadataText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock x:Name="UpdatedText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

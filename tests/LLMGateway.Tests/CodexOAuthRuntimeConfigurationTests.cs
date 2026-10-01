@@ -14,7 +14,7 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
     private readonly string _temporaryRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public async Task Built_in_catalog_uses_new_version_without_changing_inference_profile()
+    public async Task Built_in_catalog_and_inference_use_aligned_version_while_preserving_advanced_override()
     {
         var repository = await CreateRepositoryAsync();
         var runtime = CreateRuntime(new ConfigurationBuilder().Build(), repository, new TestSecretProtector());
@@ -30,6 +30,8 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
         Assert.Equal("codex_cli_rs/" + CodexOAuthDefaults.ModelsClientVersion, handler.LastUserAgent);
         Assert.Equal(CodexOAuthDefaults.ClientVersion, runtime.CompatibilityProfile.ClientVersion);
         Assert.Equal(CodexOAuthDefaults.UserAgent, runtime.CompatibilityProfile.UserAgent);
+        Assert.Equal(runtime.ModelCatalogProfile.ClientVersion, runtime.CompatibilityProfile.ClientVersion);
+        Assert.Equal(runtime.ModelCatalogProfile.UserAgent, runtime.CompatibilityProfile.UserAgent);
 
         await repository.SetAppSettingAsync(CodexOAuthSettingKeys.UseBuiltInDefaults, "false");
         await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientVersion, "0.155.7");

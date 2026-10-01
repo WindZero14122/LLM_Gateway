@@ -101,6 +101,21 @@ public sealed class SqliteUsageLedger : IUsageLedger
         return UsagePerformanceAggregator.Aggregate(records);
     }
 
+    /// <summary>Reads the full twelve-hour sidebar window once and aggregates cost and performance.</summary>
+    public async Task<SidebarCostSnapshot> GetSidebarCostSnapshotAsync(
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var until = now.ToUniversalTime();
+        var from = until.AddHours(-12);
+        var records = await ReadRecordsAsync(
+            from,
+            maximum: null,
+            cancellationToken: cancellationToken,
+            until: until).ConfigureAwait(false);
+        return SidebarCostAggregator.Aggregate(records, until);
+    }
+
     public Task<IReadOnlyList<UsageRecord>> GetRecentAsync(int maximum = 100, CancellationToken cancellationToken = default)
     {
         ValidateMaximum(maximum);
@@ -128,13 +143,19 @@ public sealed class SqliteUsageLedger : IUsageLedger
     private async Task<IReadOnlyList<UsageRecord>> ReadRecordsAsync(
         DateTimeOffset? from,
         int? maximum,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DateTimeOffset? until = null)
     {
         await using var db = new GatewayDbContext(_options);
         var requestQuery = db.LogicalRequests.AsNoTracking();
         if (from is { } fromValue)
         {
             requestQuery = requestQuery.Where(row => row.StartedAtUtc >= fromValue.UtcDateTime);
+        }
+
+        if (until is { } untilValue)
+        {
+            requestQuery = requestQuery.Where(row => row.StartedAtUtc < untilValue.UtcDateTime);
         }
 
         // 最近 N 条按时间倒序截取；汇总/分组按时间正序全量读取，保持既有语义。

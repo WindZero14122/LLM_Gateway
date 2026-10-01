@@ -12,13 +12,13 @@
         <TitleBar x:Name="WindowTitleBar" Title="侧边栏-未绑定" />
         <Grid x:Name="TabHeader" Grid.Row="1" ColumnDefinitions="Auto,*,Auto"
               Padding="6,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-            <Border Grid.Column="0" Margin="4,3,0,0" Padding="6,0"
-                    VerticalAlignment="Stretch" CornerRadius="8,8,0,0"
-                    Background="{ThemeResource LayerFillColorDefaultBrush}">
-                <TextBlock x:Name="ProjectSelectorLabel" Text="灵感"
-                           FontSize="14" TextTrimming="CharacterEllipsis"
-                           VerticalAlignment="Center" />
-            </Border>
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" Margin="4,0,0,0" VerticalAlignment="Center">
+                <ToggleButton x:Name="InspirationTabButton" Content="灵感" IsChecked="True"
+                              Click="InspirationTabButton_Click" MinWidth="0" Padding="10,5" />
+                <ToggleButton x:Name="CostTabButton" Content="成本" IsChecked="False"
+                              Click="CostTabButton_Click" MinWidth="0" Padding="10,5"
+                              AutomationProperties.Name="成本（全网关）" />
+            </StackPanel>
             <Button x:Name="PageNavigationButton" Grid.Column="2"
                     Click="PageNavigationButton_Click"
                     PointerEntered="ProjectMenuButton_PointerEntered"
@@ -31,6 +31,7 @@
         </Grid>
         <Grid x:Name="ContentHost" Grid.Row="2">
             <local:InspirationPage x:Name="PageContent" />
+            <local:SidebarCostPage x:Name="CostPageContent" Visibility="Collapsed" />
             <Grid x:Name="ProjectPickerPopup" Visibility="Collapsed">
                 <Border x:Name="ProjectPickerBorder" Padding="10" MaxHeight="520"
                         HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="0,8,8,0"

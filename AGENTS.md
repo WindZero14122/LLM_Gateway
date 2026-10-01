@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.35.0，源码主线）
+## 当前状态（v0.36.0，源码主线）
+
+- v0.36.0：外置侧栏新增成本tab，最近12小时全网关八项卡片与DeepSeek北京时间峰谷/2026假期倒计时，OpenAI实际周期额度和Antigravity仅UI占位。隐藏/切tab/最小化停止轮询。Codex内置目录/推理标识统一0.159.3，真实同账号A/B证明修复6.1 Sol旧标识HTTP400；正式模型测试Text/Streaming/ToolCalling/Vision均Passed。无迁移，保留高级配置与目录/推理凭据隔离，未自动部署。最终测试、UI及交付见 `HANDOFF.md`。
+
+## 历史状态（v0.35.0，源码主线）
 
 - v0.35.0：灵感评审将当前条目附图按顺序发送，读取/解码/大小和20MiB请求体校验失败明确中止；无图保持纯文本。供应商测试选项横排，摘要名称/结果分行无勾叉，卡片Stretch与右侧滚动安全间距。原生Responses账本按终结事件判断，已完成后的取消/断流保留成功及usage，失败/缺终结/超时仍失败。无数据库迁移；未改历史账本。官方研究、最终验证与交付见HANDOFF，桌面验收授权超时，不宣称本轮截图或真实Codex验收。
 

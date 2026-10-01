@@ -11,12 +11,12 @@ public static class CodexOAuthDefaults
     public const string ClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
     public const string Scope = "openid profile email offline_access api.connectors.read api.connectors.invoke";
     public const string Originator = "codex_cli_rs";
-    // Keep the built-in inference profile and the legacy DiscoverModelsAsync
-    // fallback aligned with the current Codex client family. The direct
-    // account catalog has its own ModelsClientVersion below.
-    public const string ClientVersion = "0.156.1";
+    // The backend gates model availability by the client compatibility version.
+    // Keep inference and discovery aligned: a newer catalog alone can expose
+    // models that the old inference profile cannot request (e.g. GPT-6.1 Sol).
+    public const string ClientVersion = "0.159.3";
     public const string UserAgent = "codex_cli_rs/" + ClientVersion;
-    public const string ModelsClientVersion = "0.159.2";
+    public const string ModelsClientVersion = ClientVersion;
     public const string ResponsesBeta = "responses=experimental";
     public const string ProtocolProfileId = "codex-account-v1";
     // These loopback values are part of the Codex OAuth client's registered redirect allow-list.

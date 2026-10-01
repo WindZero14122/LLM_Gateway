@@ -21,7 +21,7 @@ public sealed partial class InspirationWindow : Window
     private const string SelectedProjectSettingKey = "Inspiration.SelectedProjectId";
     private SqliteGatewayConfigurationRepository? _settingsRepository;
     private SqliteInspirationProjectRepository? _projectRepository;
-    private readonly ISidebarPageNavigation _navigationPage;
+    private ISidebarPageNavigation _navigationPage;
     private readonly IProjectScopeAwarePage _projectScopePage;
     private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
     private readonly Dictionary<string, (DateTime StartedAtUtc, Button Button, DispatcherQueueTimer Timer)> _deleteConfirmations = new(StringComparer.Ordinal);
@@ -29,6 +29,8 @@ public sealed partial class InspirationWindow : Window
     private bool _pointerOverProjectMenuButton;
     private bool _pointerOverProjectMenu;
     private bool _allowClose;
+    private bool _costTabSelected;
+    private bool _windowClosed;
 
     public ObservableCollection<ProjectPickerCard> ProjectCards => _projectCards;
 
@@ -37,7 +39,10 @@ public sealed partial class InspirationWindow : Window
         InitializeComponent();
         _navigationPage = PageContent;
         _projectScopePage = PageContent;
-        _navigationPage.PageLevelChanged += OnPageLevelChanged;
+        PageContent.PageLevelChanged += level =>
+        {
+            if (!_costTabSelected) OnPageLevelChanged(level);
+        };
         OnPageLevelChanged(_navigationPage.PageLevel);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(WindowTitleBar);
@@ -66,6 +71,15 @@ public sealed partial class InspirationWindow : Window
         var inspirationRepository = new SqliteInspirationRepository(directories);
         _projectRepository = new SqliteInspirationProjectRepository(directories);
         PageContent.Initialize(inspirationRepository, _projectRepository, directories);
+        CostPageContent.Initialize(new SidebarCostDataSource(directories, static () =>
+            Application.Current is App app ? (app.GatewayRunning, app.GatewayPort) : (false, 8317)));
+        Activated += (_, _) => UpdateCostActivation();
+        AppWindow.Changed += (_, _) => UpdateCostActivation();
+        Closed += (_, _) =>
+        {
+            _windowClosed = true;
+            CostPageContent.Shutdown();
+        };
         PageContent.AlwaysOnTopChanged += value =>
         {
             if (AppWindow.Presenter is OverlappedPresenter currentPresenter)
@@ -83,22 +97,49 @@ public sealed partial class InspirationWindow : Window
         ShowWindow(handle, 5 /* SW_SHOW */);
         ShowWindow(handle, 9 /* SW_RESTORE */);
         Activate();
-        PageContent.Refresh();
+        UpdateCostActivation();
+        if (!_costTabSelected) PageContent.Refresh();
     }
 
     public void CloseForApplicationExit()
     {
         _allowClose = true;
+        CostPageContent.Shutdown();
         _ = PersistWindowSettingsAsync();
         Close();
     }
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        CostPageContent.SetActive(false);
         if (_allowClose) return;
         args.Cancel = true;
         _ = PersistWindowSettingsAsync();
         ShowWindow(WinRT.Interop.WindowNative.GetWindowHandle(this), 0 /* SW_HIDE */);
+    }
+
+    private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => SelectCostTab(false);
+    private void CostTabButton_Click(object sender, RoutedEventArgs e) => SelectCostTab(true);
+
+    private void SelectCostTab(bool selected)
+    {
+        HideProjectPicker();
+        _costTabSelected = selected;
+        InspirationTabButton.IsChecked = !selected;
+        CostTabButton.IsChecked = selected;
+        PageContent.Visibility = selected ? Visibility.Collapsed : Visibility.Visible;
+        CostPageContent.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+        _navigationPage = selected ? CostPageContent : PageContent;
+        OnPageLevelChanged(_navigationPage.PageLevel);
+        UpdateCostActivation();
+        if (!selected) PageContent.Refresh();
+    }
+
+    private void UpdateCostActivation()
+    {
+        var visible = !_windowClosed && !_allowClose && AppWindow.IsVisible &&
+                      !IsIconic(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        CostPageContent.SetActive(_costTabSelected && visible);
     }
 
     private async Task RestoreWindowSettingsAsync()
@@ -346,7 +387,6 @@ public sealed partial class InspirationWindow : Window
 
     private void UpdateProjectIdentity(string? projectName)
     {
-        ProjectSelectorLabel.Text = "灵感";
         var titleProjectName = string.IsNullOrWhiteSpace(projectName) ? "未绑定" : projectName.Trim();
         var title = $"侧边栏-{titleProjectName}";
         AppWindow.Title = title;
@@ -461,6 +501,10 @@ public sealed partial class InspirationWindow : Window
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int command);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hWnd);
 }
 
 public sealed class ProjectPickerCard

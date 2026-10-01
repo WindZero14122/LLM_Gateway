@@ -218,6 +218,40 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Sidebar_cost_snapshot_filters_window_and_diagnostics_in_sql_and_aggregates_once()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var now = new DateTimeOffset(2026, 10, 1, 12, 0, 0, TimeSpan.Zero);
+        await ledger.RecordAsync(CreateRecord("lower-bound", now.AddHours(-12),
+            attempts: [new UsageAttempt("p", "m", "u", 200, true, false, Tokens(1, 1), 100, 1_000, 1m,
+                new UsagePriceSnapshot(null, null, null, null, "CNY"))]));
+        await ledger.RecordAsync(CreateRecord("inside", now.AddHours(-1),
+            attempts: [new UsageAttempt("p", "m", "u", 200, true, false, Tokens(10, 5), 100, 1_100, 2m,
+                new UsagePriceSnapshot(null, null, null, null, "CNY"))]));
+        await ledger.RecordAsync(CreateRecord("test-by-request", now.AddMinutes(-30),
+            attempts: [new UsageAttempt("p", "m", "u", 500, false, false, Tokens(100, 50), 50, 1_000, 10m,
+                new UsagePriceSnapshot(null, null, null, null, "CNY"))]));
+        await ledger.RecordAsync(CreateRecord("test-by-model", now.AddMinutes(-20), "test-model",
+            attempts: [new UsageAttempt("p", "m", "u", 500, false, false, Tokens(100, 50), 50, 1_000, 10m,
+                new UsagePriceSnapshot(null, null, null, null, "CNY"))]));
+        await ledger.RecordAsync(CreateRecord("upper-bound", now,
+            attempts: [new UsageAttempt("p", "m", "u", 200, true, false, Tokens(100, 50), 50, 1_000, 10m,
+                new UsagePriceSnapshot(null, null, null, null, "CNY"))]));
+
+        var snapshot = await ledger.GetSidebarCostSnapshotAsync(now);
+
+        Assert.Equal(now.AddHours(-12), snapshot.From);
+        Assert.Equal(now, snapshot.Until);
+        Assert.Equal(2, snapshot.Summary.RequestCount);
+        Assert.Equal(2, snapshot.Summary.AttemptCount);
+        Assert.Equal(11, snapshot.Summary.InputTokens);
+        Assert.Equal(3m, snapshot.Summary.EstimatedCost);
+        Assert.NotNull(snapshot.Performance);
+        Assert.Equal(2, snapshot.Performance.RequestCount);
+        Assert.Equal(2, snapshot.Performance.SuccessfulRequestCount);
+    }
+
+    [Fact]
     public async Task Migration_two_keeps_legacy_configuration_tables_readable()
     {
         var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
