@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.36.0，源码主线）
+## 当前状态（v0.36.1，源码主线）
+
+- v0.36.1：修复 Codex Responses→Chat 的 `text.format.json_schema` 方向转换，火山方舟、阿里云百炼、小米MiMo 结构化输出此前422；定向34/34、相关315/315通过，全量745/746（唯一失败为沙箱OAuth回环权限）。无迁移；0.36.1安装器仅编译，未部署到运行中的0.36.0实例。
+
+## 历史状态（v0.36.0，源码主线）
 
 - v0.36.0：外置侧栏新增成本tab，最近12小时全网关八项卡片与DeepSeek北京时间峰谷/2026假期倒计时，OpenAI实际周期额度和Antigravity仅UI占位。隐藏/切tab/最小化停止轮询。Codex内置目录/推理标识统一0.159.3，真实同账号A/B证明修复6.1 Sol旧标识HTTP400；正式模型测试Text/Streaming/ToolCalling/Vision均Passed。无迁移，保留高级配置与目录/推理凭据隔离，未自动部署。最终测试、UI及交付见 `HANDOFF.md`。
 

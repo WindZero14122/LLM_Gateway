@@ -2,6 +2,12 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.36.1（Codex 第三方结构化输出兼容修复）
+
+- 修复 Responses→Chat Completions 转换把 Codex 扁平的 `text.format.json_schema` 错当成 Chat 嵌套 `response_format.json_schema` 的问题；火山方舟、阿里云百炼和小米MiMo 此前稳定返回 HTTP 422，现保留 `name/schema/strict` 并生成正确的嵌套结构。
+- 本机实测 Codex 0.159.2 经网关完成文本、流式、工具调用与工具结果回传、图片、gzip/zstd、模型目录、多上游文本和跨上游续聊；Codex 原始23项工具声明（含 namespace/web_search）请求通过。
+- 协议定向34/34、Codex/Responses/Chat/目录相关315/315通过；全量745/746通过，唯一失败为沙箱内既有 OAuth 回环监听权限用例。正式 Release 构建0错误、6条既有警告。无数据库迁移；安装器 `artifacts/LLMGateway-Setup-0.36.1.exe` 仅编译校验，未运行、未安装或重启生产实例。
+
 ## 0.36.0（侧栏成本与 6.1 Sol 推理兼容）
 
 - 外置侧边栏新增“成本”标签，按最近12小时全网关数据展示：总量/成本、缓存/命中率、输入/输出、速度/成功率。缓存不重复加入总量；成本含实际竞争池尝试消耗，成功率按逻辑请求，未知数据保留“—”。

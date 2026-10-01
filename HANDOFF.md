@@ -2,9 +2,17 @@
 
 更新时间：2026-10-01
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.36.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.36.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.36.0 源码主线）
+## 当前交付状态（v0.36.1 源码主线）
+
+- Codex 第三方兼容实测发现 Chat Completions 上游的结构化输出稳定复现 `json_schema response_format requires a json_schema object`：Responses 扁平 `text.format` 被按 Chat 嵌套 `response_format` 解析。`OpenAiProtocolAdapter` 现在按方向转换，保留 `name/schema/strict`，同时兼容已嵌套输入。
+- 真实运行中的0.36.0网关复现：DeepSeek 结构化输出200，火山方舟/Seed-2.1-Turbo、阿里云百炼/Qwen3.8-Flash、小米MiMo/MiMo-v2.6-Flash均422。修复源码新增定向回归；未改安装中的0.36.0实例，因此生产端修复尚未部署验收。
+- Codex 0.159.2 经8317实测：文本、SSE、函数工具调用与 `function_call_output` 回传、Vision、gzip/zstd、`/v1/models` 与 `/v1/models/codex`、三个第三方模型文本、跨上游 `previous_response_id` 续聊均通过；Codex 23项原始工具声明请求200并完成。
+- 验证：协议定向34/34、相关回归315/315通过；全量745/746通过，唯一失败为沙箱内既有 OAuth 回环监听权限用例。正式 Release 构建0错误、6条既有警告。无 schema migration、无 UI 改动，未重启或替换用户实例。
+- 安装器 `artifacts/LLMGateway-Setup-0.36.1.exe`，FileVersion `0.36.1.0`，81,187,777字节，SHA-256 `5240A7E8CC9EC193448AEB4F4C7D3B9112B1DA522391C2D4859AB0FAFE947696`；只编译、未运行或安装。
+
+## 历史交付状态（v0.36.0 源码主线）
 
 - 外置侧栏新增成本页，最近12小时全网关统计为半开窗口 `[now-12h, now)`，SQL限定时间只读一次、不截断最近10000条，排除两类 `test-` 标识。卡片固定总量/成本、缓存/命中率、输入/输出、速度/成功率；输入包含缓存、总量不重复相加。消耗覆盖所有实际尝试，成功率只算逻辑 `Succeeded` + 2xx，速度复用加权指标。未知数据不假零，部分已知成本语义以tooltip说明。
 - 峰谷按DeepSeek官方北京时间工作日09–12/14–18及周末/节假日规则；2026假期来自国务院办公厅正式通知。春节首日跨9天的切换已补回归；未知年度/跨未知年度不虚构结果。用户文案为“梁文峰/梁文谷”。

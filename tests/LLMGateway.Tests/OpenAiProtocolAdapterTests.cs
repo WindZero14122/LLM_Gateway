@@ -338,6 +338,34 @@ public sealed class OpenAiProtocolAdapterTests
     }
 
     [Fact]
+    public void Responses_request_maps_json_schema_text_format_to_chat_response_format()
+    {
+        const string request = """
+            {
+              "model":"public-model",
+              "input":"Return the object.",
+              "text":{
+                "format":{
+                  "type":"json_schema",
+                  "name":"result",
+                  "schema":{"type":"object","properties":{"ok":{"type":"boolean"}}},
+                  "strict":true
+                }
+              }
+            }
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "upstream-model"));
+        var format = document.RootElement.GetProperty("response_format");
+
+        Assert.Equal("json_schema", format.GetProperty("type").GetString());
+        var schema = format.GetProperty("json_schema");
+        Assert.Equal("result", schema.GetProperty("name").GetString());
+        Assert.Equal("object", schema.GetProperty("schema").GetProperty("type").GetString());
+        Assert.True(schema.GetProperty("strict").GetBoolean());
+    }
+
+    [Fact]
     public void Chat_response_maps_message_tool_call_and_usage_to_responses()
     {
         const string response = """

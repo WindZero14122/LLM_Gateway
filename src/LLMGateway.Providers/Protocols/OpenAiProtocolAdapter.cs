@@ -232,7 +232,7 @@ public static class OpenAiProtocolAdapter
                 throw Unsupported("text must contain a format object.", "text");
             }
 
-            output["response_format"] = ConvertResponseFormat(format);
+            output["response_format"] = ConvertResponsesFormatToChat(format);
         }
 
         if (root.TryGetProperty("tools", out var tools))
@@ -1155,6 +1155,48 @@ public static class OpenAiProtocolAdapter
             "json_object" => new JsonObject { ["type"] = "json_object" },
             "json_schema" => ConvertJsonSchemaFormat(responseFormat),
             _ => throw Unsupported("The response_format type is not supported.", "response_format.type")
+        };
+    }
+
+    private static JsonObject ConvertResponsesFormatToChat(JsonElement format)
+    {
+        if (format.ValueKind != JsonValueKind.Object)
+        {
+            throw Unsupported("text.format must be an object.", "text.format");
+        }
+
+        return ReadString(format, "type") switch
+        {
+            "text" => new JsonObject { ["type"] = "text" },
+            "json_object" => new JsonObject { ["type"] = "json_object" },
+            "json_schema" => ConvertResponsesJsonSchemaToChat(format),
+            _ => throw Unsupported("The text.format type is not supported.", "text.format.type")
+        };
+    }
+
+    private static JsonObject ConvertResponsesJsonSchemaToChat(JsonElement format)
+    {
+        if (format.TryGetProperty("json_schema", out var nestedSchema) && nestedSchema.ValueKind == JsonValueKind.Object)
+        {
+            return new JsonObject
+            {
+                ["type"] = "json_schema",
+                ["json_schema"] = Clone(nestedSchema)
+            };
+        }
+
+        if (!format.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.Object)
+        {
+            throw Unsupported("json_schema text.format requires a schema object.", "text.format.schema");
+        }
+
+        var converted = new JsonObject();
+        CopyOptional(format, converted, "name", "description", "strict");
+        converted["schema"] = Clone(schema);
+        return new JsonObject
+        {
+            ["type"] = "json_schema",
+            ["json_schema"] = converted
         };
     }
 
