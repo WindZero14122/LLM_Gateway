@@ -12,6 +12,8 @@
 - 官方资料与边界见 `docs/research/review-images-responses-accounting-2026-10-01.md`。两位子代理负责附图/UI实现，主代理完成账本及整体验收，另经只读审阅修正媒体类型大小写及事件type冲突。
 - 初轮全量712/712、正式WinUI Release 0错误/3条既有警告，隔离UI窗口构建0错误。Computer Use应用启动授权超时，没有本轮桌面截图，不宣称布局已在实际窗口验收。没有启动用户网关、读取真实账号令牌/附图或发起真实推理，也未自动安装/重启。最终测试与包交付尾注随后追加。
 - 最终回归 **713/713**，记录于忽略目录 `tmp/review-images-accounting-test-results/review-images-accounting-0.35.0-final.trx`；新用例检查真实端点路径最终账本而不只独立tracker。测试临时SQLite池可能锁住清理文件，夹具清理不覆盖协议断言，未碰用户DB。正式生产ScrollViewer显式 `HorizontalContentAlignment=Stretch`（核实WinUI默认Left），该最后UI修正包含于重编译的最终安装包。
+- 最终自包含发布/版本/XBF与PRI门禁通过。安装器 `artifacts\LLMGateway-Setup-0.35.0.exe`，FileVersion `0.35.0.0`，81,150,228字节，SHA-256 `ECFEA05587F02B8097C53A5F7829749CB7627F741DCFCC7A3C709A154530B9F8`；只编译、未运行或安装。首轮安装包未包含最后一行ScrollViewer Stretch设置，已在同名本轮包上重新构建，最终仅以上述哈希为准。
+- 实现提交 `f9bd34c59c61fc3225f01224578913d25eeceb7d` 已同步私有 GitHub 分支 `codex/sidebar-provider-card-polish`，精确远端指针核验一致。仅命令级使用OpenSSL TLS后端，保留证书验证、未改全局配置。远端核验后预览，仅将 `LLMGateway-Setup-0.34.3.exe` 移入Windows回收站，可恢复；保留0.34.4/0.35.0，用户数据与临时验收文件未上传，Git历史不清理。此尾注作为独立文档提交同步。
 
 ## 历史交付状态（v0.34.4 源码主线）
 
