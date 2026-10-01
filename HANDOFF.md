@@ -14,10 +14,9 @@
 - 研究依据见 `docs/research/sidebar-cost-sol-2026-10-01.md`。源码、构建、安装、真实后端探针与Codex桌面会话验收分别说明，真实探针通过不意味着用户已安装此版本。
 - 最终全量回归 **745/745**，记录为忽略目录 `tmp/sidebar-cost-test-results/sidebar-cost-0.36.0-final.trx`。正式WinUI Release、自包含发布、版本与XBF/PRI门禁通过，0错误/3条既有CS9113/WMC1506警告；测试另有3条既有nullable警告。首次安装包SkipRestore缺Server RID assets，完整restore重建后成功，不涉及源码修复。
 - 原生隔离成本页链接生产页面/额度卡，使用模拟数据而非生产数据库：宽窄窗口、320 DIP最小内容宽度、深浅色、卡片顺序、长供应商名换行、额度圆环与Antigravity无百分比占位均已观察。空数据Token/成本为0、命中率/速度/成功率为“—”；切走tab超过60秒统计和额度计数保持不变，Antigravity请求计数恒为0。最初夹具把物理像素当DIP，修正夹具DPI缩放后复验；生产侧栏已有最小宽度缩放，未修改它。不等同于已安装版侧栏完整导航、真实账号额度或Codex桌面会话验收。
-- 安装器 `artifacts\\LLMGateway-Setup-0.36.0.exe`，FileVersion `0.36.0.0`，81,194,967字节，SHA-256 `634502414C1CB63BEE7AF3033B7EE240CD8865B31993D59276BBC71AA492D9B2`；只编译、未运行或安装。用户生产实例未停止，凭据与配置未修改；取消关机有效。远端和安装包保留结果另记尾注。
-- 最终全量回归 **745/745**，记录为忽略目录 `tmp/sidebar-cost-test-results/sidebar-cost-0.36.0-final.trx`。正式WinUI Release、自包含发布、版本与XBF/PRI门禁通过，0错误/3条既有CS9113/WMC1506警告；测试另有3条既有nullable警告。首次安装包SkipRestore缺Server RID assets，完整restore重建后成功，不涉及源码修复。
-- 原生隔离成本页链接生产页面/额度卡，使用模拟数据而非生产数据库：宽窄窗口、320 DIP最小内容宽度、深浅色、卡片顺序、长供应商名换行、额度圆环与Antigravity无百分比占位均已观察。空数据Token/成本为0、命中率/速度/成功率为“—”；切走tab超过60秒统计和额度计数保持不变，Antigravity请求计数恒为0。最初夹具把物理像素当DIP，修正夹具DPI缩放后复验；生产侧栏已有最小宽度缩放，未修改它。不等同于已安装版侧栏完整导航、真实账号额度或Codex桌面会话验收。
-- 安装器 `artifacts\\LLMGateway-Setup-0.36.0.exe`，FileVersion `0.36.0.0`，81,194,967字节，SHA-256 `634502414C1CB63BEE7AF3033B7EE240CD8865B31993D59276BBC71AA492D9B2`；只编译、未运行或安装。用户生产实例未停止，凭据与配置未修改；取消关机有效。远端和安装包保留结果另记尾注。
+- 安装器 `artifacts/LLMGateway-Setup-0.36.0.exe`，FileVersion `0.36.0.0`，81,194,967字节，SHA-256 `634502414C1CB63BEE7AF3033B7EE240CD8865B31993D59276BBC71AA492D9B2`；只编译、未运行或安装。用户生产实例未停止，凭据与配置未修改；取消关机有效。远端和安装包保留结果另记尾注。
+- 隔离原生生命周期补验：延迟30秒且忽略取消的旧任务全部返回后，InFlight=0、Cancelled=3，总量仍为新结果13.2K而非旧999M。隐藏窗口前后Stats=13、Quota=5、Antigravity=0保持一致；恢复窗口再次刷新。隔离窗口已关闭，没有操作用户生产窗口；独立最小化动作和生产导航未现场验收。
+- 交付尾注：实现提交 `099fffb52726df5bcfc949721a0c018f1e6476d9` 已同步私有GitHub分支 `codex/sidebar-provider-card-polish`，精确远端指针核验一致。仅本次命令使用OpenSSL TLS后端并保留证书校验，未改全局配置。核验后先预览，仅将 `LLMGateway-Setup-0.34.4.exe` 移入Windows回收站，可恢复；保留0.35.0/0.36.0，源码历史、用户数据库和凭据不动，忽略目录临时探针与安装包未上传。本尾注另作独立文档提交。
 
 ## 当前交付状态（v0.35.0 源码主线）
 
