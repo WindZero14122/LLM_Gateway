@@ -1303,27 +1303,94 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     projectContext = await ProjectInspirationContextReader.BuildAsync(
                         project.FolderPath, original.Title, original.Body);
             }
+            static async Task ValidateReviewImageAsync(byte[] bytes, string mediaType)
+            {
+                using var stream = new InMemoryRandomAccessStream();
+                using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
+                {
+                    writer.WriteBytes(bytes);
+                    await writer.StoreAsync();
+                    writer.DetachStream();
+                }
+
+                stream.Seek(0);
+                var decoder = await BitmapDecoder.CreateAsync(stream);
+                var expectedDecoderId = mediaType.ToLowerInvariant() switch
+                {
+                    "image/png" => BitmapDecoder.PngDecoderId,
+                    "image/jpeg" => BitmapDecoder.JpegDecoderId,
+                    "image/webp" => BitmapDecoder.WebpDecoderId,
+                    "image/gif" => BitmapDecoder.GifDecoderId,
+                    _ => throw new InvalidDataException($"不支持的图片格式：{mediaType}")
+                };
+                if (decoder.DecoderInformation.CodecId != expectedDecoderId)
+                    throw new InvalidDataException("图片内容格式与附件记录的媒体类型不一致。");
+
+                var pixelCount = (ulong)decoder.PixelWidth * decoder.PixelHeight;
+                if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0 || pixelCount > 32_000_000)
+                    throw new InvalidDataException("图片尺寸为空或超过 3200 万像素的安全上限。");
+
+                using var bitmap = await decoder.GetSoftwareBitmapAsync(
+                    BitmapPixelFormat.Bgra8,
+                    BitmapAlphaMode.Premultiplied);
+            }
+
             var reviewPrompt = InspirationReviewPromptBuilder.Build(
                 original.Title,
                 original.Body,
                 projectContext?.ContextText);
-            var requestBody = JsonSerializer.Serialize(new
+            var reviewImages = new List<InspirationReviewImage>();
+            long totalImageBytes = 0;
+            for (var attachmentIndex = 0; attachmentIndex < original.Attachments.Count; attachmentIndex++)
             {
-                model = modelId,
-                stream = false,
-                messages = new[]
+                var attachment = original.Attachments[attachmentIndex];
+                if (!MergeImageMediaTypes.Contains(attachment.MediaType))
+                    throw new InvalidDataException($"当前灵感的第 {attachmentIndex + 1} 张附图格式不受支持：{attachment.MediaType}");
+
+                var path = _directories?.GetFilePath(attachment.RelativePath)
+                    ?? throw new InvalidOperationException("灵感附件目录尚未就绪，无法读取评审图片。");
+                var file = new FileInfo(path);
+                if (!file.Exists || file.Length <= 0 ||
+                    file.Length > SqliteInspirationRepository.MaximumAttachmentBytes ||
+                    file.Length != attachment.Length)
+                    throw new InvalidDataException($"当前灵感的第 {attachmentIndex + 1} 张附图不存在、大小异常或与记录不符。");
+
+                totalImageBytes = checked(totalImageBytes + file.Length);
+                if (totalImageBytes > MaximumMergeImageBytes)
+                    throw new InvalidDataException("当前灵感附图总大小超过 20 MiB，无法提交评审。");
+
+                byte[] bytes;
+                try
                 {
-                    new { role = "system", content = reviewPrompt.SystemPrompt },
-                    new { role = "user", content = reviewPrompt.UserPrompt }
+                    bytes = await File.ReadAllBytesAsync(path);
+                    if (bytes.LongLength != attachment.Length || bytes.LongLength != file.Length)
+                        throw new InvalidDataException("图片读取长度与附件记录不符。");
+                    await ValidateReviewImageAsync(bytes, attachment.MediaType);
                 }
-            });
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    throw new InvalidDataException(
+                        $"当前灵感的第 {attachmentIndex + 1} 张附图无法读取或已损坏，评审已中止：{exception.Message}", exception);
+                }
+
+                reviewImages.Add(new InspirationReviewImage(
+                    attachment.MediaType, bytes, attachmentIndex + 1));
+            }
+
+            var requestBody = InspirationReviewRequestBuilder.BuildJson(
+                modelId, reviewPrompt.SystemPrompt, reviewPrompt.UserPrompt, reviewImages);
             using var request = new HttpRequestMessage(HttpMethod.Post, GatewayBaseUri(app) + "/v1/chat/completions");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
             request.Content = new StringContent(requestBody, Encoding.UTF8, "application/json");
             using var response = await GatewayHttpClient.SendAsync(request);
             var responseBody = await response.Content.ReadAsStringAsync();
             if (!response.IsSuccessStatusCode)
-                throw new HttpRequestException($"网关返回 HTTP {(int)response.StatusCode}: {Truncate(responseBody, 700)}");
+            {
+                var visionHint = reviewImages.Count > 0 && response.StatusCode == HttpStatusCode.BadRequest
+                    ? "请求包含灵感附图；请确认当前评审模型支持视觉输入。"
+                    : string.Empty;
+                throw new HttpRequestException($"{visionHint}网关返回 HTTP {(int)response.StatusCode}: {Truncate(responseBody, 700)}");
+            }
 
             var answer = ReadChatAnswer(responseBody);
             var reviewAnswer = InspirationReviewAnswerParser.Parse(answer);
@@ -1374,6 +1441,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             var completionMessage = suggestedPriority is { } appliedPriority
                 ? $"AI 评审已完成，并已将优先级设置为 {appliedPriority}。"
                 : "AI 评审已完成；模型未给出明确优先级，因此保留了当前设置。";
+            if (reviewImages.Count > 0)
+                completionMessage += $"已提交 {reviewImages.Count} 张当前灵感附图。";
             if (projectContext is { IncludedRelativePaths.Count: > 0 })
                 completionMessage += "参考文件：" + string.Join("、", projectContext.IncludedRelativePaths);
             if (!string.IsNullOrWhiteSpace(projectContext?.Warning))

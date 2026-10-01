@@ -75,7 +75,7 @@ public static class ResponsesEndpoint
             context.RequestAborted).ConfigureAwait(false);
     }
 
-    private static async Task HandleAsync(
+    internal static async Task HandleAsync(
         HttpContext context,
         GatewayAuthenticator authenticator,
         GatewayRuntimeConfiguration runtime,
@@ -411,8 +411,9 @@ public static class ResponsesEndpoint
         }
         catch (OperationCanceledException) when (providerTimeout?.IsCancellationRequested == true)
         {
+            usageCapture.TransportFailureCode = StatusCodes.Status504GatewayTimeout;
             RestoreCompactionBuffer();
-            if (!context.Response.HasStarted)
+            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout,
                     "The upstream Responses request timed out.", "upstream_timeout").ConfigureAwait(false);
@@ -420,8 +421,9 @@ public static class ResponsesEndpoint
         }
         catch (HttpRequestException)
         {
+            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             RestoreCompactionBuffer();
-            if (!context.Response.HasStarted)
+            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
                     "The upstream Responses request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
@@ -429,8 +431,9 @@ public static class ResponsesEndpoint
         }
         catch (TaskCanceledException) when (!context.RequestAborted.IsCancellationRequested)
         {
+            usageCapture.TransportFailureCode = StatusCodes.Status504GatewayTimeout;
             RestoreCompactionBuffer();
-            if (!context.Response.HasStarted)
+            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout,
                     "The upstream Responses request timed out.", "upstream_timeout").ConfigureAwait(false);
@@ -482,8 +485,9 @@ public static class ResponsesEndpoint
         }
         catch (Exception)
         {
+            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             RestoreCompactionBuffer();
-            if (!context.Response.HasStarted)
+            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 // Normalize transport/client implementation failures to the
                 // gateway's upstream error contract without leaking exception text.
@@ -508,6 +512,10 @@ public static class ResponsesEndpoint
         {
             var statusCode = upstreamResponseTooLarge
                 ? StatusCodes.Status502BadGateway
+                : usageCapture.Delivery is { } delivery
+                ? delivery.ResolveStatus(context.Response.StatusCode, context.RequestAborted.IsCancellationRequested, usageCapture.TransportFailureCode)
+                : usageCapture.TransportFailureCode is { } transportFailure
+                ? transportFailure
                 : context.RequestAborted.IsCancellationRequested && context.Response.StatusCode is < 400
                 ? StatusCodes.Status499ClientClosedRequest
                 : context.Response.StatusCode == 0 ? StatusCodes.Status500InternalServerError : context.Response.StatusCode;
@@ -598,12 +606,9 @@ public static class ResponsesEndpoint
         }
         if (response.IsSuccessStatusCode)
         {
-            var mirror = new MemoryStream();
-            await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror);
-            await UpstreamResponseReader.CopyToAsync(response.Content, mirroredBody, cancellationToken).ConfigureAwait(false);
-            var payload = mirror.ToArray();
-            usageCapture.Tokens = ExtractUsage(payload) ?? UsageTokens.Unknown;
-            usageCapture.ResponsePayload = Encoding.UTF8.GetString(payload);
+            var mediaType = response.Message.Content.Headers.ContentType?.MediaType;
+            var upstreamStreaming = mediaType is null ? streaming : string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+            await CopyResponsesBodyAsync(context, response.Message.Content, upstreamStreaming, cancellationToken, usageCapture).ConfigureAwait(false);
         }
         else
         {
@@ -684,12 +689,8 @@ public static class ResponsesEndpoint
             // 成功响应镜像一份文本（上限内）用于提取 usage；字节仍原样写回客户端。
             if (upstreamResponse.IsSuccessStatusCode)
             {
-                var mirror = new MemoryStream();
-                await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror);
-                await UpstreamResponseReader.CopyToAsync(upstreamResponse.Content, mirroredBody, cancellationToken).ConfigureAwait(false);
-                var payload = mirror.ToArray();
-                usageCapture.Tokens = ExtractUsage(payload) ?? UsageTokens.Unknown;
-                usageCapture.ResponsePayload = Encoding.UTF8.GetString(payload);
+                var streaming = string.Equals(upstreamResponse.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+                await CopyResponsesBodyAsync(context, upstreamResponse.Content, streaming, cancellationToken, usageCapture).ConfigureAwait(false);
             }
             else
             {
@@ -699,9 +700,30 @@ public static class ResponsesEndpoint
     }
 
     /// <summary>写入客户端的同时镜像字节到内存（上限内），用于事后提取 usage。</summary>
-    private sealed class MirroredWriteStream(Stream inner, MemoryStream mirror) : Stream
+    internal static async Task CopyResponsesBodyAsync(HttpContext context, HttpContent content, bool streaming,
+        CancellationToken cancellationToken, UsageCapture capture)
     {
-        private const long MaxMirrorBytes = 8 * 1024 * 1024;
+        capture.Delivery = new ResponsesDeliveryTracker(streaming);
+        using var mirror = new MemoryStream();
+        await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror, capture.Delivery);
+        var fullyCopied = false;
+        try
+        {
+            await UpstreamResponseReader.CopyToAsync(content, mirroredBody, cancellationToken).ConfigureAwait(false);
+            fullyCopied = true;
+        }
+        finally
+        {
+            var payload = mirror.ToArray();
+            if (fullyCopied) capture.Delivery.Finish(payload);
+            capture.Tokens = capture.Delivery.Tokens;
+            capture.ResponsePayload = Encoding.UTF8.GetString(payload);
+        }
+    }
+
+    private sealed class MirroredWriteStream(Stream inner, MemoryStream mirror, ResponsesDeliveryTracker delivery) : Stream
+    {
+        private const long MaxMirrorBytes = UpstreamResponseReader.MaxResponseBodyBytes;
 
         public override bool CanRead => inner.CanRead;
         public override bool CanSeek => false;
@@ -719,14 +741,21 @@ public static class ResponsesEndpoint
 
         public override void Write(byte[] buffer, int offset, int count)
         {
-            AppendMirror(buffer, offset, count);
             inner.Write(buffer, offset, count);
+            AppendMirror(buffer, offset, count);
         }
 
         public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
-            AppendMirror(buffer, offset, count);
             await inner.WriteAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
+            AppendMirror(buffer, offset, count);
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            mirror.Write(buffer.Span);
+            delivery.Append(buffer.Span);
         }
 
         private void AppendMirror(byte[] buffer, int offset, int count)
@@ -738,82 +767,11 @@ public static class ResponsesEndpoint
 
             var remaining = (int)Math.Min(count, MaxMirrorBytes - mirror.Length);
             mirror.Write(buffer, offset, remaining);
+            delivery.Append(buffer.AsSpan(offset, count));
         }
     }
 
-    /// <summary>从透传的响应文本中提取 OpenAI Responses 的 usage（根级或 response.completed 事件内）。</summary>
-    private static UsageTokens? ExtractUsage(byte[] payload)
-    {
-        if (payload.Length == 0)
-        {
-            return null;
-        }
-
-        var text = Encoding.UTF8.GetString(payload);
-        // 1) 非流式：整体是一个 response JSON，根级带 usage。
-        if (TryParseJson(text, out var root))
-        {
-            var tokens = ParseResponsesUsage(root.RootElement);
-            if (tokens is not null)
-            {
-                return tokens;
-            }
-        }
-
-        // 2) 流式：逐个 data: 行解析；优先取 type=response.completed 事件里的 response.usage。
-        UsageTokens? fallback = null;
-        foreach (var line in text.Split('\n'))
-        {
-            var trimmed = line.Trim();
-            if (!trimmed.StartsWith("data:", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var data = trimmed["data:".Length..].Trim();
-            if (data.Length == 0 || data is "[DONE]")
-            {
-                continue;
-            }
-
-            if (!TryParseJson(data, out var eventRoot))
-            {
-                continue;
-            }
-
-            var element = eventRoot.RootElement;
-            if (string.Equals(element.TryGetProperty("type", out var typeElement) ? typeElement.GetString() : null,
-                    "response.completed", StringComparison.OrdinalIgnoreCase) &&
-                element.TryGetProperty("response", out var responseElement))
-            {
-                var completed = ParseResponsesUsage(responseElement);
-                if (completed is not null)
-                {
-                    return completed;
-                }
-            }
-
-            fallback ??= ParseResponsesUsage(element);
-        }
-
-        return fallback;
-    }
-
-    private static bool TryParseJson(string text, out JsonDocument document)
-    {
-        try
-        {
-            document = JsonDocument.Parse(text);
-            return true;
-        }
-        catch (JsonException)
-        {
-            document = null!;
-            return false;
-        }
-    }
-
-    private static UsageTokens? ParseResponsesUsage(JsonElement element)
+    internal static UsageTokens? ParseResponsesUsage(JsonElement element)
     {
         static long? GetInt64(JsonElement parent, string name)
             => parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var parsed)
@@ -920,6 +878,8 @@ public static class ResponsesEndpoint
     /// <summary>跨异步边界的 usage 捕获容器。</summary>
     internal sealed class UsageCapture
     {
+        internal ResponsesDeliveryTracker? Delivery { get; set; }
+        internal int? TransportFailureCode { get; set; }
         public UsageTokens Tokens { get; set; } = UsageTokens.Unknown;
 
         public string? ResponsePayload { get; set; }

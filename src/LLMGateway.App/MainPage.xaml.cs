@@ -5125,17 +5125,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     /// <summary>批量测试该供应商所有已启用模型（基础套件：文本/工具/图片）。</summary>
     private async Task<TestSuiteSelection?> ChooseTestSuiteAsync(string title, StoredProvider provider)
     {
-        var basic = new RadioButton
-        {
-            Content = "基础测试",
-            IsChecked = true,
-            GroupName = "TestSuite"
-        };
-        var detailed = new RadioButton
-        {
-            Content = "详细测试",
-            GroupName = "TestSuite"
-        };
+        var suiteOptions = ModelTestPresentation.CreateSuiteOptions();
         var concurrencyBox = new NumberBox
         {
             Header = "测试最大并发",
@@ -5166,8 +5156,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.72
         });
-        panel.Children.Add(basic);
-        panel.Children.Add(detailed);
+        panel.Children.Add(suiteOptions.Row);
         panel.Children.Add(concurrencyBox);
         panel.Children.Add(timeoutBox);
         panel.Children.Add(new TextBlock
@@ -5196,7 +5185,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         int? timeoutSeconds = double.IsNaN(timeoutBox.Value)
             ? null
             : (int)Math.Clamp(Math.Round(timeoutBox.Value), 1, 600);
-        var keys = (detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray();
+        var keys = (suiteOptions.Detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray();
         return new TestSuiteSelection(keys, concurrency, timeoutSeconds);
     }
 
@@ -5233,11 +5222,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Title = $"批量测试：{provider.Name}",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Close,
-            Content = new ScrollViewer
-            {
-                MaxHeight = 480,
-                Content = new StackPanel { Spacing = 8, Children = { statusText, resultDetails } }
-            }
+            Content = ModelTestPresentation.CreateBatchResultsViewer(statusText, resultDetails)
         };
         var showTask = dialog.ShowAsync();
         var lines = new List<string>();
@@ -5251,25 +5236,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 var results = await RunModelTestsAsync(domainProvider, domainModel, keys);
                 foreach (var (resultKey, result) in results)
                 {
-                    resultDetails.Children.Add(new Expander
-                    {
-                        Header = $"{model.DisplayName} · {resultKey} · {StatusText(result.Status)}",
-                        Content = new StackPanel
-                        {
-                            Spacing = 3,
-                            Children =
-                            {
-                                new TextBlock { Text = "Detail: " + result.Detail, TextWrapping = TextWrapping.Wrap },
-                                new TextBlock { Text = "Source: " + result.Source },
-                                new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O") },
-                                new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null") },
-                                new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap }
-                            }
-                        }
-                    });
+                    resultDetails.Children.Add(ModelTestPresentation.CreateResultCard(
+                        model.DisplayName,
+                        resultKey,
+                        result,
+                        StatusText(result.Status)));
                 }
-                var summary = string.Join("，", results.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}: {StatusText(pair.Value.Status)}"));
-                lines.Add($"{(results.Values.Any(static r => r.Status == TestStatus.Failed) ? "✗" : "✓")} {model.DisplayName} — {summary}");
+                lines.Add(ModelTestPresentation.FormatModelSummary(model.DisplayName, results, StatusText));
                 // 批量测试对话框（ContentDialog）打开期间保存结果：冲突不弹第二个对话框（WinUI 限制），保留现有能力值。
                 await SaveTestResultsAsync(model, results, askOnConflict: false);
                 statusText.Text = string.Join(Environment.NewLine, lines);

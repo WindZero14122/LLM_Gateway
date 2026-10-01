@@ -1,10 +1,19 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-09-30
+更新时间：2026-10-01
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.34.4**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.35.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.34.4 源码主线）
+## 当前交付状态（v0.35.0 源码主线）
+
+- 当前灵感评审请求使用多模态 user content 附带当前条目附图；只读原始快照的本机附件、限制格式/长度/解码/像素和最终请求体大小。无图仍使用字符串，无效附图明确失败。原有评审提示、结果解析、优先级与并发修改检查保留，无数据库迁移。
+- 供应商批量测试范围选项横排，摘要去勾叉、名称/结果分行；Expander横向Stretch且内容换行，ScrollViewer到内容区右缘、文字与卡片保留右侧间隔。调度和结果保存不改。生产构造器提取为 `ModelTestPresentation`，独立忽略目录验收窗口链接同一文件。
+- 原生 Codex/直接 Responses 响应只以完整完成事件/JSON状态认定成功；完成后取消或上游尾部断流保留成功与已捕获usage。完成前断开、失败/不完整事件、缺终结、HTTP错误、超时仍按失败/取消处理。成功写入响应流不是客户端收件确认；已发HTTP200时协议失败用账本502记录，不修改已经发出的HTTP状态。未改历史请求记录。
+- 官方资料与边界见 `docs/research/review-images-responses-accounting-2026-10-01.md`。两位子代理负责附图/UI实现，主代理完成账本及整体验收，另经只读审阅修正媒体类型大小写及事件type冲突。
+- 初轮全量712/712、正式WinUI Release 0错误/3条既有警告，隔离UI窗口构建0错误。Computer Use应用启动授权超时，没有本轮桌面截图，不宣称布局已在实际窗口验收。没有启动用户网关、读取真实账号令牌/附图或发起真实推理，也未自动安装/重启。最终测试与包交付尾注随后追加。
+- 最终回归 **713/713**，记录于忽略目录 `tmp/review-images-accounting-test-results/review-images-accounting-0.35.0-final.trx`；新用例检查真实端点路径最终账本而不只独立tracker。测试临时SQLite池可能锁住清理文件，夹具清理不覆盖协议断言，未碰用户DB。正式生产ScrollViewer显式 `HorizontalContentAlignment=Stretch`（核实WinUI默认Left），该最后UI修正包含于重编译的最终安装包。
+
+## 历史交付状态（v0.34.4 源码主线）
 
 - 用户样例正文是 Markdown，外层是 JSON 风格的存储包装；样例中账本/Responses 修复要求仅为被展示内容，没有执行。只修改 `InspirationPage` 的只读评审正文与新增 App Markdown 解析/渲染器，未改服务层、评审生成/存储、用户优先级、评审按钮锁定规则、凭据和模型配置，无数据库迁移。
 - 使用 Markdig 1.4.0 AST 映射原生 `RichTextBlock` 的 `Paragraph`/`Run`/`Hyperlink`，支持 Markdown 基本排版及既有三段中文标题，自动换行、选中复制和“复制评审原文”。原文保留，未评审/失败保持纯文本及原有灰化。HTML/脚本不执行，图片只显示 alt、不下载；仅无 userinfo 的显式绝对 HTTP(S) 地址可点击，其他地址显示文本。超过64K字符或嵌套深度上限回退完整纯文本，不截断；不是完整 GFM 表格或 HTML 渲染器。
