@@ -64,8 +64,34 @@ internal static class CommandCodeResponsesRequestNormalizer
                     changed = true;
                 }
             }
+
+            // CommandCode rejects a system message between a function call and
+            // its result. Replay inserts current instructions in that position;
+            // keep all instructions, ahead of the otherwise unchanged transcript.
+            if (input.OfType<JsonObject>().Any(item => ReadString(item, "type") == "function_call_output"))
+            {
+                var systemMessages = input.OfType<JsonObject>()
+                    .Where(item => ReadString(item, "role") == "system" &&
+                        (!item.ContainsKey("type") || ReadString(item, "type") == "message")).ToArray();
+                var insertionIndex = 0;
+                foreach (var message in systemMessages)
+                {
+                    var index = input.IndexOf(message);
+                    if (index != insertionIndex)
+                    {
+                        input.RemoveAt(index);
+                        input.Insert(insertionIndex, message);
+                        changed = true;
+                    }
+
+                    insertionIndex++;
+                }
+            }
         }
 
         return changed ? root.ToJsonString() : rawJson;
     }
+
+    private static string? ReadString(JsonObject item, string name)
+        => item[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 }

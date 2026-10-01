@@ -266,6 +266,7 @@ public static class ResponsesEndpoint
                 rawJson,
                 routeKey,
                 statelessUpstream: provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
+                    (upstreamProtocol == UpstreamProtocol.Responses && LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.AppliesTo(provider)) ||
                     (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
                 conversationPartition);
         }

@@ -15,7 +15,11 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.37.1，源码主线）
+## 当前状态（v0.37.2，源码主线）
+
+- v0.37.2：真实CommandCode对照定位previous_response_id与工具调用/结果之间的system消息导致400；启用既有无状态重放，并仅对该主机的工具回传稳定前置system指令。ResponsesProxy独立120秒期限移除，供应商CTS仍控制超时/不限时/取消。真实隔离工具续聊HTTP200+completed，实际Codex CLI协议回合完成无重连，但只读shell被CLI策略拒绝，不能宣称执行成功。无迁移、未部署本轮版本；最终测试和安装器见HANDOFF。
+
+## 历史状态（v0.37.1，源码主线）
 
 - v0.37.1：CommandCode Provider API 的 Responses 直通增加精确主机兼容清洗，强制 `tool_choice` 降为 `auto`、移除不支持的 `store`、`developer` 角色改 `system`；保存的短推理超时按至少300秒执行。无迁移，定向23/23、全量797/797通过，发布/安装器门禁通过；真实 CommandCode 工具回合仍需部署后复验。
 

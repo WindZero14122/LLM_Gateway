@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.37.2（CommandCode 工具续聊与隐藏超时修复）
+
+- CommandCode Responses 接入已有的有界、按本地凭据隔离的无状态历史重放，续聊不再向该上游发送不支持的 `previous_response_id`；缺失或过期历史仍明确失败，不静默丢弃上下文。
+- CommandCode 有工具结果回传时，将 input 的直接 system/developer 指令稳定移至开头，保留全部内容和其余条目顺序，避免在 function_call 与 function_call_output 之间插入系统消息触发上游 HTTP 400。其他 Responses 主机保持原行为。
+- ResponsesProxy 移除独立的120秒响应头超时，统一由供应商请求策略与下游取消控制；CommandCode至少300秒、显式不限时及普通供应商配置仍生效。不制造 response.completed，不自动改用其他供应商或重试。
+- 无数据库迁移。真实 CommandCode 对照：原生 previous_response_id 400，重放后200且完整完成；系统消息放开头200、插入调用与结果之间400，修复后200。最终测试、Codex CLI 验收范围与安装器见 HANDOFF。
+
 ## 0.37.1（CommandCode Responses 兼容与推理超时保护）
 
 - CommandCode Provider API 走 Responses 直通时，网关现按该上游的公开兼容约束清洗请求：DeepSeek 思考模式下将强制 `tool_choice`（对象或 `required`）降级为 `auto`，移除其不支持的 `store`，并把 `input` 直接条目的 `developer` 角色改为 `system`。其余模型、工具、reasoning 与内容字段保持透传。

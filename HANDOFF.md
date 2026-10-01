@@ -2,7 +2,17 @@
 
 更新时间：2026-10-01
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.37.1**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.37.2**（版本源：`Directory.Build.props`）
+
+## 当前交付状态（v0.37.2 源码主线）
+
+- 本轮只读 `GET /` 确认生产已是0.37.1，进程路径 `D:\LLM Gateway\LLMGateway\LLMGateway.exe`，不是旧交接中的0.37.0。本轮不运行安装器、不停生产实例、不修改用户配置或历史数据库。
+- 独立随机端口与独立数据目录、使用已存CommandCode加密凭据的真实单变量对照：工具首次返回完整completed；原生previous_response_id续聊400，完整历史200。接入历史重放后发现本轮instructions被插在function_call与结果之间，同样400；仅移至开头便200。丢弃reasoning或调用条目id的对照均200，未以这些猜测为依据删字段。
+- `ResponsesEndpoint` 对精确CommandCode主机的Responses路由开启既有无状态重放，保留缓存限额/TTL/凭据分区/跨路由隔离；`CommandCodeResponsesRequestNormalizer` 仅在有function_call_output时稳定前置直接system消息（developer沿用旧转换），其余项和正文不变。最终真实首次调用、previous_response_id工具续聊和完整历史续聊全部HTTP200、收到response.completed。
+- `ResponsesProxy` 之前仍有独立120秒响应头期限，与CommandCode至少300秒及显式不限时冲突；现设InfiniteTimeSpan，由端点供应商CTS统一控制。普通供应商1秒超时仍504，不限时仅由客户端取消产生499，新增端点回归覆盖。
+- 实际Codex CLI 0.159.2经最终隔离网关、CommandCode DeepSeek-V4.1-Flash max两轮完成，exit0/turn.completed、无重连/invalid_request，工具调用及拒绝结果回传均成功。只读Get-Location被CLI自身执行策略拒绝，不能声称shell命令执行成功。首次旧形状复验出现重连/502，最终验收不代表消除任意网络或上游故障。未改真实Codex配置。
+- 无数据库迁移。最终定向 **60/60**、全量正常本机权限 **807/807**，TRX `tmp/commandcode-validation/tests/commandcode-targeted-final.trx`、`commandcode-full-local.trx`。受限环境805项时仅既有OAuth回环监听权限用例失败，提升权限后的最终全量无失败；保留既有CodexCompactionTests三条CS8602警告。研究与命令/证据见 `docs/research/commandcode-responses-followup-2026-10-01.md`。
+- 正式Release、自包含发布、XBF/PRI/运行时与版本门禁通过，保留既有MainPage WMC1506警告。安装器 `artifacts/LLMGateway-Setup-0.37.2.exe`，FileVersion `0.37.2.0`，81,252,077字节，SHA-256 `1D974BE0E67E2DE477B6500F38F14E9C7257A8A04E734F560CB70BC2A5B9C98F`；仅编译、未运行或安装。最终GET确认生产仍0.37.1。只做本地提交、不push、不清理旧安装器；安装后用新Codex会话复测，旧previous_response_id缓存不会跨网关进程保留。
 
 ## 当前交付状态（v0.37.1 源码主线）
 

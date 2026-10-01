@@ -74,10 +74,47 @@ public sealed class CommandCodeResponsesRequestNormalizerTests
     [Theory]
     [InlineData("https://api.commandcode.ai/provider/v1", true)]
     [InlineData("https://example.test/provider/v1", false)]
+    [InlineData("https://api.commandcode.ai.attacker.test/provider/v1", false)]
+    [InlineData("https://example.test/api.commandcode.ai", false)]
     public void AppliesTo_matches_only_the_commandcode_host(string baseUrl, bool expected)
     {
         var provider = new Provider("p", "Provider", baseUrl);
 
         Assert.Equal(expected, CommandCodeResponsesRequestNormalizer.AppliesTo(provider));
+    }
+
+    [Fact]
+    public void Normalize_keeps_instructions_before_tool_call_result_pairs_without_dropping_content()
+    {
+        const string json = """
+            {"model":"m","input":[
+              {"type":"message","role":"system","content":"initial rules"},
+              {"type":"message","role":"user","content":"question"},
+              {"type":"function_call","call_id":"call_1","name":"echo","arguments":"{}"},
+              {"type":"message","role":"developer","content":[{"type":"input_text","text":"current rules"}]},
+              {"type":"function_call_output","call_id":"call_1","output":"result"}
+            ]}
+            """;
+
+        using var document = JsonDocument.Parse(CommandCodeResponsesRequestNormalizer.Normalize(json));
+        var input = document.RootElement.GetProperty("input");
+        Assert.Equal(5, input.GetArrayLength());
+        Assert.Equal("initial rules", input[0].GetProperty("content").GetString());
+        Assert.Equal("system", input[1].GetProperty("role").GetString());
+        Assert.Equal("current rules", input[1].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("question", input[2].GetProperty("content").GetString());
+        Assert.Equal("function_call", input[3].GetProperty("type").GetString());
+        Assert.Equal("call_1", input[3].GetProperty("call_id").GetString());
+        Assert.Equal("result", input[4].GetProperty("output").GetString());
+        Assert.Equal("call_1", input[4].GetProperty("call_id").GetString());
+    }
+
+    [Theory]
+    [InlineData("""{"input":[{"type":"message","role":"user","content":"question"},{"type":"message","role":"system","content":"rules"}]}""")]
+    [InlineData("""{"input":[{"type":"message","role":"system","content":"rules"},{"type":"function_call","call_id":"c"},{"type":"function_call_output","call_id":"c","output":"ok"}]}""")]
+    [InlineData("""{"input":[{"type":true,"role":7},{"type":"function_call_output","call_id":"c","output":"ok"}]}""")]
+    public void Normalize_preserves_already_ordered_or_non_tool_turns(string json)
+    {
+        Assert.Equal(json, CommandCodeResponsesRequestNormalizer.Normalize(json));
     }
 }

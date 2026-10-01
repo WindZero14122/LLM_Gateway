@@ -214,7 +214,9 @@ public static class GatewayHost
                 AllowAutoRedirect = false,
                 UseProxy = false
             });
-        builder.Services.AddHttpClient("ResponsesProxy", static client => client.Timeout = TimeSpan.FromSeconds(120))
+        // ResponsesEndpoint owns the provider deadline, including an explicit
+        // unlimited timeout. A second header timeout would truncate thinking.
+        builder.Services.AddHttpClient("ResponsesProxy", static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
