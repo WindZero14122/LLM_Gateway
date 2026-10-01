@@ -17,6 +17,27 @@ public static class InspirationReviewRequestBuilder
         "image/png", "image/jpeg", "image/webp", "image/gif"
     };
 
+    private static readonly object StrictReviewResponseFormat = new
+    {
+        type = "json_schema",
+        json_schema = new
+        {
+            name = "inspiration_review",
+            strict = true,
+            schema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    review = new { type = "string" },
+                    priority = new { type = "string", @enum = new[] { "P0", "P1", "P2", "P3" } }
+                },
+                required = new[] { "review", "priority" },
+                additionalProperties = false
+            }
+        }
+    };
+
     public static string BuildJson(
         string model,
         string systemPrompt,
@@ -55,7 +76,8 @@ public static class InspirationReviewRequestBuilder
         var json = JsonSerializer.Serialize(new ReviewRequest(
             model,
             false,
-            [new ReviewMessage("system", trustedSystemPrompt), new ReviewMessage("user", userContent)]));
+            [new ReviewMessage("system", trustedSystemPrompt), new ReviewMessage("user", userContent)],
+            StrictReviewResponseFormat));
         if (Encoding.UTF8.GetByteCount(json) > MaximumRequestBytes)
             throw new InvalidDataException("评审请求超过网关 20 MiB 请求体限制；请移除部分附图后重试。");
 
@@ -84,7 +106,8 @@ public static class InspirationReviewRequestBuilder
     private sealed record ReviewRequest(
         [property: JsonPropertyName("model")] string Model,
         [property: JsonPropertyName("stream")] bool Stream,
-        [property: JsonPropertyName("messages")] IReadOnlyList<ReviewMessage> Messages);
+        [property: JsonPropertyName("messages")] IReadOnlyList<ReviewMessage> Messages,
+        [property: JsonPropertyName("response_format")] object ResponseFormat);
 
     private sealed record ReviewMessage(
         [property: JsonPropertyName("role")] string Role,

@@ -37,7 +37,7 @@
                     <Grid Grid.Row="0" Grid.Column="1" Width="64" Height="64" VerticalAlignment="Top"
                           Visibility="{x:Bind AttachmentPreviewVisibility, Mode=OneWay}"
                           Tag="{x:Bind Item, Mode=OneWay}" IsTapEnabled="True"
-                          Tapped="AttachmentPreview_Tapped">
+                          Loaded="AttachmentPreview_Loaded">
                         <Border CornerRadius="7" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                             <Image Source="{x:Bind ThumbnailSource, Mode=OneWay}" Stretch="UniformToFill" />
@@ -258,5 +258,12 @@
                 </Grid>
             </Border>
         </Grid>
+        <Border x:Name="ImageCopiedToast" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Margin="12" Padding="14,9" CornerRadius="8"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                Visibility="Collapsed" IsHitTestVisible="False">
+            <TextBlock x:Name="ImageCopiedToastText" Text="图片已复制到剪贴板。" />
+        </Border>
     </Grid>
 </Page>

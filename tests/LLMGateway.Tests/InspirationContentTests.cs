@@ -57,6 +57,58 @@ public sealed class InspirationContentTests
     }
 
     [Fact]
+    public void Strict_review_parser_accepts_required_priority_and_markdown_with_fenced_html_example()
+    {
+        const string answer = """{"review":"## 可行性\n可行。\n## 实施注意\n先验证。\n## 优化提示词\n```html\n<div>示例</div>\n```\n```markdown\n## 可行性\n示例标题不得参与结构校验。\n```","priority":"P2"}""";
+
+        var parsed = InspirationReviewAnswerParser.ParseStrict(answer);
+
+        Assert.True(parsed.IsValid, parsed.Error);
+        Assert.Equal(InspirationPriority.P2, parsed.Answer.Priority);
+        Assert.Contains("## 可行性", parsed.Answer.Text);
+    }
+
+    [Theory]
+    [InlineData("```json\n{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\"P2\"}\n```")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\"}")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":null}")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\"0\"}")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\" P0 \"}")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\"P9\"}")]
+    [InlineData("{\"review\":\"可行性：a；实施注意：b；优化提示词：c\",\"priority\":\"P2\"}")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\n<div>c</div>\",\"priority\":\"P2\"}")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\n[b]c[/b]\",\"priority\":\"P2\"}")]
+    [InlineData("{\"review\":\"```markdown\\n## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\\n```\",\"priority\":\"P2\"}")]
+    public void Strict_review_parser_rejects_invalid_json_priority_or_markup(string answer)
+    {
+        var parsed = InspirationReviewAnswerParser.ParseStrict(answer);
+
+        Assert.False(parsed.IsValid);
+        Assert.NotNull(parsed.Error);
+        Assert.Null(parsed.Answer.Priority);
+    }
+
+    [Fact]
+    public void Strict_review_parser_does_not_reject_less_than_comparisons_or_angle_placeholders()
+    {
+        const string answer = """{"review":"## 可行性\na < b 且保留 <项目名> 占位符。\n## 实施注意\nb\n## 优化提示词\nc","priority":"P3"}""";
+
+        var parsed = InspirationReviewAnswerParser.ParseStrict(answer);
+
+        Assert.True(parsed.IsValid, parsed.Error);
+    }
+
+    [Fact]
+    public void Strict_review_parser_allows_html_and_xml_examples_in_markdown_inline_code()
+    {
+        const string answer = """{"review":"## 可行性\n可行，`<div>内容</div>` 是 HTML 示例，`<idea>内容</idea>` 是 XML 示例。\n## 实施注意\n先验证。\n## 优化提示词\n请按需求实现。","priority":"P2"}""";
+
+        var parsed = InspirationReviewAnswerParser.ParseStrict(answer);
+
+        Assert.True(parsed.IsValid, parsed.Error);
+    }
+
+    [Fact]
     public void Clipboard_html_keeps_text_and_all_images_in_one_rich_text_payload()
     {
         var imageBytes = new byte[] { 0, 1, 2, 255 };

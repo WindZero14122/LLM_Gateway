@@ -80,6 +80,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private int _loadVersion;
     private string? _preferredReviewModel;
     private string _currentWorkspaceId = InspirationWorkspace.Local;
+    private ImageCopyToastController? _imageCopyToast;
 
     public event Action<bool>? AlwaysOnTopChanged;
     public event Action<SidebarPageLevel>? PageLevelChanged;
@@ -128,7 +129,10 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     }
 
     private void NotifyPageLevelChanged()
-        => PageLevelChanged?.Invoke(PageLevel);
+    {
+        AttachmentGestureController.CancelPendingForPage();
+        PageLevelChanged?.Invoke(PageLevel);
+    }
 
     public InspirationPage()
     {
@@ -153,6 +157,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         ArchivedItemsListView.ItemsSource = _archivedCards;
         MergeSelectedItemsList.ItemsSource = _mergeCards;
         Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+        _imageCopyToast = new ImageCopyToastController(ImageCopiedToast, ImageCopiedToastText, DispatcherQueue);
         _archivePurgeTimer = DispatcherQueue.CreateTimer();
         _archivePurgeTimer.Interval = ArchivePurgeCheckInterval;
         _archivePurgeTimer.IsRepeating = true;
@@ -315,6 +321,12 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e) => Refresh();
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        AttachmentGestureController.CancelPendingForPage();
+        _imageCopyToast?.Hide();
+    }
 
     private async Task LoadReviewSettingsAsync()
     {
@@ -691,11 +703,17 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         for (var index = 0; index < _pendingCreateImages.Count; index++)
         {
             var tile = new Grid { Width = 88, Height = 68 };
-            tile.Children.Add(new Image
+            var pendingImage = _pendingCreateImages[index];
+            var image = new Image
             {
-                Source = _pendingCreateImages[index].Preview,
+                Source = pendingImage.Preview,
                 Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill
-            });
+            };
+            AttachImageGesture(image, new AttachmentGestureTarget(
+                "尚未保存的灵感图片" + pendingImage.Extension,
+                null,
+                pendingImage.Bytes));
+            tile.Children.Add(image);
             var removeButton = new Button
             {
                 Content = "×",
@@ -751,6 +769,40 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         var bitmap = new BitmapImage { DecodePixelWidth = decodePixelWidth };
         await bitmap.SetSourceAsync(stream);
         return bitmap;
+    }
+
+    private AttachmentGestureTarget CreateGestureTarget(InspirationAttachment attachment)
+        => new(
+            attachment.FileName,
+            _directories?.GetFilePath(attachment.RelativePath),
+            null);
+
+    private void AttachImageGesture(FrameworkElement element, AttachmentGestureTarget target)
+        => AttachImageGesture(element, () => target);
+
+    private void AttachImageGesture(FrameworkElement element, Func<AttachmentGestureTarget> getTarget)
+    {
+        _ = AttachmentGestureController.Attach(
+            element,
+            DispatcherQueue,
+            () =>
+            {
+                var target = getTarget();
+                return AttachmentImageActions.PreviewAsync(XamlRoot, target.FileName, target.FilePath, target.ImageBytes);
+            },
+            async () =>
+            {
+                var target = getTarget();
+                await AttachmentImageActions.CopyAsync(target.FileName, target.FilePath, target.ImageBytes);
+                _imageCopyToast?.ShowSuccess();
+            },
+            exception =>
+            {
+                var message = "附图操作失败：" + exception.Message;
+                _imageCopyToast?.ShowFailure(message);
+                if (EditView.Visibility == Visibility.Visible)
+                    EditStatusText.Text = message;
+            });
     }
 
     private async Task LoadCardThumbnailsAsync(IReadOnlyCollection<InspirationCardViewModel> cards)
@@ -1088,30 +1140,19 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         }
     }
 
-    private async void AttachmentPreview_Tapped(object sender, TappedRoutedEventArgs e)
+    private void AttachmentPreview_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement element || element.Tag is not InspirationItem item || _directories is null)
             return;
         var attachment = item.Attachments.FirstOrDefault();
         if (attachment is null) return;
 
-        e.Handled = true;
-        try
+        AttachImageGesture(element, () =>
         {
-            var path = _directories.GetFilePath(attachment.RelativePath);
-            if (!File.Exists(path))
-                throw new FileNotFoundException("找不到这张灵感附图。", attachment.FileName);
-
-            var file = await StorageFile.GetFileFromPathAsync(path);
-            var package = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
-            package.SetBitmap(RandomAccessStreamReference.CreateFromFile(file));
-            Clipboard.SetContent(package);
-            Clipboard.Flush();
-        }
-        catch (Exception exception)
-        {
-            ShowStatus("复制附图失败：" + exception.Message, InfoBarSeverity.Warning);
-        }
+            var currentAttachment = (element.Tag as InspirationItem)?.Attachments.FirstOrDefault()
+                ?? throw new InvalidOperationException("当前灵感没有可查看的附图。");
+            return CreateGestureTarget(currentAttachment);
+        });
     }
 
     private async void CopyButton_Click(object sender, RoutedEventArgs e)
@@ -1149,6 +1190,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 package.SetData(StandardDataFormats.Rtf, InspirationClipboardRtf.CreateDocument(content, clipboardImages));
             Clipboard.SetContent(package);
             Clipboard.Flush();
+            _imageCopyToast?.ShowSuccess("灵感已复制到剪贴板。");
         }
         catch (Exception exception)
         {
@@ -1393,7 +1435,10 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             }
 
             var answer = ReadChatAnswer(responseBody);
-            var reviewAnswer = InspirationReviewAnswerParser.Parse(answer);
+            var validation = InspirationReviewAnswerParser.ParseStrict(answer);
+            if (!validation.IsValid)
+                throw new InvalidDataException("评审输出格式不符合要求：" + validation.Error);
+            var reviewAnswer = validation.Answer;
             var reviewText = reviewAnswer.Text;
             var suggestedPriority = reviewAnswer.Priority;
             if (string.IsNullOrWhiteSpace(reviewText))
@@ -1438,18 +1483,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 return;
             }
 
-            var completionMessage = suggestedPriority is { } appliedPriority
-                ? $"AI 评审已完成，并已将优先级设置为 {appliedPriority}。"
-                : "AI 评审已完成；模型未给出明确优先级，因此保留了当前设置。";
-            if (reviewImages.Count > 0)
-                completionMessage += $"已提交 {reviewImages.Count} 张当前灵感附图。";
-            if (projectContext is { IncludedRelativePaths.Count: > 0 })
-                completionMessage += "参考文件：" + string.Join("、", projectContext.IncludedRelativePaths);
-            if (!string.IsNullOrWhiteSpace(projectContext?.Warning))
-                completionMessage += "项目资料提示：" + projectContext.Warning;
-            ShowStatus(completionMessage, string.IsNullOrWhiteSpace(projectContext?.Warning)
-                ? InfoBarSeverity.Success
-                : InfoBarSeverity.Warning);
+            if (_editingId == id && _currentWorkspaceId == workspaceId)
+                EditStatusText.Text = string.Empty;
         }
         catch (Exception exception)
         {
@@ -1716,12 +1751,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             var image = new Image
             {
                 Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill,
-                IsTapEnabled = true,
-                Tag = attachment.Id
+                IsTapEnabled = true
             };
-            AutomationProperties.SetName(image, $"点击复制附图：{attachment.FileName}");
-            ToolTipService.SetToolTip(image, "点击复制图片");
-            image.Tapped += EditAttachmentPreview_Tapped;
+            AutomationProperties.SetName(image, $"单击查看、双击复制附图：{attachment.FileName}");
+            ToolTipService.SetToolTip(image, "单击查看，双击复制图片");
+            AttachImageGesture(image, CreateGestureTarget(attachment));
             try
             {
                 var file = await StorageFile.GetFileFromPathAsync(_directories.GetFilePath(attachment.RelativePath));
@@ -1758,35 +1792,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 70, 74, 80)),
                 Child = tile
             });
-        }
-    }
-
-    private async void EditAttachmentPreview_Tapped(object sender, TappedRoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement element || element.Tag is not string attachmentId ||
-            _editingItem is not { } item || _directories is null)
-            return;
-
-        e.Handled = true;
-        var attachment = item.Attachments.FirstOrDefault(candidate => candidate.Id == attachmentId);
-        if (attachment is null) return;
-
-        try
-        {
-            var path = _directories.GetFilePath(attachment.RelativePath);
-            if (!File.Exists(path))
-                throw new FileNotFoundException("找不到这张灵感附图。", attachment.FileName);
-
-            var file = await StorageFile.GetFileFromPathAsync(path);
-            var package = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
-            package.SetBitmap(RandomAccessStreamReference.CreateFromFile(file));
-            Clipboard.SetContent(package);
-            Clipboard.Flush();
-            EditStatusText.Text = "图片已复制到剪贴板。";
-        }
-        catch (Exception exception)
-        {
-            EditStatusText.Text = "复制图片失败：" + exception.Message;
         }
     }
 
@@ -2152,6 +2157,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         string MediaType,
         string Extension,
         BitmapImage Preview);
+
+    private sealed record AttachmentGestureTarget(
+        string FileName,
+        string? FilePath,
+        byte[]? ImageBytes);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern short GetKeyState(int virtualKey);
