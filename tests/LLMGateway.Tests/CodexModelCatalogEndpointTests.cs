@@ -71,6 +71,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             new[]
             {
                 CodexModelIdAlias.ToSlug("Friendly/Public ID"),
+                "auto-race",
                 CodexModelIdAlias.ToSlug("Enabled Provider/Friendly name"),
                 CodexModelIdAlias.ToSlug("Implicit Provider/Implicit Display"),
                 "gpt-6-luna"
@@ -92,7 +93,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(128_000, declared.GetProperty("context_window").GetInt32());
         Assert.Equal(128_000, declared.GetProperty("max_context_window").GetInt32());
 
-        var implicitModel = models[2];
+        var implicitModel = models[3];
         Assert.Equal(new[] { "low", "high", "max" }, implicitModel.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));
         Assert.Null(implicitModel.GetProperty("default_reasoning_level").GetString());
@@ -102,7 +103,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(new[] { "text" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
 
-        var oauthModel = models[3];
+        var oauthModel = models[4];
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("slug").GetString());
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("display_name").GetString());
         Assert.Equal(new[] { "low", "high", "max" }, oauthModel.GetProperty("supported_reasoning_levels").EnumerateArray()
@@ -195,7 +196,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Catalog_slugs_are_the_exact_direct_ids_accepted_by_responses_and_race_is_not_advertised()
+    public async Task Catalog_slugs_resolve_to_direct_and_race_routes_accepted_by_responses()
     {
         SetCatalog();
 
@@ -207,7 +208,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             .Select(static model => model.GetProperty("slug").GetString()!)
             .ToArray();
 
-        Assert.DoesNotContain("auto-race", slugs);
+        Assert.Contains("auto-race", slugs);
         Assert.All(slugs, slug => Assert.NotNull(_catalog.FindEnabledByPublicModelId(slug)));
 
         foreach (var slug in slugs)
@@ -263,6 +264,41 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(new[] { "text", "image" }, declared.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
         Assert.Equal("shell_command", declared.GetProperty("shell_type").GetString());
+    }
+
+    [Fact]
+    public async Task Race_catalog_uses_shared_capabilities_and_smallest_member_context()
+    {
+        var provider = new Provider("pool-provider", "Pool Provider", "http://127.0.0.1:1/v1");
+        var primary = new ProviderModel("primary", provider.Id, "fast", CapabilityProfile.FromStates(
+            new Dictionary<Capability, CapabilityState>
+            {
+                [Capability.TextGeneration] = CapabilityState.Supported,
+                [Capability.Vision] = CapabilityState.Supported,
+                [Capability.ToolCalling] = CapabilityState.Supported,
+                [Capability.Reasoning] = CapabilityState.Supported
+            }), reasoningEfforts: [ReasoningEffort.Low, ReasoningEffort.High], contextWindowTokens: 256_000);
+        var fallback = new ProviderModel("fallback", provider.Id, "stable", CapabilityProfile.FromStates(
+            new Dictionary<Capability, CapabilityState>
+            {
+                [Capability.TextGeneration] = CapabilityState.Supported,
+                [Capability.Vision] = CapabilityState.Unsupported,
+                [Capability.ToolCalling] = CapabilityState.Unsupported,
+                [Capability.Reasoning] = CapabilityState.Supported
+            }), reasoningEfforts: [ReasoningEffort.High], contextWindowTokens: 128_000);
+        _catalog.ReplaceAll([provider], [primary, fallback],
+            [ExposedModel.Race("mixed-pool", "Mixed pool", new RaceModelConfig(
+                [new RaceModelMember(primary.Id), new RaceModelMember(fallback.Id, stage: RaceMemberStage.Fallback)]))]);
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var pool = json.RootElement.GetProperty("models").EnumerateArray()
+            .Single(model => model.GetProperty("slug").GetString() == "mixed-pool");
+        Assert.Equal(128_000, pool.GetProperty("context_window").GetInt32());
+        Assert.Equal("disabled", pool.GetProperty("shell_type").GetString());
+        Assert.Equal(new[] { "text" }, pool.GetProperty("input_modalities").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal(new[] { "high" }, pool.GetProperty("supported_reasoning_levels").EnumerateArray()
+            .Select(item => item.GetProperty("effort").GetString()));
     }
 
     private void SetCatalog()

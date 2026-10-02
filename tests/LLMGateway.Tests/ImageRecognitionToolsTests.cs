@@ -11,6 +11,7 @@ using LLMGateway.Server.Mcp;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Search;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LLMGateway.Tests;
@@ -193,7 +194,8 @@ public sealed class ImageRecognitionToolsTests
                 fixture.Catalog,
                 fixture.UpstreamClient,
                 fixture.Ledger,
-                new StubHttpClientFactory());
+                new StubHttpClientFactory(),
+                new InternalModelExecutionService(fixture.Catalog, new ServiceCollection().BuildServiceProvider()));
             return fixture;
         }
 

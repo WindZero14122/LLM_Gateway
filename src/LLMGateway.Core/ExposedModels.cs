@@ -23,6 +23,18 @@ public sealed record DirectModelMapping
     }
 }
 
+public enum RaceMemberStage
+{
+    Competition = 0,
+    Fallback = 1,
+}
+
+public enum RaceFallbackMode
+{
+    Serial = 0,
+    Race = 1,
+}
+
 /// <summary>An ordered candidate in a race model configuration.</summary>
 public sealed record RaceModelMember
 {
@@ -36,16 +48,21 @@ public sealed record RaceModelMember
 
     public bool IsEnabled { get; }
 
+    public RaceMemberStage Stage { get; }
+
     public RaceModelMember(
         string providerModelId,
         int priority = 0,
         bool isEnabled = true,
-        string? name = null)
+        string? name = null,
+        RaceMemberStage stage = RaceMemberStage.Competition)
     {
         ProviderModelId = DomainGuard.Required(providerModelId, nameof(providerModelId));
         Priority = priority;
         Name = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
         IsEnabled = isEnabled;
+        if (!Enum.IsDefined(stage)) throw new ArgumentOutOfRangeException(nameof(stage));
+        Stage = stage;
     }
 
     public string ResolveModelId(ProviderModel providerModel)
@@ -58,17 +75,35 @@ public sealed record RaceModelMember
 /// <summary>Ordered race configuration. Members are kept in explicit priority order.</summary>
 public sealed record RaceModelConfig
 {
+    public const int MaximumFirstOutputTimeoutSeconds = 86_400;
+
     public IReadOnlyList<RaceModelMember> Members { get; }
 
     public IReadOnlyList<RaceModelMember> Candidates => Members;
 
     public IReadOnlyList<RaceModelMember> RaceMembers => Members;
 
+    public IReadOnlyList<RaceModelMember> CompetitionMembers { get; }
+
+    public IReadOnlyList<RaceModelMember> FallbackMembers { get; }
+
     public bool AllowUnknownCapabilities { get; }
+
+    public RaceFallbackMode FallbackMode { get; }
+
+    public bool EnableInternalReuse { get; }
+
+    public int CompetitionFirstOutputTimeoutSeconds { get; }
+
+    public int FallbackFirstOutputTimeoutSeconds { get; }
 
     public RaceModelConfig(
         IEnumerable<RaceModelMember> members,
-        bool allowUnknownCapabilities = false)
+        bool allowUnknownCapabilities = false,
+        RaceFallbackMode fallbackMode = RaceFallbackMode.Serial,
+        bool enableInternalReuse = false,
+        int competitionFirstOutputTimeoutSeconds = 30,
+        int fallbackFirstOutputTimeoutSeconds = 30)
     {
         ArgumentNullException.ThrowIfNull(members);
         var copied = members.ToArray();
@@ -77,22 +112,35 @@ public sealed record RaceModelConfig
             throw new ArgumentException("Race members cannot contain null values.", nameof(members));
         }
 
+        if (!Enum.IsDefined(fallbackMode)) throw new ArgumentOutOfRangeException(nameof(fallbackMode));
+        if (copied.Select(static member => member.ProviderModelId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != copied.Length)
+            throw new ArgumentException("Race members cannot repeat a provider model.", nameof(members));
+        if (competitionFirstOutputTimeoutSeconds is <= 0 or > MaximumFirstOutputTimeoutSeconds)
+            throw new ArgumentOutOfRangeException(nameof(competitionFirstOutputTimeoutSeconds));
+        if (fallbackFirstOutputTimeoutSeconds is <= 0 or > MaximumFirstOutputTimeoutSeconds)
+            throw new ArgumentOutOfRangeException(nameof(fallbackFirstOutputTimeoutSeconds));
+
         Members = Array.AsReadOnly(copied
             .OrderBy(static member => member.Priority)
             .ToArray());
         AllowUnknownCapabilities = allowUnknownCapabilities;
+        FallbackMode = fallbackMode;
+        EnableInternalReuse = enableInternalReuse;
+        CompetitionFirstOutputTimeoutSeconds = competitionFirstOutputTimeoutSeconds;
+        FallbackFirstOutputTimeoutSeconds = fallbackFirstOutputTimeoutSeconds;
+        CompetitionMembers = Array.AsReadOnly(Members.Where(static member => member.Stage == RaceMemberStage.Competition).ToArray());
+        FallbackMembers = Array.AsReadOnly(Members.Where(static member => member.Stage == RaceMemberStage.Fallback).ToArray());
     }
 
     public RaceModelConfig(params RaceModelMember[] members)
         : this((IEnumerable<RaceModelMember>)members)
     {
     }
+
 }
 
 /// <summary>
 /// A public model. Exactly one of DirectMapping and RaceConfig is set according
-/// to Kind; routing never silently changes that choice.
-/// </summary>
 /// to Kind; routing never silently changes that choice.
 /// </summary>
 public record ExposedModel

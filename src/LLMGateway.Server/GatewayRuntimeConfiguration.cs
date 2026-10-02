@@ -114,9 +114,12 @@ public sealed class GatewayRuntimeConfiguration(
                     .Select(member => new RaceModelMember(
                         member.ProviderModelId,
                         member.Priority,
-                        member.IsEnabled))
+                        member.IsEnabled,
+                        stage: member.Stage))
                     .ToArray();
-                poolConfigs[pool.Id] = new RaceModelConfig(members, pool.AllowUnknownCapabilities);
+                poolConfigs[pool.Id] = new RaceModelConfig(members, pool.AllowUnknownCapabilities,
+                    pool.FallbackMode, pool.EnableInternalReuse, pool.CompetitionFirstOutputTimeoutSeconds,
+                    pool.FallbackFirstOutputTimeoutSeconds);
             }
             catch (Exception exception) when (exception is ArgumentException)
             {

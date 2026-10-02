@@ -1,0 +1,179 @@
+using LLMGateway.Core;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using Microsoft.Data.Sqlite;
+
+namespace LLMGateway.Tests;
+
+public sealed class RacePoolPersistenceTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "RacePoolPersistenceTests", Guid.NewGuid().ToString("N"));
+    private readonly LocalAppDataDirectoryProvider _directories;
+    private readonly SqliteGatewayConfigurationRepository _repository;
+
+    public RacePoolPersistenceTests()
+    {
+        _directories = new LocalAppDataDirectoryProvider("GatewayData", _root);
+        _repository = new SqliteGatewayConfigurationRepository(_directories);
+    }
+
+    [Fact]
+    public async Task Save_race_pool_atomically_persists_mapping_stages_and_pool_options()
+    {
+        await SeedAsync();
+        var pool = CreatePool();
+        var exposed = new StoredExposedModel("exposed", "fast-pool", "Fast Pool", "Race", null, null, true, 4, "pool");
+
+        await _repository.SaveRacePoolAsync(pool, exposed);
+        var loaded = await new SqliteGatewayConfigurationRepository(_directories).LoadAsync();
+
+        var savedPool = Assert.Single(loaded.RacePools);
+        Assert.Equal(RaceFallbackMode.Race, savedPool.FallbackMode);
+        Assert.True(savedPool.EnableInternalReuse);
+        Assert.Equal(12, savedPool.CompetitionFirstOutputTimeoutSeconds);
+        Assert.Equal(19, savedPool.FallbackFirstOutputTimeoutSeconds);
+        Assert.Equal(RaceMemberStage.Fallback, Assert.Single(savedPool.Members, member => member.ProviderModelId == "m2").Stage);
+        Assert.Equal("pool", Assert.Single(loaded.ExposedModels).RacePoolId);
+    }
+
+    [Fact]
+    public async Task Invalid_member_reference_fails_without_saving_either_pool_or_mapping()
+    {
+        await SeedAsync();
+        var invalid = CreatePool() with
+        {
+            Members = [new StoredRacePoolMember("member", "pool", "missing", 0, true)]
+        };
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _repository.SaveRacePoolAsync(
+            invalid, new StoredExposedModel("exposed", "fast-pool", "Fast Pool", "Race", null, null, true, 0, "pool")));
+
+        var loaded = await _repository.LoadAsync();
+        Assert.Empty(loaded.RacePools);
+        Assert.Empty(loaded.ExposedModels);
+    }
+
+    [Fact]
+    public async Task Public_id_conflicts_with_case_variant_exposed_id_and_existing_natural_model_name()
+    {
+        await SeedAsync();
+        await _repository.UpsertExposedModelAsync(new StoredExposedModel("direct", "already-used", "Direct", "Direct", "m1", null, true, 0));
+        var pool = CreatePool();
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _repository.SaveRacePoolAsync(
+            pool, new StoredExposedModel("exposed", "ALREADY-USED", "Fast Pool", "Race", null, null, true, 1, "pool")));
+        await Assert.ThrowsAsync<ArgumentException>(() => _repository.SaveRacePoolAsync(
+            pool, new StoredExposedModel("exposed", "Provider One/Model One", "Fast Pool", "Race", null, null, true, 1, "pool")));
+    }
+
+    [Fact]
+    public async Task A_pool_cannot_be_mapped_to_two_exposed_models()
+    {
+        await SeedAsync();
+        await _repository.SaveRacePoolAsync(CreatePool(), new StoredExposedModel("first", "first", "First", "Race", null, null, true, 0, "pool"));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _repository.SaveRacePoolAsync(
+            CreatePool(), new StoredExposedModel("second", "second", "Second", "Race", null, null, true, 1, "pool")));
+    }
+
+    [Fact]
+    public async Task Renaming_public_id_migrates_only_matching_inspiration_and_mcp_settings()
+    {
+        await SeedAsync();
+        await _repository.SaveRacePoolAsync(
+            CreatePool(), new StoredExposedModel("exposed", "old-public-id", "Pool", "Race", null, null, true, 0, "pool"));
+        await _repository.SetAppSettingAsync("Inspiration.ReviewModel", "OLD-PUBLIC-ID");
+        await _repository.SetAppSettingAsync("Mcp.VisionModel", "old-public-id");
+        await _repository.SetAppSettingAsync("DetailedRequestLogging", "old-public-id");
+        await _repository.SetAppSettingAsync("Other.Setting", "old-public-id");
+
+        await _repository.SaveRacePoolAsync(
+            CreatePool(), new StoredExposedModel("exposed", "new-public-id", "Pool", "Race", null, null, true, 0, "pool"));
+
+        Assert.Equal("new-public-id", await _repository.GetAppSettingAsync("Inspiration.ReviewModel"));
+        Assert.Equal("new-public-id", await _repository.GetAppSettingAsync("Mcp.VisionModel"));
+        Assert.Equal("old-public-id", await _repository.GetAppSettingAsync("DetailedRequestLogging"));
+        Assert.Equal("old-public-id", await _repository.GetAppSettingAsync("Other.Setting"));
+        Assert.Equal("new-public-id", Assert.Single((await _repository.LoadAsync()).ExposedModels).PublicModelId);
+    }
+
+    [Fact]
+    public async Task Save_cannot_overwrite_an_existing_direct_exposed_model()
+    {
+        await SeedAsync();
+        await _repository.UpsertExposedModelAsync(
+            new StoredExposedModel("existing", "direct-public-id", "Direct", "Direct", "m1", null, true, 0));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _repository.SaveRacePoolAsync(
+            CreatePool(), new StoredExposedModel("existing", "race-public-id", "Race", "Race", null, null, true, 0, "pool")));
+
+        var snapshot = await _repository.LoadAsync();
+        Assert.Empty(snapshot.RacePools);
+        var exposed = Assert.Single(snapshot.ExposedModels);
+        Assert.Equal("Direct", exposed.Kind);
+        Assert.Equal("direct-public-id", exposed.PublicModelId);
+    }
+
+    [Fact]
+    public async Task Save_cannot_reassign_an_existing_race_exposed_model_from_another_pool()
+    {
+        await SeedAsync();
+        var otherPool = CreatePool("other-pool");
+        await _repository.SaveRacePoolAsync(
+            otherPool, new StoredExposedModel("existing", "other-public-id", "Other", "Race", null, null, true, 0, "other-pool"));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _repository.SaveRacePoolAsync(
+            CreatePool(), new StoredExposedModel("existing", "race-public-id", "Race", "Race", null, null, true, 1, "pool")));
+
+        var snapshot = await _repository.LoadAsync();
+        Assert.Single(snapshot.RacePools);
+        var exposed = Assert.Single(snapshot.ExposedModels);
+        Assert.Equal("other-pool", exposed.RacePoolId);
+        Assert.Equal("other-public-id", exposed.PublicModelId);
+    }
+
+    [Fact]
+    public async Task Store_rejects_first_output_timeout_above_one_day()
+    {
+        await SeedAsync();
+        var exposed = new StoredExposedModel("exposed", "fast-pool", "Fast Pool", "Race", null, null, true, 0, "pool");
+        var invalidPools = new[]
+        {
+            CreatePool() with { CompetitionFirstOutputTimeoutSeconds = 86_401 },
+            CreatePool() with { FallbackFirstOutputTimeoutSeconds = 86_401 },
+        };
+
+        foreach (var invalid in invalidPools)
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => _repository.SaveRacePoolAsync(invalid, exposed));
+            await Assert.ThrowsAsync<ArgumentException>(() => _repository.UpsertRacePoolAsync(invalid));
+        }
+
+        var loaded = await _repository.LoadAsync();
+        Assert.Empty(loaded.RacePools);
+    }
+
+    private async Task SeedAsync()
+    {
+        await _repository.InitializeAsync();
+        await _repository.UpsertProviderAsync(new StoredProvider("provider", "Provider One", "https://example.invalid/v1", "dpapi:v1:a2V5", true, 0));
+        await _repository.UpsertProviderModelAsync(new StoredProviderModel("m1", "provider", "one", "Model One", "{}", true, 0));
+        await _repository.UpsertProviderModelAsync(new StoredProviderModel("m2", "provider", "two", "Model Two", "{}", true, 1));
+    }
+
+    private static StoredRacePool CreatePool(string poolId = "pool") => new(
+        poolId, "Pool", true,
+        [
+            new StoredRacePoolMember($"member-1-{poolId}", poolId, "m1", 0, true),
+            new StoredRacePoolMember($"member-2-{poolId}", poolId, "m2", 1, true, RaceMemberStage.Fallback)
+        ],
+        RaceFallbackMode.Race, true, 12, 19);
+
+    public void Dispose()
+    {
+        var connection = new SqliteConnection($"Data Source={Path.GetFullPath(_directories.GetFilePath("gateway.db"))}");
+        SqliteConnection.ClearPool(connection);
+        connection.Dispose();
+        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
+}

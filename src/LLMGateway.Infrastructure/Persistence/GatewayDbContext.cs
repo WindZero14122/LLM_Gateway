@@ -81,6 +81,10 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.HasKey(row => row.Id);
             entity.Property(row => row.Id).HasMaxLength(128);
             entity.Property(row => row.Name).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.FallbackMode).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(row => row.EnableInternalReuse).IsRequired();
+            entity.Property(row => row.CompetitionFirstOutputTimeoutSeconds).IsRequired();
+            entity.Property(row => row.FallbackFirstOutputTimeoutSeconds).IsRequired();
         });
 
         modelBuilder.Entity<RacePoolMemberRow>(entity =>
@@ -90,6 +94,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.Id).HasMaxLength(128);
             entity.Property(row => row.PoolId).HasMaxLength(128).IsRequired();
             entity.Property(row => row.ProviderModelId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.Stage).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.HasIndex(row => row.PoolId);
             entity.HasIndex(row => row.ProviderModelId);
             entity.HasOne<RacePoolRow>().WithMany().HasForeignKey(row => row.PoolId).OnDelete(DeleteBehavior.Cascade);
@@ -137,6 +142,8 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.ProviderModelId).HasMaxLength(128).IsRequired();
             entity.Property(row => row.UpstreamModelId).HasMaxLength(256).IsRequired();
             entity.Property(row => row.Status).HasMaxLength(32).IsRequired();
+            entity.Property(row => row.PoolStage).HasMaxLength(32);
+            entity.Property(row => row.FailureReason).HasMaxLength(64);
             entity.Property(row => row.Currency).HasMaxLength(16);
             entity.Property(row => row.CostSource).HasMaxLength(32);
             entity.HasIndex(row => row.LogicalRequestId);
@@ -342,6 +349,10 @@ public sealed class RacePoolRow
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public bool AllowUnknownCapabilities { get; set; }
+    public RaceFallbackMode FallbackMode { get; set; } = RaceFallbackMode.Serial;
+    public bool EnableInternalReuse { get; set; }
+    public int CompetitionFirstOutputTimeoutSeconds { get; set; } = 30;
+    public int FallbackFirstOutputTimeoutSeconds { get; set; } = 30;
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
 }
@@ -353,6 +364,7 @@ public sealed class RacePoolMemberRow
     public string ProviderModelId { get; set; } = string.Empty;
     public int Priority { get; set; }
     public bool IsEnabled { get; set; } = true;
+    public RaceMemberStage Stage { get; set; } = RaceMemberStage.Competition;
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
 }
@@ -398,6 +410,8 @@ public sealed class UpstreamAttemptRow
     public string ProviderModelId { get; set; } = string.Empty;
     public string UpstreamModelId { get; set; } = string.Empty;
     public string Status { get; set; } = "Succeeded";
+    public string? PoolStage { get; set; }
+    public string? FailureReason { get; set; }
     public int AttemptNumber { get; set; }
     public int StatusCode { get; set; }
     public bool IsWinner { get; set; }

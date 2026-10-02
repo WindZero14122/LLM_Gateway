@@ -42,7 +42,9 @@ public sealed record UsageAttempt(
     long DurationMilliseconds,
     decimal? EstimatedCost = null,
     UsagePriceSnapshot? PriceSnapshot = null,
-    string? CostSource = null);
+    string? CostSource = null,
+    string? PoolStage = null,
+    string? FailureReason = null);
 
 public sealed record UsageRecord(
     string RequestId,

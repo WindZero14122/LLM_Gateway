@@ -20,6 +20,12 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
         using var json = JsonDocument.Parse(completed.Data);
         Assert.Equal("completed", json.RootElement.GetProperty("response").GetProperty("status").GetString());
         Assert.Contains("hello", completed.Data, StringComparison.Ordinal);
+        var response = json.RootElement.GetProperty("response");
+        var content = response.GetProperty("output")[0].GetProperty("content")[0];
+        Assert.Equal("output_text", content.GetProperty("type").GetString());
+        Assert.Equal("hello", content.GetProperty("text").GetString());
+        using var roundTrip = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesToChatCompletions(response.GetRawText(), "public-model"));
+        Assert.Equal("hello", roundTrip.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
     }
 
     [Fact]

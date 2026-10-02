@@ -1,0 +1,821 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure;
+using LLMGateway.Providers;
+using LLMGateway.Providers.Antigravity;
+using LLMGateway.Providers.Codex;
+using LLMGateway.Server;
+using LLMGateway.Server.OAuth;
+using LLMGateway.Server.Testing;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace LLMGateway.Tests;
+
+public sealed class RaceCandidateTransportTests
+{
+    [Theory]
+    [InlineData(UpstreamProtocol.ChatCompletions, "/v1/chat/completions")]
+    [InlineData(UpstreamProtocol.Responses, "/v1/responses")]
+    public async Task Candidate_uses_direct_protocol_and_captures_usage_without_writing_ledger(
+        UpstreamProtocol protocol,
+        string expectedPath)
+    {
+        var fixture = new Fixture(protocol);
+        await using var response = await fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            ChatRequest(),
+            new HeaderDictionary { ["Authorization"] = "Bearer must-not-forward" },
+            "candidate-request",
+            CancellationToken.None);
+
+        var body = await response.Response.Content.ReadAsStringAsync();
+        var request = Assert.Single(fixture.Upstream.Requests);
+        Assert.EndsWith(expectedPath, request.Endpoint.AbsolutePath, StringComparison.Ordinal);
+        Assert.DoesNotContain("must-not-forward", string.Join(";", request.Headers?.Values ?? []), StringComparison.Ordinal);
+        Assert.Equal("provider-model-upstream", System.Text.Json.JsonDocument.Parse(request.RawJson).RootElement.GetProperty("model").GetString());
+        Assert.Equal("pool-public-id", System.Text.Json.JsonDocument.Parse(body).RootElement.GetProperty("model").GetString());
+        Assert.NotNull(response.Usage);
+        Assert.Equal("pool-public-id", response.Usage!.PublicModelId);
+        Assert.Equal(5, response.Usage.Attempts.Single().Tokens.TotalTokens);
+        Assert.Empty(await fixture.Ledger.GetRecentAsync());
+    }
+
+    [Fact]
+    public async Task Candidate_upstream_model_override_changes_target_without_changing_provider_model_identity()
+    {
+        var fixture = new Fixture(UpstreamProtocol.ChatCompletions);
+        await using var response = await fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            ChatRequest(),
+            new HeaderDictionary(),
+            "candidate-override-request",
+            CancellationToken.None,
+            upstreamModelId: "member-upstream-override");
+
+        var request = Assert.Single(fixture.Upstream.Requests);
+        Assert.Equal(
+            "member-upstream-override",
+            JsonDocument.Parse(request.RawJson).RootElement.GetProperty("model").GetString());
+        Assert.NotNull(response.Usage);
+        var attempt = Assert.Single(response.Usage!.Attempts);
+        Assert.Equal(fixture.Model.Id, attempt.ProviderModelId);
+        Assert.Equal("member-upstream-override", attempt.UpstreamModelId);
+        Assert.Empty(await fixture.Ledger.GetRecentAsync());
+    }
+
+    [Fact]
+    public async Task Streaming_candidate_returns_after_first_frame_and_cancels_producer_on_dispose()
+    {
+        var fixture = new Fixture(UpstreamProtocol.ChatCompletions);
+        var stalled = new GatedStream(Encoding.UTF8.GetBytes(
+            "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"model\":\"provider-model-upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"},\"finish_reason\":null}]}\r\n\r\n"));
+        fixture.Upstream.Respond = _ => Response(stalled, "text/event-stream");
+        using var clientCancellation = new CancellationTokenSource();
+
+        var open = fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            ChatRequest(streaming: true),
+            new HeaderDictionary(),
+            "stream-request",
+            clientCancellation.Token);
+        var completed = await Task.WhenAny(open, Task.Delay(TimeSpan.FromSeconds(3)));
+        Assert.Same(open, completed);
+
+        var response = await open;
+        var buffer = new byte[2048];
+        var responseStream = await response.Response.Content.ReadAsStreamAsync();
+        var read = await responseStream.ReadAsync(buffer);
+        Assert.Contains("pool-public-id", Encoding.UTF8.GetString(buffer, 0, read), StringComparison.Ordinal);
+        await response.DisposeAsync();
+        Assert.True(stalled.CancellationObserved);
+        Assert.Empty(await fixture.Ledger.GetRecentAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Large_first_output_opens_reader_before_pipe_backpressure(bool streaming)
+    {
+        var fixture = new Fixture(UpstreamProtocol.ChatCompletions);
+        var text = new string('x', 100_000);
+        if (streaming)
+        {
+            var frames = Concat(
+                Sse(ChatChunk(new JsonObject { ["content"] = text }.ToJsonString())),
+                Concat(
+                    Sse(ChatChunk("{}", finishReason: "stop", usage: true)),
+                    Encoding.UTF8.GetBytes("data: [DONE]\r\n\r\n")));
+            fixture.Upstream.Respond = _ => Response(new MemoryStream(frames), "text/event-stream");
+        }
+        else
+        {
+            var completion = new JsonObject
+            {
+                ["id"] = "large-completion",
+                ["object"] = "chat.completion",
+                ["model"] = "provider-model-upstream",
+                ["choices"] = new JsonArray(new JsonObject
+                {
+                    ["index"] = 0,
+                    ["message"] = new JsonObject { ["role"] = "assistant", ["content"] = text },
+                    ["finish_reason"] = "stop"
+                })
+            };
+            fixture.Upstream.Respond = _ => Response(
+                new MemoryStream(Encoding.UTF8.GetBytes(completion.ToJsonString())),
+                "application/json");
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        var open = fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            ChatRequest(streaming),
+            new HeaderDictionary(),
+            $"large-{streaming}",
+            cancellation.Token);
+        var openWinner = await Task.WhenAny(open, Task.Delay(TimeSpan.FromSeconds(3)));
+        if (!ReferenceEquals(openWinner, open))
+        {
+            cancellation.Cancel();
+            try
+            {
+                await using var lateResponse = await open;
+            }
+            catch
+            {
+            }
+            throw new TimeoutException("Opening the candidate response blocked behind Pipe backpressure.");
+        }
+
+        await using var response = await open;
+        var body = await response.Response.Content.ReadAsStringAsync();
+        if (streaming)
+        {
+            Assert.Contains(text, body, StringComparison.Ordinal);
+        }
+        else
+        {
+            using var document = JsonDocument.Parse(body);
+            Assert.Equal(
+                text,
+                document.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Streaming_candidate_propagates_eof_without_terminal_event()
+    {
+        var fixture = new Fixture(UpstreamProtocol.ChatCompletions);
+        var payload = Encoding.UTF8.GetBytes(
+            "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"model\":\"provider-model-upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\r\n\r\n");
+        fixture.Upstream.Respond = _ => Response(new GatedStream(payload, endAfterFirstRead: true), "text/event-stream");
+
+        var response = await fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            ChatRequest(streaming: true),
+            new HeaderDictionary(),
+            "truncated-request",
+            CancellationToken.None);
+
+        var stream = await response.Response.Content.ReadAsStreamAsync();
+        var buffer = new byte[4096];
+        var error = await Assert.ThrowsAnyAsync<IOException>(async () =>
+        {
+            while (await stream.ReadAsync(buffer) != 0) { }
+        });
+        Assert.Contains("terminal event", error.Message, StringComparison.OrdinalIgnoreCase);
+        await Assert.ThrowsAnyAsync<IOException>(() => response.DisposeAsync().AsTask());
+        Assert.Empty(await fixture.Ledger.GetRecentAsync());
+    }
+
+    [Fact]
+    public async Task Streaming_http_429_keeps_status_and_error_body_and_captures_failure()
+    {
+        var fixture = new Fixture(UpstreamProtocol.ChatCompletions);
+        fixture.Upstream.Respond = _ => Response(
+            new MemoryStream(Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"rate limited\",\"type\":\"rate_limit_error\"}}")),
+            "application/json",
+            HttpStatusCode.TooManyRequests);
+
+        await using var response = await fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            ChatRequest(streaming: true),
+            new HeaderDictionary(),
+            "rate-limit-request",
+            CancellationToken.None);
+
+        var body = await response.Response.Content.ReadAsStringAsync();
+        Assert.Equal((int)HttpStatusCode.TooManyRequests, response.Response.StatusCode);
+        Assert.Contains("rate limited", body, StringComparison.Ordinal);
+        Assert.Equal(LogicalRequestStatus.Failed, response.Usage!.FinalStatus);
+        Assert.Equal((int)HttpStatusCode.TooManyRequests, response.Usage.FinalStatusCode);
+        Assert.Empty(await fixture.Ledger.GetRecentAsync());
+    }
+
+    [Fact]
+    public async Task Nonstreaming_pool_uses_first_token_for_winner_then_collects_text_and_tool_calls_past_one_second()
+    {
+        var fastModel = CandidateModel("fast-model", "fast-provider");
+        var slowModel = CandidateModel("slow-model", "slow-provider");
+        var harness = new RaceHarness(
+            [
+                (new Provider("fast-provider", "Fast", "https://fast.example/v1", testConcurrency: 1), fastModel, RaceMemberStage.Competition, 0),
+                (new Provider("slow-provider", "Slow", "https://slow.example/v1", testConcurrency: 1), slowModel, RaceMemberStage.Competition, 1)
+            ],
+            competitionTimeoutSeconds: 1);
+        var firstFastChunk = ChatChunk("{\"content\":\"Hello \"}");
+        var fastStream = new SegmentedStream(
+            [
+                (Sse(firstFastChunk), TimeSpan.FromMilliseconds(25)),
+                (Sse(ChatChunk("{\"content\":\"world\"}")), TimeSpan.FromMilliseconds(1_250)),
+                (Sse(ChatChunk("""{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":"}}]}""")), TimeSpan.Zero),
+                (Sse(ChatChunk("""{"tool_calls":[{"index":0,"function":{"arguments":"\"value\"}"}}]}""")), TimeSpan.Zero),
+                (Concat(Sse(ChatChunk("{}", finishReason: "tool_calls", usage: true)), Encoding.UTF8.GetBytes("data: [DONE]\r\n\r\n")), TimeSpan.Zero)
+            ]);
+        harness.Upstream.Respond = (request, _) => Task.FromResult(
+            ModelId(request) == fastModel.ModelId
+                ? Response(fastStream, "text/event-stream")
+                : Response(new SegmentedStream(
+                    [
+                        (Sse(ChatChunk("{\"content\":\"slower\"}")), TimeSpan.FromMilliseconds(200)),
+                        (Concat(Sse(ChatChunk("{}", finishReason: "stop")), Encoding.UTF8.GetBytes("data: [DONE]\r\n\r\n")), TimeSpan.Zero)
+                    ]), "text/event-stream"));
+
+        var context = NewContext();
+        var stopwatch = Stopwatch.StartNew();
+        await harness.Service.ForwardAsync(
+            context,
+            harness.Race,
+            ChatRequestWithTools("race", streaming: false),
+            new CapabilityRequirements());
+        stopwatch.Stop();
+
+        Assert.True(stopwatch.Elapsed >= TimeSpan.FromSeconds(1), $"Full response returned too early: {stopwatch.Elapsed}.");
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.All(harness.Upstream.Requests, request => Assert.True(JsonDocument.Parse(request.RawJson).RootElement.GetProperty("stream").GetBoolean()));
+        var body = await ReadBodyAsync(context);
+        using var response = System.Text.Json.JsonDocument.Parse(body);
+        var choice = response.RootElement.GetProperty("choices")[0];
+        Assert.Equal("Hello world", choice.GetProperty("message").GetProperty("content").GetString());
+        var toolCall = choice.GetProperty("message").GetProperty("tool_calls")[0];
+        Assert.Equal("lookup", toolCall.GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("{\"q\":\"value\"}", toolCall.GetProperty("function").GetProperty("arguments").GetString());
+        var record = Assert.Single(await harness.Ledger.GetRecentAsync());
+        Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
+        Assert.Equal("fast-model", Assert.Single(record.Attempts, attempt => attempt.IsWinner).ProviderModelId);
+        Assert.True(Assert.Single(record.Attempts, attempt => attempt.IsWinner).TimeToFirstMeaningfulOutputMilliseconds < 1_000);
+    }
+
+    [Fact]
+    public async Task Nonstreaming_primary_disconnect_after_first_token_uses_fallback_and_one_logical_record()
+    {
+        var primary = CandidateModel("primary-model", "shared-provider");
+        var fallback = CandidateModel("fallback-model", "shared-provider");
+        var firstPoolChunkRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var harness = new RaceHarness(
+            [
+                (new Provider("shared-provider", "Shared", "https://shared.example/v1", testConcurrency: 1), primary, RaceMemberStage.Competition, 0),
+                (new Provider("shared-provider", "Shared", "https://shared.example/v1", testConcurrency: 1), fallback, RaceMemberStage.Fallback, 1)
+            ],
+            competitionTimeoutSeconds: 1,
+            fallbackTimeoutSeconds: 1,
+            firstPoolChunkRead: firstPoolChunkRead);
+        var truncated = new SegmentedStream(
+            [(Sse(ChatChunk("{\"content\":\"partial\"}")), TimeSpan.Zero)],
+            throwAtEnd: true,
+            throwGate: firstPoolChunkRead);
+        harness.Upstream.Respond = (request, _) => Task.FromResult(ModelId(request) == primary.ModelId
+            ? Response(truncated, "text/event-stream")
+            : Response(new SegmentedStream(
+                [
+                    (Sse(ChatChunk("{\"content\":\"fallback answer\"}")), TimeSpan.Zero),
+                    (Concat(Sse(ChatChunk("{}", finishReason: "stop", usage: true)), Encoding.UTF8.GetBytes("data: [DONE]\r\n\r\n")), TimeSpan.Zero)
+                ]), "text/event-stream"));
+
+        var context = NewContext();
+        await harness.Service.ForwardAsync(context, harness.Race, ChatRequestWithTools("race", streaming: false), new CapabilityRequirements());
+
+        Assert.True(firstPoolChunkRead.Task.IsCompletedSuccessfully, "The pool must consume the primary's first output before the synthetic disconnect.");
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        using var response = System.Text.Json.JsonDocument.Parse(await ReadBodyAsync(context));
+        Assert.Equal("fallback answer", response.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
+        Assert.Contains(harness.Upstream.Requests, request => ModelId(request) == primary.ModelId);
+        Assert.Contains(harness.Upstream.Requests, request => ModelId(request) == fallback.ModelId);
+        var record = Assert.Single(await harness.Ledger.GetRecentAsync());
+        Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
+        Assert.Contains(record.Attempts, attempt => attempt.ProviderModelId == "primary-model" && attempt.FailureReason == "incomplete_response");
+        Assert.Contains(record.Attempts, attempt => attempt.ProviderModelId == "fallback-model" && attempt.IsWinner);
+    }
+
+    [Fact]
+    public async Task Responses_protocol_pool_member_converts_text_and_tool_calls_for_chat_client()
+    {
+        var model = CandidateModel("responses-model", "responses-provider");
+        var harness = new RaceHarness(
+            [(
+                new Provider("responses-provider", "Responses", "https://responses.example/v1", protocol: UpstreamProtocol.Responses),
+                model,
+                RaceMemberStage.Competition,
+                0
+            )],
+            competitionTimeoutSeconds: 1);
+        harness.Upstream.Respond = (_, _) => Task.FromResult(Response(new SegmentedStream(
+            [
+                (ResponsesEvent("response.output_text.delta", new JsonObject { ["delta"] = "hello" }), TimeSpan.Zero),
+                (ResponsesEvent("response.output_item.added", new JsonObject
+                {
+                    ["output_index"] = 1,
+                    ["item"] = new JsonObject
+                    {
+                        ["id"] = "item-1",
+                        ["type"] = "function_call",
+                        ["call_id"] = "call-1",
+                        ["name"] = "lookup",
+                        ["arguments"] = ""
+                    }
+                }), TimeSpan.Zero),
+                (ResponsesEvent("response.function_call_arguments.delta", new JsonObject
+                {
+                    ["item_id"] = "item-1",
+                    ["output_index"] = 1,
+                    ["delta"] = "{\"q\":\"ok\"}"
+                }), TimeSpan.Zero),
+                (ResponsesEvent("response.completed", new JsonObject
+                {
+                    ["response"] = new JsonObject
+                    {
+                        ["id"] = "resp-1",
+                        ["status"] = "completed",
+                        ["output"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["type"] = "message",
+                                ["role"] = "assistant",
+                                ["content"] = new JsonArray(new JsonObject { ["type"] = "output_text", ["text"] = "hello" })
+                            },
+                            new JsonObject
+                            {
+                                ["type"] = "function_call",
+                                ["id"] = "item-1",
+                                ["call_id"] = "call-1",
+                                ["name"] = "lookup",
+                                ["arguments"] = "{\"q\":\"ok\"}"
+                            }
+                        },
+                        ["usage"] = new JsonObject { ["input_tokens"] = 2, ["output_tokens"] = 3, ["total_tokens"] = 5 }
+                    }
+                }), TimeSpan.Zero)
+            ]), "text/event-stream"));
+
+        var context = NewContext();
+        await harness.Service.ForwardAsync(context, harness.Race, ChatRequestWithTools("race", streaming: false), new CapabilityRequirements());
+
+        var upstreamRequest = Assert.Single(harness.Upstream.Requests);
+        Assert.EndsWith("/v1/responses", upstreamRequest.Endpoint.AbsolutePath, StringComparison.Ordinal);
+        using var requestBody = System.Text.Json.JsonDocument.Parse(upstreamRequest.RawJson);
+        Assert.True(requestBody.RootElement.TryGetProperty("input", out _));
+        Assert.False(requestBody.RootElement.TryGetProperty("messages", out _));
+        using var response = System.Text.Json.JsonDocument.Parse(await ReadBodyAsync(context));
+        var message = response.RootElement.GetProperty("choices")[0].GetProperty("message");
+        Assert.Equal("hello", message.GetProperty("content").GetString());
+        Assert.Equal("lookup", message.GetProperty("tool_calls")[0].GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("{\"q\":\"ok\"}", message.GetProperty("tool_calls")[0].GetProperty("function").GetProperty("arguments").GetString());
+        Assert.Equal(LogicalRequestStatus.Succeeded, Assert.Single(await harness.Ledger.GetRecentAsync()).FinalStatus);
+    }
+
+    private static string ChatRequest(bool streaming = false)
+        => new JsonObject
+        {
+            ["model"] = "pool-public-id",
+            ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "hello" }),
+            ["stream"] = streaming
+        }.ToJsonString();
+
+    private static UpstreamResponse Response(Stream body, string contentType, HttpStatusCode status = HttpStatusCode.OK)
+    {
+        var content = new StreamContent(body);
+        content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(contentType);
+        return new UpstreamResponse(new HttpResponseMessage(status) { Content = content });
+    }
+
+    private static ProviderModel CandidateModel(string id, string providerId)
+        => new(id, providerId, $"{id}-upstream", CapabilityProfile.FromSupported(Capability.ToolCalling));
+
+    private static DefaultHttpContext NewContext()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddOptions<JsonOptions>();
+        return new DefaultHttpContext
+        {
+            RequestServices = services.BuildServiceProvider(),
+            Response = { Body = new MemoryStream() }
+        };
+    }
+
+    private static string ChatRequestWithTools(string modelId, bool streaming)
+        => new JsonObject
+        {
+            ["model"] = modelId,
+            ["stream"] = streaming,
+            ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "hello" }),
+            ["tools"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "function",
+                ["function"] = new JsonObject
+                {
+                    ["name"] = "lookup",
+                    ["parameters"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject { ["q"] = new JsonObject { ["type"] = "string" } }
+                    }
+                }
+            })
+        }.ToJsonString();
+
+    private static string ChatChunk(string deltaJson, string? finishReason = null, bool usage = false)
+    {
+        var root = new JsonObject
+        {
+            ["id"] = "chunk",
+            ["object"] = "chat.completion.chunk",
+            ["model"] = "upstream",
+            ["choices"] = new JsonArray(new JsonObject
+            {
+                ["index"] = 0,
+                ["delta"] = JsonNode.Parse(deltaJson),
+                ["finish_reason"] = finishReason
+            })
+        };
+        if (usage)
+        {
+            root["usage"] = JsonNode.Parse("{\"prompt_tokens\":2,\"completion_tokens\":3,\"total_tokens\":5}");
+        }
+        return root.ToJsonString();
+    }
+
+    private static byte[] Sse(string json) => Encoding.UTF8.GetBytes($"data: {json}\r\n\r\n");
+
+    private static byte[] Concat(params byte[][] chunks)
+    {
+        var result = new byte[chunks.Sum(static chunk => chunk.Length)];
+        var offset = 0;
+        foreach (var chunk in chunks)
+        {
+            chunk.CopyTo(result, offset);
+            offset += chunk.Length;
+        }
+        return result;
+    }
+
+    private static byte[] ResponsesEvent(string type, JsonObject properties)
+    {
+        properties["type"] = type;
+        var json = properties.ToJsonString();
+        return Encoding.UTF8.GetBytes($"event: {type}\r\ndata: {json}\r\n\r\n");
+    }
+
+    private static string ModelId(UpstreamRequest request)
+        => JsonDocument.Parse(request.RawJson).RootElement.GetProperty("model").GetString()!;
+
+    private static async Task<string> ReadBodyAsync(HttpContext context)
+    {
+        context.Response.Body.Position = 0;
+        using var reader = new StreamReader(context.Response.Body, Encoding.UTF8, leaveOpen: true);
+        return await reader.ReadToEndAsync();
+    }
+
+    private sealed class RaceHarness
+    {
+        public RaceHarness(
+            (Provider Provider, ProviderModel Model, RaceMemberStage Stage, int Priority)[] members,
+            int competitionTimeoutSeconds,
+            int fallbackTimeoutSeconds = 30,
+            TaskCompletionSource? firstPoolChunkRead = null)
+        {
+            var catalog = new GatewayCatalog();
+            foreach (var provider in members.Select(static member => member.Provider).DistinctBy(static provider => provider.Id))
+            {
+                catalog.UpsertProvider(provider);
+            }
+            foreach (var member in members)
+            {
+                catalog.UpsertProviderModel(member.Model);
+            }
+
+            Race = ExposedModel.Race("race", "Race", new RaceModelConfig(
+                members.Select(static member => new RaceModelMember(member.Model.Id, member.Priority, stage: member.Stage)),
+                fallbackMode: RaceFallbackMode.Serial,
+                competitionFirstOutputTimeoutSeconds: competitionTimeoutSeconds,
+                fallbackFirstOutputTimeoutSeconds: fallbackTimeoutSeconds));
+            Ledger = new InMemoryUsageLedger();
+            Upstream = new ConcurrentUpstreamClient();
+            var credentials = new TestCredentialResolver();
+            var audit = new TestAuditSink();
+            var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
+            SetField(runtime, "_sync", new object());
+            SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+            var deferredProvider = new DeferredProxyProvider();
+            var transport = new RaceCandidateTransport(deferredProvider);
+            IMeaningfulOutputDetector raceOutputDetector = firstPoolChunkRead is null
+                ? new MeaningfulOutputDetector()
+                : new PoolChunkReadSignallingDetector(firstPoolChunkRead);
+            var raceService = new RaceExecutionService(catalog, credentials, Upstream, raceOutputDetector, audit,
+                Ledger, new TestConcurrencyGate(), runtime, candidateTransport: transport);
+
+            var codex = new CodexChatCompletionsAdapter(
+                new ThrowingCodexExecutor(),
+                (CodexAccountResolver)RuntimeHelpers.GetUninitializedObject(typeof(CodexAccountResolver)));
+            var antigravity = new AntigravityChatCompletionsAdapter(
+                new TestHttpClientFactory(),
+                (AntigravityOAuthAccountResolver)RuntimeHelpers.GetUninitializedObject(typeof(AntigravityOAuthAccountResolver)),
+                new TestTokenCoordinator(),
+                AntigravityOAuthOptions.CreateDefault());
+            var proxy = new ChatCompletionProxy(
+                catalog,
+                new FixedModelRouter(catalog),
+                Upstream,
+                credentials,
+                audit,
+                new MeaningfulOutputDetector(),
+                Ledger,
+                raceService,
+                runtime,
+                new DeepSeekReasoningCache(),
+                codex,
+                new ChatCompletionsResponsesAdapter(Upstream),
+                antigravity);
+            deferredProvider.Proxy = proxy;
+            Service = raceService;
+        }
+
+        public ExposedModel Race { get; }
+        public InMemoryUsageLedger Ledger { get; }
+        public ConcurrentUpstreamClient Upstream { get; }
+        public RaceExecutionService Service { get; }
+
+    }
+
+    private sealed class DeferredProxyProvider : IServiceProvider
+    {
+        public ChatCompletionProxy? Proxy { get; set; }
+        public object? GetService(Type serviceType) => serviceType == typeof(ChatCompletionProxy) ? Proxy : null;
+    }
+
+    private sealed class ConcurrentUpstreamClient : IUpstreamClient
+    {
+        private readonly ConcurrentQueue<UpstreamRequest> _requests = new();
+        public IReadOnlyList<UpstreamRequest> Requests => _requests.ToArray();
+        public Func<UpstreamRequest, CancellationToken, Task<UpstreamResponse>> Respond { get; set; }
+            = (_, _) => throw new InvalidOperationException("No upstream response handler was configured.");
+
+        public Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
+        {
+            _requests.Enqueue(request);
+            return Respond(request, cancellationToken);
+        }
+    }
+
+    private sealed class Fixture
+    {
+        public Fixture(UpstreamProtocol protocol)
+        {
+            var provider = new Provider("provider", "Provider", "https://upstream.example/v1", protocol: protocol);
+            Model = new ProviderModel("provider-model", provider.Id, "provider-model-upstream", protocolOverride: protocol);
+            var catalog = new GatewayCatalog();
+            catalog.ReplaceAll([provider], [Model], []);
+            Upstream = new FakeUpstreamClient();
+            Ledger = new InMemoryUsageLedger();
+            var audit = new TestAuditSink();
+            var credentials = new TestCredentialResolver();
+            var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
+            SetField(runtime, "_sync", new object());
+            SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+            var race = new RaceExecutionService(catalog, credentials, Upstream, new MeaningfulOutputDetector(), audit,
+                Ledger, new TestConcurrencyGate(), runtime);
+            var codex = new CodexChatCompletionsAdapter(
+                new ThrowingCodexExecutor(),
+                (CodexAccountResolver)RuntimeHelpers.GetUninitializedObject(typeof(CodexAccountResolver)));
+            var antigravity = new AntigravityChatCompletionsAdapter(
+                new TestHttpClientFactory(),
+                (AntigravityOAuthAccountResolver)RuntimeHelpers.GetUninitializedObject(typeof(AntigravityOAuthAccountResolver)),
+                new TestTokenCoordinator(),
+                AntigravityOAuthOptions.CreateDefault());
+            var proxy = new ChatCompletionProxy(
+                catalog,
+                new FixedModelRouter(catalog),
+                Upstream,
+                credentials,
+                audit,
+                new MeaningfulOutputDetector(),
+                Ledger,
+                race,
+                runtime,
+                new DeepSeekReasoningCache(),
+                codex,
+                new ChatCompletionsResponsesAdapter(Upstream),
+                antigravity);
+            var services = new ServiceCollection()
+                .AddLogging()
+                .AddSingleton(proxy)
+                .BuildServiceProvider();
+            Transport = new RaceCandidateTransport(services);
+        }
+
+        public ProviderModel Model { get; }
+        public FakeUpstreamClient Upstream { get; }
+        public InMemoryUsageLedger Ledger { get; }
+        public RaceCandidateTransport Transport { get; }
+    }
+
+    private sealed class FakeUpstreamClient : IUpstreamClient
+    {
+        public List<UpstreamRequest> Requests { get; } = [];
+        public Func<UpstreamRequest, UpstreamResponse> Respond { get; set; } = request =>
+        {
+            var isResponses = request.Endpoint.AbsolutePath.EndsWith("/responses", StringComparison.Ordinal);
+            var body = isResponses
+                ? """{"id":"resp-test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"""
+                : """{"id":"chat-test","object":"chat.completion","model":"provider-model-upstream","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}""";
+            return Response(new MemoryStream(Encoding.UTF8.GetBytes(body)), "application/json");
+        };
+
+        public Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(Respond(request));
+        }
+    }
+
+    private sealed class GatedStream(byte[] firstRead, bool endAfterFirstRead = false) : Stream
+    {
+        private int _readCount;
+        private bool _cancelled;
+        public bool CancellationObserved => _cancelled;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _readCount) == 1)
+            {
+                var count = Math.Min(buffer.Length, firstRead.Length);
+                firstRead.AsMemory(0, count).CopyTo(buffer);
+                return ValueTask.FromResult(count);
+            }
+
+            if (endAfterFirstRead)
+            {
+                return ValueTask.FromResult(0);
+            }
+
+            return WaitForCancellationAsync(cancellationToken);
+        }
+
+        private async ValueTask<int> WaitForCancellationAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException)
+            {
+                _cancelled = true;
+                throw;
+            }
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class SegmentedStream(
+        IReadOnlyList<(byte[] Bytes, TimeSpan Delay)> segments,
+        bool throwAtEnd = false,
+        TaskCompletionSource? throwGate = null) : Stream
+    {
+        private int _segmentIndex;
+        private int _offset;
+        private bool _thrown;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            while (_segmentIndex < segments.Count)
+            {
+                var (bytes, delay) = segments[_segmentIndex];
+                if (_offset == 0 && delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(delay, cancellationToken);
+                }
+                var copied = Math.Min(buffer.Length, bytes.Length - _offset);
+                bytes.AsMemory(_offset, copied).CopyTo(buffer);
+                _offset += copied;
+                if (_offset == bytes.Length)
+                {
+                    _segmentIndex++;
+                    _offset = 0;
+                }
+                return copied;
+            }
+
+            if (throwAtEnd && !_thrown)
+            {
+                _thrown = true;
+                if (throwGate is not null)
+                {
+                    await throwGate.Task.WaitAsync(cancellationToken);
+                    await Task.Delay(TimeSpan.FromMilliseconds(30), cancellationToken);
+                }
+                throw new IOException("Synthetic upstream disconnect.");
+            }
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class PoolChunkReadSignallingDetector(TaskCompletionSource firstPoolChunkRead) : IMeaningfulOutputDetector
+    {
+        private readonly MeaningfulOutputDetector _inner = new();
+
+        public bool IsMeaningful(string? output) => _inner.IsMeaningful(output);
+
+        public MeaningfulOutputResult Detect(string? output, OutputFormat format = OutputFormat.Auto)
+        {
+            var result = _inner.Detect(output, format);
+            if (result.IsMeaningful && output?.Contains("\"model\":\"race\"", StringComparison.Ordinal) == true)
+            {
+                firstPoolChunkRead.TrySetResult();
+            }
+            return result;
+        }
+    }
+
+    private sealed class TestCredentialResolver : IProviderCredentialResolver
+    {
+        public string GetProviderApiKey(string providerId) => "test-key";
+    }
+
+    private sealed class TestAuditSink : IAuditSink
+    {
+        public void Record(AuditEvent auditEvent) { }
+    }
+
+    private sealed class ThrowingCodexExecutor : ICodexResponsesExecutor
+    {
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
+    private sealed class TestHttpClientFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new();
+    }
+
+    private sealed class TestTokenCoordinator : IOAuthTokenCoordinator
+    {
+        public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
+    private static void SetField(object target, string name, object value)
+        => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(target, value);
+}

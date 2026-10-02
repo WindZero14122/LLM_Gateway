@@ -2,12 +2,12 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.37.2**。
+当前源码版本：**0.38.0**。
 
 ## 核心原则
 
 - **Explicit over Automatic**：Direct 模型只固定绑定一个 ProviderModel；不做隐式轮询、最低延迟路由或自动故障切换。
-- **Race 必须显式配置**：竞争池只对用户创建的 Race 模型生效，首个产生有效结果的候选获胜。
+- **Race 必须显式配置**：每池一个下游 ID；竞争组首个有效输出获胜，全组失败后才启动按串行或竞争规则配置的保底组。内部复用由每池独立开关控制，已交付流式不切换供应商。
 - **Transparent First**：除公开模型 ID 与必要的兼容修复外，尽量保持下游请求 JSON 形状。
 - **Privacy by Default**：Provider API Key 使用 Windows DPAPI 加密；Prompt/Response 正文默认不保存；搜索统计不保存查询词正文。
 

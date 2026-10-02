@@ -15,8 +15,8 @@ public sealed record StoredLocalApiKey(
     DateTime CreatedAtUtc,
     DateTime? LastUsedAtUtc,
     string? ProtectedRawKey = null);
-public sealed record StoredRacePoolMember(string Id, string PoolId, string ProviderModelId, int Priority, bool IsEnabled);
-public sealed record StoredRacePool(string Id, string Name, bool AllowUnknownCapabilities, IReadOnlyList<StoredRacePoolMember> Members);
+public sealed record StoredRacePoolMember(string Id, string PoolId, string ProviderModelId, int Priority, bool IsEnabled, RaceMemberStage Stage = RaceMemberStage.Competition);
+public sealed record StoredRacePool(string Id, string Name, bool AllowUnknownCapabilities, IReadOnlyList<StoredRacePoolMember> Members, RaceFallbackMode FallbackMode = RaceFallbackMode.Serial, bool EnableInternalReuse = false, int CompetitionFirstOutputTimeoutSeconds = 30, int FallbackFirstOutputTimeoutSeconds = 30);
 public sealed record StoredSearchProvider(string Id, string Name, string Kind, string EndpointUrl, string ProtectedApiKey, int Priority, int Weight, decimal? CostPerSearch, int? DailyLimit, int? MonthlyLimit, long? TotalLimit, int? RequestsPerMinute, string? CustomJsonConfig, bool Enabled, int SortOrder);
 public sealed record StoredSearchQuota(string ProviderId, int UsedToday, int UsedThisMonth, long TotalUsed, string LastResetDate, int ConsecutiveFailures, DateTime? CircuitBreakerUntilUtc);
 public sealed record StoredGatewaySnapshot(
@@ -37,6 +37,8 @@ public interface IStoredGatewayConfigurationRepository
     Task UpsertExposedModelAsync(StoredExposedModel exposedModel, CancellationToken cancellationToken = default);
     Task UpsertLocalApiKeyAsync(StoredLocalApiKey localApiKey, CancellationToken cancellationToken = default);
     Task UpsertRacePoolAsync(StoredRacePool racePool, CancellationToken cancellationToken = default);
+    Task SaveRacePoolAsync(StoredRacePool pool, StoredExposedModel exposed, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This repository does not support atomic race-pool saves.");
     Task RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default);
     Task UpdateProviderQuotaReferenceAsync(string providerId, string? quotaReferenceJson, CancellationToken cancellationToken = default);
     Task DeleteProviderAsync(string providerId, CancellationToken cancellationToken = default);
@@ -193,12 +195,17 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     public async Task UpsertRacePoolAsync(StoredRacePool racePool, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(racePool);
+        ValidateRacePoolConfiguration(racePool);
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var now = DateTime.UtcNow;
         var row = await db.RacePools.FindAsync([racePool.Id], cancellationToken).ConfigureAwait(false) ?? new RacePoolRow { Id = racePool.Id, CreatedAtUtc = now };
         row.Name = Required(racePool.Name);
         row.AllowUnknownCapabilities = racePool.AllowUnknownCapabilities;
+        row.FallbackMode = racePool.FallbackMode;
+        row.EnableInternalReuse = racePool.EnableInternalReuse;
+        row.CompetitionFirstOutputTimeoutSeconds = racePool.CompetitionFirstOutputTimeoutSeconds;
+        row.FallbackFirstOutputTimeoutSeconds = racePool.FallbackFirstOutputTimeoutSeconds;
         row.UpdatedAtUtc = now;
         if (db.Entry(row).State == EntityState.Detached) db.RacePools.Add(row);
         await db.RacePoolMembers
@@ -212,11 +219,134 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             ProviderModelId = Required(member.ProviderModelId),
             Priority = member.Priority,
             IsEnabled = member.IsEnabled,
+            Stage = member.Stage,
             CreatedAtUtc = now,
             UpdatedAtUtc = now
         }));
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task SaveRacePoolAsync(StoredRacePool pool, StoredExposedModel exposed, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pool);
+        ArgumentNullException.ThrowIfNull(exposed);
+        ValidateRacePool(pool, exposed);
+        var publicModelId = Required(exposed.PublicModelId);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        var providerModels = await db.ProviderModels.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        var providers = await db.Providers.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        var exposedRows = await db.ExposedModels.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        var pools = await db.RacePools.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        var exposedIdMatches = exposedRows.Where(row => string.Equals(row.Id, exposed.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (exposedIdMatches.Length > 1)
+            throw new ArgumentException("Exposed-model IDs cannot conflict, ignoring case.", nameof(exposed));
+        var existingExposed = exposedIdMatches.SingleOrDefault();
+        if (existingExposed is not null &&
+            (!string.Equals(existingExposed.Id, exposed.Id, StringComparison.Ordinal) ||
+             !string.Equals(existingExposed.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase) ||
+             !string.Equals(existingExposed.RacePoolId, pool.Id, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("An existing exposed model can only be updated when it already maps this race pool.", nameof(exposed));
+        var providerModelById = providerModels.ToDictionary(static row => row.Id, StringComparer.OrdinalIgnoreCase);
+        if (pool.Members.Any(member => !providerModelById.ContainsKey(member.ProviderModelId)))
+            throw new ArgumentException("Every race member must reference an existing provider model.", nameof(pool));
+        if (pools.Any(row => !string.Equals(row.Id, pool.Id, StringComparison.Ordinal) && string.Equals(row.Id, pool.Id, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Race-pool IDs cannot differ only by case.", nameof(pool));
+
+        var existingMapping = exposedRows.Where(row => string.Equals(row.RacePoolId, pool.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (existingMapping.Any(row => !string.Equals(row.Id, exposed.Id, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("A race pool can be mapped to only one exposed model.", nameof(exposed));
+        if (!string.Equals(exposed.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(exposed.RacePoolId, pool.Id, StringComparison.OrdinalIgnoreCase) || exposed.DirectProviderModelId is not null)
+            throw new ArgumentException("The exposed model must map this race pool and cannot be a direct mapping.", nameof(exposed));
+        if (exposedRows.Any(row => !string.Equals(row.Id, exposed.Id, StringComparison.OrdinalIgnoreCase) && string.Equals(row.PublicModelId, publicModelId, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Public model IDs cannot conflict, ignoring case.", nameof(exposed));
+        var naturalIds = from model in providerModels
+                         join provider in providers on model.ProviderId equals provider.Id
+                         select $"{provider.Name}/{model.DisplayName}";
+        if (naturalIds.Any(id => string.Equals(id, publicModelId, StringComparison.OrdinalIgnoreCase)) ||
+            providerModels.Any(model => string.Equals(model.PublicModelId, publicModelId, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("The public model ID conflicts with a provider model ID.", nameof(exposed));
+        if (exposedRows.Any(row => !string.Equals(row.Id, exposed.Id, StringComparison.Ordinal) && string.Equals(row.Id, exposed.Id, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Exposed-model IDs cannot differ only by case.", nameof(exposed));
+
+        var now = DateTime.UtcNow;
+        var oldPublicModelId = existingExposed?.PublicModelId;
+        var poolRow = await db.RacePools.FindAsync([pool.Id], cancellationToken).ConfigureAwait(false)
+            ?? new RacePoolRow { Id = pool.Id, CreatedAtUtc = now };
+        poolRow.Name = Required(pool.Name);
+        poolRow.AllowUnknownCapabilities = pool.AllowUnknownCapabilities;
+        poolRow.FallbackMode = pool.FallbackMode;
+        poolRow.EnableInternalReuse = pool.EnableInternalReuse;
+        poolRow.CompetitionFirstOutputTimeoutSeconds = pool.CompetitionFirstOutputTimeoutSeconds;
+        poolRow.FallbackFirstOutputTimeoutSeconds = pool.FallbackFirstOutputTimeoutSeconds;
+        poolRow.UpdatedAtUtc = now;
+        if (db.Entry(poolRow).State == EntityState.Detached) db.RacePools.Add(poolRow);
+        await db.RacePoolMembers.Where(row => row.PoolId == pool.Id).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        db.RacePoolMembers.AddRange(pool.Members.Select(member => new RacePoolMemberRow
+        {
+            Id = member.Id, PoolId = pool.Id, ProviderModelId = Required(member.ProviderModelId), Priority = member.Priority,
+            IsEnabled = member.IsEnabled, Stage = member.Stage, CreatedAtUtc = now, UpdatedAtUtc = now
+        }));
+        var exposedRow = await db.ExposedModels.FindAsync([exposed.Id], cancellationToken).ConfigureAwait(false)
+            ?? new ExposedModelRow { Id = exposed.Id, CreatedAtUtc = now };
+        exposedRow.PublicModelId = publicModelId;
+        exposedRow.DisplayName = Required(exposed.DisplayName);
+        exposedRow.Kind = ExposedModelKind.Race.ToString();
+        exposedRow.DirectProviderModelId = null;
+        exposedRow.RaceConfigJson = exposed.RaceConfigJson;
+        exposedRow.RacePoolId = pool.Id;
+        exposedRow.Enabled = exposed.Enabled;
+        exposedRow.SortOrder = exposed.SortOrder;
+        exposedRow.UpdatedAtUtc = now;
+        if (db.Entry(exposedRow).State == EntityState.Detached) db.ExposedModels.Add(exposedRow);
+
+        if (oldPublicModelId is not null && !string.Equals(oldPublicModelId, publicModelId, StringComparison.Ordinal))
+        {
+            var settingKeys = new[] { "Inspiration.ReviewModel", "Mcp.VisionModel" };
+            var matchingSettings = await db.AppSettings
+                .Where(row => settingKeys.Contains(row.Key))
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var setting in matchingSettings.Where(row => string.Equals(row.Value, oldPublicModelId, StringComparison.OrdinalIgnoreCase)))
+            {
+                setting.Value = publicModelId;
+                setting.UpdatedAtUtc = now;
+            }
+        }
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void ValidateRacePool(StoredRacePool pool, StoredExposedModel exposed)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool.Id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool.Name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(exposed.Id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(exposed.PublicModelId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(exposed.DisplayName);
+        ValidateRacePoolConfiguration(pool);
+        if (pool.Members.Any(static member => member is null))
+            throw new ArgumentException("Race-pool mode, member stage, and first-output timeouts must be valid.", nameof(pool));
+        if (pool.Members.Select(static member => member.ProviderModelId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != pool.Members.Count)
+            throw new ArgumentException("Race members cannot repeat across stages.", nameof(pool));
+        if (pool.Members.Any(member => !string.Equals(member.PoolId, pool.Id, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Every member must belong to the saved pool.", nameof(pool));
+        if (pool.Members.Select(static member => member.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != pool.Members.Count)
+            throw new ArgumentException("Race member IDs cannot conflict, ignoring case.", nameof(pool));
+    }
+
+    private static void ValidateRacePoolConfiguration(StoredRacePool pool)
+    {
+        ArgumentNullException.ThrowIfNull(pool.Members);
+        if (!Enum.IsDefined(pool.FallbackMode) ||
+            pool.CompetitionFirstOutputTimeoutSeconds is <= 0 or > RaceModelConfig.MaximumFirstOutputTimeoutSeconds ||
+            pool.FallbackFirstOutputTimeoutSeconds is <= 0 or > RaceModelConfig.MaximumFirstOutputTimeoutSeconds ||
+            pool.Members.Any(static member => member is null || !Enum.IsDefined(member.Stage)))
+            throw new ArgumentException("Race-pool mode, member stage, and first-output timeouts must be valid.", nameof(pool));
     }
 
     public async Task DeleteRacePoolAsync(string racePoolId, CancellationToken cancellationToken = default)
@@ -467,7 +597,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     private static StoredProviderModel ToStored(ProviderModelRow row) => new(row.Id, row.ProviderId, row.UpstreamModelId, row.DisplayName, row.CapabilitiesJson, row.Enabled, row.SortOrder, row.PricingJson, row.PublicModelId, row.TestResultsJson, row.ReasoningEffortsJson, row.ReasoningHandlingJson, row.Protocol, row.UseFastMode, row.ContextWindowTokens);
     private static StoredExposedModel ToStored(ExposedModelRow row) => new(row.Id, row.PublicModelId, row.DisplayName, row.Kind, row.DirectProviderModelId, row.RaceConfigJson, row.Enabled, row.SortOrder, row.RacePoolId);
     private static StoredLocalApiKey ToStored(LocalApiKeyRow row) => new(row.Id, row.Name, row.KeyHash, row.Enabled, row.CreatedAtUtc, row.LastUsedAtUtc, row.ProtectedRawKey);
-    private static StoredRacePool ToStored(RacePoolRow row, RacePoolMemberRow[] members) => new(row.Id, row.Name, row.AllowUnknownCapabilities, members.Select(member => new StoredRacePoolMember(member.Id, member.PoolId, member.ProviderModelId, member.Priority, member.IsEnabled)).ToArray());
+    private static StoredRacePool ToStored(RacePoolRow row, RacePoolMemberRow[] members) => new(row.Id, row.Name, row.AllowUnknownCapabilities, members.Select(member => new StoredRacePoolMember(member.Id, member.PoolId, member.ProviderModelId, member.Priority, member.IsEnabled, member.Stage)).ToArray(), row.FallbackMode, row.EnableInternalReuse, row.CompetitionFirstOutputTimeoutSeconds, row.FallbackFirstOutputTimeoutSeconds);
     private static StoredSearchProvider ToStored(SearchProviderRow row) => new(row.Id, row.Name, row.Kind, row.EndpointUrl, row.ProtectedApiKey, row.Priority, row.Weight, row.CostPerSearch, row.DailyLimit, row.MonthlyLimit, row.TotalLimit, row.RequestsPerMinute, row.CustomJsonConfig, row.Enabled, row.SortOrder);
     private static StoredSearchQuota ToStored(SearchQuotaUsageRow row) => new(row.ProviderId, row.UsedToday, row.UsedThisMonth, row.TotalUsed, row.LastResetDate, row.ConsecutiveFailures, row.CircuitBreakerUntilUtc);
 }

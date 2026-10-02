@@ -233,6 +233,13 @@ public sealed class MeaningfulOutputDetector : IMeaningfulOutputDetector
                     }
                 }
 
+                foreach (var toolField in new[] { "tool_calls", "function_call", "function" })
+                {
+                    if (element.TryGetProperty(toolField, out var toolOutput) &&
+                        InspectJson(toolOutput) == JsonMeaningState.Meaningful)
+                        return JsonMeaningState.Meaningful;
+                }
+
                 if (element.TryGetProperty("output", out var output))
                 {
                     var state = InspectJson(output);

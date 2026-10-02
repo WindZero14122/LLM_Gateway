@@ -128,7 +128,12 @@ public sealed class ChatCompletionsResponsesStreamAdapter
             if (message is not null)
             {
                 message["status"] = "completed";
-                message["content"] = _textParts;
+                message["content"] = new JsonArray(new JsonObject
+                {
+                    ["type"] = "output_text",
+                    ["text"] = string.Concat(_textParts.Select(static part => part?.GetValue<string>() ?? string.Empty)),
+                    ["annotations"] = new JsonArray()
+                });
             }
         }
 

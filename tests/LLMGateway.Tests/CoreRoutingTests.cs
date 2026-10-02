@@ -64,11 +64,20 @@ public sealed class CoreRoutingTests
     [InlineData("data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}", false)]
     [InlineData("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}", true)]
     [InlineData("data: [DONE]", false)]
+    [InlineData("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]}}]}", true)]
+    [InlineData("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-a\",\"function\":{\"arguments\":\"\"}}]}}]}", false)]
     public void Meaningful_output_detector_ignores_protocol_noise(string eventData, bool expected)
     {
         var result = new MeaningfulOutputDetector().Detect(eventData, OutputFormat.ServerSentEvents).IsMeaningful;
 
         Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public void Complete_tool_only_response_is_meaningful_without_text()
+    {
+        const string response = """{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-a","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}""";
+        Assert.True(new MeaningfulOutputDetector().Detect(response, OutputFormat.Json).IsMeaningful);
     }
 
     [Fact]

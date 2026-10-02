@@ -66,11 +66,16 @@ public static class GatewayConfigurationJson
         ArgumentNullException.ThrowIfNull(configuration);
         var persisted = new PersistedRaceConfiguration(
             configuration.AllowUnknownCapabilities,
+            configuration.FallbackMode.ToString(),
+            configuration.EnableInternalReuse,
+            configuration.CompetitionFirstOutputTimeoutSeconds,
+            configuration.FallbackFirstOutputTimeoutSeconds,
             configuration.Members.Select(static member => new PersistedRaceMember(
                 member.ProviderModelId,
                 member.Priority,
                 member.IsEnabled,
-                member.Name)).ToArray());
+                member.Name,
+                member.Stage.ToString())).ToArray());
         return JsonSerializer.Serialize(persisted, Options);
     }
 
@@ -89,14 +94,32 @@ public static class GatewayConfigurationJson
                 member.ProviderModelId,
                 member.Priority,
                 member.IsEnabled,
-                member.Name))
+                member.Name,
+                ParseRaceMemberStage(member.Stage)))
                 ?? throw new InvalidDataException("The stored race configuration has no members.");
-            return new RaceModelConfig(members, persisted.AllowUnknownCapabilities);
+            var fallbackMode = ParseRaceFallbackMode(persisted.FallbackMode);
+            return new RaceModelConfig(members, persisted.AllowUnknownCapabilities, fallbackMode,
+                persisted.EnableInternalReuse, persisted.CompetitionFirstOutputTimeoutSeconds,
+                persisted.FallbackFirstOutputTimeoutSeconds);
         }
         catch (JsonException)
         {
             throw new InvalidDataException("The stored race configuration is not valid JSON.");
         }
+    }
+
+    private static RaceMemberStage ParseRaceMemberStage(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return RaceMemberStage.Competition;
+        if (Enum.TryParse<RaceMemberStage>(value, true, out var stage) && Enum.IsDefined(stage)) return stage;
+        throw new InvalidDataException("The stored race member stage is invalid.");
+    }
+
+    private static RaceFallbackMode ParseRaceFallbackMode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return RaceFallbackMode.Serial;
+        if (Enum.TryParse<RaceFallbackMode>(value, true, out var mode) && Enum.IsDefined(mode)) return mode;
+        throw new InvalidDataException("The stored race fallback mode is invalid.");
     }
 
     public static string? SerializePricing(ProviderModelPricing? pricing)
@@ -143,8 +166,8 @@ public static class GatewayConfigurationJson
         }
     }
 
-    private sealed record PersistedRaceConfiguration(bool AllowUnknownCapabilities, PersistedRaceMember[]? Members);
-    private sealed record PersistedRaceMember(string ProviderModelId, int Priority, bool IsEnabled, string? Name);
+    private sealed record PersistedRaceConfiguration(bool AllowUnknownCapabilities, string? FallbackMode = null, bool EnableInternalReuse = false, int CompetitionFirstOutputTimeoutSeconds = 30, int FallbackFirstOutputTimeoutSeconds = 30, PersistedRaceMember[]? Members = null);
+    private sealed record PersistedRaceMember(string ProviderModelId, int Priority, bool IsEnabled, string? Name, string? Stage = null);
     private sealed record PersistedPricing(decimal? InputPerMillionTokens, decimal? CachedReadPerMillionTokens, decimal? CacheWritePerMillionTokens, decimal? OutputPerMillionTokens, string? Currency);
     private sealed record PersistedTestResult(string Status, string Detail, string Source, DateTimeOffset TestedAtUtc, long? DurationMilliseconds, string? MetricJson);
     private sealed record PersistedReasoningHandling(string Policy, string? DefaultEffort);

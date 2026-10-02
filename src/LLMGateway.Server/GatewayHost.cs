@@ -234,6 +234,9 @@ public static class GatewayHost
         builder.Services.AddSingleton<IUsageLedger, SqliteUsageLedger>();
         builder.Services.AddSingleton<ISearchUsageStore, SqliteSearchUsageStore>();
         builder.Services.AddSingleton<RaceExecutionService>();
+        builder.Services.AddSingleton<RaceCandidateTransport>();
+        builder.Services.AddSingleton<RaceResponsesRelay>();
+        builder.Services.AddSingleton<InternalModelExecutionService>();
         builder.Services.AddSingleton<ChatCompletionProxy>();
         builder.Services.AddSingleton<LLMGateway.Server.Testing.TestConcurrencyGate>();
         builder.Services.AddSingleton<LLMGateway.Server.Testing.ModelTestService>();

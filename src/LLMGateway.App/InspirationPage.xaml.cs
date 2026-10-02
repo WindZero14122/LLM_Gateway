@@ -6,11 +6,10 @@ using LLMGateway.Infrastructure.ToDo;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Net;
-using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -33,7 +32,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private IInspirationProjectRepository? _projectRepository;
     private IDataDirectoryProvider? _directories;
     private SqliteGatewayConfigurationRepository? _settingsRepository;
-    private readonly IReversibleSecretProtector _secretProtector = new WindowsDpapiSecretProtector();
     private readonly ConcurrentDictionary<string, byte> _reviewInFlight = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _autoReviewRequestedIds = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _deferredAutoReviewIds = new(StringComparer.Ordinal);
@@ -55,10 +53,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private readonly SemaphoreSlim _archivePurgeLock = new(1, 1);
     private readonly SemaphoreSlim _reviewModelLoadLock = new(1, 1);
     private readonly SemaphoreSlim _autoReviewPersistenceLock = new(1, 1);
-    private static readonly HttpClient GatewayHttpClient = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
-    {
-        Timeout = TimeSpan.FromSeconds(90)
-    };
     private const string ToDoLinkSettingPrefix = "Inspiration.ToDoLink.";
     private const string AutoReviewPendingIdsSettingKey = "Inspiration.AutoReview.PendingIds";
     private const long MaximumMergeImageBytes = 20L * 1024 * 1024;
@@ -385,8 +379,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             _reviewReady = app?.GatewayRunning == true &&
                            app.InspirationReviewModelAvailable &&
                            string.Equals(app.InspirationReviewModelId, _preferredReviewModel, StringComparison.Ordinal) &&
-                           !string.IsNullOrWhiteSpace(_preferredReviewModel) &&
-                           (await GetLocalApiKeyAsync()) is not null;
+                           !string.IsNullOrWhiteSpace(_preferredReviewModel);
             if (_reviewReady)
                 _deferredAutoReviewIds.Clear();
         }
@@ -398,21 +391,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         finally
         {
             _loadingReviewModels = false;
-        }
-    }
-
-    private async Task<string?> GetLocalApiKeyAsync()
-    {
-        var snapshot = await _settingsRepository!.LoadAsync();
-        var key = snapshot.LocalApiKeys.FirstOrDefault(static item => item.Enabled && !string.IsNullOrWhiteSpace(item.ProtectedRawKey));
-        if (key?.ProtectedRawKey is null) return null;
-        try
-        {
-            return _secretProtector.Unprotect(key.ProtectedRawKey);
-        }
-        catch
-        {
-            return null;
         }
     }
 
@@ -441,7 +419,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         }
     }
 
-    private static string GatewayBaseUri(App app) => $"http://127.0.0.1:{app.GatewayPort}";
 
     private void OnGatewayStatusChanged()
     {
@@ -1315,17 +1292,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 return;
             }
 
-            var apiKey = await GetLocalApiKeyAsync();
-            if (string.IsNullOrWhiteSpace(apiKey))
-            {
-                _deferredAutoReviewIds.TryAdd(id, 0);
-                keepAutoReviewRequest = _autoReviewRequestedIds.ContainsKey(id);
-                await SaveReviewStateAsync(workspaceId, original, InspirationReviewState.Queued, "需要已启用且可恢复的 Local API Key");
-                if (!autoTriggered)
-                    ShowStatus("找不到可用的 Local API Key；灵感仍保存在本机，可配置 Key 后重试。", InfoBarSeverity.Warning);
-                return;
-            }
-
             await repository.SetReviewAsync(workspaceId, id,
                 new InspirationReview(InspirationReviewState.Reviewing, original.Review.Text,
                     original.Review.SuggestedPriority, modelId, original.Review.ReviewedAtUtc, null));
@@ -1421,17 +1387,14 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
             var requestBody = InspirationReviewRequestBuilder.BuildJson(
                 modelId, reviewPrompt.SystemPrompt, reviewPrompt.UserPrompt, reviewImages);
-            using var request = new HttpRequestMessage(HttpMethod.Post, GatewayBaseUri(app) + "/v1/chat/completions");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            request.Content = new StringContent(requestBody, Encoding.UTF8, "application/json");
-            using var response = await GatewayHttpClient.SendAsync(request);
-            var responseBody = await response.Content.ReadAsStringAsync();
-            if (!response.IsSuccessStatusCode)
+            var execution = await app.ExecuteInternalModelAsync(requestBody, $"inspiration-review-{id}-{Guid.NewGuid():N}");
+            var responseBody = execution.Body;
+            if (!execution.IsSuccessStatusCode)
             {
-                var visionHint = reviewImages.Count > 0 && response.StatusCode == HttpStatusCode.BadRequest
+                var visionHint = reviewImages.Count > 0 && execution.StatusCode == StatusCodes.Status400BadRequest
                     ? "请求包含灵感附图；请确认当前评审模型支持视觉输入。"
                     : string.Empty;
-                throw new HttpRequestException($"{visionHint}网关返回 HTTP {(int)response.StatusCode}: {Truncate(responseBody, 700)}");
+                throw new HttpRequestException($"{visionHint}网关返回 HTTP {execution.StatusCode}: {Truncate(responseBody, 700)}");
             }
 
             var answer = ReadChatAnswer(responseBody);
@@ -1980,10 +1943,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             var modelId = _preferredReviewModel;
             if (string.IsNullOrWhiteSpace(modelId))
                 throw new InvalidOperationException("请先在模型选择器中选择灵感评审模型。");
-            var apiKey = await GetLocalApiKeyAsync();
-            if (string.IsNullOrWhiteSpace(apiKey))
-                throw new InvalidOperationException("找不到可用的 Local API Key，请先在设置中创建或启用一个密钥。");
-
             var selectedItems = new List<InspirationItem>(selectedIds.Length);
             foreach (var selectedId in selectedIds)
             {
@@ -2051,17 +2010,14 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     new { role = "user", content = userContent }
                 }
             });
-            using var request = new HttpRequestMessage(HttpMethod.Post, GatewayBaseUri(app) + "/v1/chat/completions");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            request.Content = new StringContent(requestBody, Encoding.UTF8, "application/json");
-            using var response = await GatewayHttpClient.SendAsync(request);
-            var responseBody = await response.Content.ReadAsStringAsync();
-            if (!response.IsSuccessStatusCode)
+            var execution = await app.ExecuteInternalModelAsync(requestBody, $"inspiration-merge-{Guid.NewGuid():N}");
+            var responseBody = execution.Body;
+            if (!execution.IsSuccessStatusCode)
             {
-                var visionHint = imageCount > 0 && response.StatusCode == HttpStatusCode.BadRequest
+                var visionHint = imageCount > 0 && execution.StatusCode == StatusCodes.Status400BadRequest
                     ? "请求包含附图；请确认当前评审模型支持视觉输入。"
                     : string.Empty;
-                throw new HttpRequestException($"{visionHint}网关返回 HTTP {(int)response.StatusCode}: {Truncate(responseBody, 700)}");
+                throw new HttpRequestException($"{visionHint}网关返回 HTTP {execution.StatusCode}: {Truncate(responseBody, 700)}");
             }
 
             var mergedPrompt = ReadChatAnswer(responseBody).Trim();

@@ -17,7 +17,7 @@ namespace LLMGateway.Server;
 /// 端点是否可用跟随网关进程生命周期，不再由单独的首页开关控制。
 /// API-key 供应商按其协议配置选择 Direct 透传或 Responses→Chat Completions 适配；
 /// OAuth 供应商继续走 Codex Responses 执行器。两条路径都旁路记录 usage/cost；
-/// Race 模型暂不支持 Responses，返回稳定的 501 错误。
+/// Race models use the explicit pool scheduler and the bounded Responses replay adapter.
 /// </summary>
 public static class ResponsesEndpoint
 {
@@ -171,6 +171,13 @@ public static class ResponsesEndpoint
         // Keep the caller's modelId for routing and response rewriting, while
         // persisting the canonical exposed ID in the usage ledger.
         publicModelId = exposedModel.PublicModelId;
+
+        if (exposedModel.IsRace)
+        {
+            await context.RequestServices.GetRequiredService<RaceResponsesRelay>()
+                .ForwardAsync(context, exposedModel, rawJson).ConfigureAwait(false);
+            return;
+        }
 
         if (exposedModel.DirectMapping is not { } directMapping)
         {

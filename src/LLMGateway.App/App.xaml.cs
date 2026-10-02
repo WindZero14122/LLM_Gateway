@@ -3,6 +3,7 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ToDo;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Windowing;
 using LLMGateway.Server;
@@ -37,6 +38,18 @@ public partial class App : Application
 
     /// <summary>当前内嵌网关监听端口；启动前由首页从 app_settings 设置。</summary>
     public int GatewayPort { get; private set; } = GatewayHost.DefaultPort;
+
+    /// <summary>Executes a catalog-approved model through the embedded gateway without loopback HTTP.</summary>
+    public Task<InternalModelExecutionResult> ExecuteInternalModelAsync(
+        string rawJson,
+        string requestId,
+        CancellationToken cancellationToken = default)
+    {
+        var services = _gateway?.Services
+            ?? throw new InvalidOperationException("The embedded gateway is not running.");
+        return services.GetRequiredService<InternalModelExecutionService>()
+            .ExecuteAsync(rawJson, requestId, cancellationToken);
+    }
 
     /// <summary>设置或更新内嵌网关监听端口。端口变更会在下次启动时生效。</summary>
     public void SetGatewayPort(int port)

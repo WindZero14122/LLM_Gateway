@@ -803,7 +803,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ReloadModelCards(snapshot, namesByProviderId, modelNamesById);
 
             RacePools.Clear();
-            foreach (var exposedModel in snapshot.ExposedModels)
+            foreach (var exposedModel in snapshot.ExposedModels.OrderBy(static model => model.SortOrder))
             {
                 if (!string.Equals(exposedModel.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
                 {
@@ -811,22 +811,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 }
 
                 if (GetPool(snapshot, exposedModel.RacePoolId) is { } pool)
-                {
-                    if (pool.Members.Count == 0)
-                    {
-                        RacePools.Add(new RacePoolCard(exposedModel, pool, modelNamesById, null));
-                    }
-                    else
-                    {
-                        foreach (var member in pool.Members.OrderBy(static member => member.Priority))
-                        {
-                            RacePools.Add(new RacePoolCard(exposedModel, pool, modelNamesById, member));
-                        }
-                    }
-                }
+                    RacePools.Add(new RacePoolCard(exposedModel, pool, snapshot));
             }
 
-            // 竞争池为空时显示引导提示，避免用户困惑"下游为什么没有竞争模型"。
+            // 空状态只在没有配置池时显示。
             RacePoolEmptyHint.Visibility = RacePools.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             LocalApiKeys.Clear();
@@ -937,7 +925,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    /// <summary>刷新「识图模型」下拉：已启用且支持 Vision 的模型 + 自动选项，回填 Mcp.VisionModel。</summary>
+    /// <summary>刷新识图候选；不可用的已保存值保留显示，不自动替换。</summary>
     private async Task RefreshVisionModelComboAsync()
     {
         var snapshot = _snapshot;
@@ -946,35 +934,20 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        var providerNames = snapshot.Providers
-            .Where(static provider => provider.Enabled)
-            .ToDictionary(static provider => provider.Id, static provider => provider.Name, StringComparer.OrdinalIgnoreCase);
-        var visionModels = new List<VisionModelOption>();
-        foreach (var model in snapshot.ProviderModels.Where(static model => model.Enabled))
-        {
-            if (!providerNames.TryGetValue(model.ProviderId, out var providerName))
-            {
-                continue;
-            }
-
-            if (!GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson).Supports(Capability.Vision))
-            {
-                continue;
-            }
-
-            var publicModelId = $"{providerName}/{model.DisplayName}";
-            visionModels.Add(new VisionModelOption(publicModelId, $"{providerName}/{model.DisplayName}"));
-        }
-
         _updatingVisionModel = true;
         try
         {
             VisionModelCombo.Items.Clear();
             VisionModelCombo.Items.Add(new VisionModelOption(string.Empty, "自动（第一个已启用的 Vision 模型）"));
-            foreach (var option in visionModels.OrderBy(static option => option.PublicModelId, StringComparer.OrdinalIgnoreCase))
-            {
+            var catalog = BuildInternalModelCatalog(snapshot);
+            var options = catalog.GetInternalModels()
+                .Where(model => IsAvailableInternalModel(model, snapshot))
+                .Where(model => IsVisionQualifiedInternalModel(model, snapshot))
+                .Select(static model => new VisionModelOption(model.PublicModelId, model.PublicModelId))
+                .OrderBy(static option => option.PublicModelId, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            foreach (var option in options)
                 VisionModelCombo.Items.Add(option);
-            }
 
             var configured = await _repository.GetAppSettingAsync("Mcp.VisionModel");
             var selected = VisionModelCombo.Items
@@ -982,22 +955,20 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 .FirstOrDefault(option => string.Equals(option.PublicModelId, configured, StringComparison.OrdinalIgnoreCase));
             if (selected is null && !string.IsNullOrWhiteSpace(configured))
             {
-                // 配置的识图模型已不可用（供应商被删/禁用、DisplayName 变化）：
-                // 清除无效配置回退自动，并提示（v0.8.6 修复"设置 Seed2.1 却用了别的模型"类问题）。
-                await _repository.SetAppSettingAsync("Mcp.VisionModel", string.Empty);
-                VisionModelHint.Text = "⚠ 之前配置的识图模型已不可用（供应商/模型被删除或停用），已重置为「自动」。请重新选择。";
+                selected = new VisionModelOption(configured, configured + "（当前不可用）", false);
+                VisionModelCombo.Items.Add(selected);
             }
 
             VisionModelCombo.SelectedItem = selected ?? VisionModelCombo.Items[0];
 
-            if (visionModels.Count == 0)
+            if (options.Length == 0)
             {
-                VisionModelHint.Text = "⚠ 当前没有任何「已启用供应商 + 已启用模型 + 支持 Vision」的模型。请在供应商页开启带 Vision 能力的模型，describe_image 才能工作。";
-                VisionModelCombo.IsEnabled = false;
+                VisionModelHint.Text = "没有可用的识图模型。";
+                VisionModelCombo.IsEnabled = !string.IsNullOrWhiteSpace(configured);
             }
             else
             {
-                VisionModelHint.Text = $"共 {visionModels.Count} 个可用 Vision 模型；选择后立即热重载，MCP 调用即时生效。";
+                VisionModelHint.Text = selected is { IsAvailable: false } ? "当前保存的识图模型不可用；已保留原设置。" : $"可用识图模型：{options.Length}";
                 VisionModelCombo.IsEnabled = true;
             }
         }
@@ -1192,9 +1163,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private sealed class VisionModelOption(string publicModelId, string displayText)
+    private sealed class VisionModelOption(string publicModelId, string displayText, bool isAvailable = true)
     {
         public string PublicModelId { get; } = publicModelId;
+        public bool IsAvailable { get; } = isAvailable;
 
         public override string ToString() => displayText;
     }
@@ -1236,88 +1208,31 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             var configured = await _repository.GetAppSettingAsync("Inspiration.ReviewModel");
             var app = Application.Current as App;
-            var modelIds = new List<string>();
-            var canReadCatalog = false;
-            var localApiKey = ResolveLocalApiKeyForDisplay();
-            try
-            {
-                if (app?.GatewayRunning == true && !string.IsNullOrWhiteSpace(localApiKey))
-                {
-                    using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{app.GatewayPort}/v1/models");
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
-                    using var response = await SharedHttpClient.SendAsync(request);
-                    response.EnsureSuccessStatusCode();
-                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                    modelIds = document.RootElement.GetProperty("data").EnumerateArray()
-                        .Select(element => element.TryGetProperty("id", out var id) ? id.GetString() : null)
-                        .Where(static id => !string.IsNullOrWhiteSpace(id))
-                        .Select(static id => id!)
-                        .Distinct(StringComparer.Ordinal)
-                        .ToList();
-                    canReadCatalog = true;
-                }
-            }
-            catch (Exception exception)
-            {
-                InspirationReviewModelHint.Text = "暂时无法读取网关模型：" + exception.Message;
-            }
+            var snapshot = _snapshot ?? await _repository.LoadAsync();
+            var modelIds = BuildInternalModelCatalog(snapshot)
+                .GetInternalModels()
+                .Where(model => IsAvailableInternalModel(model, snapshot))
+                .Select(static model => model.PublicModelId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(static id => id, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
 
-            _updatingInspirationReviewModel = true;
-            try
-            {
-                InspirationReviewModelCombo.Items.Clear();
-                if (!canReadCatalog)
-                {
-                    InspirationReviewModelCombo.Items.Add(new ComboBoxItem
-                    {
-                        Content = app?.GatewayRunning == true ? "请先创建并启用可恢复的 Local API Key" : "网关启动后可选择模型",
-                        IsEnabled = false
-                    });
-                    InspirationReviewModelCombo.IsEnabled = false;
-                    if (string.IsNullOrWhiteSpace(InspirationReviewModelHint.Text) ||
-                        !InspirationReviewModelHint.Text.StartsWith("暂时无法读取", StringComparison.Ordinal))
-                        InspirationReviewModelHint.Text = "网关运行且存在可恢复的 Local API Key 后，这里会列出 /v1/models 中的模型。";
-                    app?.SetInspirationReviewModelState(configured, isAvailable: false);
-                    return;
-                }
+            InspirationReviewModelCombo.Items.Clear();
+            foreach (var modelId in modelIds)
+                InspirationReviewModelCombo.Items.Add(new ComboBoxItem { Content = modelId, Tag = modelId });
+            var isAvailable = !string.IsNullOrWhiteSpace(configured) && modelIds.Contains(configured, StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(configured) && !isAvailable)
+                InspirationReviewModelCombo.Items.Insert(0, new ComboBoxItem { Content = configured + "（当前不可用）", Tag = configured, IsEnabled = false });
 
-                foreach (var modelId in modelIds)
-                    InspirationReviewModelCombo.Items.Add(new ComboBoxItem { Content = modelId, Tag = modelId });
-
-                if (!string.IsNullOrWhiteSpace(configured) && !modelIds.Contains(configured, StringComparer.Ordinal))
-                {
-                    var unavailable = new ComboBoxItem { Content = $"{configured}（当前不可用）", Tag = configured, IsEnabled = false };
-                    InspirationReviewModelCombo.Items.Insert(0, unavailable);
-                }
-
-                if (modelIds.Count == 0)
-                {
-                    InspirationReviewModelCombo.Items.Add(new ComboBoxItem { Content = "当前没有已启用模型", IsEnabled = false });
-                    InspirationReviewModelCombo.IsEnabled = false;
-                    InspirationReviewModelHint.Text = "请先在供应商详情中启用至少一个模型。";
-                    app?.SetInspirationReviewModelState(configured, isAvailable: false);
-                    return;
-                }
-
-                var selected = InspirationReviewModelCombo.Items.OfType<ComboBoxItem>()
+            if (string.IsNullOrWhiteSpace(configured))
+                InspirationReviewModelCombo.Items.Insert(0, new ComboBoxItem { Content = "选择评审模型", IsEnabled = false });
+            else
+                InspirationReviewModelCombo.SelectedItem = InspirationReviewModelCombo.Items.OfType<ComboBoxItem>()
                     .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), configured, StringComparison.Ordinal));
-                if (selected is null)
-                {
-                    selected = InspirationReviewModelCombo.Items.OfType<ComboBoxItem>().First(item => item.IsEnabled && item.Tag is string);
-                    configured = selected.Tag?.ToString();
-                    if (!string.IsNullOrWhiteSpace(configured))
-                        await _repository.SetAppSettingAsync("Inspiration.ReviewModel", configured);
-                }
 
-                InspirationReviewModelCombo.SelectedItem = selected;
-                InspirationReviewModelCombo.IsEnabled = true;
-                InspirationReviewModelHint.Text = $"可用模型 {modelIds.Count} 个；图片不会发送给评审模型。";
-                app?.SetInspirationReviewModelState(configured, isAvailable: modelIds.Contains(configured ?? string.Empty, StringComparer.Ordinal));
-            }
-            finally
-            {
-                _updatingInspirationReviewModel = false;
-            }
+            InspirationReviewModelCombo.IsEnabled = modelIds.Length > 0;
+            InspirationReviewModelHint.Text = modelIds.Length == 0 ? "没有可用的内部模型。" : isAvailable ? $"可用内部模型：{modelIds.Length}" : "已保存的选择不可用；原设置已保留。";
+            app?.SetInspirationReviewModelState(configured, isAvailable);
         }
         finally
         {
@@ -6019,27 +5934,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         try
         {
-            var updatedPools = new Dictionary<string, StoredRacePool>(StringComparer.Ordinal);
-            foreach (var group in RacePools
-                         .Where(static card => card.Member is not null)
-                         .GroupBy(static card => card.PoolId, StringComparer.Ordinal))
+            var updatedModels = new Dictionary<string, StoredExposedModel>(StringComparer.Ordinal);
+            foreach (var card in RacePools.Select((card, index) => (card, index)))
             {
-                var pool = _snapshot.RacePools.FirstOrDefault(candidate => candidate.Id == group.Key);
-                if (pool is null)
-                {
-                    continue;
-                }
-
-                var members = group
-                    .Select((card, index) =>
-                    {
-                        card.UpdatePriority(index);
-                        return card.Member! with { Priority = index * 10 };
-                    })
-                    .ToArray();
-                var updated = pool with { Members = members };
-                await _repository.UpsertRacePoolAsync(updated);
-                updatedPools[group.Key] = updated;
+                var exposed = card.card.Source with { SortOrder = card.index * 10 };
+                await _repository.UpsertExposedModelAsync(exposed);
+                card.card.UpdateSortOrder(exposed.SortOrder);
+                updatedModels[exposed.Id] = exposed;
             }
 
             // Do not rebuild the ItemsSource while WinUI is finishing its native
@@ -6048,8 +5949,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             // gateway instead.
             _snapshot = _snapshot with
             {
-                RacePools = _snapshot.RacePools
-                    .Select(pool => updatedPools.TryGetValue(pool.Id, out var updated) ? updated : pool)
+                ExposedModels = _snapshot.ExposedModels
+                    .Select(model => updatedModels.TryGetValue(model.Id, out var updated) ? updated : model)
                     .ToArray()
             };
             RequestGatewayReload();
@@ -6057,7 +5958,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         catch (Exception exception)
         {
             await ReloadAsync();
-            await ShowMessageAsync("未能保存排序", "竞争池模型排序没有保存，请重试。", exception);
+            await ShowMessageAsync("未能保存排序", "模型选择器排序没有保存，请重试。", exception);
         }
     }
 
@@ -6070,7 +5971,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var snapshot = await _repository.LoadAsync();
             if (await ShowRacePoolEditorAsync(snapshot, null))
             {
-                await AfterSaveAsync();
+                await AfterRacePoolSaveAsync();
             }
         }
         catch (Exception exception)
@@ -6120,7 +6021,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 }
 
                 card.ApplyEnabled(enabled);
-                RequestGatewayReload();
+                var gatewayReloadToken = RequestGatewayReload();
+                await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
             }
             catch (Exception exception)
             {
@@ -6153,7 +6055,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             await _repository.DeleteExposedModelAsync(exposed.Id);
-            await AfterSaveAsync();
+            await AfterRacePoolSaveAsync();
         }
         catch (Exception exception)
         {
@@ -6161,141 +6063,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    /// <summary>竞争模型编辑器（简化版）：公开 ID + 直接多选已启用供应商模型，无其他自定义项。</summary>
-    private async Task<bool> ShowRacePoolEditorAsync(StoredGatewaySnapshot snapshot, StoredExposedModel? existing)
+    private async void RacePoolEdit_Click(object sender, RoutedEventArgs e)
     {
-        var isNew = existing is null;
-        var suggestedPublicModelId = isNew
-            ? RacePoolIdRules.SuggestPublicModelId(snapshot.ExposedModels.Select(static model => model.PublicModelId))
-            : existing!.PublicModelId;
-        var publicModelBox = new TextBox { Text = suggestedPublicModelId, Header = "公开模型 ID（客户端使用的名字）", IsEnabled = isNew };
-
-        // 已启用的供应商模型（供应商与模型都要启用），直接以多选列表展示。
-        var enabledModels = snapshot.ProviderModels
-            .Where(model => model.Enabled &&
-                            snapshot.Providers.Any(provider => provider.Id == model.ProviderId && provider.Enabled))
-            .OrderBy(model => model.ProviderId).ThenBy(model => model.DisplayName)
-            .ToArray();
-        var selectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (existing is not null && GetPool(snapshot, existing.RacePoolId) is { } currentPool)
-        {
-            foreach (var member in currentPool.Members)
-            {
-                if (member.IsEnabled)
-                {
-                    selectedIds.Add(member.ProviderModelId);
-                }
-            }
-        }
-
-        var namesByProviderId = snapshot.Providers.ToDictionary(
-            static provider => provider.Id,
-            static provider => provider.Name,
-            StringComparer.OrdinalIgnoreCase);
-        var modelList = new ListView
-        {
-            SelectionMode = ListViewSelectionMode.Multiple,
-            MinHeight = 180,
-            MaxHeight = 360
-        };
-        foreach (var model in enabledModels)
-        {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            row.Children.Add(new TextBlock { Text = namesByProviderId.GetValueOrDefault(model.ProviderId, model.ProviderId), Opacity = 0.72, Width = 140, TextTrimming = TextTrimming.CharacterEllipsis });
-            row.Children.Add(new TextBlock { Text = model.DisplayName, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-            var item = new ListViewItem { Content = row, Tag = model };
-            modelList.Items.Add(item);
-            if (selectedIds.Contains(model.Id))
-            {
-                modelList.SelectedItems.Add(item);
-            }
-        }
-
-        var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(publicModelBox);
-        panel.Children.Add(new TextBlock
-        {
-            Text = enabledModels.Length == 0
-                ? "没有已启用的供应商模型。请先在「供应商」页启用供应商并添加/启用模型，再来创建竞争模型。"
-                : "参与竞争的模型（顺序即优先级，可 Ctrl/Shift 多选）：",
-            Opacity = 0.68,
-            TextWrapping = TextWrapping.Wrap
-        });
-        panel.Children.Add(modelList);
-        panel.Children.Add(new TextBlock { Text = "Auto Fast Model 会降低 Prompt Cache 命中率并可能产生额外费用。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap });
-
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = isNew ? "添加竞争模型" : "编辑竞争模型",
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer { MaxHeight = 620, Content = panel }
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-        {
-            return false;
-        }
-
-        var publicModelId = publicModelBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(publicModelId))
-        {
-            await ShowMessageAsync("请检查输入", "公开模型 ID 是必填项。", null);
-            return false;
-        }
-
-        if (RacePoolIdRules.IsUsedByAnother(
-                publicModelId,
-                snapshot.ExposedModels.Select(static model => (model.Id, model.PublicModelId)),
-                existing?.Id))
-        {
-            await ShowMessageAsync(
-                "公开模型 ID 已存在",
-                $"“{publicModelId}”已经被其他模型占用，请换一个公开模型 ID。",
-                null);
-            return false;
-        }
-
-        var selectedMembers = modelList.SelectedItems.Cast<ListViewItem>()
-            .Select(item => item.Tag as StoredProviderModel)
-            .Where(model => model is not null)
-            .Cast<StoredProviderModel>()
-            .ToArray();
-        if (selectedMembers.Length == 0)
-        {
-            await ShowMessageAsync("请至少选择一个参与模型", "竞争池必须至少有一个参与模型。", null);
-            return false;
-        }
-
-        var id = existing?.Id ?? "exposed-model-" + Guid.NewGuid().ToString("N");
-        var poolId = existing?.RacePoolId ?? "race-pool-" + Guid.NewGuid().ToString("N");
-        var sortOrder = existing?.SortOrder ?? snapshot.ExposedModels.Count * 10;
-        var storedMembers = selectedMembers
-            .Select((model, index) => new StoredRacePoolMember(
-                "race-pool-member-" + Guid.NewGuid().ToString("N"), poolId, model.Id, index, true))
-            .ToArray();
+        if (((Button)sender).Tag is not RacePoolCard card)
+            return;
         try
         {
-            await _repository.UpsertRacePoolAsync(new StoredRacePool(poolId, publicModelId + "-pool", false, storedMembers));
-            await _repository.UpsertExposedModelAsync(new StoredExposedModel(
-                id, publicModelId, publicModelId, ExposedModelKind.Race.ToString(), null, null, true, sortOrder, poolId));
+            var snapshot = await _repository.LoadAsync();
+            var exposed = snapshot.ExposedModels.FirstOrDefault(item => item.Id == card.Source.Id);
+            if (exposed is not null && await ShowRacePoolEditorAsync(snapshot, exposed))
+                await AfterRacePoolSaveAsync();
         }
-        catch
+        catch (Exception exception)
         {
-            // A new pool must not survive a failed exposed-model insert (for
-            // example, a duplicate public id). Existing pools remain intact.
-            if (existing is null)
-            {
-                try { await _repository.DeleteRacePoolAsync(poolId); }
-                catch { /* preserve the original validation/storage error */ }
-            }
-
-            throw;
+            await ShowMessageAsync("未能保存模型选择器", "配置未保存，请重试。", exception);
         }
-        return true;
     }
+
+    private async Task<bool> ShowRacePoolEditorAsync(StoredGatewaySnapshot snapshot, StoredExposedModel? existing)
+        => await RacePoolEditorDialogAsync(snapshot, existing);
 
 
     private static StoredRacePool? GetPool(StoredGatewaySnapshot snapshot, string? poolId)
@@ -8058,6 +7844,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         RequestGatewayReload();
     }
 
+    private async Task AfterRacePoolSaveAsync()
+    {
+        await ReloadAsync();
+        var gatewayReloadToken = RequestGatewayReload();
+        await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
+    }
+
     private string? RequestGatewayReload()
     {
         // 通知运行中的网关热重载（同进程信号文件机制）。
@@ -8460,31 +8253,31 @@ public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
 {
     private StoredExposedModel _exposed;
     private readonly StoredRacePool _pool;
-    private readonly IReadOnlyDictionary<string, string> _modelNamesById;
-    private readonly StoredRacePoolMember? _member;
-    private int _displayPriority;
 
-    public RacePoolCard(StoredExposedModel exposed, StoredRacePool pool, IReadOnlyDictionary<string, string> modelNamesById, StoredRacePoolMember? member = null)
+    public RacePoolCard(StoredExposedModel exposed, StoredRacePool pool, StoredGatewaySnapshot snapshot)
     {
         _exposed = exposed;
         _pool = pool;
-        _modelNamesById = modelNamesById;
-        _member = member;
-        _displayPriority = member?.Priority ?? 0;
+        var competition = pool.Members.Count(static member => member.Stage == RaceMemberStage.Competition);
+        var fallback = pool.Members.Count(static member => member.Stage == RaceMemberStage.Fallback);
+        var providerIds = snapshot.Providers.ToDictionary(static provider => provider.Id, static provider => provider.Name, StringComparer.OrdinalIgnoreCase);
+        var models = snapshot.ProviderModels.ToDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
+        var names = pool.Members
+            .OrderBy(static member => member.Stage)
+            .ThenBy(static member => member.Priority)
+            .Select(member => models.TryGetValue(member.ProviderModelId, out var model)
+                ? providerIds.GetValueOrDefault(model.ProviderId, model.ProviderId) + "/" + model.DisplayName
+                : "已删除模型")
+            .ToArray();
+        SummaryText = $"竞争 {competition} · 保底 {fallback} · {pool.FallbackMode switch { RaceFallbackMode.Serial => "串行", _ => "竞争" }}保底" +
+                      (names.Length == 0 ? string.Empty : " · " + string.Join("、", names));
     }
 
     public StoredExposedModel Source => _exposed;
-    public string PoolId => _pool.Id;
-    public StoredRacePoolMember? Member => _member;
     public string PublicModelId => _exposed.PublicModelId;
+    public string SummaryText { get; }
     public bool IsEnabled => _exposed.Enabled;
-    public string MemberText => _member is null
-        ? "池内暂无模型"
-        : $"优先级 {_displayPriority + 1} · {(_member.IsEnabled ? "已启用" : "已停用")}";
     public string StateText => _exposed.Enabled ? "已启用" : "已停用";
-    public string DetailText => _member is null
-        ? "（池内暂无模型）"
-        : _modelNamesById.GetValueOrDefault(_member.ProviderModelId, "（已删除的模型）");
 
     public Microsoft.UI.Xaml.Media.Brush CardBackground => _exposed.Enabled
         ? (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
@@ -8498,15 +8291,14 @@ public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
     }
 
-    public void UpdatePriority(int priority)
+    public void UpdateSortOrder(int sortOrder)
     {
-        if (_displayPriority == priority)
+        if (_exposed.SortOrder == sortOrder)
         {
             return;
         }
 
-        _displayPriority = priority;
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(MemberText)));
+        _exposed = _exposed with { SortOrder = sortOrder };
     }
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;

@@ -535,13 +535,11 @@
                                 <Grid>
                                     <TextBlock Text="竞争池" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                        <Button Content="添加竞争模型" Style="{StaticResource AccentButtonStyle}" Click="AddRacePoolButton_Click" />
+                                        <Button Content="新建池" Style="{StaticResource AccentButtonStyle}" Click="AddRacePoolButton_Click" />
                                     </StackPanel>
                                 </Grid>
-                                <TextBlock Text="竞争模型（Auto Fast Model）：从已开启的供应商模型中选择多个放入竞争池，客户端请求该公开 ID 时向池内所有合格模型并发请求，首个有效输出获胜。" Opacity="0.68" TextWrapping="Wrap" />
                                 <InfoBar x:Name="RacePoolEmptyHint" IsOpen="True" IsClosable="False" Severity="Informational"
-                                         Title="如何让下游看到竞争模型"
-                                         Message="点击右上角「添加竞争模型」，填写公开模型 ID（如 auto-fast-model），从下方已开启的供应商模型中选择成员，保存后该 ID 会立即出现在 /v1/models 中，Agent 客户端即可选用。" />
+                                         Title="暂无模型选择器" Message="添加一个池后，可在池内配置竞争组和保底组。" />
                                 <ListView x:Name="RacePoolList"
                                           ItemsSource="{x:Bind RacePools}"
                                           CanDragItems="True"
@@ -559,18 +557,14 @@
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
                                                     <StackPanel Spacing="4">
-                                                        <TextBlock Text="{x:Bind DetailText}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                                            <TextBlock Text="公开 ID：" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.7" />
-                                                            <TextBlock Text="{x:Bind PublicModelId}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind MemberText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" />
-                                                        </StackPanel>
-                                                        <TextBlock Text="{x:Bind StateText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                        <TextBlock Text="{x:Bind PublicModelId}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{x:Bind SummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                         <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
+                                                            <Button Content="编辑" Tag="{x:Bind}" Click="RacePoolEdit_Click" Padding="8,4" FontSize="12" />
                                                             <Button Content="删除" Tag="{x:Bind Source}" Click="RacePoolDelete_Click" Padding="8,4" FontSize="12" />
                                                         </StackPanel>
                                                     </StackPanel>
-                                                    <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="RacePoolToggle_Toggled" MinWidth="0" />
+                                                    <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="RacePoolToggle_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind PublicModelId}" ToolTipService.ToolTip="启用或停用此竞争池" />
                                                 </Grid>
                                             </Border>
                                         </DataTemplate>

@@ -1,0 +1,553 @@
+using System.Text;
+using System.Text.Json;
+using System.Net.Http.Headers;
+using LLMGateway.Core;
+using LLMGateway.Providers;
+using LLMGateway.Providers.Protocols;
+using Microsoft.AspNetCore.Http;
+
+namespace LLMGateway.Server;
+
+/// <summary>Adapts Responses requests and replies around the shared race-pool execution path.</summary>
+public sealed class RaceResponsesRelay(RaceExecutionService raceService)
+{
+    private const int MaxBodyBytes = 20 * 1024 * 1024;
+    private static readonly string[] ForwardedHeaders =
+    [
+        "x-opencode-client", "x-opencode-project", "x-opencode-session", "x-opencode-request",
+        "x-session-affinity", "x-session-id", "x-conversation-id"
+    ];
+
+    private readonly RaceExecutionService _raceService = raceService ?? throw new ArgumentNullException(nameof(raceService));
+    private readonly ResponsesConversationReplayStore _replayStore = new();
+
+    public async Task ForwardAsync(HttpContext context, ExposedModel pool, string rawResponsesJson)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(pool);
+        ArgumentNullException.ThrowIfNull(rawResponsesJson);
+        if (!pool.IsRace || pool.RaceConfig is null)
+            throw new ArgumentException("Responses relay requires a race model.", nameof(pool));
+        context.RequestAborted.ThrowIfCancellationRequested();
+
+        if (Encoding.UTF8.GetByteCount(rawResponsesJson) > MaxBodyBytes)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status413PayloadTooLarge,
+                "Request body exceeds the 20 MiB gateway limit.", "request_too_large").ConfigureAwait(false);
+            return;
+        }
+
+        var partition = context.Request.Headers.Authorization.ToString();
+        var routeKey = "race:" + pool.PublicModelId;
+        var compactionTurn = CodexCompaction.IsCompactionTurn(rawResponsesJson);
+        var downstreamStreaming = IsStreaming(rawResponsesJson);
+        string preparedJson;
+        try
+        {
+            preparedJson = _replayStore.PrepareRequest(
+                rawResponsesJson,
+                routeKey,
+                statelessUpstream: true,
+                conversationPartition: partition);
+        }
+        catch (ProtocolAdapterException exception)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status409Conflict,
+                exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
+            return;
+        }
+        catch (JsonException)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest,
+                "Invalid Responses request body.", "invalid_request").ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            if (compactionTurn)
+                preparedJson = CodexCompaction.PrepareUpstreamRequest(preparedJson);
+
+            var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(
+                preparedJson, pool.PublicModelId, out var toolNames);
+            var requirements = DetectRequirements(chatJson);
+
+            if (downstreamStreaming && !compactionTurn)
+            {
+                await ForwardStreamingAsync(context, pool, rawResponsesJson, chatJson, toolNames,
+                    requirements, routeKey, partition).ConfigureAwait(false);
+                return;
+            }
+
+            await ForwardBufferedAsync(context, pool, rawResponsesJson, chatJson, toolNames,
+                requirements, routeKey, partition, compactionTurn, downstreamStreaming).ConfigureAwait(false);
+        }
+        catch (ProtocolAdapterException exception)
+        {
+            if (context.Response.HasStarted) throw;
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest,
+                exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            if (context.Response.HasStarted) throw;
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest,
+                "Invalid Responses request body.", "invalid_request").ConfigureAwait(false);
+        }
+    }
+
+    private async Task ForwardBufferedAsync(
+        HttpContext context,
+        ExposedModel pool,
+        string originalRequest,
+        string chatJson,
+        ResponsesToolNameMap toolNames,
+        CapabilityRequirements requirements,
+        string routeKey,
+        string partition,
+        bool compactionTurn,
+        bool downstreamStreaming)
+    {
+        await using var body = new BoundedMemoryStream(MaxBodyBytes);
+        var synthetic = CreateRaceContext(context, body);
+        await _raceService.ForwardAsync(synthetic, pool, chatJson, requirements).ConfigureAwait(false);
+        context.RequestAborted.ThrowIfCancellationRequested();
+        context.Response.StatusCode = synthetic.Response.StatusCode;
+
+        var chatResponse = Encoding.UTF8.GetString(body.ToArray());
+        if (synthetic.Response.StatusCode is < 200 or >= 300)
+        {
+            context.Response.ContentType = synthetic.Response.ContentType ?? "application/json";
+            await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(chatResponse), context.RequestAborted).ConfigureAwait(false);
+            return;
+        }
+
+        string responseJson;
+        try
+        {
+            responseJson = OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(
+                chatResponse, pool.PublicModelId, toolNames);
+        }
+        catch (ProtocolAdapterException exception)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                "The race pool returned an invalid Chat Completions response.", exception.Code).ConfigureAwait(false);
+            return;
+        }
+        string completedPayload = responseJson;
+        var completedStreaming = false;
+        if (compactionTurn)
+        {
+            if (!CodexCompactionRelay.TryBuild(
+                    responseJson,
+                    upstreamStreaming: false,
+                    downstreamStreaming,
+                    pool.PublicModelId,
+                    out var compact,
+                    out var error))
+            {
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                    error, "compaction_summary_unavailable").ConfigureAwait(false);
+                return;
+            }
+
+            completedPayload = compact.ResponsePayload;
+            completedStreaming = compact.Streaming;
+            if (Encoding.UTF8.GetByteCount(compact.ResponsePayload) > MaxBodyBytes)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                    "The converted Responses body exceeds the 20 MiB gateway limit.", "response_too_large").ConfigureAwait(false);
+                return;
+            }
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.ContentType = compact.Streaming ? "text/event-stream" : "application/json";
+            if (compact.Streaming) context.Response.Headers.CacheControl = "no-cache";
+            await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(compact.ResponsePayload), context.RequestAborted).ConfigureAwait(false);
+        }
+        else
+        {
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.ContentType = "application/json";
+            await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(responseJson), context.RequestAborted).ConfigureAwait(false);
+        }
+
+        _replayStore.TryStoreCompleted(
+            originalRequest,
+            completedPayload,
+            completedStreaming,
+            routeKey,
+            partition);
+    }
+
+    private async Task ForwardStreamingAsync(
+        HttpContext context,
+        ExposedModel pool,
+        string originalRequest,
+        string chatJson,
+        ResponsesToolNameMap toolNames,
+        CapabilityRequirements requirements,
+        string routeKey,
+        string partition)
+    {
+        var synthetic = CreateRaceContext(context, Stream.Null);
+        var bridge = new ChatToResponsesStream(context, synthetic, pool.PublicModelId, toolNames);
+        synthetic.Response.Body = bridge;
+        try
+        {
+            await _raceService.ForwardAsync(synthetic, pool, chatJson, requirements).ConfigureAwait(false);
+            context.RequestAborted.ThrowIfCancellationRequested();
+            if (bridge.HasForwardedConvertedOutput &&
+                (synthetic.Response.StatusCode < 200 || synthetic.Response.StatusCode >= 300))
+            {
+                context.Abort();
+                throw new IOException("The race Responses stream was truncated after output had already been forwarded.");
+            }
+
+            await bridge.CompleteAsync(context.RequestAborted).ConfigureAwait(false);
+            if (!bridge.HasForwardedOutput)
+                context.Response.StatusCode = synthetic.Response.StatusCode;
+            if (bridge.IsPassThrough)
+            {
+                if (!bridge.HasForwardedOutput)
+                    context.Response.ContentType = synthetic.Response.ContentType ?? "application/json";
+                return;
+            }
+
+            if (!bridge.HasForwardedOutput)
+            {
+                context.Response.ContentType = "text/event-stream";
+                context.Response.Headers.CacheControl = "no-cache";
+            }
+            if (synthetic.Response.StatusCode is >= 200 and < 300 && bridge.CompletedCapture is { } completed)
+            {
+                _replayStore.TryStoreCompleted(originalRequest, completed, streaming: true, routeKey, partition);
+            }
+        }
+        finally
+        {
+            await bridge.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static DefaultHttpContext CreateRaceContext(HttpContext source, Stream body)
+    {
+        var synthetic = new DefaultHttpContext
+        {
+            RequestServices = source.RequestServices,
+            RequestAborted = source.RequestAborted,
+            TraceIdentifier = source.TraceIdentifier
+        };
+        synthetic.Request.Method = HttpMethods.Post;
+        synthetic.Request.ContentType = "application/json";
+        foreach (var header in ForwardedHeaders)
+        {
+            if (source.Request.Headers.TryGetValue(header, out var value))
+                synthetic.Request.Headers[header] = value;
+        }
+        synthetic.Response.Body = body;
+        return synthetic;
+    }
+
+    private static CapabilityRequirements DetectRequirements(string chatJson)
+    {
+        using var document = JsonDocument.Parse(chatJson);
+        var root = document.RootElement;
+        var required = new HashSet<Capability>();
+        if (root.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0)
+            required.Add(Capability.ToolCalling);
+        if (root.TryGetProperty("response_format", out var format) && format.ValueKind == JsonValueKind.Object &&
+            format.TryGetProperty("type", out var type) && type.GetString() == "json_schema")
+            required.Add(Capability.StructuredOutput);
+        if (root.TryGetProperty("messages", out var messages) && ContainsVisualContent(messages))
+            required.Add(Capability.Vision);
+        return new CapabilityRequirements(required);
+    }
+
+    private static bool ContainsVisualContent(JsonElement messages)
+    {
+        if (messages.ValueKind != JsonValueKind.Array) return false;
+        foreach (var message in messages.EnumerateArray())
+        {
+            if (!message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array) continue;
+            foreach (var part in content.EnumerateArray())
+            {
+                if (part.ValueKind == JsonValueKind.Object && part.TryGetProperty("type", out var type) &&
+                    type.ValueKind == JsonValueKind.String && type.GetString() is "image_url" or "input_image" or "video_url" or "input_video")
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsStreaming(string rawJson)
+    {
+        using var document = JsonDocument.Parse(rawJson);
+        return document.RootElement.TryGetProperty("stream", out var stream) && stream.ValueKind == JsonValueKind.True;
+    }
+
+    private static async Task WriteErrorAsync(HttpContext context, int statusCode, string message, string code, string? parameter = null)
+    {
+        context.Response.StatusCode = statusCode;
+        context.Response.ContentType = "application/json";
+        var body = JsonSerializer.Serialize(new
+        {
+            error = new { message, type = "invalid_request_error", code, param = parameter }
+        });
+        await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(body), context.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static async Task WriteBoundedAsync(Stream destination, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
+    {
+        if (bytes.Length > MaxBodyBytes)
+            throw new InvalidDataException("The Responses relay body exceeds the 20 MiB gateway limit.");
+        await destination.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    private sealed class BoundedMemoryStream(long maximumBytes) : MemoryStream
+    {
+        private void Check(int count)
+        {
+            if (count < 0 || Position + count > maximumBytes)
+                throw new InvalidDataException("The race response exceeds the 20 MiB gateway limit.");
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) { Check(count); base.Write(buffer, offset, count); }
+        public override void Write(ReadOnlySpan<byte> buffer) { Check(buffer.Length); base.Write(buffer); }
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        { Check(count); return base.WriteAsync(buffer, offset, count, cancellationToken); }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        { Check(buffer.Length); return base.WriteAsync(buffer, cancellationToken); }
+        public override void SetLength(long value)
+        {
+            if (value > maximumBytes) throw new InvalidDataException("The race response exceeds the 20 MiB gateway limit.");
+            base.SetLength(value);
+        }
+    }
+
+    private sealed class ChatToResponsesStream : Stream
+    {
+        private readonly HttpContext _downstream;
+        private readonly HttpContext _raceContext;
+        private readonly ChatCompletionsResponsesStreamAdapter _adapter;
+        private readonly MemoryStream _frame = new();
+        private int _scanned;
+        private long _inputBytes;
+        private long _outputBytes;
+        private bool _started;
+        private bool _passThrough;
+        private bool _hasForwardedOutput;
+        private bool _hasForwardedConvertedOutput;
+        private bool _discardAfterOutput;
+        private bool _completed;
+        private bool _disposed;
+        private string? _completedCapture;
+
+        public ChatToResponsesStream(HttpContext downstream, HttpContext raceContext, string model, ResponsesToolNameMap toolNames)
+        {
+            _downstream = downstream;
+            _raceContext = raceContext;
+            _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames);
+        }
+
+        public bool IsPassThrough => _passThrough;
+        public bool HasForwardedOutput => _hasForwardedOutput;
+        public bool HasForwardedConvertedOutput => _hasForwardedConvertedOutput;
+        public string? CompletedCapture => _completedCapture;
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => _downstream.Response.Body.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => _downstream.Response.Body.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+            => WriteAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            => ProcessWriteAsync(buffer, cancellationToken);
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ProcessWriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        private async ValueTask ProcessWriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _inputBytes += bytes.Length;
+            if (_inputBytes > MaxBodyBytes)
+                throw new InvalidDataException("The race stream exceeds the 20 MiB gateway limit.");
+
+            if (_discardAfterOutput) return;
+            if (_hasForwardedOutput && !_passThrough && !IsEventStream(_raceContext.Response.ContentType))
+            {
+                // RaceExecutionService's synthetic DefaultHttpContext never
+                // observes a real server response start. Its error writer can
+                // therefore append JSON after this bridge already emitted SSE.
+                _discardAfterOutput = true;
+                _frame.SetLength(0);
+                return;
+            }
+
+            if (_passThrough)
+            {
+                await WriteDownstreamAsync(bytes, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            _frame.Position = _frame.Length;
+            await _frame.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            while (TryTakeFrame(out var frame))
+                await ProcessFrameAsync(frame, cancellationToken).ConfigureAwait(false);
+        }
+
+        private bool TryTakeFrame(out byte[] frame)
+        {
+            var buffer = _frame.GetBuffer();
+            var length = (int)_frame.Length;
+            for (var index = _scanned; index < length; index++)
+            {
+                var delimiterStart = -1;
+                if (buffer[index] == (byte)'\n' && index > 0 && buffer[index - 1] == (byte)'\n')
+                    delimiterStart = index - 1;
+                else if (buffer[index] == (byte)'\n' && index >= 3 &&
+                         buffer[index - 1] == (byte)'\r' && buffer[index - 2] == (byte)'\n' && buffer[index - 3] == (byte)'\r')
+                    delimiterStart = index - 3;
+                if (delimiterStart < 0) continue;
+                var remainingStart = index + 1;
+                frame = buffer.AsSpan(0, delimiterStart).ToArray();
+                var remaining = buffer.AsSpan(remainingStart, length - remainingStart).ToArray();
+                _frame.SetLength(0);
+                _frame.Position = 0;
+                _frame.Write(remaining);
+                _scanned = 0;
+                return true;
+            }
+
+            _scanned = Math.Max(0, length - 1);
+            frame = [];
+            return false;
+        }
+
+        private async Task ProcessFrameAsync(byte[] bytes, CancellationToken cancellationToken)
+        {
+            if (bytes.Length == 0) return;
+            var raw = Encoding.UTF8.GetString(bytes);
+            if (!IsEventStream(_raceContext.Response.ContentType))
+            {
+                _passThrough = true;
+                _downstream.Response.StatusCode = _raceContext.Response.StatusCode;
+                _downstream.Response.ContentType = _raceContext.Response.ContentType ?? "application/json";
+                await WriteDownstreamAsync(bytes, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var parsed = ParseEvent(raw);
+            if (parsed is null) return;
+            if (!_started)
+            {
+                _started = true;
+                _downstream.Response.StatusCode = _raceContext.Response.StatusCode;
+                _downstream.Response.ContentType = "text/event-stream";
+                _downstream.Response.Headers.CacheControl = "no-cache";
+                foreach (var item in _adapter.Start())
+                    await EmitAsync(item, cancellationToken).ConfigureAwait(false);
+            }
+
+            foreach (var item in _adapter.Convert(parsed))
+                await EmitAsync(item, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task EmitAsync(ServerSentEvent item, CancellationToken cancellationToken)
+        {
+            if (item.Event == "response.completed")
+                _completedCapture = SerializeEvent(item);
+            var data = Encoding.UTF8.GetBytes(SerializeEvent(item));
+            await WriteDownstreamAsync(data, cancellationToken).ConfigureAwait(false);
+            _hasForwardedConvertedOutput |= data.Length > 0;
+        }
+
+        private static string SerializeEvent(ServerSentEvent item)
+        {
+            var builder = new StringBuilder(item.Data.Length + 64);
+            if (!string.IsNullOrEmpty(item.Event)) builder.Append("event: ").Append(item.Event).Append('\n');
+            if (!string.IsNullOrEmpty(item.Id)) builder.Append("id: ").Append(item.Id).Append('\n');
+            foreach (var line in item.Data.Split('\n')) builder.Append("data: ").Append(line).Append('\n');
+            return builder.Append('\n').ToString();
+        }
+
+        private static ServerSentEvent? ParseEvent(string raw)
+        {
+            string? eventName = null;
+            string? id = null;
+            var data = new StringBuilder();
+            using var reader = new StringReader(raw);
+            while (reader.ReadLine() is { } line)
+            {
+                if (line.EndsWith('\r')) line = line[..^1];
+                if (line.Length == 0 || line[0] == ':') continue;
+                var separator = line.IndexOf(':');
+                var field = separator < 0 ? line : line[..separator];
+                var value = separator < 0 ? string.Empty : line[(separator + 1)..];
+                if (value.StartsWith(' ')) value = value[1..];
+                if (field == "data")
+                {
+                    if (data.Length > 0) data.Append('\n');
+                    data.Append(value);
+                }
+                else if (field == "event") eventName = value;
+                else if (field == "id") id = value;
+            }
+            return data.Length == 0 ? null : new ServerSentEvent(data.ToString(), eventName, id);
+        }
+
+        private async Task WriteDownstreamAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
+        {
+            _outputBytes += bytes.Length;
+            if (_outputBytes > MaxBodyBytes)
+                throw new InvalidDataException("The converted Responses stream exceeds the 20 MiB gateway limit.");
+            await _downstream.Response.Body.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            if (bytes.Length > 0) _hasForwardedOutput = true;
+            if (!_passThrough) await _downstream.Response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private static bool IsEventStream(string? contentType)
+            => MediaTypeHeaderValue.TryParse(contentType, out var value) &&
+               string.Equals(value.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+
+        public async Task CompleteAsync(CancellationToken cancellationToken)
+        {
+            if (_completed) return;
+            _completed = true;
+            if (_passThrough || _discardAfterOutput) return;
+            if (_frame.Length > 0)
+            {
+                var final = _frame.ToArray();
+                _frame.SetLength(0);
+                await ProcessFrameAsync(final, cancellationToken).ConfigureAwait(false);
+            }
+            if (!_started || _adapter.HasError) return;
+            foreach (var item in _adapter.Complete())
+                await EmitAsync(item, cancellationToken).ConfigureAwait(false);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !_disposed)
+            {
+                _disposed = true;
+                _frame.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
+            return ValueTask.CompletedTask;
+        }
+    }
+}

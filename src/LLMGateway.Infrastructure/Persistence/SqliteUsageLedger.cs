@@ -231,7 +231,9 @@ public sealed class SqliteUsageLedger : IUsageLedger
                 row.CacheWritePricePerMillionTokens,
                 row.OutputPricePerMillionTokens,
                 row.Currency),
-            row.CostSource);
+            row.CostSource,
+            row.PoolStage,
+            row.FailureReason);
 
     private static UpstreamAttemptRow ToAttemptRow(string logicalRequestId, UsageAttempt attempt, int index)
         => new()
@@ -260,7 +262,9 @@ public sealed class SqliteUsageLedger : IUsageLedger
             OutputPricePerMillionTokens = attempt.PriceSnapshot?.OutputPerMillionTokens,
             Currency = attempt.PriceSnapshot?.Currency,
             CalculatedCost = attempt.EstimatedCost,
-            CostSource = attempt.CostSource
+            CostSource = attempt.CostSource,
+            PoolStage = attempt.PoolStage,
+            FailureReason = attempt.FailureReason
         };
 
     private static LogicalRequestStatus ParseStatus(string value)

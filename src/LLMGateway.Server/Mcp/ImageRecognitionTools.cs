@@ -17,9 +17,12 @@ public sealed class ImageRecognitionTools(
     GatewayCatalog catalog,
     IUpstreamClient upstreamClient,
     IUsageLedger usageLedger,
-    IHttpClientFactory httpClientFactory)
+    IHttpClientFactory httpClientFactory,
+    InternalModelExecutionService internalModelExecutionService)
 {
     private const int DefaultMaxTokens = 512;
+    private readonly InternalModelExecutionService _internalModelExecutionService = internalModelExecutionService
+        ?? throw new ArgumentNullException(nameof(internalModelExecutionService));
 
     /// <summary>识别图片并返回结构化 JSON 描述。image 支持 data URL / http(s) URL / 本地绝对路径。</summary>
     [McpServerTool]
@@ -38,10 +41,13 @@ public sealed class ImageRecognitionTools(
             WriteMcpDebug($"vision model resolved: {publicModelId} (upstream={upstreamModelId}, configured={configuration.McpVisionModelPublicId ?? "(auto)"})");
             // 与 Direct 路径同口径：Vision 未知（没测过）不代表不支持，放行交给上游裁决；
             // 只有显式 Unsupported 才在网关侧拒绝。
-            var capabilityMatch = CapabilityMatchResult.Evaluate(model.Capabilities, new CapabilityRequirements(Capability.Vision), allowUnknownCapabilities: true);
-            if (!capabilityMatch.IsMatch)
+            if (exposed.IsDirect)
             {
-                throw new InvalidOperationException("provider_model_capability_mismatch");
+                var capabilityMatch = CapabilityMatchResult.Evaluate(model!.Capabilities, new CapabilityRequirements(Capability.Vision), allowUnknownCapabilities: true);
+                if (!capabilityMatch.IsMatch)
+                {
+                    throw new InvalidOperationException("provider_model_capability_mismatch");
+                }
             }
 
             using var httpClient = httpClientFactory.CreateClient("McpMediaDownload");
@@ -50,7 +56,7 @@ public sealed class ImageRecognitionTools(
             var template = VisionPromptTemplate.Template.Replace("{message}", prompt ?? string.Empty, StringComparison.Ordinal);
             var payload = JsonSerializer.Serialize(new
             {
-                model = upstreamModelId,
+                model = exposed.IsRace ? publicModelId : upstreamModelId,
                 messages = new object[]
                 {
                     new
@@ -66,18 +72,35 @@ public sealed class ImageRecognitionTools(
                 max_tokens = DefaultMaxTokens,
                 stream = false
             });
-            payload = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
+            if (exposed.IsRace)
+            {
+                var requestId = "mcp-" + Guid.NewGuid().ToString("N");
+                var result = await _internalModelExecutionService.ExecuteAsync(payload, requestId, cancellationToken).ConfigureAwait(false);
+                if (!result.IsSuccessStatusCode)
+                {
+                    throw new InvalidOperationException("upstream_http_" + result.StatusCode);
+                }
+
+                var raceOutput = ExtractJsonOutput(result.Body);
+                WriteMcpDebug($"describe_image race ok model={publicModelId}");
+                return raceOutput;
+            }
+
+            var directModel = model!;
+            var directProvider = provider!;
+            var directUpstreamModelId = upstreamModelId!;
+            payload = ProviderUpstreamRequestFactory.AdaptChatRequest(directProvider, payload);
 
         var stopwatch = Stopwatch.StartNew();
-        var apiKey = configuration.GetProviderApiKey(provider.Id);
+        var apiKey = configuration.GetProviderApiKey(directProvider.Id);
         var requestSessionId = "mcp-" + Guid.NewGuid().ToString("N");
         var upstreamRequest = new UpstreamRequest(
-            ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider),
+            ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(directProvider),
             apiKey,
             payload,
             IsStreaming: false,
             ProviderUpstreamRequestFactory.OpenCodeHeaders(
-                provider,
+                directProvider,
                 incomingHeaders: null,
                 requestId: requestSessionId,
                 rawJson: payload,
@@ -85,7 +108,7 @@ public sealed class ImageRecognitionTools(
 
         string body;
         int statusCode;
-        using (var timeout = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider) is int seconds
+        using (var timeout = UpstreamRequestTimeoutPolicy.ResolveSeconds(directProvider) is int seconds
                    ? new CancellationTokenSource(TimeSpan.FromSeconds(seconds))
                    : null)
         {
@@ -99,7 +122,7 @@ public sealed class ImageRecognitionTools(
                 body = await upstreamResponse.Content.ReadAsStringAsync(linked?.Token ?? cancellationToken).ConfigureAwait(false);
                 if (upstreamResponse.IsSuccessStatusCode)
                 {
-                    body = ProviderUpstreamRequestFactory.AdaptChatResponse(provider, body);
+                    body = ProviderUpstreamRequestFactory.AdaptChatResponse(directProvider, body);
                 }
             }
             catch (OperationCanceledException) when (timeout is not null && !cancellationToken.IsCancellationRequested)
@@ -110,15 +133,15 @@ public sealed class ImageRecognitionTools(
 
         var durationMs = stopwatch.ElapsedMilliseconds;
         var tokens = OpenAiUsageParser.Parse(body);
-        var cost = CostCalculator.Calculate(tokens, model.Pricing);
+        var cost = CostCalculator.Calculate(tokens, directModel.Pricing);
         var priceSnapshot = cost is null
             ? null
             : new UsagePriceSnapshot(
-                model.Pricing?.InputPerMillionTokens,
-                model.Pricing?.CachedReadPerMillionTokens,
-                model.Pricing?.CacheWritePerMillionTokens,
-                model.Pricing?.OutputPerMillionTokens,
-                model.Pricing?.Currency);
+                directModel.Pricing?.InputPerMillionTokens,
+                directModel.Pricing?.CachedReadPerMillionTokens,
+                directModel.Pricing?.CacheWritePerMillionTokens,
+                directModel.Pricing?.OutputPerMillionTokens,
+                directModel.Pricing?.Currency);
         await usageLedger.RecordAsync(new UsageRecord(
             "mcp-" + Guid.NewGuid().ToString("N"),
             DateTimeOffset.UtcNow,
@@ -129,9 +152,9 @@ public sealed class ImageRecognitionTools(
             new[]
             {
                 new UsageAttempt(
-                    provider.Id,
-                    model.Id,
-                    upstreamModelId,
+                    directProvider.Id,
+                    directModel.Id,
+                    directUpstreamModelId,
                     statusCode,
                     IsWinner: true,
                     WasCancelled: false,
@@ -259,7 +282,7 @@ public sealed class ImageRecognitionTools(
     }
 
     /// <summary>解析识图模型：Mcp.VisionModel 配置 &gt; 自动选第一个已启用 Vision 模型。</summary>
-    private (ExposedModel Exposed, ProviderModel Model, Provider Provider, string PublicModelId, string UpstreamModelId) ResolveVisionModel()
+    private (ExposedModel Exposed, ProviderModel? Model, Provider? Provider, string PublicModelId, string? UpstreamModelId) ResolveVisionModel()
     {
         var configured = configuration.McpVisionModelPublicId;
         ExposedModel? exposed = null;
@@ -270,12 +293,20 @@ public sealed class ImageRecognitionTools(
         else
         {
             // 排序与 GetEnabledModels 一致：先显式暴露模型，再隐式（供应商名/模型名）。
-            foreach (var candidate in catalog.GetEnabledModels())
+            foreach (var candidate in catalog.GetInternalModels())
             {
-                if (candidate.IsRace || candidate.DirectMapping is null)
+                if (candidate.IsRace)
                 {
+                    if (CanUseRaceForVision(candidate, catalog))
+                    {
+                        exposed = candidate;
+                        break;
+                    }
+
                     continue;
                 }
+
+                if (candidate.DirectMapping is null) continue;
 
                 var candidateModel = catalog.FindById(candidate.DirectMapping.ProviderModelId);
                 if (candidateModel is null || !candidateModel.IsEnabled || !candidateModel.Capabilities.Supports(Capability.Vision))
@@ -294,10 +325,20 @@ public sealed class ImageRecognitionTools(
             }
         }
 
-        if (exposed is null || exposed.IsRace || exposed.DirectMapping is null)
+        if (exposed is null)
         {
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(configured) ? "no_vision_model_configured" : "vision_model_not_found_or_invalid");
         }
+
+        if (exposed.IsRace)
+        {
+            if (!CanUseRaceForVision(exposed, catalog))
+                throw new InvalidOperationException("provider_model_capability_mismatch");
+            return (exposed, null, null, exposed.PublicModelId, null);
+        }
+
+        if (exposed.DirectMapping is null)
+            throw new InvalidOperationException("vision_model_not_found_or_invalid");
 
         var model = catalog.FindById(exposed.DirectMapping.ProviderModelId);
         if (model is null || !model.IsEnabled)
@@ -312,6 +353,18 @@ public sealed class ImageRecognitionTools(
         }
 
         return (exposed, model, provider, exposed.PublicModelId, exposed.DirectMapping.ResolveModelId(model));
+    }
+
+    internal static bool CanUseRaceForVision(ExposedModel exposed, GatewayCatalog catalog)
+    {
+        ArgumentNullException.ThrowIfNull(exposed);
+        ArgumentNullException.ThrowIfNull(catalog);
+        return exposed.RaceConfig is { EnableInternalReuse: true } raceConfig &&
+               new RaceCandidateSelector().Select(
+                   raceConfig,
+                   new CapabilityRequirements(Capability.Vision),
+                   catalog.GetAll()).Candidates.Any(candidate =>
+                       catalog.FindProviderById(candidate.ProviderModel.ProviderId) is { IsEnabled: true });
     }
 
     /// <summary>提取并校验模型输出中的 JSON：剥离 ```json 围栏 → 必须是合法 JSON 对象。</summary>

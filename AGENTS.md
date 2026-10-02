@@ -15,7 +15,13 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.37.2，源码主线）
+## 当前状态（v0.38.0，源码主线）
+
+- 独立竞争池一个下游 ID，成员分竞争/保底；竞争失败后才进入串行或竞争保底。首输出期限默认30秒、上限86400秒，赢家解除首输出期限但供应商超时保留；非流式内部流式竞争并缓冲，已交付流式失败不得切换或伪造完成。
+- 每池内部复用默认关；灵感评审/合并和MCP通过可信内部服务复用同一执行链。Responses工具/续聊与Codex池目录纳入支持；普通Direct不自动Failover。
+- SQLite migration `202610020020_RacePoolFallback`；旧ID/成员保留、原成员归竞争、已有内部引用开启复用。池与映射事务保存、改名同步匹配内部设置；尝试账本增加PoolStage/FailureReason。最终测试、隔离UI和安装器状态见HANDOFF；未自动部署或push。
+
+## 历史状态（v0.37.2，源码主线）
 
 - v0.37.2：真实CommandCode对照定位previous_response_id与工具调用/结果之间的system消息导致400；启用既有无状态重放，并仅对该主机的工具回传稳定前置system指令。ResponsesProxy独立120秒期限移除，供应商CTS仍控制超时/不限时/取消。真实隔离工具续聊HTTP200+completed，实际Codex CLI协议回合完成无重连，但只读shell被CLI策略拒绝，不能宣称执行成功。无迁移、未部署本轮版本；最终测试和安装器见HANDOFF。
 
@@ -300,7 +306,7 @@ pwsh -File eng/Publish-App.ps1
 - Provider API Key：DPAPI CurrentUser 加密（`dpapi:v1:` 前缀），**永不落明文**。
 - Local API Key：始终保留 SHA-256 哈希用于网关鉴权；为支持已创建 Key 的显示，新增 `ProtectedRawKey`，仅保存当前 Windows 用户 DPAPI 密文，明文只在显示/复制时进入 App 内存。
 - 价格/成本：**未知不伪造 0**（null 传播）；测试与统计沿用此原则。
-- 明确不做的机制（设计指标 §53）：自动路由/Round Robin/最低延迟路由/自动 Failover——Direct 永远单映射，竞争只走用户显式建的池。
+- 明确不做的机制（设计指标 §53）：自动路由/Round Robin/最低延迟路由/普通模型自动 Failover——Direct 永远单映射。v0.38.0允许用户显式池内分阶段保底，不向其他模型隐式扩展。
 
 ## 已知陷阱（AI 最容易在这里翻车）
 

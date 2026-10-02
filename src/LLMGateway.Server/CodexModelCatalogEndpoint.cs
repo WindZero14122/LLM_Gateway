@@ -22,7 +22,7 @@ public static class CodexModelCatalogEndpoint
         }
 
         var models = catalog.GetEnabledModels()
-            .Where(static model => model.DirectMapping is { IsEnabled: true })
+            .Where(static model => model.IsRace || model.DirectMapping is { IsEnabled: true })
             .Select(model => CreateModelInfo(model, catalog))
             .Where(static model => model is not null)
             .DistinctBy(static model => model!.PublicModelId, StringComparer.OrdinalIgnoreCase)
@@ -61,6 +61,24 @@ public static class CodexModelCatalogEndpoint
 
     private static CodexCatalogModel? CreateModelInfo(ExposedModel exposedModel, GatewayCatalog catalog)
     {
+        if (exposedModel.RaceConfig is { } pool)
+        {
+            var members = pool.Members.Where(static member => member.IsEnabled)
+                .Select(member => catalog.FindById(member.ProviderModelId))
+                .Where(model => model is { IsEnabled: true } && catalog.FindProviderById(model.ProviderId) is { IsEnabled: true })
+                .Cast<ProviderModel>().ToArray();
+            if (members.Length == 0) return null;
+            var efforts = members.Select(model => ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
+                model.Capabilities.GetState(Capability.Reasoning), model.ReasoningEfforts)).ToArray();
+            var sharedEfforts = efforts[0].Where(effort => efforts.All(values => values.Contains(effort))).ToArray();
+            var modalities = new List<string> { "text" };
+            if (members.All(model => ModelCapabilityEditorDefaults.IsEnabled(Capability.Vision, model.Capabilities.GetState(Capability.Vision))))
+                modalities.Add("image");
+            return new CodexCatalogModel(exposedModel.PublicModelId, exposedModel.Name, exposedModel.Description,
+                sharedEfforts, null, sharedEfforts.Length > 0,
+                members.All(model => ModelCapabilityEditorDefaults.IsEnabled(Capability.ToolCalling, model.Capabilities.GetState(Capability.ToolCalling))),
+                modalities, members.Min(static model => model.ContextWindowTokens));
+        }
         if (exposedModel.DirectMapping is not { IsEnabled: true } mapping ||
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||
             providerModel.Capabilities.GetState(Capability.TextGeneration) == CapabilityState.Unsupported ||

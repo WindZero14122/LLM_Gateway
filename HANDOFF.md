@@ -1,10 +1,23 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-10-01
+更新时间：2026-10-02
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.37.2**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.38.0**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.37.2 源码主线）
+## 当前交付状态（v0.38.0 源码主线）
+
+- 每池一个自定义公开模型ID；成员引用既有ProviderModel，不再按成员显示/创建池映射。竞争组按首个有效输出获胜，全部失败后才启动保底组；保底支持Priority串行或并行竞争，成功后停止后续串行尝试。成员模型/供应商启用状态与请求能力在执行前过滤，普通Direct保持单映射、不自动Failover。
+- 两组首输出期限默认30秒、范围1–86400秒，包含供应商并发闸门等待。候选发布winner前解除首输出期限，供应商完整请求超时与客户端取消保留；客户取消不进入保底。非流式下游内部按流式TTFT竞争并缓冲完整响应，失败后可保底；已交付流式结果不得切换、追加JSON错误或伪造完成，断流记失败并Abort。
+- CandidateTransport复用Direct供应商适配器，包括Chat/Responses/OAuth协议、凭据和可选旧成员上游ID覆盖；使用有界Pipe且在写首帧前唤醒reader，避免大于64KiB首帧背压死锁。共享Chat→Responses完成正文修为规范output_text内容对象，MeaningfulOutput补工具arguments结构递归，纯工具调用可赢、协议噪音仍不计首输出。
+- Responses池使用既有工具名称转换、有界且按本地凭据/池分区的无状态续聊重放，缺失历史409，不把previous_response_id发给随机winner。Codex目录按成员共同能力和最小上下文声明池；池保存/启停/删除按既有集成门禁在热重载后刷新目录。
+- 内部复用每池默认关，开启才进入灵感评审/合并及MCP视觉的内部候选；可信进程内入口复用相同执行链，不依赖Local API Key、不开放HTTP鉴权绕过。关闭后保留已保存选择并明确不可用，不自动切换选择。
+- SQLite migration `202610020020_RacePoolFallback`；原池公开ID和成员顺序保留，原成员归Competition、保底空；已有内部引用的池保留复用。SaveRacePoolAsync单事务保存池/映射并验证引用和ID冲突，改公开ID只同步匹配的Inspiration.ReviewModel/Mcp.VisionModel。上游尝试新增PoolStage/FailureReason；每调用只记一次逻辑请求，保留已启动的竞争/保底尝试、已知usage/成本，不伪造未知用量。
+- 最终正常本机回环权限全量 **862/862**，TRX `tmp/race-pool-validation/final/WindZero_LAPTOP-EEROLNCA_2026-10-02_17_11_42_net10.0.trx`。受限环境此前859/860，仅既有OAuth监听权限失败；之后加入2个100KB首帧回归。覆盖串行/竞争保底、首输出期限解除、客户端取消、断流不切换、非流式断流保底、同供应商gate释放、清理异常账本、工具/续聊、旧库迁移和事务改名。保留既有CodexCompactionTests三条CS8602警告。
+- 正式WinUI Release、自包含发布、XBF/PRI/运行时及版本门禁通过，保留既有MainPage WMC1506警告；两份应用manifest、README与统一版本源已同步。安装器 `artifacts/LLMGateway-Setup-0.38.0.exe`，FileVersion `0.38.0.0`，**81,359,414字节**，SHA-256 `CA9304D4D0761F08561C361F999B2B29B315843988BEAF592A974FAD35B0662F`。仅编译、未运行/安装；没有清理旧安装器。
+- 隔离WinUI预览链接实际RacePoolEditorDialog源码并使用tmp/race-pool-ui-preview/fixture-data假数据，构建0错误/0警告，启动后已关闭。Computer Use入口返回`node_repl is unavailable for this model`，未完成截图/点击保存/宽窄主题验收，不把编译或进程启动称为UI实测。未启动生产App、核查当前运行版本、迁移用户库、调用真实供应商或真实Codex；用户部署后仍需新会话验收，pool replay缓存不跨进程保留。
+- 本地功能分支 `codex/race-pool-fallback`，不push、不改写原历史。设计与限制见 `docs/race-pool-upgrade-20261002.md`；网上主源搜索本轮无可用结果，未据此声称外部证据。
+
+## 历史交付状态（v0.37.2 源码主线）
 
 - 本轮只读 `GET /` 确认生产已是0.37.1，进程路径 `D:\LLM Gateway\LLMGateway\LLMGateway.exe`，不是旧交接中的0.37.0。本轮不运行安装器、不停生产实例、不修改用户配置或历史数据库。
 - 独立随机端口与独立数据目录、使用已存CommandCode加密凭据的真实单变量对照：工具首次返回完整completed；原生previous_response_id续聊400，完整历史200。接入历史重放后发现本轮instructions被插在function_call与结果之间，同样400；仅移至开头便200。丢弃reasoning或调用条目id的对照均200，未以这些猜测为依据删字段。

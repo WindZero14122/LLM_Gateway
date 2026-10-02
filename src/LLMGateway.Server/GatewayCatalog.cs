@@ -144,7 +144,8 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
             {
                 var hashedExposed = _exposedModels.Values.FirstOrDefault(model =>
                     model.IsEnabled &&
-                    model.DirectMapping is { IsEnabled: true } &&
+                    (model.DirectMapping is { IsEnabled: true } ||
+                     model.RaceConfig is not null) &&
                     string.Equals(CodexModelIdAlias.ToSlug(model.PublicModelId), publicModelId, StringComparison.Ordinal));
                 if (hashedExposed is not null)
                 {
@@ -179,6 +180,28 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
             result.AddRange(BuildImplicitModelsLocked(seen)
                 .Select(static implicitModel => CreateDirectFromProviderModel(implicitModel.Model, implicitModel.PublicModelId)));
 
+            return result;
+        }
+    }
+
+    /// <summary>Models trusted in-process callers may execute, preserving all enabled direct models.</summary>
+    public IEnumerable<ExposedModel> GetInternalModels()
+    {
+        lock (_sync)
+        {
+            var result = new List<ExposedModel>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var exposed in _exposedModels.Values.Where(static model => model.IsEnabled))
+            {
+                if (exposed.IsDirect || exposed.RaceConfig is { EnableInternalReuse: true })
+                {
+                    result.Add(exposed);
+                    seen.Add(exposed.PublicModelId);
+                }
+            }
+
+            result.AddRange(BuildImplicitModelsLocked(seen)
+                .Select(static implicitModel => CreateDirectFromProviderModel(implicitModel.Model, implicitModel.PublicModelId)));
             return result;
         }
     }

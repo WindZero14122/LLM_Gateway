@@ -1,17 +1,19 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Protocols;
 using LLMGateway.Server.Testing;
 
 namespace LLMGateway.Server;
 
 /// <summary>
-/// Executes an explicitly configured race model. Candidates are all launched
-/// in parallel; the first one to produce meaningful transferable output wins,
-/// then all losing requests are cancelled. A winner is never switched later.
+/// Executes configured competition followed by optional fallback stages.
+/// The first meaningful output wins; delivered streaming output is never replaced.
 /// </summary>
 public sealed class RaceExecutionService(
     GatewayCatalog catalog,
@@ -22,8 +24,10 @@ public sealed class RaceExecutionService(
     IUsageLedger usageLedger,
     TestConcurrencyGate concurrencyGate,
     GatewayRuntimeConfiguration? runtimeConfiguration = null,
-    DeepSeekReasoningCache? deepSeekReasoningCache = null)
+    DeepSeekReasoningCache? deepSeekReasoningCache = null,
+    RaceCandidateTransport? candidateTransport = null)
 {
+    private static readonly object StreamingOutputStartedKey = new();
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly IProviderCredentialResolver _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     private readonly IUpstreamClient _upstreamClient = upstreamClient ?? throw new ArgumentNullException(nameof(upstreamClient));
@@ -34,6 +38,7 @@ public sealed class RaceExecutionService(
     private readonly TestConcurrencyGate _concurrencyGate = concurrencyGate ?? throw new ArgumentNullException(nameof(concurrencyGate));
     private readonly GatewayRuntimeConfiguration? _runtimeConfiguration = runtimeConfiguration;
     private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
+    private readonly RaceCandidateTransport? _candidateTransport = candidateTransport;
 
     public async Task ForwardAsync(HttpContext context, ExposedModel raceModel, string rawJson, CapabilityRequirements requirements)
     {
@@ -49,6 +54,17 @@ public sealed class RaceExecutionService(
         var startedAt = DateTimeOffset.UtcNow;
         var requestId = context.TraceIdentifier;
         var isStreaming = OpenAiRequestJson.IsStreamingRequest(rawJson);
+        using (var request = JsonDocument.Parse(rawJson))
+        {
+            if (!request.RootElement.TryGetProperty("messages", out var messages) || messages.ValueKind != JsonValueKind.Array ||
+                messages.GetArrayLength() == 0 ||
+                (request.RootElement.TryGetProperty("stream", out var streaming) && streaming.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+            {
+                await RecordRejectedAsync(raceModel, isStreaming, startedAt, stopwatch, requestId, StatusCodes.Status400BadRequest).ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "A non-empty messages array and a boolean stream value are required.", "invalid_request").ConfigureAwait(false);
+                return;
+            }
+        }
         var selection = new RaceCandidateSelector().Select(raceModel.RaceConfig, requirements, _catalog);
         var prepared = PrepareCandidates(selection.Candidates, rawJson, context.Request.Headers, requestId);
         if (prepared.Count == 0)
@@ -58,29 +74,33 @@ public sealed class RaceExecutionService(
             return;
         }
 
-        var winnerSource = new TaskCompletionSource<RaceWinner>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var clientCancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-        var sessions = prepared.Select(candidate => new CandidateSession(
-            candidate,
-            CancellationTokenSource.CreateLinkedTokenSource(clientCancellation.Token),
-            new CandidateOutcome(),
-            Stopwatch.StartNew())).ToArray();
-        var candidateTasks = sessions.Select(session => RunToFirstMeaningfulOutputAsync(session, isStreaming, winnerSource)).ToArray();
+        var sessions = new List<CandidateSession>();
+        var candidateTasks = new List<Task>();
 
         RaceWinner? winner = null;
         var clientCancelled = context.RequestAborted.IsCancellationRequested;
         var outputFailed = false;
         try
         {
-            var allCandidates = Task.WhenAll(candidateTasks);
-            await Task.WhenAny(winnerSource.Task, allCandidates).ConfigureAwait(false);
-            if (winnerSource.Task.IsCompletedSuccessfully)
+            winner = await SelectCompletedStageAsync(
+                prepared.Where(static candidate => candidate.RaceCandidate.Member.Stage == RaceMemberStage.Competition),
+                raceModel.RaceConfig.CompetitionFirstOutputTimeoutSeconds).ConfigureAwait(false);
+            if (winner is null)
             {
-                winner = await winnerSource.Task.ConfigureAwait(false);
+                var fallback = prepared.Where(static candidate => candidate.RaceCandidate.Member.Stage == RaceMemberStage.Fallback).ToArray();
+                if (raceModel.RaceConfig.FallbackMode == RaceFallbackMode.Race)
+                    winner = await SelectCompletedStageAsync(fallback, raceModel.RaceConfig.FallbackFirstOutputTimeoutSeconds).ConfigureAwait(false);
+                else
+                    foreach (var candidate in fallback)
+                    {
+                        winner = await SelectCompletedStageAsync([candidate], raceModel.RaceConfig.FallbackFirstOutputTimeoutSeconds).ConfigureAwait(false);
+                        if (winner is not null) break;
+                    }
             }
-            else
+            if (winner is null)
             {
-                await allCandidates.ConfigureAwait(false);
+                context.RequestAborted.ThrowIfCancellationRequested();
                 var anyOversizedResponse = sessions.Any(static session => session.Outcome.ResponseTooLarge);
                 await WriteErrorAsync(
                     context,
@@ -168,10 +188,15 @@ public sealed class RaceExecutionService(
                 StatusCodes.Status502BadGateway,
                 stopwatch.ElapsedMilliseconds,
                 "upstream_response_too_large"));
-            if (!context.Response.HasStarted)
+            if (!context.Response.HasStarted && !context.Items.ContainsKey(StreamingOutputStartedKey))
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
                     "The upstream provider response exceeds the 20 MiB gateway limit.", "upstream_response_too_large").ConfigureAwait(false);
+            }
+            else
+            {
+                if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status502BadGateway;
+                context.Abort();
             }
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
@@ -180,9 +205,27 @@ public sealed class RaceExecutionService(
             // The client chose to close the connection. There is no response
             // left to write, but the independent usage record is still kept.
         }
+        catch (Exception exception)
+        {
+            outputFailed = true;
+            if (winner is not null)
+            {
+                winner.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+                winner.Outcome.FailureReason = "incomplete_response";
+            }
+            _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "race.output.failed", winner?.Candidate.Provider.Id,
+                requestId, StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, exception.GetType().Name));
+            if (!context.Response.HasStarted && !context.Items.ContainsKey(StreamingOutputStartedKey))
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway, "The selected upstream failed to complete its response.", "race_output_failed").ConfigureAwait(false);
+            else
+            {
+                if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status502BadGateway;
+                context.Abort();
+            }
+        }
         finally
         {
-            clientCancelled |= context.RequestAborted.IsCancellationRequested;
+            clientCancelled |= context.RequestAborted.IsCancellationRequested && !outputFailed;
             foreach (var session in sessions)
             {
                 if (winner is null || !ReferenceEquals(session.Candidate, winner.Candidate))
@@ -220,16 +263,91 @@ public sealed class RaceExecutionService(
                 // sources.
                 foreach (var session in sessions)
                 {
+                    if (session.TransportResponse is not null)
+                    {
+                        try { await session.TransportResponse.DisposeAsync().ConfigureAwait(false); }
+                        catch
+                        {
+                            if (session.Outcome.StatusCode is >= 200 and < 300)
+                            {
+                                session.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+                                session.Outcome.FailureReason = "incomplete_response";
+                                if (winner is not null && ReferenceEquals(session.Candidate, winner.Candidate)) outputFailed = true;
+                            }
+                        }
+                        var captured = session.TransportResponse.Usage?.Attempts.FirstOrDefault();
+                        if (captured is not null && HasUsage(captured.Tokens)) session.Outcome.Tokens = captured.Tokens;
+                    }
+                    session.ProviderTimeout?.Dispose();
+                    session.GateLease?.Dispose();
                     session.Cancellation.Dispose();
                 }
             }
 
             if (winner is not null)
             {
-                await winner.DisposeAsync().ConfigureAwait(false);
+                try { await winner.DisposeAsync().ConfigureAwait(false); }
+                catch { winner.Outcome.FailureReason ??= "cleanup_failed"; }
             }
 
             await RecordUsageAsync(winner, sessions, raceModel, isStreaming, startedAt, stopwatch, requestId, clientCancelled, outputFailed).ConfigureAwait(false);
+        }
+
+        async Task<RaceWinner?> SelectCompletedStageAsync(IEnumerable<PreparedCandidate> candidates, int firstOutputTimeoutSeconds)
+        {
+            var selected = await SelectStageAsync(candidates, firstOutputTimeoutSeconds).ConfigureAwait(false);
+            if (selected is null || isStreaming || !selected.IsStreaming) return selected;
+            try
+            {
+                selected.CompletedBody = await CollectWinningStreamAsync(selected, raceModel.PublicModelId, context.RequestAborted).ConfigureAwait(false);
+                selected.IsStreaming = false;
+                return selected;
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { throw; }
+            catch
+            {
+                selected.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+                selected.Outcome.FailureReason = "incomplete_response";
+                var failedSession = sessions.First(session => ReferenceEquals(session.Candidate, selected.Candidate));
+                failedSession.Cancellation.Cancel();
+                try { await selected.DisposeAsync().ConfigureAwait(false); } catch { }
+                if (failedSession.TransportResponse is not null)
+                {
+                    try { await failedSession.TransportResponse.DisposeAsync().ConfigureAwait(false); } catch { }
+                }
+                failedSession.ProviderTimeout?.Dispose();
+                failedSession.ProviderTimeout = null;
+                failedSession.GateLease?.Dispose();
+                failedSession.GateLease = null;
+                return null;
+            }
+        }
+
+        async Task<RaceWinner?> SelectStageAsync(IEnumerable<PreparedCandidate> candidates, int firstOutputTimeoutSeconds)
+        {
+            clientCancellation.Token.ThrowIfCancellationRequested();
+            var winnerSource = new TaskCompletionSource<RaceWinner>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stageSessions = candidates.Select(candidate => new CandidateSession(candidate,
+                CancellationTokenSource.CreateLinkedTokenSource(clientCancellation.Token), new CandidateOutcome(), Stopwatch.StartNew(), context.RequestAborted)).ToArray();
+            if (stageSessions.Length == 0) return null;
+            sessions.AddRange(stageSessions);
+            foreach (var session in stageSessions) session.Cancellation.CancelAfter(TimeSpan.FromSeconds(firstOutputTimeoutSeconds));
+            var tasks = stageSessions.Select(session => RunToFirstMeaningfulOutputAsync(session, isStreaming || _candidateTransport is not null, winnerSource,
+                raceModel.PublicModelId, rawJson, context.Request.Headers, requestId)).ToArray();
+            candidateTasks.AddRange(tasks);
+            var all = Task.WhenAll(tasks);
+            await Task.WhenAny(winnerSource.Task, all).ConfigureAwait(false);
+            var selected = winnerSource.Task.IsCompletedSuccessfully ? await winnerSource.Task.ConfigureAwait(false) : null;
+            foreach (var session in stageSessions)
+            {
+                if (selected is not null && ReferenceEquals(session.Candidate, selected.Candidate))
+                    session.Cancellation.CancelAfter(Timeout.InfiniteTimeSpan);
+                else
+                    session.Cancellation.Cancel();
+            }
+            await all.ConfigureAwait(false);
+            clientCancellation.Token.ThrowIfCancellationRequested();
+            return selected;
         }
     }
 
@@ -275,7 +393,9 @@ public sealed class RaceExecutionService(
                 session.Outcome.DurationMilliseconds,
                 cost?.CalculatedCost,
                 ToPriceSnapshot(pricing),
-                cost?.CostSource);
+                cost?.CostSource,
+                session.Candidate.RaceCandidate.Member.Stage.ToString(),
+                session.Outcome.FailureReason);
         }).ToArray();
 
         try
@@ -358,6 +478,11 @@ public sealed class RaceExecutionService(
 
             try
             {
+                if (_candidateTransport is not null)
+                {
+                    prepared.Add(new PreparedCandidate(candidate, provider, string.Empty, rawJson, null));
+                    continue;
+                }
                 var apiKey = _configuration.GetProviderApiKey(provider.Id);
                 var requestJson = OpenAiRequestJson.ReplaceModelId(rawJson, candidate.UpstreamModelId);
                 // 竞投成员同样可能是 DeepSeek 官方源：工具循环的 reasoning_content 也要补齐，
@@ -389,7 +514,8 @@ public sealed class RaceExecutionService(
     private async Task RunToFirstMeaningfulOutputAsync(
         CandidateSession session,
         bool isStreaming,
-        TaskCompletionSource<RaceWinner> winnerSource)
+        TaskCompletionSource<RaceWinner> winnerSource,
+        string publicModelId, string rawJson, IHeaderDictionary incomingHeaders, string requestId)
     {
         UpstreamResponse? response = null;
         IAsyncEnumerator<ServerSentEvent>? enumerator = null;
@@ -398,7 +524,7 @@ public sealed class RaceExecutionService(
         try
         {
             var requestCancellationToken = session.Cancellation.Token;
-            if (UpstreamRequestTimeoutPolicy.ResolveSeconds(session.Candidate.Provider) is int timeoutSeconds)
+            if (_candidateTransport is null && UpstreamRequestTimeoutPolicy.ResolveSeconds(session.Candidate.Provider) is int timeoutSeconds)
             {
                 providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(session.Cancellation.Token);
                 providerTimeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
@@ -411,7 +537,17 @@ public sealed class RaceExecutionService(
                 session.Candidate.Provider.TestConcurrency,
                 requestCancellationToken).ConfigureAwait(false);
 
-            response = await _upstreamClient.SendAsync(
+            if (_candidateTransport is not null)
+            {
+                var request = JsonNode.Parse(rawJson)!.AsObject();
+                request["stream"] = isStreaming;
+                if (isStreaming) request["stream_options"] = new JsonObject { ["include_usage"] = true };
+                session.TransportResponse = await _candidateTransport.OpenAsync(session.Candidate.RaceCandidate.ProviderModel,
+                    publicModelId, request.ToJsonString(), incomingHeaders, requestId, requestCancellationToken,
+                    session.Candidate.RaceCandidate.UpstreamModelId).ConfigureAwait(false);
+                response = session.TransportResponse.Response;
+            }
+            else response = await _upstreamClient.SendAsync(
                 new UpstreamRequest(
                     ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(session.Candidate.Provider),
                     session.Candidate.ApiKey,
@@ -423,6 +559,7 @@ public sealed class RaceExecutionService(
             if (!response.IsSuccessStatusCode)
             {
                 session.Outcome.StatusCode = (int)response.StatusCode;
+                session.Outcome.FailureReason = "upstream_http_error";
                 return;
             }
 
@@ -432,7 +569,7 @@ public sealed class RaceExecutionService(
             if (!isStreaming)
             {
                 var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, requestCancellationToken).ConfigureAwait(false);
-                body = ProviderUpstreamRequestFactory.AdaptChatResponse(session.Candidate.Provider, body);
+                if (_candidateTransport is null) body = ProviderUpstreamRequestFactory.AdaptChatResponse(session.Candidate.Provider, body);
                 session.Outcome.Tokens = OpenAiUsageParser.Parse(body);
                 if (_meaningfulOutputDetector.Detect(body, OutputFormat.Json).IsMeaningful)
                 {
@@ -445,26 +582,42 @@ public sealed class RaceExecutionService(
                         DeepSeekReasoningReader.ReadMessage(body, completeWinner.ReasoningText, completeWinner.ReasoningToolCallIds);
                     }
 
+                    requestCancellationToken.ThrowIfCancellationRequested();
+                    session.Cancellation.CancelAfter(Timeout.InfiniteTimeSpan);
                     winnerSource.TrySetResult(completeWinner);
+                }
+                else
+                {
+                    session.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+                    session.Outcome.FailureReason = "no_meaningful_output";
                 }
 
                 return;
             }
 
             var stream = await response.OpenStreamAsync(requestCancellationToken).ConfigureAwait(false);
-            enumerator = ServerSentEvents.ReadAsync(stream, requestCancellationToken).GetAsyncEnumerator(requestCancellationToken);
+            enumerator = ServerSentEvents.ReadAsync(UpstreamResponseReader.Limit(stream), requestCancellationToken).GetAsyncEnumerator(requestCancellationToken);
             var buffered = new List<ServerSentEvent>();
+            long bufferedBytes = 0;
             var reasoningText = reasoningEnabled ? new StringBuilder() : null;
             var reasoningToolCallIds = reasoningEnabled ? new List<string>() : null;
             while (await enumerator.MoveNextAsync().ConfigureAwait(false))
             {
                 var @event = enumerator.Current with
                 {
-                    Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(
+                    Data = _candidateTransport is not null ? enumerator.Current.Data : ProviderUpstreamRequestFactory.AdaptChatStreamingData(
                         session.Candidate.Provider,
                         enumerator.Current.Data)
                 };
                 buffered.Add(@event);
+                bufferedBytes += Encoding.UTF8.GetByteCount(@event.Data) + Encoding.UTF8.GetByteCount(@event.Event ?? string.Empty) + 32;
+                if (bufferedBytes > 20 * 1024 * 1024) throw new UpstreamResponseTooLargeException();
+                if (IsErrorEvent(@event))
+                {
+                    session.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+                    session.Outcome.FailureReason = "upstream_stream_error";
+                    return;
+                }
                 if (reasoningText is not null && reasoningToolCallIds is not null)
                 {
                     DeepSeekReasoningReader.ReadChunk(@event.Data, reasoningText, reasoningToolCallIds);
@@ -491,8 +644,14 @@ public sealed class RaceExecutionService(
                     winner.ReasoningToolCallIds = reasoningToolCallIds;
                 }
 
+                requestCancellationToken.ThrowIfCancellationRequested();
+                session.Cancellation.CancelAfter(Timeout.InfiniteTimeSpan);
                 if (winnerSource.TrySetResult(winner))
                 {
+                    session.ProviderTimeout = providerTimeout;
+                    session.GateLease = gateLease;
+                    providerTimeout = null;
+                    gateLease = null;
                     response = null;
                     enumerator = null;
                 }
@@ -503,6 +662,8 @@ public sealed class RaceExecutionService(
 
                 return;
             }
+            session.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+            session.Outcome.FailureReason = "no_meaningful_output";
         }
         catch (OperationCanceledException) when (providerTimeout?.IsCancellationRequested == true && !session.Cancellation.IsCancellationRequested)
         {
@@ -510,41 +671,43 @@ public sealed class RaceExecutionService(
             // cancellation. Preserve it in the attempt ledger for diagnosis.
             session.Outcome.StatusCode = StatusCodes.Status504GatewayTimeout;
             session.Outcome.WasCancelled = false;
+            session.Outcome.FailureReason = "provider_timeout";
         }
         catch (OperationCanceledException)
         {
             // Expected for candidates that lost the race or when the client left.
-            session.Outcome.WasCancelled = true;
-            if (session.Outcome.StatusCode == 0)
-            {
-                session.Outcome.StatusCode = StatusCodes.Status499ClientClosedRequest;
-            }
+            var superseded = winnerSource.Task.IsCompletedSuccessfully;
+            var clientLeft = session.ClientToken.IsCancellationRequested;
+            session.Outcome.WasCancelled = superseded || clientLeft;
+            session.Outcome.StatusCode = superseded || clientLeft ? StatusCodes.Status499ClientClosedRequest : StatusCodes.Status504GatewayTimeout;
+            session.Outcome.FailureReason = clientLeft ? "client_cancelled" : superseded ? "race_lost" : "first_output_timeout";
         }
         catch (UpstreamResponseTooLargeException)
         {
             session.Outcome.StatusCode = StatusCodes.Status502BadGateway;
             session.Outcome.ResponseTooLarge = true;
+            session.Outcome.FailureReason = "response_too_large";
         }
         catch (Exception)
         {
             // Failure is aggregated at the race-model level. Never leak the
             // upstream body or credential details through the gateway response.
-            if (session.Outcome.StatusCode == 0)
-            {
-                session.Outcome.StatusCode = StatusCodes.Status502BadGateway;
-            }
+            session.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+            session.Outcome.FailureReason = "upstream_request_failed";
         }
         finally
         {
             session.Outcome.DurationMilliseconds = session.Stopwatch.ElapsedMilliseconds;
             if (enumerator is not null)
             {
-                await enumerator.DisposeAsync().ConfigureAwait(false);
+                try { await enumerator.DisposeAsync().ConfigureAwait(false); }
+                catch { session.Outcome.FailureReason ??= "cleanup_failed"; }
             }
 
             if (response is not null)
             {
-                await response.DisposeAsync().ConfigureAwait(false);
+                try { await response.DisposeAsync().ConfigureAwait(false); }
+                catch { session.Outcome.FailureReason ??= "cleanup_failed"; }
             }
 
             gateLease?.Dispose();
@@ -559,10 +722,14 @@ public sealed class RaceExecutionService(
         context.Response.Headers.CacheControl = "no-cache";
         await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
         var bodyLog = new StringBuilder(64 * 1024);
+        var completed = false;
 
         foreach (var @event in winner.BufferedEvents)
         {
+            if (IsErrorEvent(@event)) throw new IOException("The selected upstream returned a stream error.");
+            completed |= IsTerminalEvent(@event);
             AppendBodyLog(bodyLog, @event);
+            context.Items[StreamingOutputStartedKey] = true;
             await WriteEventAsync(writer, @event, cancellationToken).ConfigureAwait(false);
         }
 
@@ -571,10 +738,12 @@ public sealed class RaceExecutionService(
         {
             var @event = enumerator.Current with
             {
-                Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(
+                Data = _candidateTransport is not null ? enumerator.Current.Data : ProviderUpstreamRequestFactory.AdaptChatStreamingData(
                     winner.Candidate.Provider,
                     enumerator.Current.Data)
             };
+            if (IsErrorEvent(@event)) throw new IOException("The selected upstream returned a stream error.");
+            completed |= IsTerminalEvent(@event);
             if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
             {
                 DeepSeekReasoningReader.ReadChunk(@event.Data, winner.ReasoningText, winner.ReasoningToolCallIds);
@@ -587,8 +756,11 @@ public sealed class RaceExecutionService(
             }
 
             AppendBodyLog(bodyLog, @event);
+            context.Items[StreamingOutputStartedKey] = true;
             await WriteEventAsync(writer, @event, cancellationToken).ConfigureAwait(false);
         }
+
+        if (!completed) throw new IOException("The selected upstream stream ended without a terminal event.");
 
         if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
         {
@@ -599,6 +771,80 @@ public sealed class RaceExecutionService(
         }
 
         return bodyLog.ToString();
+    }
+
+    private async Task<string> CollectWinningStreamAsync(RaceWinner winner, string publicModelId, CancellationToken cancellationToken)
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter(publicModelId);
+        string? completedResponse = null;
+        var terminal = false;
+        long bytes = 0;
+        void Collect(ServerSentEvent item)
+        {
+            bytes += Encoding.UTF8.GetByteCount(item.Data) + 32;
+            if (bytes > 20 * 1024 * 1024) throw new IOException("The selected upstream response exceeded the gateway limit.");
+            if (IsErrorEvent(item)) throw new IOException("The selected upstream returned a stream error.");
+            terminal |= IsTerminalEvent(item);
+            var usage = OpenAiUsageParser.Parse(item.Data);
+            if (HasUsage(usage)) winner.Outcome.Tokens = usage;
+            if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
+                DeepSeekReasoningReader.ReadChunk(item.Data, winner.ReasoningText, winner.ReasoningToolCallIds);
+            foreach (var converted in adapter.Convert(item))
+            {
+                if (converted.Event == "response.completed")
+                {
+                    using var document = JsonDocument.Parse(converted.Data);
+                    completedResponse = document.RootElement.GetProperty("response").GetRawText();
+                }
+            }
+        }
+        foreach (var item in winner.BufferedEvents) Collect(item);
+        while (await winner.StreamEnumerator!.MoveNextAsync().ConfigureAwait(false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var item = winner.StreamEnumerator.Current;
+            if (_candidateTransport is null) item = item with { Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(winner.Candidate.Provider, item.Data) };
+            Collect(item);
+        }
+        if (!terminal || adapter.HasError || completedResponse is null) throw new IOException("The selected upstream response did not complete.");
+        var result = JsonNode.Parse(OpenAiProtocolAdapter.ResponsesToChatCompletions(completedResponse, publicModelId))!.AsObject();
+        var tokens = winner.Outcome.Tokens;
+        if (HasUsage(tokens)) result["usage"] = new JsonObject
+        {
+            ["prompt_tokens"] = tokens.InputTokens,
+            ["completion_tokens"] = tokens.OutputTokens,
+            ["total_tokens"] = tokens.TotalTokens,
+            ["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = tokens.CachedReadTokens },
+            ["completion_tokens_details"] = new JsonObject { ["reasoning_tokens"] = tokens.ReasoningTokens }
+        };
+        if (winner.ReasoningText is { Length: > 0 } reasoning && result["choices"]?[0]?["message"] is JsonObject message)
+            message["reasoning_content"] = reasoning.ToString();
+        winner.Outcome.DurationMilliseconds = winner.Stopwatch.ElapsedMilliseconds;
+        return result.ToJsonString();
+    }
+
+    private static bool IsErrorEvent(ServerSentEvent item)
+    {
+        if (item.Event is "error" or "response.failed") return true;
+        if (item.IsDone) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(item.Data);
+            return document.RootElement.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null;
+        }
+        catch (JsonException) { return false; }
+    }
+
+    private static bool IsTerminalEvent(ServerSentEvent item)
+    {
+        if (item.IsDone) return true;
+        try
+        {
+            using var document = JsonDocument.Parse(item.Data);
+            return document.RootElement.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array &&
+                choices.EnumerateArray().Any(choice => choice.TryGetProperty("finish_reason", out var reason) && reason.ValueKind == JsonValueKind.String);
+        }
+        catch (JsonException) { return false; }
     }
 
     private static void AppendBodyLog(StringBuilder bodyLog, ServerSentEvent @event)
@@ -680,12 +926,19 @@ public sealed class RaceExecutionService(
         public long? TimeToFirstMeaningfulOutputMilliseconds { get; set; }
 
         public long DurationMilliseconds { get; set; }
+        public string? FailureReason { get; set; }
     }
 
-    private sealed record CandidateSession(PreparedCandidate Candidate, CancellationTokenSource Cancellation, CandidateOutcome Outcome, Stopwatch Stopwatch);
+    private sealed record CandidateSession(PreparedCandidate Candidate, CancellationTokenSource Cancellation, CandidateOutcome Outcome, Stopwatch Stopwatch, CancellationToken ClientToken)
+    {
+        public RaceCandidateTransport.RaceCandidateResponse? TransportResponse { get; set; }
+        public CancellationTokenSource? ProviderTimeout { get; set; }
+        public IDisposable? GateLease { get; set; }
+    }
 
     private sealed class RaceWinner : IAsyncDisposable
     {
+        private int _disposed;
         private RaceWinner(
             PreparedCandidate candidate,
             bool isStreaming,
@@ -708,9 +961,9 @@ public sealed class RaceExecutionService(
 
         public PreparedCandidate Candidate { get; }
 
-        public bool IsStreaming { get; }
+        public bool IsStreaming { get; set; }
 
-        public string? CompletedBody { get; }
+        public string? CompletedBody { get; set; }
 
         public UpstreamResponse? Response { get; }
 
@@ -740,14 +993,16 @@ public sealed class RaceExecutionService(
 
         public async ValueTask DisposeAsync()
         {
-            if (StreamEnumerator is not null)
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try
             {
-                await StreamEnumerator.DisposeAsync().ConfigureAwait(false);
+                if (StreamEnumerator is not null)
+                    await StreamEnumerator.DisposeAsync().ConfigureAwait(false);
             }
-
-            if (Response is not null)
+            finally
             {
-                await Response.DisposeAsync().ConfigureAwait(false);
+                if (Response is not null)
+                    await Response.DisposeAsync().ConfigureAwait(false);
             }
         }
     }
