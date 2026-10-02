@@ -1,10 +1,17 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-10-02
+更新时间：2026-10-03
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.38.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.38.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.38.0 源码主线）
+## 当前交付状态（v0.38.1 源码主线）
+
+- 根因是RacePoolEditorDialog创建两个ComboBox后没有首次调用RefreshAvailableChoices，候选为空但添加按钮启用。现在在ShowAsync前初始化；SelectionChanged控制按钮，仅选中有效候选才可添加。添加/移除继续同步两组并排除重复。
+- “允许未知能力”和“允许内部调用”改为等宽两列，不改默认值与保存逻辑。版本源与两份manifest同步0.38.1，无迁移，未触碰生产实例/用户库，未安装或push。
+- 竞争池/UI规则定向测试28/28，TRX位于`tmp/race-pool-editor-validation/tests/`；未运行本轮全量测试。这些测试不等同于WinUI点击回归。Computer Use初始化仍返回`node_repl is unavailable for this model`，本轮不宣称截图、真实点击或安装后UI验收。
+- 正式WinUI Release、自包含发布与版本门禁通过，保留既有MainPage WMC1506与测试三条CS8602警告。首轮受限发布停止后，以正常本机权限重新发布成功。安装器`artifacts/LLMGateway-Setup-0.38.1.exe`，FileVersion`0.38.1.0`，81,317,016字节，SHA-256`7FF9DD22D3CBFDC7123DB10DF9E53CBBD0893DAC3E6B480EBFE880B3820041C2`；仅编译校验，未运行或安装，没有清理旧安装包。
+
+## 历史交付状态（v0.38.0 源码主线）
 
 - 每池一个自定义公开模型ID；成员引用既有ProviderModel，不再按成员显示/创建池映射。竞争组按首个有效输出获胜，全部失败后才启动保底组；保底支持Priority串行或并行竞争，成功后停止后续串行尝试。成员模型/供应商启用状态与请求能力在执行前过滤，普通Direct保持单映射、不自动Failover。
 - 两组首输出期限默认30秒、范围1–86400秒，包含供应商并发闸门等待。候选发布winner前解除首输出期限，供应商完整请求超时与客户端取消保留；客户取消不进入保底。非流式下游内部按流式TTFT竞争并缓冲完整响应，失败后可保底；已交付流式结果不得切换、追加JSON错误或伪造完成，断流记失败并Abort。

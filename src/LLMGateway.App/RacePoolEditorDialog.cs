@@ -75,8 +75,13 @@ public sealed partial class MainPage
         modePanel.Children.Add(fallbackMode);
         root.Children.Add(modePanel);
         root.Children.Add(BuildTimeoutPanel("首输出期限（秒）", competitionTimeout, fallbackTimeout));
-        root.Children.Add(unknownCapabilities);
-        root.Children.Add(internalReuse);
+        var options = new Grid { ColumnSpacing = 8 };
+        options.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        options.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(internalReuse, 1);
+        options.Children.Add(unknownCapabilities);
+        options.Children.Add(internalReuse);
+        root.Children.Add(options);
         root.Children.Insert(0, validationMessage);
 
         void SetValidationMessage(string message)
@@ -98,7 +103,7 @@ public sealed partial class MainPage
                     selector.Items.Add(new ProviderModelChoice(model, providerNames.GetValueOrDefault(model.ProviderId, model.ProviderId)));
                 selector.SelectedItem = selector.Items.OfType<ProviderModelChoice>()
                     .FirstOrDefault(choice => string.Equals(choice.Model.Id, previousId, StringComparison.OrdinalIgnoreCase));
-                addButton.IsEnabled = selector.Items.Count > 0;
+                addButton.IsEnabled = selector.SelectedItem is ProviderModelChoice;
             }
         }
 
@@ -107,9 +112,10 @@ public sealed partial class MainPage
             var section = new StackPanel { Spacing = 6 };
             section.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold });
             var choose = new ComboBox { PlaceholderText = "选择已启用模型", HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0 };
-            var add = new Button { Content = "添加", IsEnabled = addableModels.Length > 0 };
+            var add = new Button { Content = "添加", IsEnabled = false };
             var rows = new StackPanel { Spacing = 4 };
             memberSelectors.Add((choose, add));
+            choose.SelectionChanged += (_, _) => add.IsEnabled = choose.SelectedItem is ProviderModelChoice;
             add.Click += (_, _) =>
             {
                 if (choose.SelectedItem is not ProviderModelChoice choice)
@@ -191,6 +197,9 @@ public sealed partial class MainPage
             RenderRows();
             return section;
         }
+
+        // Both selectors must exist before initializing their shared candidate list.
+        RefreshAvailableChoices();
 
         var dialog = new ContentDialog
         {
