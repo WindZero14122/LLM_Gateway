@@ -66,14 +66,13 @@ internal static class ModelTestPresentation
                 ? Windows.UI.Color.FromArgb(255, 46, 125, 50)
                 : Windows.UI.Color.FromArgb(255, 198, 40, 40));
         var foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255));
-        var contentBackground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+        var contentBackground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"];
         var contentForeground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
         var header = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Foreground = foreground,
-            Margin = new Thickness(16, 10, 16, 10),
             Inlines =
             {
                 new Microsoft.UI.Xaml.Documents.Run
@@ -84,33 +83,40 @@ internal static class ModelTestPresentation
                 new Microsoft.UI.Xaml.Documents.Run { Text = $" · {DisplayTestName(resultKey)} · {statusText}" }
             }
         };
-        return new Expander
+        var expander = new Expander
         {
             Header = header,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Background = background,
-            Foreground = foreground,
-            Padding = new Thickness(0),
-            Content = new Border
+            Background = contentBackground,
+            Content = new StackPanel
             {
-                Background = contentBackground,
-                Padding = new Thickness(16, 10, 16, 10),
-                Child = new StackPanel
+                Spacing = 3,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Children =
                 {
-                    Spacing = 3,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    Children =
-                    {
-                        new TextBlock { Text = "Detail: " + result.Detail, TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
-                        new TextBlock { Text = "Source: " + result.Source, TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
-                        new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
-                        new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
-                        new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground }
-                    }
+                    new TextBlock { Text = "Detail: " + result.Detail, TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
+                    new TextBlock { Text = "Source: " + result.Source, TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
+                    new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
+                    new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
+                    new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground }
                 }
             }
         };
+
+        // Expander.Background paints the expanded content. The built-in header
+        // uses separate theme resources, so override those locally per card.
+        expander.Resources["ExpanderHeaderBackground"] = background;
+        expander.Resources["ExpanderHeaderForeground"] = foreground;
+        expander.Resources["ExpanderHeaderForegroundPointerOver"] = foreground;
+        expander.Resources["ExpanderHeaderForegroundPressed"] = foreground;
+        expander.Resources["ExpanderHeaderBorderBrush"] = background;
+        expander.Resources["ExpanderHeaderBorderPointerOverBrush"] = background;
+        expander.Resources["ExpanderHeaderBorderPressedBrush"] = background;
+        expander.Resources["ExpanderChevronForeground"] = foreground;
+        expander.Resources["ExpanderChevronPointerOverForeground"] = foreground;
+        expander.Resources["ExpanderChevronPressedForeground"] = foreground;
+        return expander;
     }
 
     private static string DisplayTestName(string key) => key switch

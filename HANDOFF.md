@@ -2,9 +2,19 @@
 
 更新时间：2026-10-03
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.40.3**（版本源：`Directory.Build.props`；本轮提交后未部署）
+当前源码版本：**v0.40.4**（版本源：`Directory.Build.props`；本轮提交后未部署）
 
-## 当前交付状态（v0.40.3 源码主线）
+## 当前交付状态（v0.40.4 源码主线）
+
+- 批量测试结果卡片的绿色/红色只覆盖折叠标题栏：本地覆盖 `ExpanderHeaderBackground`、悬停/按下前景和边框资源；Expander 内容背景显式恢复 `CardBackgroundFillColorSecondaryBrush`，详情文字恢复主题主文字色。
+- 隔离 WinUI 夹具已启动并截图验证：通过标题栏为绿色，展开后的 Detail/Source/时间/耗时/MetricJson 为默认深色卡片背景。全量测试892/892，WinUI Release 0错误、既有MainPage WMC1506警告；无数据库迁移或协议变化。
+
+## 产物记录（v0.40.4）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.40.4.exe`，FileVersion`0.40.4.0`，81,373,614字节，SHA-256`8FDF518F521554D6974B5A1A149F9154B992D0222C09CE52A504BE5691B4DE68`。
+- 自包含发布和版本门禁通过，仅编译校验，未运行、未安装、未替换生产实例。
+
+## 历史交付状态（v0.40.3 源码主线）
 
 - 新增可绑定的 `MarkdownTextBlock`，评审查看器和需求合并页共用 Markdig AST → 原生 `RichTextBlock` 渲染。合并页每条灵感独立解析，保留选择与“复制原文”，空正文显示“（无正文）”；HTML/脚本不执行，图片只显示 alt，仅允许安全绝对 HTTP(S) 链接，64K/深度超限回退完整纯文本。
 - 失败评审错误和空评审结果改为明确纯文本回退；无数据库迁移、数据模型或协议改动。Markdown 定向 11/11、普通本机权限全量 892/892；WinUI Release 0 错误，保留既有 MainPage WMC1506 和测试三条 CS8602 警告。

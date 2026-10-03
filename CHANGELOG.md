@@ -2,6 +2,11 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.40.4（批量测试结果标题栏着色修正）
+
+- 按 WinUI Expander 模板的实际资源边界修正批量测试结果卡片：绿色/红色只设置 `ExpanderHeaderBackground` 及对应悬停/按下资源，展开内容区使用默认 `CardBackgroundFillColorSecondaryBrush`。
+- 隔离 WinUI 夹具已实际截图确认：折叠标题栏按状态着色，展开后的 Detail/Source/时间/耗时/MetricJson 保持默认深色背景。无数据库或协议改动。
+
 ## 0.40.3（灵感合并页 Markdown 渲染）
 
 - 提取安全 Markdown 渲染管线为可绑定的 `MarkdownTextBlock`，评审查看器和需求合并页共用同一套 Markdig AST → 原生 `RichTextBlock` 渲染。

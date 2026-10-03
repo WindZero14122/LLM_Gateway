@@ -1,6 +1,10 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
-## v0.40.3提交记录（2026-10-03）
+## v0.40.4提交记录（2026-10-03）
+
+- 批量测试结果卡片改用 WinUI `ExpanderHeaderBackground` 及对应悬停/按下资源着色，展开内容区恢复默认 `CardBackgroundFillColorSecondaryBrush`。隔离 WinUI 夹具截图确认绿色标题栏与默认详情背景，无数据库或协议改动。
+
+## 历史状态（v0.40.3）
 
 - 灵感需求合并页正文改用安全 Markdown 渲染，与评审查看器共用可绑定 `MarkdownTextBlock`；每条独立解析，保留选择与“复制原文”，空正文显示占位，64K/深度超限回退完整纯文本。无数据库或协议改动。
 
