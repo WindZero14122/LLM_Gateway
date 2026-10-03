@@ -3520,6 +3520,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         var version = ++_oauthQuotaEstimateLoadVersion;
         QuotaOAuthEstimateButton.IsEnabled = false;
+        ClearOAuthQuotaEstimateTitles();
         QuotaOAuthEstimateText.Text = "正在根据额度变化和网关计费推算…";
         try
         {
@@ -3595,26 +3596,28 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
+        ClearOAuthQuotaEstimateTitles();
         QuotaOAuthEstimateText.Text = "套餐额度暂时无法推算：" + code;
     }
 
     private void ApplyOAuthQuotaEstimate(OAuthQuotaEstimateView estimate)
     {
+        ApplyOAuthQuotaEstimateTitle(
+            QuotaFiveHourEstimateText,
+            estimate.Primary,
+            estimate.PrimaryDiagnostic);
+        ApplyOAuthQuotaEstimateTitle(
+            QuotaWeekEstimateText,
+            estimate.Secondary,
+            estimate.SecondaryDiagnostic);
+
         var lines = new List<string>();
-        if (estimate.Primary is { } primary)
-        {
-            lines.Add(FormatOAuthQuotaEstimateWindow("5 小时", primary, estimate.PrimaryDiagnostic));
-        }
-        else
+        if (estimate.Primary is null)
         {
             lines.Add(FormatOAuthQuotaEstimateDiagnostic("5 小时", estimate.PrimaryDiagnostic));
         }
 
-        if (estimate.Secondary is { } secondary)
-        {
-            lines.Add(FormatOAuthQuotaEstimateWindow("周", secondary, estimate.SecondaryDiagnostic));
-        }
-        else
+        if (estimate.Secondary is null)
         {
             lines.Add(FormatOAuthQuotaEstimateDiagnostic("周", estimate.SecondaryDiagnostic));
         }
@@ -3629,13 +3632,37 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthEstimateText.Text = string.Join(Environment.NewLine, lines);
     }
 
-    private static string FormatOAuthQuotaEstimateWindow(
-        string label,
-        OAuthQuotaEstimateWindowView estimate,
+    private static void ApplyOAuthQuotaEstimateTitle(
+        TextBlock target,
+        OAuthQuotaEstimateWindowView? estimate,
         OAuthQuotaEstimateDiagnosticView? diagnostic)
     {
-        var prefix = diagnostic?.IsHistorical == true ? "历史参考 · " : string.Empty;
-        return $"{prefix}{label} API 等效价值：约 {FormatQuotaCny(estimate.EstimatedCycleLimitCny)}";
+        if (estimate is null)
+        {
+            target.Text = string.Empty;
+            target.Visibility = Visibility.Collapsed;
+            ToolTipService.SetToolTip(target, null);
+            return;
+        }
+
+        target.Text = $"({FormatQuotaCny(estimate.EstimatedCycleLimitCny)})";
+        target.Visibility = Visibility.Visible;
+        ToolTipService.SetToolTip(
+            target,
+            diagnostic?.IsHistorical == true ? "历史参考" : null);
+    }
+
+    private void ClearOAuthQuotaEstimateTitles()
+    {
+        ClearOAuthQuotaEstimateTitle(QuotaFiveHourEstimateText);
+        ClearOAuthQuotaEstimateTitle(QuotaWeekEstimateText);
+    }
+
+    private static void ClearOAuthQuotaEstimateTitle(TextBlock target)
+    {
+        target.Text = string.Empty;
+        target.Visibility = Visibility.Collapsed;
+        ToolTipService.SetToolTip(target, null);
     }
 
     private static string FormatOAuthQuotaEstimateDiagnostic(
@@ -3863,6 +3890,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ResetOAuthQuotaRing(QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText, "尚未获取");
         ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "尚未获取");
         QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
+        ClearOAuthQuotaEstimateTitles();
         QuotaOAuthMetaText.Text = string.Empty;
         QuotaOAuthEstimateText.Text = string.Empty;
         QuotaReferenceUpdatedRun.Text = string.Empty;

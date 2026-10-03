@@ -1,10 +1,21 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-10-03
+更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.42.0**（版本源：`Directory.Build.props`；安装器只编译，未部署）
+当前源码版本：**v0.42.1**（版本源：`Directory.Build.props`；安装器只编译，未部署）
 
-## 当前交付状态（v0.42.0 源码主线）
+## 当前交付状态（v0.42.1 源码主线）
+
+- OpenAI OAuth 的 5 小时/周推算金额移到对应额度标题右侧，统一显示为 `(¥金额)`，括号内不再包含“API 等效价值”“历史参考”等说明。
+- 只有金额可用时标题旁才显示括号；无法推算时标题旁留空，底部说明区保留等待采样、重置、缺价或未返回窗口等具体原因。历史参考改为金额悬停提示。
+- 无接口、算法、数据库或版本行为改动。Release 全量测试 945/945；WinUI Release 编译 0 错误，保留既有 MainPage WMC1506 警告。
+
+## 产物记录（v0.42.1）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.42.1.exe`，FileVersion `0.42.1.0`，81,441,072 字节，SHA-256 `7A8126433CE9B5454380582C903B10B8C06041A6D5460E036851453F6C4874C6`。
+- 自包含发布和版本门禁通过，仅编译校验，未运行、未安装、未替换正在运行的生产实例。
+
+## 历史交付状态（v0.42.0 源码主线）
 
 - OpenAI OAuth 套餐额度推算改为 5 小时/周两档独立寻找最新可比观测段：各自按重置边界、窗口长度和计费区间计算；短周期重置或单档样本不足时不会连带隐藏另一档有效结果。最新段暂时不足时会回退到更早的有效段，并标记为历史参考。
 - `/admin/oauth/codex/quota-estimate` 新增 `primaryStatus` / `secondaryStatus`，返回 `available`、`awaiting_usage_change`、`insufficient_observations`、`quota_window_reset_waiting`、`unpriced_gateway_usage`、`no_gateway_cost` 或 `quota_window_not_reported`。桌面端显示单档金额或对应等待原因，金额明确标为“API 等效价值”。

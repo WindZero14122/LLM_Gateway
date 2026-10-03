@@ -324,11 +324,13 @@
                                                     <StackPanel Spacing="8">
                                                         <Grid ColumnSpacing="8">
                                                             <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" MinWidth="0" />
                                                                 <ColumnDefinition Width="*" MinWidth="0" />
                                                                 <ColumnDefinition Width="Auto" />
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Text="5 小时限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                            <ToggleSwitch x:Name="QuotaFiveHourToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
+                                                            <TextBlock x:Name="QuotaFiveHourEstimateText" Grid.Column="1" VerticalAlignment="Center" FontSize="14" Opacity="0.86" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                                                            <ToggleSwitch x:Name="QuotaFiveHourToggle" Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
                                                         </Grid>
                                                         <StackPanel x:Name="QuotaFiveHourBody" Spacing="8" Visibility="Collapsed">
                                                             <Grid ColumnSpacing="16">
@@ -366,11 +368,13 @@
                                                     <StackPanel Spacing="8">
                                                         <Grid ColumnSpacing="8">
                                                             <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" MinWidth="0" />
                                                                 <ColumnDefinition Width="*" MinWidth="0" />
                                                                 <ColumnDefinition Width="Auto" />
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Text="周限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                            <ToggleSwitch x:Name="QuotaWeekToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
+                                                            <TextBlock x:Name="QuotaWeekEstimateText" Grid.Column="1" VerticalAlignment="Center" FontSize="14" Opacity="0.86" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                                                            <ToggleSwitch x:Name="QuotaWeekToggle" Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
                                                         </Grid>
                                                         <StackPanel x:Name="QuotaWeekBody" Spacing="8" Visibility="Collapsed">
                                                             <Grid ColumnSpacing="16">
