@@ -3759,30 +3759,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ApplyOAuthQuotaRing(snapshot.Secondary, QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText);
         QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
 
-        var metadata = new List<string>();
-        if (!string.IsNullOrWhiteSpace(snapshot.PlanType))
-        {
-            metadata.Add("方案 " + snapshot.PlanType);
-        }
-        if (!string.IsNullOrWhiteSpace(snapshot.LimitId))
-        {
-            metadata.Add("额度桶 " + snapshot.LimitId);
-        }
-        if (snapshot.Credits is { } credits)
-        {
-            var creditsText = credits.Unlimited == true
-                ? "Credits 无限"
-                : credits.Balance is { Length: > 0 } balance
-                    ? "Credits 余额 " + balance
-                    : credits.HasCredits == false
-                        ? "无可用 Credits"
-                        : "Credits 余额未知";
-            metadata.Add(creditsText);
-        }
-
-        QuotaOAuthMetaText.Text = metadata.Count > 0
-            ? "账号信息：" + string.Join(" · ", metadata)
-            : "账号实时额度已获取";
+        var creditsText = snapshot.Credits is { } credits
+            ? ProviderQuotaText.Credits(credits.Unlimited, credits.HasCredits, credits.Balance)
+            : null;
+        QuotaOAuthMetaText.Text = ProviderQuotaText.AccountInfo(
+            snapshot.PlanType,
+            snapshot.LimitId,
+            creditsText,
+            "账号实时额度已获取");
         QuotaReferenceUpdatedRun.Text = ProviderQuotaText.UpdatedAt(snapshot.FetchedAtUtc);
         SetQuotaStatus(string.Empty);
     }
@@ -3836,14 +3820,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var remainingPercent = window.RemainingPercent ?? (used is { } usedValue ? Math.Clamp(100m - usedValue, 0m, 100m) : null);
         var state = ProviderQuotaUsageCalculator.GetRemainingRingState(used, 100m);
         var sweep = ProviderQuotaUsageCalculator.GetRemainingSweepFraction(used, 100m);
-        var centerText = remainingPercent is { } remainingValue ? FormatOAuthQuotaPercent(remainingValue) : "—";
+        var centerText = remainingPercent is { } remainingValue ? ProviderQuotaText.Percent(remainingValue) : "—";
         ring.Update(sweep, state, centerText);
 
         usedText.Text = used is { } usedForText
-            ? "已用 " + FormatOAuthQuotaPercent(usedForText)
+            ? "已用 " + ProviderQuotaText.Percent(usedForText)
             : "已用：未知";
         remainingText.Text = remainingPercent is { } remainingForText
-            ? "剩余 " + FormatOAuthQuotaPercent(remainingForText)
+            ? "剩余 " + ProviderQuotaText.Percent(remainingForText)
             : "剩余：未知";
         windowText.Text = FormatOAuthQuotaWindowDetails(window);
         windowText.Visibility = string.IsNullOrWhiteSpace(windowText.Text) ? Visibility.Collapsed : Visibility.Visible;
@@ -3888,9 +3872,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaUpdatedText.Text = message;
         QuotaUpdatedText.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
     }
-
-    private static string FormatOAuthQuotaPercent(decimal percent)
-        => percent.ToString("N1", CultureInfo.CurrentCulture) + "%";
 
     private static string? ReadOAuthQuotaString(JsonElement root, string propertyName)
         => root.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String

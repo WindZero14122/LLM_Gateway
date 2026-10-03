@@ -2,9 +2,20 @@
 
 更新时间：2026-10-03
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.40.5**（版本源：`Directory.Build.props`；本轮提交后未部署）
+当前源码版本：**v0.40.6**（版本源：`Directory.Build.props`；本轮提交后未部署）
 
-## 当前交付状态（v0.40.5 源码主线）
+## 当前交付状态（v0.40.6 源码主线）
+
+- 侧边栏成本页的 OpenAI 周期额度卡对齐供应商详情页：5 小时/周标题独立成行，圆环中心、已用与剩余百分比统一一位小数，重置时间复用 `ProviderQuotaText.ResetCountdown` 并由成本页现有 1 秒 ticker 刷新。
+- 圆环区块下新增方案与 Credits 账号信息行，供应商详情页和侧边栏共用 `ProviderQuotaText` 的百分比、Credits 与账号信息格式化；无后端获取、轮询间隔或数据库迁移改动。
+- 定向 `SidebarCostPresentationTests` 34/34、正常本机权限全量测试 902/902；WinUI Release 构建 0 错误、既有 MainPage WMC1506 警告。隔离成本页夹具在真实 320 DIP 下完成深色/浅色截图，长倒计时和账号信息均自然换行。
+
+## 产物记录（v0.40.6）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.40.6.exe`，FileVersion`0.40.6.0`，81,358,369字节，SHA-256`7D813F64A085E341BF60EF2DB804B8ADE20BAA73C6A5620F5852B10FF0A74C6A`。
+- 自包含发布和版本门禁通过，仅编译校验，未运行、未安装、未替换生产实例。
+
+## 历史交付状态（v0.40.5 源码主线）
 
 - 批量测试结果标题栏使用 WinUI 3 系统语义背景：通过 `SystemFillColorSuccessBackgroundBrush`，未通过 `SystemFillColorCriticalBackgroundBrush`。深色主题为 `#393D1B` / `#442726`，浅色主题自动使用 `#DFF6DD` / `#FDE7E9`，不再使用高饱和自定义红绿。
 - 标题栏文字、悬停/按下文字和箭头使用 `TextFillColorPrimaryBrush`，边框使用 `CardStrokeColorDefaultBrush`；展开详情继续使用默认 `CardBackgroundFillColorSecondaryBrush`。隔离 WinUI 夹具已分别截图确认通过/未通过和展开详情。全量测试892/892，WinUI Release 0错误、既有MainPage WMC1506警告。

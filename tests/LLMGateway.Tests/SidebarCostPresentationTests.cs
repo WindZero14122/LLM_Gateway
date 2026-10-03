@@ -19,6 +19,46 @@ public sealed class SidebarCostPresentationTests
     }
 
     [Fact]
+    public void Provider_quota_percent_always_uses_one_decimal_place()
+    {
+        Assert.Equal("42.0%", ProviderQuotaText.Percent(42m));
+        Assert.Equal("91.0%", ProviderQuotaText.Percent(91m));
+        Assert.Equal("42.4%", ProviderQuotaText.Percent(42.36m));
+    }
+
+    [Fact]
+    public void Sidebar_account_info_reuses_provider_credit_formatting()
+    {
+        var credits = ProviderQuotaText.Credits(unlimited: false, hasCredits: true, balance: "0");
+
+        Assert.Equal("Credits 余额 0", credits);
+        Assert.Equal("账号信息：方案 plus · Credits 余额 0",
+            ProviderQuotaText.AccountInfo("plus", limitId: null, credits));
+        Assert.Equal("账号信息：方案 plus · 额度桶 codex · Credits 余额 0",
+            ProviderQuotaText.AccountInfo("plus", "codex", credits, "账号实时额度已获取"));
+    }
+
+    [Theory]
+    [InlineData(-1, "即将重置")]
+    [InlineData(0, "即将重置")]
+    [InlineData(1, "1分")]
+    [InlineData(60, "1分")]
+    [InlineData(3600, "1小时0分")]
+    [InlineData(4500, "1小时15分")]
+    [InlineData(90000, "1天1小时0分")]
+    [InlineData(643440, "7天10小时44分")]
+    public void Reset_countdown_preserves_provider_detail_boundaries_and_timestamp(int remainingSeconds, string expectedCountdown)
+    {
+        var resetAt = new DateTimeOffset(2026, 10, 3, 16, 34, 3, TimeSpan.FromHours(8));
+        var now = resetAt.AddSeconds(-remainingSeconds);
+
+        var formatted = ProviderQuotaText.ResetCountdown(resetAt, now);
+
+        Assert.StartsWith($"下次重置:{expectedCountdown}", formatted);
+        Assert.Matches(@"^下次重置:[^（]+（\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}）$", formatted);
+    }
+
+    [Fact]
     public void Total_includes_input_and_output_but_does_not_double_count_cached_input()
     {
         var now = DateTimeOffset.UtcNow;

@@ -4,6 +4,31 @@ namespace LLMGateway.App;
 
 internal static class ProviderQuotaText
 {
+    internal static string Percent(decimal percent)
+        => percent.ToString("N1", CultureInfo.CurrentCulture) + "%";
+
+    internal static string Credits(bool? unlimited, bool? hasCredits, string? balance)
+    {
+        if (unlimited == true) return "Credits 无限";
+        if (!string.IsNullOrWhiteSpace(balance)) return "Credits 余额 " + balance.Trim();
+        return hasCredits == false ? "无可用 Credits" : "Credits 余额未知";
+    }
+
+    internal static string AccountInfo(
+        string? planType,
+        string? limitId,
+        string? creditsText,
+        string fallback = "")
+    {
+        var metadata = new List<string>();
+        if (!string.IsNullOrWhiteSpace(planType)) metadata.Add("方案 " + planType.Trim());
+        if (!string.IsNullOrWhiteSpace(limitId)) metadata.Add("额度桶 " + limitId.Trim());
+        if (!string.IsNullOrWhiteSpace(creditsText)) metadata.Add(creditsText);
+        return metadata.Count > 0
+            ? "账号信息：" + string.Join(" · ", metadata)
+            : fallback;
+    }
+
     internal static string UpdatedAt(DateTimeOffset fetchedAt)
         => $"（更新时间：{fetchedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture)}）";
 

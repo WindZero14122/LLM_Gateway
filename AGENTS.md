@@ -1,6 +1,10 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
-## v0.40.5提交记录（2026-10-03）
+## v0.40.6提交记录（2026-10-03）
+
+- 侧边栏成本页的 OpenAI 周期额度卡对齐供应商详情页：5 小时/周标题独立成行，圆环与文字百分比统一一位小数，重置时间复用详情页倒计时格式并由现有 1 秒 ticker 刷新；额度圆环下新增方案与 Credits 账号信息行。无后端、轮询间隔或数据库改动。
+
+## 历史状态（v0.40.5）
 
 - 批量测试结果标题栏改用 WinUI 3 系统语义背景 `SystemFillColorSuccessBackgroundBrush` / `SystemFillColorCriticalBackgroundBrush`，文字和箭头使用主题主前景，边框使用默认卡片描边；隔离夹具已截图确认深色主题的低饱和通过/未通过效果。
 

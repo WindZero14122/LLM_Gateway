@@ -14,20 +14,20 @@ public sealed partial class SidebarCostQuotaCard : UserControl
     public SidebarCostQuotaCard()
     {
         InitializeComponent();
-        ApplyWindow(null, PrimaryRing, PrimaryUsedText, PrimaryRemainingText, PrimaryResetText);
-        ApplyWindow(null, SecondaryRing, SecondaryUsedText, SecondaryRemainingText, SecondaryResetText);
+        ApplyWindow(null, PrimaryRing, PrimaryUsedText, PrimaryRemainingText, PrimaryResetText, DateTimeOffset.UtcNow);
+        ApplyWindow(null, SecondaryRing, SecondaryUsedText, SecondaryRemainingText, SecondaryResetText, DateTimeOffset.UtcNow);
         ActualThemeChanged += (_, _) =>
         {
             // QuotaRing resolves its brushes when updated, so redraw on a theme switch.
             if (_snapshot is { } snapshot)
             {
-                ApplyWindow(snapshot.Primary, PrimaryRing, PrimaryUsedText, PrimaryRemainingText, PrimaryResetText);
-                ApplyWindow(snapshot.Secondary, SecondaryRing, SecondaryUsedText, SecondaryRemainingText, SecondaryResetText);
+                ApplyWindow(snapshot.Primary, PrimaryRing, PrimaryUsedText, PrimaryRemainingText, PrimaryResetText, DateTimeOffset.UtcNow);
+                ApplyWindow(snapshot.Secondary, SecondaryRing, SecondaryUsedText, SecondaryRemainingText, SecondaryResetText, DateTimeOffset.UtcNow);
             }
             else
             {
-                ApplyWindow(null, PrimaryRing, PrimaryUsedText, PrimaryRemainingText, PrimaryResetText);
-                ApplyWindow(null, SecondaryRing, SecondaryUsedText, SecondaryRemainingText, SecondaryResetText);
+                ApplyWindow(null, PrimaryRing, PrimaryUsedText, PrimaryRemainingText, PrimaryResetText, DateTimeOffset.UtcNow);
+                ApplyWindow(null, SecondaryRing, SecondaryUsedText, SecondaryRemainingText, SecondaryResetText, DateTimeOffset.UtcNow);
             }
         };
     }
@@ -40,17 +40,25 @@ public sealed partial class SidebarCostQuotaCard : UserControl
         if (!provider.IsAntigravity && !HasSnapshot) UpdatedText.Text = "尚未获取额度";
     }
 
-    internal void ApplySnapshot(CodexOAuthUsageSnapshot snapshot)
+    internal void ApplySnapshot(CodexOAuthUsageSnapshot snapshot, DateTimeOffset now)
     {
         _snapshot = snapshot;
-        ApplyWindow(snapshot.Primary, PrimaryRing, PrimaryUsedText, PrimaryRemainingText, PrimaryResetText);
-        ApplyWindow(snapshot.Secondary, SecondaryRing, SecondaryUsedText, SecondaryRemainingText, SecondaryResetText);
-        var info = new List<string>();
-        if (!string.IsNullOrWhiteSpace(snapshot.PlanType)) info.Add("方案 " + snapshot.PlanType);
-        if (!string.IsNullOrWhiteSpace(snapshot.LimitId)) info.Add("额度桶 " + snapshot.LimitId);
-        MetadataText.Text = string.Join(" · ", info);
-        MetadataText.Visibility = info.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ApplyWindow(snapshot.Primary, PrimaryRing, PrimaryUsedText, PrimaryRemainingText, PrimaryResetText, now);
+        ApplyWindow(snapshot.Secondary, SecondaryRing, SecondaryUsedText, SecondaryRemainingText, SecondaryResetText, now);
+        var creditsText = snapshot.Credits is { } credits
+            ? ProviderQuotaText.Credits(credits.Unlimited, credits.HasCredits, credits.Balance)
+            : null;
+        AccountInfoText.Text = ProviderQuotaText.AccountInfo(snapshot.PlanType, null, creditsText);
+        AccountInfoText.Visibility = string.IsNullOrWhiteSpace(AccountInfoText.Text)
+            ? Visibility.Collapsed : Visibility.Visible;
         UpdatedText.Text = "更新时间 " + snapshot.FetchedAtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss", CultureInfo.CurrentCulture);
+    }
+
+    internal void UpdateCountdowns(DateTimeOffset now)
+    {
+        if (_snapshot is not { } snapshot) return;
+        PrimaryResetText.Text = FormatReset(snapshot.Primary?.ResetsAtUtc, now);
+        SecondaryResetText.Text = FormatReset(snapshot.Secondary?.ResetsAtUtc, now);
     }
 
     internal void ShowRefreshFailure(DateTimeOffset attemptedAt)
@@ -62,16 +70,18 @@ public sealed partial class SidebarCostQuotaCard : UserControl
     }
 
     private static void ApplyWindow(CodexOAuthUsageWindow? window, QuotaRing ring,
-        TextBlock usedText, TextBlock remainingText, TextBlock resetText)
+        TextBlock usedText, TextBlock remainingText, TextBlock resetText, DateTimeOffset now)
     {
         var used = window?.UsedPercent;
         var remaining = window?.RemainingPercent;
         ring.Update(ProviderQuotaUsageCalculator.GetRemainingSweepFraction(used, 100m),
             ProviderQuotaUsageCalculator.GetRemainingRingState(used, 100m),
-            remaining is { } value ? value.ToString("0.#", CultureInfo.CurrentCulture) + "%" : "—");
-        usedText.Text = "已用 " + (used is { } usedValue ? usedValue.ToString("0.#", CultureInfo.CurrentCulture) + "%" : "—");
-        remainingText.Text = "剩余 " + (remaining is { } remainingValue ? remainingValue.ToString("0.#", CultureInfo.CurrentCulture) + "%" : "—");
-        resetText.Text = window?.ResetsAtUtc is { } reset
-            ? "重置 " + reset.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.CurrentCulture) : "重置时间 —";
+            remaining is { } value ? ProviderQuotaText.Percent(value) : "—");
+        usedText.Text = "已用 " + (used is { } usedValue ? ProviderQuotaText.Percent(usedValue) : "—");
+        remainingText.Text = "剩余 " + (remaining is { } remainingValue ? ProviderQuotaText.Percent(remainingValue) : "—");
+        resetText.Text = FormatReset(window?.ResetsAtUtc, now);
     }
+
+    private static string FormatReset(DateTimeOffset? resetAt, DateTimeOffset now)
+        => resetAt is { } reset ? ProviderQuotaText.ResetCountdown(reset, now) : "重置时间 —";
 }

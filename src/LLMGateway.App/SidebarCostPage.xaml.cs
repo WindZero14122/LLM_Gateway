@@ -175,7 +175,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                     {
                         var saved = await _source.ReadSavedQuotaAsync(provider, token);
                         if (!IsCurrent(generation, token)) return;
-                        if (saved is not null) card.ApplySnapshot(saved);
+                        if (saved is not null) card.ApplySnapshot(saved, _now());
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                     catch { /* Cache is optional; a fresh read can still succeed. */ }
@@ -185,7 +185,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 {
                     var quota = await _source.RefreshQuotaAsync(provider, token);
                     if (!IsCurrent(generation, token)) return;
-                    card.ApplySnapshot(quota);
+                    card.ApplySnapshot(quota, _now());
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                 catch
@@ -212,6 +212,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
     {
         if (!_active) return;
         var now = _now();
+        foreach (var card in _quotaCards.Values) card.UpdateCountdowns(now);
         var presentation = SidebarCostPresentation.FormatPricing(DeepSeekPricingClock.GetStatus(now), now);
         PricingStateText.Inlines.Clear();
         if (presentation.IsPeak is { } isPeak)
