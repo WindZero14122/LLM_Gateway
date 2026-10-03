@@ -8,6 +8,12 @@ Members are always active. The former member toggle has been replaced by a drag 
 
 Unknown capabilities, internal reuse, delete, and pool enablement share one right-aligned card row. The warning copy is collapsed by default behind a circled information toggle. Clicking the card body opens the base settings editor; interactive children stop the card tap.
 
+### 0.39.1 Layout And Drag Cleanup
+
+The outer pool ListView and both member ListViews now use transparent, borderless containers with zero item padding. The pool summary row was removed, and the card footer is a left-aligned single row containing unknown capabilities, internal reuse, delete, and pool enablement.
+
+The drag glyph is non-hit-testable so it cannot intercept pointer input. Native ListView reordering remains enabled on both member groups, and `DragItemsCompleted` persists the current collection order and stage priorities.
+
 ## Routing Contract
 
 Each explicit pool owns one public downstream model ID. Members reference existing ProviderModel IDs and belong to Competition or Fallback, never both. Existing standalone provider model visibility is not changed.

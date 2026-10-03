@@ -109,9 +109,6 @@ public sealed partial class MainPage : Page
     public ObservableCollection<SearchProviderCard> _searchProviderCards { get; } = new();
     private bool _updatingSearchProxySwitch;
     private bool _updatingSearchStrategy;
-    private RaceMemberCard? _activeRaceMemberDragItem;
-    private RacePoolCard? _activeRaceMemberDragCard;
-    private bool _raceMemberDragInProgress;
 
     private sealed record CodexOAuthSettingsForm(
         string? AuthorizationEndpoint,
@@ -6084,53 +6081,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private void RacePoolMemberHandle_PointerPressed(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: RaceMemberCard member })
-        {
-            _activeRaceMemberDragItem = member;
-            _activeRaceMemberDragCard = member.PoolCard;
-        }
-    }
-
-    private void RacePoolMemberHandle_PointerReleased(object sender, PointerRoutedEventArgs e)
-    {
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_raceMemberDragInProgress)
-            {
-                return;
-            }
-
-            _activeRaceMemberDragItem = null;
-            _activeRaceMemberDragCard = null;
-        });
-    }
-
-    private void RacePoolMemberList_DragItemsStarting(object sender, DragItemsStartingEventArgs e)
-    {
-        if (sender is not ListView { Tag: RacePoolCard card } ||
-            _activeRaceMemberDragCard is null || !ReferenceEquals(_activeRaceMemberDragCard, card) ||
-            _activeRaceMemberDragItem is null || !e.Items.Contains(_activeRaceMemberDragItem))
-        {
-            e.Cancel = true;
-            _activeRaceMemberDragItem = null;
-            _activeRaceMemberDragCard = null;
-            _raceMemberDragInProgress = false;
-            return;
-        }
-
-        _raceMemberDragInProgress = true;
-    }
-
     private async void RacePoolMemberList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
     {
-        var draggedItem = _activeRaceMemberDragItem;
-        var draggedCard = _activeRaceMemberDragCard;
-        _activeRaceMemberDragItem = null;
-        _activeRaceMemberDragCard = null;
-        _raceMemberDragInProgress = false;
-        if (draggedItem is null || draggedCard is null || sender is not ListView { Tag: RacePoolCard card } || !ReferenceEquals(card, draggedCard))
+        if (sender is not ListView { Tag: RacePoolCard card })
         {
             return;
         }
@@ -8524,7 +8477,6 @@ public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
     public StoredExposedModel Source => _exposed;
     public StoredRacePool Pool => _pool;
     public string PublicModelId => _exposed.PublicModelId;
-    public string SummaryText => $"竞争 {CompetitionMembers.Count} · 保底 {FallbackMembers.Count} · {(_pool.FallbackMode == RaceFallbackMode.Race ? "竞争" : "串行")}保底";
     public bool IsEnabled => _exposed.Enabled;
     public bool UnknownCapabilities => _unknownCapabilities;
     public bool InternalReuse => _internalReuse;
@@ -8561,7 +8513,6 @@ public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
         }
 
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Pool)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(SummaryText)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(UnknownCapabilities)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(InternalReuse)));
     }

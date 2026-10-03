@@ -2,9 +2,16 @@
 
 更新时间：2026-10-03
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.39.0**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.39.1**（版本源：`Directory.Build.props`）
 
-## 当前交付状态（v0.39.0 源码主线）
+## 当前交付状态（v0.39.1 源码主线）
+
+- 外层竞争池ListView和两组成员ListView去除默认Border、Padding及ItemContainer间隔，卡片左右黑线和多余空白消失；池名称下摘要行已删除。
+- 底部未知能力、内部调用、删除、启用改为左对齐单行，标签与开关同排。拖动图标`IsHitTestVisible=false`，不拦截原生列表拖拽；两组继续启用CanDragItems/CanReorderItems/AllowDrop，DragItemsCompleted按集合顺序保存Stage/Priority并热重载。
+- 本轮只改App XAML与交互，无迁移。WinUI Release自包含发布和版本门禁通过，保留既有MainPage WMC1506警告；全量测试862/862，TRX位于`tmp/race-pool-card-validation/0.39.1-full/`。
+- 安装器`artifacts/LLMGateway-Setup-0.39.1.exe`，FileVersion`0.39.1.0`，81,345,248字节，SHA-256`893B32E85CDCD6B92C6D2412C83CA71E0BC10BA392CBF66DBFC2714B43F09357`；仅编译校验，未运行、未安装、未替换生产实例，未push。当前环境仍无Computer Use/node_repl，不宣称拖动或安装后截图验收。
+
+## 历史交付状态（v0.39.0 源码主线）
 
 - 竞争池编辑页移除成员控件、未知能力、内部调用与保存时的成员重建；编辑现有池原样保留成员，新建池成员空且默认停用。两组添加改为可搜索、按供应商分组的复选模型卡片，支持批量添加和跨组去重。
 - 池卡片按组展示成员，删除成员开关并在原位置放组内拖动排序手柄。点击卡片非交互区域进入编辑，删除按钮、添加按钮、成员列表和开关阻止冒泡。底部操作同排顺序为未知能力、内部调用、删除、池开关；原提示改为默认收起的带圈i说明。
