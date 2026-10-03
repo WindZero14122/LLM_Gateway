@@ -1,5 +1,13 @@
 # Competition Pool Upgrade 0.38.0
 
+## 0.39.0 Card Interaction Update
+
+Pool cards own member management. Competition and Fallback each expose a searchable, provider-grouped checkbox model picker; selected models are appended in a batch and cannot appear in both stages. Existing pools retain their members when only base settings are edited, while new pools start empty and disabled.
+
+Members are always active. The former member toggle has been replaced by a drag handle at the same position, and ordering is constrained to the member's current stage. Removing the last competition member automatically disables the exposed pool. Data migration `202610030021_EnableRacePoolMembers` enables previously disabled members once; it changes data only and leaves the schema unchanged.
+
+Unknown capabilities, internal reuse, delete, and pool enablement share one right-aligned card row. The warning copy is collapsed by default behind a circled information toggle. Clicking the card body opens the base settings editor; interactive children stop the card tap.
+
 ## Routing Contract
 
 Each explicit pool owns one public downstream model ID. Members reference existing ProviderModel IDs and belong to Competition or Fallback, never both. Existing standalone provider model visibility is not changed.

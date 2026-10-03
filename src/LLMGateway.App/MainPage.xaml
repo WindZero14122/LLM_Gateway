@@ -535,6 +535,14 @@
                                 <Grid>
                                     <TextBlock Text="竞争池" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                        <ToggleButton Click="RacePoolHelpToggle_Click"
+                                                      Tapped="RacePoolInteractive_Tapped"
+                                                      Padding="6"
+                                                      VerticalAlignment="Center"
+                                                      AutomationProperties.Name="竞争调用说明"
+                                                      ToolTipService.ToolTip="竞争调用说明">
+                                            <FontIcon Glyph="&#xE946;" FontSize="16" />
+                                        </ToggleButton>
                                         <Button Content="新建池" Style="{StaticResource AccentButtonStyle}" Click="AddRacePoolButton_Click" />
                                     </StackPanel>
                                 </Grid>
@@ -550,29 +558,137 @@
                                           MinHeight="100">
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="local:RacePoolCard">
-                                            <Border Padding="14" Margin="0,0,0,8" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}">
-                                                <Grid ColumnSpacing="12">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
+                                            <Border Padding="14"
+                                                    Margin="0,0,0,8"
+                                                    CornerRadius="10"
+                                                    Background="{x:Bind CardBackground, Mode=OneWay}"
+                                                    Tapped="RacePoolCard_Tapped"
+                                                    Tag="{x:Bind}">
+                                                <StackPanel Spacing="10">
                                                     <StackPanel Spacing="4">
                                                         <TextBlock Text="{x:Bind PublicModelId}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
                                                         <TextBlock Text="{x:Bind SummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
-                                                            <Button Content="编辑" Tag="{x:Bind}" Click="RacePoolEdit_Click" Padding="8,4" FontSize="12" />
-                                                            <Button Content="删除" Tag="{x:Bind Source}" Click="RacePoolDelete_Click" Padding="8,4" FontSize="12" />
-                                                        </StackPanel>
                                                     </StackPanel>
-                                                    <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="RacePoolToggle_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind PublicModelId}" ToolTipService.ToolTip="启用或停用此竞争池" />
-                                                </Grid>
+
+                                                    <StackPanel Spacing="4" Tapped="RacePoolInteractive_Tapped">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="竞争组" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            <Button Grid.Column="1" Content="＋ 添加" Tag="{x:Bind}" Click="RacePoolCompetitionAdd_Click" Tapped="RacePoolInteractive_Tapped" Padding="8,4" FontSize="12" />
+                                                        </Grid>
+                                                        <ListView x:Name="RacePoolCompetitionMembers"
+                                                                  ItemsSource="{x:Bind CompetitionMembers}"
+                                                                  CanDragItems="True"
+                                                                  CanReorderItems="True"
+                                                                  AllowDrop="True"
+                                                                  DragItemsStarting="RacePoolMemberList_DragItemsStarting"
+                                                                  DragItemsCompleted="RacePoolMemberList_DragItemsCompleted"
+                                                                  Tapped="RacePoolInteractive_Tapped"
+                                                                  SelectionMode="None"
+                                                                  IsItemClickEnabled="False"
+                                                                  HorizontalContentAlignment="Stretch"
+                                                                  MinHeight="0"
+                                                                  Background="Transparent"
+                                                                  BorderThickness="0">
+                                                            <ListView.ItemTemplate>
+                                                                <DataTemplate x:DataType="local:RaceMemberCard">
+                                                                    <Border Padding="8,5" Margin="0,0,0,4" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Tapped="RacePoolInteractive_Tapped">
+                                                                        <Grid ColumnSpacing="10">
+                                                                            <Grid.ColumnDefinitions>
+                                                                                <ColumnDefinition Width="*" />
+                                                                                <ColumnDefinition Width="Auto" />
+                                                                                <ColumnDefinition Width="Auto" />
+                                                                            </Grid.ColumnDefinitions>
+                                                                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                                                                <TextBlock Text="{x:Bind Label}" Style="{ThemeResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                                                                                <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.68" TextWrapping="Wrap" />
+                                                                            </StackPanel>
+                                                                            <FontIcon Grid.Column="1" Tag="{x:Bind}" Glyph="&#xE76F;" FontSize="16" VerticalAlignment="Center" PointerPressed="RacePoolMemberHandle_PointerPressed" PointerReleased="RacePoolMemberHandle_PointerReleased" AutomationProperties.Name="拖动排序" ToolTipService.ToolTip="拖动排序" />
+                                                                            <Button Grid.Column="2" Tag="{x:Bind}" Click="RacePoolMemberRemove_Click" Tapped="RacePoolInteractive_Tapped" Padding="6" VerticalAlignment="Center" AutomationProperties.Name="移除竞争模型" ToolTipService.ToolTip="移除模型">
+                                                                                <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                                                                            </Button>
+                                                                        </Grid>
+                                                                    </Border>
+                                                                </DataTemplate>
+                                                            </ListView.ItemTemplate>
+                                                        </ListView>
+                                                    </StackPanel>
+
+                                                    <StackPanel Spacing="4" Tapped="RacePoolInteractive_Tapped">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="保底组" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            <Button Grid.Column="1" Content="＋ 添加" Tag="{x:Bind}" Click="RacePoolFallbackAdd_Click" Tapped="RacePoolInteractive_Tapped" Padding="8,4" FontSize="12" />
+                                                        </Grid>
+                                                        <ListView x:Name="RacePoolFallbackMembers"
+                                                                  ItemsSource="{x:Bind FallbackMembers}"
+                                                                  CanDragItems="True"
+                                                                  CanReorderItems="True"
+                                                                  AllowDrop="True"
+                                                                  DragItemsStarting="RacePoolMemberList_DragItemsStarting"
+                                                                  DragItemsCompleted="RacePoolMemberList_DragItemsCompleted"
+                                                                  Tapped="RacePoolInteractive_Tapped"
+                                                                  SelectionMode="None"
+                                                                  IsItemClickEnabled="False"
+                                                                  HorizontalContentAlignment="Stretch"
+                                                                  MinHeight="0"
+                                                                  Background="Transparent"
+                                                                  BorderThickness="0">
+                                                            <ListView.ItemTemplate>
+                                                                <DataTemplate x:DataType="local:RaceMemberCard">
+                                                                    <Border Padding="8,5" Margin="0,0,0,4" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Tapped="RacePoolInteractive_Tapped">
+                                                                        <Grid ColumnSpacing="10">
+                                                                            <Grid.ColumnDefinitions>
+                                                                                <ColumnDefinition Width="*" />
+                                                                                <ColumnDefinition Width="Auto" />
+                                                                                <ColumnDefinition Width="Auto" />
+                                                                            </Grid.ColumnDefinitions>
+                                                                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                                                                <TextBlock Text="{x:Bind Label}" Style="{ThemeResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                                                                                <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.68" TextWrapping="Wrap" />
+                                                                            </StackPanel>
+                                                                            <FontIcon Grid.Column="1" Tag="{x:Bind}" Glyph="&#xE76F;" FontSize="16" VerticalAlignment="Center" PointerPressed="RacePoolMemberHandle_PointerPressed" PointerReleased="RacePoolMemberHandle_PointerReleased" AutomationProperties.Name="拖动排序" ToolTipService.ToolTip="拖动排序" />
+                                                                            <Button Grid.Column="2" Tag="{x:Bind}" Click="RacePoolMemberRemove_Click" Tapped="RacePoolInteractive_Tapped" Padding="6" VerticalAlignment="Center" AutomationProperties.Name="移除保底模型" ToolTipService.ToolTip="移除模型">
+                                                                                <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                                                                            </Button>
+                                                                        </Grid>
+                                                                    </Border>
+                                                                </DataTemplate>
+                                                            </ListView.ItemTemplate>
+                                                        </ListView>
+                                                    </StackPanel>
+
+                                                    <Grid ColumnSpacing="10" HorizontalAlignment="Right" Tapped="RacePoolInteractive_Tapped">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <ToggleSwitch Grid.Column="0" Header="未知能力" IsOn="{x:Bind UnknownCapabilities, Mode=OneWay}" Toggled="RacePoolUnknownCapabilities_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="未知能力" ToolTipService.ToolTip="允许能力未声明的模型参与竞争" />
+                                                        <ToggleSwitch Grid.Column="1" Header="内部调用" IsOn="{x:Bind InternalReuse, Mode=OneWay}" Toggled="RacePoolInternalReuse_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="内部调用" ToolTipService.ToolTip="允许网关内部功能复用此竞争池" />
+                                                        <Button Grid.Column="2" Tag="{x:Bind Source}" Click="RacePoolDelete_Click" Tapped="RacePoolInteractive_Tapped" Padding="8,6" VerticalAlignment="Center" AutomationProperties.Name="删除竞争池" ToolTipService.ToolTip="删除竞争池">
+                                                            <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                                                        </Button>
+                                                        <ToggleSwitch Grid.Column="3" Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="RacePoolToggle_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind PublicModelId}" ToolTipService.ToolTip="启用或停用此竞争池" />
+                                                    </Grid>
+                                                </StackPanel>
                                             </Border>
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
                                 </ListView>
-                                <InfoBar IsOpen="True" IsClosable="False" Severity="Warning"
-                                         Title="竞争模型（Auto Fast Model）注意"
-                                         Message="竞争调用会降低 Prompt Cache 命中率，并可能因多个上游同时产生请求而增加额外费用。这是主动选择竞争调用时需要承担的代价。" />
+                                <TextBlock x:Name="RacePoolHelpText"
+                                           Text="竞争模型（Auto Fast Model）注意：竞争调用会降低 Prompt Cache 命中率，并可能因多个上游同时产生请求而增加额外费用。这是主动选择竞争调用时需要承担的代价。"
+                                           Visibility="Collapsed"
+                                           TextWrapping="Wrap"
+                                           Opacity="0.72"
+                                           Margin="4,0,4,4" />
                             </StackPanel>
                         </Border>
 
