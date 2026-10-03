@@ -1,4 +1,3 @@
-using System.Globalization;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using Microsoft.UI.Xaml;
@@ -117,6 +116,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         {
             if (!IsCurrent(generation, token)) return;
             StatsStatusText.Text = _lastSnapshot is null ? "统计暂不可用" : "统计暂未刷新，保留上次数据";
+            StatsStatusText.Visibility = Visibility.Visible;
         }
         finally
         {
@@ -134,9 +134,8 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
             ToolTipService.SetToolTip(values[i], metrics[i].Tooltip);
         }
         _lastSnapshot = snapshot;
-        StatsRangeText.Text = snapshot.From.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.CurrentCulture) + " – " +
-                              snapshot.Until.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.CurrentCulture);
-        StatsStatusText.Text = "更新于 " + snapshot.Until.ToLocalTime().ToString("HH:mm:ss", CultureInfo.CurrentCulture);
+        StatsStatusText.Text = string.Empty;
+        StatsStatusText.Visibility = Visibility.Collapsed;
     }
 
     private void RequestQuotaRefresh()
@@ -214,10 +213,24 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         if (!_active) return;
         var now = _now();
         var presentation = SidebarCostPresentation.FormatPricing(DeepSeekPricingClock.GetStatus(now), now);
-        PricingPeakText.Visibility = presentation.IsPeak == true ? Visibility.Visible : Visibility.Collapsed;
-        PricingValleyText.Visibility = presentation.IsPeak == false ? Visibility.Visible : Visibility.Collapsed;
-        PricingUnknownText.Visibility = presentation.IsPeak is null ? Visibility.Visible : Visibility.Collapsed;
-        PricingBeijingText.Text = presentation.BeijingTime;
+        PricingStateText.Inlines.Clear();
+        if (presentation.IsPeak is { } isPeak)
+        {
+            var marker = isPeak ? "峰" : "谷";
+            PricingStateText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "当前梁文" });
+            PricingStateText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+            {
+                Text = marker,
+                FontSize = 20,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
+                    isPeak ? "SystemFillColorCriticalBrush" : "SystemFillColorSuccessBrush"]
+            });
+            PricingStateText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "时段" });
+        }
+        else
+        {
+            PricingStateText.Text = presentation.State;
+        }
         PricingCountdownText.Text = presentation.Countdown;
     }
 

@@ -5,7 +5,7 @@ using LLMGateway.Core.Usage;
 namespace LLMGateway.App;
 
 internal sealed record SidebarCostMetric(string Value, string Label, string? Tooltip = null);
-internal sealed record SidebarPricingPresentation(string State, string BeijingTime, string Countdown, bool? IsPeak);
+internal sealed record SidebarPricingPresentation(string State, string Countdown, bool? IsPeak);
 
 /// <summary>Formatting shared by the production page and an isolated visual fixture.</summary>
 internal static class SidebarCostPresentation
@@ -38,20 +38,37 @@ internal static class SidebarCostPresentation
 
     internal static SidebarPricingPresentation FormatPricing(DeepSeekPricingPeriod period, DateTimeOffset now)
     {
-        var state = period.IsPeak switch { true => "梁文峰", false => "梁文谷", _ => "时段未知" };
-        var countdown = "当前年份暂无已确认的价格时段";
+        var state = period.IsPeak switch
+        {
+            true => "当前梁文峰时段",
+            false => "当前梁文谷时段",
+            _ => "时段未知"
+        };
+        var countdown = "切换时间未知";
         if (period.IsPeak is { } peak && period.NextTransition is { } transition)
         {
-            var remaining = transition - now;
-            if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
-            var hours = (long)remaining.TotalHours;
-            countdown = $"距离{(peak ? "梁文谷" : "梁文峰")}还有 {hours:00}:{remaining.Minutes:00}:{remaining.Seconds:00}";
+            var action = peak ? "休息" : "蹬";
+            countdown = $"还可以{action}{FormatCountdown(transition - now)}";
         }
-        else if (period.IsPeak is not null)
-        {
-            countdown = "下一次梁文峰 / 梁文谷切换时间未知";
-        }
-        return new(state, "北京时间 " + period.BeijingTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), countdown, period.IsPeak);
+        return new(state, countdown, period.IsPeak);
+    }
+
+    internal static string FormatCountdown(TimeSpan remaining)
+    {
+        if (remaining <= TimeSpan.Zero) return "即将切换";
+
+        var totalSeconds = (long)Math.Ceiling(remaining.Ticks / (double)TimeSpan.TicksPerSecond);
+        var days = totalSeconds / 86_400;
+        var hours = totalSeconds / 3_600 % 24;
+        var minutes = totalSeconds / 60 % 60;
+        var seconds = totalSeconds % 60;
+
+        if (days > 0)
+            return $"{days}天{(hours > 0 ? $"{hours}时" : string.Empty)}{(minutes > 0 ? $"{minutes}分" : string.Empty)}";
+        if (totalSeconds >= 3_600)
+            return $"{totalSeconds / 3_600}时{(minutes > 0 ? $"{minutes}分" : string.Empty)}";
+        if (totalSeconds >= 60) return $"{totalSeconds / 60}分";
+        return $"{seconds}秒";
     }
 
     private static string Tokens(long? value) => DisplayFormatters.FormatTokens(value, 1, unit: "", unknown: "—");

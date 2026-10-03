@@ -25,13 +25,9 @@
     <ScrollViewer x:Name="PageScrollViewer" VerticalScrollBarVisibility="Auto"
                   HorizontalContentAlignment="Stretch"
                   HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
-        <!-- The viewer reaches the window edge; content keeps room for its scrollbar. -->
-        <StackPanel Margin="12,12,32,20" Spacing="12">
-            <StackPanel Spacing="4">
-                <TextBlock Text="全网关 · 最近12小时" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
-                <TextBlock x:Name="StatsRangeText" Style="{StaticResource CostLabelStyle}" TextWrapping="Wrap" />
-                <TextBlock x:Name="StatsStatusText" Style="{StaticResource CostLabelStyle}" Text="正在读取统计…" TextWrapping="Wrap" />
-            </StackPanel>
+        <!-- Keep the content inset even on both sides while leaving space for the viewer scrollbar. -->
+        <StackPanel Margin="12,12,12,20" Spacing="12">
+            <TextBlock x:Name="StatsStatusText" Style="{StaticResource CostLabelStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
             <Grid x:Name="MetricsGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto"
                   ColumnSpacing="8" RowSpacing="8">
                 <Border Style="{StaticResource CostCardStyle}">
@@ -61,11 +57,7 @@
             </Grid>
             <Border Style="{StaticResource CostCardStyle}">
                 <StackPanel Spacing="5">
-                    <TextBlock Text="DeepSeek 价格时段" FontWeight="SemiBold" />
-                    <TextBlock x:Name="PricingPeakText" Text="梁文峰" Foreground="{ThemeResource SystemFillColorCriticalBrush}" FontWeight="SemiBold" Visibility="Collapsed" />
-                    <TextBlock x:Name="PricingValleyText" Text="梁文谷" Foreground="{ThemeResource SystemFillColorSuccessBrush}" FontWeight="SemiBold" Visibility="Collapsed" />
-                    <TextBlock x:Name="PricingUnknownText" Text="时段未知" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock x:Name="PricingBeijingText" FontSize="12" TextWrapping="Wrap" />
+                    <TextBlock x:Name="PricingStateText" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <TextBlock x:Name="PricingCountdownText" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>

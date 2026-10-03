@@ -20,7 +20,6 @@ public sealed partial class MainPage
             Text = existing?.PublicModelId ?? RacePoolIdRules.SuggestPublicModelId(snapshot.ExposedModels.Select(static item => item.PublicModelId)),
             MinWidth = 0
         };
-        var displayName = new TextBox { Header = "显示名称", Text = existing?.DisplayName ?? "", PlaceholderText = "默认使用下游模型 ID", MinWidth = 0 };
         var competitionTimeout = CreateTimeoutBox(pool?.CompetitionFirstOutputTimeoutSeconds ?? 30);
         var fallbackTimeout = CreateTimeoutBox(pool?.FallbackFirstOutputTimeoutSeconds ?? 30);
         var fallbackMode = new RadioButtons
@@ -38,7 +37,6 @@ public sealed partial class MainPage
 
         var root = new StackPanel { Spacing = 10 };
         root.Children.Add(publicId);
-        root.Children.Add(displayName);
 
         var modePanel = new StackPanel { Spacing = 4 };
         modePanel.Children.Add(new TextBlock { Text = "保底方式", FontWeight = FontWeights.SemiBold });
@@ -91,12 +89,11 @@ public sealed partial class MainPage
                     pool?.EnableInternalReuse ?? false, competitionSeconds, fallbackSeconds);
                 var exposed = existing is null
                     ? new StoredExposedModel("exposed-model-" + Guid.NewGuid().ToString("N"), downstreamId,
-                        string.IsNullOrWhiteSpace(displayName.Text) ? downstreamId : displayName.Text.Trim(),
+                        downstreamId,
                         ExposedModelKind.Race.ToString(), null, null, false, snapshot.ExposedModels.Count * 10, poolId)
                     : existing with
                     {
-                        PublicModelId = downstreamId,
-                        DisplayName = string.IsNullOrWhiteSpace(displayName.Text) ? downstreamId : displayName.Text.Trim()
+                        PublicModelId = downstreamId
                     };
 
                 await _repository.SaveRacePoolAsync(storedPool, exposed);

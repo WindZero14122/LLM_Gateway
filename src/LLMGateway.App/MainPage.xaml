@@ -687,26 +687,27 @@
                                                         </ListView>
                                                     </StackPanel>
 
-                                                    <StackPanel Orientation="Horizontal"
-                                                                Spacing="18"
-                                                                HorizontalAlignment="Left"
-                                                                Tapped="RacePoolInteractive_Tapped">
-                                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                            <TextBlock Text="未知能力" VerticalAlignment="Center" />
-                                                            <ToggleSwitch IsOn="{x:Bind UnknownCapabilities, Mode=OneWay}" Toggled="RacePoolUnknownCapabilities_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="未知能力" ToolTipService.ToolTip="允许能力未声明的模型参与竞争" />
+                                                    <Grid ColumnSpacing="8" HorizontalAlignment="Stretch" Tapped="RacePoolInteractive_Tapped">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Orientation="Horizontal" Spacing="18" VerticalAlignment="Center">
+                                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                                <TextBlock Text="未知能力" VerticalAlignment="Center" />
+                                                                <ToggleSwitch IsOn="{x:Bind UnknownCapabilities, Mode=OneWay}" Toggled="RacePoolUnknownCapabilities_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="未知能力" ToolTipService.ToolTip="允许能力未声明的模型参与竞争" />
+                                                            </StackPanel>
+                                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                                <TextBlock Text="内部调用" VerticalAlignment="Center" />
+                                                                <ToggleSwitch IsOn="{x:Bind InternalReuse, Mode=OneWay}" Toggled="RacePoolInternalReuse_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="内部调用" ToolTipService.ToolTip="允许网关内部功能复用此竞争池" />
+                                                            </StackPanel>
+                                                            <Button Tag="{x:Bind Source}" Content="删除" Click="RacePoolDelete_Click" Tapped="RacePoolInteractive_Tapped" Padding="8,6" VerticalAlignment="Center" AutomationProperties.Name="删除竞争池" ToolTipService.ToolTip="删除竞争池" />
                                                         </StackPanel>
-                                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                            <TextBlock Text="内部调用" VerticalAlignment="Center" />
-                                                            <ToggleSwitch IsOn="{x:Bind InternalReuse, Mode=OneWay}" Toggled="RacePoolInternalReuse_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="内部调用" ToolTipService.ToolTip="允许网关内部功能复用此竞争池" />
-                                                        </StackPanel>
-                                                        <Button Tag="{x:Bind Source}" Click="RacePoolDelete_Click" Tapped="RacePoolInteractive_Tapped" Padding="8,6" VerticalAlignment="Center" AutomationProperties.Name="删除竞争池" ToolTipService.ToolTip="删除竞争池">
-                                                            <FontIcon Glyph="&#xE74D;" FontSize="14" />
-                                                        </Button>
-                                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                                             <TextBlock Text="启用" VerticalAlignment="Center" />
                                                             <ToggleSwitch Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="RacePoolToggle_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind PublicModelId}" ToolTipService.ToolTip="启用或停用此竞争池" />
                                                         </StackPanel>
-                                                    </StackPanel>
+                                                    </Grid>
                                                 </StackPanel>
                                             </Border>
                                         </DataTemplate>

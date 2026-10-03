@@ -259,8 +259,8 @@
             </Border>
         </Grid>
         <Border x:Name="ImageCopiedToast" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                Margin="12" Padding="14,9" CornerRadius="8"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                Margin="12,12,12,48" Padding="14,9" CornerRadius="8"
+                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                 Visibility="Collapsed" IsHitTestVisible="False">
             <TextBlock x:Name="ImageCopiedToastText" Text="图片已复制到剪贴板。" />

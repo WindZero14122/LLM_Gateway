@@ -60,43 +60,48 @@ internal static class ModelTestPresentation
         ModelTestResult result,
         string statusText)
     {
+        var passed = result.Status == TestStatus.Passed;
+        var background = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+            passed
+                ? Windows.UI.Color.FromArgb(255, 46, 125, 50)
+                : Windows.UI.Color.FromArgb(255, 198, 40, 40));
+        var foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255));
         var header = new TextBlock
         {
-            Text = $"{modelName} · {DisplayTestName(resultKey)} · {statusText}",
             TextWrapping = TextWrapping.Wrap,
-            HorizontalAlignment = HorizontalAlignment.Stretch
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Foreground = foreground,
+            Inlines =
+            {
+                new Microsoft.UI.Xaml.Documents.Run
+                {
+                    Text = modelName,
+                    FontWeight = Microsoft.UI.Text.FontWeights.Bold
+                },
+                new Microsoft.UI.Xaml.Documents.Run { Text = $" · {DisplayTestName(resultKey)} · {statusText}" }
+            }
         };
         return new Expander
         {
             Header = header,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Background = background,
+            Foreground = foreground,
             Content = new StackPanel
             {
                 Spacing = 3,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Children =
                 {
-                    new TextBlock { Text = "Detail: " + result.Detail, TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = "Source: " + result.Source, TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O"), TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null"), TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap }
+                    new TextBlock { Text = "Detail: " + result.Detail, TextWrapping = TextWrapping.Wrap, Foreground = foreground },
+                    new TextBlock { Text = "Source: " + result.Source, TextWrapping = TextWrapping.Wrap, Foreground = foreground },
+                    new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O"), TextWrapping = TextWrapping.Wrap, Foreground = foreground },
+                    new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null"), TextWrapping = TextWrapping.Wrap, Foreground = foreground },
+                    new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap, Foreground = foreground }
                 }
             }
         };
-    }
-
-    internal static string FormatModelSummary(
-        string modelName,
-        IEnumerable<KeyValuePair<string, ModelTestResult>> results,
-        Func<TestStatus, string> formatStatus)
-    {
-        var details = results
-            .OrderBy(static pair => SummaryOrder(pair.Key))
-            .ThenBy(static pair => pair.Key, StringComparer.Ordinal)
-            .Select(pair => $"{DisplayTestName(pair.Key)}: {formatStatus(pair.Value.Status)}");
-        return modelName + Environment.NewLine + string.Join("，", details);
     }
 
     private static string DisplayTestName(string key) => key switch
@@ -107,11 +112,4 @@ internal static class ModelTestPresentation
         _ => key
     };
 
-    private static int SummaryOrder(string key) => key switch
-    {
-        TestCapabilityKeys.Text => 0,
-        TestCapabilityKeys.ToolCalling => 1,
-        TestCapabilityKeys.Vision => 2,
-        _ => 3
-    };
 }

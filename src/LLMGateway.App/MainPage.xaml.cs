@@ -5069,7 +5069,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        var statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.72 };
+        var statusText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed
+        };
         var resultDetails = new StackPanel { Spacing = 6 };
         var dialog = new ContentDialog
         {
@@ -5080,13 +5084,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Content = ModelTestPresentation.CreateBatchResultsViewer(statusText, resultDetails)
         };
         var showTask = dialog.ShowAsync();
-        var lines = new List<string>();
         try
         {
             var domainProvider = ToDomain(provider);
             foreach (var model in models)
             {
                 statusText.Text = $"正在测试：{model.DisplayName} …";
+                statusText.Visibility = Visibility.Visible;
                 var domainModel = ToDomain(model);
                 var results = await RunModelTestsAsync(domainProvider, domainModel, keys);
                 foreach (var (resultKey, result) in results)
@@ -5097,19 +5101,18 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                         result,
                         StatusText(result.Status)));
                 }
-                lines.Add(ModelTestPresentation.FormatModelSummary(model.DisplayName, results, StatusText));
                 // 批量测试对话框（ContentDialog）打开期间保存结果：冲突不弹第二个对话框（WinUI 限制），保留现有能力值。
                 await SaveTestResultsAsync(model, results, askOnConflict: false);
-                statusText.Text = string.Join(Environment.NewLine, lines);
             }
 
-            lines.Add($"完成：{models.Length} 个模型已测试。");
-            statusText.Text = string.Join(Environment.NewLine, lines);
+            statusText.Text = string.Empty;
+            statusText.Visibility = Visibility.Collapsed;
         }
         catch (Exception exception)
         {
-            lines.Add("测试中断：" + exception.Message);
-            statusText.Text = string.Join(Environment.NewLine, lines);
+            var message = exception.Message.ReplaceLineEndings(" ").Trim();
+            statusText.Text = "测试中断：" + (message.Length > 200 ? message[..200] + "…" : message);
+            statusText.Visibility = Visibility.Visible;
         }
 
         await showTask;

@@ -56,15 +56,14 @@ public sealed class SidebarCostPresentationTests
     }
 
     [Theory]
-    [InlineData(10, "梁文峰", "梁文谷")]
-    [InlineData(13, "梁文谷", "梁文峰")]
-    public void Pricing_uses_requested_names_beijing_time_and_real_countdown(int hour, string state, string next)
+    [InlineData(10, "当前梁文峰时段", "还可以休息")]
+    [InlineData(13, "当前梁文谷时段", "还可以蹬")]
+    public void Pricing_uses_requested_state_and_action_with_a_real_countdown(int hour, string state, string countdownPrefix)
     {
         var now = new DateTimeOffset(2026, 9, 30, hour, 0, 0, TimeSpan.FromHours(8));
         var value = SidebarCostPresentation.FormatPricing(DeepSeekPricingClock.GetStatus(now.ToUniversalTime()), now);
         Assert.Equal(state, value.State);
-        Assert.Contains($"2026-09-30 {hour:00}:00:00", value.BeijingTime);
-        Assert.Contains(next, value.Countdown);
+        Assert.StartsWith(countdownPrefix, value.Countdown);
         Assert.DoesNotContain("未知", value.Countdown);
     }
 
@@ -75,7 +74,31 @@ public sealed class SidebarCostPresentationTests
         var value = SidebarCostPresentation.FormatPricing(DeepSeekPricingClock.GetStatus(now), now);
         Assert.Null(value.IsPeak);
         Assert.Equal("时段未知", value.State);
-        Assert.DoesNotContain("还有", value.Countdown);
+        Assert.Equal("切换时间未知", value.Countdown);
+    }
+
+    [Theory]
+    [InlineData(-1, "即将切换")]
+    [InlineData(0, "即将切换")]
+    [InlineData(1, "1秒")]
+    [InlineData(59, "59秒")]
+    [InlineData(60, "1分")]
+    [InlineData(3599, "59分")]
+    [InlineData(3600, "1时")]
+    [InlineData(3660, "1时1分")]
+    [InlineData(86399, "23时59分")]
+    [InlineData(86400, "1天")]
+    [InlineData(86460, "1天1分")]
+    [InlineData(90000, "1天1时")]
+    [InlineData(93780, "1天2时3分")]
+    public void Countdown_omits_zero_units_and_formats_exact_boundaries(long seconds, string expected)
+    {
+        var formatted = SidebarCostPresentation.FormatCountdown(TimeSpan.FromSeconds(seconds));
+
+        Assert.Equal(expected, formatted);
+        Assert.DoesNotContain("0天", formatted);
+        Assert.DoesNotContain("0时", formatted);
+        Assert.DoesNotContain("0分", formatted);
     }
 
     [Theory]
