@@ -61,18 +61,16 @@ internal static class ModelTestPresentation
         string statusText)
     {
         var passed = result.Status == TestStatus.Passed;
-        var background = new Microsoft.UI.Xaml.Media.SolidColorBrush(
-            passed
-                ? Windows.UI.Color.FromArgb(255, 46, 125, 50)
-                : Windows.UI.Color.FromArgb(255, 198, 40, 40));
-        var foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255));
+        var headerBackground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
+            passed ? "SystemFillColorSuccessBackgroundBrush" : "SystemFillColorCriticalBackgroundBrush"];
         var contentBackground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"];
         var contentForeground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+        var headerBorder = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
         var header = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Foreground = foreground,
+            Foreground = contentForeground,
             Inlines =
             {
                 new Microsoft.UI.Xaml.Documents.Run
@@ -106,16 +104,16 @@ internal static class ModelTestPresentation
 
         // Expander.Background paints the expanded content. The built-in header
         // uses separate theme resources, so override those locally per card.
-        expander.Resources["ExpanderHeaderBackground"] = background;
-        expander.Resources["ExpanderHeaderForeground"] = foreground;
-        expander.Resources["ExpanderHeaderForegroundPointerOver"] = foreground;
-        expander.Resources["ExpanderHeaderForegroundPressed"] = foreground;
-        expander.Resources["ExpanderHeaderBorderBrush"] = background;
-        expander.Resources["ExpanderHeaderBorderPointerOverBrush"] = background;
-        expander.Resources["ExpanderHeaderBorderPressedBrush"] = background;
-        expander.Resources["ExpanderChevronForeground"] = foreground;
-        expander.Resources["ExpanderChevronPointerOverForeground"] = foreground;
-        expander.Resources["ExpanderChevronPressedForeground"] = foreground;
+        expander.Resources["ExpanderHeaderBackground"] = headerBackground;
+        expander.Resources["ExpanderHeaderForeground"] = contentForeground;
+        expander.Resources["ExpanderHeaderForegroundPointerOver"] = contentForeground;
+        expander.Resources["ExpanderHeaderForegroundPressed"] = contentForeground;
+        expander.Resources["ExpanderHeaderBorderBrush"] = headerBorder;
+        expander.Resources["ExpanderHeaderBorderPointerOverBrush"] = headerBorder;
+        expander.Resources["ExpanderHeaderBorderPressedBrush"] = headerBorder;
+        expander.Resources["ExpanderChevronForeground"] = contentForeground;
+        expander.Resources["ExpanderChevronPointerOverForeground"] = contentForeground;
+        expander.Resources["ExpanderChevronPressedForeground"] = contentForeground;
         return expander;
     }
 

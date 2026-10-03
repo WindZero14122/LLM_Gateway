@@ -2,9 +2,19 @@
 
 更新时间：2026-10-03
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.40.4**（版本源：`Directory.Build.props`；本轮提交后未部署）
+当前源码版本：**v0.40.5**（版本源：`Directory.Build.props`；本轮提交后未部署）
 
-## 当前交付状态（v0.40.4 源码主线）
+## 当前交付状态（v0.40.5 源码主线）
+
+- 批量测试结果标题栏使用 WinUI 3 系统语义背景：通过 `SystemFillColorSuccessBackgroundBrush`，未通过 `SystemFillColorCriticalBackgroundBrush`。深色主题为 `#393D1B` / `#442726`，浅色主题自动使用 `#DFF6DD` / `#FDE7E9`，不再使用高饱和自定义红绿。
+- 标题栏文字、悬停/按下文字和箭头使用 `TextFillColorPrimaryBrush`，边框使用 `CardStrokeColorDefaultBrush`；展开详情继续使用默认 `CardBackgroundFillColorSecondaryBrush`。隔离 WinUI 夹具已分别截图确认通过/未通过和展开详情。全量测试892/892，WinUI Release 0错误、既有MainPage WMC1506警告。
+
+## 产物记录（v0.40.5）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.40.5.exe`，FileVersion`0.40.5.0`，81,366,943字节，SHA-256`00A1C4F82DB578427AA8F9EFE963DD86FBF3C4E606C7843B2BF590EA9F2D3BDB`。
+- 自包含发布和版本门禁通过，仅编译校验，未运行、未安装、未替换生产实例。
+
+## 历史交付状态（v0.40.4 源码主线）
 
 - 批量测试结果卡片的绿色/红色只覆盖折叠标题栏：本地覆盖 `ExpanderHeaderBackground`、悬停/按下前景和边框资源；Expander 内容背景显式恢复 `CardBackgroundFillColorSecondaryBrush`，详情文字恢复主题主文字色。
 - 隔离 WinUI 夹具已启动并截图验证：通过标题栏为绿色，展开后的 Detail/Source/时间/耗时/MetricJson 为默认深色卡片背景。全量测试892/892，WinUI Release 0错误、既有MainPage WMC1506警告；无数据库迁移或协议变化。

@@ -1,6 +1,10 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
-## v0.40.4提交记录（2026-10-03）
+## v0.40.5提交记录（2026-10-03）
+
+- 批量测试结果标题栏改用 WinUI 3 系统语义背景 `SystemFillColorSuccessBackgroundBrush` / `SystemFillColorCriticalBackgroundBrush`，文字和箭头使用主题主前景，边框使用默认卡片描边；隔离夹具已截图确认深色主题的低饱和通过/未通过效果。
+
+## 历史状态（v0.40.4）
 
 - 批量测试结果卡片改用 WinUI `ExpanderHeaderBackground` 及对应悬停/按下资源着色，展开内容区恢复默认 `CardBackgroundFillColorSecondaryBrush`。隔离 WinUI 夹具截图确认绿色标题栏与默认详情背景，无数据库或协议改动。
 

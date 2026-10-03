@@ -2,6 +2,11 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.40.5（批量测试结果语义色克制化）
+
+- 批量测试结果标题栏改用 WinUI 3 系统语义背景：通过使用 `SystemFillColorSuccessBackgroundBrush`，未通过使用 `SystemFillColorCriticalBackgroundBrush`；深色主题分别为低饱和橄榄/酒红，浅色主题自动切换为浅绿/浅红。
+- 标题文字和箭头恢复 `TextFillColorPrimaryBrush`，边框使用 `CardStrokeColorDefaultBrush`，不再整条使用高饱和红绿和纯白文字。隔离 WinUI 夹具已分别截图确认通过/未通过和展开详情背景。
+
 ## 0.40.4（批量测试结果标题栏着色修正）
 
 - 按 WinUI Expander 模板的实际资源边界修正批量测试结果卡片：绿色/红色只设置 `ExpanderHeaderBackground` 及对应悬停/按下资源，展开内容区使用默认 `CardBackgroundFillColorSecondaryBrush`。
