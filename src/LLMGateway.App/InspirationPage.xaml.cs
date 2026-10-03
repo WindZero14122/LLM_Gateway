@@ -1027,19 +1027,29 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         EditReviewPriorityText.Text = item.Review.SuggestedPriority is { } priority
             ? $"评审模型建议：{priority}"
             : string.Empty;
-        if (!string.IsNullOrWhiteSpace(item.ReviewResultText))
+        if (item.Review.State is InspirationReviewState.Reviewed &&
+            !string.IsNullOrWhiteSpace(item.Review.Text))
         {
-            ReviewMarkdownRenderer.Render(EditReviewResultText, item.ReviewResultText);
+            EditReviewResultText.IsMarkdownEnabled = true;
+            EditReviewResultText.Markdown = item.Review.Text;
             EditReviewResultText.Opacity = 1;
         }
         else if (item.Review.State is InspirationReviewState.Failed)
         {
-            ReviewMarkdownRenderer.RenderPlainText(EditReviewResultText, item.Review.LastError ?? "评审失败。");
+            EditReviewResultText.IsMarkdownEnabled = false;
+            EditReviewResultText.Markdown = item.Review.LastError ?? "评审失败。";
+            EditReviewResultText.Opacity = 1;
+        }
+        else if (item.Review.State is InspirationReviewState.Reviewed)
+        {
+            EditReviewResultText.IsMarkdownEnabled = false;
+            EditReviewResultText.Markdown = "评审结果为空。";
             EditReviewResultText.Opacity = 1;
         }
         else
         {
-            ReviewMarkdownRenderer.RenderPlainText(EditReviewResultText, "未评审");
+            EditReviewResultText.IsMarkdownEnabled = false;
+            EditReviewResultText.Markdown = "未评审";
             EditReviewResultText.Opacity = 0.58;
         }
     }

@@ -8,24 +8,48 @@ using FontWeights = Microsoft.UI.Text.FontWeights;
 
 namespace LLMGateway.App.Markdown;
 
-/// <summary>Renders parsed review text as native, selectable WinUI text, never HTML/XAML.</summary>
+/// <summary>Renders parsed Markdown as native, selectable WinUI text, never HTML/XAML.</summary>
 public static class ReviewMarkdownRenderer
 {
-    public static void Render(RichTextBlock target, string? markdown)
-        => RenderDocument(target, ReviewMarkdownDocument.Parse(markdown));
+    public static void Render(
+        RichTextBlock target,
+        string? markdown,
+        string copyOriginalText = "复制原文",
+        string emptyText = "")
+        => RenderDocument(
+            target,
+            ReviewMarkdownDocument.Parse(markdown),
+            copyOriginalText,
+            emptyText ?? string.Empty);
 
-    public static void RenderPlainText(RichTextBlock target, string? text)
+    public static void RenderPlainText(
+        RichTextBlock target,
+        string? text,
+        string copyOriginalText = "复制原文",
+        string emptyText = "")
     {
         target.Blocks.Clear();
+        var source = text ?? string.Empty;
         var paragraph = new Paragraph();
-        paragraph.Inlines.Add(new Run { Text = text ?? string.Empty });
+        paragraph.Inlines.Add(new Run { Text = source.Length == 0 ? emptyText ?? string.Empty : source });
         target.Blocks.Add(paragraph);
-        ConfigureCopyMenu(target, text ?? string.Empty);
+        ConfigureCopyMenu(target, source, copyOriginalText);
     }
 
-    private static void RenderDocument(RichTextBlock target, ReviewMarkdownDocument document)
+    private static void RenderDocument(
+        RichTextBlock target,
+        ReviewMarkdownDocument document,
+        string copyOriginalText,
+        string emptyText)
     {
         target.Blocks.Clear();
+        if (document.Paragraphs.Count == 0 && emptyText.Length > 0)
+        {
+            var empty = new Paragraph();
+            empty.Inlines.Add(new Run { Text = emptyText });
+            target.Blocks.Add(empty);
+        }
+
         for (var index = 0; index < document.Paragraphs.Count; index++)
         {
             var source = document.Paragraphs[index];
@@ -89,15 +113,19 @@ public static class ReviewMarkdownRenderer
             }
             target.Blocks.Add(paragraph);
         }
-        ConfigureCopyMenu(target, document.Source);
+        ConfigureCopyMenu(target, document.Source, copyOriginalText);
     }
 
-    private static void ConfigureCopyMenu(RichTextBlock target, string source)
+    private static void ConfigureCopyMenu(RichTextBlock target, string source, string copyOriginalText)
     {
         target.IsTextSelectionEnabled = true;
         var selected = new MenuFlyoutItem { Text = "复制选中文本" };
         selected.Click += (_, _) => CopyText(target.SelectedText);
-        var original = new MenuFlyoutItem { Text = "复制评审原文" };
+        var original = new MenuFlyoutItem
+        {
+            Text = string.IsNullOrWhiteSpace(copyOriginalText) ? "复制原文" : copyOriginalText,
+            IsEnabled = source.Length > 0
+        };
         original.Click += (_, _) => CopyText(source);
         var menu = new MenuFlyout();
         menu.Items.Add(selected);

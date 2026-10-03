@@ -199,6 +199,22 @@ public sealed class ReviewMarkdownDocumentTests
         Assert.Empty(document.Paragraphs);
     }
 
+    [Fact]
+    public void SeparateParsesKeepMarkdownAndUnsafeLinksScopedToOneSource()
+    {
+        var first = ReviewMarkdownDocument.Parse("**first** [safe](https://example.com/path)");
+        var second = ReviewMarkdownDocument.Parse("second *literal* [unsafe](javascript:alert(1))");
+
+        var firstSpans = first.Paragraphs.SelectMany(paragraph => paragraph.Spans).ToList();
+        var secondSpans = second.Paragraphs.SelectMany(paragraph => paragraph.Spans).ToList();
+
+        Assert.Contains(firstSpans, span => span.Text == "first" && span.Bold);
+        Assert.Contains(firstSpans, span => span.Text == "safe" && span.Link is { Scheme: "https" });
+        Assert.Contains(secondSpans, span => span.Text == "literal" && span.Italic);
+        Assert.Contains(secondSpans, span => span.Text == "unsafe" && span.Link is null);
+        Assert.DoesNotContain(secondSpans, span => span.Link is not null);
+    }
+
     private static string Text(ReviewMarkdownParagraph paragraph) =>
         string.Concat(paragraph.Spans.Select(span => span.Text));
 
