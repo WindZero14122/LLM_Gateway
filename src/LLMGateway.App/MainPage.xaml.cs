@@ -297,6 +297,7 @@ public MainPage()
         await RestoreNavOrderAsync();
         await ReloadAsync();
         RefreshCodexIntegrationStatus();
+        await InitializeDshIntegrationAsync();
         await RefreshHomeAsync();
         StartHomeRefreshTimerIfVisible();
     }

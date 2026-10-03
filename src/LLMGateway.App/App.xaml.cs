@@ -39,6 +39,9 @@ public partial class App : Application
     /// <summary>当前内嵌网关监听端口；启动前由首页从 app_settings 设置。</summary>
     public int GatewayPort { get; private set; } = GatewayHost.DefaultPort;
 
+    /// <summary>主窗口句柄，供设置页的文件选择器在解包 WinUI 进程中初始化。</summary>
+    internal IntPtr MainWindowHandle => _mainWindowHandle;
+
     /// <summary>Executes a catalog-approved model through the embedded gateway without loopback HTTP.</summary>
     public Task<InternalModelExecutionResult> ExecuteInternalModelAsync(
         string rawJson,

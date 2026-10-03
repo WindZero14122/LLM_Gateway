@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.41.0（DSH 思考强度同步）
+
+- 设置页新增 DSH 思考强度同步：选择实际使用的 `profiles/<profile>/cordis.patch.yml` 后，网关按已启用 Direct/竞争池模型生成思考档位，并只更新 `llm-pi-ai` 下匹配模型的 `reasoningEfforts`。
+- 竞争池使用所有可参与成员的档位交集；不支持的推理模型写为 `reasoningEfforts: false`。只更新既有模型 ID，不新增、删除或停用模型，也不修改 URL、密钥、兼容参数或其他 provider。
+- 写入前使用逐行 YAML 编辑保留注释、缩进、换行和无关内容；读取与写入均校验 UTF-8，写入前复读 SHA-256，目标文件在预览后发生变化时停止覆盖，并保留 `cordis.patch.yml.bak-llm-gateway` 固定回退备份。
+- 无数据库迁移。新增 DSH 同步定向 26/26，正常本机权限最终全量测试 938/938；Release 构建成功，保留既有 MainPage WMC1506 和测试三条 CS8602 警告。本机 desktop profile 已实写并零差异复验；运行中的 DSH 模型菜单与上游档位效果仍需安装后验收。
+
 ## 0.40.7（灵感附图双击检测修复）
 
 - 新增 `AttachmentTapGate` 统一管理灵感附图的单击预览等待、双击复制和重复 `Tapped` 兼容回退。

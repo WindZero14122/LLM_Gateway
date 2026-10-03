@@ -2,9 +2,21 @@
 
 更新时间：2026-10-03
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.40.7**（版本源：`Directory.Build.props`；本轮提交后未部署）
+当前源码版本：**v0.41.0**（版本源：`Directory.Build.props`；安装器只编译，未部署）
 
-## 当前交付状态（v0.40.7 源码主线）
+## 当前交付状态（v0.41.0 源码主线）
+
+- 设置页新增「DSH 思考强度同步」：用户选择实际 `%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml` 与 `llm-pi-ai` 下的 provider 路由（默认 `llm-gateway`），从网关已启用 Direct/竞争池模型生成档位；竞争池取所有可参与成员交集，无档位模型写 `reasoningEfforts: false`。
+- 同步只更新目标 provider 中 ID 已存在的模型，不新增、删除或停用模型，不改 URL、密钥、兼容参数和其他 provider。逐行 YAML 编辑保留注释、缩进、CRLF/LF 和无关内容；不采用 YAML 重新序列化。
+- 文件读取校验 UTF-8/BOM；预览后写入前复读 SHA-256，文件被并发修改则停止覆盖；写入成功前保留固定备份 `cordis.patch.yml.bak-llm-gateway`。选择器只读取本机 profile，不联网，不读取 DSH 凭据或会话。
+- 无数据库迁移。新增文件/档位/配置编辑定向 26/26；正常本机权限最终全量 938/938；Release 构建成功，保留既有 MainPage WMC1506 与 `CodexCompactionTests` 三条 CS8602 警告。本机 `C:\Users\WindZero\.dsh\profiles\desktop\cordis.patch.yml` 已实写并零差异复验，固定备份为同目录 `cordis.patch.yml.bak-llm-gateway`；未启动新版桌面 UI，未调用真实模型，也未验证运行中的 DSH 菜单显示或上游对每个档位的实际效果。
+
+## 产物记录（v0.41.0）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.41.0.exe`，FileVersion `0.41.0.0`，81,418,452 字节，SHA-256 `50AA52049E9B74ECC99310314A0003D896D79A10956F0655B776E7822100B57D`。
+- 自包含发布和版本门禁通过，仅编译校验，未运行、未安装、未替换正在运行的 `D:\LLM Gateway` 实例。
+
+## 历史交付状态（v0.40.7 源码主线）
 
 - 灵感附图手势新增 `AttachmentTapGate`：第一次 `Tapped` 进入延迟预览，第二次 `PointerPressed` 暂停计时；第二次保持到原双击阈值之后松开时仍保留 50ms 判定宽限，`DoubleTapped` 取消预览并复制。重复 `Tapped` 提供兼容复制回退，指针取消/离开/捕获丢失及页面卸载会清理待处理状态。
 - `AttachmentTapGateTests` 定向 10/10；正常本机权限全量 912/912；WinUI Release 构建 0 错误、既有 MainPage WMC1506 警告。隔离 WinUI 夹具用真实输入复现“首击后 300ms 按下、保持 400ms 释放”，结果 `预览0 复制1`，随后单击 `预览1 复制1`。无数据库迁移、协议或剪贴板格式改动。

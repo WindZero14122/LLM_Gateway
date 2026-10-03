@@ -1114,6 +1114,20 @@
                             </StackPanel>
                         </Border>
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="DSH 思考强度同步" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="把网关已启用模型的 thinking tiers 写入 DeepSeek Harness 的 llm-pi-ai 自定义供应商，使模型选择器显示推理等级。仅更新已经存在的匹配模型。" TextWrapping="Wrap" Opacity="0.72" />
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBox x:Name="DshProfilePathBox" Header="DSH profile 配置" PlaceholderText="%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml" />
+                                    <Button x:Name="DshIntegrationPickButton" Grid.Column="1" Content="选择文件" VerticalAlignment="Bottom" Click="DshIntegrationPickButton_Click" />
+                                </Grid>
+                                <TextBox x:Name="DshProviderIdBox" Header="provider 路由 ID" Text="llm-gateway" MaxWidth="260" HorizontalAlignment="Left" />
+                                <TextBlock x:Name="DshIntegrationStatusText" Text="尚未读取 DSH 配置。" TextWrapping="Wrap" Opacity="0.82" />
+                                <Button x:Name="DshIntegrationSyncButton" Content="预览并同步思考强度" Style="{ThemeResource AccentButtonStyle}" Click="DshIntegrationSyncButton_Click" />
+                                <TextBlock Text="同步只修改所选 provider 下匹配模型的 reasoningEfforts，不改模型列表、URL、密钥或兼容参数。写入前会校验文件是否被并发修改，并保留 cordis.patch.yml.bak-llm-gateway 作为回退。" TextWrapping="Wrap" Opacity="0.64" />
+                            </StackPanel>
+                        </Border>
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="窗口与启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <ToggleSwitch x:Name="CloseToTraySwitch" Header="关闭窗口后最小化到系统托盘保持运行（默认开启）" Toggled="CloseToTraySwitch_Toggled" />

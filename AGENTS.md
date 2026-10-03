@@ -1,6 +1,11 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
-## v0.40.7提交记录（2026-10-03）
+## v0.41.0提交记录（2026-10-03）
+
+- 设置页新增 DSH 思考强度同步：选择实际 `cordis.patch.yml` 与 `llm-pi-ai` provider 路由后，从网关已启用 Direct/竞争池模型生成 `reasoningEfforts`。只更新已存在匹配模型，竞争池取成员交集，无推理档位写 `false`。
+- 写入使用逐行 YAML 编辑，保留注释、缩进、换行和无关内容；写入前复读 SHA-256，预览后文件变化则停止覆盖，并保留 `cordis.patch.yml.bak-llm-gateway`。无数据库迁移。新增定向 26/26、最终全量 938/938；本机 desktop profile 已实写并零差异复验，运行中 DSH 菜单与上游档位效果仍待安装后验收。
+
+## 历史状态（v0.40.7）
 
 - 灵感附图新增 `AttachmentTapGate`：第一次 `Tapped` 延迟预览，第二次 `PointerPressed` 暂停等待；松开后保留 50ms 判定宽限，`DoubleTapped` 取消预览并复制，重复 `Tapped` 也有兼容复制回退。指针取消、离开或页面卸载清理待处理状态。无数据库或协议改动。
 
