@@ -3399,7 +3399,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     private async void QuotaOAuthEstimateButton_Click(object sender, RoutedEventArgs e)
-        => await RefreshCodexOAuthQuotaEstimateAsync(_currentProvider);
+    {
+        if (_currentProvider is not { Kind: ProviderKind.CodexOAuth } provider)
+        {
+            return;
+        }
+
+        // Refresh once before reading history so the estimate can use the
+        // latest account observation without requiring a separate click.
+        await RefreshCodexOAuthQuotaAsync(provider);
+        await RefreshCodexOAuthQuotaEstimateAsync(provider);
+    }
 
     private async Task RefreshCodexOAuthQuotaAsync(StoredProvider? provider)
     {
@@ -3593,15 +3603,24 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var lines = new List<string>();
         if (estimate.Primary is { } primary)
         {
-            lines.Add(FormatOAuthQuotaEstimateWindow("5 小时", primary));
+            lines.Add(FormatOAuthQuotaEstimateWindow("5 小时", primary, estimate.PrimaryDiagnostic));
+        }
+        else
+        {
+            lines.Add(FormatOAuthQuotaEstimateDiagnostic("5 小时", estimate.PrimaryDiagnostic));
         }
 
         if (estimate.Secondary is { } secondary)
         {
-            lines.Add(FormatOAuthQuotaEstimateWindow("周", secondary));
+            lines.Add(FormatOAuthQuotaEstimateWindow("周", secondary, estimate.SecondaryDiagnostic));
+        }
+        else
+        {
+            lines.Add(FormatOAuthQuotaEstimateDiagnostic("周", estimate.SecondaryDiagnostic));
         }
 
-        if (lines.Count == 0)
+        if (estimate.Primary is null && estimate.Secondary is null &&
+            estimate.PrimaryDiagnostic is null && estimate.SecondaryDiagnostic is null)
         {
             QuotaOAuthEstimateText.Text = "额度数据不足或两档结果不一致，暂不显示估算。";
             return;
@@ -3610,9 +3629,39 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaOAuthEstimateText.Text = string.Join(Environment.NewLine, lines);
     }
 
-    private static string FormatOAuthQuotaEstimateWindow(string label, OAuthQuotaEstimateWindowView estimate)
+    private static string FormatOAuthQuotaEstimateWindow(
+        string label,
+        OAuthQuotaEstimateWindowView estimate,
+        OAuthQuotaEstimateDiagnosticView? diagnostic)
     {
-        return $"{label}额度：约 {FormatQuotaCny(estimate.EstimatedCycleLimitCny)}";
+        var prefix = diagnostic?.IsHistorical == true ? "历史参考 · " : string.Empty;
+        return $"{prefix}{label} API 等效价值：约 {FormatQuotaCny(estimate.EstimatedCycleLimitCny)}";
+    }
+
+    private static string FormatOAuthQuotaEstimateDiagnostic(
+        string label,
+        OAuthQuotaEstimateDiagnosticView? diagnostic)
+    {
+        if (diagnostic is null)
+        {
+            return $"{label}：等待额度数据，继续刷新后自动计算。";
+        }
+
+        var detail = diagnostic.ReasonCode switch
+        {
+            "insufficient_observations" => "样本不足，继续刷新后自动计算。",
+            "quota_window_reset_waiting" => "额度刚重置，正在建立新基线。",
+            "awaiting_usage_change" when diagnostic.ObservedPercentDelta is { } delta =>
+                $"已累计变化 {delta:N2} 个百分点，继续使用后自动计算。",
+            "awaiting_usage_change" => "等待额度变化，继续使用后自动计算。",
+            "unpriced_gateway_usage" => "有上游用量缺少完整价格，暂不估算。",
+            "no_gateway_cost" => "该时段没有可归因的网关用量。",
+            "no_observations" => "尚无额度历史，请先刷新账号额度。",
+            "quota_window_not_reported" => "当前套餐未返回该额度窗口。",
+            _ => "暂不显示估算。"
+        };
+        var prefix = diagnostic.IsHistorical ? "历史参考：" : string.Empty;
+        return $"{label}：{prefix}{detail}";
     }
 
     private bool IsCurrentOAuthQuotaRequest(int version, StoredProvider provider)
@@ -3676,6 +3725,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         var primary = ParseOAuthQuotaEstimateWindow(root, "primary");
         var secondary = ParseOAuthQuotaEstimateWindow(root, "secondary");
+        var primaryDiagnostic = ParseOAuthQuotaEstimateDiagnostic(root, "primaryStatus");
+        var secondaryDiagnostic = ParseOAuthQuotaEstimateDiagnostic(root, "secondaryStatus");
         var snapshotCount = ReadOAuthQuotaInt(root, "snapshotCount") ?? 0;
         var lookbackDays = ReadOAuthQuotaInt(root, "lookbackDays") ?? 7;
         var message = ReadOAuthQuotaString(root, "message");
@@ -3684,8 +3735,42 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return false;
         }
 
-        estimate = new(snapshotCount, lookbackDays, message, primary, secondary);
+        estimate = new(
+            snapshotCount,
+            lookbackDays,
+            message,
+            primary,
+            secondary,
+            primaryDiagnostic,
+            secondaryDiagnostic);
         return true;
+    }
+
+    private static OAuthQuotaEstimateDiagnosticView? ParseOAuthQuotaEstimateDiagnostic(
+        JsonElement root,
+        string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var element) || element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var status = ReadOAuthQuotaString(element, "status");
+        var reasonCode = ReadOAuthQuotaString(element, "reasonCode");
+        if (string.IsNullOrWhiteSpace(status) || string.IsNullOrWhiteSpace(reasonCode))
+        {
+            return null;
+        }
+
+        return new(
+            status,
+            reasonCode,
+            ReadOAuthQuotaInt(element, "sampleCount") ?? 0,
+            ReadOAuthQuotaDecimal(element, "observedPercentDelta"),
+            ReadOAuthQuotaInt(element, "unknownAttemptCount") ?? 0,
+            ReadOAuthQuotaDateTime(element, "observedFromUtc"),
+            ReadOAuthQuotaDateTime(element, "observedToUtc"),
+            ReadOAuthQuotaBoolean(element, "isHistorical") ?? false);
     }
 
     private static OAuthQuotaEstimateWindowView? ParseOAuthQuotaEstimateWindow(JsonElement root, string propertyName)
@@ -3960,7 +4045,19 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         int LookbackDays,
         string? Message,
         OAuthQuotaEstimateWindowView? Primary,
-        OAuthQuotaEstimateWindowView? Secondary);
+        OAuthQuotaEstimateWindowView? Secondary,
+        OAuthQuotaEstimateDiagnosticView? PrimaryDiagnostic,
+        OAuthQuotaEstimateDiagnosticView? SecondaryDiagnostic);
+
+    private sealed record OAuthQuotaEstimateDiagnosticView(
+        string Status,
+        string ReasonCode,
+        int SampleCount,
+        decimal? ObservedPercentDelta,
+        int UnknownAttemptCount,
+        DateTimeOffset? ObservedFromUtc,
+        DateTimeOffset? ObservedToUtc,
+        bool IsHistorical);
 
     private sealed record OAuthQuotaEstimateWindowView(
         decimal EstimatedCycleLimitCny,

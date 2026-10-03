@@ -198,6 +198,71 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         Assert.Equal(120m, document.RootElement.GetProperty("primary").GetProperty("estimatedCycleLimitCny").GetDecimal());
         Assert.Equal(10m, document.RootElement.GetProperty("primary").GetProperty("observedPercentDelta").GetDecimal());
         Assert.Equal(240m, document.RootElement.GetProperty("secondary").GetProperty("estimatedCycleLimitCny").GetDecimal());
+        Assert.Equal(
+            "available",
+            document.RootElement.GetProperty("primaryStatus").GetProperty("reasonCode").GetString());
+        Assert.Equal(
+            "available",
+            document.RootElement.GetProperty("secondaryStatus").GetProperty("reasonCode").GetString());
+    }
+
+    [Fact]
+    public async Task Quota_estimate_returns_window_status_when_no_history_exists()
+    {
+        const string providerId = "codex-provider";
+        const string accountId = providerId;
+        var now = DateTimeOffset.UtcNow;
+
+        await _repository.UpsertProviderAsync(new StoredProvider(
+            providerId,
+            "OpenAI account",
+            string.Empty,
+            string.Empty,
+            true,
+            0,
+            Kind: ProviderKind.CodexOAuth));
+        await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "codex-model",
+            providerId,
+            "gpt-test",
+            "GPT test",
+            "{}",
+            true,
+            0,
+            GatewayConfigurationJson.SerializePricing(new ProviderModelPricing(12m, null, null, null, "CNY"))));
+        await new SqliteOAuthCredentialRepository(_directories).SaveAsync(
+            new OAuthAccount(
+                accountId,
+                providerId,
+                OAuthProviderKind.Codex,
+                "OpenAI account",
+                "account@example.test",
+                "subject",
+                true,
+                OAuthAccountState.Ready,
+                now.AddHours(1),
+                null,
+                null,
+                null,
+                null,
+                null,
+                "{}"),
+            new OAuthCredential(accountId, "dpapi:v1:AA==", null, null, "Bearer", now.AddHours(1), null, 1));
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/admin/oauth/codex/quota-estimate?providerId={providerId}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        using var response = await _client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var document = System.Text.Json.JsonDocument.Parse(body);
+        Assert.Equal(0, document.RootElement.GetProperty("snapshotCount").GetInt32());
+        Assert.Equal(
+            "no_observations",
+            document.RootElement.GetProperty("primaryStatus").GetProperty("reasonCode").GetString());
+        Assert.Equal(
+            "no_observations",
+            document.RootElement.GetProperty("secondaryStatus").GetProperty("reasonCode").GetString());
     }
 
     [Fact]

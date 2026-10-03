@@ -82,12 +82,47 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
     /// prices. This is used only by OAuth quota inference so a user who adds a
     /// price after earlier calls can still use the recorded token counts.
     /// </summary>
-    public async Task<ProviderCostAggregate> GetCostWithPricingAsync(
+    public Task<ProviderCostAggregate> GetCostWithPricingAsync(
         string providerId,
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
         IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
         CancellationToken cancellationToken = default)
+        => GetCostWithPricingCoreAsync(
+            providerId,
+            fromUtc,
+            toUtc,
+            pricingByProviderModelId,
+            requireCompletePricing: false,
+            cancellationToken);
+
+    /// <summary>
+    /// Calculates quota-estimation cost with a stricter completeness rule:
+    /// every reported input/output dimension must have a usable price. This
+    /// prevents a partially priced request from being mistaken for complete
+    /// observed account usage.
+    /// </summary>
+    public Task<ProviderCostAggregate> GetCompleteCostWithPricingAsync(
+        string providerId,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
+        CancellationToken cancellationToken = default)
+        => GetCostWithPricingCoreAsync(
+            providerId,
+            fromUtc,
+            toUtc,
+            pricingByProviderModelId,
+            requireCompletePricing: true,
+            cancellationToken);
+
+    private async Task<ProviderCostAggregate> GetCostWithPricingCoreAsync(
+        string providerId,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
+        bool requireCompletePricing,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         ArgumentNullException.ThrowIfNull(pricingByProviderModelId);
@@ -135,14 +170,21 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
                 continue;
             }
 
+            var tokens = new UsageTokens(
+                row.InputTokens,
+                row.CachedReadTokens,
+                row.CacheWriteTokens,
+                row.OutputTokens,
+                row.ReasoningTokens,
+                row.TotalTokens);
+            if (requireCompletePricing && !HasCompleteUsagePricing(tokens, pricing))
+            {
+                unknownAttemptCount++;
+                continue;
+            }
+
             var cost = CostCalculator.Calculate(
-                new UsageTokens(
-                    row.InputTokens,
-                    row.CachedReadTokens,
-                    row.CacheWriteTokens,
-                    row.OutputTokens,
-                    row.ReasoningTokens,
-                    row.TotalTokens),
+                tokens,
                 pricing);
             if (cost?.CalculatedCost is not { } nativeCost ||
                 !CurrencyExchangeRates.TryConvertToCny(nativeCost, pricing.Currency, out var converted))
@@ -160,6 +202,38 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             knownAttemptCount,
             unknownAttemptCount);
     }
+
+    private static bool HasCompleteUsagePricing(UsageTokens tokens, ProviderModelPricing pricing)
+    {
+        // Input usage is the minimum evidence that a successful attempt can be
+        // attributed to a quota interval. A missing output count is treated as
+        // no reported output; a reported positive output requires its price.
+        if (tokens.InputTokens is null)
+        {
+            return false;
+        }
+
+        if (tokens.TotalTokens is { } totalTokens &&
+            totalTokens > tokens.InputTokens.Value + (tokens.OutputTokens ?? 0L))
+        {
+            // Total usage proves that some output/reasoning tokens exist even
+            // when the provider omitted the detailed output count.
+            return false;
+        }
+
+        if (tokens.OutputTokens is null && tokens.ReasoningTokens is > 0)
+        {
+            return false;
+        }
+
+        return HasPriceForReportedTokens(tokens.InputTokens, pricing.InputPerMillionTokens) &&
+               HasPriceForReportedTokens(tokens.CachedReadTokens, pricing.CachedReadPerMillionTokens) &&
+               HasPriceForReportedTokens(tokens.CacheWriteTokens, pricing.CacheWritePerMillionTokens) &&
+               HasPriceForReportedTokens(tokens.OutputTokens, pricing.OutputPerMillionTokens);
+    }
+
+    private static bool HasPriceForReportedTokens(long? tokens, decimal? price)
+        => tokens is not > 0 || price is not null;
 
     /// <inheritdoc />
     public async Task<DateTimeOffset?> GetFirstAttemptAtOrAfterAsync(

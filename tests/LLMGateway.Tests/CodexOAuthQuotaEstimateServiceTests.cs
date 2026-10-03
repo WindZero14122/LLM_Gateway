@@ -42,7 +42,7 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Does_not_fall_back_to_an_older_estimate_when_the_latest_window_epoch_is_incomplete()
+    public async Task Uses_a_historical_primary_segment_when_the_latest_short_window_is_incomplete()
     {
         var directories = await CreateDataDirectoryAsync();
         var history = new SqliteCodexOAuthQuotaHistoryStore(directories);
@@ -69,7 +69,103 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
                 ["model"] = new ProviderModelPricing(1m, null, null, null, "CNY")
             });
 
+        Assert.Equal(10m, result.Primary?.EstimatedCycleLimitCny);
+        Assert.True(result.PrimaryDiagnostic.IsHistorical);
+        Assert.Equal("available", result.PrimaryDiagnostic.ReasonCode);
+        Assert.Equal(16.67m, result.Secondary?.EstimatedCycleLimitCny);
+        Assert.False(result.SecondaryDiagnostic.IsHistorical);
+    }
+
+    [Fact]
+    public async Task Returns_the_available_window_when_the_other_window_was_not_reported()
+    {
+        var directories = await CreateDataDirectoryAsync();
+        var history = new SqliteCodexOAuthQuotaHistoryStore(directories);
+        var usage = new SqliteUsageLedger(directories);
+        var from = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var to = from.AddMinutes(1);
+        var weeklyReset = from.AddDays(6);
+        await history.RecordAsync("provider", "account", SnapshotWithoutPrimary(from, 5m, weeklyReset));
+        await history.RecordAsync("provider", "account", SnapshotWithoutPrimary(to, 10m, weeklyReset));
+        await usage.RecordAsync(Record("request", from.AddSeconds(30),
+            new UsageAttempt("provider", "model", "upstream", 200, true, false, Tokens(1_000_000, 0), 100, 700)));
+
+        var service = new CodexOAuthQuotaEstimateService(history, new SqliteProviderQuotaUsageReader(directories));
+        var result = await service.EstimateAsync(
+            "provider",
+            "account",
+            from.AddDays(-1),
+            to.AddMinutes(1),
+            new Dictionary<string, ProviderModelPricing>
+            {
+                ["model"] = new ProviderModelPricing(1m, null, null, null, "CNY")
+            });
+
         Assert.Null(result.Primary);
+        Assert.Equal("quota_window_not_reported", result.PrimaryDiagnostic.ReasonCode);
+        Assert.Equal(20m, result.Secondary?.EstimatedCycleLimitCny);
+        Assert.Equal("available", result.SecondaryDiagnostic.ReasonCode);
+    }
+
+    [Fact]
+    public async Task Reports_that_a_small_quota_delta_is_waiting_for_more_usage()
+    {
+        var directories = await CreateDataDirectoryAsync();
+        var history = new SqliteCodexOAuthQuotaHistoryStore(directories);
+        var from = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var to = from.AddMinutes(1);
+        var fiveHourReset = from.AddHours(4);
+        var weeklyReset = from.AddDays(6);
+        await history.RecordAsync("provider", "account", Snapshot(from, 10m, 5m, fiveHourReset, weeklyReset));
+        await history.RecordAsync("provider", "account", Snapshot(to, 10.2m, 5.1m, fiveHourReset, weeklyReset));
+
+        var service = new CodexOAuthQuotaEstimateService(history, new SqliteProviderQuotaUsageReader(directories));
+        var result = await service.EstimateAsync(
+            "provider",
+            "account",
+            from.AddDays(-1),
+            to.AddMinutes(1),
+            new Dictionary<string, ProviderModelPricing>
+            {
+                ["model"] = new ProviderModelPricing(1m, null, null, null, "CNY")
+            });
+
+        Assert.Null(result.Primary);
+        Assert.Equal("awaiting_usage_change", result.PrimaryDiagnostic.ReasonCode);
+        Assert.Equal(0.2m, result.PrimaryDiagnostic.ObservedPercentDelta);
+        Assert.Null(result.Secondary);
+        Assert.Equal("awaiting_usage_change", result.SecondaryDiagnostic.ReasonCode);
+    }
+
+    [Fact]
+    public async Task Reports_incomplete_pricing_instead_of_using_a_partial_cost()
+    {
+        var directories = await CreateDataDirectoryAsync();
+        var history = new SqliteCodexOAuthQuotaHistoryStore(directories);
+        var usage = new SqliteUsageLedger(directories);
+        var from = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var to = from.AddMinutes(1);
+        var fiveHourReset = from.AddHours(4);
+        var weeklyReset = from.AddDays(6);
+        await history.RecordAsync("provider", "account", Snapshot(from, 10m, 5m, fiveHourReset, weeklyReset));
+        await history.RecordAsync("provider", "account", Snapshot(to, 20m, 10m, fiveHourReset, weeklyReset));
+        await usage.RecordAsync(Record("request", from.AddSeconds(30),
+            new UsageAttempt("provider", "model", "upstream", 200, true, false, Tokens(1_000_000, 100_000), 100, 700)));
+
+        var service = new CodexOAuthQuotaEstimateService(history, new SqliteProviderQuotaUsageReader(directories));
+        var result = await service.EstimateAsync(
+            "provider",
+            "account",
+            from.AddDays(-1),
+            to.AddMinutes(1),
+            new Dictionary<string, ProviderModelPricing>
+            {
+                ["model"] = new ProviderModelPricing(1m, null, null, null, "CNY")
+            });
+
+        Assert.Null(result.Primary);
+        Assert.Equal("unpriced_gateway_usage", result.PrimaryDiagnostic.ReasonCode);
+        Assert.Equal(1, result.PrimaryDiagnostic.UnknownAttemptCount);
         Assert.Null(result.Secondary);
     }
 
@@ -127,6 +223,18 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
             "codex-default",
             "plus",
             new CodexOAuthUsageWindow(primaryUsed, 300, primaryReset),
+            new CodexOAuthUsageWindow(secondaryUsed, 10_080, secondaryReset),
+            null);
+
+    private static CodexOAuthUsageSnapshot SnapshotWithoutPrimary(
+        DateTimeOffset fetchedAt,
+        decimal secondaryUsed,
+        DateTimeOffset secondaryReset)
+        => new(
+            fetchedAt,
+            "codex-default",
+            "plus",
+            null,
             new CodexOAuthUsageWindow(secondaryUsed, 10_080, secondaryReset),
             null);
 

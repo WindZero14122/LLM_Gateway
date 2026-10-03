@@ -72,13 +72,30 @@ public sealed record CodexOAuthQuotaWindowEstimate(
     public bool IsLowerBound => UnknownAttemptCount > 0;
 }
 
+/// <summary>
+/// Display-only explanation for one quota window when an estimate is not
+/// available. Reason codes are stable API values; the desktop maps them to
+/// localized text.
+/// </summary>
+public sealed record CodexOAuthQuotaWindowDiagnostic(
+    string Status,
+    string ReasonCode,
+    int SampleCount,
+    decimal? ObservedPercentDelta,
+    int UnknownAttemptCount,
+    DateTimeOffset? ObservedFromUtc,
+    DateTimeOffset? ObservedToUtc,
+    bool IsHistorical = false);
+
 /// <summary>Display-only inference results for the two Codex account windows.</summary>
 public sealed record CodexOAuthQuotaEstimateResult(
     int SnapshotCount,
     DateTimeOffset LookbackFromUtc,
     DateTimeOffset LookbackToUtc,
     CodexOAuthQuotaWindowEstimate? Primary,
-    CodexOAuthQuotaWindowEstimate? Secondary);
+    CodexOAuthQuotaWindowEstimate? Secondary,
+    CodexOAuthQuotaWindowDiagnostic PrimaryDiagnostic,
+    CodexOAuthQuotaWindowDiagnostic SecondaryDiagnostic);
 
 /// <summary>Estimates for the two quota windows, derived from the same observations.</summary>
 public sealed record CodexOAuthQuotaEstimatePair(

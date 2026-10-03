@@ -2,9 +2,22 @@
 
 更新时间：2026-10-03
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.41.0**（版本源：`Directory.Build.props`；安装器只编译，未部署）
+当前源码版本：**v0.42.0**（版本源：`Directory.Build.props`；安装器只编译，未部署）
 
-## 当前交付状态（v0.41.0 源码主线）
+## 当前交付状态（v0.42.0 源码主线）
+
+- OpenAI OAuth 套餐额度推算改为 5 小时/周两档独立寻找最新可比观测段：各自按重置边界、窗口长度和计费区间计算；短周期重置或单档样本不足时不会连带隐藏另一档有效结果。最新段暂时不足时会回退到更早的有效段，并标记为历史参考。
+- `/admin/oauth/codex/quota-estimate` 新增 `primaryStatus` / `secondaryStatus`，返回 `available`、`awaiting_usage_change`、`insufficient_observations`、`quota_window_reset_waiting`、`unpriced_gateway_usage`、`no_gateway_cost` 或 `quota_window_not_reported`。桌面端显示单档金额或对应等待原因，金额明确标为“API 等效价值”。
+- 推算按钮先刷新一次账号额度再读取历史；额度 401 刷新令牌后重试成功的分支也会写入非敏感额度历史。额度费用读取增加完整性检查：已上报的输入、缓存读写和输出维度缺少价格时，不使用部分金额冒充完整估算。
+- 无数据库迁移，无上游协议改动。额度/费用/接口定向测试 23/23；正常本机回环权限全量测试 945/945；Release 构建 0 错误，保留既有 MainPage WMC1506 与测试三条 CS8602 警告。
+- 已知边界：账本仍只按供应商汇总历史成本，尚未记录 OAuth 账号身份；同一供应商配置更换账号后，旧账号请求可能进入新账号的估算区间。本轮用输入/输出/总 Token 完整性检查和“历史参考”标记降低误用风险，但账号切换隔离仍是后续迁移项。
+
+## 产物记录（v0.42.0）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.42.0.exe`，FileVersion `0.42.0.0`，81,409,530 字节，SHA-256 `A7DDB2AA5F2E6A33EC2C9687EB29D2B70BF90619FCA255B64C002E4B810C3953`。
+- 自包含发布和版本门禁通过，仅编译校验，未运行、未安装、未替换正在运行的生产实例。
+
+## 历史交付状态（v0.41.0 源码主线）
 
 - 设置页新增「DSH 思考强度同步」：用户选择实际 `%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml` 与 `llm-pi-ai` 下的 provider 路由（默认 `llm-gateway`），从网关已启用 Direct/竞争池模型生成档位；竞争池取所有可参与成员交集，无档位模型写 `reasoningEfforts: false`。
 - 同步只更新目标 provider 中 ID 已存在的模型，不新增、删除或停用模型，不改 URL、密钥、兼容参数和其他 provider。逐行 YAML 编辑保留注释、缩进、CRLF/LF 和无关内容；不采用 YAML 重新序列化。

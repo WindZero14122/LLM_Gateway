@@ -13,6 +13,7 @@ public sealed class CodexOAuthQuotaEstimateService(
     ICodexOAuthQuotaHistoryStore historyStore,
     SqliteProviderQuotaUsageReader usageReader)
 {
+    private const int MaximumSegmentsToInspect = 12;
     private readonly ICodexOAuthQuotaHistoryStore _historyStore = historyStore ?? throw new ArgumentNullException(nameof(historyStore));
     private readonly SqliteProviderQuotaUsageReader _usageReader = usageReader ?? throw new ArgumentNullException(nameof(usageReader));
 
@@ -31,77 +32,224 @@ public sealed class CodexOAuthQuotaEstimateService(
         var snapshots = await _historyStore
             .GetAsync(providerId, accountId, fromUtc, toUtc, cancellationToken)
             .ConfigureAwait(false);
-        var candidate = FindComparableSegments(snapshots)
-            .OrderByDescending(static segment => segment.To.FetchedAtUtc)
-            .FirstOrDefault();
-        if (candidate is null || candidate.Count < 2)
-        {
-            return new(snapshots.Count, fromUtc, toUtc, null, null);
-        }
 
-        var cost = await _usageReader.GetCostWithPricingAsync(
+        // The primary and secondary windows reset independently. Evaluate each
+        // one from its own comparable segment so a short-window reset cannot
+        // hide a valid weekly observation.
+        var primary = await EvaluateLatestWindowAsync(
                 providerId,
-                candidate.From.FetchedAtUtc,
-                candidate.To.FetchedAtUtc,
+                snapshots,
+                static snapshot => snapshot.Primary,
                 pricingByProviderModelId,
                 cancellationToken)
             .ConfigureAwait(false);
-        var pair = CodexOAuthQuotaEstimator.EstimateComparablePair(
-            candidate.From.Primary,
-            candidate.To.Primary,
-            candidate.From.Secondary,
-            candidate.To.Secondary,
-            candidate.From.FetchedAtUtc,
-            candidate.To.FetchedAtUtc,
-            cost.KnownCostCny,
-            cost.UnknownAttemptCount,
-            candidate.Count);
+        var secondary = await EvaluateLatestWindowAsync(
+                providerId,
+                snapshots,
+                static snapshot => snapshot.Secondary,
+                pricingByProviderModelId,
+                cancellationToken)
+            .ConfigureAwait(false);
 
-        return pair is null
-            ? new(snapshots.Count, fromUtc, toUtc, null, null)
-            : new(snapshots.Count, fromUtc, toUtc, pair.Primary, pair.Secondary);
+        return new(
+            snapshots.Count,
+            fromUtc,
+            toUtc,
+            primary.Estimate,
+            secondary.Estimate,
+            primary.Diagnostic,
+            secondary.Diagnostic);
     }
 
-    private static IEnumerable<ComparableWindowSegment> FindComparableSegments(
-        IReadOnlyList<CodexOAuthUsageSnapshot> snapshots)
+    private async Task<WindowEvaluation> EvaluateLatestWindowAsync(
+        string providerId,
+        IReadOnlyList<CodexOAuthUsageSnapshot> snapshots,
+        Func<CodexOAuthUsageSnapshot, CodexOAuthUsageWindow?> windowSelector,
+        IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
+        CancellationToken cancellationToken)
     {
-        var current = new List<ComparableWindowObservation>();
+        var segments = FindWindowSegments(snapshots, windowSelector)
+            .OrderByDescending(static segment => segment.To.FetchedAtUtc)
+            .Take(MaximumSegmentsToInspect)
+            .ToArray();
+        if (segments.Length == 0)
+        {
+            return NotObserved(snapshots.Count == 0 ? "no_observations" : "quota_window_not_reported");
+        }
+
+        WindowEvaluation? latestEvaluation = null;
+        for (var index = 0; index < segments.Length; index++)
+        {
+            var evaluation = await EvaluateSegmentAsync(
+                    providerId,
+                    segments[index],
+                    pricingByProviderModelId,
+                    isHistorical: index > 0,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            latestEvaluation ??= evaluation;
+            if (evaluation.Estimate is not null)
+            {
+                return evaluation;
+            }
+        }
+
+        return latestEvaluation ??
+               NotObserved(snapshots.Count == 0 ? "no_observations" : "quota_window_not_reported");
+    }
+
+    private async Task<WindowEvaluation> EvaluateSegmentAsync(
+        string providerId,
+        WindowSegment segment,
+        IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
+        bool isHistorical,
+        CancellationToken cancellationToken)
+    {
+        var from = segment.From;
+        var to = segment.To;
+        var observedDelta = segment.Count >= 2
+            ? to.Window.UsedPercent!.Value - from.Window.UsedPercent!.Value
+            : (decimal?)null;
+
+        if (segment.Count < 2)
+        {
+            return Unavailable(
+                segment,
+                segment.StartedAfterReset ? "quota_window_reset_waiting" : "insufficient_observations",
+                observedDelta,
+                unknownAttemptCount: 0,
+                isHistorical: false);
+        }
+
+        if (observedDelta is not { } delta || delta < CodexOAuthQuotaEstimator.MinimumObservedPercentDelta)
+        {
+            return Unavailable(
+                segment,
+                "awaiting_usage_change",
+                observedDelta,
+                unknownAttemptCount: 0,
+                isHistorical);
+        }
+
+        var cost = await _usageReader.GetCompleteCostWithPricingAsync(
+                providerId,
+                from.FetchedAtUtc,
+                to.FetchedAtUtc,
+                pricingByProviderModelId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (cost.UnknownAttemptCount > 0)
+        {
+            return Unavailable(
+                segment,
+                "unpriced_gateway_usage",
+                observedDelta,
+                cost.UnknownAttemptCount,
+                isHistorical);
+        }
+
+        var estimate = CodexOAuthQuotaEstimator.EstimateWindow(
+            from.Window,
+            from.FetchedAtUtc,
+            to.Window,
+            to.FetchedAtUtc,
+            cost.KnownCostCny,
+            cost.UnknownAttemptCount,
+            segment.Count);
+        if (estimate is null)
+        {
+            return Unavailable(
+                segment,
+                cost.KnownCostCny is > 0m ? "awaiting_usage_change" : "no_gateway_cost",
+                observedDelta,
+                cost.UnknownAttemptCount,
+                isHistorical);
+        }
+
+        return new WindowEvaluation(
+            estimate,
+            new CodexOAuthQuotaWindowDiagnostic(
+                "available",
+                "available",
+                segment.Count,
+                decimal.Round(observedDelta!.Value, 2, MidpointRounding.AwayFromZero),
+                cost.UnknownAttemptCount,
+                from.FetchedAtUtc,
+                to.FetchedAtUtc,
+                isHistorical));
+    }
+
+    private static WindowEvaluation NotObserved(string reasonCode)
+        => new(
+            null,
+            new CodexOAuthQuotaWindowDiagnostic(
+                "unavailable",
+                reasonCode,
+                0,
+                null,
+                0,
+                null,
+                null));
+
+    private static WindowEvaluation Unavailable(
+        WindowSegment segment,
+        string reasonCode,
+        decimal? observedDelta,
+        int unknownAttemptCount,
+        bool isHistorical)
+        => new(
+            null,
+            new CodexOAuthQuotaWindowDiagnostic(
+                "unavailable",
+                reasonCode,
+                segment.Count,
+                observedDelta,
+                Math.Max(0, unknownAttemptCount),
+                segment.From.FetchedAtUtc,
+                segment.To.FetchedAtUtc,
+                isHistorical));
+
+    private static IReadOnlyList<WindowSegment> FindWindowSegments(
+        IReadOnlyList<CodexOAuthUsageSnapshot> snapshots,
+        Func<CodexOAuthUsageSnapshot, CodexOAuthUsageWindow?> windowSelector)
+    {
+        var segments = new List<WindowSegment>();
+        var current = new List<WindowObservation>();
+        var startedAfterReset = false;
+
         foreach (var snapshot in snapshots.OrderBy(static item => item.FetchedAtUtc))
         {
-            if (snapshot.Primary?.UsedPercent is null || snapshot.Secondary?.UsedPercent is null)
+            var window = windowSelector(snapshot);
+            if (window?.UsedPercent is null)
             {
-                if (current.Count > 0)
-                {
-                    yield return new(current.ToArray());
-                    current.Clear();
-                }
-
+                Flush();
+                startedAfterReset = false;
                 continue;
             }
 
-            var observation = new ComparableWindowObservation(
-                snapshot.FetchedAtUtc,
-                snapshot.Primary,
-                snapshot.Secondary);
-            if (current.Count > 0)
+            if (current.Count > 0 &&
+                (!SameMeasurementEpoch(current[^1].Window, window) ||
+                 window.UsedPercent < current[^1].Window.UsedPercent))
             {
-                var previous = current[^1];
-                if (!SameMeasurementEpoch(previous.Primary, observation.Primary) ||
-                    !SameMeasurementEpoch(previous.Secondary, observation.Secondary) ||
-                    observation.Primary.UsedPercent < previous.Primary.UsedPercent ||
-                    observation.Secondary.UsedPercent < previous.Secondary.UsedPercent)
-                {
-                    yield return new(current.ToArray());
-                    current.Clear();
-                }
+                Flush();
+                startedAfterReset = true;
             }
 
-            current.Add(observation);
+            current.Add(new WindowObservation(snapshot.FetchedAtUtc, window));
         }
 
-        if (current.Count > 0)
+        Flush();
+        return segments;
+
+        void Flush()
         {
-            yield return new(current.ToArray());
+            if (current.Count == 0)
+            {
+                return;
+            }
+
+            segments.Add(new WindowSegment(current.ToArray(), startedAfterReset));
+            current.Clear();
         }
     }
 
@@ -123,17 +271,22 @@ public sealed class CodexOAuthQuotaEstimateService(
         return left.ResetsAtUtc is null && right.ResetsAtUtc is null;
     }
 
-    private sealed record ComparableWindowObservation(
+    private sealed record WindowObservation(
         DateTimeOffset FetchedAtUtc,
-        CodexOAuthUsageWindow Primary,
-        CodexOAuthUsageWindow Secondary);
+        CodexOAuthUsageWindow Window);
 
-    private sealed record ComparableWindowSegment(IReadOnlyList<ComparableWindowObservation> Observations)
+    private sealed record WindowSegment(
+        IReadOnlyList<WindowObservation> Observations,
+        bool StartedAfterReset)
     {
         public int Count => Observations.Count;
 
-        public ComparableWindowObservation From => Observations[0];
+        public WindowObservation From => Observations[0];
 
-        public ComparableWindowObservation To => Observations[^1];
+        public WindowObservation To => Observations[^1];
     }
+
+    private sealed record WindowEvaluation(
+        CodexOAuthQuotaWindowEstimate? Estimate,
+        CodexOAuthQuotaWindowDiagnostic Diagnostic);
 }

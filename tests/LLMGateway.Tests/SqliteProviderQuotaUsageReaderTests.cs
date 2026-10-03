@@ -150,6 +150,99 @@ public sealed class SqliteProviderQuotaUsageReaderTests : IDisposable
         Assert.Equal(0, aggregate.UnknownAttemptCount);
     }
 
+    [Fact]
+    public async Task Complete_quota_cost_marks_partially_priced_usage_unknown()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(Record("r1", now,
+            new UsageAttempt(
+                "p1",
+                "m1",
+                "up1",
+                200,
+                true,
+                false,
+                Tokens(1_000_000, 100_000),
+                100,
+                700)));
+
+        var aggregate = await Reader(_temporaryRoot).GetCompleteCostWithPricingAsync(
+            "p1",
+            now.AddMinutes(-1),
+            now.AddMinutes(1),
+            new Dictionary<string, ProviderModelPricing>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["m1"] = new ProviderModelPricing(2m, null, null, null, "CNY")
+            });
+
+        Assert.Null(aggregate.KnownCostCny);
+        Assert.Equal(0, aggregate.KnownAttemptCount);
+        Assert.Equal(1, aggregate.UnknownAttemptCount);
+    }
+
+    [Fact]
+    public async Task Complete_quota_cost_marks_missing_input_usage_unknown()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(Record("r1", now,
+            new UsageAttempt(
+                "p1",
+                "m1",
+                "up1",
+                200,
+                true,
+                false,
+                new UsageTokens(null, null, null, 100_000, null, 100_000),
+                100,
+                700)));
+
+        var aggregate = await Reader(_temporaryRoot).GetCompleteCostWithPricingAsync(
+            "p1",
+            now.AddMinutes(-1),
+            now.AddMinutes(1),
+            new Dictionary<string, ProviderModelPricing>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["m1"] = new ProviderModelPricing(2m, null, null, 3m, "CNY")
+            });
+
+        Assert.Null(aggregate.KnownCostCny);
+        Assert.Equal(0, aggregate.KnownAttemptCount);
+        Assert.Equal(1, aggregate.UnknownAttemptCount);
+    }
+
+    [Fact]
+    public async Task Complete_quota_cost_marks_unexplained_total_tokens_unknown()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(Record("r1", now,
+            new UsageAttempt(
+                "p1",
+                "m1",
+                "up1",
+                200,
+                true,
+                false,
+                new UsageTokens(1_000_000, null, null, null, null, 1_500_000),
+                100,
+                700)));
+
+        var aggregate = await Reader(_temporaryRoot).GetCompleteCostWithPricingAsync(
+            "p1",
+            now.AddMinutes(-1),
+            now.AddMinutes(1),
+            new Dictionary<string, ProviderModelPricing>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["m1"] = new ProviderModelPricing(2m, null, null, 3m, "CNY")
+            });
+
+        Assert.Null(aggregate.KnownCostCny);
+        Assert.Equal(0, aggregate.KnownAttemptCount);
+        Assert.Equal(1, aggregate.UnknownAttemptCount);
+    }
+
     public void Dispose()
     {
         try

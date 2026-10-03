@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.42.0（OpenAI OAuth 额度推算可靠性修复）
+
+- 5 小时与周额度改为按各自的重置周期、观测段和计费区间独立推算；短周期重置或某一档样本不足时，不再把另一档有效结果一起隐藏。
+- 推算接口新增逐档 `primaryStatus` / `secondaryStatus`，返回 `available`、`awaiting_usage_change`、`insufficient_observations`、`quota_window_reset_waiting`、`unpriced_gateway_usage`、`no_gateway_cost` 或 `quota_window_not_reported` 等原因。
+- 桌面端优先显示单档可用结果，金额明确标为“API 等效价值”；另一档显示可操作的采样状态。推算按钮会先刷新一次账号额度，再读取历史。
+- 额度 401 刷新令牌后重试成功的分支现在也会写入非敏感额度历史，避免采样被错误遗漏。
+- 额度推算使用独立费用读取器，按当前模型价格检查已上报的输入、缓存和输出维度；缺少必要价格或输入用量时标记为不完整，不用部分金额伪造完整估算。
+- 无数据库迁移或上游协议改动。额度/费用/接口定向测试 23/23；正常本机回环权限全量测试 945/945。Release、自包含发布和安装器状态见 `HANDOFF.md`。
+
 ## 0.41.0（DSH 思考强度同步）
 
 - 设置页新增 DSH 思考强度同步：选择实际使用的 `profiles/<profile>/cordis.patch.yml` 后，网关按已启用 Direct/竞争池模型生成思考档位，并只更新 `llm-pi-ai` 下匹配模型的 `reasoningEfforts`。

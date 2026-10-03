@@ -274,17 +274,13 @@ public static class CodexOAuthEndpoints
         {
             var lease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
             var usage = await ReadUsageAsync(account, lease, oauthProvider, cancellationToken).ConfigureAwait(false);
-            try
-            {
-                await historyStore.RecordAsync(provider.Id, account.Id, usage, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                // A history write must never turn a successful live quota read
-                // into a failed management request.
-                loggerFactory.CreateLogger("LLMGateway.Server.OAuth.CodexOAuthEndpoints")
-                    .LogWarning(exception, "Failed to persist Codex OAuth quota observation for provider {ProviderId}.", provider.Id);
-            }
+            await TryRecordUsageAsync(
+                historyStore,
+                loggerFactory,
+                provider.Id,
+                account.Id,
+                usage,
+                cancellationToken).ConfigureAwait(false);
 
             return Results.Ok(ToUsageResponse(provider.Id, usage));
         }
@@ -301,6 +297,13 @@ public static class CodexOAuthEndpoints
             {
                 var retryLease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
                 var usage = await ReadUsageAsync(account, retryLease, oauthProvider, cancellationToken).ConfigureAwait(false);
+                await TryRecordUsageAsync(
+                    historyStore,
+                    loggerFactory,
+                    provider.Id,
+                    account.Id,
+                    usage,
+                    cancellationToken).ConfigureAwait(false);
                 return Results.Ok(ToUsageResponse(provider.Id, usage));
             }
             catch (OAuthTokenException retryException)
@@ -324,6 +327,27 @@ public static class CodexOAuthEndpoints
                 "The Codex account usage could not be reached.",
                 "oauth_usage_unreachable",
                 "server_error"), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    private static async Task TryRecordUsageAsync(
+        ICodexOAuthQuotaHistoryStore historyStore,
+        ILoggerFactory loggerFactory,
+        string providerId,
+        string accountId,
+        CodexOAuthUsageSnapshot usage,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await historyStore.RecordAsync(providerId, accountId, usage, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // A history write must never turn a successful live quota read
+            // into a failed management request.
+            loggerFactory.CreateLogger("LLMGateway.Server.OAuth.CodexOAuthEndpoints")
+                .LogWarning(exception, "Failed to persist Codex OAuth quota observation for provider {ProviderId}.", providerId);
         }
     }
 
@@ -403,7 +427,9 @@ public static class CodexOAuthEndpoints
                 ? "Insufficient comparable quota observations, fully priced gateway usage, or consistent window estimates."
                 : null,
             primary = ToEstimateResponse(result.Primary),
-            secondary = ToEstimateResponse(result.Secondary)
+            secondary = ToEstimateResponse(result.Secondary),
+            primaryStatus = ToEstimateDiagnosticResponse(result.PrimaryDiagnostic),
+            secondaryStatus = ToEstimateDiagnosticResponse(result.SecondaryDiagnostic)
         });
     }
 
@@ -459,6 +485,19 @@ public static class CodexOAuthEndpoints
                 confidence = estimate.Confidence,
                 isLowerBound = estimate.IsLowerBound
             };
+
+    private static object ToEstimateDiagnosticResponse(CodexOAuthQuotaWindowDiagnostic diagnostic)
+        => new
+        {
+            status = diagnostic.Status,
+            reasonCode = diagnostic.ReasonCode,
+            sampleCount = diagnostic.SampleCount,
+            observedPercentDelta = diagnostic.ObservedPercentDelta,
+            unknownAttemptCount = diagnostic.UnknownAttemptCount,
+            observedFromUtc = diagnostic.ObservedFromUtc,
+            observedToUtc = diagnostic.ObservedToUtc,
+            isHistorical = diagnostic.IsHistorical
+        };
 
     private static async Task<CodexOAuthUsageSnapshot> ReadUsageAsync(
         OAuthAccount account,
