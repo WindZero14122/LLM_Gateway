@@ -5,6 +5,40 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexModelCatalogMergeBuilderTests
 {
+    [Theory]
+    [InlineData(1_024_000, 900_000, 128_000)]
+    [InlineData(128_000, 110_000, 1_024_000)]
+    public void Build_replaces_native_context_and_resolves_compact_threshold_from_gateway_window(
+        int nativeContextWindow,
+        int nativeAutoCompactTokenLimit,
+        int gatewayContextWindow)
+    {
+        var bundled = $$"""
+            {"models":[{
+              "slug":"gpt-5.5",
+              "context_window":{{nativeContextWindow}},
+              "max_context_window":{{nativeContextWindow}},
+              "effective_context_window_percent":95,
+              "auto_compact_token_limit":{{nativeAutoCompactTokenLimit}}
+            }]}
+            """;
+        var gateway = $$"""
+            {"models":[{
+              "slug":"gpt-5.5",
+              "context_window":{{gatewayContextWindow}},
+              "max_context_window":{{gatewayContextWindow}}
+            }]}
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!.AsObject();
+        var model = Assert.Single(output["models"]!.AsArray())!.AsObject();
+
+        Assert.Equal(gatewayContextWindow, model["context_window"]!.GetValue<int>());
+        Assert.Equal(gatewayContextWindow, model["max_context_window"]!.GetValue<int>());
+        Assert.Equal(95, model["effective_context_window_percent"]!.GetValue<int>());
+        Assert.Equal((long)gatewayContextWindow * 9 / 10, model["auto_compact_token_limit"]!.GetValue<long>());
+    }
+
     [Fact]
     public void Build_preserves_only_exposed_native_entries_and_adds_exact_gateway_routing_slugs()
     {
@@ -138,7 +172,7 @@ public sealed class CodexModelCatalogMergeBuilderTests
         Assert.Equal(273000, routed["context_window"]!.GetValue<int>());
         Assert.Equal(273000, routed["max_context_window"]!.GetValue<int>());
         Assert.Equal(95, routed["effective_context_window_percent"]!.GetValue<int>());
-        Assert.False(routed.ContainsKey("auto_compact_token_limit"));
+        Assert.Equal(245700, routed["auto_compact_token_limit"]!.GetValue<long>());
         Assert.Empty(routed["service_tiers"]!.AsArray());
         Assert.Empty(routed["additional_speed_tiers"]!.AsArray());
         Assert.False(routed["supports_image_detail_original"]!.GetValue<bool>());

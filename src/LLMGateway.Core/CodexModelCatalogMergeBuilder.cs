@@ -36,6 +36,8 @@ public static class CodexModelCatalogMergeBuilder
         "supported_reasoning_levels",
         "context_window",
         "max_context_window",
+        "effective_context_window_percent",
+        "auto_compact_token_limit",
         "shell_type",
         "visibility",
         "supported_in_api",
@@ -158,10 +160,12 @@ public static class CodexModelCatalogMergeBuilder
                 : new JsonArray();
         }
 
+        var contextWindowOverridden = false;
         foreach (var field in new[] { "context_window", "max_context_window" })
         {
             if (gatewayModel.TryGetPropertyValue(field, out var contextWindowNode))
             {
+                contextWindowOverridden = true;
                 if (contextWindowNode is JsonNode contextWindow)
                 {
                     native[field] = contextWindow.DeepClone();
@@ -170,6 +174,23 @@ public static class CodexModelCatalogMergeBuilder
                 {
                     native.Remove(field);
                 }
+            }
+        }
+
+        if (contextWindowOverridden)
+        {
+            // Codex defaults auto-compaction to 90% of the resolved context
+            // window. Set that limit explicitly so native fallback metadata
+            // for the same slug cannot supply a smaller context-derived value.
+            native["effective_context_window_percent"] = 95;
+            var autoCompactLimit = ResolveAutoCompactTokenLimit(gatewayModel);
+            if (autoCompactLimit is not null)
+            {
+                native["auto_compact_token_limit"] = autoCompactLimit;
+            }
+            else
+            {
+                native.Remove("auto_compact_token_limit");
             }
         }
     }
@@ -210,8 +231,46 @@ public static class CodexModelCatalogMergeBuilder
         // template's value (or omitting it) can suppress the context indicator
         // and make behavior depend on Codex's catalog normalization path.
         result["effective_context_window_percent"] = 95;
+        var autoCompactLimit = ResolveAutoCompactTokenLimit(gatewayModel);
+        if (autoCompactLimit is not null)
+        {
+            result["auto_compact_token_limit"] = autoCompactLimit;
+        }
 
         return result;
+    }
+
+    private static JsonNode? ResolveAutoCompactTokenLimit(JsonObject gatewayModel)
+    {
+        var contextWindow = ReadContextWindow(gatewayModel);
+        if (contextWindow is not { } window)
+        {
+            return gatewayModel["auto_compact_token_limit"]?.DeepClone();
+        }
+
+        var defaultLimit = (long)window * 9 / 10;
+        if (gatewayModel["auto_compact_token_limit"] is JsonValue explicitValue &&
+            explicitValue.TryGetValue<long>(out var configuredLimit))
+        {
+            return JsonValue.Create(Math.Min(configuredLimit, defaultLimit));
+        }
+
+        return JsonValue.Create(defaultLimit);
+    }
+
+    private static int? ReadContextWindow(JsonObject gatewayModel)
+    {
+        foreach (var field in new[] { "context_window", "max_context_window" })
+        {
+            if (gatewayModel[field] is JsonValue value &&
+                value.TryGetValue<int>(out var contextWindow) &&
+                contextWindow > 0)
+            {
+                return contextWindow;
+            }
+        }
+
+        return null;
     }
 
     private static JsonObject SelectSafeTemplate(IReadOnlyList<JsonObject> bundledModels)

@@ -69,6 +69,7 @@ public sealed class CodexCompactionTests
         Assert.False(prepared.ContainsKey("tool_choice"));
         Assert.False(prepared.ContainsKey("parallel_tool_calls"));
         Assert.False(prepared.ContainsKey("text"));
+        Assert.False(prepared.ContainsKey("client_metadata"));
         Assert.Equal("be brief", prepared["instructions"]!.GetValue<string>());
 
         var input = prepared["input"]!.AsArray();
@@ -78,6 +79,69 @@ public sealed class CodexCompactionTests
             "CONTEXT CHECKPOINT COMPACTION",
             input[1]!["content"]!.AsArray()[0]!["text"]!.GetValue<string>(),
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PrepareUpstreamRequest_appends_the_prompt_when_metadata_marks_string_input_as_compaction()
+    {
+        const string request = """{"model":"m","input":"summarize this conversation","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"compaction\"}"}}""";
+
+        var prepared = JsonNode.Parse(CodexCompaction.PrepareUpstreamRequest(request))!.AsObject();
+        var input = prepared["input"]!.AsArray();
+
+        Assert.Equal(2, input.Count);
+        Assert.Equal("summarize this conversation", input[0]!["content"]!.AsArray()[0]!["text"]!.GetValue<string>());
+        Assert.Contains("CONTEXT CHECKPOINT COMPACTION", input[1]!["content"]!.AsArray()[0]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Failed_summarizer_responses_are_not_eligible_for_compaction_relay()
+    {
+        Assert.False(CodexCompaction.IsSuccessfulSummarizerResponse(
+            """{"status":"failed","error":{"message":"upstream rejected the request"},"output":[]}""",
+            streaming: false));
+        Assert.False(CodexCompaction.IsSuccessfulSummarizerResponse(
+            "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n",
+            streaming: true));
+        Assert.False(CodexCompaction.IsSuccessfulSummarizerResponse(
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+            streaming: true));
+        Assert.False(CodexCompaction.IsSuccessfulSummarizerResponse(
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n",
+            streaming: true));
+        Assert.False(CodexCompaction.IsSuccessfulSummarizerResponse(
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"incomplete\"}}\n\n",
+            streaming: true));
+        Assert.False(CodexCompaction.IsSuccessfulSummarizerResponse(
+            """{"error":null,"output":[]}""",
+            streaming: false));
+        Assert.True(CodexCompaction.IsSuccessfulSummarizerResponse(
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+            streaming: true));
+        Assert.True(CodexCompaction.IsSuccessfulSummarizerResponse(
+            """{"status":"completed","error":null,"output":[]}""",
+            streaming: false));
+    }
+
+    [Theory]
+    [InlineData("error")]
+    [InlineData("response.incomplete")]
+    [InlineData("response.failed")]
+    public void Rejects_stream_errors_even_when_they_arrive_after_response_completed(string terminalType)
+    {
+        var completedData = JsonSerializer.Serialize(new
+        {
+            type = "response.completed",
+            response = new { status = "completed" },
+        });
+        var terminalData = JsonSerializer.Serialize(new
+        {
+            type = terminalType,
+            response = new { status = "failed" },
+        });
+        var stream = $"event: response.completed\ndata: {completedData}\n\nevent: {terminalType}\ndata: {terminalData}\n\n";
+
+        Assert.False(CodexCompaction.IsSuccessfulSummarizerResponse(stream, streaming: true));
     }
 
     [Fact]
@@ -96,12 +160,13 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
-    public void An_opaque_openai_blob_degrades_to_a_visible_note()
+    public void To_replay_text_rejects_opaque_or_malformed_compaction_content()
     {
         const string openAiBlob = "gAAAAABqtrgoxwbaJOYhXn2V-ELcQseJN3_LF-kXM";
 
         Assert.Null(CodexCompactionText.Decode(openAiBlob));
-        Assert.Equal(CodexCompactionText.OpaqueSummaryNote, CodexCompactionText.ToReplayText(openAiBlob));
+        Assert.Throws<FormatException>(() => CodexCompactionText.ToReplayText(openAiBlob));
+        Assert.Throws<FormatException>(() => CodexCompactionText.ToReplayText("lgw1:not-base64"));
     }
 
     [Fact]
@@ -142,7 +207,7 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
-    public void Responses_request_reports_an_opaque_blob_instead_of_losing_the_history_silently()
+    public void Protocol_adapter_rejects_an_opaque_compaction_instead_of_fabricating_history()
     {
         var request = new JsonObject
         {
@@ -153,12 +218,9 @@ public sealed class CodexCompactionTests
             },
         };
 
-        using var document = JsonDocument.Parse(
+        var exception = Assert.Throws<ProtocolAdapterException>(() =>
             OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request.ToJsonString(), "m"));
-        var messages = document.RootElement.GetProperty("messages").EnumerateArray().ToArray();
-
-        var message = Assert.Single(messages);
-        Assert.Equal(CodexCompactionText.OpaqueSummaryNote, message.GetProperty("content").GetString());
+        Assert.Equal("opaque_compaction_not_portable", exception.Code);
     }
 
     [Fact]
@@ -240,7 +302,7 @@ public sealed class CodexCompactionTests
             data: {"type":"response.output_text.delta","delta":"Part two."}
 
             event: response.completed
-            data: {"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}
+            data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}
 
             """;
 

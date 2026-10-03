@@ -92,6 +92,8 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal("shell_command", declared.GetProperty("shell_type").GetString());
         Assert.Equal(128_000, declared.GetProperty("context_window").GetInt32());
         Assert.Equal(128_000, declared.GetProperty("max_context_window").GetInt32());
+        Assert.Equal(95, declared.GetProperty("effective_context_window_percent").GetInt32());
+        Assert.Equal(115_200, declared.GetProperty("auto_compact_token_limit").GetInt32());
 
         var implicitModel = models[3];
         Assert.Equal(new[] { "low", "high", "max" }, implicitModel.GetProperty("supported_reasoning_levels").EnumerateArray()
@@ -100,6 +102,9 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal("shell_command", implicitModel.GetProperty("shell_type").GetString());
         Assert.Equal(ModelContextWindowTiers.DefaultTokenCount, implicitModel.GetProperty("context_window").GetInt32());
         Assert.Equal(ModelContextWindowTiers.DefaultTokenCount, implicitModel.GetProperty("max_context_window").GetInt32());
+        Assert.Equal(95, implicitModel.GetProperty("effective_context_window_percent").GetInt32());
+        Assert.Equal(ModelContextWindowTiers.DefaultTokenCount * 9 / 10,
+            implicitModel.GetProperty("auto_compact_token_limit").GetInt32());
         Assert.Equal(new[] { "text" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
 
@@ -258,6 +263,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(CodexModelIdAlias.ToSlug("Antigravity OAuth/Gemini 3 Pro"), declared.GetProperty("slug").GetString());
         Assert.Equal(512_000, declared.GetProperty("context_window").GetInt32());
         Assert.Equal(512_000, declared.GetProperty("max_context_window").GetInt32());
+        Assert.Equal(460_800, declared.GetProperty("auto_compact_token_limit").GetInt32());
         Assert.Equal("high", declared.GetProperty("default_reasoning_level").GetString());
         Assert.Equal(new[] { "low", "high" }, declared.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));
@@ -295,6 +301,8 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         var pool = json.RootElement.GetProperty("models").EnumerateArray()
             .Single(model => model.GetProperty("slug").GetString() == "mixed-pool");
         Assert.Equal(128_000, pool.GetProperty("context_window").GetInt32());
+        Assert.Equal(95, pool.GetProperty("effective_context_window_percent").GetInt32());
+        Assert.Equal(115_200, pool.GetProperty("auto_compact_token_limit").GetInt32());
         Assert.Equal("disabled", pool.GetProperty("shell_type").GetString());
         Assert.Equal(new[] { "text" }, pool.GetProperty("input_modalities").EnumerateArray().Select(item => item.GetString()));
         Assert.Equal(new[] { "high" }, pool.GetProperty("supported_reasoning_levels").EnumerateArray()

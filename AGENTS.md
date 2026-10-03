@@ -1,5 +1,11 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.40.0提交记录（2026-10-03，已提交）
+
+- 非CodexOAuth Direct远程压缩覆盖第三方Responses/Antigravity；网关自产摘要完整input及previous_response_id均可转换为文本；压缩缓存重置旧历史。无法读取的原生摘要明确409，不再用占位句丢弃上下文；CodexOAuth原生路径保留。
+- 模型目录/原生合并按目标窗口90%声明自动压缩阈值、95%有效窗口；无迁移。最终全量878/878，隔离真实CommandCode压缩、标记回放及工具回传通过；未做桌面同窗口模型切换验收。
+- 原始trace的上游400已匹配到本机16:02回合，但缺失败wire请求，唯一根因未确认。本轮源码已按用户明确要求提交；候选安装器不自动安装。详见HANDOFF及`docs/research/codex-context-portability-2026-10-03.md`。后续任务需保留本轮提交、候选产物和验证证据，不能按“干净旧版本”覆盖。
+
 > 面向 Codex/Agent 接手开发。项目根 `HANDOFF.md` 有更详细的逐版本排障史；本文是**速查 + 硬约束 + 已知陷阱**，先读本文再动手。
 
 ## 项目是什么

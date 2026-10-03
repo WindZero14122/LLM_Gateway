@@ -17,6 +17,82 @@ namespace LLMGateway.Tests;
 
 public sealed class CommandCodeResponsesEndpointTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Command_code_compaction_is_summarized_and_returns_one_compaction_item(bool streaming)
+    {
+        await using var fixture = await TestFixture.CreateAsync();
+        using var handler = new CapturingHandler(
+        [
+            """{"id":"resp-summary","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Compacted task summary."}]}]}"""
+        ]);
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+
+        var requestJson = """
+            {
+              "model":"commandcode-public",
+              "input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"history to summarize"}]},{"type":"compaction_trigger"}],
+              "tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}],
+              "tool_choice":"auto",
+              "stream":false,
+              "client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"compaction\"}"}
+            }
+            """.Replace("\"stream\":false", $"\"stream\":{streaming.ToString().ToLowerInvariant()}", StringComparison.Ordinal);
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), requestJson);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        using (var upstream = JsonDocument.Parse(Assert.Single(handler.RequestBodies)))
+        {
+            var upstreamRequest = upstream.RootElement;
+            Assert.False(upstreamRequest.GetProperty("stream").GetBoolean());
+            Assert.False(upstreamRequest.TryGetProperty("tools", out _));
+            Assert.False(upstreamRequest.TryGetProperty("tool_choice", out _));
+            Assert.False(upstreamRequest.TryGetProperty("client_metadata", out _));
+            Assert.DoesNotContain("compaction_trigger", upstreamRequest.GetProperty("input").GetRawText(), StringComparison.Ordinal);
+        }
+
+        JsonElement output;
+        if (streaming)
+        {
+            var completedData = Assert.Single(result.Body.Split("\n\n", StringSplitOptions.RemoveEmptyEntries),
+                static block => block.Contains("event: response.completed", StringComparison.Ordinal));
+            var dataLine = completedData.Split('\n').Single(static line => line.StartsWith("data:", StringComparison.Ordinal));
+            using var completed = JsonDocument.Parse(dataLine["data:".Length..].Trim());
+            output = completed.RootElement.GetProperty("response").GetProperty("output").Clone();
+            Assert.Contains("response.completed", result.Body, StringComparison.Ordinal);
+        }
+        else
+        {
+            using var completed = JsonDocument.Parse(result.Body);
+            output = completed.RootElement.GetProperty("output").Clone();
+            Assert.Equal("completed", completed.RootElement.GetProperty("status").GetString());
+        }
+
+        var compactionItem = Assert.Single(output.EnumerateArray());
+        Assert.Equal("compaction", compactionItem.GetProperty("type").GetString());
+        Assert.StartsWith("lgw1:", compactionItem.GetProperty("encrypted_content").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Command_code_compaction_upstream_error_does_not_become_a_successful_compaction()
+    {
+        await using var fixture = await TestFixture.CreateAsync();
+        using var handler = new CapturingHandler(
+            ["""{"error":{"type":"invalid_request_error","message":"rejected"}}"""],
+            [HttpStatusCode.BadRequest]);
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), """
+            {"model":"commandcode-public","input":[{"type":"compaction_trigger"}],"stream":true}
+            """);
+
+        Assert.Equal(StatusCodes.Status502BadGateway, result.StatusCode);
+        Assert.Contains("compaction_summary_unavailable", result.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("response.completed", result.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"type\":\"compaction\"", result.Body, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Command_code_replays_function_history_without_native_state_and_normalizes_request()
     {
@@ -225,16 +301,23 @@ public sealed class CommandCodeResponsesEndpointTests
         public void Dispose() => _client.Dispose();
     }
 
-    private sealed class CapturingHandler(IEnumerable<string> responses) : HttpMessageHandler
+    private sealed class CapturingHandler : HttpMessageHandler
     {
-        private readonly Queue<string> _responses = new(responses);
+        private readonly Queue<string> _responses;
+        private readonly Queue<HttpStatusCode> _statuses;
+
+        public CapturingHandler(IEnumerable<string> responses, IEnumerable<HttpStatusCode>? statuses = null)
+        {
+            _responses = new Queue<string>(responses);
+            _statuses = new Queue<HttpStatusCode>(statuses ?? Enumerable.Repeat(HttpStatusCode.OK, _responses.Count));
+        }
 
         public List<string> RequestBodies { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             RequestBodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
-            return new HttpResponseMessage(HttpStatusCode.OK)
+            return new HttpResponseMessage(_statuses.Dequeue())
             {
                 Content = new StringContent(_responses.Dequeue(), Encoding.UTF8, "application/json")
             };

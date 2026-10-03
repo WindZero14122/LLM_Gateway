@@ -24,13 +24,6 @@ public static class CodexCompactionText
     public const string EnvelopePrefix = "lgw1:";
 
     /// <summary>
-    /// Substituted for an opaque compaction blob this model cannot read, so the
-    /// routed model is told the history was trimmed instead of silently losing it.
-    /// </summary>
-    public const string OpaqueSummaryNote =
-        "[earlier conversation was compacted; the summary is stored in a format this model cannot read]";
-
-    /// <summary>
     /// Mirrors codex-rs <c>core/templates/compact/prompt.md</c>: the instruction
     /// Codex itself uses when a model has to summarize its own context.
     /// </summary>
@@ -75,9 +68,10 @@ public static class CodexCompactionText
 
         try
         {
-            return Encoding.UTF8.GetString(Convert.FromBase64String(encryptedContent[EnvelopePrefix.Length..]));
+            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                .GetString(Convert.FromBase64String(encryptedContent[EnvelopePrefix.Length..]));
         }
-        catch (FormatException)
+        catch (Exception exception) when (exception is FormatException or DecoderFallbackException)
         {
             return null;
         }
@@ -87,8 +81,11 @@ public static class CodexCompactionText
     public static string ToReplayText(string? encryptedContent)
     {
         var summary = Decode(encryptedContent);
-        return summary is { Length: > 0 }
-            ? SummaryPrefix + "\n\n" + summary
-            : OpaqueSummaryNote;
+        if (string.IsNullOrWhiteSpace(summary))
+        {
+            throw new FormatException("The compaction content is opaque or is not a valid Gateway summary envelope.");
+        }
+
+        return SummaryPrefix + "\n\n" + summary;
     }
 }

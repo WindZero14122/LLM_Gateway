@@ -63,23 +63,29 @@ public sealed class ResponsesConversationReplayStore
     /// same provider-model route; otherwise the prior_response_id is removed
     /// and semantic history is expanded into input.
     /// </summary>
-    public string PrepareRequest(string rawJson, string routeKey, bool statelessUpstream, string? conversationPartition = null)
+    public string PrepareRequest(
+        string rawJson,
+        string routeKey,
+        bool statelessUpstream,
+        string? conversationPartition = null,
+        bool preserveNativeCompaction = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
 
-        using var document = ParseRequest(rawJson);
+        var portableJson = ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction);
+        using var document = ParseRequest(portableJson);
         var root = document.RootElement;
         var previousId = ReadString(root, "previous_response_id");
         if (string.IsNullOrWhiteSpace(previousId))
         {
-            return rawJson;
+            return portableJson;
         }
 
         var history = ReadHistory(previousId, CreatePartitionKey(conversationPartition));
         if (!statelessUpstream && string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
         {
-            return rawJson;
+            return portableJson;
         }
 
         var expandedInput = new JsonArray();
@@ -92,7 +98,8 @@ public sealed class ResponsesConversationReplayStore
         }
 
         AppendRequestSemanticInput(root, expandedInput);
-        var request = JsonNode.Parse(rawJson)!.AsObject();
+        _ = ResponsesInputPortability.NormalizeInput(expandedInput, preserveNativeCompaction);
+        var request = JsonNode.Parse(portableJson)!.AsObject();
         request.Remove("previous_response_id");
         // Instructions are placed in their chronological position in input;
         // keeping the top-level field would move current instructions ahead
@@ -129,8 +136,16 @@ public sealed class ResponsesConversationReplayStore
             }
 
             var semanticItems = new JsonArray();
-            AppendRequestSemanticInput(requestRoot, semanticItems);
-            AppendResponseSemanticOutput(response.Value, semanticItems);
+            var isCompactionReset = IsCompactionResetResponse(response.Value);
+            if (isCompactionReset)
+            {
+                AppendResponseSemanticOutput(response.Value, semanticItems);
+            }
+            else
+            {
+                AppendRequestSemanticInput(requestRoot, semanticItems);
+                AppendResponseSemanticOutput(response.Value, semanticItems);
+            }
             var serialized = semanticItems.ToJsonString();
             var entryBytes = Encoding.UTF8.GetByteCount(serialized);
             if (entryBytes <= 0 || entryBytes > _maxEntryBytes)
@@ -139,7 +154,7 @@ public sealed class ResponsesConversationReplayStore
             }
 
             var partitionKey = CreatePartitionKey(conversationPartition);
-            var parentId = ReadString(requestRoot, "previous_response_id");
+            var parentId = isCompactionReset ? null : ReadString(requestRoot, "previous_response_id");
             var parentKey = parentId is null ? null : CreateEntryKey(partitionKey, parentId);
             var responseKey = CreateEntryKey(partitionKey, responseId);
             lock (_gate)
@@ -260,23 +275,9 @@ public sealed class ResponsesConversationReplayStore
 
             if (CodexCompactionText.IsCompactionItemType(type))
             {
-                // A compaction item is never replayed as-is to another provider:
-                // an OpenAI blob is unreadable there, and our own envelope has to
-                // become plain text so the routed model actually receives the
-                // compacted history.
-                target.Add(new JsonObject
-                {
-                    ["type"] = "message",
-                    ["role"] = "user",
-                    ["content"] = new JsonArray
-                    {
-                        new JsonObject
-                        {
-                            ["type"] = "input_text",
-                            ["text"] = CodexCompactionText.ToReplayText(ReadString(item, "encrypted_content"))
-                        }
-                    }
-                });
+                // Preserve the source item in semantic history. The selected
+                // route decides whether it is portable before any early return.
+                target.Add(JsonNode.Parse(item.GetRawText()));
                 continue;
             }
 
@@ -299,6 +300,14 @@ public sealed class ResponsesConversationReplayStore
         foreach (var item in output.EnumerateArray())
         {
             var type = ReadString(item, "type");
+            if (CodexCompactionText.IsCompactionItemType(type))
+            {
+                // Gateway envelopes become text on the next route preparation;
+                // native opaque items remain available to their source route.
+                target.Add(JsonNode.Parse(item.GetRawText()));
+                continue;
+            }
+
             if (type == "reasoning")
             {
                 // Reasoning summaries and encrypted_content are upstream-specific
@@ -337,6 +346,17 @@ public sealed class ResponsesConversationReplayStore
 
             throw new ProtocolAdapterException("unsupported_conversation_replay", "A Responses output item cannot be safely replayed across upstreams.", "output");
         }
+    }
+
+    private static bool IsCompactionResetResponse(JsonElement response)
+    {
+        if (!response.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.Array || output.GetArrayLength() != 1)
+        {
+            return false;
+        }
+
+        var item = output[0];
+        return CodexCompactionText.IsCompactionItemType(ReadString(item, "type"));
     }
 
     private static bool TryCreatePortableMessage(JsonElement item, out JsonObject message)

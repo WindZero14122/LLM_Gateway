@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.39.1**。
+当前源码版本：**0.40.0**。本轮协议修复已验证；原始 CommandCode 400 的唯一根因仍待请求级证据，已提交到当前分支但尚未部署。
 
 ## 核心原则
 
@@ -38,7 +38,9 @@ Authorization: Bearer <local-api-key>
 - `POST /v1/search`、`GET /v1/search`：统一搜索中转入口。
 - `POST /v1/search/messages`：DSH Anthropic Messages `web_search` 兼容入口，返回 `web_search_tool_result`、结果摘要和 citations。
 - `GET /admin/providers/{providerId}/balance`：本地管理员接口，按供应商官方接口获取账户余额；仅回环地址和 Local API Key 可访问，余额接口目前适配 DeepSeek、Kimi/Moonshot、硅基流动、OpenRouter 与 MiniMax。
-- `GET /v1/models/codex`：Gateway 直连模型目录。模型编辑页的思考挡位、图片模态和上下文窗口声明会同步到 Codex 模型目录；上下文选项只声明给客户端，不限制上游请求本身。
+- `GET /v1/models/codex`：Gateway 模型目录。模型编辑页的思考挡位、图片模态、上下文窗口与按窗口 90% 计算的自动压缩阈值会同步到 Codex 模型目录；上下文选项只声明给客户端，不限制上游请求本身。编辑窗口后需刷新目录并重启 Codex；全局窗口/压缩配置可能覆盖模型默认值。
+
+Codex 第三方 Chat/Responses 路由的远程压缩由网关向目标模型请求文本摘要，再包装为单一压缩项。网关摘要可在后续路由转换为文本；第一方原生加密摘要只保留给 Codex OAuth 路由，第三方无法读取时明确拒绝，不用占位文字丢弃历史。已经压缩的原始全文不会因切换到更大窗口而自动恢复。具体边界与审查证据见 `docs/research/codex-context-portability-2026-10-03.md`。
 - `/mcp`：Streamable HTTP MCP Server，包含 `describe_image`、`web_search` 与只创建不删除的 `create_inspiration` 工具。
 - `GET /admin/oauth/codex/configuration`：仅接受 loopback + Local API Key，返回脱敏的 OAuth/Device Code/身份/Responses 配置布尔状态，不返回端点、client_id 或 secret。
 - `GET /admin/oauth/codex/models`：仅接受 loopback + Local API Key，使用已登录的 Codex OAuth 账号自动刷新凭据并获取可用模型目录；不返回 access token 或上游原始错误正文。

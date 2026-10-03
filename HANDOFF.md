@@ -2,7 +2,24 @@
 
 更新时间：2026-10-03
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.39.1**（版本源：`Directory.Build.props`）
+当前源码版本：**v0.40.0**（版本源：`Directory.Build.props`；已提交到当前分支，尚未部署）
+
+## 候选交付状态（v0.40.0，原始400未闭环）
+
+- Direct非CodexOAuth供应商的远程压缩统一进入摘要与单compaction输出流程，包含CommandCode Responses和Antigravity；CodexOAuth保留原生路径。字符串input也追加摘要指令，工具、结构化输出和压缩turn metadata不会进入摘要调用；缺终结、失败和incomplete响应不伪造完成。
+- 网关lgw1摘要在完整input与previous_response_id重放时转换为文本，包括切回第一方；非网关加密摘要只保留给CodexOAuth，其他路由明确409，不以占位句丢弃历史。非法Base64/UTF8拒绝。compaction成功后缓存只保留摘要并断开旧parent，避免恢复旧长历史；同第一方原生续聊状态不变。
+- Codex目录与同slug原生合并显式使用目标窗口90%的自动压缩阈值、95%有效窗口，竞争池取成员保守窗口。窗口声明不验证供应商真实容量；原生加密摘要无缝跨供应商迁移和桌面同窗口边界切换未验收。已压缩全文不能因大窗口切换恢复。
+- 本机精确trace匹配2026-10-03 16:02:24.943的客户端错误；ReadOnly账本匹配CommandCode请求16:02:20.686起、4244ms、HTTP400。没有失败wire正文，不能认定其唯一根因。真实上游最小compaction_trigger请求返回200但不是compaction项，因此压缩协议缺陷成立、截图400没有复现。审查详见`docs/research/codex-context-portability-2026-10-03.md`。
+- 隔离随机端口网关真实CommandCode：压缩200+completed+单compaction；摘要含CONTEXT_OK，摘要回放200并保留标记；工具调用和previous_response_id工具结果回传均200+completed。只在内存解密既有凭据，不写明文；生产8317、用户配置和数据库未修改。
+- 最终全量878/878通过（正常本机OAuth回环权限），TRX：`tmp/codex-context-validation/tests/codex-context-final.trx`；首次沙箱877/878，唯一失败为既有OAuth本地监听权限。WinUI自包含发布和版本门禁通过；既有MainPage WMC1506、测试三条CS8602警告保留。无数据库迁移。
+- 按用户2026-10-03明确要求，v0.40.0已完成本地提交，保留全部候选改动和验证证据；当前分支`codex/codex-context-portability`，尚未部署，不清理旧安装包。下一步仍需要失败回合脱敏请求形状/安全wire捕获或新版可复现回合，不默认开启正文日志。
+- 候选安装器仅编译、未运行、未安装；最终文件信息见下方候选产物记录，不代表事故已闭环。
+
+## 候选产物记录（v0.40.0）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.40.0.exe`，FileVersion `0.40.0.0`，81,342,620字节。
+- SHA-256：`353F7B88B69AE47EF46EB11940B45E5C7C1F3F96E7A5BBE53D1D0B451B7C7F8D`。冻结源码后再次构建成功，Release、自包含发布及版本门禁通过。
+- 仅编译、未运行、未安装，生产实例未替换。原始400未闭环；本轮按用户要求提交源码，不删除更早安装包。
 
 ## 当前交付状态（v0.39.1 源码主线）
 

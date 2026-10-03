@@ -610,7 +610,7 @@ public sealed class OpenAiProtocolAdapterTests
             {
               "model":"m",
               "input":[
-                {"type":"compaction","id":"cmp_1","encrypted_content":"gAAAAABopaque"},
+                {"type":"compaction","id":"cmp_1","encrypted_content":"lgw1:VGVzdA=="},
                 {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAAAABopaque"},
                 {"type":"item_reference","id":"ref_1"},
                 {"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]},
@@ -627,11 +627,24 @@ public sealed class OpenAiProtocolAdapterTests
         var messages = document.RootElement.GetProperty("messages").EnumerateArray().ToArray();
 
         Assert.Equal(5, messages.Length);
-        Assert.Equal(CodexCompactionText.OpaqueSummaryNote, messages[0].GetProperty("content").GetString());
+        Assert.StartsWith(CodexCompactionText.SummaryPrefix, messages[0].GetProperty("content").GetString(), StringComparison.Ordinal);
+        Assert.EndsWith("Test", messages[0].GetProperty("content").GetString(), StringComparison.Ordinal);
         Assert.Equal("user", messages[1].GetProperty("role").GetString());
         Assert.Equal("assistant", messages[2].GetProperty("role").GetString());
         Assert.Equal("tool", messages[3].GetProperty("role").GetString());
         Assert.Equal("assistant", messages[4].GetProperty("role").GetString());
+    }
+
+    [Fact]
+    public void Rejects_opaque_compaction_when_converting_responses_to_chat()
+    {
+        const string request = """{"model":"m","input":[{"type":"compaction","encrypted_content":"gAAAAABopaque"}]}""";
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() =>
+            OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+
+        Assert.Equal("opaque_compaction_not_portable", exception.Code);
+        Assert.Contains("Restart the conversation", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

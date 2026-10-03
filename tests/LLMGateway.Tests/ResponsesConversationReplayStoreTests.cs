@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LLMGateway.Core;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server;
 
@@ -59,6 +60,134 @@ public sealed class ResponsesConversationReplayStoreTests
         using var json = JsonDocument.Parse(switched);
         Assert.False(json.RootElement.TryGetProperty("previous_response_id", out _));
         Assert.Equal(3, json.RootElement.GetProperty("input").GetArrayLength());
+    }
+
+    [Fact]
+    public void Normalizes_gateway_compaction_in_full_input_even_without_previous_response_id()
+    {
+        var store = CreateStore();
+        var envelope = CodexCompactionText.Encode("Earlier steps: configured the project.");
+        var request = $$"""{"model":"m","input":[{"type":"compaction","id":"cmp_1","encrypted_content":"{{envelope}}"}]}""";
+
+        var portable = store.PrepareRequest(request, "vendor/model", statelessUpstream: true);
+        var nativeRoute = store.PrepareRequest(request, "codex/model", statelessUpstream: false, preserveNativeCompaction: true);
+
+        foreach (var prepared in new[] { portable, nativeRoute })
+        {
+            using var document = JsonDocument.Parse(prepared);
+            var message = Assert.Single(document.RootElement.GetProperty("input").EnumerateArray());
+            Assert.Equal("message", message.GetProperty("type").GetString());
+            Assert.Contains("Earlier steps: configured the project.", message.GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Rejects_opaque_compaction_for_other_routes_but_preserves_it_for_codex_oauth()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"r1","encrypted_content":"native reasoning"},{"type":"compaction","id":"cmp_opaque","encrypted_content":"gAAAAABopaque"}]}""";
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() =>
+            store.PrepareRequest(request, "vendor/model", statelessUpstream: true));
+        Assert.Equal("opaque_compaction_not_portable", exception.Code);
+        Assert.Contains("Restart the conversation", exception.Message, StringComparison.Ordinal);
+
+        Assert.Equal(request, store.PrepareRequest(
+            request,
+            "codex/model",
+            statelessUpstream: false,
+            preserveNativeCompaction: true));
+    }
+
+    [Fact]
+    public void Compaction_response_resets_replayed_history_to_its_summary()
+    {
+        var store = CreateStore();
+        const string previousResponse = """{"id":"resp_before_compaction","object":"response","status":"completed","output":[{"type":"function_call","id":"fc_old","call_id":"call_old","name":"old_tool","arguments":"{}"}]}""";
+        Assert.True(store.TryStoreCompleted(
+            """{"model":"codex-model","input":"Old history sentinel."}""",
+            previousResponse,
+            false,
+            "codex/model"));
+
+        var envelope = CodexCompactionText.Encode("Summary sentinel: keep the architecture decision.");
+        var compactedResponse = $$"""{"id":"resp_compacted","object":"response","status":"completed","output":[{"type":"compaction","id":"cmp_gateway","encrypted_content":"{{envelope}}"}]}""";
+        Assert.True(store.TryStoreCompleted(
+            """{"model":"codex-model","previous_response_id":"resp_before_compaction","instructions":"Discard with the old context.","input":[{"type":"function_call_output","call_id":"call_old","output":"tool output sentinel"},{"type":"message","role":"user","content":[{"type":"input_text","text":"pre-compaction request sentinel"}]}]}""",
+            compactedResponse,
+            false,
+            "codex/model"));
+
+        var prepared = store.PrepareRequest(
+            """{"model":"vendor-model","previous_response_id":"resp_compacted","input":"continue"}""",
+            "vendor/model",
+            statelessUpstream: true);
+
+        using var document = JsonDocument.Parse(prepared);
+        var input = document.RootElement.GetProperty("input").EnumerateArray().ToArray();
+        Assert.Equal(2, input.Length);
+        Assert.Equal("message", input[0].GetProperty("type").GetString());
+        Assert.Contains("Summary sentinel: keep the architecture decision.", input[0].GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Equal("continue", input[1].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.DoesNotContain("Old history sentinel", prepared, StringComparison.Ordinal);
+        Assert.DoesNotContain("call_old", prepared, StringComparison.Ordinal);
+        Assert.DoesNotContain("tool output sentinel", prepared, StringComparison.Ordinal);
+        Assert.DoesNotContain("pre-compaction request sentinel", prepared, StringComparison.Ordinal);
+        Assert.DoesNotContain("Discard with the old context", prepared, StringComparison.Ordinal);
+        Assert.DoesNotContain("encrypted_content", prepared, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Stores_native_opaque_compaction_for_its_source_without_fabricating_fallback_history()
+    {
+        var store = CreateStore();
+        const string nativeResponse = """{"id":"resp_native_compact","object":"response","status":"completed","output":[{"type":"compaction","id":"cmp_native","encrypted_content":"gAAAAABnative"}]}""";
+        Assert.True(store.TryStoreCompleted("""{"model":"codex-model","input":"history"}""", nativeResponse, false, "codex/model"));
+
+        const string sameRouteRequest = """{"model":"codex-model","previous_response_id":"resp_native_compact","input":"continue"}""";
+        Assert.Equal(sameRouteRequest, store.PrepareRequest(
+            sameRouteRequest,
+            "codex/model",
+            statelessUpstream: false,
+            preserveNativeCompaction: true));
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PrepareRequest(
+            """{"model":"vendor-model","previous_response_id":"resp_native_compact","input":"continue"}""",
+            "vendor/model",
+            statelessUpstream: true,
+            preserveNativeCompaction: false));
+        Assert.Equal("opaque_compaction_not_portable", exception.Code);
+        Assert.DoesNotContain("earlier conversation was compacted", exception.Message, StringComparison.Ordinal);
+
+        var sameRouteReplay = store.PrepareRequest(
+            sameRouteRequest,
+            "codex/model",
+            statelessUpstream: true,
+            preserveNativeCompaction: true);
+        using var sameRouteDocument = JsonDocument.Parse(sameRouteReplay);
+        var input = sameRouteDocument.RootElement.GetProperty("input").EnumerateArray().ToArray();
+        Assert.Equal(2, input.Length);
+        Assert.Equal("compaction", input[0].GetProperty("type").GetString());
+        Assert.Equal("gAAAAABnative", input[0].GetProperty("encrypted_content").GetString());
+        Assert.Equal("continue", input[1].GetProperty("content")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void Keeps_native_reasoning_untouched_on_the_same_codex_route()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStoreCompleted(
+            """{"model":"m","input":"hello"}""",
+            Response("resp_native", "world"),
+            streaming: false,
+            "codex/model"));
+        const string continuation = """{"model":"m","previous_response_id":"resp_native","input":[{"type":"reasoning","id":"r1","encrypted_content":"opaque-native-state"}]}""";
+
+        Assert.Equal(continuation, store.PrepareRequest(
+            continuation,
+            "codex/model",
+            statelessUpstream: false,
+            preserveNativeCompaction: true));
     }
 
     [Fact]

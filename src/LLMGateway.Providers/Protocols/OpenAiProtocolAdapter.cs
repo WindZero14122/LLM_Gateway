@@ -156,14 +156,23 @@ public static class OpenAiProtocolAdapter
 
                     if (IsCompactionItemType(itemType))
                     {
-                        // A compaction item is not replayable state to discard:
-                        // it is the compacted history itself. The Gateway decodes
-                        // its own summary envelope into text so the routed model
-                        // really receives the earlier context.
+                        string replayText;
+                        try
+                        {
+                            replayText = CodexCompactionText.ToReplayText(ReadString(item, "encrypted_content"));
+                        }
+                        catch (FormatException)
+                        {
+                            throw new ProtocolAdapterException(
+                                "opaque_compaction_not_portable",
+                                "This compacted history belongs to its source model and cannot be read by the selected model. Restart the conversation or switch back to the source model.",
+                                "input");
+                        }
+
                         messages.Add(new JsonObject
                         {
                             ["role"] = "user",
-                            ["content"] = CodexCompactionText.ToReplayText(ReadString(item, "encrypted_content")),
+                            ["content"] = replayText,
                         });
                         continue;
                     }

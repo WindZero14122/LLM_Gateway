@@ -246,7 +246,7 @@ public static class ResponsesEndpoint
         var upstreamModelId = directMapping.ResolveModelId(providerModel);
         // A remote compaction turn needs the Gateway's own synthetic item, so it
         // is prepared against a summarizer request and its answer is rewritten.
-        var isCompactionTurn = upstreamProtocol == UpstreamProtocol.ChatCompletions && CodexCompaction.IsCompactionTurn(rawJson);
+        var isCompactionTurn = provider.Kind != ProviderKind.CodexOAuth && CodexCompaction.IsCompactionTurn(rawJson);
         // A provider/model record ID can survive endpoint or protocol edits.
         // Include the effective upstream identity so a response ID from the
         // old route is replayed instead of being sent to a different endpoint.
@@ -275,7 +275,8 @@ public static class ResponsesEndpoint
                 statelessUpstream: provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
                     (upstreamProtocol == UpstreamProtocol.Responses && LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.AppliesTo(provider)) ||
                     (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
-                conversationPartition);
+                conversationPartition,
+                preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth);
         }
         catch (ProtocolAdapterException exception)
         {
@@ -336,10 +337,11 @@ public static class ResponsesEndpoint
                     isCompactionTurn ? upstreamJson : preparedJson,
                     modelId,
                     providerModel.ModelId,
-                    requestWasStreaming,
+                    compactionUpstreamStreaming,
                     upstreamCancellationToken).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
+                usageCapture.ResponseStreaming = false;
             }
             else if (upstreamProtocol == UpstreamProtocol.ChatCompletions)
             {
@@ -357,6 +359,10 @@ public static class ResponsesEndpoint
                     upstreamCancellationToken).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
+                if (isCompactionTurn)
+                {
+                    usageCapture.ResponseStreaming = false;
+                }
             }
             else
             {
@@ -369,11 +375,14 @@ public static class ResponsesEndpoint
                 // single compaction item Codex stores and replays later.
                 CodexCompactionRelay.ReplayPayload? compactPayload = null;
                 var compactionError = "The upstream model returned no compaction summary.";
-                if (context.Response.StatusCode is >= 200 and < 300)
+                var upstreamPayload = usageCapture.ResponsePayload ?? Encoding.UTF8.GetString(compactionBuffer.ToArray());
+                var upstreamStreaming = usageCapture.ResponseStreaming ?? false;
+                if (context.Response.StatusCode is >= 200 and < 300 &&
+                    CodexCompaction.IsSuccessfulSummarizerResponse(upstreamPayload, upstreamStreaming))
                 {
                     _ = CodexCompactionRelay.TryBuild(
-                        usageCapture.ResponsePayload ?? Encoding.UTF8.GetString(compactionBuffer.ToArray()),
-                        upstreamStreaming: false,
+                        upstreamPayload,
+                        upstreamStreaming,
                         downstreamStreaming: requestWasStreaming,
                         publicModelId: modelId,
                         out compactPayload,
@@ -725,6 +734,7 @@ public static class ResponsesEndpoint
         CancellationToken cancellationToken, UsageCapture capture)
     {
         capture.Delivery = new ResponsesDeliveryTracker(streaming);
+        capture.ResponseStreaming = streaming;
         using var mirror = new MemoryStream();
         await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror, capture.Delivery, streaming);
         var fullyCopied = false;
@@ -920,6 +930,7 @@ public static class ResponsesEndpoint
     {
         internal ResponsesDeliveryTracker? Delivery { get; set; }
         internal int? TransportFailureCode { get; set; }
+        internal bool? ResponseStreaming { get; set; }
         public UsageTokens Tokens { get; set; } = UsageTokens.Unknown;
 
         public string? ResponsePayload { get; set; }

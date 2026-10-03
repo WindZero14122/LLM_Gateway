@@ -105,8 +105,10 @@ internal static class CodexCompaction
         var request = JsonNode.Parse(rawJson)?.AsObject()
             ?? throw new ProtocolAdapterException("invalid_protocol_payload", "The Responses request must be a JSON object.");
 
-        if (request["input"] is JsonArray input)
+        JsonArray input;
+        if (request["input"] is JsonArray inputArray)
         {
+            input = inputArray;
             for (var index = input.Count - 1; index >= 0; index--)
             {
                 if (input[index] is JsonObject item &&
@@ -116,14 +118,36 @@ internal static class CodexCompaction
                     input.RemoveAt(index);
                 }
             }
-
-            input.Add(new JsonObject
-            {
-                ["type"] = "message",
-                ["role"] = "user",
-                ["content"] = new JsonArray { new JsonObject { ["type"] = "input_text", ["text"] = CodexCompactionText.CompactPrompt } },
-            });
         }
+        else if (request["input"] is JsonValue inputValue && inputValue.TryGetValue<string>(out var inputText))
+        {
+            input = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "message",
+                    ["role"] = "user",
+                    ["content"] = new JsonArray { new JsonObject { ["type"] = "input_text", ["text"] = inputText } },
+                }
+            };
+            request["input"] = input;
+        }
+        else if (request["input"] is null)
+        {
+            input = new JsonArray();
+            request["input"] = input;
+        }
+        else
+        {
+            throw new ProtocolAdapterException("invalid_protocol_payload", "The Responses compaction input must be a string or an array.", "input");
+        }
+
+        input.Add(new JsonObject
+        {
+            ["type"] = "message",
+            ["role"] = "user",
+            ["content"] = new JsonArray { new JsonObject { ["type"] = "input_text", ["text"] = CodexCompactionText.CompactPrompt } },
+        });
 
         // A summarizer needs no tools, and a surviving structured-output format
         // would force schema-constrained JSON into the summary.
@@ -131,6 +155,14 @@ internal static class CodexCompaction
         request.Remove("tool_choice");
         request.Remove("parallel_tool_calls");
         request.Remove("text");
+        if (request["client_metadata"] is JsonObject clientMetadata)
+        {
+            clientMetadata.Remove("x-codex-turn-metadata");
+            if (clientMetadata.Count == 0)
+            {
+                request.Remove("client_metadata");
+            }
+        }
         request["stream"] = false;
 
         if (Environment.GetEnvironmentVariable("LLMGATEWAY_COMPACTION_PROBE") == "1")
@@ -142,6 +174,85 @@ internal static class CodexCompaction
         }
 
         return request.ToJsonString();
+    }
+
+    /// <summary>Rejects failed Responses payloads before a summary is relayed as completed.</summary>
+    internal static bool IsSuccessfulSummarizerResponse(string responsePayload, bool streaming)
+    {
+        try
+        {
+            if (streaming)
+            {
+                var hasCompleted = false;
+                foreach (var data in EnumerateStreamDataStrict(responsePayload))
+                {
+                    var type = data["type"] is JsonValue typeValue && typeValue.TryGetValue<string>(out var typeText)
+                        ? typeText
+                        : null;
+                    if (type is "response.failed" or "response.incomplete" or "response.cancelled" or "error")
+                    {
+                        return false;
+                    }
+
+                    if (type == "response.completed")
+                    {
+                        if (data["response"] is not JsonObject response || !IsSuccessfulResponseObject(response))
+                        {
+                            return false;
+                        }
+
+                        hasCompleted = true;
+                    }
+                }
+
+                return hasCompleted;
+            }
+
+            var responseNode = JsonNode.Parse(responsePayload);
+            return responseNode is JsonObject responseObject && IsSuccessfulResponseObject(responseObject);
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsSuccessfulResponseObject(JsonObject response)
+    {
+        if (response["error"] is { } error && error.GetValueKind() != System.Text.Json.JsonValueKind.Null)
+        {
+            return false;
+        }
+
+        if (response["status"] is not JsonValue statusValue ||
+            !statusValue.TryGetValue<string>(out var status) ||
+            !string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return response["response"] is not JsonObject nested || IsSuccessfulResponseObject(nested);
+    }
+
+    private static IEnumerable<JsonObject> EnumerateStreamDataStrict(string payload)
+    {
+        foreach (var line in payload.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (!trimmed.StartsWith("data:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var data = trimmed["data:".Length..].Trim();
+            if (data.Length == 0 || data == "[DONE]")
+            {
+                continue;
+            }
+
+            yield return JsonNode.Parse(data) as JsonObject
+                ?? throw new JsonException("A Responses stream frame must contain a JSON object.");
+        }
     }
 
     /// <summary>Collects every assistant text fragment from a completed Responses payload.</summary>

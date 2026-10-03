@@ -41,6 +41,8 @@ public static class CodexModelCatalogEndpoint
                 supported_reasoning_levels = ResolveSupportedReasoningLevels(model),
                 context_window = model.ContextWindowTokens,
                 max_context_window = model.ContextWindowTokens,
+                effective_context_window_percent = 95,
+                auto_compact_token_limit = (int)((long)model.ContextWindowTokens * 9 / 10),
                 shell_type = model.SupportsToolCalling ? "shell_command" : "disabled",
                 visibility = "list",
                 supported_in_api = true,
