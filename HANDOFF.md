@@ -2,9 +2,19 @@
 
 更新时间：2026-10-03
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.40.6**（版本源：`Directory.Build.props`；本轮提交后未部署）
+当前源码版本：**v0.40.7**（版本源：`Directory.Build.props`；本轮提交后未部署）
 
-## 当前交付状态（v0.40.6 源码主线）
+## 当前交付状态（v0.40.7 源码主线）
+
+- 灵感附图手势新增 `AttachmentTapGate`：第一次 `Tapped` 进入延迟预览，第二次 `PointerPressed` 暂停计时；第二次保持到原双击阈值之后松开时仍保留 50ms 判定宽限，`DoubleTapped` 取消预览并复制。重复 `Tapped` 提供兼容复制回退，指针取消/离开/捕获丢失及页面卸载会清理待处理状态。
+- `AttachmentTapGateTests` 定向 10/10；正常本机权限全量 912/912；WinUI Release 构建 0 错误、既有 MainPage WMC1506 警告。隔离 WinUI 夹具用真实输入复现“首击后 300ms 按下、保持 400ms 释放”，结果 `预览0 复制1`，随后单击 `预览1 复制1`。无数据库迁移、协议或剪贴板格式改动。
+
+## 产物记录（v0.40.7）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.40.7.exe`，FileVersion`0.40.7.0`，81,342,279字节，SHA-256`90FE7FAB12AEEBB0A4D9C6A9106F7A82367B1820BB2EC61CCEC92D706A4B06A7`。
+- 自包含发布和版本门禁通过，仅编译校验，未运行、未安装、未替换生产实例。
+
+## 历史交付状态（v0.40.6）
 
 - 侧边栏成本页的 OpenAI 周期额度卡对齐供应商详情页：5 小时/周标题独立成行，圆环中心、已用与剩余百分比统一一位小数，重置时间复用 `ProviderQuotaText.ResetCountdown` 并由成本页现有 1 秒 ticker 刷新。
 - 圆环区块下新增方案与 Credits 账号信息行，供应商详情页和侧边栏共用 `ProviderQuotaText` 的百分比、Credits 与账号信息格式化；无后端获取、轮询间隔或数据库迁移改动。

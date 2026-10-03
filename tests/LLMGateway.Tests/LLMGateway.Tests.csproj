@@ -27,6 +27,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\LLMGateway.App\AttachmentTapGate.cs" Link="Inspiration\AttachmentTapGate.cs" />
     <Compile Include="..\..\src\LLMGateway.App\Markdown\ReviewMarkdownDocument.cs" Link="Markdown\ReviewMarkdownDocument.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProviderQuotaText.cs" Link="Sidebar\ProviderQuotaText.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostPresentation.cs" Link="Sidebar\SidebarCostPresentation.cs" />

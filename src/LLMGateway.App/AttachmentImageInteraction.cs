@@ -18,6 +18,7 @@ internal sealed class AttachmentGestureController : IDisposable
     private readonly Func<Task> _previewAsync;
     private readonly Func<Task> _copyAsync;
     private readonly Action<Exception> _onError;
+    private readonly AttachmentTapGate _tapGate;
     private readonly DispatcherQueueTimer _timer;
     private bool _disposed;
 
@@ -32,12 +33,17 @@ internal sealed class AttachmentGestureController : IDisposable
         _previewAsync = previewAsync;
         _copyAsync = copyAsync;
         _onError = onError;
+        _tapGate = new AttachmentTapGate(TimeSpan.FromMilliseconds(Math.Max(300, GetDoubleClickTime() + 50)));
         _timer = dispatcherQueue.CreateTimer();
-        _timer.Interval = TimeSpan.FromMilliseconds(Math.Max(300, GetDoubleClickTime() + 50));
         _timer.IsRepeating = false;
         _timer.Tick += OnTimerTick;
         _element.Tapped += OnTapped;
         _element.DoubleTapped += OnDoubleTapped;
+        _element.PointerPressed += OnPointerPressed;
+        _element.PointerReleased += OnPointerReleased;
+        _element.PointerCanceled += OnPointerCanceled;
+        _element.PointerCaptureLost += OnPointerCaptureLost;
+        _element.PointerExited += OnPointerExited;
         _element.Unloaded += OnUnloaded;
     }
 
@@ -60,17 +66,55 @@ internal sealed class AttachmentGestureController : IDisposable
     {
         e.Handled = true;
         if (_disposed) return;
-        _pendingController?.CancelPending();
+
+        var previousController = _pendingController;
+        if (previousController is not null && !ReferenceEquals(previousController, this))
+            previousController.ClearPending();
+
         _pendingController = this;
-        _timer.Stop();
-        _timer.Start();
+        if (_tapGate.Tap((int)e.PointerDeviceType, NowMilliseconds()) == AttachmentTapDecision.Copy)
+        {
+            ClearPending();
+            _ = CopyAsync();
+            return;
+        }
+
+        SchedulePreview();
     }
 
-    private async void OnDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    private void OnDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
         e.Handled = true;
-        _pendingController?.CancelPending();
+        if (_disposed || !_tapGate.TryTakeCopy()) return;
+
+        ClearPending();
+        _ = CopyAsync();
+    }
+
+    private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
         if (_disposed) return;
+        if (_tapGate.PointerPressed(e.Pointer.PointerId))
+            _timer.Stop();
+    }
+
+    private void OnPointerReleased(object sender, PointerRoutedEventArgs e) => ReleasePointer(e);
+
+    private void OnPointerCanceled(object sender, PointerRoutedEventArgs e) => ReleasePointer(e);
+
+    private void OnPointerCaptureLost(object sender, PointerRoutedEventArgs e) => ReleasePointer(e);
+
+    private void OnPointerExited(object sender, PointerRoutedEventArgs e) => ReleasePointer(e);
+
+    private void ReleasePointer(PointerRoutedEventArgs e)
+    {
+        if (_disposed) return;
+        _tapGate.PointerReleased(e.Pointer.PointerId);
+        SchedulePreview();
+    }
+
+    private async Task CopyAsync()
+    {
         try
         {
             await _copyAsync();
@@ -83,8 +127,14 @@ internal sealed class AttachmentGestureController : IDisposable
 
     private async void OnTimerTick(DispatcherQueueTimer sender, object args)
     {
-        CancelPending();
         if (_disposed) return;
+        if (!_tapGate.TryTakePreview(NowMilliseconds()))
+        {
+            SchedulePreview();
+            return;
+        }
+
+        ClearPending();
         try
         {
             await _previewAsync();
@@ -97,11 +147,29 @@ internal sealed class AttachmentGestureController : IDisposable
 
     private void OnUnloaded(object sender, RoutedEventArgs e) => Dispose();
 
-    public static void CancelPendingForPage() => _pendingController?.CancelPending();
+    public static void CancelPendingForPage() => _pendingController?.ClearPending();
 
-    private void CancelPending()
+    private void SchedulePreview()
+    {
+        if (_disposed)
+            return;
+
+        var delay = _tapGate.DelayUntilPreview(NowMilliseconds());
+        if (delay is null)
+        {
+            _timer.Stop();
+            return;
+        }
+
+        _timer.Stop();
+        _timer.Interval = delay.Value;
+        _timer.Start();
+    }
+
+    private void ClearPending()
     {
         _timer.Stop();
+        _tapGate.Cancel();
         if (ReferenceEquals(_pendingController, this))
             _pendingController = null;
     }
@@ -110,12 +178,19 @@ internal sealed class AttachmentGestureController : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        CancelPending();
+        ClearPending();
         _timer.Tick -= OnTimerTick;
         _element.Tapped -= OnTapped;
         _element.DoubleTapped -= OnDoubleTapped;
+        _element.PointerPressed -= OnPointerPressed;
+        _element.PointerReleased -= OnPointerReleased;
+        _element.PointerCanceled -= OnPointerCanceled;
+        _element.PointerCaptureLost -= OnPointerCaptureLost;
+        _element.PointerExited -= OnPointerExited;
         _element.Unloaded -= OnUnloaded;
     }
+
+    private static long NowMilliseconds() => Environment.TickCount64;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDoubleClickTime();
