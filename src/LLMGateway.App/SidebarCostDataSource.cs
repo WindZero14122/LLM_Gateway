@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.Antigravity;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
@@ -9,10 +10,12 @@ using LLMGateway.Server;
 
 namespace LLMGateway.App;
 
-internal sealed record SidebarQuotaProvider(string ProviderId, string? AccountId, string Name, bool IsAntigravity)
+internal sealed record SidebarQuotaProvider(string ProviderId, string? AccountId, string Name)
 {
     internal string Key => ProviderId + "/" + AccountId;
 }
+
+internal sealed record SidebarAntigravityQuotaSettings(bool Enabled, string? CliPath);
 
 /// <summary>Injectable so visual fixtures never need SQLite, user data, credentials, or HTTP.</summary>
 internal interface ISidebarCostDataSource
@@ -21,6 +24,10 @@ internal interface ISidebarCostDataSource
     Task<IReadOnlyList<SidebarQuotaProvider>> ReadQuotaProvidersAsync(CancellationToken cancellationToken);
     Task<CodexOAuthUsageSnapshot?> ReadSavedQuotaAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken);
     Task<CodexOAuthUsageSnapshot> RefreshQuotaAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken);
+    Task<SidebarAntigravityQuotaSettings> ReadAntigravityQuotaSettingsAsync(CancellationToken cancellationToken);
+    Task SetAntigravityQuotaEnabledAsync(bool enabled, CancellationToken cancellationToken);
+    Task SetAntigravityCliPathAsync(string? path, CancellationToken cancellationToken);
+    Task<AntigravityQuotaSnapshot> RefreshAntigravityQuotaAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -36,7 +43,9 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
     private readonly Func<(bool Running, int Port)> _gatewayState;
     private readonly HttpClient _http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
     {
-        Timeout = TimeSpan.FromSeconds(20)
+        // The CLI report can spend up to 90 seconds waiting for a cold agy
+        // process; the OpenAI endpoint keeps its own shorter linked deadline.
+        Timeout = TimeSpan.FromSeconds(100)
     };
 
     internal SidebarCostDataSource(IDataDirectoryProvider directories, Func<(bool Running, int Port)> gatewayState)
@@ -58,11 +67,6 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
         foreach (var provider in configuration.Providers)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (provider.Kind == ProviderKind.AntigravityOAuth)
-            {
-                result.Add(new(provider.Id, null, string.IsNullOrWhiteSpace(provider.Name) ? "Antigravity" : provider.Name, true));
-                continue;
-            }
             if (provider.Kind != ProviderKind.CodexOAuth) continue;
             // Read only account metadata; credentials are resolved by the server endpoint.
             var account = await _accounts.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
@@ -70,21 +74,19 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
                 !string.Equals(account.ProviderId, provider.Id, StringComparison.Ordinal) ||
                 account.State is OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid or OAuthAccountState.Disabled)
                 continue;
-            result.Add(new(provider.Id, account.Id, string.IsNullOrWhiteSpace(provider.Name) ? "OpenAI" : provider.Name, false));
+            result.Add(new(provider.Id, account.Id, string.IsNullOrWhiteSpace(provider.Name) ? "OpenAI" : provider.Name));
         }
-        if (!result.Any(static provider => provider.IsAntigravity))
-            result.Add(new("sidebar-antigravity-placeholder", null, "Antigravity", true));
         return result;
     }
 
     public Task<CodexOAuthUsageSnapshot?> ReadSavedQuotaAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken)
-        => provider.IsAntigravity || provider.AccountId is null
+        => provider.AccountId is null
             ? Task.FromResult<CodexOAuthUsageSnapshot?>(null)
             : _history.GetLatestAsync(provider.ProviderId, provider.AccountId, cancellationToken);
 
     public async Task<CodexOAuthUsageSnapshot> RefreshQuotaAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken)
     {
-        if (provider.IsAntigravity || provider.AccountId is null)
+        if (provider.AccountId is null)
             throw new InvalidOperationException("No supported quota endpoint for this provider.");
         // ResponseHeadersRead does not extend HttpClient.Timeout to the body.
         // Bound the entire operation, including configuration and streamed JSON.
@@ -121,6 +123,52 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
         return ParseQuota(body.ToArray());
     }
 
+    public async Task<SidebarAntigravityQuotaSettings> ReadAntigravityQuotaSettingsAsync(CancellationToken cancellationToken)
+    {
+        var enabledValue = await _configuration.GetAppSettingAsync(AntigravityQuotaSettingKeys.Enabled, cancellationToken).ConfigureAwait(false);
+        var enabled = bool.TryParse(enabledValue, out var parsed) && parsed;
+        var path = await _configuration.GetAppSettingAsync(AntigravityQuotaSettingKeys.CliPath, cancellationToken).ConfigureAwait(false);
+        return new(enabled, string.IsNullOrWhiteSpace(path) ? null : path.Trim());
+    }
+
+    public Task SetAntigravityQuotaEnabledAsync(bool enabled, CancellationToken cancellationToken)
+        => _configuration.SetAppSettingAsync(AntigravityQuotaSettingKeys.Enabled, enabled ? "true" : "false", cancellationToken);
+
+    public Task SetAntigravityCliPathAsync(string? path, CancellationToken cancellationToken)
+        => _configuration.SetAppSettingAsync(AntigravityQuotaSettingKeys.CliPath, path?.Trim() ?? string.Empty, cancellationToken);
+
+    public async Task<AntigravityQuotaSnapshot> RefreshAntigravityQuotaAsync(CancellationToken cancellationToken)
+    {
+        var gateway = _gatewayState();
+        if (!gateway.Running) throw new InvalidOperationException("Gateway unavailable.");
+
+        var configuration = await _configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var protectedKey = configuration.LocalApiKeys.FirstOrDefault(static key => key.Enabled && !string.IsNullOrWhiteSpace(key.ProtectedRawKey));
+        if (protectedKey is null) throw new InvalidOperationException("Local authorization unavailable.");
+        cancellationToken.ThrowIfCancellationRequested();
+        var localKey = new WindowsDpapiSecretProtector().Unprotect(protectedKey.ProtectedRawKey!);
+        if (string.IsNullOrWhiteSpace(localKey)) throw new InvalidOperationException("Local authorization unavailable.");
+
+        var url = GatewayHost.BuildListenUrl(gateway.Port) + "/admin/oauth/antigravity/quota";
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localKey);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        const int maximumBytes = 256 * 1024;
+        if (response.Content.Headers.ContentLength > maximumBytes) throw new JsonException();
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var body = new MemoryStream();
+        var buffer = new byte[8192];
+        int read;
+        while ((read = await stream.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) != 0)
+        {
+            if (body.Length + read > maximumBytes) throw new JsonException();
+            body.Write(buffer, 0, read);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return ParseAntigravityQuota(body.ToArray());
+    }
+
     internal static CodexOAuthUsageSnapshot ParseQuota(ReadOnlyMemory<byte> payload)
     {
         using var document = JsonDocument.Parse(payload);
@@ -136,6 +184,26 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
             credits = new(ReadBoolean(credit, "hasCredits"), ReadBoolean(credit, "unlimited"), ReadString(credit, "balance"));
         if (primary is null && secondary is null && credits is null && plan is null && limit is null) throw new JsonException();
         return new(fetched, limit, plan, primary, secondary, credits);
+    }
+
+    internal static AntigravityQuotaSnapshot ParseAntigravityQuota(ReadOnlyMemory<byte> payload)
+    {
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<AntigravityQuotaSnapshot>(
+                payload.Span,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (snapshot is null || snapshot.Groups is null || snapshot.FetchedAtUtc == default)
+            {
+                throw new JsonException();
+            }
+
+            return snapshot;
+        }
+        catch (JsonException exception)
+        {
+            throw new JsonException("The Antigravity quota payload is invalid.", exception);
+        }
     }
 
     private static CodexOAuthUsageWindow? ReadWindow(JsonElement root, string name)

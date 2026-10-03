@@ -2,7 +2,8 @@
 <Page
     x:Class="LLMGateway.App.SidebarCostPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:LLMGateway.App">
     <Page.Resources>
         <Style x:Key="CostCardStyle" TargetType="Border">
             <Setter Property="Padding" Value="12" />
@@ -62,6 +63,7 @@
                 </StackPanel>
             </Border>
             <StackPanel x:Name="QuotaProvidersPanel" Spacing="12" />
+            <local:SidebarAntigravityQuotaCard x:Name="AntigravityUsageCard" />
             <TextBlock x:Name="QuotaStatusText" Style="{StaticResource CostLabelStyle}" TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>

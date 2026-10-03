@@ -1,6 +1,8 @@
 using System.Text;
 using LLMGateway.App;
 using LLMGateway.Core;
+using LLMGateway.Core.Antigravity;
+using LLMGateway.Core.Quota;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 
@@ -149,13 +151,31 @@ public sealed class SidebarCostPresentationTests
         => Assert.Throws<System.Text.Json.JsonException>(() => SidebarCostDataSource.ParseQuota(Encoding.UTF8.GetBytes(json)));
 
     [Fact]
-    public async Task Antigravity_placeholder_never_reads_database_credentials_or_calls_network()
+    public void Antigravity_quota_payload_preserves_dynamic_groups_and_unknown_values()
+    {
+        var snapshot = SidebarCostDataSource.ParseAntigravityQuota(Encoding.UTF8.GetBytes(
+            "{\"fetchedAtUtc\":\"2026-10-04T03:00:00Z\",\"source\":\"OfficialCli\",\"identityStatus\":\"Unverified\",\"planType\":\"pro\",\"description\":\"usage\",\"groups\":[{\"id\":\"gemini\",\"displayName\":\"Gemini\",\"description\":null,\"buckets\":[{\"bucketId\":\"5h\",\"displayName\":\"5 小时\",\"remainingFraction\":0.375,\"resetsAtUtc\":\"2026-10-04T08:00:00Z\",\"resetDescription\":null,\"disabled\":false,\"window\":\"5 小时\"},{\"bucketId\":\"weekly\",\"displayName\":\"周\",\"remainingFraction\":null,\"resetsAtUtc\":null,\"resetDescription\":null,\"disabled\":false,\"window\":\"周\"}]}]}"));
+
+        Assert.Equal(AntigravityQuotaSource.OfficialCli, snapshot.Source);
+        Assert.Equal(AntigravityQuotaIdentityStatus.Unverified, snapshot.IdentityStatus);
+        Assert.Equal("pro", snapshot.PlanType);
+        var group = Assert.Single(snapshot.Groups);
+        Assert.Equal("Gemini", group.DisplayName);
+        Assert.Equal(37.5m, group.Buckets[0].GetRemainingPercent());
+        Assert.Null(group.Buckets[1].GetRemainingPercent());
+        Assert.Null(group.Buckets[1].GetUsedPercent());
+        Assert.Equal(QuotaRingState.Unknown, group.Buckets[1].GetRemainingRingState());
+    }
+
+    [Fact]
+    public async Task Antigravity_provider_is_not_routed_through_the_codex_quota_endpoint()
     {
         // This nonexistent directory must not be touched by either unsupported operation.
         using var source = new SidebarCostDataSource(new MissingDirectories(), () => throw new InvalidOperationException("Gateway state must not be queried."));
-        var provider = new SidebarQuotaProvider("agy", null, "Antigravity", true);
+        var provider = new SidebarQuotaProvider("agy", null, "Antigravity");
         Assert.Null(await source.ReadSavedQuotaAsync(provider, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => source.RefreshQuotaAsync(provider, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => source.RefreshAntigravityQuotaAsync(CancellationToken.None));
     }
 
     private sealed class MissingDirectories : IDataDirectoryProvider

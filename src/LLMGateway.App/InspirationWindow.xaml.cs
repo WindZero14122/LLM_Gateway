@@ -71,8 +71,10 @@ public sealed partial class InspirationWindow : Window
         var inspirationRepository = new SqliteInspirationRepository(directories);
         _projectRepository = new SqliteInspirationProjectRepository(directories);
         PageContent.Initialize(inspirationRepository, _projectRepository, directories);
-        CostPageContent.Initialize(new SidebarCostDataSource(directories, static () =>
-            Application.Current is App app ? (app.GatewayRunning, app.GatewayPort) : (false, 8317)));
+        CostPageContent.Initialize(
+            new SidebarCostDataSource(directories, static () =>
+                Application.Current is App app ? (app.GatewayRunning, app.GatewayPort) : (false, 8317)),
+            PickAntigravityCliPathAsync);
         Activated += (_, _) => UpdateCostActivation();
         AppWindow.Changed += (_, _) => UpdateCostActivation();
         Closed += (_, _) =>
@@ -333,6 +335,15 @@ public sealed partial class InspirationWindow : Window
             await ShowProjectErrorAsync("读取项目列表失败", exception.Message);
             return false;
         }
+    }
+
+    private async Task<string?> PickAntigravityCliPathAsync()
+    {
+        var picker = new FileOpenPicker();
+        picker.FileTypeFilter.Add(".exe");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSingleFileAsync();
+        return file?.Path;
     }
 
     private async void AddProjectButton_Click(object sender, RoutedEventArgs e)

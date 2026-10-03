@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.43.0（Antigravity 官方 CLI 周期额度）
+
+- 侧边栏成本页新增独立 Antigravity 周期额度卡，通过官方 CLI `agy -p /usage --output-format json --print-timeout 90s` 读取报告，按服务端返回的动态分组和周期窗口展示剩余/已用百分比、圆环与重置倒计时。
+- 功能默认关闭，需在卡片主动启用并可选择 `agy.exe` 路径；仅当网关运行、请求来自回环地址并携带 Local API Key 时由服务端执行 CLI，不读取或导出网关 OAuth 凭据，不调用 Google 内部额度接口，失败时不自动回退。
+- 要求 Antigravity CLI 1.1.11 或更高版本；报告没有可核实的账号身份，界面固定标注“身份未核实”，刷新失败会清空旧数字，避免 CLI 切换账号后展示旧账号额度。
+- 新增 `GET /admin/oauth/antigravity/quota`（仅回环 + Local API Key）。无数据库迁移，不改动 OpenAI OAuth 额度推算链路。
+- Antigravity 定向测试 51/51；正常本机回环权限全量测试 967/967；Release 构建与安装器门禁状态见 `HANDOFF.md`。
+
 ## 0.42.1（额度金额位置调整）
 
 - 将 5 小时/周额度的推算金额从底部说明区移到各自标题右侧，统一显示为 `(¥金额)`；括号内只保留金额，不再重复“API 等效价值”等说明文字。

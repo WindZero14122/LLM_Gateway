@@ -35,9 +35,9 @@ public sealed partial class SidebarCostQuotaCard : UserControl
     internal void SetProvider(SidebarQuotaProvider provider)
     {
         ProviderTitle.Text = provider.Name;
-        SupportedBody.Visibility = provider.IsAntigravity ? Visibility.Collapsed : Visibility.Visible;
-        UnsupportedText.Visibility = provider.IsAntigravity ? Visibility.Visible : Visibility.Collapsed;
-        if (!provider.IsAntigravity && !HasSnapshot) UpdatedText.Text = "尚未获取额度";
+        SupportedBody.Visibility = Visibility.Visible;
+        UnsupportedText.Visibility = Visibility.Collapsed;
+        if (!HasSnapshot) UpdatedText.Text = "尚未获取额度";
     }
 
     internal void ApplySnapshot(CodexOAuthUsageSnapshot snapshot, DateTimeOffset now)

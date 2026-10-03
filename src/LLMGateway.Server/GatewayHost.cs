@@ -172,6 +172,9 @@ public static class GatewayHost
         builder.Services.AddHttpClient<AntigravityOAuthProbe>(static client => client.Timeout = TimeSpan.FromSeconds(10))
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
         builder.Services.AddSingleton<IStoredGatewayConfigurationRepository>(static services => services.GetRequiredService<SqliteGatewayConfigurationRepository>());
+        builder.Services.AddSingleton<IAntigravityCliProcessRunner, AntigravityCliProcessRunner>();
+        builder.Services.AddSingleton<AntigravityCliQuotaClient>();
+        builder.Services.AddSingleton<AntigravityQuotaService>();
         builder.Services.AddSingleton<CodexOAuthRuntimeConfiguration>();
         builder.Services.AddSingleton<ICodexConfigurationAccessor>(static services =>
             services.GetRequiredService<CodexOAuthRuntimeConfiguration>());
@@ -280,6 +283,7 @@ public static class GatewayHost
         app.MapSearchEndpoints();
         app.MapCodexOAuthEndpoints();
         app.MapAntigravityOAuthEndpoints();
+        app.MapAntigravityQuotaEndpoints();
         app.MapMcpEndpoint();
         return app;
     }
