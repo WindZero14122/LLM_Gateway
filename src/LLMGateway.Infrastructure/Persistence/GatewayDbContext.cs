@@ -20,6 +20,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<OAuthAccountRow> OAuthAccounts => Set<OAuthAccountRow>();
     public DbSet<OAuthCredentialRow> OAuthCredentials => Set<OAuthCredentialRow>();
     public DbSet<CodexOAuthQuotaSnapshotRow> CodexOAuthQuotaSnapshots => Set<CodexOAuthQuotaSnapshotRow>();
+    public DbSet<AntigravityOAuthQuotaSnapshotRow> AntigravityOAuthQuotaSnapshots => Set<AntigravityOAuthQuotaSnapshotRow>();
     public DbSet<InspirationItemRow> InspirationItems => Set<InspirationItemRow>();
     public DbSet<InspirationReviewRow> InspirationReviews => Set<InspirationReviewRow>();
     public DbSet<InspirationAttachmentRow> InspirationAttachments => Set<InspirationAttachmentRow>();
@@ -146,9 +147,11 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.FailureReason).HasMaxLength(64);
             entity.Property(row => row.Currency).HasMaxLength(16);
             entity.Property(row => row.CostSource).HasMaxLength(32);
+            entity.Property(row => row.OAuthAccountScopeKey).HasMaxLength(64);
             entity.HasIndex(row => row.LogicalRequestId);
             entity.HasIndex(row => row.ProviderId);
             entity.HasIndex(row => row.ProviderModelId);
+            entity.HasIndex(row => new { row.ProviderId, row.OAuthAccountScopeKey, row.LogicalRequestId });
             entity.HasOne<LogicalRequestRow>().WithMany().HasForeignKey(row => row.LogicalRequestId).OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -232,6 +235,20 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.SecondaryUsedPercent).HasColumnType("TEXT");
             entity.Property(row => row.CreditsBalance).HasMaxLength(256);
             entity.HasIndex(row => new { row.ProviderId, row.AccountId, row.FetchedAtUtc });
+            entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<OAuthAccountRow>().WithMany().HasForeignKey(row => row.AccountId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AntigravityOAuthQuotaSnapshotRow>(entity =>
+        {
+            entity.ToTable("antigravity_oauth_quota_snapshots");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProviderId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.AccountId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.AccountScopeKey).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.SnapshotJson).HasMaxLength(262144).IsRequired();
+            entity.HasIndex(row => new { row.ProviderId, row.AccountId, row.AccountScopeKey, row.FetchedAtUtc });
             entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<OAuthAccountRow>().WithMany().HasForeignKey(row => row.AccountId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -431,6 +448,7 @@ public sealed class UpstreamAttemptRow
     public string? Currency { get; set; }
     public decimal? CalculatedCost { get; set; }
     public string? CostSource { get; set; }
+    public string? OAuthAccountScopeKey { get; set; }
 }
 
 public sealed class SearchRequestRow
@@ -522,4 +540,15 @@ public sealed class InspirationProjectRow
     public string NormalizedFolderPath { get; set; } = string.Empty;
     public DateTime CreatedAtUtc { get; set; }
     public int SortOrder { get; set; }
+}
+
+/// <summary>Sanitized Antigravity OAuth quota observation for one account identity scope.</summary>
+public sealed class AntigravityOAuthQuotaSnapshotRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string ProviderId { get; set; } = string.Empty;
+    public string AccountId { get; set; } = string.Empty;
+    public string AccountScopeKey { get; set; } = string.Empty;
+    public DateTime FetchedAtUtc { get; set; }
+    public string SnapshotJson { get; set; } = string.Empty;
 }

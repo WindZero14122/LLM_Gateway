@@ -13,7 +13,8 @@ public sealed record ResponsesChatCompletionsResult(
     bool IsSuccessStatusCode,
     UsageTokens Tokens,
     long? TimeToFirstMeaningfulOutputMilliseconds,
-    string? Body);
+    string? Body,
+    string? OAuthAccountScopeKey = null);
 
 /// <summary>
 /// Keeps the public Responses contract while calling an API-key provider that

@@ -340,6 +340,7 @@ public static class ResponsesEndpoint
                     compactionUpstreamStreaming,
                     upstreamCancellationToken).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
+                usageCapture.OAuthAccountScopeKey = adapted.OAuthAccountScopeKey;
                 usageCapture.ResponsePayload = adapted.Body;
                 usageCapture.ResponseStreaming = false;
             }
@@ -561,7 +562,8 @@ public static class ResponsesEndpoint
                             stopwatch.ElapsedMilliseconds,
                             cost?.CalculatedCost,
                             ToPriceSnapshot(selectedProviderModel.Pricing),
-                            cost?.CostSource)
+                            cost?.CostSource,
+                            OAuthAccountScopeKey: usageCapture.OAuthAccountScopeKey)
                     }
                     : Array.Empty<UsageAttempt>();
                 var finalStatus = statusCode == StatusCodes.Status499ClientClosedRequest
@@ -931,6 +933,7 @@ public static class ResponsesEndpoint
         internal ResponsesDeliveryTracker? Delivery { get; set; }
         internal int? TransportFailureCode { get; set; }
         internal bool? ResponseStreaming { get; set; }
+        internal string? OAuthAccountScopeKey { get; set; }
         public UsageTokens Tokens { get; set; } = UsageTokens.Unknown;
 
         public string? ResponsePayload { get; set; }

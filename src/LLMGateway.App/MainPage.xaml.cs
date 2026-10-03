@@ -7,6 +7,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.Antigravity;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Quota;
 using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
@@ -83,11 +85,14 @@ public sealed partial class MainPage : Page
     private readonly DispatcherTimer _quotaRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly SqliteProviderQuotaUsageReader _quotaUsageReader;
     private readonly SqliteCodexOAuthQuotaHistoryStore _oauthQuotaHistoryStore;
+    private readonly SqliteAntigravityOAuthQuotaHistoryStore _antigravityOAuthQuotaHistoryStore;
     private int _quotaLoadVersion;
     private int _oauthQuotaLoadVersion;
     private int _oauthQuotaEstimateLoadVersion;
     private int _providerBalanceLoadVersion;
     private bool _oauthQuotaHasDisplayedSnapshot;
+    private AntigravityQuotaSnapshot? _antigravityOAuthQuotaSnapshot;
+    private string? _antigravityOAuthQuotaScopeKey;
     // 限额参考自动保存：任何编辑去抖 600ms 后定向写库；加载表单时抑制，避免回显触发保存。
     private readonly DispatcherTimer _quotaAutoSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private bool _quotaEditorLoading;
@@ -136,6 +141,7 @@ public MainPage()
         _searchUsageStore = new SqliteSearchUsageStore(_dataDirectories);
         _quotaUsageReader = new SqliteProviderQuotaUsageReader(_dataDirectories);
         _oauthQuotaHistoryStore = new SqliteCodexOAuthQuotaHistoryStore(_dataDirectories);
+        _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
         _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
         _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
@@ -329,6 +335,10 @@ public MainPage()
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
                 await RefreshCodexOAuthQuotaAsync(provider);
+            }
+            else if (provider.Kind == ProviderKind.AntigravityOAuth)
+            {
+                await RefreshAntigravityOAuthQuotaAsync(provider);
             }
             else
             {
@@ -2839,6 +2849,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async Task ShowProviderDetailAsync(StoredProvider provider)
     {
+        _oauthQuotaLoadVersion++;
+        _oauthQuotaEstimateLoadVersion++;
+        _oauthQuotaHasDisplayedSnapshot = false;
+        _antigravityOAuthQuotaSnapshot = null;
+        _antigravityOAuthQuotaScopeKey = null;
         _currentProvider = provider;
         _currentProviderId = provider.Id;
         var isOAuth = IsOAuthProviderKind(provider.Kind);
@@ -2940,6 +2955,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             await RestoreCachedCodexOAuthQuotaAsync(provider);
         }
+        else if (restoreCachedOAuth && provider.Kind == ProviderKind.AntigravityOAuth)
+        {
+            await RestoreCachedAntigravityOAuthQuotaAsync(provider);
+        }
 
         if (!IsProviderDetailVisible() || _currentProvider?.Id != provider.Id)
         {
@@ -2949,6 +2968,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
             await RefreshCodexOAuthQuotaAsync(provider);
+        }
+        else if (provider.Kind == ProviderKind.AntigravityOAuth)
+        {
+            await RefreshAntigravityOAuthQuotaAsync(provider);
         }
         else
         {
@@ -3392,6 +3415,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             await RefreshCodexOAuthQuotaAsync(_currentProvider);
         }
+        else if (_currentProvider?.Kind == ProviderKind.AntigravityOAuth)
+        {
+            await RefreshAntigravityOAuthQuotaAsync(_currentProvider);
+        }
         else
         {
             await RefreshQuotaUsageAsync();
@@ -3400,10 +3427,18 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async void QuotaOAuthEstimateButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentProvider is not { Kind: ProviderKind.CodexOAuth } provider)
+        if (_currentProvider is not { } provider)
         {
             return;
         }
+
+        if (provider.Kind == ProviderKind.AntigravityOAuth)
+        {
+            await RefreshAntigravityOAuthQuotaAsync(provider);
+            await RefreshAntigravityOAuthQuotaEstimateAsync(provider);
+            return;
+        }
+        if (provider.Kind != ProviderKind.CodexOAuth) return;
 
         // Refresh once before reading history so the estimate can use the
         // latest account observation without requiring a separate click.
@@ -3508,6 +3543,242 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         catch
         {
             // 缓存只改善打开详情页时的显示体验；读取失败不应阻止后续实时刷新。
+        }
+    }
+
+    private async Task RestoreCachedAntigravityOAuthQuotaAsync(StoredProvider provider)
+    {
+        if (provider.Kind != ProviderKind.AntigravityOAuth) return;
+        var version = _oauthQuotaLoadVersion;
+        try
+        {
+            var account = await ResolveAntigravityOAuthAccountAsync(provider);
+            var scopeKey = OAuthAccountScopeKey.FromAntigravitySubject(account.SubjectId);
+            if (scopeKey is null) throw new InvalidOperationException("antigravity_account_identity_missing");
+            var snapshot = await _antigravityOAuthQuotaHistoryStore.GetLatestAsync(provider.Id, account.Id, scopeKey);
+            if (snapshot is null || !IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
+            var currentAccount = await ResolveAntigravityOAuthAccountAsync(provider);
+            if (currentAccount.Id != account.Id ||
+                OAuthAccountScopeKey.FromAntigravitySubject(currentAccount.SubjectId) != scopeKey ||
+                !IsCurrentAntigravityOAuthQuotaRequest(version, provider))
+            {
+                return;
+            }
+
+            _antigravityOAuthQuotaScopeKey = scopeKey;
+            ApplyAntigravityOAuthQuotaSnapshot(snapshot);
+            SetQuotaStatus("正在刷新 Antigravity 账号额度…");
+        }
+        catch
+        {
+            // Cached data improves the initial display only; a fresh OAuth read still follows.
+        }
+    }
+
+    private async Task RefreshAntigravityOAuthQuotaAsync(StoredProvider? provider)
+    {
+        if (provider is null || provider.Kind != ProviderKind.AntigravityOAuth) return;
+        var version = ++_oauthQuotaLoadVersion;
+        QuotaOAuthRefreshButton.IsEnabled = false;
+        QuotaOAuthEstimateButton.IsEnabled = false;
+        SetQuotaStatus("正在获取 Antigravity 账号额度…");
+        string? expectedScopeKey = null;
+        try
+        {
+            var account = await ResolveAntigravityOAuthAccountAsync(provider);
+            expectedScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(account.SubjectId);
+            if (expectedScopeKey is null) throw new InvalidOperationException("antigravity_account_identity_missing");
+            if (_antigravityOAuthQuotaScopeKey is not null && _antigravityOAuthQuotaScopeKey != expectedScopeKey)
+            {
+                _antigravityOAuthQuotaSnapshot = null;
+                _antigravityOAuthQuotaScopeKey = expectedScopeKey;
+                AntigravityQuotaReferenceView.Apply(
+                    OAuthQuotaReferencePresentation.Empty("Antigravity", "正在读取账号额度…"), DateTimeOffset.UtcNow, showHeader: false);
+                QuotaReferenceUpdatedRun.Text = string.Empty;
+            }
+
+            var snapshot = await FetchAntigravityOAuthQuotaSnapshotAsync(provider, account, expectedScopeKey, "/admin/oauth/antigravity/usage");
+            if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
+            _antigravityOAuthQuotaScopeKey = expectedScopeKey;
+            ApplyAntigravityOAuthQuotaSnapshot(snapshot);
+        }
+        catch (OperationCanceledException)
+        {
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_timeout");
+        }
+        catch (HttpRequestException)
+        {
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_unreachable");
+        }
+        catch (JsonException)
+        {
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_response_invalid");
+        }
+        catch (InvalidOperationException exception)
+        {
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, exception.Message);
+        }
+        finally
+        {
+            if (IsCurrentAntigravityOAuthQuotaRequest(version, provider))
+            {
+                QuotaOAuthRefreshButton.IsEnabled = true;
+                QuotaOAuthEstimateButton.IsEnabled = true;
+            }
+        }
+    }
+
+    private async Task RefreshAntigravityOAuthQuotaEstimateAsync(StoredProvider provider)
+    {
+        if (provider.Kind != ProviderKind.AntigravityOAuth) return;
+        var version = ++_oauthQuotaLoadVersion;
+        QuotaOAuthEstimateButton.IsEnabled = false;
+        SetQuotaStatus("正在根据 Antigravity 额度变化和网关计费推算…");
+        string? expectedScopeKey = null;
+        try
+        {
+            var account = await ResolveAntigravityOAuthAccountAsync(provider);
+            expectedScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(account.SubjectId);
+            if (expectedScopeKey is null) throw new InvalidOperationException("antigravity_account_identity_missing");
+            var snapshot = await FetchAntigravityOAuthQuotaSnapshotAsync(
+                provider, account, expectedScopeKey, "/admin/oauth/antigravity/quota-estimate");
+            if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
+            _antigravityOAuthQuotaScopeKey = expectedScopeKey;
+            ApplyAntigravityOAuthQuotaSnapshot(snapshot);
+        }
+        catch (OperationCanceledException)
+        {
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_estimate_timeout");
+        }
+        catch (HttpRequestException)
+        {
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_estimate_unreachable");
+        }
+        catch (JsonException)
+        {
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_estimate_response_invalid");
+        }
+        catch (InvalidOperationException exception)
+        {
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, exception.Message);
+        }
+        finally
+        {
+            if (IsCurrentAntigravityOAuthQuotaRequest(version, provider))
+                QuotaOAuthEstimateButton.IsEnabled = true;
+        }
+    }
+
+    private async Task<OAuthAccount> ResolveAntigravityOAuthAccountAsync(StoredProvider provider)
+    {
+        var account = await _oauthRepository.FindAccountAsync(provider.Id);
+        if (account is null || account.Kind != OAuthProviderKind.Antigravity ||
+            !string.Equals(account.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("oauth_account_missing");
+        }
+        return account;
+    }
+
+    private async Task<AntigravityQuotaSnapshot> FetchAntigravityOAuthQuotaSnapshotAsync(
+        StoredProvider provider,
+        OAuthAccount account,
+        string expectedScopeKey,
+        string route)
+    {
+        var app = (App)Application.Current;
+        if (!app.GatewayRunning) throw new InvalidOperationException("网关未运行");
+        var localApiKey = ResolveLocalApiKeyForDisplay();
+        if (string.IsNullOrWhiteSpace(localApiKey)) throw new InvalidOperationException("没有可用的 Local API Key");
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var uri = GatewayHost.BuildListenUrl(app.GatewayPort) + route + "?providerId=" + Uri.EscapeDataString(provider.Id);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+        using var response = await SharedHttpClient.SendAsync(request, deadline.Token);
+        var body = await response.Content.ReadAsStringAsync(deadline.Token);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}");
+
+        var snapshot = JsonSerializer.Deserialize<AntigravityQuotaSnapshot>(body,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        if (snapshot is null || snapshot.FetchedAtUtc == default || snapshot.Groups.Count == 0 ||
+            snapshot.Source != AntigravityQuotaSource.OAuth ||
+            snapshot.IdentityStatus != AntigravityQuotaIdentityStatus.Verified)
+        {
+            throw new JsonException("Invalid Antigravity OAuth quota response.");
+        }
+
+        var currentAccount = await ResolveAntigravityOAuthAccountAsync(provider);
+        if (currentAccount.Id != account.Id ||
+            OAuthAccountScopeKey.FromAntigravitySubject(currentAccount.SubjectId) != expectedScopeKey)
+        {
+            throw new InvalidOperationException("antigravity_account_changed");
+        }
+        return snapshot;
+    }
+
+    private bool IsCurrentAntigravityOAuthQuotaRequest(int version, StoredProvider provider)
+        => version == _oauthQuotaLoadVersion &&
+           _currentProvider?.Id == provider.Id &&
+           _currentProvider.Kind == ProviderKind.AntigravityOAuth;
+
+    private void ApplyAntigravityOAuthQuotaSnapshot(AntigravityQuotaSnapshot snapshot)
+    {
+        _antigravityOAuthQuotaSnapshot = snapshot;
+        AntigravityQuotaReferenceView.Apply(
+            OAuthQuotaReferencePresentation.FromAntigravity(_currentProvider?.Name ?? "Antigravity", snapshot),
+            DateTimeOffset.UtcNow,
+            showHeader: false);
+        QuotaReferenceUpdatedRun.Text = ProviderQuotaText.UpdatedAt(snapshot.FetchedAtUtc);
+        SetQuotaStatus(string.Empty);
+    }
+
+    private async Task ApplyAntigravityOAuthQuotaErrorAsync(
+        int version,
+        StoredProvider provider,
+        string? expectedScopeKey,
+        string code)
+    {
+        if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
+        var currentScopeVerified = false;
+        if (expectedScopeKey is not null)
+        {
+            try
+            {
+                var currentAccount = await ResolveAntigravityOAuthAccountAsync(provider);
+                currentScopeVerified = OAuthAccountScopeKey.FromAntigravitySubject(currentAccount.SubjectId) == expectedScopeKey;
+                if (!currentScopeVerified)
+                    code = "antigravity_account_changed";
+            }
+            catch (InvalidOperationException exception)
+            {
+                code = exception.Message;
+            }
+            catch
+            {
+                code = "antigravity_account_identity_unavailable";
+            }
+        }
+        if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
+        if (!currentScopeVerified || expectedScopeKey is null || _antigravityOAuthQuotaScopeKey != expectedScopeKey)
+        {
+            _antigravityOAuthQuotaSnapshot = null;
+            _antigravityOAuthQuotaScopeKey = expectedScopeKey;
+            AntigravityQuotaReferenceView.Apply(
+                OAuthQuotaReferencePresentation.Empty(provider.Name, "额度未知"), DateTimeOffset.UtcNow, showHeader: false);
+            QuotaReferenceUpdatedRun.Text = string.Empty;
+            SetQuotaStatus("Antigravity 账号额度暂时无法获取：" + code);
+            return;
+        }
+
+        if (_antigravityOAuthQuotaSnapshot is not null)
+            SetQuotaStatus("实时刷新失败，保留上次 Antigravity 额度：" + code);
+        else
+        {
+            AntigravityQuotaReferenceView.Apply(
+                OAuthQuotaReferencePresentation.Empty(provider.Name, "额度未知"), DateTimeOffset.UtcNow, showHeader: false);
+            SetQuotaStatus("Antigravity 账号额度暂时无法获取：" + code);
         }
     }
 
@@ -4280,8 +4551,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private void LoadQuotaEditor(StoredProvider provider)
     {
         _oauthQuotaEstimateLoadVersion++;
+        _antigravityOAuthQuotaSnapshot = null;
+        _antigravityOAuthQuotaScopeKey = null;
         LoadProviderBalancePanel(provider);
-        var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
+        var isCodexOAuth = provider.Kind == ProviderKind.CodexOAuth;
+        var isAntigravityOAuth = provider.Kind == ProviderKind.AntigravityOAuth;
+        var isOAuth = isCodexOAuth || isAntigravityOAuth;
         QuotaReferenceDescriptionText.Text = isOAuth
             ? string.Empty
             : "改动自动保存；按网关请求记录估算供应商额度使用情况，仅用于展示和提醒，不会阻止下游调用。";
@@ -4292,14 +4567,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaMonthToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaFiveHourConfigPanel.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaWeekConfigPanel.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaFiveHourCard.Visibility = isAntigravityOAuth ? Visibility.Collapsed : Visibility.Visible;
+        QuotaWeekCard.Visibility = isAntigravityOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaMonthCard.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
-        QuotaOAuthMetaText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
-        QuotaOAuthEstimateText.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        QuotaOAuthMetaText.Visibility = isCodexOAuth ? Visibility.Visible : Visibility.Collapsed;
+        QuotaOAuthEstimateText.Visibility = isCodexOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthEstimateButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
+        AntigravityQuotaPanel.Visibility = isAntigravityOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaRefreshButton.Content = "刷新用量";
         QuotaRefreshButton.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaOAuthRefreshButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
-        QuotaOAuthRefreshButton.Content = "获取余额";
+        QuotaOAuthRefreshButton.Content = isAntigravityOAuth ? "获取额度" : "获取余额";
         ResetOAuthQuotaDisplay();
         QuotaFiveHourWindowText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaFiveHourBaselineText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
@@ -4326,8 +4604,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ProviderBalancePanel.Visibility = !IsOAuthProviderKind(provider.Kind) && QuotaMasterToggle.IsOn
             ? Visibility.Visible
             : Visibility.Collapsed;
-        QuotaFiveHourBody.Visibility = isOAuth || QuotaFiveHourToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
-        QuotaWeekBody.Visibility = isOAuth || QuotaWeekToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        QuotaFiveHourBody.Visibility = isCodexOAuth || (!isAntigravityOAuth && QuotaFiveHourToggle.IsOn) ? Visibility.Visible : Visibility.Collapsed;
+        QuotaWeekBody.Visibility = isCodexOAuth || (!isAntigravityOAuth && QuotaWeekToggle.IsOn) ? Visibility.Visible : Visibility.Collapsed;
+        AntigravityQuotaReferenceView.Apply(
+            OAuthQuotaReferencePresentation.Empty(provider.Name, "尚未获取额度"), DateTimeOffset.UtcNow, showHeader: false);
+        QuotaReferenceUpdatedRun.Text = string.Empty;
 
         _quotaAutoSavePending = false;
         _quotaAutoSaveTimer.Stop();

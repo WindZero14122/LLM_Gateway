@@ -2,16 +2,29 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.43.0**（版本源：`Directory.Build.props`；安装器只编译，未部署）
+当前源码版本：**v0.44.0**（版本源：`Directory.Build.props`；本轮未安装或部署）
 
-## 当前交付状态（v0.43.0 源码主线）
+## 当前交付状态（v0.44.0 源码主线）
+
+- Antigravity OAuth 额度与 OpenAI OAuth 共用供应商详情额度视图和侧边栏额度卡片，按响应中的动态分组和额度窗口展示百分比、圆环与重置倒计时；附方案、账号信息和可用额度推算。
+- 网关只通过 Antigravity OAuth 服务读取 quota-summary；调用由回环地址 + Local API Key 保护，UI 不读取或导出 OAuth token。额度快照按 provider/account/SubjectId 哈希 scope 存储，请求账本也保存哈希 scope；费用推算要求模型族匹配、窗口观测可比、完整价格且不能有未归属请求。
+- 新端点为 `GET /admin/oauth/antigravity/usage` 和 `/admin/oauth/antigravity/quota-estimate`；旧的 CLI 路由返回 410。SQLite migration：`202610040022_AntigravityOAuthQuotaHistory`、`202610040023_AntigravityUsageAccountScope`。OpenAI OAuth 逻辑未改。
+- 验证：Antigravity / SQLite / 侧栏定向测试 **57/57**；全量测试 **981/981**（包含本机 OAuth 回环监听）；WinUI Release 与自包含发布成功，0 错误，保留既有 `MainPage.xaml` WMC1506 1 条及测试 `CodexCompactionTests` CS8602 3 条警告；XBF/PRI、版本及安装器门禁通过。
+- 风险与未验证项：Google Cloud Code Assist quota-summary 是未公开接口，官方协议文档与稳定性未核实；尚未使用真实 Antigravity 账号请求，也未启动新版桌面程序做截图或账号切换验收。需由用户在更新版上确认 Google 账号行为。
+
+## 产物记录（v0.44.0）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.44.0.exe`，FileVersion `0.44.0.0`，81,532,743 字节，SHA-256 `B60D98A993D27192FC78FF28F49B48BC061F7FF789D4BD06E7289741176E15EA`。
+- 自包含发布、XBF/PRI/运行时文件与版本门禁通过；安装器仅编译校验，未运行、未安装、未替换正在运行的实例。
+
+## 历史交付状态（v0.43.0 源码主线）
 
 - 侧边栏成本页新增独立 Antigravity 周期额度卡：通过官方 CLI `agy -p /usage --output-format json --print-timeout 90s` 读取 JSON usage 报告，按动态分组和周期窗口展示剩余/已用比例、圆环和重置倒计时；默认关闭，需用户主动启用并可选择 `agy.exe` 路径。
 - 仅当网关运行、请求来自回环地址并携带 Local API Key 时，服务端才执行 CLI；不读取或导出网关 OAuth 凭据、不调用 Google 内部额度接口、失败不自动回退。要求 CLI ≥ 1.1.11，低于该版本 `/usage` 会被解释为模型提示词。
 - 报告没有可核实账号身份，卡片固定标注“身份未核实”，刷新失败清空旧数字；不改动 OpenAI OAuth 额度推算。无数据库迁移。Antigravity 定向测试 51/51，正常本机回环权限全量 967/967；Release 构建 0 错误，保留既有 MainPage WMC1506 与测试三条 CS8602 警告。
 - 未验证项：未运行真实 `agy.exe`，未做桌面卡片截图、账号切换与安装后验收；Google FAQ 明确提示第三方软件复用 Antigravity 登录存在账号封禁风险，本功能只调用官方 CLI，不触碰登录凭据。
 
-## 产物记录（v0.43.0）
+## 历史产物记录（v0.43.0）
 
 - 安装器：`artifacts/LLMGateway-Setup-0.43.0.exe`，FileVersion `0.43.0.0`，81,459,617 字节，SHA-256 `6ABB4D34BB1407B40B280644C630B478E166C3E89EE70AC68378074A16E2619A`。
 - 自包含发布和版本门禁通过，仅编译校验，未运行、未安装、未替换正在运行的生产实例。

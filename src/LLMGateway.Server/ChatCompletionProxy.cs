@@ -275,7 +275,8 @@ public sealed class ChatCompletionProxy(
                     [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
                         IsWinner: adapted.IsSuccessStatusCode, WasCancelled: false, adapted.Tokens,
                         adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
-                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource)],
+                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource,
+                        OAuthAccountScopeKey: adapted.OAuthAccountScopeKey)],
                     adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
                     CancellationToken.None).ConfigureAwait(false);
                 _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,

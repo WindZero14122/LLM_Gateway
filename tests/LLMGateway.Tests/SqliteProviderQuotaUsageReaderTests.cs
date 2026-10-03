@@ -243,6 +243,41 @@ public sealed class SqliteProviderQuotaUsageReaderTests : IDisposable
         Assert.Equal(1, aggregate.UnknownAttemptCount);
     }
 
+    [Fact]
+    public async Task Antigravity_cost_is_filtered_by_account_scope_and_unknown_models_are_reported()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var scopeA = new string('A', 64);
+        var scopeB = new string('B', 64);
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(Record("r1", now,
+            new UsageAttempt("agy", "m1", "gemini-pro", 200, true, false, Tokens(1_000_000, 100_000), 100, 900,
+                OAuthAccountScopeKey: scopeA)));
+        await ledger.RecordAsync(Record("r2", now,
+            new UsageAttempt("agy", "m1", "gemini-pro", 200, true, false, Tokens(2_000_000, 100_000), 100, 900,
+                OAuthAccountScopeKey: scopeB)));
+        await ledger.RecordAsync(Record("r3", now,
+            new UsageAttempt("agy", "m2", "unclassified-model", 200, true, false, Tokens(10, 5), 100, 900,
+                OAuthAccountScopeKey: scopeA)));
+        await ledger.RecordAsync(Record("r4", now,
+            new UsageAttempt("agy", "m1", "gemini-pro", 200, true, false, Tokens(1_000_000, 100_000), 100, 900)));
+
+        var reader = Reader(_temporaryRoot);
+        var cost = await reader.GetCompleteAntigravityCostWithPricingAsync(
+            "agy", scopeA, ["m1"], now.AddMinutes(-1), now.AddMinutes(1),
+            new Dictionary<string, ProviderModelPricing>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["m1"] = new ProviderModelPricing(2m, null, null, 3m, "CNY")
+            });
+        var unattributed = await reader.GetUnattributedAntigravityAttemptCountAsync(
+            "agy", scopeA, ["m1"], now.AddMinutes(-1), now.AddMinutes(1));
+
+        Assert.Equal(2.3m, cost.KnownCostCny);
+        Assert.Equal(1, cost.KnownAttemptCount);
+        Assert.Equal(0, cost.UnknownAttemptCount);
+        Assert.Equal(2, unattributed);
+    }
+
     public void Dispose()
     {
         try

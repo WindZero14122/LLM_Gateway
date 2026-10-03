@@ -29,12 +29,8 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
     public async Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
-        var account = await _repository.FindAccountAsync(accountId, cancellationToken).ConfigureAwait(false)
-            ?? throw new OAuthTokenException("oauth_account_missing", "The OAuth account was not found.");
+        var (account, credential) = await ReadStableAccountCredentialAsync(accountId, cancellationToken).ConfigureAwait(false);
         EnsureUsable(account);
-
-        var credential = await _repository.GetCredentialAsync(accountId, cancellationToken).ConfigureAwait(false)
-            ?? throw new OAuthTokenException("oauth_credential_missing", "The OAuth credential is not configured.");
         if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId))
         {
             return new OAuthAccessTokenLease(
@@ -42,18 +38,16 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                 _protector.Unprotect(credential.ProtectedAccessToken),
                 credential.ExpiresAtUtc,
                 ReadChatGptAccountId(account.MetadataJson),
-                ParseMetadata(account.MetadataJson));
+                ParseMetadata(account.MetadataJson),
+                account.SubjectId);
         }
 
         var gate = _locks.GetOrAdd(accountId, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            account = await _repository.FindAccountAsync(accountId, cancellationToken).ConfigureAwait(false)
-                ?? throw new OAuthTokenException("oauth_account_missing", "The OAuth account was not found.");
+            (account, credential) = await ReadStableAccountCredentialAsync(accountId, cancellationToken).ConfigureAwait(false);
             EnsureUsable(account);
-            credential = await _repository.GetCredentialAsync(accountId, cancellationToken).ConfigureAwait(false)
-                ?? throw new OAuthTokenException("oauth_credential_missing", "The OAuth credential is not configured.");
             if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId))
             {
                 return new OAuthAccessTokenLease(
@@ -61,7 +55,8 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                     _protector.Unprotect(credential.ProtectedAccessToken),
                     credential.ExpiresAtUtc,
                     ReadChatGptAccountId(account.MetadataJson),
-                    ParseMetadata(account.MetadataJson));
+                    ParseMetadata(account.MetadataJson),
+                    account.SubjectId);
             }
 
             if (string.IsNullOrWhiteSpace(credential.ProtectedRefreshToken))
@@ -98,7 +93,8 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                     _protector.Unprotect(next.ProtectedAccessToken),
                     next.ExpiresAtUtc,
                     ReadChatGptAccountId(account.MetadataJson),
-                    ParseMetadata(account.MetadataJson));
+                    ParseMetadata(account.MetadataJson),
+                    account.SubjectId);
             }
             catch (OAuthTokenException exception)
             {
@@ -141,6 +137,35 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
 
     private static bool NeedsRefresh(DateTimeOffset expiresAtUtc)
         => expiresAtUtc <= DateTimeOffset.UtcNow.Add(RefreshWindow);
+
+    private async Task<(OAuthAccount Account, OAuthCredential Credential)> ReadStableAccountCredentialAsync(
+        string accountId,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var account = await _repository.FindAccountAsync(accountId, cancellationToken).ConfigureAwait(false)
+                ?? throw new OAuthTokenException("oauth_account_missing", "The OAuth account was not found.");
+            EnsureUsable(account);
+            var credential = await _repository.GetCredentialAsync(accountId, cancellationToken).ConfigureAwait(false)
+                ?? throw new OAuthTokenException("oauth_credential_missing", "The OAuth credential is not configured.");
+            if (account.Kind != OAuthProviderKind.Antigravity) return (account, credential);
+            var confirmed = await _repository.FindAccountAsync(accountId, cancellationToken).ConfigureAwait(false)
+                ?? throw new OAuthTokenException("oauth_account_missing", "The OAuth account was not found.");
+            if (SameAccountBinding(account, confirmed)) return (confirmed, credential);
+        }
+
+        throw new OAuthTokenException("oauth_account_changed", "The OAuth account changed while credentials were being read.");
+    }
+
+    private static bool SameAccountBinding(OAuthAccount left, OAuthAccount right)
+        => string.Equals(left.Id, right.Id, StringComparison.Ordinal) &&
+           string.Equals(left.ProviderId, right.ProviderId, StringComparison.Ordinal) &&
+           left.Kind == right.Kind &&
+           string.Equals(left.SubjectId, right.SubjectId, StringComparison.Ordinal) &&
+           string.Equals(left.MetadataJson, right.MetadataJson, StringComparison.Ordinal) &&
+           left.Enabled == right.Enabled &&
+           left.State == right.State;
 
     private static void EnsureUsable(OAuthAccount account)
     {
@@ -232,4 +257,5 @@ public sealed record OAuthAccessTokenLease(
     string AccessToken,
     DateTimeOffset ExpiresAtUtc,
     string? ChatGptAccountId = null,
-    IReadOnlyDictionary<string, string>? Metadata = null);
+    IReadOnlyDictionary<string, string>? Metadata = null,
+    string? AccountSubjectId = null);

@@ -364,7 +364,8 @@ public sealed class AntigravityChatCompletionsAdapterTests
             _acquireCount++;
             var token = _acquireCount == 1 ? "access-token" : "refreshed-token";
             return Task.FromResult(new OAuthAccessTokenLease(accountId, token, DateTimeOffset.UtcNow.AddHours(1),
-                Metadata: new Dictionary<string, string> { ["projectId"] = "gateway-project" }));
+                Metadata: new Dictionary<string, string> { ["projectId"] = "gateway-project" },
+                AccountSubjectId: "subject"));
         }
 
         public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)

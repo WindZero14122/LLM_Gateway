@@ -21,9 +21,6 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
     private long _generation;
     private long _statsBusyGeneration = -1;
     private long _quotaBusyGeneration = -1;
-    private long _antigravityQuotaBusyGeneration = -1;
-    private CancellationTokenSource? _antigravityQuotaRefresh;
-    private Func<Task<string?>>? _pickAntigravityCliPathAsync;
 
     public SidebarCostPage()
     {
@@ -32,10 +29,8 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         Unloaded += (_, _) => StopPolling();
         SizeChanged += (_, _) => UpdateMetricFontSize();
         _statsTimer.Tick += (_, _) => RequestStatsRefresh();
-        _quotaTimer.Tick += (_, _) => { RequestQuotaRefresh(); RequestAntigravityQuotaRefresh(); };
+        _quotaTimer.Tick += (_, _) => RequestQuotaRefresh();
         _clockTimer.Tick += (_, _) => UpdateClock();
-        AntigravityUsageCard.EnabledChanged += OnAntigravityEnabledChangedAsync;
-        AntigravityUsageCard.CliPathRequested += OnAntigravityCliPathRequestedAsync;
         ToolTipService.SetToolTip(CostCard, SidebarCostPresentation.PartialCostExplanation);
     }
 
@@ -46,12 +41,10 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
 
     internal void Initialize(
         ISidebarCostDataSource source,
-        Func<Task<string?>>? pickAntigravityCliPathAsync = null,
         Func<DateTimeOffset>? now = null)
     {
         if (_source is not null) throw new InvalidOperationException("Cost page already initialized.");
         _source = source;
-        _pickAntigravityCliPathAsync = pickAntigravityCliPathAsync;
         if (now is not null) _now = now;
         SynchronizeActivation();
     }
@@ -86,7 +79,6 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         _clockTimer.Start();
         RequestStatsRefresh();
         RequestQuotaRefresh();
-        RequestAntigravityQuotaRefresh();
     }
 
     private void StopPolling()
@@ -99,7 +91,6 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         _generation++;
         var lifetime = _lifetime;
         _lifetime = null;
-        _antigravityQuotaRefresh?.Cancel();
         lifetime?.Cancel();
         lifetime?.Dispose();
     }
@@ -219,103 +210,11 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         }
     }
 
-    private void RequestAntigravityQuotaRefresh()
-    {
-        if (!_active || _source is null || _lifetime is null || _antigravityQuotaBusyGeneration == _generation) return;
-        _ = RefreshAntigravityQuotaAsync(_generation, _lifetime.Token);
-    }
-
-    private async Task RefreshAntigravityQuotaAsync(long generation, CancellationToken lifetimeToken)
-    {
-        _antigravityQuotaBusyGeneration = generation;
-        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
-        _antigravityQuotaRefresh = refresh;
-        var enabled = false;
-        try
-        {
-            var settings = await _source!.ReadAntigravityQuotaSettingsAsync(refresh.Token);
-            if (!IsCurrent(generation, lifetimeToken)) return;
-            enabled = settings.Enabled;
-            AntigravityUsageCard.ApplySettings(settings);
-            if (!enabled)
-            {
-                AntigravityUsageCard.SetDisabled();
-                return;
-            }
-
-            AntigravityUsageCard.SetLoading();
-            var snapshot = await _source.RefreshAntigravityQuotaAsync(refresh.Token);
-            if (!IsCurrent(generation, lifetimeToken)) return;
-            AntigravityUsageCard.ApplySnapshot(snapshot, _now());
-        }
-        catch (OperationCanceledException) when (refresh.IsCancellationRequested || lifetimeToken.IsCancellationRequested)
-        {
-            // Hiding, minimization, or a new generation cancels the CLI process cleanly.
-        }
-        catch
-        {
-            if (!IsCurrent(generation, lifetimeToken) || !enabled) return;
-            AntigravityUsageCard.ShowRefreshFailure(_now());
-        }
-        finally
-        {
-            if (ReferenceEquals(_antigravityQuotaRefresh, refresh)) _antigravityQuotaRefresh = null;
-            if (_antigravityQuotaBusyGeneration == generation) _antigravityQuotaBusyGeneration = -1;
-        }
-    }
-
-    private async Task OnAntigravityEnabledChangedAsync(bool enabled)
-    {
-        if (_source is null) return;
-        try
-        {
-            CancelAntigravityQuotaRefresh();
-            await _source.SetAntigravityQuotaEnabledAsync(enabled, _lifetime?.Token ?? CancellationToken.None);
-            var settings = await _source.ReadAntigravityQuotaSettingsAsync(_lifetime?.Token ?? CancellationToken.None);
-            AntigravityUsageCard.ApplySettings(settings);
-            if (enabled) RequestAntigravityQuotaRefresh();
-            else AntigravityUsageCard.SetDisabled();
-        }
-        catch (OperationCanceledException) { }
-        catch
-        {
-            AntigravityUsageCard.ShowRefreshFailure(_now());
-        }
-    }
-
-    private async Task OnAntigravityCliPathRequestedAsync()
-    {
-        if (_source is null || _pickAntigravityCliPathAsync is null) return;
-        try
-        {
-            var path = await _pickAntigravityCliPathAsync();
-            if (string.IsNullOrWhiteSpace(path)) return;
-            CancelAntigravityQuotaRefresh();
-            await _source.SetAntigravityCliPathAsync(path, _lifetime?.Token ?? CancellationToken.None);
-            var settings = await _source.ReadAntigravityQuotaSettingsAsync(_lifetime?.Token ?? CancellationToken.None);
-            AntigravityUsageCard.ApplySettings(settings);
-            if (settings.Enabled) RequestAntigravityQuotaRefresh();
-        }
-        catch (OperationCanceledException) { }
-        catch
-        {
-            AntigravityUsageCard.ShowRefreshFailure(_now());
-        }
-    }
-
-    private void CancelAntigravityQuotaRefresh()
-    {
-        _antigravityQuotaRefresh?.Cancel();
-        _antigravityQuotaRefresh = null;
-        _antigravityQuotaBusyGeneration = -1;
-    }
-
     private void UpdateClock()
     {
         if (!_active) return;
         var now = _now();
         foreach (var card in _quotaCards.Values) card.UpdateCountdowns(now);
-        AntigravityUsageCard.UpdateCountdowns(now);
         var presentation = SidebarCostPresentation.FormatPricing(DeepSeekPricingClock.GetStatus(now), now);
         PricingStateText.Inlines.Clear();
         if (presentation.IsPeak is { } isPeak)

@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Antigravity;
@@ -15,7 +16,8 @@ public sealed record AntigravityChatCompletionResult(
     bool IsSuccessStatusCode,
     UsageTokens Tokens,
     long? TimeToFirstMeaningfulOutputMilliseconds,
-    string? Body);
+    string? Body,
+    string? OAuthAccountScopeKey = null);
 
 public interface IAntigravityChatStreamBridge
 {
@@ -73,24 +75,30 @@ public sealed class AntigravityChatCompletionsAdapter(
         // Claude-backed Antigravity models use the SSE endpoint even when the
         // downstream caller asks for a non-streaming Chat/Responses result.
         var claudeModel = upstreamModelId.Contains("claude", StringComparison.OrdinalIgnoreCase);
-        using var response = await SendAsync(lease, projectId, rawJson, upstreamModelId, streaming || claudeModel, cancellationToken).ConfigureAwait(false);
+        var (response, usedLease) = await SendAsync(provider, lease, projectId, rawJson, upstreamModelId, streaming || claudeModel, cancellationToken).ConfigureAwait(false);
+        using (response)
+        {
+            var accountScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(usedLease.AccountSubjectId);
         if (!response.IsSuccessStatusCode)
         {
             context.Response.StatusCode = (int)response.StatusCode;
             context.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/json";
             var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
             await context.Response.WriteAsync(errorBody, cancellationToken).ConfigureAwait(false);
-            return new AntigravityChatCompletionResult((int)response.StatusCode, false, UsageTokens.Unknown, null, errorBody);
+                return new AntigravityChatCompletionResult((int)response.StatusCode, false, UsageTokens.Unknown, null, errorBody, accountScopeKey);
         }
 
-        return streaming
+            var result = streaming
             ? await ForwardStreamingAsync(context, response, upstreamModelId, cancellationToken, streamBridge).ConfigureAwait(false)
             : claudeModel
                 ? await ForwardClaudeNonStreamingAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false)
                 : await ForwardJsonAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false);
+            return result with { OAuthAccountScopeKey = accountScopeKey };
+        }
     }
 
-    private async Task<HttpResponseMessage> SendAsync(
+    private async Task<(HttpResponseMessage Response, OAuthAccessTokenLease Lease)> SendAsync(
+        Provider provider,
         OAuthAccessTokenLease lease,
         string projectId,
         string rawJson,
@@ -119,12 +127,27 @@ public sealed class AntigravityChatCompletionsAdapter(
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode != HttpStatusCode.Unauthorized || attempt != 0)
             {
-                return response;
+                return (response, lease);
             }
 
             response.Dispose();
+            if (string.IsNullOrWhiteSpace(lease.AccountSubjectId))
+            {
+                throw new OAuthTokenException("antigravity_account_identity_missing", "The Antigravity account identity could not be verified for a retry.");
+            }
+            var currentLease = await _accountResolver.ResolveAsync(provider, cancellationToken).ConfigureAwait(false);
+            if (currentLease is null ||
+                !string.Equals(currentLease.AccountSubjectId, lease.AccountSubjectId, StringComparison.Ordinal))
+            {
+                throw new OAuthTokenException("antigravity_account_changed", "The Antigravity account changed during the request.");
+            }
+            lease = currentLease;
             await _tokenCoordinator.InvalidateAsync(lease.AccountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
             lease = await _tokenCoordinator.AcquireAsync(lease.AccountId, cancellationToken).ConfigureAwait(false);
+            if (!string.Equals(lease.AccountSubjectId, currentLease.AccountSubjectId, StringComparison.Ordinal))
+            {
+                throw new OAuthTokenException("antigravity_account_changed", "The Antigravity account changed during the request.");
+            }
             projectId = lease.Metadata?.GetValueOrDefault("projectId") ?? projectId;
         }
 

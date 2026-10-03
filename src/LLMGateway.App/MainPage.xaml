@@ -302,6 +302,9 @@
                                                 <ToggleSwitch x:Name="QuotaMasterToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaMasterToggle_Toggled" Margin="0,-6,0,0" />
                                             </Grid>
                                             <StackPanel x:Name="QuotaPlansPanel" Spacing="12" Visibility="Collapsed">
+                                            <StackPanel x:Name="AntigravityQuotaPanel" Spacing="8" Visibility="Collapsed">
+                                                <local:OAuthQuotaReferenceView x:Name="AntigravityQuotaReferenceView" />
+                                            </StackPanel>
                                             <Border x:Name="ProviderBalancePanel" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Visibility="Collapsed">
                                                 <StackPanel Spacing="8">
                                                     <Grid ColumnSpacing="8">
@@ -320,7 +323,7 @@
                                                     </StackPanel>
                                                 </StackPanel>
                                             </Border>
-                                                <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                <Border x:Name="QuotaFiveHourCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                                     <StackPanel Spacing="8">
                                                         <Grid ColumnSpacing="8">
                                                             <Grid.ColumnDefinitions>
@@ -364,7 +367,7 @@
                                                         </StackPanel>
                                                     </StackPanel>
                                                 </Border>
-                                                <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                <Border x:Name="QuotaWeekCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                                     <StackPanel Spacing="8">
                                                         <Grid ColumnSpacing="8">
                                                             <Grid.ColumnDefinitions>

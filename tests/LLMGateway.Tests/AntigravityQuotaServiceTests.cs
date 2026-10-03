@@ -119,7 +119,7 @@ public sealed class AntigravityQuotaServiceTests
     }
 
     [Fact]
-    public async Task Quota_endpoint_requires_local_api_key()
+    public async Task Native_usage_endpoint_requires_local_api_key_and_old_cli_route_is_retired()
     {
         var root = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
         var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
@@ -130,9 +130,11 @@ public sealed class AntigravityQuotaServiceTests
             await app.StartAsync();
             client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
-            using var response = await client.GetAsync("/admin/oauth/antigravity/quota");
+            using var response = await client.GetAsync("/admin/oauth/antigravity/usage");
+            using var retiredResponse = await client.GetAsync("/admin/oauth/antigravity/quota");
 
             Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            Assert.Equal(HttpStatusCode.Gone, retiredResponse.StatusCode);
         }
         finally
         {

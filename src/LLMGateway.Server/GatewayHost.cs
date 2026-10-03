@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Core.Antigravity;
 using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
@@ -85,6 +86,8 @@ public static class GatewayHost
         builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationProjectRepository>(static services => services.GetRequiredService<SqliteInspirationProjectRepository>());
         builder.Services.AddSingleton<SqliteCodexOAuthQuotaHistoryStore>();
         builder.Services.AddSingleton<ICodexOAuthQuotaHistoryStore>(static services => services.GetRequiredService<SqliteCodexOAuthQuotaHistoryStore>());
+        builder.Services.AddSingleton<SqliteAntigravityOAuthQuotaHistoryStore>();
+        builder.Services.AddSingleton<IAntigravityOAuthQuotaHistoryStore>(static services => services.GetRequiredService<SqliteAntigravityOAuthQuotaHistoryStore>());
         builder.Services.AddSingleton<SqliteProviderQuotaUsageReader>();
         builder.Services.AddSingleton<IOAuthTokenProtector, OAuthSecretProtector>();
         builder.Services.AddSingleton<IOAuthCredentialRepository, SqliteOAuthCredentialRepository>();
@@ -172,9 +175,8 @@ public static class GatewayHost
         builder.Services.AddHttpClient<AntigravityOAuthProbe>(static client => client.Timeout = TimeSpan.FromSeconds(10))
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
         builder.Services.AddSingleton<IStoredGatewayConfigurationRepository>(static services => services.GetRequiredService<SqliteGatewayConfigurationRepository>());
-        builder.Services.AddSingleton<IAntigravityCliProcessRunner, AntigravityCliProcessRunner>();
-        builder.Services.AddSingleton<AntigravityCliQuotaClient>();
-        builder.Services.AddSingleton<AntigravityQuotaService>();
+        builder.Services.AddSingleton<AntigravityOAuthQuotaEstimateService>();
+        builder.Services.AddSingleton<AntigravityOAuthQuotaService>();
         builder.Services.AddSingleton<CodexOAuthRuntimeConfiguration>();
         builder.Services.AddSingleton<ICodexConfigurationAccessor>(static services =>
             services.GetRequiredService<CodexOAuthRuntimeConfiguration>());

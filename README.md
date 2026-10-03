@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.43.0**。本轮新增侧边栏 Antigravity 周期额度卡：默认关闭，用户主动启用并可选择 `agy.exe`；网关在回环地址校验 Local API Key 后调用官方 CLI 的 JSON usage 报告，动态展示分组周期额度，不读取或导出 OAuth 凭据、不调用 Google 内部额度接口、失败不自动回退。
+当前源码版本：**0.44.0**。Antigravity OAuth 额度参考现复用 OpenAI 供应商详情页和侧边栏的统一分组卡片，基于已登录 OAuth 账号读取动态周期额度，并按账号 scope 与模型族隔离历史用量推算。该读取使用未公开的 Google Cloud Code Assist quota-summary 接口，行为尚未获官方文档核实；不改 OpenAI 额度路径。
 
 ## 核心原则
 

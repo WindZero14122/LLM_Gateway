@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.Antigravity;
 
 namespace LLMGateway.Providers.Antigravity;
 
@@ -153,6 +154,24 @@ public sealed class AntigravityOAuthClient
         var body = await ReadBodyAsync(response, cancellationToken).ConfigureAwait(false);
         EnsureSuccess(response, "antigravity_models");
         return ParseModels(body);
+    }
+
+    public async Task<AntigravityQuotaSnapshot> RetrieveQuotaSummaryAsync(
+        string accessToken,
+        string projectId,
+        string? accountDisplayName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        var endpoint = Options.QuotaSummaryEndpoint
+            ?? new Uri("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary");
+        using var request = CreateAuthorizedRequest(HttpMethod.Post, endpoint, accessToken);
+        request.Content = JsonContent(new { project = projectId });
+        using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var body = await ReadBodyAsync(response, cancellationToken).ConfigureAwait(false);
+        EnsureSuccess(response, "antigravity_quota_summary");
+        return AntigravityQuotaSummaryParser.Parse(body, accountDisplayName, DateTimeOffset.UtcNow);
     }
 
     private async Task<string> OnboardUserAsync(string accessToken, string tierId, CancellationToken cancellationToken)

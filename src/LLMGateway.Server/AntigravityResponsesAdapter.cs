@@ -41,7 +41,8 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
                 streamed.IsSuccessStatusCode,
                 streamed.Tokens,
                 streamed.TimeToFirstMeaningfulOutputMilliseconds,
-                streamBridge.Body.Length > 0 ? streamBridge.Body : streamed.Body);
+                streamBridge.Body.Length > 0 ? streamBridge.Body : streamed.Body,
+                streamed.OAuthAccountScopeKey);
         }
 
         var destination = context.Response.Body;
@@ -71,7 +72,7 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
             context.Response.ContentType = "application/json";
             await context.Response.WriteAsync(chatBody, cancellationToken).ConfigureAwait(false);
             return new ResponsesChatCompletionsResult(chatResult.StatusCode, false, chatResult.Tokens,
-                chatResult.TimeToFirstMeaningfulOutputMilliseconds, chatBody);
+                chatResult.TimeToFirstMeaningfulOutputMilliseconds, chatBody, chatResult.OAuthAccountScopeKey);
         }
 
         return await ForwardJsonAsync(context, chatBody, downstreamModelId, toolNames, chatResult, cancellationToken).ConfigureAwait(false);
@@ -90,7 +91,8 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(converted, cancellationToken).ConfigureAwait(false);
         return new ResponsesChatCompletionsResult(chatResult.StatusCode, true,
-            OpenAiUsageParser.Parse(chatBody), chatResult.TimeToFirstMeaningfulOutputMilliseconds, converted);
+            OpenAiUsageParser.Parse(chatBody), chatResult.TimeToFirstMeaningfulOutputMilliseconds, converted,
+            chatResult.OAuthAccountScopeKey);
     }
 
     private static async Task WriteEventAsync(

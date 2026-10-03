@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.44.0（Antigravity OAuth 额度参考统一展示）
+
+- 将 Antigravity 周期额度接入已登录 OAuth 账号：供应商详情与侧边栏复用同一动态分组/窗口视图，显示剩余和已用比例、圆环、重置倒计时、方案与账号信息。
+- 新增 Antigravity OAuth quota-summary 读取、历史快照和逐窗口额度推算；成本只按 Google SubjectId 的哈希 scope、匹配模型族和完整价格归因。未知模型及迁移前无账号 scope 的请求会阻止推算，避免把不同账号或无法分类的用量混入金额。
+- 增加仅回环地址 + Local API Key 的 `GET /admin/oauth/antigravity/usage` 与 `/quota-estimate`；旧 CLI 额度路由返回 410。SQLite migration `202610040022_AntigravityOAuthQuotaHistory` 与 `202610040023_AntigravityUsageAccountScope`；OpenAI OAuth 行为保持不变。
+- quota-summary 使用未公开的 Google Cloud Code Assist 内部接口，未找到官方稳定协议文档；需要在真实 Antigravity 账号和新版桌面程序上验收可用性与账号切换行为。
+- Antigravity/SQLite/侧栏定向测试 57/57，全量测试 981/981（含本机 OAuth 回环监听）；WinUI Release、自包含发布、安装器及版本/XBF/PRI 门禁通过。安装器仅编译，未运行或安装。
+
 ## 0.43.0（Antigravity 官方 CLI 周期额度）
 
 - 侧边栏成本页新增独立 Antigravity 周期额度卡，通过官方 CLI `agy -p /usage --output-format json --print-timeout 90s` 读取报告，按服务端返回的动态分组和周期窗口展示剩余/已用百分比、圆环与重置倒计时。

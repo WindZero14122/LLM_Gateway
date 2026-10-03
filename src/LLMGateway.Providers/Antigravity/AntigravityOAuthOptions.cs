@@ -17,7 +17,8 @@ public sealed record AntigravityOAuthOptions(
     string OnboardUserAgent,
     string GoogleApiClient,
     TimeSpan OnboardPollInterval,
-    int OnboardMaxAttempts)
+    int OnboardMaxAttempts,
+    Uri? QuotaSummaryEndpoint = null)
 {
     private const string PublicClientSecretBase64 = "R09DU1BYLUs1OEZXUjQ4NkxkTEoxbUxCOHNYQzR6NnFEQWY=";
 
@@ -46,7 +47,8 @@ public sealed record AntigravityOAuthOptions(
         "antigravity/hub/2.9.1 darwin/arm64 google-api-nodejs-client/10.3.0",
         "gl-node/22.21.1",
         TimeSpan.FromSeconds(2),
-        5);
+        5,
+        new Uri("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"));
 
     public override string ToString()
         => $"{nameof(AntigravityOAuthOptions)} {{ AuthorizationEndpoint = {AuthorizationEndpoint}, TokenEndpoint = {TokenEndpoint}, ClientId = {ClientId}, ClientSecret = [REDACTED], Scope = [configured], UserAgent = {UserAgent} }}";

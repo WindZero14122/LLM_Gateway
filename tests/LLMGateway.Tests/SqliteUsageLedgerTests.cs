@@ -70,6 +70,23 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Persists_antigravity_oauth_account_scope_on_attempts()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var scopeKey = new string('A', 64);
+        await ledger.RecordAsync(CreateRecord("request-antigravity", DateTimeOffset.UtcNow,
+            attempts:
+            [
+                new UsageAttempt("agy", "gemini-model", "gemini-pro", 200, true, false,
+                    Tokens(10, 5), 100, 800, OAuthAccountScopeKey: scopeKey)
+            ]));
+
+        var recent = await new SqliteUsageLedger(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot)).GetRecentAsync();
+
+        Assert.Equal(scopeKey, Assert.Single(Assert.Single(recent).Attempts).OAuthAccountScopeKey);
+    }
+
+    [Fact]
     public async Task Re_recording_same_request_id_is_idempotent()
     {
         var ledger = await CreateLedgerAsync(_temporaryRoot);

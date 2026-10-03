@@ -44,7 +44,8 @@ public sealed record UsageAttempt(
     UsagePriceSnapshot? PriceSnapshot = null,
     string? CostSource = null,
     string? PoolStage = null,
-    string? FailureReason = null);
+    string? FailureReason = null,
+    string? OAuthAccountScopeKey = null);
 
 public sealed record UsageRecord(
     string RequestId,

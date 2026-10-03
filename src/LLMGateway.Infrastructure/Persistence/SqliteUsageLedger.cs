@@ -233,7 +233,8 @@ public sealed class SqliteUsageLedger : IUsageLedger
                 row.Currency),
             row.CostSource,
             row.PoolStage,
-            row.FailureReason);
+            row.FailureReason,
+            row.OAuthAccountScopeKey);
 
     private static UpstreamAttemptRow ToAttemptRow(string logicalRequestId, UsageAttempt attempt, int index)
         => new()
@@ -264,7 +265,8 @@ public sealed class SqliteUsageLedger : IUsageLedger
             CalculatedCost = attempt.EstimatedCost,
             CostSource = attempt.CostSource,
             PoolStage = attempt.PoolStage,
-            FailureReason = attempt.FailureReason
+            FailureReason = attempt.FailureReason,
+            OAuthAccountScopeKey = attempt.OAuthAccountScopeKey
         };
 
     private static LogicalRequestStatus ParseStatus(string value)

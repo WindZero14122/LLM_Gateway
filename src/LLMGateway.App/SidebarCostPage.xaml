@@ -63,7 +63,6 @@
                 </StackPanel>
             </Border>
             <StackPanel x:Name="QuotaProvidersPanel" Spacing="12" />
-            <local:SidebarAntigravityQuotaCard x:Name="AntigravityUsageCard" />
             <TextBlock x:Name="QuotaStatusText" Style="{StaticResource CostLabelStyle}" TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>

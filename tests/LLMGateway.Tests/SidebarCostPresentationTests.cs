@@ -154,17 +154,23 @@ public sealed class SidebarCostPresentationTests
     public void Antigravity_quota_payload_preserves_dynamic_groups_and_unknown_values()
     {
         var snapshot = SidebarCostDataSource.ParseAntigravityQuota(Encoding.UTF8.GetBytes(
-            "{\"fetchedAtUtc\":\"2026-10-04T03:00:00Z\",\"source\":\"OfficialCli\",\"identityStatus\":\"Unverified\",\"planType\":\"pro\",\"description\":\"usage\",\"groups\":[{\"id\":\"gemini\",\"displayName\":\"Gemini\",\"description\":null,\"buckets\":[{\"bucketId\":\"5h\",\"displayName\":\"5 小时\",\"remainingFraction\":0.375,\"resetsAtUtc\":\"2026-10-04T08:00:00Z\",\"resetDescription\":null,\"disabled\":false,\"window\":\"5 小时\"},{\"bucketId\":\"weekly\",\"displayName\":\"周\",\"remainingFraction\":null,\"resetsAtUtc\":null,\"resetDescription\":null,\"disabled\":false,\"window\":\"周\"}]}]}"));
+            "{\"fetchedAtUtc\":\"2026-10-04T03:00:00Z\",\"source\":\"OAuth\",\"identityStatus\":\"Verified\",\"accountDisplayName\":\"user@example.test\",\"planType\":\"pro\",\"description\":\"usage\",\"groups\":[{\"id\":\"gemini\",\"displayName\":\"Gemini\",\"description\":null,\"modelFamily\":\"gemini\",\"buckets\":[{\"bucketId\":\"5h\",\"displayName\":\"5 小时\",\"remainingFraction\":0.375,\"resetsAtUtc\":\"2026-10-04T08:00:00Z\",\"resetDescription\":null,\"disabled\":false,\"window\":\"5h\",\"estimatedAmountCny\":126.5,\"estimateStatus\":\"available\",\"estimateReference\":null},{\"bucketId\":\"weekly\",\"displayName\":\"周\",\"remainingFraction\":null,\"resetsAtUtc\":null,\"resetDescription\":null,\"disabled\":false,\"window\":\"weekly\"}]}]}"));
 
-        Assert.Equal(AntigravityQuotaSource.OfficialCli, snapshot.Source);
-        Assert.Equal(AntigravityQuotaIdentityStatus.Unverified, snapshot.IdentityStatus);
+        Assert.Equal(AntigravityQuotaSource.OAuth, snapshot.Source);
+        Assert.Equal(AntigravityQuotaIdentityStatus.Verified, snapshot.IdentityStatus);
         Assert.Equal("pro", snapshot.PlanType);
         var group = Assert.Single(snapshot.Groups);
         Assert.Equal("Gemini", group.DisplayName);
+        Assert.Equal(AntigravityModelFamily.Gemini, group.ModelFamily);
         Assert.Equal(37.5m, group.Buckets[0].GetRemainingPercent());
+        Assert.Equal(126.5m, group.Buckets[0].EstimatedAmountCny);
+        Assert.Equal(300, group.Buckets[0].GetWindowMinutes());
         Assert.Null(group.Buckets[1].GetRemainingPercent());
         Assert.Null(group.Buckets[1].GetUsedPercent());
         Assert.Equal(QuotaRingState.Unknown, group.Buckets[1].GetRemainingRingState());
+        var presentation = OAuthQuotaReferencePresentation.FromAntigravity("Antigravity", snapshot);
+        Assert.Equal(126.5m, Assert.Single(presentation.Groups).Windows[0].EstimateValue);
+        Assert.Contains("user@example.test", presentation.AccountInfo);
     }
 
     [Fact]
@@ -172,10 +178,9 @@ public sealed class SidebarCostPresentationTests
     {
         // This nonexistent directory must not be touched by either unsupported operation.
         using var source = new SidebarCostDataSource(new MissingDirectories(), () => throw new InvalidOperationException("Gateway state must not be queried."));
-        var provider = new SidebarQuotaProvider("agy", null, "Antigravity");
+        var provider = new SidebarQuotaProvider("agy", null, "Antigravity", SidebarQuotaProviderKind.Antigravity);
         Assert.Null(await source.ReadSavedQuotaAsync(provider, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => source.RefreshQuotaAsync(provider, CancellationToken.None));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => source.RefreshAntigravityQuotaAsync(CancellationToken.None));
     }
 
     private sealed class MissingDirectories : IDataDirectoryProvider

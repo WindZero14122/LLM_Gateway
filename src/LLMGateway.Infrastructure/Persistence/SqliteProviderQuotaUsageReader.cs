@@ -94,6 +94,8 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             toUtc,
             pricingByProviderModelId,
             requireCompletePricing: false,
+            oauthAccountScopeKey: null,
+            providerModelIds: null,
             cancellationToken);
 
     /// <summary>
@@ -114,7 +116,58 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             toUtc,
             pricingByProviderModelId,
             requireCompletePricing: true,
+            oauthAccountScopeKey: null,
+            providerModelIds: null,
             cancellationToken);
+
+    public Task<ProviderCostAggregate> GetCompleteAntigravityCostWithPricingAsync(
+        string providerId,
+        string oauthAccountScopeKey,
+        IReadOnlyCollection<string> providerModelIds,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(oauthAccountScopeKey);
+        ArgumentNullException.ThrowIfNull(providerModelIds);
+        if (providerModelIds.Count == 0) return Task.FromResult(ProviderCostAggregate.Empty);
+        return GetCostWithPricingCoreAsync(
+            providerId,
+            fromUtc,
+            toUtc,
+            pricingByProviderModelId,
+            requireCompletePricing: true,
+            oauthAccountScopeKey,
+            providerModelIds.ToArray(),
+            cancellationToken);
+    }
+
+    public async Task<int> GetUnattributedAntigravityAttemptCountAsync(
+        string providerId,
+        string oauthAccountScopeKey,
+        IReadOnlyCollection<string> recognizedProviderModelIds,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(oauthAccountScopeKey);
+        ArgumentNullException.ThrowIfNull(recognizedProviderModelIds);
+        await using var db = new GatewayDbContext(_options);
+        var attempts = db.UpstreamAttempts.AsNoTracking()
+            .Where(attempt => attempt.ProviderId == providerId &&
+                              (attempt.OAuthAccountScopeKey == oauthAccountScopeKey || attempt.OAuthAccountScopeKey == null))
+            .Join(db.LogicalRequests.AsNoTracking(), attempt => attempt.LogicalRequestId, request => request.Id,
+                (attempt, request) => new { attempt.ProviderModelId, attempt.OAuthAccountScopeKey, request.StartedAtUtc })
+            .Where(row => row.StartedAtUtc >= fromUtc.UtcDateTime && row.StartedAtUtc < toUtc.UtcDateTime);
+        if (recognizedProviderModelIds.Count != 0)
+        {
+            var recognized = recognizedProviderModelIds.ToArray();
+            attempts = attempts.Where(row => row.OAuthAccountScopeKey == null || !recognized.Contains(row.ProviderModelId));
+        }
+        return await attempts.CountAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     private async Task<ProviderCostAggregate> GetCostWithPricingCoreAsync(
         string providerId,
@@ -122,15 +175,28 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         DateTimeOffset toUtc,
         IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
         bool requireCompletePricing,
+        string? oauthAccountScopeKey,
+        IReadOnlyCollection<string>? providerModelIds,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         ArgumentNullException.ThrowIfNull(pricingByProviderModelId);
         await using var db = new GatewayDbContext(_options);
 
-        var rows = await db.UpstreamAttempts
+        var attempts = db.UpstreamAttempts
             .AsNoTracking()
-            .Where(attempt => attempt.ProviderId == providerId)
+            .Where(attempt => attempt.ProviderId == providerId);
+        if (oauthAccountScopeKey is not null)
+        {
+            attempts = attempts.Where(attempt => attempt.OAuthAccountScopeKey == oauthAccountScopeKey);
+        }
+        if (providerModelIds is not null)
+        {
+            var modelIds = providerModelIds.ToArray();
+            attempts = attempts.Where(attempt => modelIds.Contains(attempt.ProviderModelId));
+        }
+
+        var rows = await attempts
             .Join(
                 db.LogicalRequests.AsNoTracking(),
                 attempt => attempt.LogicalRequestId,

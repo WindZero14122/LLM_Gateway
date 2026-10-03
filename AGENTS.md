@@ -1,6 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
-## v0.43.0提交记录（2026-10-04）
+## v0.44.0提交记录（2026-10-04）
+
+- Antigravity OAuth 周期额度迁入 OpenAI 供应商详情/侧边栏共用的动态额度参考视图；读取 Google Cloud Code Assist quota-summary，按动态分组、周期、比例和重置时间展示。
+- 新增额度快照历史和按 Google SubjectId 哈希 scope 隔离的 usage ledger；推算按模型族、完整计价及同一额度重置段归因，遇到未知模型、无 scope 旧调用、无身份或价格不完整时不返回金额。
+- 新增回环 + Local API Key 保护的 `/admin/oauth/antigravity/usage` 与 `/quota-estimate`；旧 CLI quota 路由返回 410。数据库 migration `202610040022_AntigravityOAuthQuotaHistory`、`202610040023_AntigravityUsageAccountScope`。不改 OpenAI 推算链路。
+- Antigravity/SQLite/侧栏定向测试 57/57、全量测试 981/981；WinUI Release、自包含发布、安装器及版本门禁通过。安装器只编译，不安装。
+- Google quota-summary 是未公开接口，官方协议与真实账号行为尚未核实；桌面账号切换与安装后验收待完成。验证状态见 `HANDOFF.md`。
+
+## 历史状态（v0.43.0，2026-10-04）
 
 - 侧边栏新增独立 Antigravity 周期额度卡：默认关闭，用户启用后可选择 `agy.exe`；网关仅在回环地址且校验 Local API Key 后调用官方 CLI（`agy -p /usage --output-format json --print-timeout 90s`），按动态分组与周期展示剩余/已用百分比、圆环和重置倒计时。
 - 要求 Antigravity CLI ≥ 1.1.11（更早版本会把 `/usage` 当模型提示词）；不读取或导出网关 OAuth 凭据、不调用 Google 内部额度接口、失败不自动回退；报告无可核实身份，卡片固定标注“身份未核实”，刷新失败清空旧值。无数据库迁移，不改 OpenAI 额度推算链路。
@@ -74,7 +82,7 @@ Windows 原生 **本地 LLM 供应商聚合与 OpenAI 兼容 API 网关**（All-
 - 5 个项目：`App`（WinUI UI）、`Server`（网关宿主）、`Core`（领域）、`Infrastructure`（EF/仓储/DPAPI）、`Providers`（上游客户端）
 - 设计文档：根目录 `设计指标.md`（Draft 0.1，功能对照以此为准）；价格数据来源 `docs/model-pricing-2026.md`
 
-## 当前状态（v0.39.1，源码主线）
+## 历史状态（v0.39.1，源码主线）
 
 - 竞争池卡片移除外层列表边框与容器留白、删除竞争/保底摘要行，底部权限和操作控件左对齐同排。成员拖动手柄不参与命中测试，ListView原生组内排序完成后写入成员顺序。
 
