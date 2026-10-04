@@ -110,13 +110,13 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
         }
         content.Children.Add(heading);
 
-        var body = new Grid { ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, ColumnSpacing = 12 };
-        var ring = new QuotaRing { Width = 68, Height = 68 };
+        var body = new Grid { ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, ColumnSpacing = 16 };
+        var ring = new QuotaRing { Width = 76, Height = 76 };
         ring.Update(window.RemainingSweepFraction ?? 0d, window.RingState,
             window.RemainingPercent is { } remaining ? ProviderQuotaText.Percent(remaining) : "—");
         body.Children.Add(ring);
 
-        var details = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         details.Children.Add(new TextBlock
         {
             Text = "已用 " + (window.UsedPercent is { } used ? ProviderQuotaText.Percent(used) : "—"),
@@ -152,9 +152,8 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
         {
             Padding = new Thickness(12),
             CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            BorderThickness = new Thickness(0),
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
             Child = content
         };
     }

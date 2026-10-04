@@ -32,32 +32,42 @@ internal sealed record OAuthQuotaReferencePresentation(
         AntigravityQuotaSnapshot snapshot,
         string? status = null)
     {
-        var groups = snapshot.Groups.Select(group => new OAuthQuotaReferenceGroup(
-            group.DisplayName,
-            group.Description,
-            group.Buckets.Select(bucket =>
-            {
-                var remaining = bucket.Disabled ? null : bucket.GetRemainingPercent();
-                decimal? used = remaining is { } percent ? 100m - percent : null;
-                var state = remaining switch
+        var groups = snapshot.Groups.Select(group =>
+        {
+            var windows = group.Buckets
+                .Select((bucket, index) => (Bucket: bucket, Index: index, Kind: GetAntigravityWindowKind(bucket)))
+                .OrderBy(item => item.Kind)
+                .ThenBy(item => item.Index)
+                .Select(item =>
                 {
-                    > 50m => QuotaRingState.Green,
-                    > 20m => QuotaRingState.Yellow,
-                    { } => QuotaRingState.Red,
-                    _ => QuotaRingState.Unknown
-                };
-                return new OAuthQuotaReferenceWindow(
-                    bucket.DisplayName,
-                    used,
-                    remaining,
-                    bucket.ResetsAtUtc,
-                    bucket.ResetDescription,
-                    remaining is { } known ? (double?)(known / 100m) : null,
-                    state,
-                    bucket.EstimatedAmountCny,
-                    bucket.EstimatedAmountCny is null ? bucket.EstimateStatus : null,
-                    bucket.EstimateReference);
-            }).ToArray())).ToArray();
+                    var bucket = item.Bucket;
+                    var remaining = bucket.Disabled ? null : bucket.GetRemainingPercent();
+                    decimal? used = remaining is { } percent ? 100m - percent : null;
+                    var state = remaining switch
+                    {
+                        > 50m => QuotaRingState.Green,
+                        > 20m => QuotaRingState.Yellow,
+                        { } => QuotaRingState.Red,
+                        _ => QuotaRingState.Unknown
+                    };
+                    return new OAuthQuotaReferenceWindow(
+                        GetAntigravityWindowDisplayName(bucket, item.Kind),
+                        used,
+                        remaining,
+                        bucket.ResetsAtUtc,
+                        bucket.ResetDescription,
+                        remaining is { } known ? (double?)(known / 100m) : null,
+                        state,
+                        bucket.EstimatedAmountCny,
+                        bucket.EstimatedAmountCny is null ? bucket.EstimateStatus : null,
+                        bucket.EstimateReference);
+                }).ToArray();
+
+            return new OAuthQuotaReferenceGroup(
+                GetAntigravityGroupDisplayName(group.DisplayName),
+                LocalizeAntigravityGroupDescription(group.Description),
+                windows);
+        }).ToArray();
 
         var accountName = string.IsNullOrWhiteSpace(snapshot.AccountDisplayName)
             ? null
@@ -82,6 +92,53 @@ internal sealed record OAuthQuotaReferencePresentation(
         var state = ProviderQuotaUsageCalculator.GetRemainingRingState(window.UsedPercent, 100m);
         windows.Add(new(label, window.UsedPercent, remaining, window.ResetsAtUtc, null,
             ProviderQuotaUsageCalculator.GetRemainingSweepFraction(window.UsedPercent, 100m), state));
+    }
+
+    private static AntigravityQuotaWindowKind GetAntigravityWindowKind(AntigravityQuotaBucket bucket)
+        => (bucket with { Disabled = false }).GetWindowMinutes() switch
+        {
+            300 => AntigravityQuotaWindowKind.FiveHours,
+            10_080 => AntigravityQuotaWindowKind.Weekly,
+            _ => AntigravityQuotaWindowKind.Other
+        };
+
+    private static string GetAntigravityWindowDisplayName(
+        AntigravityQuotaBucket bucket,
+        AntigravityQuotaWindowKind kind)
+        => kind switch
+        {
+            AntigravityQuotaWindowKind.FiveHours => "5 小时限额",
+            AntigravityQuotaWindowKind.Weekly => "周限额",
+            _ => bucket.DisplayName
+        };
+
+    private static string GetAntigravityGroupDisplayName(string displayName)
+    {
+        var normalized = displayName.Trim();
+        if (normalized.Equals("Gemini", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("Gemini Models", StringComparison.OrdinalIgnoreCase))
+            return "Gemini 模型";
+        if (normalized.Equals("Claude and GPT models", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("Claude & GPT models", StringComparison.OrdinalIgnoreCase))
+            return "Claude 与 GPT 模型";
+        if (normalized.Equals("Quota", StringComparison.OrdinalIgnoreCase))
+            return "额度";
+        return displayName;
+    }
+
+    private static string? LocalizeAntigravityGroupDescription(string? description)
+    {
+        const string prefix = "Models within this group:";
+        if (description?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true)
+            return "组内模型：" + description[prefix.Length..].TrimStart();
+        return description;
+    }
+
+    private enum AntigravityQuotaWindowKind
+    {
+        FiveHours,
+        Weekly,
+        Other
     }
 }
 

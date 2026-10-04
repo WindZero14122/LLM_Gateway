@@ -174,6 +174,127 @@ public sealed class SidebarCostPresentationTests
     }
 
     [Fact]
+    public void Antigravity_quota_localizes_known_names_and_sorts_windows_without_mutating_snapshot()
+    {
+        var weekly = new AntigravityQuotaBucket(
+            "weekly", "Weekly Limit Remaining", 0.48m, null, null, false, "weekly");
+        var fiveHours = new AntigravityQuotaBucket(
+            "5h", "Five Hour Limit Remaining", 1m, null, null, false, "5h");
+        var unknown = new AntigravityQuotaBucket(
+            "daily", "Daily Limit Remaining", 0.75m, null, null, false, "day");
+        var buckets = new[] { weekly, fiveHours, unknown };
+        var snapshot = new AntigravityQuotaSnapshot(
+            new DateTimeOffset(2026, 10, 4, 3, 0, 0, TimeSpan.Zero),
+            AntigravityQuotaSource.OAuth,
+            AntigravityQuotaIdentityStatus.Verified,
+            null,
+            null,
+            null,
+            [new AntigravityQuotaGroup(
+                "gemini",
+                "Gemini Models",
+                "Models within this group: Gemini Flash, Gemini Pro",
+                buckets,
+                AntigravityModelFamily.Gemini)]);
+
+        var group = Assert.Single(OAuthQuotaReferencePresentation.FromAntigravity("Antigravity", snapshot).Groups);
+
+        Assert.Equal("Gemini 模型", group.DisplayName);
+        Assert.Equal("组内模型：Gemini Flash, Gemini Pro", group.Description);
+        Assert.Equal(
+            ["5 小时限额", "周限额", "Daily Limit Remaining"],
+            group.Windows.Select(window => window.DisplayName));
+        Assert.Equal(0m, group.Windows[0].UsedPercent);
+        Assert.Equal(48m, group.Windows[1].RemainingPercent);
+        Assert.Equal(buckets, snapshot.Groups[0].Buckets);
+
+        var claudeSnapshot = snapshot with
+        {
+            Groups =
+            [
+                new AntigravityQuotaGroup(
+                    "claude-gpt",
+                    "Claude and GPT models",
+                    "Models within this group: Claude Opus, GPT-OSS",
+                    [new AntigravityQuotaBucket("weekly", "weekly", 0.5m, null, null, false, "weekly")],
+                    AntigravityModelFamily.ClaudeGpt)
+            ]
+        };
+        var claudeGroup = Assert.Single(OAuthQuotaReferencePresentation.FromAntigravity("Antigravity", claudeSnapshot).Groups);
+        Assert.Equal("Claude 与 GPT 模型", claudeGroup.DisplayName);
+        Assert.Equal("组内模型：Claude Opus, GPT-OSS", claudeGroup.Description);
+    }
+
+    [Fact]
+    public void Antigravity_quota_sorts_disabled_five_hour_window_and_keeps_unknown_names()
+    {
+        var snapshot = new AntigravityQuotaSnapshot(
+            new DateTimeOffset(2026, 10, 4, 3, 0, 0, TimeSpan.Zero),
+            AntigravityQuotaSource.OAuth,
+            AntigravityQuotaIdentityStatus.Verified,
+            null,
+            null,
+            null,
+            [new AntigravityQuotaGroup(
+                "future-group",
+                "Experimental Models",
+                "Provider supplied details",
+                [
+                    new AntigravityQuotaBucket("weekly", "Weekly Limit Remaining", 0.5m, null, null, false, "weekly"),
+                    new AntigravityQuotaBucket("5h", "Five Hour Limit Remaining", 0m, null, null, true, "5h")
+                ])]);
+
+        var group = Assert.Single(OAuthQuotaReferencePresentation.FromAntigravity("Antigravity", snapshot).Groups);
+
+        Assert.Equal("Experimental Models", group.DisplayName);
+        Assert.Equal("Provider supplied details", group.Description);
+        Assert.Equal(["5 小时限额", "周限额"], group.Windows.Select(window => window.DisplayName));
+        Assert.Null(group.Windows[0].RemainingPercent);
+        Assert.Equal(QuotaRingState.Unknown, group.Windows[0].RingState);
+    }
+
+    [Fact]
+    public void Antigravity_quota_does_not_add_a_missing_window_or_reorder_groups()
+    {
+        var firstGroup = new AntigravityQuotaGroup(
+            "custom-a", "Custom A", null,
+            [new AntigravityQuotaBucket("weekly", "weekly", 0.8m, null, null, false, "weekly")]);
+        var secondGroup = new AntigravityQuotaGroup(
+            "custom-b", "Custom B", null,
+            [new AntigravityQuotaBucket("monthly", "Monthly Limit", 0.6m, null, null, false, "month")]);
+        var snapshot = new AntigravityQuotaSnapshot(
+            new DateTimeOffset(2026, 10, 4, 3, 0, 0, TimeSpan.Zero),
+            AntigravityQuotaSource.OAuth,
+            AntigravityQuotaIdentityStatus.Verified,
+            null,
+            null,
+            null,
+            [firstGroup, secondGroup]);
+
+        var groups = OAuthQuotaReferencePresentation.FromAntigravity("Antigravity", snapshot).Groups;
+
+        Assert.Equal(["Custom A", "Custom B"], groups.Select(group => group.DisplayName));
+        Assert.Equal("周限额", Assert.Single(groups[0].Windows).DisplayName);
+        Assert.Equal("Monthly Limit", Assert.Single(groups[1].Windows).DisplayName);
+    }
+
+    [Fact]
+    public void Codex_quota_reference_keeps_five_hour_then_weekly_display()
+    {
+        var snapshot = new CodexOAuthUsageSnapshot(
+            new DateTimeOffset(2026, 10, 4, 3, 0, 0, TimeSpan.Zero),
+            "codex",
+            "plus",
+            new CodexOAuthUsageWindow(20m, 300, null),
+            new CodexOAuthUsageWindow(35m, 10_080, null),
+            null);
+
+        var group = Assert.Single(OAuthQuotaReferencePresentation.FromCodex("OpenAI", snapshot).Groups);
+
+        Assert.Equal(["5 小时限额", "周限额"], group.Windows.Select(window => window.DisplayName));
+    }
+
+    [Fact]
     public async Task Antigravity_provider_is_not_routed_through_the_codex_quota_endpoint()
     {
         // This nonexistent directory must not be touched by either unsupported operation.

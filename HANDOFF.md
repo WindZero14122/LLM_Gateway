@@ -2,9 +2,22 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.44.0**（版本源：`Directory.Build.props`；本轮未安装或部署）
+当前源码版本：**v0.44.1**（版本源：`Directory.Build.props`；本轮未安装或部署）
 
-## 当前交付状态（v0.44.0 源码主线）
+## 当前交付状态（v0.44.1 源码主线）
+
+- Antigravity 各模型组内将 5 小时额度排在周额度之前；已知模型组标题、模型列表说明和周期名汉化，未知周期与服务端文案保留。详情页和侧边栏继续共用展示组件。
+- 额度卡片视觉对齐 OpenAI 详情页：76px 圆环、16px 环与文字间距、次级卡片背景。额度获取、估算、账号状态和 OpenAI 额度获取未改。
+- 侧栏额度定向测试 **39/39**；全量测试 **985/985**（沙箱内 OAuth 回环监听测试失败，提升本机权限后全量通过）。
+- WinUI Release、自包含发布、XBF/PRI、版本及安装器门禁通过；保留既有 `MainPage.xaml` WMC1506 1 条及 `CodexCompactionTests` CS8602 3 条警告。
+- 桌面 GUI 截图未验收：App 启动时直接打开当前用户 `%LOCALAPPDATA%\LLMGateway` 数据目录并托管内嵌网关；本轮未启动或安装，避免访问现有实例和用户数据。真实 Antigravity 账号请求也未在本轮验证。
+
+## 产物记录（v0.44.1）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.44.1.exe`，FileVersion `0.44.1.0`，81,507,728 字节，SHA-256 `253C4B5A6377BAEC2E39C31DB54DC6F986F80D1A61C2C2C7C9FFAF698E66C114`。
+- Release 自包含发布和版本/XBF/PRI门禁通过；安装器仅编译校验，未运行、未安装或替换正在运行的实例。
+
+## 历史交付状态（v0.44.0 源码主线）
 
 - Antigravity OAuth 额度与 OpenAI OAuth 共用供应商详情额度视图和侧边栏额度卡片，按响应中的动态分组和额度窗口展示百分比、圆环与重置倒计时；附方案、账号信息和可用额度推算。
 - 网关只通过 Antigravity OAuth 服务读取 quota-summary；调用由回环地址 + Local API Key 保护，UI 不读取或导出 OAuth token。额度快照按 provider/account/SubjectId 哈希 scope 存储，请求账本也保存哈希 scope；费用推算要求模型族匹配、窗口观测可比、完整价格且不能有未归属请求。
@@ -12,7 +25,7 @@
 - 验证：Antigravity / SQLite / 侧栏定向测试 **57/57**；全量测试 **981/981**（包含本机 OAuth 回环监听）；WinUI Release 与自包含发布成功，0 错误，保留既有 `MainPage.xaml` WMC1506 1 条及测试 `CodexCompactionTests` CS8602 3 条警告；XBF/PRI、版本及安装器门禁通过。
 - 风险与未验证项：Google Cloud Code Assist quota-summary 是未公开接口，官方协议文档与稳定性未核实；尚未使用真实 Antigravity 账号请求，也未启动新版桌面程序做截图或账号切换验收。需由用户在更新版上确认 Google 账号行为。
 
-## 产物记录（v0.44.0）
+## 历史产物记录（v0.44.0）
 
 - 安装器：`artifacts/LLMGateway-Setup-0.44.0.exe`，FileVersion `0.44.0.0`，81,532,743 字节，SHA-256 `B60D98A993D27192FC78FF28F49B48BC061F7FF789D4BD06E7289741176E15EA`。
 - 自包含发布、XBF/PRI/运行时文件与版本门禁通过；安装器仅编译校验，未运行、未安装、未替换正在运行的实例。
