@@ -592,6 +592,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 RefreshCodexIntegrationStatus();
                 RefreshDshIntegrationStatus();
+                _ = RefreshCodexOAuthStatusAsync();
             }
         }
     }
@@ -7028,6 +7029,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async Task RefreshCodexOAuthStatusAsync()
     {
+        await PopulateCodexOAuthSettingsFieldsAsync();
         try
         {
             if (await TryRefreshCodexOAuthRuntimeStatusAsync())
@@ -7146,102 +7148,53 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                (clientSecretConfigured ? "（client_secret 已加密保存）。" : "。");
     }
 
-    private async void EditCodexOAuthConfigurationButton_Click(object sender, RoutedEventArgs e)
+    private async Task PopulateCodexOAuthSettingsFieldsAsync()
     {
-        CodexOAuthSettingsForm settings;
+        if (CodexOAuthUseBuiltInDefaultsBox is null)
+        {
+            return;
+        }
+
         try
         {
-            settings = await LoadCodexOAuthSettingsAsync();
+            var settings = await LoadCodexOAuthSettingsAsync();
+            CodexOAuthUseBuiltInDefaultsBox.IsChecked = settings.UseBuiltInDefaults;
+            CodexOAuthAuthorizationEndpointBox.Text = settings.AuthorizationEndpoint ?? string.Empty;
+            CodexOAuthTokenEndpointBox.Text = settings.TokenEndpoint ?? string.Empty;
+            CodexOAuthUserInfoEndpointBox.Text = settings.UserInfoEndpoint ?? string.Empty;
+            CodexOAuthDeviceAuthorizationEndpointBox.Text = settings.DeviceAuthorizationEndpoint ?? string.Empty;
+            CodexOAuthClientIdBox.Text = settings.ClientId ?? string.Empty;
+            CodexOAuthClientSecretBox.Password = string.Empty;
+            CodexOAuthClientSecretBox.PlaceholderText = settings.HasClientSecret ? "留空表示保留已保存值" : "如供应商要求则输入";
+            CodexOAuthClearClientSecretBox.IsEnabled = settings.HasClientSecret;
+            CodexOAuthClearClientSecretBox.IsChecked = false;
+            CodexOAuthScopeBox.Text = settings.Scope ?? CodexOAuthDefaults.Scope;
+            CodexOAuthResponsesEndpointBox.Text = settings.ResponsesEndpoint ?? string.Empty;
+            CodexOAuthOriginatorBox.Text = settings.Originator ?? CodexOAuthDefaults.Originator;
+            CodexOAuthUserAgentBox.Text = settings.UserAgent ?? CodexOAuthDefaults.UserAgent;
+            CodexOAuthRevisionBox.Text = settings.ProtocolRevision ?? "1";
+            CodexOAuthProfileIdBox.Text = settings.ProtocolProfileId ?? "codex-account-v1";
         }
-        catch (Exception exception)
+        catch
         {
-            await ShowMessageAsync("无法读取 OAuth 配置", "本机配置数据库暂时无法读取。", exception);
-            return;
+            // Ignore background load failures for form fields
         }
+    }
 
-        var authorizationBox = CreateOAuthTextBox("Authorization endpoint（HTTPS）", settings.AuthorizationEndpoint, "https://.../authorize");
-        var tokenBox = CreateOAuthTextBox("Token endpoint（HTTPS）", settings.TokenEndpoint, "https://.../token");
-        var userInfoBox = CreateOAuthTextBox("User-info endpoint（HTTPS）", settings.UserInfoEndpoint, "https://.../userinfo");
-        var deviceBox = CreateOAuthTextBox("Device authorization endpoint（HTTPS，可选备用）", settings.DeviceAuthorizationEndpoint, "https://.../device");
-        var clientIdBox = CreateOAuthTextBox("client_id", settings.ClientId, "供应商签发的 OAuth client_id");
-        var clientSecretBox = new PasswordBox
-        {
-            Header = "client_secret（可选）",
-            PlaceholderText = settings.HasClientSecret ? "留空表示保留已保存值" : "如供应商要求则输入",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        var clearClientSecretBox = new CheckBox
-        {
-            Content = "清除已保存的 client_secret",
-            IsEnabled = settings.HasClientSecret,
-            IsChecked = false
-        };
-        var scopeBox = CreateOAuthTextBox("scope", settings.Scope ?? "openid profile email offline_access", "openid profile email offline_access");
-        var responsesBox = CreateOAuthTextBox("Codex Responses endpoint（HTTPS）", settings.ResponsesEndpoint, "https://.../responses");
-        var originatorBox = CreateOAuthTextBox("originator", settings.Originator, "客户端标识");
-        var userAgentBox = CreateOAuthTextBox("User-Agent", settings.UserAgent, "LLMGateway-Codex/...");
-        var revisionBox = CreateOAuthTextBox("Protocol revision", settings.ProtocolRevision ?? "1", "1");
-        var profileIdBox = CreateOAuthTextBox("Protocol profile id", settings.ProtocolProfileId ?? "codex-account-v1", "codex-account-v1");
-        var builtInDefaultsBox = new CheckBox
-        {
-            Content = "使用内置 OpenAI/Codex 参数（推荐）",
-            IsChecked = settings.UseBuiltInDefaults
-        };
-
-        var panel = new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = "正常使用无需填写这里：网关已内置 OpenAI/Codex 官方浏览器 OAuth 参数。以下内容只是高级覆盖，留空时会继续使用内置值；不要把 access_token、refresh_token 或其他账号凭据填入这些字段。",
-                    TextWrapping = TextWrapping.Wrap,
-                    Opacity = 0.72
-                },
-                builtInDefaultsBox,
-                authorizationBox,
-                tokenBox,
-                userInfoBox,
-                deviceBox,
-                clientIdBox,
-                clientSecretBox,
-                clearClientSecretBox,
-                scopeBox,
-                responsesBox,
-                originatorBox,
-                userAgentBox,
-                revisionBox,
-                profileIdBox
-            }
-        };
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = "配置 OpenAI 账号额度（Codex OAuth）",
-            PrimaryButtonText = "保存并热重载",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer { MaxHeight = 640, Content = panel }
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        var authorizationEndpoint = authorizationBox.Text.Trim();
-        var tokenEndpoint = tokenBox.Text.Trim();
-        var userInfoEndpoint = userInfoBox.Text.Trim();
-        var deviceAuthorizationEndpoint = deviceBox.Text.Trim();
-        var clientId = clientIdBox.Text.Trim();
-        var scope = scopeBox.Text.Trim();
-        var responsesEndpoint = responsesBox.Text.Trim();
-        var originator = originatorBox.Text.Trim();
-        var userAgent = userAgentBox.Text.Trim();
-        var revision = revisionBox.Text.Trim();
-        var profileId = profileIdBox.Text.Trim();
-        var useBuiltInDefaults = builtInDefaultsBox.IsChecked == true;
+    private async void CodexOAuthSaveButton_Click(object sender, RoutedEventArgs e)
+    {
+        var authorizationEndpoint = CodexOAuthAuthorizationEndpointBox.Text.Trim();
+        var tokenEndpoint = CodexOAuthTokenEndpointBox.Text.Trim();
+        var userInfoEndpoint = CodexOAuthUserInfoEndpointBox.Text.Trim();
+        var deviceAuthorizationEndpoint = CodexOAuthDeviceAuthorizationEndpointBox.Text.Trim();
+        var clientId = CodexOAuthClientIdBox.Text.Trim();
+        var scope = CodexOAuthScopeBox.Text.Trim();
+        var responsesEndpoint = CodexOAuthResponsesEndpointBox.Text.Trim();
+        var originator = CodexOAuthOriginatorBox.Text.Trim();
+        var userAgent = CodexOAuthUserAgentBox.Text.Trim();
+        var revision = CodexOAuthRevisionBox.Text.Trim();
+        var profileId = CodexOAuthProfileIdBox.Text.Trim();
+        var useBuiltInDefaults = CodexOAuthUseBuiltInDefaultsBox.IsChecked == true;
         var validationErrors = new List<string>();
 
         if (!useBuiltInDefaults)
@@ -7288,22 +7241,29 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     : revisionNumber.ToString(CultureInfo.InvariantCulture));
             await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.ProtocolProfileId, string.IsNullOrWhiteSpace(profileId) ? "codex-account-v1" : profileId);
 
-            if (clearClientSecretBox.IsChecked == true)
+            if (CodexOAuthClearClientSecretBox.IsChecked == true)
             {
                 await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientSecret, string.Empty);
             }
-            else if (!string.IsNullOrWhiteSpace(clientSecretBox.Password))
+            else if (!string.IsNullOrWhiteSpace(CodexOAuthClientSecretBox.Password))
             {
-                await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientSecret, _secretProtector.Protect(clientSecretBox.Password));
+                await _repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientSecret, _secretProtector.Protect(CodexOAuthClientSecretBox.Password));
             }
 
             await AfterSaveAsync();
             await RefreshCodexOAuthStatusAsync();
+            await ShowMessageAsync("OAuth 配置已保存", "GPT OAuth 高级配置已更新并应用热重载。", null);
         }
         catch (Exception exception)
         {
             await ShowMessageAsync("未能保存 OAuth 配置", "配置未保存；请检查当前 Windows 用户的 DPAPI 状态和本机数据目录。", exception);
         }
+    }
+
+    private async void CodexOAuthResetButton_Click(object sender, RoutedEventArgs e)
+    {
+        await PopulateCodexOAuthSettingsFieldsAsync();
+        await ShowMessageAsync("已还原配置", "已将表单恢复为当前数据库保存的配置内容。", null);
     }
 
     private async Task<CodexOAuthSettingsForm> LoadCodexOAuthSettingsAsync()
@@ -7348,15 +7308,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async Task<string> ReadCodexSettingOrDefaultAsync(string key, string defaultValue)
         => await _repository.GetAppSettingAsync(key).ConfigureAwait(true) ?? defaultValue;
-
-    private static TextBox CreateOAuthTextBox(string header, string? value, string placeholder)
-        => new()
-        {
-            Header = header,
-            Text = value ?? string.Empty,
-            PlaceholderText = placeholder,
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
 
     private static void AddHttpsValidationError(ICollection<string> errors, string value, string label)
     {

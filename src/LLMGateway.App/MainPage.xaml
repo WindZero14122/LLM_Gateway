@@ -1157,11 +1157,46 @@
                                     </StackPanel>
                                 </Border>
 
-                                <Expander Header="GPT OAuth 高级配置（可选）" HorizontalAlignment="Stretch">
-                                    <StackPanel Spacing="8" Margin="0,8,0,0">
+                                <Expander x:Name="CodexOAuthAdvancedExpander" Header="GPT OAuth 高级配置（可选）" HorizontalAlignment="Stretch">
+                                    <StackPanel Spacing="10" Margin="0,8,0,0">
                                         <TextBlock x:Name="CodexOAuthStatusText" Text="OAuth 配置状态读取中…" TextWrapping="Wrap" Opacity="0.85" />
-                                        <TextBlock Text="已内置 OpenAI/Codex 官方 OAuth 登录参数。请在“供应商”页打开 GPT OAuth 卡片并登录；完成后由本机回调自动保存加密凭据，无需手动填写端点、client_id 或 client_secret。高级覆盖仅供协议迁移或测试使用。" Opacity="0.68" TextWrapping="Wrap" />
-                                        <Button Content="高级 OAuth 覆盖" Padding="10,5" Click="EditCodexOAuthConfigurationButton_Click" HorizontalAlignment="Left" />
+                                        <TextBlock Text="已内置 OpenAI/Codex 官方 OAuth 登录参数。正常使用无需修改；以下参数仅供自定义协议端点、迁移或测试使用。留空时继续使用内置值。" Opacity="0.68" TextWrapping="Wrap" />
+
+                                        <CheckBox x:Name="CodexOAuthUseBuiltInDefaultsBox" Content="使用内置 OpenAI/Codex 参数（推荐）" />
+
+                                        <Grid ColumnDefinitions="*,*" ColumnSpacing="10" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="10">
+                                            <!-- Row 0: Auth & Token -->
+                                            <TextBox x:Name="CodexOAuthAuthorizationEndpointBox" Header="Authorization endpoint（HTTPS）" PlaceholderText="https://.../authorize" />
+                                            <TextBox x:Name="CodexOAuthTokenEndpointBox" Grid.Column="1" Header="Token endpoint（HTTPS）" PlaceholderText="https://.../token" />
+
+                                            <!-- Row 1: UserInfo & Device -->
+                                            <TextBox x:Name="CodexOAuthUserInfoEndpointBox" Grid.Row="1" Header="User-info endpoint（HTTPS）" PlaceholderText="https://.../userinfo" />
+                                            <TextBox x:Name="CodexOAuthDeviceAuthorizationEndpointBox" Grid.Row="1" Grid.Column="1" Header="Device authorization endpoint（HTTPS，可选备用）" PlaceholderText="https://.../device" />
+
+                                            <!-- Row 2: ClientId & ClientSecret -->
+                                            <TextBox x:Name="CodexOAuthClientIdBox" Grid.Row="2" Header="client_id" PlaceholderText="供应商签发的 OAuth client_id" />
+                                            <StackPanel Grid.Row="2" Grid.Column="1" Spacing="4">
+                                                <PasswordBox x:Name="CodexOAuthClientSecretBox" Header="client_secret（可选）" PlaceholderText="如供应商要求则输入" />
+                                                <CheckBox x:Name="CodexOAuthClearClientSecretBox" Content="清除已保存的 client_secret" />
+                                            </StackPanel>
+
+                                            <!-- Row 3: Scope & Responses -->
+                                            <TextBox x:Name="CodexOAuthScopeBox" Grid.Row="3" Header="scope" PlaceholderText="openid profile email offline_access" />
+                                            <TextBox x:Name="CodexOAuthResponsesEndpointBox" Grid.Row="3" Grid.Column="1" Header="Codex Responses endpoint（HTTPS）" PlaceholderText="https://.../responses" />
+
+                                            <!-- Row 4: Originator & User-Agent -->
+                                            <TextBox x:Name="CodexOAuthOriginatorBox" Grid.Row="4" Header="originator" PlaceholderText="客户端标识" />
+                                            <TextBox x:Name="CodexOAuthUserAgentBox" Grid.Row="4" Grid.Column="1" Header="User-Agent" PlaceholderText="LLMGateway-Codex/..." />
+
+                                            <!-- Row 5: Protocol revision & Profile id -->
+                                            <TextBox x:Name="CodexOAuthRevisionBox" Grid.Row="5" Header="Protocol revision" PlaceholderText="1" />
+                                            <TextBox x:Name="CodexOAuthProfileIdBox" Grid.Row="5" Grid.Column="1" Header="Protocol profile id" PlaceholderText="codex-account-v1" />
+                                        </Grid>
+
+                                        <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                                            <Button x:Name="CodexOAuthSaveButton" Content="保存高级配置并热重载" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="CodexOAuthSaveButton_Click" />
+                                            <Button x:Name="CodexOAuthResetButton" Grid.Column="1" Content="还原已保存配置" HorizontalAlignment="Stretch" Click="CodexOAuthResetButton_Click" />
+                                        </Grid>
                                     </StackPanel>
                                 </Expander>
                             </StackPanel>

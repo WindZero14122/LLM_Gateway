@@ -2,7 +2,16 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.2**（版本源：Directory.Build.props）
+当前源码版本：**v0.49.3**（版本源：Directory.Build.props）
+
+## 当前交付状态（v0.49.3 自动审核修复与 GPT OAuth 高级配置内嵌）
+
+- 根因：Codex 0.160 的自动审核（guardian）通过 Responses 请求第三方审查模型时，网关的 Chat Completions→Responses 流式适配只在 `delta.content` 为字符串时生成 assistant message；上游已返回文本时下游仍可能拿到空的 `response.completed`，Codex 随即以“completed without an assessment payload”判失败。
+- 修复：适配器识别数组形式 `content` parts、单条 `message` 终帧；结构化输出请求在只有 `reasoning_content`／`reasoning` 时提升为 assistant 文本；既无文本也无工具调用的回合改为显式 `response.failed`。非结构化请求与其他调用方行为不变。
+- UI：GPT OAuth 高级配置从弹窗改为“连接”页内嵌表单，支持内置默认开关、OAuth 端点与凭据、Responses 协议参数同屏编辑、保存热重载与还原；连接页刷新时自动填充当前配置。
+- 验证状态：定向 14/14、相关 20/20 通过；Server Release 与 WinUI Release 编译 0 错误（仅保留既有 WMC1506 警告）；全量 1106/1107（唯一失败为沙箱环境缺失 Loopback HttpListener 权限，与本次改动无关）；无数据库迁移。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.3.exe`（81,751,635 字节，FileVersion 0.49.3.0，SHA-256 `B39633A620BEA4EDF461F6F36DF20ADE0AB28E999D1F88F31A5F30060C74E6AF`）；仅编译、未运行或安装。
+- 未验证项：需要在真实 Codex 会话中触发一次自动审核，确认不再出现 guardian assessment payload 错误；本轮未安装新版本或执行真实上游审查。
 
 ## 当前交付状态（v0.49.2 “连接”页面控件规整与折叠优化）
 
@@ -19,6 +28,7 @@
 - 验证状态：
   - 全量测试 1103/1104 通过（唯一 1 项失败为沙箱环境缺失 Loopback HttpListener 权限）；
   - WinUI Release 构建 0 错误；
+  - 安装器产物：`artifacts/LLMGateway-Setup-0.49.2.exe`（81,734,491 字节，SHA-256 `F554D736E2B3CC9E5C0D41F534A24FBCDED4FA867670F77668028BDEA3982FF7`）；
   - ng/Validate-Project.ps1 校验通过（版本 0.49.2 / 0.49.2.0）；
   - 无数据库结构迁移。
 

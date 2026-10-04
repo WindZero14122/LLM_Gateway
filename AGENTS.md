@@ -3,7 +3,9 @@
 ## v0.49.3 实现记录（2026-10-05）
 
 - 修复 Codex 连接网关后自动审核报错 `guardian review completed without an assessment payload`：Responses→Chat Completions 流式适配补齐数组 `content` parts 与单条 `message` 终帧解析；结构化输出请求在仅收到 `reasoning_content`／`reasoning` 时提升为 assistant 文本，空回合改为显式 `response.failed`。
-- 无数据库迁移；定向 14/14、相关 20/20 通过，Server Release 编译 0 错误，全量 1106/1107（唯一失败为沙箱 Loopback HttpListener 权限）。
+- GPT OAuth 高级配置从弹窗改为“连接”页内嵌表单，支持内置默认开关、OAuth 端点与凭据、Responses 协议参数的同屏编辑、保存热重载与还原；进入连接页时自动填充当前配置。
+- 无数据库迁移；定向 14/14、相关 20/20 通过，Server Release 与 WinUI Release 编译 0 错误，全量 1106/1107（唯一失败为沙箱 Loopback HttpListener 权限）。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.3.exe`（81,751,635 字节，SHA-256 `B39633A620BEA4EDF461F6F36DF20ADE0AB28E999D1F88F31A5F30060C74E6AF`）；仅编译、未运行或安装。
 
 ## v0.49.2 实现记录（2026-10-05）
 

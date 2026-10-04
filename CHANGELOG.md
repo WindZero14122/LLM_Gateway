@@ -2,11 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
-## 0.49.3（自动审核响应载荷修复）
+## 0.49.3（自动审核响应载荷修复与 GPT OAuth 高级配置内嵌）
 
 - 修复 Codex 经网关调用第三方审查模型时出现 `Automatic approval review failed: guardian review completed without an assessment payload`：Responses→Chat Completions 流式适配现在识别数组形式的 `content` parts 与单条 `message` 终帧，避免上游已经返回文本却未生成 assistant message。
 - 对结构化输出请求，若上游只把 JSON 放在 `reasoning_content`／`reasoning` 且没有普通文本，则将其提升为可解析的 assistant 文本；若整个回合既无文本也无工具调用，则返回明确的 `response.failed`，不再以空 `response.completed` 冒充成功。
+- “连接”页 GPT OAuth 高级配置由弹窗改为内嵌表单：内置参数开关、端点与凭据字段、scope、Responses endpoint、originator、User-Agent、协议 revision / profile id 可同屏编辑；提供“保存高级配置并热重载”和“还原已保存配置”，进入连接页时自动填充当前配置。
 - 非结构化请求与其他适配调用方保持原有行为；无数据库迁移。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.3.exe`（81,751,635 字节，SHA-256 `B39633A620BEA4EDF461F6F36DF20ADE0AB28E999D1F88F31A5F30060C74E6AF`）；安装器仅编译、未运行或安装。
 
 ## 0.49.2（“连接”页面控件规整与折叠优化）
 
