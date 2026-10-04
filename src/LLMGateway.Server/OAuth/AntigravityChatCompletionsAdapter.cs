@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -8,6 +9,7 @@ using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Providers.Protocols;
+using Microsoft.Extensions.Logging;
 
 namespace LLMGateway.Server.OAuth;
 
@@ -17,7 +19,9 @@ public sealed record AntigravityChatCompletionResult(
     UsageTokens Tokens,
     long? TimeToFirstMeaningfulOutputMilliseconds,
     string? Body,
-    string? OAuthAccountScopeKey = null);
+    string? OAuthAccountScopeKey = null,
+    AntigravityFailureInfo? Failure = null,
+    int SendAttempts = 1);
 
 public interface IAntigravityChatStreamBridge
 {
@@ -34,17 +38,20 @@ public sealed class AntigravityChatCompletionsAdapter(
     IHttpClientFactory httpClientFactory,
     AntigravityOAuthAccountResolver accountResolver,
     IOAuthTokenCoordinator tokenCoordinator,
-    AntigravityOAuthOptions oauthOptions)
+    AntigravityOAuthOptions oauthOptions,
+    ILogger<AntigravityChatCompletionsAdapter>? logger = null)
 {
     // CPA routes consumer-account inference to daily; cloudcode-pa is used for
     // account/project discovery and is not the default inference endpoint.
     private const string GenerateContentEndpoint = "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent";
     private const string StreamGenerateContentEndpoint = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+    private static readonly TimeSpan MaxTransient429RetryDelay = TimeSpan.FromSeconds(3);
 
     private readonly IHttpClientFactory _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
     private readonly AntigravityOAuthAccountResolver _accountResolver = accountResolver ?? throw new ArgumentNullException(nameof(accountResolver));
     private readonly IOAuthTokenCoordinator _tokenCoordinator = tokenCoordinator ?? throw new ArgumentNullException(nameof(tokenCoordinator));
     private readonly AntigravityOAuthOptions _oauthOptions = oauthOptions ?? throw new ArgumentNullException(nameof(oauthOptions));
+    private readonly ILogger<AntigravityChatCompletionsAdapter>? _logger = logger;
 
     public async Task<AntigravityChatCompletionResult> ExecuteAsync(
         HttpContext context,
@@ -53,7 +60,8 @@ public sealed class AntigravityChatCompletionsAdapter(
         string upstreamModelId,
         bool streaming,
         CancellationToken cancellationToken = default,
-        IAntigravityChatStreamBridge? streamBridge = null)
+        IAntigravityChatStreamBridge? streamBridge = null,
+        bool allowTransient429Retry = true)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(provider);
@@ -75,36 +83,107 @@ public sealed class AntigravityChatCompletionsAdapter(
         // Claude-backed Antigravity models use the SSE endpoint even when the
         // downstream caller asks for a non-streaming Chat/Responses result.
         var claudeModel = upstreamModelId.Contains("claude", StringComparison.OrdinalIgnoreCase);
-        var (response, usedLease) = await SendAsync(provider, lease, projectId, rawJson, upstreamModelId, streaming || claudeModel, cancellationToken).ConfigureAwait(false);
-        using (response)
+        var sendResult = await SendAsync(provider, lease, projectId, rawJson, upstreamModelId, streaming || claudeModel, cancellationToken).ConfigureAwait(false);
+        var sendAttempts = sendResult.Attempts;
+        var failure = (AntigravityFailureInfo?)null;
+        try
         {
-            var accountScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(usedLease.AccountSubjectId);
-        if (!response.IsSuccessStatusCode)
-        {
-            context.Response.StatusCode = (int)response.StatusCode;
-            context.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/json";
-            var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
-            await context.Response.WriteAsync(errorBody, cancellationToken).ConfigureAwait(false);
-                return new AntigravityChatCompletionResult((int)response.StatusCode, false, UsageTokens.Unknown, null, errorBody, accountScopeKey);
-        }
+            if (IsRateLimited(sendResult.Response))
+            {
+                var firstErrorBody = await UpstreamResponseReader.ReadUtf8StringAsync(sendResult.Response.Content, cancellationToken).ConfigureAwait(false);
+                failure = AntigravityUpstreamErrorParser.Parse(sendResult.Response, firstErrorBody);
+                if (allowTransient429Retry &&
+                    failure.IsRetryableRateLimit &&
+                    failure.RetryAfter is { } retryAfter &&
+                    retryAfter > TimeSpan.Zero &&
+                    retryAfter <= MaxTransient429RetryDelay)
+                {
+                    LogRateLimitDecision(context, provider, upstreamModelId, failure, sendAttempts, willRetry: true);
+                    sendResult.Response.Dispose();
+                    await Task.Delay(retryAfter, cancellationToken).ConfigureAwait(false);
+                    sendResult = await SendAsync(provider, sendResult.Lease, projectId, rawJson, upstreamModelId,
+                        streaming || claudeModel, cancellationToken, allowUnauthorizedRetry: false).ConfigureAwait(false);
+                    sendAttempts += sendResult.Attempts;
+                    failure = null;
+                }
+                else
+                {
+                    LogRateLimitDecision(context, provider, upstreamModelId, failure, sendAttempts, willRetry: false);
+                    var errorBody = await WriteRateLimitErrorAsync(context, failure, cancellationToken).ConfigureAwait(false);
+                    return new AntigravityChatCompletionResult(
+                        StatusCodes.Status429TooManyRequests,
+                        false,
+                        UsageTokens.Unknown,
+                        null,
+                        errorBody,
+                        null,
+                        failure,
+                        sendAttempts);
+                }
+            }
 
+            var accountScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(sendResult.Lease.AccountSubjectId);
+            if (!sendResult.Response.IsSuccessStatusCode)
+            {
+                var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(sendResult.Response.Content, cancellationToken).ConfigureAwait(false);
+                if (IsRateLimited(sendResult.Response))
+                {
+                    failure = AntigravityUpstreamErrorParser.Parse(sendResult.Response, errorBody);
+                    LogRateLimitDecision(context, provider, upstreamModelId, failure, sendAttempts, willRetry: false);
+                    var safeBody = await WriteRateLimitErrorAsync(context, failure, cancellationToken).ConfigureAwait(false);
+                    return new AntigravityChatCompletionResult(
+                        StatusCodes.Status429TooManyRequests,
+                        false,
+                        UsageTokens.Unknown,
+                        null,
+                        safeBody,
+                        accountScopeKey,
+                        failure,
+                        sendAttempts);
+                }
+
+                context.Response.StatusCode = (int)sendResult.Response.StatusCode;
+                context.Response.ContentType = sendResult.Response.Content.Headers.ContentType?.ToString() ?? "application/json";
+                await context.Response.WriteAsync(errorBody, cancellationToken).ConfigureAwait(false);
+                return new AntigravityChatCompletionResult(
+                    (int)sendResult.Response.StatusCode,
+                    false,
+                    UsageTokens.Unknown,
+                    null,
+                    errorBody,
+                    accountScopeKey,
+                    null,
+                    sendAttempts);
+            }
+
+            var response = sendResult.Response;
             var result = streaming
-            ? await ForwardStreamingAsync(context, response, upstreamModelId, cancellationToken, streamBridge).ConfigureAwait(false)
-            : claudeModel
-                ? await ForwardClaudeNonStreamingAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false)
-                : await ForwardJsonAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false);
-            return result with { OAuthAccountScopeKey = accountScopeKey };
+                ? await ForwardStreamingAsync(context, response, upstreamModelId, cancellationToken, streamBridge).ConfigureAwait(false)
+                : claudeModel
+                    ? await ForwardClaudeNonStreamingAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false)
+                    : await ForwardJsonAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false);
+            return result with
+            {
+                OAuthAccountScopeKey = accountScopeKey,
+                Failure = null,
+                SendAttempts = sendAttempts
+            };
+        }
+        finally
+        {
+            sendResult.Response.Dispose();
         }
     }
 
-    private async Task<(HttpResponseMessage Response, OAuthAccessTokenLease Lease)> SendAsync(
+    private async Task<(HttpResponseMessage Response, OAuthAccessTokenLease Lease, int Attempts)> SendAsync(
         Provider provider,
         OAuthAccessTokenLease lease,
         string projectId,
         string rawJson,
         string upstreamModelId,
         bool streaming,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowUnauthorizedRetry = true)
     {
         var client = _httpClientFactory.CreateClient("AntigravityApi");
         for (var attempt = 0; attempt < 2; attempt++)
@@ -125,9 +204,9 @@ public sealed class AntigravityChatCompletionsAdapter(
             request.Headers.Accept.ParseAdd(streaming ? "text/event-stream" : "application/json");
 
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            if (response.StatusCode != HttpStatusCode.Unauthorized || attempt != 0)
+            if (response.StatusCode != HttpStatusCode.Unauthorized || !allowUnauthorizedRetry || attempt != 0)
             {
-                return (response, lease);
+                return (response, lease, attempt + 1);
             }
 
             response.Dispose();
@@ -152,6 +231,64 @@ public sealed class AntigravityChatCompletionsAdapter(
         }
 
         throw new InvalidOperationException("The Antigravity request retry loop ended unexpectedly.");
+    }
+
+    private static bool IsRateLimited(HttpResponseMessage response)
+        => response.StatusCode == HttpStatusCode.TooManyRequests;
+
+    private static async Task<string> WriteRateLimitErrorAsync(
+        HttpContext context,
+        AntigravityFailureInfo failure,
+        CancellationToken cancellationToken)
+    {
+        context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.Response.ContentType = "application/json";
+        if (failure.RetryAfter is { } retryAfter)
+        {
+            var seconds = (long)Math.Ceiling(retryAfter.TotalSeconds);
+            if (seconds > 0 && seconds <= (long)TimeSpan.FromDays(1).TotalSeconds)
+            {
+                context.Response.Headers["Retry-After"] = seconds.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+
+        var body = CreateRateLimitErrorBody(failure);
+        await context.Response.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+        return body;
+    }
+
+    private static string CreateRateLimitErrorBody(AntigravityFailureInfo failure)
+    {
+        var (message, code) = failure.Kind switch
+        {
+            AntigravityFailureKind.QuotaExhausted =>
+                ("Antigravity quota is exhausted for this OAuth account. Retry later or check the account quota.", "antigravity_quota_exhausted"),
+            AntigravityFailureKind.CapacityExhausted =>
+                ("Antigravity is temporarily at capacity for this model. Retry later.", "antigravity_capacity_exhausted"),
+            _ =>
+                ("Antigravity is rate limiting this OAuth account. Retry after the upstream-requested delay.", "antigravity_rate_limited")
+        };
+        return JsonSerializer.Serialize(OpenAiApiErrorResponse.Create(message, code, "rate_limit_error"));
+    }
+
+    private void LogRateLimitDecision(
+        HttpContext context,
+        Provider provider,
+        string upstreamModelId,
+        AntigravityFailureInfo failure,
+        int sendAttempt,
+        bool willRetry)
+    {
+        _logger?.LogInformation(
+            "Antigravity rate-limit response provider={ProviderId} model={ModelId} request={RequestId} kind={FailureKind} upstreamStatus={UpstreamStatus} retryAfterSeconds={RetryAfterSeconds} sendAttempt={SendAttempt} action={Action}",
+            provider.Id,
+            upstreamModelId,
+            context.TraceIdentifier,
+            failure.Kind,
+            failure.UpstreamStatus ?? "UNKNOWN",
+            failure.RetryAfter?.TotalSeconds,
+            sendAttempt,
+            willRetry ? "retry" : "return");
     }
 
     private static async Task<AntigravityChatCompletionResult> ForwardJsonAsync(

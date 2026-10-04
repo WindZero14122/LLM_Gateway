@@ -241,7 +241,8 @@ public sealed class AntigravityOAuthModelTestService(
         var context = new DefaultHttpContext();
         context.RequestAborted = timeout?.Token ?? cancellationToken;
         context.Response.Body = new MemoryStream();
-        return await _adapter.ExecuteAsync(context, provider, rawJson, model.UpstreamModelId, streaming, context.RequestAborted)
+        return await _adapter.ExecuteAsync(context, provider, rawJson, model.UpstreamModelId, streaming,
+                context.RequestAborted, allowTransient429Retry: false)
             .ConfigureAwait(false);
     }
 
@@ -258,8 +259,10 @@ public sealed class AntigravityOAuthModelTestService(
 
     private static string DescribeUpstreamFailure(string prefix, AntigravityChatCompletionResult response)
     {
-        var status = string.Empty;
-        if (!string.IsNullOrWhiteSpace(response.Body))
+        var status = response.Failure?.UpstreamStatus is { Length: > 0 } safeStatus
+            ? $" · {safeStatus}"
+            : string.Empty;
+        if (status.Length == 0 && !string.IsNullOrWhiteSpace(response.Body))
         {
             try
             {

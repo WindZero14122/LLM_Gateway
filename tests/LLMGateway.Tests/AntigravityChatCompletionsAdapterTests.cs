@@ -220,6 +220,140 @@ public sealed class AntigravityChatCompletionsAdapterTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_RetriesOnceAfterShortRateLimitThenSucceeds()
+    {
+        var coordinator = new FakeTokenCoordinator();
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return calls == 1
+                ? new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent(
+                        """{"error":{"status":"RESOURCE_EXHAUSTED","message":"private upstream message","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0.050s"}]}}""",
+                        Encoding.UTF8,
+                        "application/json")
+                }
+                : JsonResponse("""{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""");
+        });
+        var context = CreateContext();
+
+        var result = await CreateAdapter(handler, coordinator).ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "m",
+            streaming: false);
+
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal(2, calls);
+        Assert.Equal(2, result.SendAttempts);
+        Assert.Null(result.Failure);
+        Assert.Equal(0, coordinator.InvalidationCount);
+        Assert.Contains("ok", await ReadResponseAsync(context));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LongRateLimitReturnsSafeErrorAndRetryAfter()
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    """{"error":{"status":"RESOURCE_EXHAUSTED","message":"private upstream message","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"10s"}]}}""",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+        var context = CreateContext();
+
+        var result = await CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "m",
+            streaming: false);
+
+        var body = await ReadResponseAsync(context);
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal(429, result.StatusCode);
+        Assert.Equal(1, calls);
+        Assert.Equal(1, result.SendAttempts);
+        Assert.Equal(AntigravityFailureKind.RateLimited, result.Failure!.Kind);
+        Assert.Equal("10", context.Response.Headers["Retry-After"].ToString());
+        Assert.Contains("antigravity_rate_limited", body);
+        Assert.DoesNotContain("private upstream message", body);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ExplicitQuotaExhaustionIsNotRetried()
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    """{"error":{"status":"RESOURCE_EXHAUSTED","message":"private upstream message","details":[{"@type":"type.googleapis.com/google.rpc.QuotaExhausted"},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0.050s"}]}}""",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+        var context = CreateContext();
+
+        var result = await CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "m",
+            streaming: false);
+
+        var body = await ReadResponseAsync(context);
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal(429, result.StatusCode);
+        Assert.Equal(1, calls);
+        Assert.Equal(AntigravityFailureKind.QuotaExhausted, result.Failure!.Kind);
+        Assert.Contains("antigravity_quota_exhausted", body);
+        Assert.DoesNotContain("private upstream message", body);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_TransientRateLimitRetryCanBeDisabled()
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    """{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0.050s"}]}}""",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+        var context = CreateContext();
+
+        var result = await CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "m",
+            streaming: false,
+            allowTransient429Retry: false);
+
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal(429, result.StatusCode);
+        Assert.Equal(1, calls);
+        Assert.Equal(1, result.SendAttempts);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_ConvertsAntigravitySseIntoOpenAiChunks()
     {
         var handler = new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK)
@@ -327,6 +461,34 @@ public sealed class AntigravityChatCompletionsAdapterTests
     }
 
     [Fact]
+    public async Task ModelTestService_DoesNotRetryShortRateLimit()
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    """{"error":{"status":"RESOURCE_EXHAUSTED","message":"private account detail","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0.050s"}]}}""",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+        var provider = CreateProvider();
+        var service = new AntigravityOAuthModelTestService(
+            CreateAdapter(handler, new FakeTokenCoordinator()), new LLMGateway.Server.Testing.TestConcurrencyGate());
+
+        var results = await service.RunAsync(provider, new ProviderModel("model", provider.Id, "claude-sonnet-4-6"),
+            [TestCapabilityKeys.Text]);
+
+        Assert.Equal(TestStatus.Inconclusive, results[TestCapabilityKeys.Text].Status);
+        Assert.Equal(1, calls);
+        Assert.Contains("HTTP 429 · RESOURCE_EXHAUSTED", results[TestCapabilityKeys.Text].Detail);
+        Assert.DoesNotContain("private account detail", results[TestCapabilityKeys.Text].Detail);
+    }
+
+    [Fact]
     public async Task ResponsesAdapter_ConvertsClaudeNonStreamingSseToResponsesJson()
     {
         var handler = new Handler(request =>
@@ -383,6 +545,46 @@ public sealed class AntigravityChatCompletionsAdapterTests
         Assert.Contains("response.completed", body);
         Assert.Contains("hello", body);
         Assert.Equal(2, result.Tokens.InputTokens);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResponsesAdapter_RateLimitReturnsSafeJsonWithoutStartingSse(bool streaming)
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    """{"error":{"status":"RESOURCE_EXHAUSTED","message":"private account detail"}}""",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+        var adapter = new AntigravityResponsesAdapter(CreateAdapter(handler, new FakeTokenCoordinator()));
+        var context = CreateContext();
+        var requestJson = streaming
+            ? """{"model":"public-model","input":"hi","stream":true}"""
+            : """{"model":"public-model","input":"hi","stream":false}""";
+
+        var result = await adapter.ExecuteAsync(
+            context,
+            CreateProvider(),
+            requestJson,
+            "public-model",
+            "gemini-3-pro",
+            streaming);
+
+        var body = await ReadResponseAsync(context);
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal(429, result.StatusCode);
+        Assert.Equal(1, calls);
+        Assert.Equal("application/json", context.Response.ContentType);
+        Assert.Contains("antigravity_rate_limited", body);
+        Assert.DoesNotContain("private account detail", body);
     }
 
     private static AntigravityChatCompletionsAdapter CreateAdapter(Handler handler, FakeTokenCoordinator coordinator)

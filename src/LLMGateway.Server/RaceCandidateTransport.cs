@@ -98,6 +98,10 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
                 context.Response.ContentType ?? "application/json", out var mediaType)
                 ? mediaType
                 : new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            if (context.Response.Headers.TryGetValue("Retry-After", out var retryAfter))
+            {
+                responseMessage.Headers.TryAddWithoutValidation("Retry-After", retryAfter.ToArray());
+            }
             return new RaceCandidateResponse(new UpstreamResponse(responseMessage), producer, lifetime, pipe.Reader, context);
         }
         catch

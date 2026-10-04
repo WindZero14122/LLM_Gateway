@@ -229,6 +229,40 @@ public sealed class RaceCandidateTransportTests
     }
 
     [Fact]
+    public async Task Antigravity_candidate_429_does_not_retry_and_preserves_retry_after()
+    {
+        var calls = 0;
+        var fixture = new AntigravityCandidateFixture(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    """{"error":{"status":"RESOURCE_EXHAUSTED","message":"private upstream message","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2s"}]}}""",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+
+        await using var response = await fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            ChatRequest(),
+            new HeaderDictionary(),
+            "antigravity-rate-limit-request",
+            CancellationToken.None);
+
+        var body = await response.Response.Content.ReadAsStringAsync();
+        Assert.Equal((int)HttpStatusCode.TooManyRequests, response.Response.StatusCode);
+        Assert.Equal(1, calls);
+        Assert.Equal(TimeSpan.FromSeconds(2), response.Response.Message.Headers.RetryAfter?.Delta);
+        Assert.Contains("antigravity_rate_limited", body);
+        Assert.DoesNotContain("private upstream message", body);
+        Assert.Equal(LogicalRequestStatus.Failed, response.Usage!.FinalStatus);
+        Assert.Equal((int)HttpStatusCode.TooManyRequests, response.Usage.FinalStatusCode);
+    }
+
+    [Fact]
     public async Task Nonstreaming_pool_uses_first_token_for_winner_then_collects_text_and_tool_calls_past_one_second()
     {
         var fastModel = CandidateModel("fast-model", "fast-provider");
@@ -814,6 +848,101 @@ public sealed class RaceCandidateTransportTests
 
         public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
+    }
+
+    private sealed class AntigravityCandidateFixture
+    {
+        public AntigravityCandidateFixture(Func<HttpRequestMessage, HttpResponseMessage> handler)
+        {
+            var provider = new Provider("antigravity-provider", "Antigravity OAuth", string.Empty, ProviderKind.AntigravityOAuth);
+            Model = new ProviderModel("antigravity-model", provider.Id, "gemini-3-pro",
+                CapabilityProfile.FromSupported(Capability.ToolCalling));
+            var catalog = new GatewayCatalog();
+            catalog.ReplaceAll([provider], [Model], []);
+            var ledger = new InMemoryUsageLedger();
+            var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
+            SetField(runtime, "_sync", new object());
+            SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+            var race = new RaceExecutionService(catalog, new TestCredentialResolver(), new FakeUpstreamClient(),
+                new MeaningfulOutputDetector(), new TestAuditSink(), ledger, new TestConcurrencyGate(), runtime);
+            var codex = new CodexChatCompletionsAdapter(
+                new ThrowingCodexExecutor(),
+                (CodexAccountResolver)RuntimeHelpers.GetUninitializedObject(typeof(CodexAccountResolver)));
+            var account = new OAuthAccount(provider.Id, provider.Id, OAuthProviderKind.Antigravity,
+                "Antigravity", "user@example.test", "subject", true, OAuthAccountState.Ready,
+                DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}");
+            var tokenCoordinator = new AntigravityTokenCoordinator();
+            var resolver = new AntigravityOAuthAccountResolver(new FixedAntigravityCredentialRepository(account), tokenCoordinator);
+            var httpClient = new HttpClient(new StubHttpMessageHandler(handler), disposeHandler: false);
+            var antigravity = new AntigravityChatCompletionsAdapter(
+                new StubHttpClientFactory(httpClient), resolver, tokenCoordinator, AntigravityOAuthOptions.CreateDefault());
+            var proxy = new ChatCompletionProxy(
+                catalog,
+                new FixedModelRouter(catalog),
+                new FakeUpstreamClient(),
+                new TestCredentialResolver(),
+                new TestAuditSink(),
+                new MeaningfulOutputDetector(),
+                ledger,
+                race,
+                runtime,
+                new DeepSeekReasoningCache(),
+                codex,
+                new ChatCompletionsResponsesAdapter(new FakeUpstreamClient()),
+                antigravity);
+            var services = new ServiceCollection()
+                .AddLogging()
+                .AddSingleton(proxy)
+                .BuildServiceProvider();
+            Transport = new RaceCandidateTransport(services);
+        }
+
+        public ProviderModel Model { get; }
+        public RaceCandidateTransport Transport { get; }
+    }
+
+    private sealed class FixedAntigravityCredentialRepository(OAuthAccount account) : IOAuthCredentialRepository
+    {
+        public Task<OAuthAccount?> FindAccountAsync(string accountId, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthAccount?>(string.Equals(accountId, account.Id, StringComparison.Ordinal) ? account : null);
+
+        public Task<OAuthCredential?> GetCredentialAsync(string accountId, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthCredential?>(null);
+
+        public Task SaveAsync(OAuthAccount value, OAuthCredential credential, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task UpdateAccountStateAsync(string accountId, OAuthAccountState state, string? errorCode = null,
+            DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task DeleteAsync(string accountId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
+    private sealed class AntigravityTokenCoordinator : IOAuthTokenCoordinator
+    {
+        public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
+            => Task.FromResult(new OAuthAccessTokenLease(accountId, "access-token", DateTimeOffset.UtcNow.AddHours(1),
+                Metadata: new Dictionary<string, string> { ["projectId"] = "gateway-project" },
+                AccountSubjectId: "subject"));
+
+        public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(handler(request));
+    }
+
+    private sealed class StubHttpClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
     }
 
     private static void SetField(object target, string name, object value)
