@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Server;
+using LLMGateway.Server.Compatibility;
 using LLMGateway.Server.OAuth;
 using Microsoft.AspNetCore.Http;
 
@@ -13,6 +14,93 @@ namespace LLMGateway.Tests;
 
 public sealed class AntigravityChatCompletionsAdapterTests
 {
+    [Fact]
+    public async Task ExecuteAsync_Replaces_verified_codex_template_before_cloud_code_envelope()
+    {
+        const string fullTemplate = "FULL TEMPLATE\nLINE TWO";
+        const string compactTemplate = "COMPACT INSTRUCTIONS\n";
+        string? sentBody = null;
+        var handler = new Handler(request =>
+        {
+            sentBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return JsonResponse("""
+                {"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+                """);
+        });
+        var fingerprint = new CodexInstructionTemplateFingerprint(
+            "test-template",
+            fullTemplate.Length,
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(fullTemplate))));
+        var normalizer = new AntigravityCodexInstructionNormalizer([fingerprint], compactTemplate);
+        var adapter = CreateAdapter(handler, new FakeTokenCoordinator(), normalizer);
+
+        var result = await adapter.ExecuteAsync(
+            CreateContext(),
+            CreateProvider(),
+            """{"model":"public-model","stream":false,"messages":[{"role":"system","content":"FULL TEMPLATE\nLINE TWO\nProject rules"},{"role":"user","content":"hi"}]}""",
+            "gemini-3-pro",
+            streaming: false);
+
+        Assert.True(result.IsSuccessStatusCode);
+        using var upstream = JsonDocument.Parse(sentBody!);
+        var systemInstruction = upstream.RootElement.GetProperty("request").GetProperty("systemInstruction");
+        Assert.Equal(compactTemplate + "\nProject rules", systemInstruction.GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal("hi", upstream.RootElement.GetProperty("request").GetProperty("contents")[0].GetProperty("parts")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_Uses_portable_history_and_does_not_inherit_first_party_instructions()
+    {
+        const string fullTemplate = "FULL TEMPLATE\nLINE TWO";
+        const string compactTemplate = "COMPACT INSTRUCTIONS\n";
+        string? sentBody = null;
+        var handler = new Handler(request =>
+        {
+            sentBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return JsonResponse("""
+                {"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+                """);
+        });
+        var fingerprint = new CodexInstructionTemplateFingerprint(
+            "test-template",
+            fullTemplate.Length,
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(fullTemplate))));
+        var normalizer = new AntigravityCodexInstructionNormalizer([fingerprint], compactTemplate);
+        var adapter = CreateAdapter(handler, new FakeTokenCoordinator(), normalizer);
+        var store = new ResponsesConversationReplayStore();
+
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"gpt","instructions":"FULL TEMPLATE\nLINE TWO\nOLD RULES","input":"first question"}""",
+            """{"id":"resp-first","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first answer"}]}]}""",
+            streaming: false,
+            "codex/gpt",
+            "Bearer local-key"));
+
+        var prepared = store.PreparePortableRequest(
+            """{"model":"antigravity","previous_response_id":"resp-first","instructions":"FULL TEMPLATE\nLINE TWO\nCURRENT RULES","input":"second question"}""",
+            "antigravity/route",
+            "Bearer local-key",
+            includeNativeToolReasoning: false);
+        var responsesAdapter = new AntigravityResponsesAdapter(adapter);
+
+        var result = await responsesAdapter.ExecuteAsync(
+            CreateContext(),
+            CreateProvider(),
+            prepared.UpstreamRequestJson,
+            "public-model",
+            "gemini-3-pro",
+            streaming: false);
+
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.DoesNotContain("OLD RULES", sentBody!, StringComparison.Ordinal);
+        using var upstream = JsonDocument.Parse(sentBody!);
+        var request = upstream.RootElement.GetProperty("request");
+        Assert.Equal(compactTemplate + "\nCURRENT RULES", request.GetProperty("systemInstruction").GetProperty("parts")[0].GetProperty("text").GetString());
+        var contents = request.GetProperty("contents");
+        Assert.Contains(contents.EnumerateArray(), item => item.GetProperty("parts")[0].GetProperty("text").GetString() == "first question");
+        Assert.Contains(contents.EnumerateArray(), item => item.GetProperty("parts")[0].GetProperty("text").GetString() == "second question");
+    }
+
     [Fact]
     public async Task ExecuteAsync_SendsCloudCodeEnvelopeAndConvertsJsonResponse()
     {
@@ -685,7 +773,10 @@ public sealed class AntigravityChatCompletionsAdapterTests
         Assert.DoesNotContain("private account detail", body);
     }
 
-    private static AntigravityChatCompletionsAdapter CreateAdapter(Handler handler, FakeTokenCoordinator coordinator)
+    private static AntigravityChatCompletionsAdapter CreateAdapter(
+        Handler handler,
+        FakeTokenCoordinator coordinator,
+        AntigravityCodexInstructionNormalizer? instructionNormalizer = null)
     {
         var account = new OAuthAccount("provider", "provider", OAuthProviderKind.Antigravity,
             "Antigravity", "user@example.test", "subject", true, OAuthAccountState.Ready,
@@ -693,7 +784,12 @@ public sealed class AntigravityChatCompletionsAdapterTests
         var credentials = new FakeCredentialRepository(account);
         var resolver = new AntigravityOAuthAccountResolver(credentials, coordinator);
         var client = new HttpClient(handler, disposeHandler: false);
-        return new AntigravityChatCompletionsAdapter(new FakeHttpClientFactory(client), resolver, coordinator, AntigravityOAuthOptions.CreateDefault());
+        return new AntigravityChatCompletionsAdapter(
+            new FakeHttpClientFactory(client),
+            resolver,
+            coordinator,
+            AntigravityOAuthOptions.CreateDefault(),
+            instructionNormalizer: instructionNormalizer);
     }
 
     private static Provider CreateProvider()

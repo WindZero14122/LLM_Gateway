@@ -153,7 +153,8 @@ public sealed class CommandCodeResponsesEndpointTests
             Assert.Equal("command result", functionOutput.GetProperty("output").GetString());
             var inputItems = input.EnumerateArray().ToArray();
             var systemMessageCount = inputItems.Count(IsSystemMessage);
-            Assert.Equal(3, systemMessageCount);
+            Assert.Equal(2, systemMessageCount);
+            Assert.DoesNotContain("first round system guidance", handler.RequestBodies[1], StringComparison.Ordinal);
             Assert.All(inputItems.Take(systemMessageCount), item => Assert.True(IsSystemMessage(item)));
             Assert.DoesNotContain(inputItems.Skip(systemMessageCount), IsSystemMessage);
             var functionCallIndex = Array.IndexOf(inputItems, functionCall);

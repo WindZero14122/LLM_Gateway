@@ -1,5 +1,10 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.45.4实现记录（2026-10-04）
+
+- 顶层 Responses `instructions` 不再进入跨模型语义快照；切模时只应用当前请求指令，显式 `input` system/developer 历史继续回放。Antigravity 发送前对已验证的 Codex 基础模板做长度和 SHA-256 前缀匹配，再替换为紧凑工程指令，未知内容和追加规则保持原样。
+- 无数据库迁移；未改供应商地址、429 分类、其他协议或竞争策略。验证与发布状态见 `HANDOFF.md`。
+
 ## v0.45.3实现记录（2026-10-04）
 
 - Codex 模型目录对 Antigravity 直接路由和全 Antigravity 竞争池返回紧凑工程指令；合并器仅在网关提供非空 `base_instructions` 时，用它覆盖路由模型继承的 `model_messages.instructions_template`，其他模型保留原模板。

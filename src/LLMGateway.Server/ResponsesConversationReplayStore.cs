@@ -159,24 +159,30 @@ public sealed class ResponsesConversationReplayStore
             }
         }
 
-        AppendRequestSemanticInput(root, expandedInput);
+        var historyItemCount = expandedInput.Count;
+        AppendConversationInput(root, expandedInput);
         _ = ResponsesInputPortability.NormalizeInput(
             expandedInput,
             preserveNativeCompaction: false,
             stripNativeReasoning: true);
-        var pendingToolCalls = ReadFunctionCallOutputIds(expandedInput);
         var portableRequest = JsonNode.Parse(normalizedJson)!.AsObject();
         portableRequest.Remove("previous_response_id");
         portableRequest.Remove("instructions");
         portableRequest["input"] = expandedInput;
         var portableJson = portableRequest.ToJsonString();
-        if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
-        {
-            return new PreparedResponsesContext(portableJson, portableJson);
-        }
 
+        // Instructions are request-scoped. Keep them out of the portable snapshot
+        // and add them back only to this request's upstream copy.
         var upstreamRequest = JsonNode.Parse(portableJson)!.AsObject();
         var upstreamInput = upstreamRequest["input"]!.AsArray();
+        var currentInstructionItems = ReadCurrentInstructionItems(root);
+        InsertInstructionItems(upstreamInput, currentInstructionItems, historyItemCount);
+        var pendingToolCalls = ReadFunctionCallOutputIds(upstreamInput);
+        if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
+        {
+            return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString());
+        }
+
         var rawReasoningAnchors = ReadReasoningAnchors(rawRoot);
         var restoredAttachments = new HashSet<NativeReasoningAttachment>(ReferenceEqualityComparer.Instance);
         foreach (var callId in pendingToolCalls)
@@ -279,7 +285,7 @@ public sealed class ResponsesConversationReplayStore
             }
             else
             {
-                AppendRequestSemanticInput(requestRoot, semanticItems);
+                AppendConversationInput(requestRoot, semanticItems);
                 AppendResponseSemanticOutput(response.Value, semanticItems);
             }
             var serialized = JsonSerializer.Serialize(new
@@ -355,6 +361,15 @@ public sealed class ResponsesConversationReplayStore
 
     private static void AppendRequestSemanticInput(JsonElement root, JsonArray target)
     {
+        // Legacy cross-route replay still sends the current request's
+        // instructions, but storage must use AppendConversationInput so they do
+        // not become inherited history on the next turn.
+        AppendCurrentInstructions(root, target);
+        AppendConversationInput(root, target);
+    }
+
+    private static void AppendCurrentInstructions(JsonElement root, JsonArray target)
+    {
         if (root.TryGetProperty("instructions", out var instructions) && instructions.ValueKind == JsonValueKind.String &&
             !string.IsNullOrWhiteSpace(instructions.GetString()))
         {
@@ -378,7 +393,10 @@ public sealed class ResponsesConversationReplayStore
                 target.Add(JsonNode.Parse(instruction.GetRawText()));
             }
         }
+    }
 
+    private static void AppendConversationInput(JsonElement root, JsonArray target)
+    {
         if (!root.TryGetProperty("input", out var input))
         {
             return;
@@ -427,6 +445,24 @@ public sealed class ResponsesConversationReplayStore
             }
 
             target.Add(JsonNode.Parse(item.GetRawText()));
+        }
+    }
+
+    private static JsonArray ReadCurrentInstructionItems(JsonElement root)
+    {
+        var items = new JsonArray();
+        AppendCurrentInstructions(root, items);
+        return items;
+    }
+
+    private static void InsertInstructionItems(JsonArray input, JsonArray instructionItems, int index)
+    {
+        foreach (var instruction in instructionItems)
+        {
+            input.Insert(index++, instruction?.DeepClone() ?? throw new ProtocolAdapterException(
+                "unsupported_conversation_replay",
+                "A Responses instruction item cannot be safely replayed across upstreams.",
+                "instructions"));
         }
     }
 

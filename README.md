@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.45.3**。Antigravity 的 Codex 路由改用紧凑工程指令，避免继承完整 Codex 指令模板后触发上游 `antigravity_rate_limited`；Codex 目录合并器只在网关提供非空兼容指令时覆盖 `model_messages.instructions_template`，其他模型保持原行为。原有 `thoughtSignature` 回放、429 分类、跨模型上下文、工具 Schema 和额度卡片行为保持不变。
+当前源码版本：**0.45.4**。Antigravity 的 Codex 路由继续使用紧凑工程指令；跨模型会话不再把请求级顶层 `instructions` 写入可移植历史，并在实际发送到 Antigravity 前只对已校验的完整 Codex 基础模板做前缀替换。目录、追加规则、显式 system/developer 历史、`thoughtSignature`、429 分类、工具 Schema 和额度卡片行为保持不变。
 
 ## 核心原则
 

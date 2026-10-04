@@ -2,7 +2,20 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.45.3**（版本源：`Directory.Build.props`；本轮未安装或部署）
+当前源码版本：**v0.45.4**（版本源：`Directory.Build.props`；本轮未安装或部署）
+
+## 当前交付状态（v0.45.4 源码主线）
+
+- 修正跨模型 Responses 回放：顶层 `instructions` 仅用于当前请求，不再写入可移植历史；显式 `input` 中的 system/developer 消息仍保留。第一方首轮切换到 Antigravity 时不会回放旧完整模板，也不会逐轮累积。
+- Antigravity 发送前新增模板指纹兼容层：仅对已校验的完整 Codex 基础模板前缀做长度与 SHA-256 匹配并替换为紧凑工程指令，保留追加规则；未知模板、用户消息、工具参数和签名扩展不动。非 Antigravity 候选不受影响。
+- 定向测试覆盖回放生命周期、模板前缀/CRLF/重复/幂等、显式历史、实际发送和非 Antigravity 隔离；Debug 与 Release 全量测试均为 **1040/1040**（需允许 OAuth 回环监听）。无数据库迁移，不改供应商地址、429 分类、其他协议或竞争策略。
+- 真实 Antigravity 同会话切换与工具回合仍需安装后验收；本轮自动化测试不等于真实上游验收。
+
+## 产物记录（v0.45.4）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.45.4.exe`，FileVersion `0.45.4.0`，77.8 MiB，SHA-256 `B6DB7BF26D9EBAAB1FB82F1184A6D075E5CE710A88067C88F9707CD90C075E36`。
+- Release 解决方案构建 0 错误，保留既有 `MainPage.xaml` WMC1506 1 条及测试 `CodexCompactionTests` CS8602 3 条警告；自包含 win-x64 发布、XBF/PRI、版本门禁和安装器编译通过。
+- 安装器仅编译、未运行、未安装或替换正在运行的实例；真实 Codex/Antigravity 同会话切换与工具回合尚未由本轮证据验收。
 
 ## 当前交付状态（v0.45.3 源码主线）
 

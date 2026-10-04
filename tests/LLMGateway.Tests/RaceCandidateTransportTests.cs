@@ -76,6 +76,28 @@ public sealed class RaceCandidateTransportTests
     }
 
     [Fact]
+    public async Task Non_antigravity_candidate_keeps_the_original_codex_template()
+    {
+        var fixture = new Fixture(UpstreamProtocol.ChatCompletions);
+        const string template = "FULL TEMPLATE\nLINE TWO";
+        var encodedTemplate = template.Replace("\n", "\\n", StringComparison.Ordinal);
+        var request = $$"""{"model":"pool-public-id","stream":false,"messages":[{"role":"system","content":"{{encodedTemplate}}"},{"role":"user","content":"hello"}]}""";
+
+        await using var response = await fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            request,
+            new HeaderDictionary(),
+            "non-antigravity-template-request",
+            CancellationToken.None);
+
+        var sent = Assert.Single(fixture.Upstream.Requests);
+        using var document = JsonDocument.Parse(sent.RawJson);
+        Assert.Equal(template, document.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+        Assert.DoesNotContain("COMPACT INSTRUCTIONS", sent.RawJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Streaming_candidate_returns_after_first_frame_and_cancels_producer_on_dispose()
     {
         var fixture = new Fixture(UpstreamProtocol.ChatCompletions);

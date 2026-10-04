@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.45.4（跨模型会话指令生命周期与 Antigravity 发送边界）
+
+- 修正 Responses 回放存储：顶层字符串或数组 `instructions` 只属于当前请求，不再写入可移植会话历史；`input` 中显式提供的 system/developer 消息继续按普通会话内容保留。
+- 第一方首轮切换到 Antigravity 时，当前请求指令仍会发送，但上一轮完整 Codex 模板不会被回放；连续切模不会逐轮累积模板。
+- Antigravity 发送前新增基于已校验长度和 SHA-256 指纹的完整 Codex 基础模板替换，仅处理 system/developer 文本开头可验证的模板前缀，保留追加的项目/权限指令；未知模板、用户消息、工具内容和签名不修改。
+- 新增回放生命周期、模板指纹、CRLF、重复模板、幂等、显式历史保留、适配器发送和非 Antigravity 隔离回归；无数据库迁移。
+- 验证与发布状态见 `HANDOFF.md`。
+
 ## 0.45.3（Antigravity Codex 兼容指令）
 
 - Codex 模型目录中的 Antigravity 路由现在返回一段紧凑工程指令，目录合并器在网关提供非空兼容指令时覆盖继承的 `model_messages.instructions_template`，不再把完整 Codex 模板发送给 Antigravity。
