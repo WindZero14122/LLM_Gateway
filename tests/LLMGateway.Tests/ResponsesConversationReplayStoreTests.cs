@@ -25,15 +25,15 @@ public sealed class ResponsesConversationReplayStoreTests
         var root = json.RootElement;
         Assert.False(root.TryGetProperty("previous_response_id", out _));
         var input = root.GetProperty("input");
-        Assert.Equal(6, input.GetArrayLength());
-        Assert.Equal("system", input[0].GetProperty("role").GetString());
-        Assert.Equal("Find the weather", input[1].GetProperty("content")[0].GetProperty("text").GetString());
-        Assert.Equal("function_call", input[2].GetProperty("type").GetString());
+        Assert.Equal(5, input.GetArrayLength());
+        Assert.Equal("Find the weather", input[0].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("function_call", input[1].GetProperty("type").GetString());
+        Assert.Equal("call_weather", input[1].GetProperty("call_id").GetString());
+        Assert.Equal("function_call_output", input[2].GetProperty("type").GetString());
         Assert.Equal("call_weather", input[2].GetProperty("call_id").GetString());
-        Assert.Equal("function_call_output", input[3].GetProperty("type").GetString());
-        Assert.Equal("call_weather", input[3].GetProperty("call_id").GetString());
-        Assert.Equal("It is -2 C.", input[4].GetProperty("content")[0].GetProperty("text").GetString());
-        Assert.Equal("And tomorrow?", input[5].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("It is -2 C.", input[3].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("And tomorrow?", input[4].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.DoesNotContain("\"Be concise\"", prepared, StringComparison.Ordinal);
 
         using var chat = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(prepared, "upstream-model"));
         var messages = chat.RootElement.GetProperty("messages");
@@ -320,27 +320,66 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
-    public void Replays_array_instructions_when_switching_upstream()
+    public void Uses_current_array_instructions_for_one_switch_but_does_not_inherit_them()
     {
         var store = CreateStore();
         const string request = """{"model":"m","instructions":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"Follow the project rules."}]}],"input":"question"}""";
-        Assert.True(store.TryStoreCompleted(
+        Assert.True(store.TryStorePortableCompleted(
             request,
             Response("resp_instructions", "answer"),
             streaming: false,
-            "gateway/oauth/gpt"));
+            "gateway/oauth/gpt",
+            "Bearer local-key"));
 
-        var prepared = store.PrepareRequest(
-            """{"model":"vendor/model","previous_response_id":"resp_instructions","input":"follow-up"}""",
+        var prepared = store.PreparePortableRequest(
+            """{"model":"vendor/model","previous_response_id":"resp_instructions","instructions":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"Follow the follow-up rules."}]}],"input":"follow-up"}""",
             "vendor/model/chat",
-            statelessUpstream: true);
-        using var document = JsonDocument.Parse(prepared);
-        var root = document.RootElement;
-        Assert.False(root.TryGetProperty("instructions", out _));
-        Assert.Equal("developer", root.GetProperty("input")[0].GetProperty("role").GetString());
-        Assert.Equal("Follow the project rules.", root.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString());
-        Assert.Equal("question", root.GetProperty("input")[1].GetProperty("content")[0].GetProperty("text").GetString());
-        Assert.Equal("follow-up", root.GetProperty("input")[3].GetProperty("content")[0].GetProperty("text").GetString());
+            "Bearer local-key",
+            includeNativeToolReasoning: false);
+        using var portable = JsonDocument.Parse(prepared.PortableRequestJson);
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        Assert.False(portable.RootElement.TryGetProperty("instructions", out _));
+        Assert.DoesNotContain("Follow the follow-up rules.", prepared.PortableRequestJson, StringComparison.Ordinal);
+        var upstreamInput = upstream.RootElement.GetProperty("input");
+        Assert.Equal("question", upstreamInput[0].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("developer", upstreamInput[2].GetProperty("role").GetString());
+        Assert.Equal("Follow the follow-up rules.", upstreamInput[2].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("follow-up", upstreamInput[3].GetProperty("content")[0].GetProperty("text").GetString());
+
+        Assert.True(store.TryStorePortableCompleted(
+            prepared.PortableRequestJson,
+            Response("resp_after_followup", "answer two"),
+            streaming: false,
+            "vendor/model/chat",
+            "Bearer local-key"));
+        var later = store.PreparePortableRequest(
+            """{"model":"vendor/model","previous_response_id":"resp_after_followup","input":"later"}""",
+            "vendor/model/chat",
+            "Bearer local-key",
+            includeNativeToolReasoning: false);
+        Assert.DoesNotContain("Follow the follow-up rules.", later.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("Follow the project rules.", later.UpstreamRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Keeps_explicit_input_system_and_developer_messages_in_portable_history()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"Explicit project rules."}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"question"}]}]}""",
+            Response("resp_explicit_rules", "answer"),
+            streaming: false,
+            "gateway/oauth/gpt",
+            "Bearer local-key"));
+
+        var prepared = store.PreparePortableRequest(
+            """{"model":"vendor/model","previous_response_id":"resp_explicit_rules","input":"follow-up"}""",
+            "vendor/model/chat",
+            "Bearer local-key",
+            includeNativeToolReasoning: false);
+
+        Assert.Contains("Explicit project rules.", prepared.PortableRequestJson, StringComparison.Ordinal);
+        Assert.Contains("Explicit project rules.", prepared.UpstreamRequestJson, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -418,4 +457,66 @@ public sealed class ResponsesConversationReplayStoreTests
 
     private static string Response(string id, string text)
         => $$"""{"id":"{{id}}","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{{text}}"}]}]}""";
+    [Fact]
+    public void Portable_context_preserves_custom_tool_calls_and_outputs_in_semantic_history()
+    {
+        var store = CreateStore();
+        const string initial = """{"model":"m","input":"run custom tool"}""";
+        const string responseWithCustomTool = """
+            {
+              "id": "resp_custom_tool",
+              "object": "response",
+              "status": "completed",
+              "output": [
+                {
+                  "type": "custom_tool_call",
+                  "id": "ctc_1",
+                  "call_id": "call_3448586",
+                  "name": "custom_editor",
+                  "namespace": "editor_v1",
+                  "input": "{\"action\":\"edit\"}"
+                }
+              ]
+            }
+            """;
+
+        Assert.True(store.TryStorePortableCompleted(
+            initial,
+            responseWithCustomTool,
+            streaming: false,
+            "vendor/route",
+            "Bearer local-key"));
+
+        const string toolResultInput = """
+            {
+              "model": "m",
+              "previous_response_id": "resp_custom_tool",
+              "input": [
+                {
+                  "type": "custom_tool_call_output",
+                  "call_id": "call_3448586",
+                  "output": "{\"success\":true}"
+                }
+              ]
+            }
+            """;
+
+        var prepared = store.PreparePortableRequest(
+            toolResultInput,
+            "another/route",
+            "Bearer local-key",
+            includeNativeToolReasoning: false);
+
+        using var document = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = document.RootElement.GetProperty("input");
+
+        Assert.Contains(input.EnumerateArray(), item =>
+            item.GetProperty("type").GetString() == "custom_tool_call" &&
+            item.GetProperty("call_id").GetString() == "call_3448586" &&
+            item.GetProperty("namespace").GetString() == "editor_v1");
+
+        Assert.Contains(input.EnumerateArray(), item =>
+            item.GetProperty("type").GetString() == "custom_tool_call_output" &&
+            item.GetProperty("call_id").GetString() == "call_3448586");
+    }
 }

@@ -1,5 +1,13 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.47.0实现记录（2026-10-04）
+
+- 修复 Codex 跨模型工具调用身份与回放健壮性：分离工具项 ID (`fc_` / `ctc_`) 与上游 `call_id`。
+- 在 `OpenAiProtocolAdapter` 与 `ChatCompletionsResponsesStreamAdapter` 中分别生成符合 Codex 规范的项 ID，同时保留上游真实 `call_id`。
+- `CodexResponsesRequestNormalizer` 增强：修复第一方发送体中旧的或不合规的工具项 ID（映射至 `fc_` / `ctc_` 前缀），防止第一方报错 `Invalid 'input[...].id' Expected an ID that begins with 'fc'` 或 `'ctc'`。
+- `ResponsesConversationReplayStore` 语义回放支持 `custom_tool_call` 与 `custom_tool_call_output`，并在输出保存中记录 `namespace`、自定义输入与参数，解决切模时自定义工具被拒绝或上下文丢失。
+- 纳入已有未提交工作：Antigravity 基础模板 SHA-256 紧凑工程指令平滑替换、跨模型顶层 `instructions` 生命周期修正；无数据库迁移。验证与发布状态见 `HANDOFF.md`。
+
 ## v0.46.1实现记录（2026-10-04）
 
 - Codex Responses 发送归一化将 input 中 `type=message` 或省略 type 的 system 消息映射为 developer；原位置、正文及其他字段保持不变，非消息项不处理。
@@ -10,6 +18,13 @@
 - 新增 Anthropic Messages 上下游协议：`UpstreamProtocol.AnthropicMessages`、`/v1/messages`、`x-api-key` 上游认证、原生 version/beta 透传，以及 Direct、竞争池、Chat Completions、Responses 的双向转换。
 - 流式路径按累计快照合并 usage；缺少 `message_stop`、`message_delta.stop_reason` 或 Chat `finish_reason`、stream read 异常均不记为成功，不补造终止事件。thinking 签名、结构化输出和未知内容块明确拒绝。
 - `/v1/messages/count_tokens` 认证后返回 `501 unverified_count_unsupported`；`/v1/models` 未增加 Anthropic 分页格式。无数据库迁移，不改已有协议默认路径。实现边界见 `docs/research/anthropic-messages-protocol-2026-10-04.md`，验证与发布状态见 `HANDOFF.md`。
+- 包含 v0.45.4 修复：跨模型切换时顶层 `instructions` 不进入会话历史；Antigravity 发送前通过 SHA-256 指纹平滑替换 Codex 基础模板。
+
+## v0.45.4实现记录（2026-10-04）
+
+- 顶层 Responses `instructions` 不再进入跨模型语义快照；切模时只应用当前请求指令，显式 `input` system/developer 历史继续回放。Antigravity 发送前对已验证的 Codex 基础模板做长度和 SHA-256 前缀匹配，再替换为紧凑工程指令，未知内容和追加规则保持原样。
+- 当前模板指纹来自 Codex CLI `0.157.1`；Codex 升级后需刷新官方 `--bundled` 目录指纹，未命中模板不会猜测替换。
+- 无数据库迁移；未改供应商地址、429 分类、其他协议或竞争策略。验证与发布状态见 `HANDOFF.md`。
 
 ## v0.45.3实现记录（2026-10-04）
 
@@ -569,3 +584,4 @@ pwsh -File eng/Publish-App.ps1
 - 完成新版本后，先把版本源码和交接记录推送到目标 GitHub 分支，并确认 GitHub 分支指向已上传的提交；只有远端校验成功后，才允许清理本地旧安装包。推送失败、网络不可用或远端提交无法核实时，保留全部安装包。
 - 安装包保留策略仅作用于 `artifacts/LLMGateway-Setup-X.Y.Z.exe`：按语义版本保留最新两个，较旧的安装包移入 Windows 回收站。使用 `eng/Prune-Installers.ps1` 时先预览；只有确认该版本已上传后，才传入对应分支及精确提交 SHA 并加 `-Apply`。
 - 该规则不删除源码工作区、Git 分支、提交或历史记录；`artifacts/` 仍不纳入 Git。源码历史继续由私有 GitHub 仓库保存。
+

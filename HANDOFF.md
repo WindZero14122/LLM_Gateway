@@ -2,8 +2,21 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.46.1**（版本源：`Directory.Build.props`；本轮未安装或部署）
+当前源码版本：**v0.47.0**（版本源：`Directory.Build.props`；本轮已编译安装包，未安装或替换生产实例）
 
+## 当前交付状态（v0.47.0 源码主线）
+
+- 彻底修复跨模型切换时第一方模型因工具项 ID 格式报错 `Invalid 'input[...].id': Expected an ID that begins with 'fc'` / `'ctc'`：
+  - 新增 `ResponsesToolItemIdentity`，解耦工具项 ID 与上游调用 `call_id`。
+  - Chat→Responses 流式与非流式转换分别产生标准 `fc_` / `ctc_` 项 ID，保留原 `call_id`。
+  - `CodexResponsesRequestNormalizer` 增强：修复第一方发送体 input 中格式不匹配的工具项 ID。
+  - `ResponsesConversationReplayStore` 语义回放支持 `custom_tool_call` 与 `custom_tool_call_output`，保留 `namespace`。
+- 完整包含并纳入未提交的 0.45.4 修复（Antigravity 模板指纹平滑替换、顶层 `instructions` 生命周期修正）。
+- 定向测试与回归测试通过，Release 编译 0 错误、4 条既有警告；安装器 `artifacts/LLMGateway-Setup-0.47.0.exe` 编译完成，未运行或安装。
+
+## 产物记录（v0.47.0）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.47.0.exe`，FileVersion `0.47.0.0`，81,686,528 字节，SHA-256 `3061BF6B55084940629D085990317EC853AFCD16F3470335804218B67F8DF0CF`。
 ## 当前交付状态（v0.46.1 源码主线）
 
 - Codex OAuth Responses 发送前将 `input` 中的 system 消息映射为 developer，兼容第一方对显式 system 消息的限制；转换保留位置、文本内容和其他消息字段，非消息项不处理。
@@ -19,6 +32,7 @@
 - 新增 Anthropic Messages 上下游协议：`UpstreamProtocol.AnthropicMessages`、`POST /v1/messages`、`x-api-key` 上游认证、原生 `anthropic-version`/`anthropic-beta` 透传，以及 Direct、竞争池、Chat Completions、Responses 的 JSON/SSE 双向转换。
 - 原生 Anthropic 流严格等待 `message_stop`；Chat→Anthropic 严格等待 `finish_reason`，并在 usage 尾块之后再终止。缺少有效终态、异常断流、thinking 签名、未知内容块和结构化输出均明确失败或拒绝，不伪造完成、不静默丢语义。
 - Anthropic usage 已归一化输入、输出、缓存读写和总 token；`/v1/messages/count_tokens` 认证后返回 `501 unverified_count_unsupported`。无数据库迁移，现有协议默认路径、版本兼容和用户数据不变。
+- 已合入 v0.45.4 的会话指令生命周期与 Antigravity 模板指纹替换逻辑：顶层 `instructions` 不持久化入回放存储，发送前匹配 SHA-256 基础模板并替换为紧凑版本。
 - Anthropic 定向测试 **45/45**；非沙箱权限全量测试 **1070/1070**。Release 解决方案构建 0 错误，保留既有 `MainPage.xaml` WMC1506 1 条警告；自包含 win-x64 发布、XBF/PRI/版本门禁和安装器编译通过。
 - 未使用真实 Anthropic/Claude Code 客户端做端到端验收，未部署或安装新版；`/v1/messages/count_tokens` 的 501 回退和 `/v1/models` 的 OpenAI 格式兼容性仍需真实客户端确认。
 - 实现边界与验证摘要见 `docs/research/anthropic-messages-protocol-2026-10-04.md`。
@@ -26,6 +40,7 @@
 ## 产物记录（v0.46.0）
 
 - 安装器：`artifacts/LLMGateway-Setup-0.46.0.exe`，FileVersion `0.46.0.0`，81,689,867 字节，SHA-256 `300748BE5699EADB6AA2E59F73E0A2825C4DAA7125663AA0A45E09F03EF6A899`。
+- 合并 0.45.4 后重新打包安装器：`artifacts/LLMGateway-Setup-0.46.0.exe`，FileVersion `0.46.0.0`，81,685,504 字节，SHA-256 `2DC710265772B91534399CD5CBD86FACE6ED557F299B8ECA3C3F9538A660E753`。
 - win-x64 Release 自包含发布、XBF/PRI、版本和运行时门禁通过；安装器仅编译校验，未运行、未安装或替换正在运行的实例。
 
 ## 历史交付状态（v0.45.3 源码主线）
@@ -1170,3 +1185,4 @@ CalculatedCost / Currency / CostSource
 - ✅ v0.9.19：限额圆环改为显示**剩余量**：弧段、中心百分比和颜色统一按剩余比例计算；等待调用状态显示 100% 剩余满环，仍保留卡片文字中的已用/剩余明细。
 - 语义示例：额度刷新时间设为 09:00，用户在 12:00 校准并输入目前已用 ¥300；当前显示从 ¥300 开始，只加 12:00 之后的新调用，下一次 09:00 刷新后校准读数失效并重新按新周期统计。
 - ✅ v0.10.0：使用统计页新增「搜索请求」独立区块（请求数、成功率、平均耗时、结果数；按日期/搜索供应商分组）；`/v1/search`、`/v1/search/messages`、MCP `web_search` 统一写入 `search_requests` 元数据账本。按隐私约定不保存 query 正文；失败和空结果也计入；搜索统计写入故障为旁路故障，不影响搜索请求本身。
+

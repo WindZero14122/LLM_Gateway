@@ -337,10 +337,12 @@ public static class OpenAiProtocolAdapter
                 var mappedTool = toolNames.Resolve(chatName);
                 var arguments = ReadString(function, "arguments") ?? "{}";
                 var callId = ReadString(call, "id") ?? Guid.NewGuid().ToString("N");
+                var itemType = mappedTool?.IsCustom == true ? "custom_tool_call" : "function_call";
+                var itemId = ResponsesToolItemIdentity.CreateItemId(itemType);
                 var callItem = new JsonObject
                 {
-                    ["type"] = mappedTool?.IsCustom == true ? "custom_tool_call" : "function_call",
-                    ["id"] = callId,
+                    ["type"] = itemType,
+                    ["id"] = itemId,
                     ["call_id"] = callId,
                     ["name"] = mappedTool?.Name ?? chatName,
                     ["status"] = "completed"
@@ -1448,3 +1450,4 @@ public static class OpenAiProtocolAdapter
     private static ProtocolAdapterException Unsupported(string message, string? parameter)
         => new("unsupported_protocol_parameter", message, parameter);
 }
+

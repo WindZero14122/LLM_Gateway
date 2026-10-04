@@ -240,16 +240,16 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         if (!_toolCalls.TryGetValue(index, out var item))
         {
             var callId = ReadString(call, "id") ?? _responseId + "-call-" + index;
+            var itemId = ResponsesToolItemIdentity.CreateItemId("function_call");
             item = new JsonObject
             {
-                ["type"] = "function_call", ["id"] = callId, ["call_id"] = callId,
+                ["type"] = "function_call", ["id"] = itemId, ["call_id"] = callId,
                 ["name"] = string.Empty, ["arguments"] = string.Empty, ["status"] = "in_progress"
             };
             _toolCalls[index] = item;
         }
         if (ReadString(call, "id") is { Length: > 0 } receivedId)
         {
-            item["id"] = receivedId;
             item["call_id"] = receivedId;
             _toolCallIdsReceived.Add(index);
         }
@@ -260,7 +260,14 @@ public sealed class ChatCompletionsResponsesStreamAdapter
             var mapped = _toolNames.Resolve(chatName);
             item["name"] = mapped?.Name ?? chatName;
             if (mapped?.Namespace is { } toolNamespace) item["namespace"] = toolNamespace;
-            if (mapped?.IsCustom == true) item["type"] = "custom_tool_call";
+            if (mapped?.IsCustom == true)
+            {
+                item["type"] = "custom_tool_call";
+                if (!_toolOutputIndices.ContainsKey(index))
+                {
+                    item["id"] = ResponsesToolItemIdentity.CreateItemId("custom_tool_call");
+                }
+            }
         }
         var arguments = ReadString(functionPart, "arguments");
         if (arguments is { Length: > 0 })
@@ -328,3 +335,4 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         }
     }
 }
+

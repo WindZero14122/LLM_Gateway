@@ -9,6 +9,7 @@ using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Providers.Protocols;
+using LLMGateway.Server.Compatibility;
 using Microsoft.Extensions.Logging;
 
 namespace LLMGateway.Server.OAuth;
@@ -40,7 +41,8 @@ public sealed class AntigravityChatCompletionsAdapter(
     IOAuthTokenCoordinator tokenCoordinator,
     AntigravityOAuthOptions oauthOptions,
     ILogger<AntigravityChatCompletionsAdapter>? logger = null,
-    AntigravityThoughtSignatureStore? thoughtSignatureStore = null)
+    AntigravityThoughtSignatureStore? thoughtSignatureStore = null,
+    AntigravityCodexInstructionNormalizer? instructionNormalizer = null)
 {
     // CPA routes consumer-account inference to daily; cloudcode-pa is used for
     // account/project discovery and is not the default inference endpoint.
@@ -54,6 +56,7 @@ public sealed class AntigravityChatCompletionsAdapter(
     private readonly AntigravityOAuthOptions _oauthOptions = oauthOptions ?? throw new ArgumentNullException(nameof(oauthOptions));
     private readonly ILogger<AntigravityChatCompletionsAdapter>? _logger = logger;
     private readonly AntigravityThoughtSignatureStore _thoughtSignatureStore = thoughtSignatureStore ?? new AntigravityThoughtSignatureStore();
+    private readonly AntigravityCodexInstructionNormalizer _instructionNormalizer = instructionNormalizer ?? AntigravityCodexInstructionNormalizer.Default;
 
     public async Task<AntigravityChatCompletionResult> ExecuteAsync(
         HttpContext context,
@@ -69,6 +72,20 @@ public sealed class AntigravityChatCompletionsAdapter(
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
+
+        var instructionNormalization = _instructionNormalizer.NormalizeChatRequest(rawJson);
+        rawJson = instructionNormalization.RequestJson;
+        if (instructionNormalization.Status == AntigravityInstructionNormalizationStatus.Replaced)
+        {
+            _logger?.LogInformation(
+                "Antigravity instruction compatibility applied provider={ProviderId} model={ModelId} request={RequestId} replacements={ReplacementCount} beforeChars={BeforeChars} afterChars={AfterChars}",
+                provider.Id,
+                upstreamModelId,
+                context.TraceIdentifier,
+                instructionNormalization.ReplacedCount,
+                instructionNormalization.BeforeChars,
+                instructionNormalization.AfterChars);
+        }
 
         var lease = await _accountResolver.ResolveAsync(provider, cancellationToken).ConfigureAwait(false);
         if (lease is null)

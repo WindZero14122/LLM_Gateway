@@ -15,7 +15,16 @@
 - Direct、竞争池、Chat Completions 与 Responses 路径均已接入：原生 Messages 优先透传，跨协议请求转换消息、工具、图片、停止原因和错误信封；流式转换不补造终止事件，缺少 `message_stop`、`message_delta.stop_reason` 或 Chat `finish_reason` 的响应不会记为成功。
 - Anthropic usage 按累计快照合并缓存读写、输入和输出 token，并完成 Chat/Responses/Anthropic 三方字段归一化；无法无损表达的 thinking 签名、结构化输出和未知内容块明确拒绝，不静默丢弃。
 - `/v1/messages/count_tokens` 在认证后返回 `501 unverified_count_unsupported`，不伪造精确 token 数；`/v1/models` 继续保持现有 OpenAI 目录格式，尚未增加 Anthropic 分页目录协商。
+- 包含 0.45.4 全部修复：顶层 Responses `instructions` 仅作用于当前请求，不再写入跨模型会话历史；Antigravity 发送前对完整 Codex 基础模板进行指纹识别并转换为紧凑工程指令。
 - 无数据库迁移、无历史数据改写；不修改现有 Chat/Responses 原生路径的默认行为。验证与发布状态见 `HANDOFF.md`。
+
+## 0.45.4（跨模型会话指令生命周期与 Antigravity 发送边界）
+
+- 修正 Responses 回放存储：顶层字符串或数组 `instructions` 只属于当前请求，不再写入可移植会话历史；`input` 中显式提供的 system/developer 消息继续按普通会话内容保留。
+- 第一方首轮切换到 Antigravity 时，当前请求指令仍会发送，但上一轮完整 Codex 模板不会被回放；连续切模不会逐轮累积模板。
+- Antigravity 发送前新增基于已校验长度和 SHA-256 指纹的完整 Codex 基础模板替换，仅处理 system/developer 文本开头可验证的模板前缀，保留追加的项目/权限指令；未知模板、用户消息、工具内容和签名不修改。
+- 新增回放生命周期、模板指纹、CRLF、重复模板、幂等、显式历史保留、适配器发送和非 Antigravity 隔离回归；无数据库迁移。
+- 验证与发布状态见 `HANDOFF.md`。
 
 ## 0.45.3（Antigravity Codex 兼容指令）
 
@@ -2099,3 +2108,4 @@
 - 交付形态：zip 双 exe → All-in-One 单 exe（网关内嵌 App 进程，双击即用）
 - 模型测试闪退：`ConfigureAwait(false)` 后线程池建对话框 → 移除
 - 自定义图标（PIL 自绘 ICO/PNG 全套 + ApplicationIcon）
+

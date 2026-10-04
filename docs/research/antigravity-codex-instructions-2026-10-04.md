@@ -37,3 +37,19 @@ The gateway therefore exposes compact instructions only for Antigravity Codex
 routes and only overrides a routed model's inherited template when the gateway
 provides non-empty compatibility instructions. Other providers retain their
 existing catalog behavior.
+
+## Follow-up: session switches and request-scoped instructions
+
+The catalog override alone does not rewrite instructions that entered a
+portable conversation snapshot before the switch. Responses `instructions` are
+request-scoped and are not inherited through `previous_response_id`, so the
+replay store now keeps them out of `SemanticItems`; explicit system/developer
+messages in `input` remain ordinary conversation history.
+
+Before Antigravity sends a request, the gateway also checks system/developer
+text for a complete known Codex base-template prefix by normalized length and
+SHA-256 fingerprint. A verified prefix is replaced with the compact
+engineering instructions, while unknown templates, appended project rules,
+user messages, tool payloads, and signature extensions are left unchanged.
+This keeps the compatibility boundary at the actual Antigravity adapter and
+does not alter mixed race-pool candidates from other providers.

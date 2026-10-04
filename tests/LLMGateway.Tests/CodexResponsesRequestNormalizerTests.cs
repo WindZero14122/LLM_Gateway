@@ -49,4 +49,35 @@ public sealed class CodexResponsesRequestNormalizerTests
 
         Assert.Same(request, CodexResponsesRequestNormalizer.Normalize(request));
     }
+    [Fact]
+    public void Normalizes_invalid_tool_item_ids_to_fc_and_ctc_prefixes()
+    {
+        const string request = """
+            {
+              "model": "m",
+              "input": [
+                { "type": "function_call", "id": "call_1580296", "call_id": "call_1580296", "name": "exec_command", "arguments": "{}" },
+                { "type": "custom_tool_call", "id": "call_3448586", "call_id": "call_3448586", "name": "custom_exec", "input": "{}" },
+                { "type": "function_call", "id": "fc_valid_123", "call_id": "call_keep", "name": "valid", "arguments": "{}" },
+                { "type": "custom_tool_call", "id": "ctc_valid_456", "call_id": "call_keep2", "name": "valid_custom", "input": "{}" }
+              ]
+            }
+            """;
+
+        var normalized = CodexResponsesRequestNormalizer.Normalize(request);
+        using var document = JsonDocument.Parse(normalized);
+        var input = document.RootElement.GetProperty("input");
+
+        Assert.StartsWith("fc_", input[0].GetProperty("id").GetString()!);
+        Assert.Equal("call_1580296", input[0].GetProperty("call_id").GetString());
+
+        Assert.StartsWith("ctc_", input[1].GetProperty("id").GetString()!);
+        Assert.Equal("call_3448586", input[1].GetProperty("call_id").GetString());
+
+        Assert.Equal("fc_valid_123", input[2].GetProperty("id").GetString());
+        Assert.Equal("call_keep", input[2].GetProperty("call_id").GetString());
+
+        Assert.Equal("ctc_valid_456", input[3].GetProperty("id").GetString());
+        Assert.Equal("call_keep2", input[3].GetProperty("call_id").GetString());
+    }
 }

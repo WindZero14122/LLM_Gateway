@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using LLMGateway.Providers.Protocols;
 
 namespace LLMGateway.Server.OAuth;
 
@@ -26,7 +27,7 @@ public static class CodexResponsesRequestNormalizer
         {
             hasChanges = root.EnumerateObject().Any(static property =>
                 string.Equals(property.Name, "input", StringComparison.OrdinalIgnoreCase) &&
-                property.Value.ValueKind == JsonValueKind.Array && InputContainsSystemMessage(property.Value));
+                property.Value.ValueKind == JsonValueKind.Array && InputNeedsNormalization(property.Value));
             if (!hasChanges)
             {
                 return rawJson;
@@ -45,7 +46,7 @@ public static class CodexResponsesRequestNormalizer
                 }
 
                 if (string.Equals(property.Name, "input", StringComparison.OrdinalIgnoreCase) &&
-                    property.Value.ValueKind == JsonValueKind.Array && InputContainsSystemMessage(property.Value))
+                    property.Value.ValueKind == JsonValueKind.Array && InputNeedsNormalization(property.Value))
                 {
                     writer.WritePropertyName(property.Name);
                     WriteNormalizedInput(writer, property.Value);
@@ -61,11 +62,16 @@ public static class CodexResponsesRequestNormalizer
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
 
-    private static bool InputContainsSystemMessage(JsonElement input)
+    private static bool InputNeedsNormalization(JsonElement input)
     {
         foreach (var item in input.EnumerateArray())
         {
             if (TryGetSystemMessageRole(item, out _))
+            {
+                return true;
+            }
+
+            if (ToolItemNeedsNormalization(item, out _))
             {
                 return true;
             }
@@ -79,29 +85,103 @@ public static class CodexResponsesRequestNormalizer
         writer.WriteStartArray();
         foreach (var item in input.EnumerateArray())
         {
-            if (!TryGetSystemMessageRole(item, out var roleProperty))
+            if (TryGetSystemMessageRole(item, out var roleProperty))
             {
-                item.WriteTo(writer);
+                writer.WriteStartObject();
+                foreach (var property in item.EnumerateObject())
+                {
+                    if (string.Equals(property.Name, roleProperty.Name, StringComparison.Ordinal))
+                    {
+                        writer.WriteString(property.Name, "developer");
+                    }
+                    else
+                    {
+                        property.WriteTo(writer);
+                    }
+                }
+                writer.WriteEndObject();
                 continue;
             }
 
-            writer.WriteStartObject();
-            foreach (var property in item.EnumerateObject())
+            if (ToolItemNeedsNormalization(item, out var normalizedItemId))
             {
-                if (string.Equals(property.Name, roleProperty.Name, StringComparison.Ordinal))
+                writer.WriteStartObject();
+                var idWritten = false;
+                foreach (var property in item.EnumerateObject())
                 {
-                    writer.WriteString(property.Name, "developer");
+                    if (string.Equals(property.Name, "id", StringComparison.OrdinalIgnoreCase))
+                    {
+                        writer.WriteString(property.Name, normalizedItemId);
+                        idWritten = true;
+                    }
+                    else
+                    {
+                        property.WriteTo(writer);
+                    }
                 }
-                else
+                if (!idWritten)
                 {
-                    property.WriteTo(writer);
+                    writer.WriteString("id", normalizedItemId);
                 }
+                writer.WriteEndObject();
+                continue;
             }
 
-            writer.WriteEndObject();
+            item.WriteTo(writer);
         }
 
         writer.WriteEndArray();
+    }
+
+    private static bool ToolItemNeedsNormalization(JsonElement item, out string normalizedItemId)
+    {
+        normalizedItemId = string.Empty;
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        string? type = null;
+        string? id = null;
+        string? callId = null;
+
+        foreach (var property in item.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "type", StringComparison.OrdinalIgnoreCase) &&
+                property.Value.ValueKind == JsonValueKind.String)
+            {
+                type = property.Value.GetString();
+            }
+            else if (string.Equals(property.Name, "id", StringComparison.OrdinalIgnoreCase) &&
+                     property.Value.ValueKind == JsonValueKind.String)
+            {
+                id = property.Value.GetString();
+            }
+            else if (string.Equals(property.Name, "call_id", StringComparison.OrdinalIgnoreCase) &&
+                     property.Value.ValueKind == JsonValueKind.String)
+            {
+                callId = property.Value.GetString();
+            }
+        }
+
+        if (string.Equals(type, "function_call", StringComparison.OrdinalIgnoreCase))
+        {
+            if (id is null || !id.StartsWith(ResponsesToolItemIdentity.FunctionCallPrefix, StringComparison.Ordinal))
+            {
+                normalizedItemId = ResponsesToolItemIdentity.NormalizeSuppliedItemId("function_call", id, callId);
+                return true;
+            }
+        }
+        else if (string.Equals(type, "custom_tool_call", StringComparison.OrdinalIgnoreCase))
+        {
+            if (id is null || !id.StartsWith(ResponsesToolItemIdentity.CustomToolCallPrefix, StringComparison.Ordinal))
+            {
+                normalizedItemId = ResponsesToolItemIdentity.NormalizeSuppliedItemId("custom_tool_call", id, callId);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool TryGetSystemMessageRole(JsonElement item, out JsonProperty roleProperty)

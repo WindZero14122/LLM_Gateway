@@ -190,4 +190,25 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
         var added = Assert.Single(second, e => e.Event == "response.output_item.added");
         Assert.Contains("\"call_id\":\"call_1\"", added.Data, StringComparison.Ordinal);
     }
+    [Fact]
+    public void Chat_function_tool_call_emits_fc_item_id_while_keeping_original_call_id()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Start()
+            .Concat(adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1580296\",\"function\":{\"name\":\"exec_command\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}")))
+            .Concat(adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}")))
+            .ToArray();
+
+        var added = Assert.Single(events, item => item.Event == "response.output_item.added");
+        using var addedJson = JsonDocument.Parse(added.Data);
+        var item = addedJson.RootElement.GetProperty("item");
+        Assert.StartsWith("fc_", item.GetProperty("id").GetString()!);
+        Assert.Equal("call_1580296", item.GetProperty("call_id").GetString());
+
+        var completed = Assert.Single(events, item => item.Event == "response.completed");
+        using var completedJson = JsonDocument.Parse(completed.Data);
+        var call = Assert.Single(completedJson.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.StartsWith("fc_", call.GetProperty("id").GetString()!);
+        Assert.Equal("call_1580296", call.GetProperty("call_id").GetString());
+    }
 }
