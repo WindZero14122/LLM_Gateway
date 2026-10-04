@@ -452,6 +452,123 @@ public sealed class ResponsesConversationReplayStoreTests
         Assert.DoesNotContain("encrypted_content", prepared, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Captures_reasoning_and_tool_call_from_stream_when_terminal_output_is_empty()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":"find it"}""";
+        const string stream = """
+            event: response.output_item.done
+            data: {"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_stream","encrypted_content":"stream-private-state"}}
+
+            event: response.output_item.done
+            data: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_stream","call_id":"call_stream","name":"lookup","arguments":"{}"}}
+
+            event: response.completed
+            data: {"type":"response.completed","response":{"id":"resp_stream_tool","object":"response","status":"completed","output":[]}}
+
+            """;
+
+        Assert.True(store.TryStorePortableCompleted(
+            request,
+            stream,
+            streaming: true,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        var prepared = store.PreparePortableRequest(
+            """{"model":"m","previous_response_id":"resp_stream_tool","input":[{"type":"function_call_output","call_id":"call_stream","output":"result"}]}""",
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal("reasoning", input[1].GetProperty("type").GetString());
+        Assert.Equal("stream-private-state", input[1].GetProperty("encrypted_content").GetString());
+        Assert.Equal("function_call", input[2].GetProperty("type").GetString());
+        Assert.Equal("call_stream", input[2].GetProperty("call_id").GetString());
+        Assert.Equal("function_call_output", input[3].GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void Captures_stream_reasoning_when_terminal_output_only_keeps_tool_call()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":"find it"}""";
+        const string stream = """
+            event: response.output_item.done
+            data: {"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_stream","encrypted_content":"stream-private-state"}}
+
+            event: response.output_item.done
+            data: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_stream","call_id":"call_stream","name":"lookup","arguments":"{}"}}
+
+            event: response.completed
+            data: {"type":"response.completed","response":{"id":"resp_stream_partial","object":"response","status":"completed","output":[{"type":"function_call","id":"fc_stream","call_id":"call_stream","name":"lookup","arguments":"{}"}]}}
+
+            """;
+
+        Assert.True(store.TryStorePortableCompleted(
+            request,
+            stream,
+            streaming: true,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        var prepared = store.PreparePortableRequest(
+            """{"model":"m","previous_response_id":"resp_stream_partial","input":[{"type":"function_call_output","call_id":"call_stream","output":"result"}]}""",
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal("reasoning", input[1].GetProperty("type").GetString());
+        Assert.Equal("stream-private-state", input[1].GetProperty("encrypted_content").GetString());
+        Assert.Equal("function_call", input[2].GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void Captures_indexed_stream_reasoning_before_terminal_tool_call()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":"find it"}""";
+        const string stream = """
+            event: response.output_item.done
+            data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_indexed","encrypted_content":"indexed-private-state"}}
+
+            event: response.output_item.done
+            data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc_indexed","call_id":"call_indexed","name":"lookup","arguments":"{}"}}
+
+            event: response.completed
+            data: {"type":"response.completed","response":{"id":"resp_indexed_partial","object":"response","status":"completed","output":[{"type":"function_call","id":"fc_indexed","call_id":"call_indexed","name":"lookup","arguments":"{}"}]}}
+
+            """;
+
+        Assert.True(store.TryStorePortableCompleted(
+            request,
+            stream,
+            streaming: true,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        var prepared = store.PreparePortableRequest(
+            """{"model":"m","previous_response_id":"resp_indexed_partial","input":[{"type":"function_call_output","call_id":"call_indexed","output":"result"}]}""",
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal("reasoning", input[1].GetProperty("type").GetString());
+        Assert.Equal("indexed-private-state", input[1].GetProperty("encrypted_content").GetString());
+        Assert.Equal("function_call", input[2].GetProperty("type").GetString());
+        Assert.Equal("call_indexed", input[2].GetProperty("call_id").GetString());
+    }
+
     private static ResponsesConversationReplayStore CreateStore()
         => new(16, 1024 * 1024, 256 * 1024, 16, TimeSpan.FromHours(1), () => DateTimeOffset.UtcNow);
 

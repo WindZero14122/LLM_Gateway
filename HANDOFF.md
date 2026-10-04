@@ -2,7 +2,17 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.3**（版本源：Directory.Build.props）
+当前源码版本：**v0.49.4**（版本源：Directory.Build.props）
+
+## 当前交付状态（v0.49.4 跨模型上下文原生 reasoning 流式回放修复）
+
+- 根因：Codex 第一方 Responses 流会把 `reasoning` 与 `function_call` 作为 `response.output_item.done` 事件发出，而终帧 `response.completed.response.output` 可能为空、截断或只保留部分条目。网关旧实现只读取终帧 output，旁路推理缓存因此缺少工具调用对应的原生状态；下一轮工具结果回来时触发 `409 native_tool_context_unavailable`。
+- 修复：`ResponsesConversationReplayStore.ParseCompletedResponse` 现在在同一流中收集终帧 output 与 `response.output_item.done`，以流式完成事件顺序作为回放顺序；终帧只补齐缺失条目，message 按角色与文本去重，reasoning/function_call 按条目身份归并，避免丢条目或重复消息。
+- 新增回归：覆盖空终帧、仅保留工具调用的部分终帧、带 `output_index` 的部分终帧，并保持既有完整终帧语义历史测试不增加重复消息。
+- 交互边界不变：原生 reasoning 仍只按精确来源路由与认证凭据分区恢复；第三方模型只收到可移植语义历史；无数据库迁移。
+- 验证状态：定向 20/20、相关 42/42 通过；Server Release 与 WinUI Release 编译 0 错误（仅保留既有 WMC1506 警告）；正常回环权限下全量测试 1110/1110 通过。沙箱内同套全量测试为 1109/1110，唯一失败为沙箱缺失 Loopback HttpListener 权限。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.4.exe`（81,725,778 字节，FileVersion 0.49.4.0，SHA-256 `9A5492DE251F50357EDA124379E0D2AADA6089C7EF6E31077036B342DCB82808`）；仅编译、未运行或安装。
+- 未验证项：尚未把 0.49.4 安装到运行中的实例，也未在真实 Codex 第一方工具续聊中复测该流形态。
 
 ## 当前交付状态（v0.49.3 自动审核修复与 GPT OAuth 高级配置内嵌）
 

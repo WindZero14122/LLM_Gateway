@@ -702,6 +702,7 @@ public sealed class ResponsesConversationReplayStore
         }
 
         JsonElement? completed = null;
+        var streamedOutputItems = new List<JsonNode>();
         foreach (var line in payload.Split('\n'))
         {
             var trimmed = line.Trim();
@@ -715,9 +716,114 @@ public sealed class ResponsesConversationReplayStore
             {
                 completed = response.Clone();
             }
+            else if (ReadString(root, "type") == "response.output_item.done" &&
+                     root.TryGetProperty("item", out var item) && item.ValueKind == JsonValueKind.Object)
+            {
+                streamedOutputItems.Add(JsonNode.Parse(item.GetRawText())!);
+            }
         }
 
-        return completed;
+        return completed is { } responsePayload && streamedOutputItems.Count > 0
+            ? MergeStreamedOutputItems(responsePayload, streamedOutputItems)
+            : completed;
+    }
+
+    private static JsonElement MergeStreamedOutputItems(
+        JsonElement response,
+        IReadOnlyList<JsonNode> streamedOutputItems)
+    {
+        // Codex streams may omit opaque reasoning and tool-call items from the
+        // terminal response output while still emitting their final
+        // output_item.done events. The done events are the authoritative order;
+        // append only terminal entries that did not already appear.
+        var responseNode = JsonNode.Parse(response.GetRawText())!.AsObject();
+        var terminalOutput = responseNode["output"] as JsonArray;
+        var mergedOutput = new JsonArray();
+        foreach (var item in streamedOutputItems)
+        {
+            mergedOutput.Add(item.DeepClone());
+        }
+
+        if (terminalOutput is not null)
+        {
+            AddMissingOutputItems(mergedOutput, terminalOutput);
+        }
+
+        responseNode["output"] = mergedOutput;
+        using var document = JsonDocument.Parse(responseNode.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
+    private static void AddMissingOutputItems(JsonArray target, IEnumerable<JsonNode?> candidates)
+    {
+        var identities = target
+            .Select(GetOutputItemReplayIdentity)
+            .Where(static identity => identity is not null)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var item in candidates)
+        {
+            if (item is null)
+            {
+                continue;
+            }
+
+            var identity = GetOutputItemReplayIdentity(item) ?? item.ToJsonString();
+            if (identities.Add(identity))
+            {
+                target.Add(item.DeepClone());
+            }
+        }
+    }
+
+    private static string? GetOutputItemIdentity(JsonNode? item)
+    {
+        if (item is not JsonObject value)
+        {
+            return null;
+        }
+
+        var type = value["type"] is JsonValue typeValue && typeValue.TryGetValue<string>(out var typeText)
+            ? typeText
+            : null;
+        var id = value["id"] is JsonValue idValue && idValue.TryGetValue<string>(out var idText)
+            ? idText
+            : null;
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            return type is null ? id : type + ":" + id;
+        }
+
+        var callId = value["call_id"] is JsonValue callIdValue && callIdValue.TryGetValue<string>(out var callIdText)
+            ? callIdText
+            : null;
+        return type is not null && !string.IsNullOrWhiteSpace(callId)
+            ? type + ":call:" + callId
+            : null;
+    }
+
+    private static string? GetOutputItemReplayIdentity(JsonNode? item)
+    {
+        var identity = GetOutputItemIdentity(item);
+        if (identity is not null || item is not JsonObject value)
+        {
+            return identity;
+        }
+
+        if (value["type"] is JsonValue typeValue && typeValue.TryGetValue<string>(out var type) &&
+            type == "message" &&
+            value["role"] is JsonValue roleValue && roleValue.TryGetValue<string>(out var role) &&
+            value["content"] is JsonArray content)
+        {
+            var text = string.Join('\n', content
+                .Select(static part => part is JsonObject partObject &&
+                    partObject["text"] is JsonValue textValue && textValue.TryGetValue<string>(out var value)
+                        ? value
+                        : null)
+                .Where(static part => part is not null));
+            return $"message:{role}:{text}";
+        }
+
+        return null;
     }
 
     private static JsonDocument ParseRequest(string json)

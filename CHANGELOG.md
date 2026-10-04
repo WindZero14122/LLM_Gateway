@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.49.4（跨模型上下文原生 reasoning 流式回放修复）
+
+- 修复 Codex 使用第一方模型续写跨模型工具调用时可能返回 `409 native_tool_context_unavailable`：Responses 流式回合现在会从 `response.output_item.done` 恢复终帧缺失或截断的 `reasoning`、`function_call` 等输出条目。
+- 流式完成事件顺序作为回放顺序，终帧只补齐缺失条目；message 按角色与文本去重，reasoning 与工具调用按身份归并，避免独立 reasoning 落到工具调用之后或产生重复消息。
+- 原 SDK/协议限制不变：原生 reasoning 仍按来源路由与认证分区隔离，不发送给第三方模型；工具调用与工具结果的语义历史回放保持原行为。无数据库迁移。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.4.exe`（81,725,778 字节，SHA-256 `9A5492DE251F50357EDA124379E0D2AADA6089C7EF6E31077036B342DCB82808`）；安装器仅编译，未运行或安装。
+
 ## 0.49.3（自动审核响应载荷修复与 GPT OAuth 高级配置内嵌）
 
 - 修复 Codex 经网关调用第三方审查模型时出现 `Automatic approval review failed: guardian review completed without an assessment payload`：Responses→Chat Completions 流式适配现在识别数组形式的 `content` parts 与单条 `message` 终帧，避免上游已经返回文本却未生成 assistant message。

@@ -1,5 +1,9 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.49.4 实现记录（2026-10-05）
+
+- 修复第一方 Responses 流式回合的跨模型工具续聊 409：终帧 `response.completed.response.output` 为空、截断或只含部分条目时，回放存储以同一流的 `response.output_item.done` 事件顺序为准收集条目，再由终帧补齐缺失项；原生 reasoning 仍按来源路由和认证分区隔离，不进入第三方历史。
+
 ## v0.49.3 实现记录（2026-10-05）
 
 - 修复 Codex 连接网关后自动审核报错 `guardian review completed without an assessment payload`：Responses→Chat Completions 流式适配补齐数组 `content` parts 与单条 `message` 终帧解析；结构化输出请求在仅收到 `reasoning_content`／`reasoning` 时提升为 assistant 文本，空回合改为显式 `response.failed`。
