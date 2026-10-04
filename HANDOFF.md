@@ -1,10 +1,26 @@
-# LLM Gateway 开发交接文档
+﻿# LLM Gateway 开发交接文档
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.47.0**（版本源：`Directory.Build.props`；本轮已编译安装包，未安装或替换生产实例）
+当前源码版本：**v0.48.0**（版本源：`Directory.Build.props`；本轮已编译安装包，未安装或替换生产实例）
 
-## 当前交付状态（v0.47.0 源码主线）
+## 当前交付状态（v0.48.0 源码主线）
+
+- 实现 Codex 子代理默认配置接管功能（第一阶段）：
+  - 核心编辑模块 `CodexSubagentConfigEditor` 与 `CodexTomlUtility`：支持安全、可逆、保真地编辑 `config.toml` 中的 `[agents]` 段落。
+  - 支持“跟随主代理”及“固定模型”模式，写入所选模型的实际 Codex catalog slug；支持“自动”与所选模型支持的思考强度档位。
+  - 状态生命周期管理（未接管、已写入待重启、存在覆盖、已验证），支持静态覆盖检测与 `UsageLedger` 请求证据核验。
+  - 独立恢复机制：提供“恢复子代理原配置”，不影响主模型配置；网关选项持久化于 `Codex.SubagentConfiguration`。
+- 测试与构建验证：
+  - 新增 `CodexSubagentConfigEditorTests`（17/17），全量自动化测试 **1103/1103** 全部通过（沙箱内 OAuth 回环权限测试除外）。
+  - WinUI Release 构建 0 错误、1 条既有 WMC1506 警告；自包含发布与工程验证门禁通过。
+  - 安装器 `artifacts/LLMGateway-Setup-0.48.0.exe` 编译完成，未运行或安装。
+
+## 产物记录（v0.48.0）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.48.0.exe`，FileVersion `0.48.0.0`，81,735,422 字节，SHA-256 `02A6C513E95CB3F08EC7725206ABA86655825DF5AACF79BC9E81EA387652776E`。
+
+## 历史交付状态（v0.47.0 源码主线）
 
 - 彻底修复跨模型切换时第一方模型因工具项 ID 格式报错 `Invalid 'input[...].id': Expected an ID that begins with 'fc'` / `'ctc'`：
   - 新增 `ResponsesToolItemIdentity`，解耦工具项 ID 与上游调用 `call_id`。

@@ -1,3 +1,15 @@
+﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
+
+## v0.48.0实现记录（2026-10-04）
+
+- 新增 Codex 子代理默认配置接管功能（第一阶段）：采用“网关管理默认子代理配置，复用现有模型路由”方案，不依赖 OpenCodex，不修改 Codex 程序，不全局篡改请求中的模型。
+- 新增 `CodexSubagentConfigEditor` 与 `CodexTomlUtility`：精确管理 `config.toml` 中 `[agents]` 表的 `default_subagent_model` 与 `default_subagent_reasoning_effort`。使用独立的受校验管理块与 slot 机制，100% 保留原有注释、空行、顺序以及其他 `[agents]` 设置（如 `max_concurrency`）；若 `[agents]` 表由网关创建，恢复时若无其他设置自动移除同名表。
+- 模式与档位支持：
+  - “跟随主代理”模式：在管理块中移除这两个默认字段，使 Codex 子代理自动继承主代理模型；
+  - 固定模型模式：写入所选网关启用模型/竞争池的实际 Codex 目录 slug，不使用显示名称；“自动强度”不写 effort，显式强度写入模型支持的档位。
+- 状态机与覆盖检测：提供“未接管”、“已写入待重启”、“存在覆盖”、“已验证”四档生命周期状态；通过扫描工作区与用户目录中的 `AGENTS.md`、`agents/*.toml` 静态识别模型覆盖，并通过 `UsageLedger` 比对应用时间后的实际调用记录实现证据链验证。
+- 独立恢复机制：子代理配置具备独立的“恢复子代理原配置”能力，与主模型根设置相互解耦、互不干扰。网关选项通过 `CodexSubagentOptions` 持久化于 `app_settings`。
+- 验证与产物：新增 `CodexSubagentConfigEditorTests`（17/17），全量自动化测试 1103/1103 通过；WinUI Release 构建 0 错误；安装器 `artifacts/LLMGateway-Setup-0.48.0.exe` 编译成功。
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
 ## v0.47.0实现记录（2026-10-04）

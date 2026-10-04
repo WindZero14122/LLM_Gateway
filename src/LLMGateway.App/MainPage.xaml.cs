@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
@@ -303,6 +303,7 @@ public MainPage()
         await RestoreNavOrderAsync();
         await ReloadAsync();
         RefreshCodexIntegrationStatus();
+        await InitializeCodexSubagentSettingsAsync();
         await InitializeDshIntegrationAsync();
         await RefreshHomeAsync();
         StartHomeRefreshTimerIfVisible();
@@ -587,6 +588,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 _ = LoadLogsAsync();
             }
+            else if (tag == "connections")
+            {
+                RefreshCodexIntegrationStatus();
+                RefreshDshIntegrationStatus();
+            }
         }
     }
 
@@ -602,6 +608,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         LogsSection.Visibility = selectedTag == "logs" ? Visibility.Visible : Visibility.Collapsed;
         KeysSection.Visibility = selectedTag == "keys" ? Visibility.Visible : Visibility.Collapsed;
         SearchSection.Visibility = selectedTag == "search" ? Visibility.Visible : Visibility.Collapsed;
+        ConnectionsSection.Visibility = selectedTag == "connections" ? Visibility.Visible : Visibility.Collapsed;
         SettingsSection.Visibility = selectedTag == "settings" ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = selectedTag == "about" ? Visibility.Visible : Visibility.Collapsed;
     }

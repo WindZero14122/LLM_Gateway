@@ -1,3 +1,5 @@
+﻿using System.Text.Json;
+using LLMGateway.Infrastructure.Persistence;
 using System.Security.Cryptography;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
@@ -280,5 +282,411 @@ public sealed partial class MainPage
         CodexIntegrationRestoreButton.IsEnabled = !busy && status.IsApplied;
         CodexIntegrationRefreshButton.IsEnabled = !busy && status.IsApplied && status.SupportFilesPresent;
         CodexIntegrationApplyButton.IsEnabled = !busy && status.ConfigStatus != CodexUserConfigStatus.Invalid;
+    }
+
+    private bool _codexSubagentBusy;
+    private bool _loadingSubagentSettings;
+    private CodexSubagentOptions? _subagentOptions;
+
+    private sealed record SubagentModelItem(
+        string DisplayName,
+        string? ModelId,
+        string? Slug,
+        IReadOnlyList<ReasoningEffort>? SupportedEfforts,
+        bool IsFollowMain);
+
+    private async Task InitializeCodexSubagentSettingsAsync()
+    {
+        _loadingSubagentSettings = true;
+        try
+        {
+            var optionsJson = await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey).ConfigureAwait(true);
+            if (!string.IsNullOrWhiteSpace(optionsJson))
+            {
+                try
+                {
+                    _subagentOptions = JsonSerializer.Deserialize<CodexSubagentOptions>(optionsJson);
+                }
+                catch
+                {
+                    _subagentOptions = CodexSubagentOptions.Default;
+                }
+            }
+            else
+            {
+                _subagentOptions = CodexSubagentOptions.Default;
+            }
+
+            var subagentStatus = _codexIntegrationManager.GetSubagentStatus(Directory.GetCurrentDirectory());
+            PopulateSubagentModelComboBox(subagentStatus);
+
+            CodexSubagentManagementSwitch.IsOn = subagentStatus.IsApplied || (_subagentOptions?.Enabled == true);
+            CodexSubagentControlsPanel.Visibility = CodexSubagentManagementSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
+
+            await RefreshCodexSubagentStatusAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            _loadingSubagentSettings = false;
+        }
+    }
+
+    private void PopulateSubagentModelComboBox(CodexSubagentIntegrationStatus status)
+    {
+        CodexSubagentModelComboBox.Items.Clear();
+
+        var followMainItem = new ComboBoxItem
+        {
+            Content = "跟随主代理",
+            Tag = new SubagentModelItem("跟随主代理", null, null, null, IsFollowMain: true)
+        };
+        CodexSubagentModelComboBox.Items.Add(followMainItem);
+
+        ComboBoxItem? selectedItem = null;
+        var preferredSlug = status.Inspection.ManagedModelSlug;
+        var existingUnmanagedModel = status.Inspection.ExistingModel;
+        var savedPublicId = _subagentOptions?.TargetPublicModelId;
+
+        if (_snapshot?.ExposedModels is { Count: > 0 } exposedModels)
+        {
+            var providerModelsById = _snapshot.ProviderModels.ToDictionary(static m => m.Id, static m => m, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var exposed in exposedModels.Where(static m => m.Enabled))
+            {
+                var slug = CodexModelIdAlias.ToSlug(exposed.PublicModelId);
+                IReadOnlyList<ReasoningEffort>? supportedEfforts = null;
+
+                if (exposed.Kind == "Direct" && exposed.DirectProviderModelId is { } directId &&
+                    providerModelsById.TryGetValue(directId, out var providerModel))
+                {
+                    supportedEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(providerModel.ReasoningEffortsJson);
+                }
+                else if (exposed.Kind == "Race" && exposed.RacePoolId is { } poolId &&
+                         _snapshot.RacePools.FirstOrDefault(p => p.Id == poolId) is { } pool)
+                {
+                    var memberEfforts = pool.Members
+                        .Where(static m => m.IsEnabled)
+                        .Select(m => providerModelsById.TryGetValue(m.ProviderModelId, out var pm)
+                            ? GatewayConfigurationJson.DeserializeReasoningEfforts(pm.ReasoningEffortsJson)
+                            : null)
+                        .Where(static e => e is not null)
+                        .ToList();
+
+                    if (memberEfforts.Count > 0 && memberEfforts.All(static e => e!.Count > 0))
+                    {
+                        var intersection = memberEfforts[0]!.AsEnumerable();
+                        for (var i = 1; i < memberEfforts.Count; i++)
+                        {
+                            intersection = intersection.Intersect(memberEfforts[i]!);
+                        }
+                        supportedEfforts = intersection.ToList();
+                    }
+                }
+
+                var label = $"{exposed.DisplayName} ({exposed.PublicModelId})";
+                var item = new ComboBoxItem
+                {
+                    Content = label,
+                    Tag = new SubagentModelItem(exposed.DisplayName, exposed.PublicModelId, slug, supportedEfforts, IsFollowMain: false)
+                };
+                CodexSubagentModelComboBox.Items.Add(item);
+
+                if (status.IsApplied)
+                {
+                    if (!status.Inspection.IsFollowingMain &&
+                        (string.Equals(slug, preferredSlug, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(exposed.PublicModelId, savedPublicId, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        selectedItem ??= item;
+                    }
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(existingUnmanagedModel) &&
+                        (string.Equals(exposed.PublicModelId, existingUnmanagedModel, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(slug, existingUnmanagedModel, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        selectedItem ??= item;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(savedPublicId) &&
+                             string.Equals(exposed.PublicModelId, savedPublicId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedItem ??= item;
+                    }
+                }
+            }
+        }
+
+        if (status.IsApplied && status.Inspection.IsFollowingMain)
+        {
+            selectedItem = followMainItem;
+        }
+
+        CodexSubagentModelComboBox.SelectedItem = selectedItem ?? followMainItem;
+        UpdateSubagentReasoningEffortOptions();
+    }
+
+    private void UpdateSubagentReasoningEffortOptions()
+    {
+        CodexSubagentReasoningEffortComboBox.Items.Clear();
+
+        var selectedModelItem = (CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag as SubagentModelItem;
+        if (selectedModelItem is null || selectedModelItem.IsFollowMain)
+        {
+            var autoItem = new ComboBoxItem { Content = "自动（默认）", Tag = "auto" };
+            CodexSubagentReasoningEffortComboBox.Items.Add(autoItem);
+            CodexSubagentReasoningEffortComboBox.SelectedItem = autoItem;
+            CodexSubagentReasoningEffortComboBox.IsEnabled = false;
+            return;
+        }
+
+        CodexSubagentReasoningEffortComboBox.IsEnabled = true;
+        var autoItemExplicit = new ComboBoxItem { Content = "自动", Tag = "auto" };
+        CodexSubagentReasoningEffortComboBox.Items.Add(autoItemExplicit);
+
+        ComboBoxItem? effortToSelect = autoItemExplicit;
+        var targetEffort = _subagentOptions?.ReasoningEffort;
+        var status = _codexIntegrationManager.GetSubagentStatus(Directory.GetCurrentDirectory());
+        if (status.IsApplied && status.Inspection.ManagedReasoningEffort is not null)
+        {
+            targetEffort = status.Inspection.ManagedReasoningEffort;
+        }
+        else if (!status.IsApplied && status.Inspection.ExistingReasoningEffort is not null)
+        {
+            targetEffort = status.Inspection.ExistingReasoningEffort;
+        }
+
+        if (selectedModelItem.SupportedEfforts is { Count: > 0 } efforts)
+        {
+            foreach (var effort in efforts)
+            {
+                if (effort is ReasoningEffort.None or ReasoningEffort.Minimal) continue;
+                var effortStr = effort.ToString().ToLowerInvariant();
+                var item = new ComboBoxItem { Content = effortStr, Tag = effortStr };
+                CodexSubagentReasoningEffortComboBox.Items.Add(item);
+                if (string.Equals(targetEffort, effortStr, StringComparison.OrdinalIgnoreCase))
+                {
+                    effortToSelect = item;
+                }
+            }
+        }
+        else
+        {
+            foreach (var standard in new[] { "low", "medium", "high", "xhigh", "max" })
+            {
+                var item = new ComboBoxItem { Content = standard, Tag = standard };
+                CodexSubagentReasoningEffortComboBox.Items.Add(item);
+                if (string.Equals(targetEffort, standard, StringComparison.OrdinalIgnoreCase))
+                {
+                    effortToSelect = item;
+                }
+            }
+        }
+
+        CodexSubagentReasoningEffortComboBox.SelectedItem = effortToSelect;
+    }
+
+    private void RefreshCodexSubagentModelListIfLoaded()
+    {
+        if (_loadingSubagentSettings || _subagentOptions is null) return;
+        var subagentStatus = _codexIntegrationManager.GetSubagentStatus(Directory.GetCurrentDirectory());
+        PopulateSubagentModelComboBox(subagentStatus);
+    }
+
+    private async Task RefreshCodexSubagentStatusAsync()
+    {
+        var status = _codexIntegrationManager.GetSubagentStatus(Directory.GetCurrentDirectory());
+        CodexSubagentRestoreButton.IsEnabled = status.IsApplied && !_codexSubagentBusy;
+        CodexSubagentApplyButton.IsEnabled = status.ConfigStatus != CodexSubagentConfigStatus.Invalid && !_codexSubagentBusy;
+
+        if (status.ConfigStatus == CodexSubagentConfigStatus.Invalid)
+        {
+            CodexSubagentStatusText.Text = "状态：配置无效（config.toml 中的 [agents] 存在冲突或人工编辑错误，已暂停管理）";
+            return;
+        }
+
+        if (!status.IsApplied)
+        {
+            CodexSubagentStatusText.Text = "状态：未接管（当前使用 Codex 原生默认子代理配置）";
+            return;
+        }
+
+        if (status.HasAnyOverride)
+        {
+            CodexSubagentStatusText.Text = $"状态：存在覆盖（{(status.WorkspaceOverrideDescription ?? "检测到外部或自定义代理配置覆盖")}，可能优先于默认设置）";
+            return;
+        }
+
+        var verified = false;
+        string? verifiedModel = null;
+        if (_subagentOptions?.LastAppliedAt is { } appliedAt)
+        {
+            try
+            {
+                var recentRecords = await _usageLedger.GetRecentAsync(50, appliedAt).ConfigureAwait(true);
+                var targetPublicId = _subagentOptions.TargetPublicModelId;
+                var matched = recentRecords.FirstOrDefault(r =>
+                    r.FinalStatusCode == 200 &&
+                    (_subagentOptions.FollowMainAgent || string.Equals(r.PublicModelId, targetPublicId, StringComparison.OrdinalIgnoreCase)));
+
+                if (matched is not null)
+                {
+                    verified = true;
+                    verifiedModel = matched.PublicModelId;
+                }
+            }
+            catch { }
+        }
+
+        if (verified)
+        {
+            CodexSubagentStatusText.Text = $"状态：已验证（已观测到匹配模型 {verifiedModel} 的成功调用记录，网关正在接手子代理流量）";
+        }
+        else
+        {
+            CodexSubagentStatusText.Text = "状态：已写入待重启（配置已写入 config.toml；Codex 重启后发起子代理即可自动验证）";
+        }
+    }
+
+    private async void CodexSubagentManagementSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSubagentSettings || _codexSubagentBusy || sender is not ToggleSwitch toggle)
+        {
+            return;
+        }
+
+        CodexSubagentControlsPanel.Visibility = toggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        await RefreshCodexSubagentStatusAsync().ConfigureAwait(true);
+    }
+
+    private void CodexSubagentModelComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingSubagentSettings) return;
+        UpdateSubagentReasoningEffortOptions();
+    }
+
+    private async void CodexSubagentApplyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_codexSubagentBusy) return;
+
+        var selectedModelItem = (CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag as SubagentModelItem;
+        if (selectedModelItem is null)
+        {
+            await ShowMessageAsync("未能应用设置", "请选择有效的子代理模型或跟随主代理。", null);
+            return;
+        }
+
+        var selectedEffort = (CodexSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
+        var effortValue = string.Equals(selectedEffort, "auto", StringComparison.OrdinalIgnoreCase) ? null : selectedEffort;
+
+        CodexSubagentTarget target;
+        if (selectedModelItem.IsFollowMain)
+        {
+            target = new CodexSubagentTarget(FollowMainAgent: true);
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(selectedModelItem.Slug))
+            {
+                await ShowMessageAsync("未能应用设置", "所选模型没有有效的目录 slug，无法配置。", null);
+                return;
+            }
+            target = new CodexSubagentTarget(FollowMainAgent: false, ModelSlug: selectedModelItem.Slug, ReasoningEffort: effortValue);
+        }
+
+        SetCodexSubagentBusy(true);
+        try
+        {
+            _codexIntegrationManager.ApplySubagent(target);
+
+            var updatedOptions = new CodexSubagentOptions(
+                Revision: (_subagentOptions?.Revision ?? 0) + 1,
+                Enabled: true,
+                FollowMainAgent: selectedModelItem.IsFollowMain,
+                TargetExposedModelId: selectedModelItem.ModelId,
+                TargetPublicModelId: selectedModelItem.ModelId,
+                ReasoningEffort: effortValue,
+                LastAppliedAt: DateTimeOffset.UtcNow,
+                LastVerifiedAt: null);
+
+            _subagentOptions = updatedOptions;
+            await _repository.SetAppSettingAsync(
+                CodexSubagentSettingKeys.ConfigurationKey,
+                JsonSerializer.Serialize(updatedOptions)).ConfigureAwait(true);
+
+            await RefreshCodexSubagentStatusAsync().ConfigureAwait(true);
+            await ShowMessageAsync("子代理配置已应用", "已成功将子代理设置写入 Codex config.toml。请重启 Codex 使新设置生效。", null);
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能应用子代理配置", "写入 config.toml 失败；原配置已保留。", exception);
+            await RefreshCodexSubagentStatusAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            SetCodexSubagentBusy(false);
+        }
+    }
+
+    private async void CodexSubagentRestoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_codexSubagentBusy) return;
+
+        var confirm = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "恢复子代理原配置？",
+            Content = new TextBlock
+            {
+                Text = "将移除 config.toml 中受管理的子代理设置，并恢复此前原有的 default_subagent_model / default_subagent_reasoning_effort。主模型与 Gateway 连接不受影响。",
+                TextWrapping = TextWrapping.Wrap
+            },
+            PrimaryButtonText = "恢复配置",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        SetCodexSubagentBusy(true);
+        try
+        {
+            _codexIntegrationManager.RestoreSubagent();
+
+            var updatedOptions = (_subagentOptions ?? CodexSubagentOptions.Default) with
+            {
+                Revision = (_subagentOptions?.Revision ?? 0) + 1,
+                Enabled = false,
+                LastAppliedAt = null
+            };
+            _subagentOptions = updatedOptions;
+            await _repository.SetAppSettingAsync(
+                CodexSubagentSettingKeys.ConfigurationKey,
+                JsonSerializer.Serialize(updatedOptions)).ConfigureAwait(true);
+
+            await RefreshCodexSubagentStatusAsync().ConfigureAwait(true);
+            CodexSubagentStatusText.Text += " 配置已恢复；Codex 重启后生效。";
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能恢复子代理配置", "为保护 config.toml，恢复已停止。", exception);
+            await RefreshCodexSubagentStatusAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            SetCodexSubagentBusy(false);
+        }
+    }
+
+    private void SetCodexSubagentBusy(bool busy)
+    {
+        _codexSubagentBusy = busy;
+        CodexSubagentApplyButton.IsEnabled = !busy;
+        CodexSubagentRestoreButton.IsEnabled = !busy;
+        CodexSubagentModelComboBox.IsEnabled = !busy;
+        CodexSubagentReasoningEffortComboBox.IsEnabled = !busy;
+        CodexSubagentManagementSwitch.IsEnabled = !busy;
     }
 }

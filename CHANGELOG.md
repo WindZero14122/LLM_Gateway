@@ -1,7 +1,24 @@
-# Changelog
+﻿# Changelog
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.48.0（连接页面独立重构与 Codex 子代理接管）
+
+- 新增“连接”主导航页面（Connections），将原设置页中的客户端集成、本地服务端点与外部协同卡片集中管理，支持导航拖拽排序和切页自动刷新。
+- 卡片重新梳理与合并：
+  - 本机地址卡片置顶作为基础端点入口；
+  - 将“Codex 模型选择器”（含上下文兼容、模型同步/刷新/恢复原配置及内嵌的“子代理默认配置”）与“GPT OAuth 高级配置”合并为统一的“OpenAI”卡片；
+  - “DSH 思考强度同步”与“Microsoft To Do”卡片依次排布；
+  - “设置”页精简聚焦为系统与应用行为设置（窗口托盘、开机自启、请求正文记录、关于）。
+- 新增 Codex 子代理默认配置接管功能（第一阶段）：网关管理默认子代理配置，精准写入/恢复 config.toml 中 [agents] 表的 default_subagent_model 与 default_subagent_reasoning_effort，支持“跟随主代理”与固定模型/强度，并提供静态覆盖扫描与调用验证状态机。
+- 无数据库结构迁移。自动化测试与 Release 构建通过。
+
+## 0.47.0（跨模型工具项 ID 归一化与自定义工具回放）
+
+- 修复 Codex 跨模型工具调用身份：分离工具项 ID (c_ / ctc_) 与上游真实 call_id。
+- CodexResponsesRequestNormalizer 增强：修复第一方发送体中旧工具项 ID 格式，防止报 Invalid input id。
+- ResponsesConversationReplayStore 语义回放支持 custom_tool_call 与 custom_tool_call_output。
+- 纳入 Antigravity 紧凑模板 SHA-256 替换及顶层指令生命周期修正；无数据库迁移。
 ## 0.46.1（Codex Responses system 消息兼容）
 
 - Codex OAuth 发送前将 `input` 中 `type=message` 或省略 `type` 的 `role=system` 映射为 `developer`，解决开启跨模型上下文兼容后当前请求指令被第一方拒绝的问题。

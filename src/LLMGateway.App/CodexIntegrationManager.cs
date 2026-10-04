@@ -1,3 +1,4 @@
+﻿using System.Text.RegularExpressions;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -197,6 +198,125 @@ catch {
         // The original config and its recoverable .bak are never removed.
     }
 
+
+    /// <summary>Reads the current state of Gateway-managed subagent settings in config.toml.</summary>
+    public CodexSubagentIntegrationStatus GetSubagentStatus(string? workspaceRoot = null)
+    {
+        var paths = GetPaths();
+        try
+        {
+            var config = File.Exists(paths.ConfigPath) ? ReadConfig(paths.ConfigPath).Text : null;
+            var inspection = CodexSubagentConfigEditor.Inspect(config);
+            var (hasOverride, overrideDescription) = DetectWorkspaceAgentOverride(paths.ProfileDirectory, workspaceRoot);
+
+            return new CodexSubagentIntegrationStatus(
+                inspection,
+                hasOverride,
+                overrideDescription);
+        }
+        catch
+        {
+            return new CodexSubagentIntegrationStatus(
+                new CodexSubagentConfigInspection(
+                    CodexSubagentConfigStatus.Invalid,
+                    false, null, null, null, null, null, null, false, null),
+                false,
+                null);
+        }
+    }
+
+    /// <summary>Applies Gateway-managed subagent default settings to config.toml.</summary>
+    public void ApplySubagent(CodexSubagentTarget target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        var paths = GetPaths();
+        var configExisted = File.Exists(paths.ConfigPath);
+        (string Text, Encoding Encoding)? configSnapshot = configExisted ? ReadConfig(paths.ConfigPath) : null;
+        var configEncoding = configSnapshot?.Encoding ?? new UTF8Encoding(false);
+        var current = configSnapshot?.Text ?? string.Empty;
+
+        var inspection = CodexSubagentConfigEditor.Inspect(current);
+        if (inspection.Status == CodexSubagentConfigStatus.Invalid)
+        {
+            throw new InvalidOperationException("Codex subagent integration settings were changed or are ambiguous; no changes were applied.");
+        }
+
+        var updated = CodexSubagentConfigEditor.Apply(current, target);
+        if (inspection.Status == CodexSubagentConfigStatus.NotApplied && configExisted)
+        {
+            CreateOriginalBackup(paths.ConfigPath, paths.BackupPath);
+        }
+
+        AtomicWriteConfig(paths.ConfigPath, updated, configEncoding, configExisted, current);
+    }
+
+    /// <summary>Restores prior subagent settings without touching root Codex settings.</summary>
+    public void RestoreSubagent()
+    {
+        var paths = GetPaths();
+        if (!File.Exists(paths.ConfigPath))
+        {
+            throw new InvalidOperationException("The Codex config file is missing; there is nothing safe to restore.");
+        }
+        var (current, configEncoding) = ReadConfig(paths.ConfigPath);
+        var restored = CodexSubagentConfigEditor.Restore(current);
+        AtomicWriteConfig(paths.ConfigPath, restored, configEncoding, expectedExists: true, expectedText: current);
+    }
+
+    private static (bool HasOverride, string? Description) DetectWorkspaceAgentOverride(string profileDirectory, string? workspaceRoot)
+    {
+        if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot))
+        {
+            var workspaceAgentsMd = Path.Combine(workspaceRoot, "AGENTS.md");
+            if (File.Exists(workspaceAgentsMd))
+            {
+                try
+                {
+                    var text = File.ReadAllText(workspaceAgentsMd, Encoding.UTF8);
+                    if (Regex.IsMatch(text, @"^\s*model\s*[:=]", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                    {
+                        return (true, "工作区 AGENTS.md 包含明确的模型声明");
+                    }
+                }
+                catch { }
+            }
+
+            var workspaceCodexConfig = Path.Combine(workspaceRoot, ".codex", "config.toml");
+            if (File.Exists(workspaceCodexConfig))
+            {
+                try
+                {
+                    var text = File.ReadAllText(workspaceCodexConfig, Encoding.UTF8);
+                    if (Regex.IsMatch(text, @"default_subagent_model\s*=", RegexOptions.IgnoreCase))
+                    {
+                        return (true, "工作区 .codex/config.toml 覆盖了默认子代理模型");
+                    }
+                }
+                catch { }
+            }
+        }
+
+        var profileAgentsDir = Path.Combine(profileDirectory, "agents");
+        if (Directory.Exists(profileAgentsDir))
+        {
+            try
+            {
+                var files = Directory.GetFiles(profileAgentsDir, "*.toml");
+                foreach (var file in files)
+                {
+                    var fileContent = File.ReadAllText(file, Encoding.UTF8);
+                    if (Regex.IsMatch(fileContent, @"^\s*model\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                    {
+                        return (true, $"自定义代理文件 {Path.GetFileName(file)} 包含特定的模型配置");
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return (false, null);
+    }
+
     private IntegrationPaths GetPaths()
     {
         var profile = Path.GetFullPath(_profileDirectoryProvider());
@@ -380,4 +500,14 @@ public sealed record CodexIntegrationStatus(
     string BackupPath)
 {
     public bool IsApplied => ConfigStatus == CodexUserConfigStatus.Applied;
+}
+
+public sealed record CodexSubagentIntegrationStatus(
+    CodexSubagentConfigInspection Inspection,
+    bool HasWorkspaceOverride,
+    string? WorkspaceOverrideDescription)
+{
+    public CodexSubagentConfigStatus ConfigStatus => Inspection.Status;
+    public bool IsApplied => ConfigStatus == CodexSubagentConfigStatus.Applied;
+    public bool HasAnyOverride => Inspection.HasExternalOverride || HasWorkspaceOverride;
 }

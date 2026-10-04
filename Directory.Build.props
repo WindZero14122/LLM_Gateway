@@ -1,4 +1,4 @@
-<Project>
+﻿<Project>
   <PropertyGroup>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
@@ -6,8 +6,8 @@
     <Deterministic>true</Deterministic>
 
     <!-- Single product version source for the desktop app and embedded server. -->
-    <ProductVersion>0.47.0</ProductVersion>
-    <ProductVersionFourPart>0.47.0.0</ProductVersionFourPart>
+    <ProductVersion>0.48.0</ProductVersion>
+    <ProductVersionFourPart>0.48.0.0</ProductVersionFourPart>
     <!-- Public Entra application ID only; never place a client secret here. -->
     <MicrosoftToDoClientId Condition="'$(MicrosoftToDoClientId)' == ''"></MicrosoftToDoClientId>
     <Version Condition="'$(Version)' == ''">$(ProductVersion)</Version>
