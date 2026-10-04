@@ -78,8 +78,17 @@ public sealed partial class MainPage
     {
         var status = _codexIntegrationManager.GetStatus();
         CodexIntegrationRestoreButton.IsEnabled = status.IsApplied && !_codexIntegrationBusy;
-        CodexIntegrationRefreshButton.IsEnabled = status.IsApplied && status.SupportFilesPresent && !_codexIntegrationBusy;
-        CodexIntegrationApplyButton.IsEnabled = status.ConfigStatus != CodexUserConfigStatus.Invalid && !_codexIntegrationBusy;
+
+        if (status.IsApplied)
+        {
+            CodexIntegrationApplyButton.Content = "同步模型目录";
+            CodexIntegrationApplyButton.IsEnabled = status.SupportFilesPresent && !_codexIntegrationBusy;
+        }
+        else
+        {
+            CodexIntegrationApplyButton.Content = "连接 Codex 并同步模型";
+            CodexIntegrationApplyButton.IsEnabled = status.ConfigStatus != CodexUserConfigStatus.Invalid && !_codexIntegrationBusy;
+        }
 
         CodexIntegrationStatusText.Text = status.ConfigStatus switch
         {
@@ -92,12 +101,8 @@ public sealed partial class MainPage
 
     private async void CodexIntegrationApplyButton_Click(object sender, RoutedEventArgs e)
     {
-        await SynchronizeCodexIntegrationAsync(applyConfiguration: true);
-    }
-
-    private async void CodexIntegrationRefreshButton_Click(object sender, RoutedEventArgs e)
-    {
-        await SynchronizeCodexIntegrationAsync(applyConfiguration: false);
+        var status = _codexIntegrationManager.GetStatus();
+        await SynchronizeCodexIntegrationAsync(applyConfiguration: !status.IsApplied);
     }
 
     private async Task RefreshCodexCatalogAfterModelSaveAsync(string? gatewayReloadToken)
@@ -280,8 +285,14 @@ public sealed partial class MainPage
         _codexIntegrationBusy = busy;
         var status = _codexIntegrationManager.GetStatus();
         CodexIntegrationRestoreButton.IsEnabled = !busy && status.IsApplied;
-        CodexIntegrationRefreshButton.IsEnabled = !busy && status.IsApplied && status.SupportFilesPresent;
-        CodexIntegrationApplyButton.IsEnabled = !busy && status.ConfigStatus != CodexUserConfigStatus.Invalid;
+        if (status.IsApplied)
+        {
+            CodexIntegrationApplyButton.IsEnabled = !busy && status.SupportFilesPresent;
+        }
+        else
+        {
+            CodexIntegrationApplyButton.IsEnabled = !busy && status.ConfigStatus != CodexUserConfigStatus.Invalid;
+        }
     }
 
     private bool _codexSubagentBusy;

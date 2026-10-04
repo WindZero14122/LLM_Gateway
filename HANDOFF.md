@@ -1,10 +1,28 @@
-# LLM Gateway 开发交接文档
+﻿# LLM Gateway 开发交接文档
 
-更新时间：2026-10-04
-项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.49.1**（版本源：`Directory.Build.props`；已安装到原目录并完成真实启动验收）
+更新时间：2026-10-05
+项目目录：E:\07Code\LLM gateway
+当前源码版本：**v0.49.2**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.49.1 启动修复）
+## 当前交付状态（v0.49.2 “连接”页面控件规整与折叠优化）
+
+- 按钮与交互重整：
+  - OpenAI 卡片：移除冗余的“刷新模型目录”按钮，主按钮根据连接状态动态切换为“连接 Codex 并同步模型”或“同步模型目录”，与“恢复 Codex 原配置”左右 50/50 等宽排列。
+  - Microsoft To Do 卡片：根据 _hasMicrosoftToDoCredentials 状态动态控制面板与按钮；未登录时只展示主连接按钮，已登录时展示目标清单选择与“刷新清单”、“清除登录凭据”等宽按钮组。
+  - DSH 卡片：Provider 路由 ID 与配置文件选择框统一采用拉伸对齐，规整视觉边距。
+- 冗余说明折叠化：
+  - OpenAI 卡片引入“接入说明与凭据安全机制”折叠面板；
+  - 子代理配置引入“优先级与覆盖规则说明”折叠面板；
+  - GPT OAuth 整体升级为“GPT OAuth 高级配置（可选）”折叠面板；
+  - DSH 引入“同步机制与安全备份说明”折叠面板；
+  - Microsoft To Do 引入“使用说明与版本限制”折叠面板。
+- 验证状态：
+  - 全量测试 1103/1104 通过（唯一 1 项失败为沙箱环境缺失 Loopback HttpListener 权限）；
+  - WinUI Release 构建 0 错误；
+  - ng/Validate-Project.ps1 校验通过（版本 0.49.2 / 0.49.2.0）；
+  - 无数据库结构迁移。
+
+## 历史交付状态（v0.49.1 启动修复）
 
 - 根因：原“连接”导航使用 WinUI 不支持的 `Icon="Connect"`，MainPage.InitializeComponent 抛出 XamlParseException；本机日志与 Windows APPCRASH 同时覆盖 0.48.0/0.49.0。
 - 修复：使用显式 `<SymbolIcon Symbol="Link" />`；无数据库迁移或网关协议变化。

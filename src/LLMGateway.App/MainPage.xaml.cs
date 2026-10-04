@@ -7562,6 +7562,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                                                     !string.IsNullOrWhiteSpace(MicrosoftToDoCustomClientIdBox.Text);
         MicrosoftToDoRefreshListsButton.IsEnabled = !_microsoftToDoLoginInProgress && _hasMicrosoftToDoCredentials;
         MicrosoftToDoSignOutButton.IsEnabled = !_microsoftToDoLoginInProgress && _hasMicrosoftToDoCredentials;
+        if (MicrosoftToDoConnectedPanel is not null)
+        {
+            MicrosoftToDoConnectedPanel.Visibility = _hasMicrosoftToDoCredentials ? Visibility.Visible : Visibility.Collapsed;
+            MicrosoftToDoSignInButton.Visibility = _hasMicrosoftToDoCredentials ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     private async void MicrosoftToDoRefreshListsButton_Click(object sender, RoutedEventArgs e)

@@ -1120,20 +1120,25 @@
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="OpenAI" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="将 Codex 配置为单一 LLM Gateway Responses provider。官方 GPT 模型由网关 GPT OAuth 路由，其他已启用模型由各自供应商路由，因此可以在同一会话中切换。" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="将 Codex 配置为单一本地 Responses 提供方，支持在同一会话中无缝切换官方 GPT 与已启用的第三方模型。" TextWrapping="Wrap" Opacity="0.72" />
                                 <ToggleSwitch x:Name="CodexPortableContextSwitch" Header="跨模型上下文兼容" MinWidth="0" OnContent="" OffContent="" Toggled="CodexPortableContextSwitch_Toggled" />
-                                <TextBlock x:Name="CodexIntegrationStatusText" Text="尚未连接 Codex。" TextWrapping="Wrap" Opacity="0.82" />
-                                <Button x:Name="CodexIntegrationApplyButton" Content="连接 Codex 并同步模型" Style="{ThemeResource AccentButtonStyle}" Click="CodexIntegrationApplyButton_Click" />
+                                <TextBlock x:Name="CodexIntegrationStatusText" Text="尚未连接 Codex。" TextWrapping="Wrap" Opacity="0.85" />
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-                                    <Button x:Name="CodexIntegrationRefreshButton" Content="刷新模型目录" HorizontalAlignment="Stretch" IsEnabled="False" Click="CodexIntegrationRefreshButton_Click" />
+                                    <Button x:Name="CodexIntegrationApplyButton" Content="连接 Codex 并同步模型" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="CodexIntegrationApplyButton_Click" />
                                     <Button x:Name="CodexIntegrationRestoreButton" Grid.Column="1" Content="恢复 Codex 原配置" HorizontalAlignment="Stretch" IsEnabled="False" Click="CodexIntegrationRestoreButton_Click" />
                                 </Grid>
-                                <TextBlock Text="Local API Key 只以当前 Windows 用户 DPAPI 密文存入 Codex 集成目录，由 auth.command 按需解密；不会写进 config.toml 或环境变量。恢复配置时会保留加密密钥与脚本，方便之后重连。目录刷新后需重新启动 Codex 才会更新选择器。" TextWrapping="Wrap" Opacity="0.64" />
+                                <Expander Header="接入说明与凭据安全机制" HorizontalAlignment="Stretch">
+                                    <StackPanel Spacing="6" Margin="0,8,0,0">
+                                        <TextBlock Text="· 凭据安全：Local API Key 仅以当前 Windows 用户的 DPAPI 密文存入 Codex 集成目录，由 auth.command 脚本按需解密，绝不写入 config.toml 或环境变量。" TextWrapping="Wrap" Opacity="0.75" />
+                                        <TextBlock Text="· 恢复机制：恢复配置时移除网关管理块，保留加密密钥与辅助脚本，之后可快速重新连接。" TextWrapping="Wrap" Opacity="0.75" />
+                                        <TextBlock Text="· 刷新生效：模型目录刷新后需重新启动 Codex，方可在模型选择器中看到最新模型。" TextWrapping="Wrap" Opacity="0.75" />
+                                    </StackPanel>
+                                </Expander>
 
                                 <Border Margin="0,8,0,0" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                     <StackPanel Spacing="10">
                                         <TextBlock Text="子代理默认配置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                        <TextBlock Text="管理 Codex 创建子代理时使用的默认模型与思考强度。首版接管 [agents] 默认值，不全局篡改请求中的模型。" TextWrapping="Wrap" Opacity="0.72" />
+                                        <TextBlock Text="管理 Codex 创建子代理时使用的默认模型与思考强度（仅接管 [agents] 默认值，不全局篡改请求中的模型）。" TextWrapping="Wrap" Opacity="0.72" />
                                         <ToggleSwitch x:Name="CodexSubagentManagementSwitch" Header="网关管理子代理默认值" MinWidth="0" OnContent="" OffContent="" Toggled="CodexSubagentManagementSwitch_Toggled" />
                                         <StackPanel x:Name="CodexSubagentControlsPanel" Spacing="8" Visibility="Collapsed">
                                             <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
@@ -1141,27 +1146,24 @@
                                                 <ComboBox x:Name="CodexSubagentReasoningEffortComboBox" Grid.Column="1" Header="思考强度" HorizontalAlignment="Stretch" />
                                             </Grid>
                                             <TextBlock x:Name="CodexSubagentStatusText" Text="未接管" TextWrapping="Wrap" Opacity="0.85" />
-                                            <TextBlock Text="注意：项目配置（.codex/config.toml）或自定义代理（AGENTS.md）中显式指定的模型具有更高优先级，将覆盖默认选择。" TextWrapping="Wrap" Opacity="0.64" />
                                             <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
                                                 <Button x:Name="CodexSubagentApplyButton" Content="应用子代理配置" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="CodexSubagentApplyButton_Click" />
                                                 <Button x:Name="CodexSubagentRestoreButton" Grid.Column="1" Content="恢复子代理原配置" HorizontalAlignment="Stretch" Click="CodexSubagentRestoreButton_Click" />
                                             </Grid>
+                                            <Expander Header="优先级与覆盖规则说明" HorizontalAlignment="Stretch">
+                                                <TextBlock Text="项目配置（.codex/config.toml）或自定义代理（AGENTS.md）中显式指定的模型具有更高优先级，将覆盖默认选择。" Margin="0,8,0,0" TextWrapping="Wrap" Opacity="0.75" />
+                                            </Expander>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <Border Margin="0,8,0,0" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                    <StackPanel Spacing="8">
-                                        <Grid>
-                                            <TextBlock Text="GPT OAuth 高级配置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                                <Button Content="高级 OAuth 覆盖（可选）" Padding="10,5" Click="EditCodexOAuthConfigurationButton_Click" />
-                                            </StackPanel>
-                                        </Grid>
-                                        <TextBlock x:Name="CodexOAuthStatusText" Text="OAuth 配置状态读取中…" TextWrapping="Wrap" />
+                                <Expander Header="GPT OAuth 高级配置（可选）" HorizontalAlignment="Stretch">
+                                    <StackPanel Spacing="8" Margin="0,8,0,0">
+                                        <TextBlock x:Name="CodexOAuthStatusText" Text="OAuth 配置状态读取中…" TextWrapping="Wrap" Opacity="0.85" />
                                         <TextBlock Text="已内置 OpenAI/Codex 官方 OAuth 登录参数。请在“供应商”页打开 GPT OAuth 卡片并登录；完成后由本机回调自动保存加密凭据，无需手动填写端点、client_id 或 client_secret。高级覆盖仅供协议迁移或测试使用。" Opacity="0.68" TextWrapping="Wrap" />
+                                        <Button Content="高级 OAuth 覆盖" Padding="10,5" Click="EditCodexOAuthConfigurationButton_Click" HorizontalAlignment="Left" />
                                     </StackPanel>
-                                </Border>
+                                </Expander>
                             </StackPanel>
                         </Border>
 
@@ -1170,14 +1172,17 @@
                             <StackPanel Spacing="10">
                                 <TextBlock Text="DSH 思考强度同步" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock Text="把网关已启用模型的 thinking tiers 写入 DeepSeek Harness 的 llm-pi-ai 自定义供应商，使模型选择器显示推理等级。仅更新已经存在的匹配模型。" TextWrapping="Wrap" Opacity="0.72" />
-                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                    <TextBox x:Name="DshProfilePathBox" Header="DSH profile 配置" PlaceholderText="%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml" />
+                                <TextBox x:Name="DshProviderIdBox" Header="Provider 路由 ID" Text="llm-gateway" HorizontalAlignment="Stretch" />
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" VerticalAlignment="Bottom">
+                                    <TextBox x:Name="DshProfilePathBox" Header="DSH profile 配置" PlaceholderText="%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml" HorizontalAlignment="Stretch" />
                                     <Button x:Name="DshIntegrationPickButton" Grid.Column="1" Content="选择文件" VerticalAlignment="Bottom" Click="DshIntegrationPickButton_Click" />
                                 </Grid>
-                                <TextBox x:Name="DshProviderIdBox" Header="provider 路由 ID" Text="llm-gateway" MaxWidth="260" HorizontalAlignment="Left" />
                                 <TextBlock x:Name="DshIntegrationStatusText" Text="尚未读取 DSH 配置。" TextWrapping="Wrap" Opacity="0.82" />
-                                <Button x:Name="DshIntegrationSyncButton" Content="预览并同步思考强度" Style="{ThemeResource AccentButtonStyle}" Click="DshIntegrationSyncButton_Click" />
-                                <TextBlock Text="同步只修改所选 provider 下匹配模型的 reasoningEfforts，不改模型列表、URL、密钥或兼容参数。写入前会校验文件是否被并发修改，并保留 cordis.patch.yml.bak-llm-gateway 作为回退。" TextWrapping="Wrap" Opacity="0.64" />
+                                <Button x:Name="DshIntegrationSyncButton" Content="预览并同步思考强度" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="DshIntegrationSyncButton_Click" />
+                                <Expander Header="同步机制与安全备份说明" HorizontalAlignment="Stretch">
+                                    <TextBlock Text="同步只修改所选 provider 下匹配模型的 reasoningEfforts，不改模型列表、URL、密钥或兼容参数。写入前会校验文件是否被并发修改，并保留 cordis.patch.yml.bak-llm-gateway 作为回退。"
+                                               Margin="0,8,0,0" TextWrapping="Wrap" Opacity="0.72" />
+                                </Expander>
                             </StackPanel>
                         </Border>
 
@@ -1185,31 +1190,46 @@
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="Microsoft To Do" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="想把灵感放进 Microsoft To Do？点“连接 Microsoft To Do”，在浏览器登录并允许连接；回到这里点“刷新清单”，再选择导出目标。导出只会新增任务，不会同步修改或删除。如果你用的是中国版 Microsoft（世纪互联），目前暂不支持。"
-                                           TextWrapping="Wrap" Opacity="0.72" />
-                                <ComboBox x:Name="MicrosoftToDoListCombo" Header="导出目标清单"
-                                          PlaceholderText="登录后刷新并选择清单"
-                                          SelectionChanged="MicrosoftToDoListCombo_SelectionChanged" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="MicrosoftToDoSignInButton" Content="连接 Microsoft To Do"
-                                            Click="MicrosoftToDoSignInButton_Click" />
-                                    <Button x:Name="MicrosoftToDoRefreshListsButton" Content="刷新清单"
-                                            Click="MicrosoftToDoRefreshListsButton_Click" />
-                                    <Button x:Name="MicrosoftToDoSignOutButton" Content="清除此设备上的登录"
-                                            Click="MicrosoftToDoSignOutButton_Click" />
+                                <TextBlock Text="支持将灵感待办事项单向导出至 Microsoft To Do 任务清单。" TextWrapping="Wrap" Opacity="0.72" />
+
+                                <!-- 未登录时的连接按钮 -->
+                                <Button x:Name="MicrosoftToDoSignInButton" Content="连接 Microsoft To Do"
+                                        Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch"
+                                        Click="MicrosoftToDoSignInButton_Click" />
+
+                                <!-- 已登录时的清单选择与操作区 -->
+                                <StackPanel x:Name="MicrosoftToDoConnectedPanel" Spacing="10" Visibility="Collapsed">
+                                    <ComboBox x:Name="MicrosoftToDoListCombo" Header="导出目标清单"
+                                              PlaceholderText="登录后刷新并选择清单" HorizontalAlignment="Stretch"
+                                              SelectionChanged="MicrosoftToDoListCombo_SelectionChanged" />
+                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                                        <Button x:Name="MicrosoftToDoRefreshListsButton" Content="刷新清单"
+                                                HorizontalAlignment="Stretch" Click="MicrosoftToDoRefreshListsButton_Click" />
+                                        <Button x:Name="MicrosoftToDoSignOutButton" Grid.Column="1" Content="清除此设备上的登录"
+                                                HorizontalAlignment="Stretch" Click="MicrosoftToDoSignOutButton_Click" />
+                                    </Grid>
                                 </StackPanel>
-                                <Expander x:Name="MicrosoftToDoAdvancedExpander" Header="自己配置登录（高级，可跳过）">
+
+                                <TextBlock x:Name="MicrosoftToDoStatusText" Text="尚未登录。" TextWrapping="Wrap" Opacity="0.78" />
+
+                                <Expander x:Name="MicrosoftToDoAdvancedExpander" Header="自己配置登录（高级，可跳过）" HorizontalAlignment="Stretch">
                                     <StackPanel Spacing="8" Margin="0,8,0,0">
                                         <TextBlock Text="通常不用打开这里。只有你自己创建过 Microsoft 登录应用时才需要：复制“应用程序(客户端) ID”，粘贴到下面再登录。这里只填 ID，不是账号密码，也不要填写 Client Secret。没有自己的应用 ID，就等软件提供通用登录入口。"
                                                    TextWrapping="Wrap" Opacity="0.68" />
                                         <TextBox x:Name="MicrosoftToDoCustomClientIdBox" Header="应用程序（客户端）ID"
-                                                 PlaceholderText="粘贴应用程序（客户端）ID" MaxLength="256"
+                                                 PlaceholderText="粘贴应用程序（客户端）ID" MaxLength="256" HorizontalAlignment="Stretch"
                                                  TextChanged="MicrosoftToDoCustomClientIdBox_TextChanged" />
                                         <Button x:Name="MicrosoftToDoCustomSignInButton" Content="用这个 ID 登录"
                                                 Click="MicrosoftToDoCustomSignInButton_Click" />
                                     </StackPanel>
                                 </Expander>
-                                <TextBlock x:Name="MicrosoftToDoStatusText" Text="尚未登录。" TextWrapping="Wrap" Opacity="0.78" />
+
+                                <Expander Header="使用说明与版本限制" HorizontalAlignment="Stretch">
+                                    <StackPanel Spacing="6" Margin="0,8,0,0">
+                                        <TextBlock Text="· 导出机制：导出只会新增任务，不会同步修改或删除。" TextWrapping="Wrap" Opacity="0.75" />
+                                        <TextBlock Text="· 账号兼容：如果你用的是中国版 Microsoft（世纪互联），目前暂不支持。" TextWrapping="Wrap" Opacity="0.75" />
+                                    </StackPanel>
+                                </Expander>
                             </StackPanel>
                         </Border>
                     </StackPanel>
