@@ -1,5 +1,10 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.49.3 实现记录（2026-10-05）
+
+- 修复 Codex 连接网关后自动审核报错 `guardian review completed without an assessment payload`：Responses→Chat Completions 流式适配补齐数组 `content` parts 与单条 `message` 终帧解析；结构化输出请求在仅收到 `reasoning_content`／`reasoning` 时提升为 assistant 文本，空回合改为显式 `response.failed`。
+- 无数据库迁移；定向 14/14、相关 20/20 通过，Server Release 编译 0 错误，全量 1106/1107（唯一失败为沙箱 Loopback HttpListener 权限）。
+
 ## v0.49.2 实现记录（2026-10-05）
 
 - “连接”页面控件规整与冗余文字折叠化：

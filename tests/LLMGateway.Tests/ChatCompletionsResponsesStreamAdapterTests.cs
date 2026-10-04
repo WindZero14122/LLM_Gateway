@@ -56,6 +56,54 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
     }
 
     [Fact]
+    public void Array_content_parts_become_an_assistant_message()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Start()
+            .Concat(adapter.Convert(new ServerSentEvent("""
+                {"choices":[{"delta":{"role":"assistant","content":[{"type":"text","text":"{\"outcome\":\"allow\"}"}]},"finish_reason":null}]}
+                """)))
+            .Concat(adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"stop"}]}""")))
+            .ToArray();
+
+        var completed = Assert.Single(events, item => item.Event == "response.completed");
+        using var json = JsonDocument.Parse(completed.Data);
+        var message = Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.Equal("message", message.GetProperty("type").GetString());
+        Assert.Equal("{\"outcome\":\"allow\"}", message.GetProperty("content")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void Reasoning_only_review_response_still_carries_an_assistant_message()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model", failEmptyCompletion: true);
+        var events = adapter.Start()
+            .Concat(adapter.Convert(new ServerSentEvent("""
+                {"choices":[{"delta":{"role":"assistant","reasoning_content":"{\"outcome\":\"allow\"}"},"finish_reason":null}]}
+                """)))
+            .Concat(adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"stop"}]}""")))
+            .ToArray();
+
+        var completed = Assert.Single(events, item => item.Event == "response.completed");
+        using var json = JsonDocument.Parse(completed.Data);
+        var message = Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.Equal("{\"outcome\":\"allow\"}", message.GetProperty("content")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void Empty_successful_turn_does_not_claim_completion_without_output()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model", failEmptyCompletion: true);
+        var events = adapter.Start()
+            .Concat(adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"stop"}]}""")))
+            .ToArray();
+
+        Assert.True(adapter.HasError);
+        var failed = Assert.Single(events, item => item.Event == "response.failed");
+        Assert.Contains("without text or a tool call", failed.Data, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Chat_sse_with_non_null_error_emits_failed_response()
     {
         var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");

@@ -9,20 +9,26 @@ public sealed class ChatCompletionsResponsesStreamAdapter
 {
     private readonly string _model;
     private readonly ResponsesToolNameMap _toolNames;
+    private readonly bool _failEmptyCompletion;
     private string _responseId = "resp-adapted-" + Guid.NewGuid().ToString("N");
     private readonly List<JsonObject> _output = [];
     private readonly Dictionary<int, JsonObject> _toolCalls = [];
     private readonly Dictionary<int, int> _toolOutputIndices = [];
     private readonly HashSet<int> _toolCallIdsReceived = [];
     private readonly JsonArray _textParts = [];
+    private readonly System.Text.StringBuilder _reasoningText = new();
     private bool _started;
     private bool _finished;
     private bool _messageAdded;
 
-    public ChatCompletionsResponsesStreamAdapter(string model, ResponsesToolNameMap? toolNames = null)
+    public ChatCompletionsResponsesStreamAdapter(
+        string model,
+        ResponsesToolNameMap? toolNames = null,
+        bool failEmptyCompletion = false)
     {
         _model = string.IsNullOrWhiteSpace(model) ? throw new ArgumentException("A model is required.", nameof(model)) : model;
         _toolNames = toolNames ?? new ResponsesToolNameMap();
+        _failEmptyCompletion = failEmptyCompletion;
     }
 
     public UsageTokens Tokens { get; private set; } = UsageTokens.Unknown;
@@ -77,29 +83,13 @@ public sealed class ChatCompletionsResponsesStreamAdapter
             var choice = choices[0];
             if (choice.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object)
             {
-                // Register the message item only once the upstream actually
-                // streams text. Upstreams such as DeepSeek and SiliconFlow open
-                // with `content: null`, and publishing a message item then would
-                // produce an empty assistant item ahead of a function call - a
-                // turn shape the first-party platform never returns.
-                if (ReadString(delta, "content") is { Length: > 0 } content)
-                {
-                    EnsureMessageAdded(result);
-                    _textParts.Add(content);
-                    result.Add(new ServerSentEvent(new JsonObject
-                    {
-                        ["type"] = "response.output_text.delta", ["response_id"] = _responseId,
-                        ["item_id"] = _responseId + "-msg", ["output_index"] = 0, ["content_index"] = 0, ["delta"] = content
-                    }.ToJsonString(), "response.output_text.delta"));
-                }
-
-                if (delta.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var call in toolCalls.EnumerateArray())
-                    {
-                        ConvertToolCall(call, result);
-                    }
-                }
+                ProcessChatPayload(delta, result);
+            }
+            else if (choice.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
+            {
+                // A few compatible providers emit one final non-delta message
+                // object instead of a regular delta chunk.
+                ProcessChatPayload(message, result);
             }
 
             if (choice.TryGetProperty("finish_reason", out var finish) && finish.ValueKind == JsonValueKind.String && finish.GetString() is not null)
@@ -120,8 +110,34 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         if (_finished) return [];
         if (_toolCalls.Count != _toolOutputIndices.Count)
             return [Failure("The upstream Chat Completions stream ended without a tool name or call ID.")];
+        var hasToolCall = _toolCalls.Count > 0;
+        if (_failEmptyCompletion && !_messageAdded && !hasToolCall)
+        {
+            if (_reasoningText.Length > 0)
+            {
+                // Structured-output callers may receive JSON only through
+                // reasoning_content. Promote it to assistant text so the
+                // downstream parser sees the payload instead of an empty success.
+                _messageAdded = true;
+                _output.Add(new JsonObject
+                {
+                    ["type"] = "message",
+                    ["id"] = _responseId + "-msg",
+                    ["role"] = "assistant",
+                    ["status"] = "in_progress",
+                    ["content"] = new JsonArray()
+                });
+                _textParts.Add(_reasoningText.ToString());
+            }
+            else
+            {
+                return [Failure("The upstream Chat Completions stream completed without text or a tool call.")];
+            }
+        }
+
         _finished = true;
         var events = new List<ServerSentEvent>();
+
         if (_messageAdded)
         {
             var message = _output.FirstOrDefault(static item => string.Equals(item["type"]?.GetValue<string>(), "message", StringComparison.Ordinal));
@@ -168,6 +184,84 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         if (ConvertUsage(Tokens) is { } usage) response["usage"] = usage;
         events.Add(new ServerSentEvent(new JsonObject { ["type"] = "response.completed", ["response"] = response }.ToJsonString(), "response.completed"));
         return events;
+    }
+
+    private void ProcessChatPayload(JsonElement payload, List<ServerSentEvent> output)
+    {
+        // Register the message item only once the upstream actually streams
+        // text. Upstreams such as DeepSeek and SiliconFlow open with
+        // `content: null`, and publishing a message item then would produce an
+        // empty assistant item ahead of a function call.
+        if (ReadDeltaText(payload, "content") is { Length: > 0 } content)
+        {
+            AppendMessageText(content, output);
+        }
+
+        foreach (var propertyName in new[] { "reasoning_content", "reasoning" })
+        {
+            if (ReadDeltaText(payload, propertyName) is { Length: > 0 } reasoning)
+            {
+                _reasoningText.Append(reasoning);
+            }
+        }
+
+        if (payload.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var call in toolCalls.EnumerateArray())
+            {
+                ConvertToolCall(call, output);
+            }
+        }
+    }
+
+    private void AppendMessageText(string text, List<ServerSentEvent> output)
+    {
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        EnsureMessageAdded(output);
+        _textParts.Add(text);
+        output.Add(new ServerSentEvent(new JsonObject
+        {
+            ["type"] = "response.output_text.delta", ["response_id"] = _responseId,
+            ["item_id"] = _responseId + "-msg", ["output_index"] = 0, ["content_index"] = 0, ["delta"] = text
+        }.ToJsonString(), "response.output_text.delta"));
+    }
+
+    private static string? ReadDeltaText(JsonElement delta, string propertyName)
+    {
+        if (!delta.TryGetProperty(propertyName, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.Array => ReadContentParts(value),
+            _ => null
+        };
+    }
+
+    private static string? ReadContentParts(JsonElement parts)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (var part in parts.EnumerateArray())
+        {
+            if (part.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            if (part.TryGetProperty("text", out var textValue) && textValue.ValueKind == JsonValueKind.String)
+            {
+                text.Append(textValue.GetString());
+            }
+        }
+
+        return text.Length == 0 ? null : text.ToString();
     }
 
     private void CaptureUsage(string data)

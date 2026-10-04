@@ -2,6 +2,12 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.49.3（自动审核响应载荷修复）
+
+- 修复 Codex 经网关调用第三方审查模型时出现 `Automatic approval review failed: guardian review completed without an assessment payload`：Responses→Chat Completions 流式适配现在识别数组形式的 `content` parts 与单条 `message` 终帧，避免上游已经返回文本却未生成 assistant message。
+- 对结构化输出请求，若上游只把 JSON 放在 `reasoning_content`／`reasoning` 且没有普通文本，则将其提升为可解析的 assistant 文本；若整个回合既无文本也无工具调用，则返回明确的 `response.failed`，不再以空 `response.completed` 冒充成功。
+- 非结构化请求与其他适配调用方保持原有行为；无数据库迁移。
+
 ## 0.49.2（“连接”页面控件规整与折叠优化）
 
 - 移除 Codex 连接功能重合的重复按钮：将原“连接 Codex 并同步模型”与“刷新模型目录”双重堆叠按钮合二为一，未连接时显示“连接 Codex 并同步模型”，已连接时动态切换为“同步模型目录”，与“恢复 Codex 原配置”形成规整的左右对齐操作栏。

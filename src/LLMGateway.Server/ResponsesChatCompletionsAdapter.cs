@@ -62,7 +62,14 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         }
 
         return streaming
-            ? await ForwardStreamingAsync(context, response, provider, downstreamModelId, toolNames, cancellationToken).ConfigureAwait(false)
+            ? await ForwardStreamingAsync(
+                context,
+                response,
+                provider,
+                downstreamModelId,
+                toolNames,
+                RequiresStructuredTextOutput(rawJson),
+                cancellationToken).ConfigureAwait(false)
             : await ForwardJsonAsync(context, response, provider, downstreamModelId, toolNames, cancellationToken).ConfigureAwait(false);
     }
 
@@ -94,12 +101,13 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         Provider provider,
         string downstreamModelId,
         ResponsesToolNameMap toolNames,
+        bool promoteReasoningAsTextFallback,
         CancellationToken cancellationToken)
     {
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache";
-        var adapter = new ChatCompletionsResponsesStreamAdapter(downstreamModelId, toolNames);
+        var adapter = new ChatCompletionsResponsesStreamAdapter(downstreamModelId, toolNames, promoteReasoningAsTextFallback);
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
         var bodyLog = new StringBuilder(32 * 1024);
@@ -184,6 +192,34 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    private static bool RequiresStructuredTextOutput(string rawJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(rawJson);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            if (root.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.Object &&
+                text.TryGetProperty("format", out var format) && format.ValueKind == JsonValueKind.Object &&
+                ReadString(format, "type") is "json_schema" or "json_object")
+            {
+                return true;
+            }
+
+            return root.TryGetProperty("response_format", out var responseFormat) &&
+                   responseFormat.ValueKind == JsonValueKind.Object &&
+                   ReadString(responseFormat, "type") is "json_schema" or "json_object";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 
     private static void AppendLog(StringBuilder log, string prefix, string value)
     {
