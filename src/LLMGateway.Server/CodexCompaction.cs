@@ -98,9 +98,10 @@ internal static class CodexCompaction
     /// <summary>
     /// Prepares the upstream call for a compaction turn: drop the trigger marker,
     /// drop tool and structured-output controls, append the compaction prompt, and
-    /// collect the whole answer in one non-streaming response.
+    /// collect the whole answer; force SSE when the upstream protocol path
+    /// requires it independently of the downstream response format.
     /// </summary>
-    internal static string PrepareUpstreamRequest(string rawJson)
+    internal static string PrepareUpstreamRequest(string rawJson, bool forceStreaming = false)
     {
         var request = JsonNode.Parse(rawJson)?.AsObject()
             ?? throw new ProtocolAdapterException("invalid_protocol_payload", "The Responses request must be a JSON object.");
@@ -163,7 +164,7 @@ internal static class CodexCompaction
                 request.Remove("client_metadata");
             }
         }
-        request["stream"] = false;
+        request["stream"] = forceStreaming;
 
         if (Environment.GetEnvironmentVariable("LLMGATEWAY_COMPACTION_PROBE") == "1")
         {

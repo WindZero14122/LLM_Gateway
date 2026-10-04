@@ -1,5 +1,11 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.45.0实现记录（2026-10-04）
+
+- 设置页 Codex 模型选择器增加默认关闭的“跨模型上下文兼容”开关。启用后，所有 Responses Direct/竞争池路由统一使用网关的有界语义历史快照，支持第一方与第三方间切换；开关状态持久化并经网关热重载生效。
+- 第一方工具回合的原生 reasoning 只在同一来源路由及认证凭据分区内恢复；并行工具共用的 reasoning 状态只恢复一次，不进入可移植历史。第三方仅收到规范化语义历史和可解码的网关摘要。原生加密摘要不可解时明确拒绝，不伪造上下文。
+- 无数据库迁移。定向、全量测试及 Release/安装器产物验证见 `HANDOFF.md`。
+
 ## v0.44.2提交记录（2026-10-04）
 
 - Antigravity Gemini 工具参数使用 `parametersJsonSchema` 原样传递 JSON Schema，兼容 `$defs/$ref`、`oneOf/anyOf`、nullable 类型数组、布尔枚举及高索引声明；Claude 和其他模型族继续使用 `parameters`。Gemini 参数根节点不是 object 时本地按工具索引报错，不发送上游请求。

@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.45.0（可选 Codex 跨模型上下文兼容）
+
+- Codex 模型选择器设置新增默认关闭的“跨模型上下文兼容”。开启后，Responses 会话不论首次请求或压缩由第一方还是第三方模型处理，都使用同一套网关语义历史回放策略。
+- 第三方请求只获得可移植的消息、工具调用和网关自产压缩摘要；第一方 Responses 原生 reasoning 状态仅作为有界、按认证凭据和来源路由隔离的旁路状态，恢复给原来源 Codex OAuth 路由，绝不发送给第三方。
+- 遇到不可解读的第一方原生加密压缩摘要时明确拒绝跨模型续聊，不以占位内容丢弃上下文。关闭选项时维持现有行为。无数据库迁移。
+- 验证及发布状态见 `HANDOFF.md`。
+
 ## 0.44.2（Antigravity Gemini 工具 Schema 兼容）
 
 - Antigravity Gemini 的工具参数改由 `parametersJsonSchema` 传递，保留 `$defs` / `$ref`、`oneOf` / `anyOf`、nullable 类型数组和布尔 `enum`，避免被 Google Schema proto 当作不支持字段或错误类型解析。Claude 与其他模型族继续使用原 `parameters` 字段。

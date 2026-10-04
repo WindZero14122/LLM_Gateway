@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.44.2**。Antigravity Gemini 工具声明使用 `parametersJsonSchema` 传递 JSON Schema，保留 `$defs` / `$ref`、联合类型、nullable 类型与布尔枚举；Claude 和其他模型族保持原 `parameters` 路径。Antigravity OAuth 额度参考与 OpenAI 供应商详情页对齐：每个模型组优先显示 5 小时限额，再显示周限额，并将已知周期标题和模型组说明汉化。详情页与侧边栏共用额度视图；额度读取与估算方式未改变。quota-summary 使用未公开的 Google Cloud Code Assist 接口，其行为尚未获官方文档核实。
+当前源码版本：**0.45.0**。设置页的 Codex 模型选择器新增默认关闭的“跨模型上下文兼容”选项；启用后，Responses 会话对第一方与第三方模型统一使用网关可回放的语义历史，避免会话首次请求或压缩发生在第一方模型后无法切换到第三方模型。第一方原生加密摘要不能由网关解读时仍明确拒绝跨模型续聊；第一方工具调用所需的原生 reasoning 状态仅保留给原来源路由，不会发给第三方。Antigravity Gemini 工具声明仍使用 `parametersJsonSchema` 保留完整 JSON Schema；额度卡片与 OAuth 额度推算方式不变。
 
 ## 核心原则
 
@@ -42,6 +42,8 @@ Authorization: Bearer <local-api-key>
 - **设置页 → DSH 思考强度同步**：选择 `%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml` 和 `llm-pi-ai` 下的 provider 路由 ID，预览后把网关模型档位写入匹配模型的 `reasoningEfforts`。只更新已存在模型，写入前校验文件哈希，并保留 `cordis.patch.yml.bak-llm-gateway`；不新增或删除模型，不修改 URL、密钥与兼容参数。目录声明只代表网关配置，不证明上游已实测接受每个档位。
 
 Codex 第三方 Chat/Responses 路由的远程压缩由网关向目标模型请求文本摘要，再包装为单一压缩项。网关摘要可在后续路由转换为文本；第一方原生加密摘要只保留给 Codex OAuth 路由，第三方无法读取时明确拒绝，不用占位文字丢弃历史。已经压缩的原始全文不会因切换到更大窗口而自动恢复。具体边界与审查证据见 `docs/research/codex-context-portability-2026-10-03.md`。
+
+“跨模型上下文兼容”沿用上述明确失败边界，并把语义历史回放统一应用于所有 Responses 路由。会话快照保存在网关进程内，按认证凭据分区，容量与有效期有界；关闭选项时继续使用原有路由相关上下文策略。此选项不会解密或转发第一方原生摘要，也不会把第一方原生 reasoning 状态泄露给第三方。
 - `/mcp`：Streamable HTTP MCP Server，包含 `describe_image`、`web_search` 与只创建不删除的 `create_inspiration` 工具。
 - `GET /admin/oauth/codex/configuration`：仅接受 loopback + Local API Key，返回脱敏的 OAuth/Device Code/身份/Responses 配置布尔状态，不返回端点、client_id 或 secret。
 - `GET /admin/oauth/codex/models`：仅接受 loopback + Local API Key，使用已登录的 Codex OAuth 账号自动刷新凭据并获取可用模型目录；不返回 access token 或上游原始错误正文。

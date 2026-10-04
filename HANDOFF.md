@@ -2,9 +2,21 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.44.2**（版本源：`Directory.Build.props`；本轮未安装或部署）
+当前源码版本：**v0.45.0**（版本源：`Directory.Build.props`；本轮未安装或部署）
 
-## 当前交付状态（v0.44.2 源码主线）
+## 当前交付状态（v0.45.0 源码主线）
+
+- 设置页 Codex 模型选择器新增默认关闭的“跨模型上下文兼容”开关，持久化并由网关热重载生效。开启后，Responses Direct/竞争池请求统一先生成 provider-neutral 语义历史，再发给所选模型；包括由第一方模型开启的会话和压缩回合。关闭时沿用既有 provider/route 回放策略。无数据库迁移。
+- 会话快照和第一方 reasoning 旁路状态在进程内有界保存，并按认证凭据分区；原生 reasoning 还按精确来源路由隔离，只在该 Codex OAuth 路由的工具续聊请求中恢复，第三方请求只收到语义历史。并行工具调用支持共享及分组 reasoning 状态。网关自产摘要解码为文本；第一方原生加密摘要无法读取时返回明确不可移植错误，不丢弃上下文或伪装成功。
+- 定向测试 **44/44**；全量测试 **1006/1006**（需允许 OAuth 回环监听）。WinUI Release 构建 0 错误，保留既有 `MainPage.xaml` WMC1506 1 条警告；自包含 win-x64 发布目录、XBF/PRI 与版本门禁、安装器编译通过。
+- 安装器仅编译，未运行或安装；桌面程序未启动，未做 UI 截图、真实 Codex CLI 同会话切模或真实上游工具回合验收。端点测试使用临时数据库和伪造 OAuth executor，不访问生产数据或外部模型。
+
+## 产物记录（v0.45.0）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.45.0.exe`，FileVersion `0.45.0.0`，81,536,975 字节，SHA-256 `5A22FC7B3961EC9F908E450C9A56D9A7639FF30F49623E4D4B3965FA49D87469`。
+- win-x64 Release 自包含发布、XBF/PRI、版本和运行时门禁通过；安装器仅编译校验，未运行、未安装或替换正在运行的实例。
+
+## 历史交付状态（v0.44.2 源码主线）
 
 - Antigravity Gemini 工具参数通过 `parametersJsonSchema` 原样传递，保留 `$defs/$ref`、`oneOf/anyOf`、nullable 类型数组和布尔 `enum`；Claude 与其他模型族仍使用既有 `parameters` 字段。Gemini schema 根节点非 object 时按工具索引返回本地 `invalid_request_error`，不发上游请求。无数据库迁移。
 - Chat 与 Responses 的流式/非流式路径均有回归；220 个复杂 schema 声明顺序保持测试通过。全量测试 **999/999**（需允许 OAuth 回环监听）。

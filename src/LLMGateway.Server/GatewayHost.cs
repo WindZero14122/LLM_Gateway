@@ -197,6 +197,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<GatewayAuthenticator>();
         builder.Services.AddSingleton<GatewayCatalog>();
         builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
+        builder.Services.AddSingleton<ResponsesReplayStores>();
         // DeepSeek 思考模式 reasoning_content 回传兼容层：直连与竞投路径共用同一份推理缓存。
         builder.Services.AddSingleton<DeepSeekReasoningCache>();
         builder.Services.AddSingleton<IProviderCredentialResolver>(static services => services.GetRequiredService<GatewayRuntimeConfiguration>());

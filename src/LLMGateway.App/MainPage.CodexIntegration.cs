@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
+using LLMGateway.Server;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -16,6 +17,60 @@ public sealed partial class MainPage
 
     private readonly CodexIntegrationManager _codexIntegrationManager = new();
     private bool _codexIntegrationBusy;
+    private bool _updatingCodexPortableContext;
+    private bool _savingCodexPortableContext;
+
+    private async Task LoadCodexPortableContextSettingAsync()
+    {
+        _updatingCodexPortableContext = true;
+        try
+        {
+            var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey).ConfigureAwait(true);
+            CodexPortableContextSwitch.IsOn = string.Equals(value, "true", StringComparison.Ordinal);
+        }
+        finally
+        {
+            _updatingCodexPortableContext = false;
+        }
+    }
+
+    private async void CodexPortableContextSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingCodexPortableContext || _savingCodexPortableContext || sender is not ToggleSwitch toggle)
+        {
+            return;
+        }
+
+        var requested = toggle.IsOn;
+        var previous = !requested;
+        _savingCodexPortableContext = true;
+        toggle.IsEnabled = false;
+        try
+        {
+            await _repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, requested ? "true" : "false")
+                .ConfigureAwait(true);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            _updatingCodexPortableContext = true;
+            try
+            {
+                toggle.IsOn = previous;
+            }
+            finally
+            {
+                _updatingCodexPortableContext = false;
+            }
+
+            await ShowMessageAsync("未能保存设置", "跨模型上下文兼容设置未保存，请重试。", exception);
+        }
+        finally
+        {
+            _savingCodexPortableContext = false;
+            toggle.IsEnabled = true;
+        }
+    }
 
     private void RefreshCodexIntegrationStatus()
     {

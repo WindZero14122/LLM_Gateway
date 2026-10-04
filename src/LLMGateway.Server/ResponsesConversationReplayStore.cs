@@ -56,6 +56,25 @@ public sealed class ResponsesConversationReplayStore
 
     private Func<DateTimeOffset> UtcNow { get; }
 
+    private NativeReasoningAttachment? FindNativeReasoning(
+        string callId,
+        string routeKey,
+        string partitionKey)
+    {
+        var partitionPrefix = partitionKey + ":";
+        lock (_gate)
+        {
+            PruneExpired(UtcNow());
+            var matches = _entries.Values
+                .Where(entry => entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal) &&
+                                string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal))
+                .SelectMany(static entry => entry.NativeReasoning)
+                .Where(attachment => attachment.CallIds.Contains(callId, StringComparer.Ordinal))
+                .ToArray();
+            return matches.Length == 1 ? matches[0] : null;
+        }
+    }
+
     /// <summary>
     /// Return a request safe for the selected upstream. Chat Completions is
     /// always replayed from the bounded transcript. Responses upstreams may
@@ -109,6 +128,91 @@ public sealed class ResponsesConversationReplayStore
         return request.ToJsonString();
     }
 
+    /// <summary>Builds provider-neutral history and adds verified native reasoning only for its source route.</summary>
+    public PreparedResponsesContext PreparePortableRequest(
+        string rawJson,
+        string routeKey,
+        string? conversationPartition,
+        bool includeNativeToolReasoning)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
+        ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
+
+        var normalizedJson = ResponsesInputPortability.NormalizeRequest(
+            rawJson,
+            preserveNativeCompaction: false,
+            stripNativeReasoning: true);
+        using var rawDocument = ParseRequest(rawJson);
+        var rawRoot = rawDocument.RootElement;
+        using var document = ParseRequest(normalizedJson);
+        var root = document.RootElement;
+        var partitionKey = CreatePartitionKey(conversationPartition);
+        var history = ReadString(root, "previous_response_id") is { Length: > 0 } previousId
+            ? ReadHistory(previousId, partitionKey)
+            : [];
+        var expandedInput = new JsonArray();
+        foreach (var entry in history)
+        {
+            foreach (var item in entry.SemanticItems)
+            {
+                expandedInput.Add(item?.DeepClone() ?? throw PreviousResponseUnavailable());
+            }
+        }
+
+        AppendRequestSemanticInput(root, expandedInput);
+        _ = ResponsesInputPortability.NormalizeInput(
+            expandedInput,
+            preserveNativeCompaction: false,
+            stripNativeReasoning: true);
+        var pendingToolCalls = ReadFunctionCallOutputIds(root);
+        var portableRequest = JsonNode.Parse(normalizedJson)!.AsObject();
+        portableRequest.Remove("previous_response_id");
+        portableRequest.Remove("instructions");
+        portableRequest["input"] = expandedInput;
+        var portableJson = portableRequest.ToJsonString();
+        if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
+        {
+            return new PreparedResponsesContext(portableJson, portableJson);
+        }
+
+        var upstreamRequest = JsonNode.Parse(portableJson)!.AsObject();
+        var upstreamInput = upstreamRequest["input"]!.AsArray();
+        var rawReasoningAnchors = ReadReasoningAnchors(rawRoot);
+        var restoredAttachments = new HashSet<NativeReasoningAttachment>(ReferenceEqualityComparer.Instance);
+        foreach (var callId in pendingToolCalls)
+        {
+            var attachment = FindNativeReasoning(callId, routeKey, partitionKey);
+            if (attachment is null)
+            {
+                if (rawReasoningAnchors.Contains(callId))
+                {
+                    throw NativeToolContextUnavailable();
+                }
+
+                continue;
+            }
+
+            if (!restoredAttachments.Add(attachment))
+            {
+                continue;
+            }
+
+            var callIndex = attachment.CallIds
+                .Select(id => FindFunctionCallIndex(upstreamInput, id))
+                .Where(index => index >= 0)
+                .DefaultIfEmpty(-1)
+                .Min();
+            if (callIndex < 0)
+            {
+                throw NativeToolContextUnavailable();
+            }
+
+            upstreamInput.Insert(callIndex, attachment.Item.DeepClone());
+        }
+
+        return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString());
+    }
+
     /// <summary>
     /// Capture only complete successful Responses payloads. Oversized,
     /// incomplete, malformed, or non-portable turns are deliberately omitted;
@@ -120,6 +224,35 @@ public sealed class ResponsesConversationReplayStore
         bool streaming,
         string routeKey,
         string? conversationPartition = null)
+    {
+        return TryStoreCompletedCore(requestJson, responsePayload, streaming, routeKey, conversationPartition, captureNativeReasoning: false);
+    }
+
+    /// <summary>Stores a portable snapshot and a bounded source-route-only tool reasoning sidecar.</summary>
+    public bool TryStorePortableCompleted(
+        string preparedPortableRequestJson,
+        string responsePayload,
+        bool streaming,
+        string routeKey,
+        string? conversationPartition = null,
+        bool captureNativeToolReasoning = false)
+    {
+        return TryStoreCompletedCore(
+            preparedPortableRequestJson,
+            responsePayload,
+            streaming,
+            routeKey,
+            conversationPartition,
+            captureNativeToolReasoning);
+    }
+
+    private bool TryStoreCompletedCore(
+        string requestJson,
+        string responsePayload,
+        bool streaming,
+        string routeKey,
+        string? conversationPartition,
+        bool captureNativeReasoning)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(responsePayload);
@@ -136,6 +269,9 @@ public sealed class ResponsesConversationReplayStore
             }
 
             var semanticItems = new JsonArray();
+            var nativeReasoning = captureNativeReasoning
+                ? ExtractNativeReasoningAttachments(response.Value)
+                : Array.Empty<NativeReasoningAttachment>();
             var isCompactionReset = IsCompactionResetResponse(response.Value);
             if (isCompactionReset)
             {
@@ -146,7 +282,11 @@ public sealed class ResponsesConversationReplayStore
                 AppendRequestSemanticInput(requestRoot, semanticItems);
                 AppendResponseSemanticOutput(response.Value, semanticItems);
             }
-            var serialized = semanticItems.ToJsonString();
+            var serialized = JsonSerializer.Serialize(new
+            {
+                SemanticItems = semanticItems,
+                NativeReasoning = nativeReasoning
+            });
             var entryBytes = Encoding.UTF8.GetByteCount(serialized);
             if (entryBytes <= 0 || entryBytes > _maxEntryBytes)
             {
@@ -171,7 +311,7 @@ public sealed class ResponsesConversationReplayStore
                     CompactInsertionOrder();
                 }
 
-                var entry = new Entry(responseKey, parentKey, routeKey, semanticItems, entryBytes, UtcNow());
+                var entry = new Entry(responseKey, parentKey, routeKey, semanticItems, nativeReasoning, entryBytes, UtcNow());
                 _entries[responseKey] = entry;
                 _insertionOrder.Enqueue(responseKey);
                 _currentBytes += entryBytes;
@@ -359,6 +499,115 @@ public sealed class ResponsesConversationReplayStore
         return CodexCompactionText.IsCompactionItemType(ReadString(item, "type"));
     }
 
+    private static HashSet<string> ReadFunctionCallOutputIds(JsonElement root)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
+        {
+            return ids;
+        }
+
+        foreach (var item in input.EnumerateArray())
+        {
+            if (ReadString(item, "type") == "function_call_output" &&
+                ReadString(item, "call_id") is { Length: > 0 } callId)
+            {
+                ids.Add(callId);
+            }
+        }
+
+        return ids;
+    }
+
+    private static HashSet<string> ReadReasoningAnchors(JsonElement root)
+    {
+        var anchors = new HashSet<string>(StringComparer.Ordinal);
+        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
+        {
+            return anchors;
+        }
+
+        var items = input.EnumerateArray().ToArray();
+        for (var index = 0; index < items.Length; index++)
+        {
+            if (ReadString(items[index], "type") != "reasoning")
+            {
+                continue;
+            }
+
+            for (var next = index + 1; next < items.Length; next++)
+            {
+                var type = ReadString(items[next], "type");
+                if (type == "function_call" &&
+                    ReadString(items[next], "call_id") is { Length: > 0 } callId)
+                {
+                    anchors.Add(callId);
+                    continue;
+                }
+
+                break;
+            }
+        }
+
+        return anchors;
+    }
+
+    private static int FindFunctionCallIndex(JsonArray input, string callId)
+    {
+        for (var index = 0; index < input.Count; index++)
+        {
+            if (input[index] is JsonObject item &&
+                item["type"]?.GetValue<string>() == "function_call" &&
+                item["call_id"]?.GetValue<string>() == callId)
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    private static IReadOnlyList<NativeReasoningAttachment> ExtractNativeReasoningAttachments(JsonElement response)
+    {
+        if (!response.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<NativeReasoningAttachment>();
+        }
+
+        var items = output.EnumerateArray().ToArray();
+        var attachments = new List<NativeReasoningAttachment>();
+        for (var index = 0; index < items.Length; index++)
+        {
+            if (ReadString(items[index], "type") != "reasoning")
+            {
+                continue;
+            }
+
+            var callIds = new List<string>();
+            for (var next = index + 1; next < items.Length; next++)
+            {
+                var type = ReadString(items[next], "type");
+                if (type == "function_call" &&
+                    ReadString(items[next], "call_id") is { Length: > 0 } callId)
+                {
+                    callIds.Add(callId);
+                    continue;
+                }
+
+                break;
+            }
+
+            if (callIds.Count > 0)
+            {
+                attachments.Add(new NativeReasoningAttachment(
+                    callIds,
+                    JsonNode.Parse(items[index].GetRawText())!.AsObject()));
+            }
+        }
+
+        return attachments;
+    }
+
     private static bool TryCreatePortableMessage(JsonElement item, out JsonObject message)
     {
         message = new JsonObject();
@@ -475,6 +724,9 @@ public sealed class ResponsesConversationReplayStore
     private static ProtocolAdapterException PreviousResponseUnavailable()
         => new("previous_response_unavailable", "The previous Responses context is missing, expired, or exceeds replay limits. Start a new conversation or retry before its history is evicted.", "previous_response_id");
 
+    private static ProtocolAdapterException NativeToolContextUnavailable()
+        => new("native_tool_context_unavailable", "The original first-party reasoning state for this tool call is unavailable on the selected route. Retry from its source model or start a new conversation.", "input");
+
     private static string CreatePartitionKey(string? partition)
     {
         var bytes = Encoding.UTF8.GetBytes(partition ?? "default");
@@ -501,6 +753,11 @@ public sealed class ResponsesConversationReplayStore
         string? ParentCacheKey,
         string RouteKey,
         JsonArray SemanticItems,
+        IReadOnlyList<NativeReasoningAttachment> NativeReasoning,
         int Bytes,
         DateTimeOffset CreatedAt);
+
+    private sealed record NativeReasoningAttachment(IReadOnlyList<string> CallIds, JsonObject Item);
 }
+
+public sealed record PreparedResponsesContext(string PortableRequestJson, string UpstreamRequestJson);

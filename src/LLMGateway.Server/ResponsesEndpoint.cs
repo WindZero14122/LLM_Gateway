@@ -22,8 +22,6 @@ namespace LLMGateway.Server;
 public static class ResponsesEndpoint
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
-    private static readonly ResponsesConversationReplayStore ConversationReplayStore = new();
-
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection",
@@ -91,6 +89,7 @@ public static class ResponsesEndpoint
         var stopwatch = Stopwatch.StartNew();
         var startedAt = DateTimeOffset.UtcNow;
         var requestId = context.TraceIdentifier;
+        var portableContextEnabled = runtime.PortableContextEnabled;
         var publicModelId = "unknown_model";
         var requestWasStreaming = false;
         var upstreamResponseTooLarge = false;
@@ -175,7 +174,7 @@ public static class ResponsesEndpoint
         if (exposedModel.IsRace)
         {
             await context.RequestServices.GetRequiredService<RaceResponsesRelay>()
-                .ForwardAsync(context, exposedModel, rawJson).ConfigureAwait(false);
+                .ForwardAsync(context, exposedModel, rawJson, portableContextEnabled).ConfigureAwait(false);
             return;
         }
 
@@ -246,7 +245,7 @@ public static class ResponsesEndpoint
         var upstreamModelId = directMapping.ResolveModelId(providerModel);
         // A remote compaction turn needs the Gateway's own synthetic item, so it
         // is prepared against a summarizer request and its answer is rewritten.
-        var isCompactionTurn = provider.Kind != ProviderKind.CodexOAuth && CodexCompaction.IsCompactionTurn(rawJson);
+        var isCompactionTurn = (portableContextEnabled || provider.Kind != ProviderKind.CodexOAuth) && CodexCompaction.IsCompactionTurn(rawJson);
         // A provider/model record ID can survive endpoint or protocol edits.
         // Include the effective upstream identity so a response ID from the
         // old route is replayed instead of being sent to a different endpoint.
@@ -263,20 +262,35 @@ public static class ResponsesEndpoint
             OAuthAccountId = oauthAccountId
         });
         var routeKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(routeDescriptor)));
+        var replayStores = context.RequestServices.GetRequiredService<ResponsesReplayStores>();
+        var replayStore = portableContextEnabled ? replayStores.Portable : replayStores.DirectLegacy;
+        PreparedResponsesContext? portableRequest = null;
         string preparedJson;
         // Partition replay history per authenticated Local API Key without
         // retaining the raw credential in memory-cache keys or logs.
         var conversationPartition = context.Request.Headers.Authorization.ToString();
         try
         {
-            preparedJson = ConversationReplayStore.PrepareRequest(
-                rawJson,
-                routeKey,
-                statelessUpstream: provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
-                    (upstreamProtocol == UpstreamProtocol.Responses && LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.AppliesTo(provider)) ||
-                    (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
-                conversationPartition,
-                preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth);
+            if (portableContextEnabled)
+            {
+                portableRequest = replayStore.PreparePortableRequest(
+                    rawJson,
+                    routeKey,
+                    conversationPartition,
+                    includeNativeToolReasoning: provider.Kind == ProviderKind.CodexOAuth);
+                preparedJson = portableRequest.UpstreamRequestJson;
+            }
+            else
+            {
+                preparedJson = replayStore.PrepareRequest(
+                    rawJson,
+                    routeKey,
+                    statelessUpstream: provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
+                        (upstreamProtocol == UpstreamProtocol.Responses && LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.AppliesTo(provider)) ||
+                        (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
+                    conversationPartition,
+                    preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth);
+            }
         }
         catch (ProtocolAdapterException exception)
         {
@@ -291,10 +305,13 @@ public static class ResponsesEndpoint
         var compactionUpstreamStreaming = requestWasStreaming;
         if (isCompactionTurn)
         {
-            upstreamJson = CodexCompaction.PrepareUpstreamRequest(upstreamJson);
+            var codexPortableCompaction = portableContextEnabled && provider.Kind == ProviderKind.CodexOAuth;
+            upstreamJson = CodexCompaction.PrepareUpstreamRequest(upstreamJson, forceStreaming: codexPortableCompaction);
             // The summarizer answer is collected in full so it can be rewritten
             // as the single compaction item Codex requires.
-            compactionUpstreamStreaming = false;
+            compactionUpstreamStreaming = provider.Kind == ProviderKind.CodexOAuth
+                ? requestWasStreaming || codexPortableCompaction
+                : false;
             originalResponseBody = context.Response.Body;
             compactionBuffer = new MemoryStream();
             context.Response.Body = compactionBuffer;
@@ -327,7 +344,7 @@ public static class ResponsesEndpoint
         {
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, requestWasStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture, providerModel.UseFastMode).ConfigureAwait(false);
+                await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, compactionUpstreamStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture, providerModel.UseFastMode).ConfigureAwait(false);
             }
             else if (provider.Kind == ProviderKind.AntigravityOAuth)
             {
@@ -425,7 +442,20 @@ public static class ResponsesEndpoint
 
             if (context.Response.StatusCode is >= 200 and < 300 && usageCapture.ResponsePayload is { } responsePayload)
             {
-                _ = ConversationReplayStore.TryStoreCompleted(rawJson, responsePayload, requestWasStreaming, routeKey, conversationPartition);
+                if (portableRequest is not null)
+                {
+                    _ = replayStore.TryStorePortableCompleted(
+                        portableRequest.PortableRequestJson,
+                        responsePayload,
+                        requestWasStreaming,
+                        routeKey,
+                        conversationPartition,
+                        captureNativeToolReasoning: provider.Kind == ProviderKind.CodexOAuth);
+                }
+                else
+                {
+                    _ = replayStore.TryStoreCompleted(rawJson, responsePayload, requestWasStreaming, routeKey, conversationPartition);
+                }
             }
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)

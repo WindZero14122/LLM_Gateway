@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Http;
 namespace LLMGateway.Server;
 
 /// <summary>Adapts Responses requests and replies around the shared race-pool execution path.</summary>
-public sealed class RaceResponsesRelay(RaceExecutionService raceService)
+public sealed class RaceResponsesRelay(RaceExecutionService raceService, ResponsesReplayStores? replayStores = null)
 {
     private const int MaxBodyBytes = 20 * 1024 * 1024;
     private static readonly string[] ForwardedHeaders =
@@ -19,9 +19,9 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService)
     ];
 
     private readonly RaceExecutionService _raceService = raceService ?? throw new ArgumentNullException(nameof(raceService));
-    private readonly ResponsesConversationReplayStore _replayStore = new();
+    private readonly ResponsesReplayStores _replayStores = replayStores ?? new ResponsesReplayStores();
 
-    public async Task ForwardAsync(HttpContext context, ExposedModel pool, string rawResponsesJson)
+    public async Task ForwardAsync(HttpContext context, ExposedModel pool, string rawResponsesJson, bool portableContextEnabled = false)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(pool);
@@ -39,16 +39,30 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService)
 
         var partition = context.Request.Headers.Authorization.ToString();
         var routeKey = "race:" + pool.PublicModelId;
+        var replayStore = portableContextEnabled ? _replayStores.Portable : _replayStores.RaceLegacy;
         var compactionTurn = CodexCompaction.IsCompactionTurn(rawResponsesJson);
         var downstreamStreaming = IsStreaming(rawResponsesJson);
+        PreparedResponsesContext? portableRequest = null;
         string preparedJson;
         try
         {
-            preparedJson = _replayStore.PrepareRequest(
-                rawResponsesJson,
-                routeKey,
-                statelessUpstream: true,
-                conversationPartition: partition);
+            if (portableContextEnabled)
+            {
+                portableRequest = replayStore.PreparePortableRequest(
+                    rawResponsesJson,
+                    routeKey,
+                    partition,
+                    includeNativeToolReasoning: false);
+                preparedJson = portableRequest.UpstreamRequestJson;
+            }
+            else
+            {
+                preparedJson = replayStore.PrepareRequest(
+                    rawResponsesJson,
+                    routeKey,
+                    statelessUpstream: true,
+                    conversationPartition: partition);
+            }
         }
         catch (ProtocolAdapterException exception)
         {
@@ -75,12 +89,13 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService)
             if (downstreamStreaming && !compactionTurn)
             {
                 await ForwardStreamingAsync(context, pool, rawResponsesJson, chatJson, toolNames,
-                    requirements, routeKey, partition).ConfigureAwait(false);
+                    requirements, routeKey, partition, replayStore, portableRequest).ConfigureAwait(false);
                 return;
             }
 
             await ForwardBufferedAsync(context, pool, rawResponsesJson, chatJson, toolNames,
-                requirements, routeKey, partition, compactionTurn, downstreamStreaming).ConfigureAwait(false);
+                requirements, routeKey, partition, compactionTurn, downstreamStreaming,
+                replayStore, portableRequest).ConfigureAwait(false);
         }
         catch (ProtocolAdapterException exception)
         {
@@ -106,7 +121,9 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService)
         string routeKey,
         string partition,
         bool compactionTurn,
-        bool downstreamStreaming)
+        bool downstreamStreaming,
+        ResponsesConversationReplayStore replayStore,
+        PreparedResponsesContext? portableRequest)
     {
         await using var body = new BoundedMemoryStream(MaxBodyBytes);
         var synthetic = CreateRaceContext(context, body);
@@ -171,12 +188,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService)
             await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(responseJson), context.RequestAborted).ConfigureAwait(false);
         }
 
-        _replayStore.TryStoreCompleted(
-            originalRequest,
-            completedPayload,
-            completedStreaming,
-            routeKey,
-            partition);
+        StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, completedStreaming, routeKey, partition);
     }
 
     private async Task ForwardStreamingAsync(
@@ -187,7 +199,9 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService)
         ResponsesToolNameMap toolNames,
         CapabilityRequirements requirements,
         string routeKey,
-        string partition)
+        string partition,
+        ResponsesConversationReplayStore replayStore,
+        PreparedResponsesContext? portableRequest)
     {
         var synthetic = CreateRaceContext(context, Stream.Null);
         var bridge = new ChatToResponsesStream(context, synthetic, pool.PublicModelId, toolNames);
@@ -220,13 +234,36 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService)
             }
             if (synthetic.Response.StatusCode is >= 200 and < 300 && bridge.CompletedCapture is { } completed)
             {
-                _replayStore.TryStoreCompleted(originalRequest, completed, streaming: true, routeKey, partition);
+                StoreCompleted(replayStore, originalRequest, portableRequest, completed, streaming: true, routeKey, partition);
             }
         }
         finally
         {
             await bridge.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    private static void StoreCompleted(
+        ResponsesConversationReplayStore replayStore,
+        string originalRequest,
+        PreparedResponsesContext? portableRequest,
+        string responsePayload,
+        bool streaming,
+        string routeKey,
+        string partition)
+    {
+        if (portableRequest is null)
+        {
+            _ = replayStore.TryStoreCompleted(originalRequest, responsePayload, streaming, routeKey, partition);
+            return;
+        }
+
+        _ = replayStore.TryStorePortableCompleted(
+            portableRequest.PortableRequestJson,
+            responsePayload,
+            streaming,
+            routeKey,
+            partition);
     }
 
     private static DefaultHttpContext CreateRaceContext(HttpContext source, Stream body)

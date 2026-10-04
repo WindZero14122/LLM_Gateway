@@ -7,14 +7,14 @@ namespace LLMGateway.Server;
 /// <summary>Converts Gateway-owned compacted history to portable text and protects opaque native state.</summary>
 internal static class ResponsesInputPortability
 {
-    internal static string NormalizeRequest(string rawJson, bool preserveNativeCompaction)
+    internal static string NormalizeRequest(string rawJson, bool preserveNativeCompaction, bool stripNativeReasoning = false)
     {
         if (JsonNode.Parse(rawJson) is not JsonObject request)
         {
             throw new ProtocolAdapterException("invalid_protocol_payload", "The Responses request must be a JSON object.");
         }
 
-        if (request["input"] is not JsonArray input || !NormalizeInput(input, preserveNativeCompaction))
+        if (request["input"] is not JsonArray input || !NormalizeInput(input, preserveNativeCompaction, stripNativeReasoning))
         {
             return rawJson;
         }
@@ -22,7 +22,7 @@ internal static class ResponsesInputPortability
         return request.ToJsonString();
     }
 
-    internal static bool NormalizeInput(JsonArray input, bool preserveNativeCompaction)
+    internal static bool NormalizeInput(JsonArray input, bool preserveNativeCompaction, bool stripNativeReasoning = false)
     {
         var changed = false;
         for (var index = 0; index < input.Count; index++)
@@ -35,6 +35,13 @@ internal static class ResponsesInputPortability
             var type = item["type"] is JsonValue typeValue && typeValue.TryGetValue<string>(out var typeText)
                 ? typeText
                 : null;
+            if (stripNativeReasoning && string.Equals(type, "reasoning", StringComparison.OrdinalIgnoreCase))
+            {
+                input.RemoveAt(index--);
+                changed = true;
+                continue;
+            }
+
             if (!CodexCompactionText.IsCompactionItemType(type))
             {
                 continue;

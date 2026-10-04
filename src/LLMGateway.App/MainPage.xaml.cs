@@ -847,6 +847,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 _updatingDetailedLogging = false;
             }
 
+            // 便携上下文策略默认关闭；仅接受精确的 "true" 配置值。
+            await LoadCodexPortableContextSettingAsync();
+
             // 设置：关闭最小化到托盘 + 开机自启动。
             _updatingWindowSettings = true;
             try

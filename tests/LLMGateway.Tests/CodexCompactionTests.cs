@@ -82,6 +82,15 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
+    public void PrepareUpstreamRequest_can_force_streaming_for_first_party_summary_collection()
+    {
+        var prepared = JsonNode.Parse(CodexCompaction.PrepareUpstreamRequest(CompactionTurn, forceStreaming: true))!.AsObject();
+
+        Assert.True(prepared["stream"]!.GetValue<bool>());
+        Assert.False(prepared.ContainsKey("tools"));
+    }
+
+    [Fact]
     public void PrepareUpstreamRequest_appends_the_prompt_when_metadata_marks_string_input_as_compaction()
     {
         const string request = """{"model":"m","input":"summarize this conversation","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"compaction\"}"}}""";

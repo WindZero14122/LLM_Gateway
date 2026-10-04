@@ -1111,6 +1111,7 @@
                             <StackPanel Spacing="10">
                                 <TextBlock Text="Codex 模型选择器" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock Text="将 Codex 配置为单一 LLM Gateway Responses provider。官方 GPT 模型由网关 GPT OAuth 路由，其他已启用模型由各自供应商路由，因此可以在同一会话中切换。" TextWrapping="Wrap" Opacity="0.72" />
+                                <ToggleSwitch x:Name="CodexPortableContextSwitch" Header="跨模型上下文兼容" MinWidth="0" OnContent="" OffContent="" Toggled="CodexPortableContextSwitch_Toggled" />
                                 <TextBlock x:Name="CodexIntegrationStatusText" Text="尚未连接 Codex。" TextWrapping="Wrap" Opacity="0.82" />
                                 <Button x:Name="CodexIntegrationApplyButton" Content="连接 Codex 并同步模型" Style="{ThemeResource AccentButtonStyle}" Click="CodexIntegrationApplyButton_Click" />
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="8">

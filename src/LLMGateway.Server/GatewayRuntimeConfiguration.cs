@@ -24,6 +24,7 @@ public sealed class GatewayRuntimeConfiguration(
     SearchQuotaManager searchQuotaManager,
     CodexOAuthRuntimeConfiguration codexOAuthConfiguration) : IProviderCredentialResolver
 {
+    public const string PortableContextSettingKey = "Codex.PortableContextEnabled";
     private readonly IStoredGatewayConfigurationRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly ILocalApiKeyService _localApiKeyService = localApiKeyService ?? throw new ArgumentNullException(nameof(localApiKeyService));
@@ -43,6 +44,7 @@ public sealed class GatewayRuntimeConfiguration(
     private SearchRoutingStrategy _searchStrategy = SearchRoutingStrategy.PriorityFailover;
     private IReadOnlyList<string> _thinkingReplayHosts = Array.Empty<string>();
     private bool _acceptCodexClientToken;
+    private bool _portableContextEnabled;
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
@@ -191,6 +193,7 @@ public sealed class GatewayRuntimeConfiguration(
         // 额外的「需要 reasoning_content 回传」上游主机（逗号分隔）；默认只认 DeepSeek 官方 api.deepseek.com。
         var thinkingReplayHostsSetting = await _repository.GetAppSettingAsync("Upstream.ThinkingReplayHosts", cancellationToken).ConfigureAwait(false);
         var codexClientTokenSetting = await _repository.GetAppSettingAsync("Codex.AcceptClientToken", cancellationToken).ConfigureAwait(false);
+        var portableContextSetting = await _repository.GetAppSettingAsync(PortableContextSettingKey, cancellationToken).ConfigureAwait(false);
 
         var searchStrategy = SearchRoutingStrategy.PriorityFailover;
         if (!string.IsNullOrWhiteSpace(searchStrategySetting) &&
@@ -280,6 +283,7 @@ public sealed class GatewayRuntimeConfiguration(
             // Opt-in: the built-in Codex provider sends the local ChatGPT token
             // instead of a Local API Key when openai_base_url points here.
             _acceptCodexClientToken = string.Equals(codexClientTokenSetting, "true", StringComparison.OrdinalIgnoreCase);
+            _portableContextEnabled = string.Equals(portableContextSetting, "true", StringComparison.Ordinal);
         }
     }
 
@@ -298,6 +302,18 @@ public sealed class GatewayRuntimeConfiguration(
             lock (_sync)
             {
                 return _acceptCodexClientToken;
+            }
+        }
+    }
+
+    /// <summary>Whether Responses conversations use the portable cross-model context policy.</summary>
+    public bool PortableContextEnabled
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _portableContextEnabled;
             }
         }
     }

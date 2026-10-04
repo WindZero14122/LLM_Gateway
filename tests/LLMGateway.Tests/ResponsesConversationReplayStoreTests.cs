@@ -191,6 +191,117 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
+    public void Portable_context_restores_first_party_tool_reasoning_only_for_its_route_and_partition()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":"find it"}""";
+        const string response = """{"id":"resp_portable_tool","object":"response","status":"completed","output":[{"type":"reasoning","id":"r1","encrypted_content":"private-reasoning"},{"type":"function_call","id":"fc1","call_id":"call1","name":"lookup","arguments":"{}"}]}""";
+        Assert.True(store.TryStorePortableCompleted(
+            request,
+            response,
+            streaming: false,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string continuation = """{"model":"m","previous_response_id":"resp_portable_tool","input":[{"type":"function_call_output","call_id":"call1","output":"result"}]}""";
+        var sameRoute = store.PreparePortableRequest(continuation, "codex/model", "Bearer local-key", includeNativeToolReasoning: true);
+        using var sameRoutePortable = JsonDocument.Parse(sameRoute.PortableRequestJson);
+        using var sameRouteUpstream = JsonDocument.Parse(sameRoute.UpstreamRequestJson);
+        Assert.False(sameRoutePortable.RootElement.TryGetProperty("previous_response_id", out _));
+        Assert.DoesNotContain("private-reasoning", sameRoute.PortableRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("reasoning", sameRoute.PortableRequestJson, StringComparison.Ordinal);
+        Assert.Equal("reasoning", sameRouteUpstream.RootElement.GetProperty("input")[1].GetProperty("type").GetString());
+        Assert.Equal("call1", sameRouteUpstream.RootElement.GetProperty("input")[2].GetProperty("call_id").GetString());
+
+        var otherRoute = store.PreparePortableRequest(continuation, "vendor/model", "Bearer local-key", includeNativeToolReasoning: false);
+        Assert.DoesNotContain("private-reasoning", otherRoute.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("encrypted_content", otherRoute.UpstreamRequestJson, StringComparison.Ordinal);
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() =>
+            store.PreparePortableRequest(continuation, "codex/model", "Bearer another-key", includeNativeToolReasoning: true));
+        Assert.Equal("previous_response_unavailable", exception.Code);
+    }
+
+    [Fact]
+    public void Portable_context_restores_one_reasoning_item_for_parallel_calls_when_only_later_result_returns()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"run both lookups"}""",
+            """{"id":"resp_parallel_tool","object":"response","status":"completed","output":[{"type":"reasoning","id":"r1","encrypted_content":"parallel-private-state"},{"type":"function_call","id":"fc1","call_id":"call1","name":"lookup_a","arguments":"{}"},{"type":"function_call","id":"fc2","call_id":"call2","name":"lookup_b","arguments":"{}"}]}""",
+            streaming: false,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string continuation = """{"model":"m","previous_response_id":"resp_parallel_tool","input":[{"type":"function_call_output","call_id":"call2","output":"second result"}]}""";
+        var prepared = store.PreparePortableRequest(
+            continuation,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        using var portable = JsonDocument.Parse(prepared.PortableRequestJson);
+        var upstreamInput = upstream.RootElement.GetProperty("input");
+
+        Assert.Equal(1, upstreamInput.EnumerateArray().Count(item => item.GetProperty("type").GetString() == "reasoning"));
+        Assert.Equal("parallel-private-state", upstreamInput[1].GetProperty("encrypted_content").GetString());
+        Assert.Equal("call1", upstreamInput[2].GetProperty("call_id").GetString());
+        Assert.Equal("call2", upstreamInput[3].GetProperty("call_id").GetString());
+        Assert.DoesNotContain("parallel-private-state", prepared.PortableRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("reasoning", portable.RootElement.GetProperty("input").ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Portable_context_restores_distinct_reasoning_items_for_distinct_parallel_call_groups()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"run both tools"}""",
+            """{"id":"resp_parallel_groups","object":"response","status":"completed","output":[{"type":"reasoning","id":"r1","encrypted_content":"state-one"},{"type":"function_call","id":"fc1","call_id":"call1","name":"lookup_a","arguments":"{}"},{"type":"reasoning","id":"r2","encrypted_content":"state-two"},{"type":"function_call","id":"fc2","call_id":"call2","name":"lookup_b","arguments":"{}"}]}""",
+            streaming: false,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string continuation = """{"model":"m","previous_response_id":"resp_parallel_groups","input":[{"type":"function_call_output","call_id":"call1","output":"first result"},{"type":"function_call_output","call_id":"call2","output":"second result"}]}""";
+        var prepared = store.PreparePortableRequest(
+            continuation,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+
+        Assert.Equal("state-one", input[1].GetProperty("encrypted_content").GetString());
+        Assert.Equal("call1", input[2].GetProperty("call_id").GetString());
+        Assert.Equal("state-two", input[3].GetProperty("encrypted_content").GetString());
+        Assert.Equal("call2", input[4].GetProperty("call_id").GetString());
+        Assert.Equal(2, input.EnumerateArray().Count(item => item.GetProperty("type").GetString() == "reasoning"));
+    }
+
+    [Fact]
+    public void Portable_context_resolves_verified_reasoning_for_full_input_tool_rounds()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"find it"}""",
+            """{"id":"resp_full_tool","object":"response","status":"completed","output":[{"type":"reasoning","id":"r1","encrypted_content":"verified-state"},{"type":"function_call","id":"fc1","call_id":"call-full","name":"lookup","arguments":"{}"}]}""",
+            streaming: false,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string fullInput = """{"model":"m","input":[{"type":"reasoning","id":"client-copy","encrypted_content":"untrusted-client-copy"},{"type":"function_call","call_id":"call-full","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-full","output":"done"}]}""";
+        var prepared = store.PreparePortableRequest(fullInput, "codex/model", "Bearer local-key", includeNativeToolReasoning: true);
+
+        Assert.DoesNotContain("untrusted-client-copy", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.Contains("verified-state", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("verified-state", prepared.PortableRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Replays_array_instructions_when_switching_upstream()
     {
         var store = CreateStore();
