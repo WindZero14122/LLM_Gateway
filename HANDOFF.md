@@ -2,16 +2,30 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.45.3**（版本源：`Directory.Build.props`；本轮未安装或部署）
+当前源码版本：**v0.46.0**（版本源：`Directory.Build.props`；本轮未安装或部署）
 
-## 当前交付状态（v0.45.3 源码主线）
+## 当前交付状态（v0.46.0 源码主线）
+
+- 新增 Anthropic Messages 上下游协议：`UpstreamProtocol.AnthropicMessages`、`POST /v1/messages`、`x-api-key` 上游认证、原生 `anthropic-version`/`anthropic-beta` 透传，以及 Direct、竞争池、Chat Completions、Responses 的 JSON/SSE 双向转换。
+- 原生 Anthropic 流严格等待 `message_stop`；Chat→Anthropic 严格等待 `finish_reason`，并在 usage 尾块之后再终止。缺少有效终态、异常断流、thinking 签名、未知内容块和结构化输出均明确失败或拒绝，不伪造完成、不静默丢语义。
+- Anthropic usage 已归一化输入、输出、缓存读写和总 token；`/v1/messages/count_tokens` 认证后返回 `501 unverified_count_unsupported`。无数据库迁移，现有协议默认路径、版本兼容和用户数据不变。
+- Anthropic 定向测试 **45/45**；非沙箱权限全量测试 **1070/1070**。Release 解决方案构建 0 错误，保留既有 `MainPage.xaml` WMC1506 1 条警告；自包含 win-x64 发布、XBF/PRI/版本门禁和安装器编译通过。
+- 未使用真实 Anthropic/Claude Code 客户端做端到端验收，未部署或安装新版；`/v1/messages/count_tokens` 的 501 回退和 `/v1/models` 的 OpenAI 格式兼容性仍需真实客户端确认。
+- 实现边界与验证摘要见 `docs/research/anthropic-messages-protocol-2026-10-04.md`。
+
+## 产物记录（v0.46.0）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.46.0.exe`，FileVersion `0.46.0.0`，81,689,867 字节，SHA-256 `300748BE5699EADB6AA2E59F73E0A2825C4DAA7125663AA0A45E09F03EF6A899`。
+- win-x64 Release 自包含发布、XBF/PRI、版本和运行时门禁通过；安装器仅编译校验，未运行、未安装或替换正在运行的实例。
+
+## 历史交付状态（v0.45.3 源码主线）
 
 - Codex 模型目录中的 Antigravity 直接路由和全 Antigravity 竞争池改用紧凑工程指令；目录合并器仅在网关返回非空 `base_instructions` 时覆盖路由模型继承的 `model_messages.instructions_template`，其他模型保留完整模板。
 - 真实对照确认：相同模型、22 个工具和输入结构下，完整 Codex 指令稳定触发 `429 antigravity_rate_limited`；紧凑指令完成真实两轮工具调用，两次 HTTP 200，第二轮输入约 129k token，`thoughtSignature` 回放保持有效。
 - 定向目录/合并器测试 **18/18**；Debug 与 Release 全量测试均为 **1030/1030**（需允许 OAuth 回环监听）。Release 构建 0 错误，保留既有 `MainPage.xaml` WMC1506 1 条及 `CodexCompactionTests` CS8602 3 条警告；自包含 win-x64 发布、XBF/PRI、版本门禁和安装器编译通过。无数据库迁移；未改其他供应商、协议适配或 429 分类。
 - 对照实验记录见 `docs/research/antigravity-codex-instructions-2026-10-04.md`：完整 Codex 指令 21,459 字符时稳定 429；同一模型、工具和输入结构下压缩到 94/739 字符时 HTTP 200，真实工具续聊输入约 129k token 且 `thoughtSignature` 保持有效。
 
-## 产物记录（v0.45.3）
+## 历史产物记录（v0.45.3）
 
 - 安装器：`artifacts/LLMGateway-Setup-0.45.3.exe`，FileVersion `0.45.3.0`，81,563,724 字节，SHA-256 `4922FB866A906376A9F3A1E41778118B2BECF71704C25F75067E9F072DA0EBA1`。
 - win-x64 Release 自包含发布、XBF/PRI、版本和运行时门禁通过；安装器仅编译校验，未运行、未安装或替换正在运行的实例。

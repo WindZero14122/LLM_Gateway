@@ -2871,7 +2871,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             : "OpenAI Compatible Base URL";
         DetailUrlBox.IsEnabled = !isOAuth;
         var isFixedResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey;
-        DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isCodexOAuth || isFixedResponses ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) == UpstreamProtocol.Responses ? 1 : 0;
+        DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isCodexOAuth || isFixedResponses ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) switch
+        {
+            UpstreamProtocol.Responses => 1,
+            UpstreamProtocol.AnthropicMessages => 2,
+            _ => 0
+        };
         DetailProtocolBox.IsEnabled = !isOAuth && !isFixedResponses;
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
@@ -3059,9 +3064,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Name = name,
                 BaseUrl = baseUrl,
                 Enabled = DetailEnabledBox.IsOn,
-                Protocol = _currentProvider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey || (!isOAuth && DetailProtocolBox.SelectedIndex == 1)
+                Protocol = _currentProvider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
                     ? UpstreamProtocol.Responses
-                    : isOAuth ? _currentProvider.Protocol ?? UpstreamProtocol.ChatCompletions : UpstreamProtocol.ChatCompletions
+                    : isOAuth ? _currentProvider.Protocol ?? UpstreamProtocol.ChatCompletions : DetailProtocolBox.SelectedIndex switch
+                    {
+                        1 => UpstreamProtocol.Responses,
+                        2 => UpstreamProtocol.AnthropicMessages,
+                        _ => UpstreamProtocol.ChatCompletions
+                    }
             };
             // Key 与解密后的当前值不同才重新加密存储。
             if (!isOAuth && !string.IsNullOrWhiteSpace(enteredKey) && !string.Equals(enteredKey, currentKey, StringComparison.Ordinal))
@@ -5730,10 +5740,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         protocolCombo.Items.Add(new ComboBoxItem { Content = "继承供应商设置", Tag = null });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "Chat Completions", Tag = UpstreamProtocol.ChatCompletions });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "Responses", Tag = UpstreamProtocol.Responses });
+        protocolCombo.Items.Add(new ComboBoxItem { Content = "Anthropic Messages", Tag = UpstreamProtocol.AnthropicMessages });
         protocolCombo.SelectedIndex = model.Protocol switch
         {
             UpstreamProtocol.ChatCompletions => 1,
             UpstreamProtocol.Responses => 2,
+            UpstreamProtocol.AnthropicMessages => 3,
             _ => 0
         };
         if (provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey)

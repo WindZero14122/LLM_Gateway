@@ -28,7 +28,14 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
         {
             Content = new StringContent(request.RawJson ?? throw new ArgumentNullException(nameof(request.RawJson)), Encoding.UTF8, "application/json")
         };
-        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", request.ApiKey);
+        if (request.Authentication == UpstreamAuthentication.ApiKeyHeader)
+        {
+            message.Headers.TryAddWithoutValidation("x-api-key", request.ApiKey);
+        }
+        else
+        {
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", request.ApiKey);
+        }
         if (request.IsStreaming)
         {
             message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
@@ -38,6 +45,16 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
         {
             foreach (var header in request.Headers)
             {
+                if (request.Authentication == UpstreamAuthentication.ApiKeyHeader &&
+                    string.Equals(header.Key, "Authorization", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (request.IsStreaming && string.Equals(header.Key, "Accept", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 if (!message.Headers.TryAddWithoutValidation(header.Key, header.Value))
                 {
                     message.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);

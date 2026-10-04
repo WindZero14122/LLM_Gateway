@@ -159,6 +159,8 @@ public static class GatewayHost
         builder.Services.AddSingleton<CodexChatCompletionsAdapter>();
         builder.Services.AddSingleton<ResponsesChatCompletionsAdapter>();
         builder.Services.AddSingleton<ChatCompletionsResponsesAdapter>();
+        builder.Services.AddSingleton<ChatCompletionsAnthropicMessagesAdapter>();
+        builder.Services.AddSingleton<ResponsesAnthropicMessagesAdapter>();
         builder.Services.AddSingleton<AntigravityOAuthAccountResolver>();
         builder.Services.AddSingleton<AntigravityThoughtSignatureStore>();
         builder.Services.AddHttpClient("AntigravityApi", static client => client.Timeout = Timeout.InfiniteTimeSpan)
@@ -243,8 +245,10 @@ public static class GatewayHost
         builder.Services.AddSingleton<RaceExecutionService>();
         builder.Services.AddSingleton<RaceCandidateTransport>();
         builder.Services.AddSingleton<RaceResponsesRelay>();
+        builder.Services.AddSingleton<AnthropicRaceMessagesRelay>();
         builder.Services.AddSingleton<InternalModelExecutionService>();
         builder.Services.AddSingleton<ChatCompletionProxy>();
+        builder.Services.AddSingleton<AnthropicMessagesProxy>();
         builder.Services.AddSingleton<LLMGateway.Server.Testing.TestConcurrencyGate>();
         builder.Services.AddSingleton<LLMGateway.Server.Testing.ModelTestService>();
         // MCP Server（Streamable HTTP，挂 /mcp）：识图工具 describe_image，搜索工具 web_search。
@@ -282,6 +286,7 @@ public static class GatewayHost
         app.MapOpenAiGatewayEndpoints();
         app.MapCodexModelCatalogEndpoint();
         app.MapResponsesEndpoint();
+        app.MapAnthropicMessagesEndpoints();
         app.MapUsageEndpoints();
         app.MapProviderBalanceEndpoints();
         app.MapSearchEndpoints();

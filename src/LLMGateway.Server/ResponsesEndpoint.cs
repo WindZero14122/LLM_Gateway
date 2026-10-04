@@ -84,7 +84,8 @@ public static class ResponsesEndpoint
         ResponsesChatCompletionsAdapter responsesChatCompletionsAdapter,
         ICodexResponsesExecutor codexResponsesExecutor,
         CodexAccountResolver codexAccountResolver,
-        AntigravityResponsesAdapter antigravityResponsesAdapter)
+        AntigravityResponsesAdapter antigravityResponsesAdapter,
+        ResponsesAnthropicMessagesAdapter? responsesAnthropicMessagesAdapter = null)
     {
         var stopwatch = Stopwatch.StartNew();
         var startedAt = DateTimeOffset.UtcNow;
@@ -287,6 +288,7 @@ public static class ResponsesEndpoint
                     routeKey,
                     statelessUpstream: provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
                         (upstreamProtocol == UpstreamProtocol.Responses && LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.AppliesTo(provider)) ||
+                        upstreamProtocol == UpstreamProtocol.AnthropicMessages ||
                         (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
                     conversationPartition,
                     preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth);
@@ -360,6 +362,29 @@ public static class ResponsesEndpoint
                 usageCapture.OAuthAccountScopeKey = adapted.OAuthAccountScopeKey;
                 usageCapture.ResponsePayload = adapted.Body;
                 usageCapture.ResponseStreaming = false;
+            }
+            else if (upstreamProtocol == UpstreamProtocol.AnthropicMessages)
+            {
+                if (responsesAnthropicMessagesAdapter is null)
+                {
+                    throw new InvalidOperationException("The Anthropic Messages Responses adapter is not configured.");
+                }
+
+                var adapted = await responsesAnthropicMessagesAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    isCompactionTurn ? upstreamJson : preparedJson,
+                    modelId,
+                    providerModel.ModelId,
+                    apiKey,
+                    compactionUpstreamStreaming,
+                    upstreamCancellationToken).ConfigureAwait(false);
+                usageCapture.Tokens = adapted.Tokens;
+                usageCapture.ResponsePayload = adapted.Body;
+                if (isCompactionTurn)
+                {
+                    usageCapture.ResponseStreaming = false;
+                }
             }
             else if (upstreamProtocol == UpstreamProtocol.ChatCompletions)
             {

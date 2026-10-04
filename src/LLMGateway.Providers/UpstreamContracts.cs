@@ -1,12 +1,19 @@
 namespace LLMGateway.Providers;
 
+public enum UpstreamAuthentication
+{
+    Bearer,
+    ApiKeyHeader
+}
+
 /// <summary>A raw OpenAI-compatible request ready to send upstream.</summary>
 public sealed record UpstreamRequest(
     Uri Endpoint,
     string ApiKey,
     string RawJson,
     bool IsStreaming,
-    IReadOnlyDictionary<string, string>? Headers = null);
+    IReadOnlyDictionary<string, string>? Headers = null,
+    UpstreamAuthentication Authentication = UpstreamAuthentication.Bearer);
 
 /// <summary>
 /// Owns the upstream response. Dispose it when the downstream request ends so

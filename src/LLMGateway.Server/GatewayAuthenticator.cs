@@ -42,6 +42,9 @@ public sealed class GatewayAuthenticator(
     public Task<GatewayAuthenticationResult> AuthenticateSearchCompatibilityAsync(HttpRequest request, CancellationToken cancellationToken = default)
         => AuthenticateCoreAsync(request, allowApiKeyHeader: true, allowCodexClientToken: true, cancellationToken);
 
+    public Task<GatewayAuthenticationResult> AuthenticateAnthropicMessagesAsync(HttpRequest request, CancellationToken cancellationToken = default)
+        => AuthenticateCoreAsync(request, allowApiKeyHeader: true, allowCodexClientToken: false, cancellationToken);
+
     private async Task<GatewayAuthenticationResult> AuthenticateCoreAsync(
         HttpRequest request,
         bool allowApiKeyHeader,

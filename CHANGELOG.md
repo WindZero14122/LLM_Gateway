@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.46.0（Anthropic Messages 双向协议）
+
+- 新增 `UpstreamProtocol.AnthropicMessages`、供应商/模型协议选择和 `/v1/messages` 下游入口；原生 Messages 请求保留 `anthropic-version`、`anthropic-beta` 和原始消息结构，上游统一使用 `x-api-key`，下游同时接受 Bearer 与 `x-api-key` 且拒绝两者不一致。
+- Direct、竞争池、Chat Completions 与 Responses 路径均已接入：原生 Messages 优先透传，跨协议请求转换消息、工具、图片、停止原因和错误信封；流式转换不补造终止事件，缺少 `message_stop`、`message_delta.stop_reason` 或 Chat `finish_reason` 的响应不会记为成功。
+- Anthropic usage 按累计快照合并缓存读写、输入和输出 token，并完成 Chat/Responses/Anthropic 三方字段归一化；无法无损表达的 thinking 签名、结构化输出和未知内容块明确拒绝，不静默丢弃。
+- `/v1/messages/count_tokens` 在认证后返回 `501 unverified_count_unsupported`，不伪造精确 token 数；`/v1/models` 继续保持现有 OpenAI 目录格式，尚未增加 Anthropic 分页目录协商。
+- 无数据库迁移、无历史数据改写；不修改现有 Chat/Responses 原生路径的默认行为。验证与发布状态见 `HANDOFF.md`。
+
 ## 0.45.3（Antigravity Codex 兼容指令）
 
 - Codex 模型目录中的 Antigravity 路由现在返回一段紧凑工程指令，目录合并器在网关提供非空兼容指令时覆盖继承的 `model_messages.instructions_template`，不再把完整 Codex 模板发送给 Antigravity。

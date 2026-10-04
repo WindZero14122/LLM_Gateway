@@ -265,6 +265,7 @@
                                         <ComboBox x:Name="DetailProtocolBox" Header="上游协议" HorizontalAlignment="Stretch">
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
+                                            <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
                                         </ComboBox>
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
                                             <PasswordBox x:Name="DetailKeyBox" Header="Provider API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" />

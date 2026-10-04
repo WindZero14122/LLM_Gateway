@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.45.3**。Antigravity 的 Codex 路由改用紧凑工程指令，避免继承完整 Codex 指令模板后触发上游 `antigravity_rate_limited`；Codex 目录合并器只在网关提供非空兼容指令时覆盖 `model_messages.instructions_template`，其他模型保持原行为。原有 `thoughtSignature` 回放、429 分类、跨模型上下文、工具 Schema 和额度卡片行为保持不变。
+当前源码版本：**0.46.0**。网关现在支持 Anthropic Messages 上下游协议：`/v1/messages` 可原生透传到 Anthropic 上游，也可在 Direct、竞争池、Chat Completions 和 Responses 路由间双向转换；上游使用 `x-api-key`，下游同时接受 Bearer 与 `x-api-key`。流式 usage 按累计快照合并，缺少 `message_stop`、`message_delta.stop_reason` 或 Chat `finish_reason` 的响应不会被伪装成成功。原有 Codex、Antigravity、Chat/Responses 和额度行为保持不变。
 
 ## 核心原则
 
@@ -28,12 +28,14 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 Authorization: Bearer <local-api-key>
 ```
 
-搜索兼容入口也支持 `x-api-key`；同时提供两种 header 时值必须一致。
+搜索兼容入口和 `/v1/messages` 也支持 `x-api-key`；同时提供两种 header 时值必须一致。
 
 - `GET /`：版本和网关元数据。
 - `GET /healthz`：健康状态。
 - `GET /v1/models`：启用的模型目录。
 - `POST /v1/chat/completions`：OpenAI Chat Completions，支持非流式、SSE、Direct 与显式 Race；请求 GPT OAuth 或配置为 Responses 的供应商模型时，网关会转换为上游 Responses 并把 JSON/SSE 响应转换回来。
+- `POST /v1/messages`：Anthropic Messages，支持原生透传、Chat/Responses 上游双向转换、SSE 工具调用和竞争池；原生请求保留 `anthropic-version` 与 `anthropic-beta`，转换请求使用固定默认版本并明确拒绝无法无损表达的结构化输出、thinking 签名等语义。
+- `POST /v1/messages/count_tokens`：当前在认证后明确返回 `501 unverified_count_unsupported`，不伪造精确 token 计数；Claude Code 等客户端可使用本地估算回退。
 - `POST /v1/responses`：OpenAI Responses；Responses 上游直连，Chat Completions 上游自动双向转换（JSON/SSE），网关进程运行时可用，Race 模型目前固定返回 501。
 - `POST /v1/search`、`GET /v1/search`：统一搜索中转入口。
 - `POST /v1/search/messages`：DSH Anthropic Messages `web_search` 兼容入口，返回 `web_search_tool_result`、结果摘要和 citations。
@@ -103,6 +105,7 @@ pwsh -File eng/Publish-App.ps1
 ## 当前非目标
 
 - Responses 协议下的 Race 完整执行器。
+- Anthropic 精确 token 计数与 `/v1/models` 的 Anthropic 分页格式协商；当前分别返回明确 501，并继续提供 OpenAI 模型目录。
 - MCP 视频/音频识别。
 - 真实 OpenAI 账号登录、刷新、Responses 上游与额度验收；浏览器 PKCE 管理 API、「GPT OAuth」本机账号入口和内置 Codex OAuth 参数已完成，但尚未在本机进行生产账号登录与额度验收。
 - Direct 模型的隐式自动 Failover、Round Robin 或最低成本路由。

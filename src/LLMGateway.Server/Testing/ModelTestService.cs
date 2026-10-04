@@ -453,10 +453,13 @@ public sealed class ModelTestService(
             TestSource.AutoTest, durationMilliseconds, "{\"httpStatus\":429,\"judge\":\"rate_limited\"}");
     }
 
-    private static bool UsesResponses(Provider provider, ProviderModel model) =>
-        provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
-        (provider.Kind != ProviderKind.SenseNovaLegacyApiKey &&
-         (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses);
+    private static UpstreamProtocol GetUpstreamProtocol(Provider provider, ProviderModel model) =>
+        provider.Kind switch
+        {
+            ProviderKind.SenseNovaResponsesApiKey => UpstreamProtocol.Responses,
+            ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
+            _ => model.ProtocolOverride ?? provider.Protocol
+        };
 
     private async Task<(int StatusCode, string Body)> SendAsync(Provider provider, ProviderModel model, string payload, CancellationToken cancellationToken)
     {
@@ -469,26 +472,38 @@ public sealed class ModelTestService(
         using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
         var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
         var baseUrl = provider.BaseUrl.TrimEnd('/');
-        var useResponses = UsesResponses(provider, model);
+        var protocol = GetUpstreamProtocol(provider, model);
+        var useResponses = protocol == UpstreamProtocol.Responses;
+        var useAnthropic = protocol == UpstreamProtocol.AnthropicMessages;
         var outboundPayload = useResponses
             ? OpenAiProtocolAdapter.ChatCompletionsToResponses(payload, model.UpstreamModelId)
-            : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
+            : useAnthropic
+                ? AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(payload, model.UpstreamModelId)
+                : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
         var candidates = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
             ? new[] { ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider).ToString() }
-            : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
-            ? new[] { (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString() }
+            : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) || baseUrl.EndsWith("/messages", StringComparison.OrdinalIgnoreCase)
+            ? new[] { (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : useAnthropic ? ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString() }
             : new[]
             {
-                (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString(),
-                baseUrl + "/v1" + (useResponses ? "/responses" : "/chat/completions")
+                (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : useAnthropic ? ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString(),
+                baseUrl + "/v1" + (useResponses ? "/responses" : useAnthropic ? "/messages" : "/chat/completions")
             };
 
         foreach (var candidate in candidates)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, candidate);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            ApplyProviderHeaders(request, provider, outboundPayload);
-            if (useResponses && IsStreamingPayload(outboundPayload))
+            if (useAnthropic)
+            {
+                request.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+                AddHeaders(request, ProviderUpstreamRequestFactory.AnthropicHeaders(provider, null, Guid.NewGuid().ToString("N"), preserveDownstreamVersion: false, streaming: IsStreamingPayload(outboundPayload)));
+            }
+            else
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                ApplyProviderHeaders(request, provider, outboundPayload);
+            }
+            if ((useResponses || useAnthropic) && IsStreamingPayload(outboundPayload))
             {
                 request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
             }
@@ -506,6 +521,12 @@ public sealed class ModelTestService(
                     body = IsStreamingPayload(outboundPayload)
                         ? await ConvertResponsesStreamToChatAsync(body, model.UpstreamModelId, requestCancellationToken).ConfigureAwait(false)
                         : OpenAiProtocolAdapter.ResponsesToChatCompletions(body, model.UpstreamModelId);
+                }
+                else if (success && useAnthropic)
+                {
+                    body = IsStreamingPayload(outboundPayload)
+                        ? AnthropicMessagesProtocolAdapter.AnthropicMessagesStreamToChatCompletions(body, model.UpstreamModelId)
+                        : AnthropicMessagesProtocolAdapter.AnthropicMessagesToChatCompletions(body, model.UpstreamModelId);
                 }
                 else if (success && provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
                 {
@@ -532,15 +553,13 @@ public sealed class ModelTestService(
             requestId: Guid.NewGuid().ToString("N"),
             rawJson: requestJson,
             sessionIdOverride: testSession);
-        if (headers is null)
-        {
-            return;
-        }
+        AddHeaders(request, headers);
+    }
 
-        foreach (var header in headers)
-        {
-            request.Headers.TryAddWithoutValidation(header.Key, header.Value);
-        }
+    private static void AddHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers)
+    {
+        if (headers is null) return;
+        foreach (var header in headers) request.Headers.TryAddWithoutValidation(header.Key, header.Value);
     }
 
     private static async Task<string> AdaptSenseNovaLegacyStreamAsync(string body, CancellationToken cancellationToken)
@@ -630,7 +649,7 @@ public sealed class ModelTestService(
                 },
                 // Responses output limits include reasoning tokens. 32 was entirely
                 // consumed by flash-lite reasoning before any visible answer.
-                max_tokens = UsesResponses(provider, model) ? 512 : 32,
+                max_tokens = GetUpstreamProtocol(provider, model) is UpstreamProtocol.Responses or UpstreamProtocol.AnthropicMessages ? 512 : 32,
                 stream = false
             });
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
@@ -1019,22 +1038,24 @@ public sealed class ModelTestService(
                 max_tokens = 128,
                 stream = true
             });
-            var useResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
-                               (provider.Kind != ProviderKind.SenseNovaLegacyApiKey &&
-                                (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.Responses);
+            var protocol = GetUpstreamProtocol(provider, model);
+            var useResponses = protocol == UpstreamProtocol.Responses;
+            var useAnthropic = protocol == UpstreamProtocol.AnthropicMessages;
             payload = useResponses
                 ? OpenAiProtocolAdapter.ChatCompletionsToResponses(payload, model.UpstreamModelId)
-                : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
+                : useAnthropic
+                    ? AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(payload, model.UpstreamModelId)
+                    : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
             var apiKey = credentialResolver.GetProviderApiKey(provider.Id);
             var baseUrl = provider.BaseUrl.TrimEnd('/');
             var endpoints = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
                 ? new[] { ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider).ToString() }
-                : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
-                ? new[] { (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString() }
+                : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) || baseUrl.EndsWith("/messages", StringComparison.OrdinalIgnoreCase)
+                ? new[] { (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : useAnthropic ? ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString() }
                 : new[]
                 {
-                    (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString(),
-                    baseUrl + "/v1" + (useResponses ? "/responses" : "/chat/completions")
+                    (useResponses ? ProviderUpstreamRequestFactory.ResponsesEndpoint(provider) : useAnthropic ? ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider) : ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider)).ToString(),
+                    baseUrl + "/v1" + (useResponses ? "/responses" : useAnthropic ? "/messages" : "/chat/completions")
                 };
             using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
             var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
@@ -1042,12 +1063,17 @@ public sealed class ModelTestService(
             foreach (var endpoint in endpoints)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-                if (useResponses)
+                if (useAnthropic)
                 {
-                    request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+                    request.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+                    AddHeaders(request, ProviderUpstreamRequestFactory.AnthropicHeaders(provider, null, Guid.NewGuid().ToString("N"), preserveDownstreamVersion: false, streaming: true));
                 }
-                ApplyProviderHeaders(request, provider, payload);
+                else
+                {
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                    ApplyProviderHeaders(request, provider, payload);
+                    if (useResponses) request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+                }
                 request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
                 response = await HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellationToken).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode ||
@@ -1076,11 +1102,13 @@ public sealed class ModelTestService(
             long? firstContentMs = null;
             long outputTokens = 0;
             using var stream = await response.Content.ReadAsStreamAsync(requestCancellationToken).ConfigureAwait(false);
-            if (useResponses)
+            if (useResponses || useAnthropic)
             {
                 await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(stream, requestCancellationToken).ConfigureAwait(false))
                 {
-                    var text = ExtractResponsesDeltaContent(upstreamEvent.Data);
+                    var text = useResponses
+                        ? ExtractResponsesDeltaContent(upstreamEvent.Data)
+                        : ExtractAnthropicDeltaText(upstreamEvent);
                     if (text is { Length: > 0 })
                     {
                         firstContentMs ??= totalStopwatch.ElapsedMilliseconds;
@@ -1137,6 +1165,22 @@ public sealed class ModelTestService(
             return root.TryGetProperty("type", out var type) && type.GetString() == "response.output_text.delta" &&
                    root.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.String
                 ? delta.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? ExtractAnthropicDeltaText(ServerSentEvent item)
+    {
+        if (!string.Equals(item.Event, "content_block_delta", StringComparison.Ordinal)) return null;
+        try
+        {
+            var root = JsonNode.Parse(item.Data) as JsonObject;
+            return root?["delta"]?["type"]?.GetValue<string>() == "text_delta"
+                ? root["delta"]?["text"]?.GetValue<string>()
                 : null;
         }
         catch (JsonException)

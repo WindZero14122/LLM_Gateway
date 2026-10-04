@@ -42,6 +42,56 @@ internal static class ProviderUpstreamRequestFactory
         return builder.Uri;
     }
 
+    public static Uri AnthropicMessagesEndpoint(Provider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var builder = new UriBuilder(provider.EndpointUri);
+        var path = builder.Path.TrimEnd('/');
+        builder.Path = path.EndsWith("/messages", StringComparison.OrdinalIgnoreCase)
+            ? path
+            : string.IsNullOrEmpty(path) ? "/v1/messages" : path + "/messages";
+        return builder.Uri;
+    }
+
+    public static IReadOnlyDictionary<string, string>? AnthropicHeaders(
+        Provider provider,
+        IHeaderDictionary? incomingHeaders,
+        string? requestId = null,
+        bool preserveDownstreamVersion = true,
+        bool streaming = false)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["anthropic-version"] = preserveDownstreamVersion
+                ? FirstHeader(incomingHeaders, "anthropic-version") ?? "2023-06-01"
+                : "2023-06-01",
+            ["User-Agent"] = ProductUserAgent()
+        };
+
+        if (preserveDownstreamVersion)
+        {
+            var beta = FirstHeader(incomingHeaders, "anthropic-beta");
+            if (beta is not null)
+            {
+                headers["anthropic-beta"] = beta;
+            }
+        }
+
+        var safeRequestId = SafeHeaderValue(requestId);
+        if (safeRequestId is not null)
+        {
+            headers["x-request-id"] = safeRequestId;
+        }
+
+        if (streaming)
+        {
+            headers["Accept"] = "text/event-stream";
+        }
+
+        return headers;
+    }
+
     public static string AdaptChatRequest(Provider provider, string json)
         => provider.Kind == ProviderKind.SenseNovaLegacyApiKey
             ? SenseNovaLegacyChatAdapter.AdaptRequest(json)

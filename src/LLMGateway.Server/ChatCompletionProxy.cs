@@ -30,7 +30,8 @@ public sealed class ChatCompletionProxy(
     DeepSeekReasoningCache? deepSeekReasoningCache = null,
     CodexChatCompletionsAdapter? codexChatCompletionsAdapter = null,
     ChatCompletionsResponsesAdapter? chatCompletionsResponsesAdapter = null,
-    AntigravityChatCompletionsAdapter? antigravityChatCompletionsAdapter = null)
+    AntigravityChatCompletionsAdapter? antigravityChatCompletionsAdapter = null,
+    ChatCompletionsAnthropicMessagesAdapter? chatCompletionsAnthropicMessagesAdapter = null)
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
     private static readonly object UsageCaptureItemKey = new();
@@ -48,6 +49,7 @@ public sealed class ChatCompletionProxy(
     private readonly CodexChatCompletionsAdapter _codexChatCompletionsAdapter = codexChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(codexChatCompletionsAdapter));
     private readonly ChatCompletionsResponsesAdapter _chatCompletionsResponsesAdapter = chatCompletionsResponsesAdapter ?? throw new ArgumentNullException(nameof(chatCompletionsResponsesAdapter));
     private readonly AntigravityChatCompletionsAdapter _antigravityChatCompletionsAdapter = antigravityChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(antigravityChatCompletionsAdapter));
+    private readonly ChatCompletionsAnthropicMessagesAdapter _chatCompletionsAnthropicMessagesAdapter = chatCompletionsAnthropicMessagesAdapter ?? new ChatCompletionsAnthropicMessagesAdapter(upstreamClient);
 
     public async Task ForwardAsync(HttpContext context)
         => await ForwardCoreAsync(context, null, null, null).ConfigureAwait(false);
@@ -330,6 +332,46 @@ public sealed class ChatCompletionProxy(
                 _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
                     adapted.IsSuccessStatusCode ? "chat.completions.adapted" : "chat.completions.adapted.failed",
                     provider.Id, requestId, adapted.StatusCode, stopwatch.ElapsedMilliseconds, "responses_adapter"));
+                return;
+            }
+
+            if (upstreamProtocol == UpstreamProtocol.AnthropicMessages)
+            {
+                var adapted = await _chatCompletionsAnthropicMessagesAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    rawJson,
+                    publicModelId,
+                    upstreamModelId,
+                    providerKey,
+                    isStreaming,
+                    upstreamCancellationToken).ConfigureAwait(false);
+                captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
+                var adaptedCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
+                if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
+                {
+                    await DetailedBodyLogger.WriteAsync(
+                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        adapted.StatusCode, isStreaming, adapted.Body,
+                        context.RequestAborted).ConfigureAwait(false);
+                }
+
+                await RecordUsageAsync(context, new UsageRecord(
+                    requestId,
+                    startedAt,
+                    publicModelId,
+                    isStreaming,
+                    adapted.StatusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
+                        IsWinner: adapted.IsSuccessStatusCode, WasCancelled: false, adapted.Tokens,
+                        adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource)],
+                    adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
+                    CancellationToken.None).ConfigureAwait(false);
+                _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
+                    adapted.IsSuccessStatusCode ? "chat.completions.adapted" : "chat.completions.adapted.failed",
+                    provider.Id, requestId, adapted.StatusCode, stopwatch.ElapsedMilliseconds, "anthropic_messages_adapter"));
                 return;
             }
 

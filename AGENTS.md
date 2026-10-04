@@ -1,5 +1,11 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.46.0实现记录（2026-10-04）
+
+- 新增 Anthropic Messages 上下游协议：`UpstreamProtocol.AnthropicMessages`、`/v1/messages`、`x-api-key` 上游认证、原生 version/beta 透传，以及 Direct、竞争池、Chat Completions、Responses 的双向转换。
+- 流式路径按累计快照合并 usage；缺少 `message_stop`、`message_delta.stop_reason` 或 Chat `finish_reason`、stream read 异常均不记为成功，不补造终止事件。thinking 签名、结构化输出和未知内容块明确拒绝。
+- `/v1/messages/count_tokens` 认证后返回 `501 unverified_count_unsupported`；`/v1/models` 未增加 Anthropic 分页格式。无数据库迁移，不改已有协议默认路径。实现边界见 `docs/research/anthropic-messages-protocol-2026-10-04.md`，验证与发布状态见 `HANDOFF.md`。
+
 ## v0.45.3实现记录（2026-10-04）
 
 - Codex 模型目录对 Antigravity 直接路由和全 Antigravity 竞争池返回紧凑工程指令；合并器仅在网关提供非空 `base_instructions` 时，用它覆盖路由模型继承的 `model_messages.instructions_template`，其他模型保留原模板。

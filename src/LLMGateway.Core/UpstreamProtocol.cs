@@ -7,5 +7,6 @@ namespace LLMGateway.Core;
 public enum UpstreamProtocol
 {
     ChatCompletions = 0,
-    Responses = 1
+    Responses = 1,
+    AnthropicMessages = 2
 }
