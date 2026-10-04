@@ -26,7 +26,11 @@
             <NavigationViewItem x:Name="NavItemLogs" Content="请求日志" Icon="Document" Tag="logs" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemKeys" Content="API Key" Icon="Contact" Tag="keys" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
                         <NavigationViewItem x:Name="NavItemSearch" Content="搜索中转" Icon="Find" Tag="search" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemConnections" Content="连接" Icon="Connect" Tag="connections" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemConnections" Content="连接" Tag="connections" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop">
+                <NavigationViewItem.Icon>
+                    <SymbolIcon Symbol="Link" />
+                </NavigationViewItem.Icon>
+            </NavigationViewItem>
             <NavigationViewItem x:Name="NavItemSettings" Content="设置" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
 <NavigationViewItem x:Name="NavItemAbout" Content="关于" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
         </NavigationView.MenuItems>

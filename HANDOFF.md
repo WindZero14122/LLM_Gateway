@@ -1,10 +1,26 @@
-﻿# LLM Gateway 开发交接文档
+# LLM Gateway 开发交接文档
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.48.0**（版本源：`Directory.Build.props`；本轮已编译安装包，未安装或替换生产实例）
+当前源码版本：**v0.49.1**（版本源：`Directory.Build.props`；已安装到原目录并完成真实启动验收）
 
-## 当前交付状态（v0.48.0 源码主线）
+## 当前交付状态（v0.49.1 启动修复）
+
+- 根因：原“连接”导航使用 WinUI 不支持的 `Icon="Connect"`，MainPage.InitializeComponent 抛出 XamlParseException；本机日志与 Windows APPCRASH 同时覆盖 0.48.0/0.49.0。
+- 修复：使用显式 `<SymbolIcon Symbol="Link" />`；无数据库迁移或网关协议变化。
+- Release 全量测试 1104/1104（正常回环权限）；WinUI Release、自包含发布、XBF/PRI/版本门禁通过，仅保留既有 WMC1506 警告。
+- 安装器：`artifacts/LLMGateway-Setup-0.49.1.exe`，FileVersion 0.49.1.0，81,729,814 字节，SHA-256 `2FCD082C4CF886CA6E8A13B83072AA63717FD8FC3DF22E18A23B0C527228F93A`。
+- 已沿用 `D:\LLM Gateway\LLMGateway` 安装（退出码 0），启动真实安装程序并截图验证首页和连接页；内嵌服务启动，回环根端点 HTTP 200，版本 0.49.1。程序留在运行状态。未执行真实上游推理回归。
+- 用户已明确允许把已有 6 个 0.49.0 版本/文档改动与本次修复一起提交推送。
+
+## 历史交付状态（v0.49.0 源码主线）
+
+- 新增“连接”主导航页面（Connections）与生态卡片重组：
+  - 侧边栏导航增加“连接”项（Tag: connections，默认排布在搜索中转与设置之间），原生支持拖拽排序与历史保存兼容。
+  - 按照系统层级重排卡片：1) 本机地址（全局基础入口）；2) OpenAI（深度融合“Codex 模型选择器”与“GPT OAuth 高级配置”两张卡片为统一生态卡片）；3) DSH 思考强度同步（本地 AI 工作台集成）；4) Microsoft To Do（外部云端生产力协同）。
+  - “设置”页精简聚焦，仅保留“窗口与启动”、“详细请求记录”及“关于”系统级行为卡片。
+
+## 历史交付状态（v0.48.0 源码主线）
 
 - 实现 Codex 子代理默认配置接管功能（第一阶段）：
   - 核心编辑模块 `CodexSubagentConfigEditor` 与 `CodexTomlUtility`：支持安全、可逆、保真地编辑 `config.toml` 中的 `[agents]` 段落。
