@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.45.1**。Antigravity OAuth 的 HTTP 429 现在保留安全的限流分类和上游等待提示，仅对 Direct 请求在等待不超过 3 秒且没有明确额度耗尽证据时重试一次；竞争池成员和模型测试不自动重试，避免放大上游限流。Codex 跨模型上下文兼容、Antigravity Gemini 工具 Schema 和额度卡片行为保持不变。
+当前源码版本：**0.45.2**。Antigravity Gemini 3 工具回合现在会保留并回放上游 `thoughtSignature`：Chat 协议使用 Google 兼容的 `extra_content.google.thought_signature`，Responses 路径同时透传该字段，并对不保留未知字段的客户端提供有界的服务端回放缓存。缺少签名时的上游 400 不再因网关丢字段而出现；原有 429 分类、跨模型上下文、工具 Schema 和额度卡片行为保持不变。
 
 ## 核心原则
 

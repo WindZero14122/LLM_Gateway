@@ -39,4 +39,17 @@ public sealed class ResponsesChatCompletionStreamAdapterTests
         Assert.Equal(0, deltaJson.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0].GetProperty("index").GetInt32());
         Assert.Equal("{\"id\":1}", deltaJson.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0].GetProperty("function").GetProperty("arguments").GetString());
     }
+
+    [Fact]
+    public void Function_call_thought_signature_is_preserved_in_chat_tool_call()
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter("gemini-3-pro");
+        _ = adapter.Start().ToArray();
+
+        var added = adapter.Convert(new ServerSentEvent("""{"type":"response.output_item.added","item":{"type":"function_call","id":"item_1","call_id":"call_1","name":"glob","extra_content":{"google":{"thought_signature":"AQIDBA=="}}}}"""));
+
+        using var json = JsonDocument.Parse(Assert.Single(added).Data);
+        var tool = json.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0];
+        Assert.Equal("AQIDBA==", tool.GetProperty("extra_content").GetProperty("google").GetProperty("thought_signature").GetString());
+    }
 }

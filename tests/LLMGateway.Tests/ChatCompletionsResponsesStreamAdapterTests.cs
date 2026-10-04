@@ -84,6 +84,25 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
     }
 
     [Fact]
+    public void Chat_function_thought_signature_is_preserved_on_the_responses_item()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("gemini-3-pro");
+        var events = adapter.Start()
+            .Concat(adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_signed","type":"function","extra_content":{"google":{"thought_signature":"AQIDBA=="}},"function":{"name":"glob","arguments":"{}"}}]},"finish_reason":null}]}""")))
+            .Concat(adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""")))
+            .ToArray();
+
+        var added = Assert.Single(events, item => item.Event == "response.output_item.added");
+        using var addedJson = JsonDocument.Parse(added.Data);
+        Assert.Equal("AQIDBA==", addedJson.RootElement.GetProperty("item").GetProperty("extra_content").GetProperty("google").GetProperty("thought_signature").GetString());
+
+        var completed = Assert.Single(events, item => item.Event == "response.completed");
+        using var completedJson = JsonDocument.Parse(completed.Data);
+        var call = Assert.Single(completedJson.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.Equal("AQIDBA==", call.GetProperty("extra_content").GetProperty("google").GetProperty("thought_signature").GetString());
+    }
+
+    [Fact]
     public void A_tool_call_turn_carries_no_empty_assistant_message()
     {
         // DeepSeek and SiliconFlow open their stream with `content: null`, which

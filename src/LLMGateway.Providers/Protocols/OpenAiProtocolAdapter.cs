@@ -348,6 +348,7 @@ public static class OpenAiProtocolAdapter
                 if (mappedTool?.Namespace is { } toolNamespace) callItem["namespace"] = toolNamespace;
                 if (mappedTool?.IsCustom == true) callItem["input"] = CustomToolInput(arguments);
                 else callItem["arguments"] = arguments;
+                CopyExtraContent(call, callItem);
                 output.Add(callItem);
             }
         }
@@ -557,13 +558,15 @@ public static class OpenAiProtocolAdapter
                         throw Unsupported("Only function tool calls can be adapted.", "messages.tool_calls");
                     }
 
-                    result.Add(new JsonObject
+                    var functionCall = new JsonObject
                     {
                         ["type"] = "function_call",
                         ["call_id"] = RequiredString(call, "id"),
                         ["name"] = RequiredString(function, "name"),
                         ["arguments"] = ReadString(function, "arguments") ?? "{}"
-                    });
+                    };
+                    CopyExtraContent(call, functionCall);
+                    result.Add(functionCall);
                 }
             }
         }
@@ -617,6 +620,7 @@ public static class OpenAiProtocolAdapter
                             : ReadString(item, "arguments") ?? "{}"
                     }
                 };
+                CopyExtraContent(item, chatCall);
                 if (messages.LastOrDefault() is JsonObject previous &&
                     previous["role"]?.GetValue<string>() == "assistant" &&
                     previous["content"] is null && previous["tool_calls"] is JsonArray previousCalls)
@@ -1280,7 +1284,7 @@ public static class OpenAiProtocolAdapter
                 "output.name");
         }
 
-        return new JsonObject
+        var result = new JsonObject
         {
             ["id"] = callId,
             ["type"] = "function",
@@ -1289,6 +1293,36 @@ public static class OpenAiProtocolAdapter
                 ["name"] = name,
                 ["arguments"] = ReadString(item, "arguments") ?? "{}"
             }
+        };
+        CopyExtraContent(item, result);
+        return result;
+    }
+
+    private static void CopyExtraContent(JsonElement source, JsonObject target)
+    {
+        if (CreateThoughtSignatureExtension(source) is { } extension)
+        {
+            target["extra_content"] = extension;
+        }
+    }
+
+    internal static JsonObject? CreateThoughtSignatureExtension(JsonElement source)
+    {
+        if (source.ValueKind != JsonValueKind.Object ||
+            !source.TryGetProperty("extra_content", out var extraContent) ||
+            extraContent.ValueKind != JsonValueKind.Object ||
+            !extraContent.TryGetProperty("google", out var google) ||
+            google.ValueKind != JsonValueKind.Object ||
+            !google.TryGetProperty("thought_signature", out var signature) ||
+            signature.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(signature.GetString()))
+        {
+            return null;
+        }
+
+        return new JsonObject
+        {
+            ["google"] = new JsonObject { ["thought_signature"] = signature.GetString() }
         };
     }
 

@@ -2,6 +2,12 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.45.2（Antigravity Gemini 3 工具签名回放）
+
+- Antigravity Gemini 3 函数调用响应现在把 `Part.thoughtSignature` 转成 Google Chat Completions 兼容的 `extra_content.google.thought_signature`，并在下一轮请求中还原为对应的 `functionCall` part 字段；带签名的函数调用同时保留 `functionCall.id`。
+- Responses 与 Chat 的流式/非流式路径都透传该扩展；网关另以 provider/model/账号为作用域、24 小时且有界的内存缓存保存签名，兼容 Codex 等不保留未知响应字段的客户端。
+- 补充非流式、SSE、协议往返和“客户端丢弃未知字段后仍可续聊”的回归。无数据库迁移；验证及发布状态见 `HANDOFF.md`。
+
 ## 0.45.1（Antigravity 429 诊断与有限恢复）
 
 - Antigravity OAuth 上游 HTTP 429 现在解析结构化错误状态、`Retry-After` 和 Google `RetryInfo`，并向客户端返回不包含上游正文的 OpenAI 兼容限流错误及安全等待提示。

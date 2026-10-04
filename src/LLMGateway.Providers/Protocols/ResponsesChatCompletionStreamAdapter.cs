@@ -343,6 +343,10 @@ public sealed class ResponsesChatCompletionStreamAdapter
             state.ItemId = ReadNonEmptyString(functionCallItem, "id") ?? state.ItemId;
             state.CallId = ReadNonEmptyString(functionCallItem, "call_id") ?? state.CallId;
             state.Name = ReadNonEmptyString(functionCallItem, "name") ?? state.Name;
+            if (OpenAiProtocolAdapter.CreateThoughtSignatureExtension(functionCallItem) is { } extension)
+            {
+                state.ExtraContent = extension;
+            }
         }
 
         foreach (var identifier in new[] { state.ItemId, state.CallId }.Where(static value => value is not null))
@@ -363,18 +367,33 @@ public sealed class ResponsesChatCompletionStreamAdapter
         if (!toolCall.MetadataEmitted)
         {
             toolCall.MetadataEmitted = true;
+            var call = new JsonObject
+            {
+                ["index"] = toolCall.Index,
+                ["id"] = toolCall.CallId ?? toolCall.ItemId,
+                ["type"] = "function",
+                ["function"] = new JsonObject { ["name"] = toolCall.Name }
+            };
+            if (toolCall.ExtraContent is not null)
+            {
+                call["extra_content"] = toolCall.ExtraContent.DeepClone();
+                toolCall.ExtraContentEmitted = true;
+            }
+
+            yield return Chunk(new JsonObject { ["tool_calls"] = new JsonArray(call) }, null);
+        }
+        else if (toolCall.ExtraContent is not null && !toolCall.ExtraContentEmitted)
+        {
+            toolCall.ExtraContentEmitted = true;
             yield return Chunk(new JsonObject
             {
-                ["tool_calls"] = new JsonArray
+                ["tool_calls"] = new JsonArray(new JsonObject
                 {
-                    new JsonObject
-                    {
-                        ["index"] = toolCall.Index,
-                        ["id"] = toolCall.CallId ?? toolCall.ItemId,
-                        ["type"] = "function",
-                        ["function"] = new JsonObject { ["name"] = toolCall.Name }
-                    }
-                }
+                    ["index"] = toolCall.Index,
+                    ["id"] = toolCall.CallId ?? toolCall.ItemId,
+                    ["type"] = "function",
+                    ["extra_content"] = toolCall.ExtraContent.DeepClone()
+                })
             }, null);
         }
 
@@ -463,8 +482,10 @@ public sealed class ResponsesChatCompletionStreamAdapter
         public string? ItemId { get; set; }
         public string? CallId { get; set; }
         public string? Name { get; set; }
+        public JsonObject? ExtraContent { get; set; }
         public StringBuilder Arguments { get; } = new();
         public int EmittedArgumentLength { get; set; }
         public bool MetadataEmitted { get; set; }
+        public bool ExtraContentEmitted { get; set; }
     }
 }

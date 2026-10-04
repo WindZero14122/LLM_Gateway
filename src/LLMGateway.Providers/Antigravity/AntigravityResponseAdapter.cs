@@ -66,7 +66,7 @@ public static class AntigravityResponseAdapter
         };
         var response = new JsonObject
         {
-            ["responseId"] = responseId ?? "chatcmpl-antigravity",
+            ["responseId"] = responseId ?? NewResponseId(),
             ["candidates"] = new JsonArray(candidateResult)
         };
         if (usage is not null) response["usageMetadata"] = usage;
@@ -92,6 +92,7 @@ public static class AntigravityResponseAdapter
         }
 
         var payload = ResponsePayload(root);
+        var responseId = ReadString(root, "responseId") ?? ReadString(payload, "responseId") ?? ReadString(root, "id") ?? NewResponseId();
         var candidate = FirstCandidate(payload);
         var content = candidate.ValueKind == JsonValueKind.Object && candidate.TryGetProperty("content", out var contentElement)
             ? contentElement
@@ -104,13 +105,14 @@ public static class AntigravityResponseAdapter
             var index = 0;
             foreach (var part in parts.EnumerateArray())
             {
-                if (part.ValueKind != JsonValueKind.Object ||
-                    (part.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True))
+                if (part.ValueKind != JsonValueKind.Object)
                 {
                     index++;
                     continue;
                 }
-                if (part.TryGetProperty("text", out var textPart) && textPart.ValueKind == JsonValueKind.String)
+
+                var isThought = part.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True;
+                if (!isThought && part.TryGetProperty("text", out var textPart) && textPart.ValueKind == JsonValueKind.String)
                 {
                     text.Append(textPart.GetString());
                 }
@@ -122,13 +124,15 @@ public static class AntigravityResponseAdapter
                         var arguments = functionCall.TryGetProperty("args", out var args)
                             ? args.GetRawText()
                             : "{}";
-                        toolCalls.Add(new JsonObject
+                        var call = new JsonObject
                         {
                             ["index"] = toolCalls.Count,
-                            ["id"] = ReadString(functionCall, "id") ?? $"call_{index}",
+                            ["id"] = ReadString(functionCall, "id") ?? CreateCallId(responseId, index),
                             ["type"] = "function",
                             ["function"] = new JsonObject { ["name"] = name, ["arguments"] = arguments }
-                        });
+                        };
+                        CopyThoughtSignature(part, functionCall, call);
+                        toolCalls.Add(call);
                     }
                 }
                 index++;
@@ -145,7 +149,7 @@ public static class AntigravityResponseAdapter
 
         var response = new JsonObject
         {
-            ["id"] = ReadString(root, "responseId") ?? ReadString(payload, "responseId") ?? ReadString(root, "id") ?? "chatcmpl-antigravity",
+            ["id"] = responseId,
             ["object"] = "chat.completion",
             ["created"] = ReadInt64(payload, "createTime") ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             ["model"] = model,
@@ -164,7 +168,11 @@ public static class AntigravityResponseAdapter
     }
 
     /// <summary>Converts one Antigravity SSE event payload (without the data: prefix) to an OpenAI stream chunk.</summary>
-    public static string AntigravitySseEventToChatCompletionsChunk(string eventJson, string model, string? completionId = null)
+    public static string AntigravitySseEventToChatCompletionsChunk(
+        string eventJson,
+        string model,
+        string? completionId = null,
+        int toolCallIndexOffset = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
         if (string.Equals(eventJson.Trim(), "[DONE]", StringComparison.Ordinal)) return "[DONE]";
@@ -172,6 +180,7 @@ public static class AntigravityResponseAdapter
         using var document = ParseObject(eventJson, "The Antigravity stream event must be a JSON object.");
         var root = document.RootElement;
         var payload = ResponsePayload(root);
+        var responseId = completionId ?? ReadString(root, "responseId") ?? ReadString(payload, "responseId") ?? ReadString(root, "id") ?? NewResponseId();
         var candidate = FirstCandidate(payload);
         var delta = new JsonObject();
         var content = candidate.ValueKind == JsonValueKind.Object && candidate.TryGetProperty("content", out var contentElement)
@@ -184,13 +193,14 @@ public static class AntigravityResponseAdapter
             var partIndex = 0;
             foreach (var part in parts.EnumerateArray())
             {
-                if (part.ValueKind != JsonValueKind.Object ||
-                    (part.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True))
+                if (part.ValueKind != JsonValueKind.Object)
                 {
                     partIndex++;
                     continue;
                 }
-                if (part.TryGetProperty("text", out var textPart) && textPart.ValueKind == JsonValueKind.String)
+
+                var isThought = part.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True;
+                if (!isThought && part.TryGetProperty("text", out var textPart) && textPart.ValueKind == JsonValueKind.String)
                 {
                     text.Append(textPart.GetString());
                 }
@@ -199,11 +209,11 @@ public static class AntigravityResponseAdapter
                     var name = ReadString(functionCall, "name");
                     if (!string.IsNullOrWhiteSpace(name))
                     {
-                        var index = toolCalls.Count;
+                        var index = toolCallIndexOffset + toolCalls.Count;
                         var call = new JsonObject
                         {
                             ["index"] = index,
-                            ["id"] = ReadString(functionCall, "id") ?? $"call_{index}",
+                            ["id"] = ReadString(functionCall, "id") ?? CreateCallId(responseId, index),
                             ["type"] = "function",
                             ["function"] = new JsonObject { ["name"] = name }
                         };
@@ -211,6 +221,7 @@ public static class AntigravityResponseAdapter
                         {
                             ((JsonObject)call["function"]!)["arguments"] = args.GetRawText();
                         }
+                        CopyThoughtSignature(part, functionCall, call);
                         toolCalls.Add(call);
                     }
                 }
@@ -233,7 +244,7 @@ public static class AntigravityResponseAdapter
 
         var chunk = new JsonObject
         {
-            ["id"] = completionId ?? ReadString(root, "responseId") ?? ReadString(payload, "responseId") ?? ReadString(root, "id") ?? "chatcmpl-antigravity",
+            ["id"] = responseId,
             ["object"] = "chat.completion.chunk",
             ["created"] = ReadInt64(payload, "createTime") ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             ["model"] = model,
@@ -259,6 +270,26 @@ public static class AntigravityResponseAdapter
         => root.TryGetProperty("response", out var response) && response.ValueKind == JsonValueKind.Object
             ? response
             : root;
+
+    private static void CopyThoughtSignature(JsonElement part, JsonElement functionCall, JsonObject call)
+    {
+        var signature = ReadString(part, "thoughtSignature") ?? ReadString(functionCall, "thoughtSignature");
+        if (string.IsNullOrWhiteSpace(signature)) return;
+
+        call["extra_content"] = new JsonObject
+        {
+            ["google"] = new JsonObject { ["thought_signature"] = signature }
+        };
+    }
+
+    private static string CreateCallId(string? streamId, int index)
+    {
+        var seed = (streamId ?? string.Empty) + ":" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(seed));
+        return "call_" + Convert.ToHexString(hash.AsSpan(0, 16)).ToLowerInvariant();
+    }
+
+    private static string NewResponseId() => "chatcmpl-antigravity-" + Guid.NewGuid().ToString("N");
 
     private static JsonObject? ConvertUsage(JsonElement usage)
     {

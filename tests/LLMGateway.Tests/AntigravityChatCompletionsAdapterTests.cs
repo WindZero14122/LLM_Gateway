@@ -58,6 +58,104 @@ public sealed class AntigravityChatCompletionsAdapterTests
         Assert.Contains("hello", await ReadResponseAsync(context));
     }
 
+    [Fact]
+    public async Task ExecuteAsync_ReplaysCapturedThoughtSignatureWhenTheClientDropsTheExtension()
+    {
+        var sentBodies = new List<string>();
+        var requestNumber = 0;
+        var handler = new Handler(request =>
+        {
+            sentBodies.Add(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            requestNumber++;
+            return requestNumber == 1
+                ? JsonResponse("""
+                    {"candidates":[{"content":{"role":"model","parts":[
+                      {"functionCall":{"id":"call_signed","name":"glob","args":{"pattern":"*.cs"}},"thoughtSignature":"AQIDBA=="}
+                    ]},"finishReason":"STOP"}]}
+                    """)
+                : JsonResponse("""{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""");
+        });
+        var adapter = CreateAdapter(handler, new FakeTokenCoordinator());
+        var provider = CreateProvider();
+
+        var first = await adapter.ExecuteAsync(
+            CreateContext(),
+            provider,
+            """{"model":"public-model","messages":[{"role":"user","content":"Find C# files"}]}""",
+            "gemini-3-pro",
+            streaming: false);
+        var second = await adapter.ExecuteAsync(
+            CreateContext(),
+            provider,
+            """
+            {"model":"public-model","messages":[
+              {"role":"user","content":"Find C# files"},
+              {"role":"assistant","tool_calls":[{"id":"call_signed","type":"function","function":{"name":"glob","arguments":"{\"pattern\":\"*.cs\"}"}}]},
+              {"role":"tool","tool_call_id":"call_signed","name":"glob","content":"Program.cs"}
+            ]}
+            """,
+            "gemini-3-pro",
+            streaming: false);
+
+        Assert.True(first.IsSuccessStatusCode);
+        Assert.True(second.IsSuccessStatusCode);
+        using var envelope = JsonDocument.Parse(sentBodies[1]);
+        var part = envelope.RootElement.GetProperty("request").GetProperty("contents")[1].GetProperty("parts")[0];
+        Assert.Equal("glob", part.GetProperty("functionCall").GetProperty("name").GetString());
+        Assert.Equal("AQIDBA==", part.GetProperty("thoughtSignature").GetString());
+    }
+
+    [Fact]
+    public async Task ResponsesAdapter_ReplaysThoughtSignatureWhenCodexDoesNotEchoExtraContent()
+    {
+        var sentBodies = new List<string>();
+        var requestNumber = 0;
+        var handler = new Handler(request =>
+        {
+            sentBodies.Add(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            requestNumber++;
+            return requestNumber == 1
+                ? JsonResponse("""
+                    {"responseId":"resp_signed","candidates":[{"content":{"role":"model","parts":[
+                      {"functionCall":{"id":"call_signed","name":"glob","args":{"pattern":"*.cs"}},"thoughtSignature":"AQIDBA=="}
+                    ]},"finishReason":"STOP"}]}
+                    """)
+                : JsonResponse("""{"responseId":"resp_done","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""");
+        });
+        var responsesAdapter = new AntigravityResponsesAdapter(CreateAdapter(handler, new FakeTokenCoordinator()));
+        const string tools = """[{"type":"function","name":"glob","parameters":{"type":"object","properties":{"pattern":{"type":"string"}}}}]""";
+        var firstContext = CreateContext();
+
+        var first = await responsesAdapter.ExecuteAsync(
+            firstContext,
+            CreateProvider(),
+            $$"""{"model":"public-gemini","input":"Find C# files","tools":{{tools}}}""",
+            "public-gemini",
+            "gemini-3-pro",
+            streaming: false);
+        var firstBody = await ReadResponseAsync(firstContext);
+
+        var second = await responsesAdapter.ExecuteAsync(
+            CreateContext(),
+            CreateProvider(),
+            $$"""
+            {"model":"public-gemini","input":[
+              {"type":"function_call","call_id":"call_signed","name":"glob","arguments":"{\"pattern\":\"*.cs\"}"},
+              {"type":"function_call_output","call_id":"call_signed","output":"Program.cs"}
+            ],"tools":{{tools}}}
+            """,
+            "public-gemini",
+            "gemini-3-pro",
+            streaming: false);
+
+        Assert.True(first.IsSuccessStatusCode);
+        Assert.True(second.IsSuccessStatusCode);
+        Assert.Contains("\"thought_signature\":\"AQIDBA==\"", firstBody, StringComparison.Ordinal);
+        using var envelope = JsonDocument.Parse(sentBodies[1]);
+        var part = envelope.RootElement.GetProperty("request").GetProperty("contents")[0].GetProperty("parts")[0];
+        Assert.Equal("AQIDBA==", part.GetProperty("thoughtSignature").GetString());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

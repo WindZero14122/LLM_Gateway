@@ -2,9 +2,22 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.45.1**（版本源：`Directory.Build.props`；本轮未安装或部署）
+当前源码版本：**v0.45.2**（版本源：`Directory.Build.props`；本轮未安装或部署）
 
-## 当前交付状态（v0.45.1 源码主线）
+## 当前交付状态（v0.45.2 源码主线）
+
+- Antigravity Gemini 3 工具调用现在读取 part 级 `thoughtSignature`，转换为 Google Chat Completions 兼容的 `extra_content.google.thought_signature`；下一轮请求按真实签名还原 `functionCall` 同级 `thoughtSignature`，并在带签名回放时保留 `functionCall.id`。
+- Responses/Chat 的流式与非流式路径均透传最小化的签名扩展；网关增加按 provider、上游模型、OAuth 账号和 call id 隔离的 24 小时有界内存回放缓存，覆盖 Codex 不保留未知响应字段的情况。缓存不持久化，不合成缺失签名。
+- 流式多工具调用按事件序号分配独立 index/id，非流式缺少上游 response id 时使用随机响应 id，避免签名缓存串用；通用协议转换只白名单转发 `google.thought_signature`，不传播任意 `extra_content`。
+- 定向测试 **94/94**；全量测试 Debug/Release 均为 **1029/1029**（需允许 OAuth 回环监听）。WinUI Release 构建 0 错误，保留既有 `MainPage.xaml` WMC1506 1 条及 `CodexCompactionTests` CS8602 3 条警告；自包含 win-x64 发布、XBF/PRI、版本门禁和安装器编译通过。
+- 安装器仅编译，未运行或安装；真实 Antigravity 账号、Codex 客户端和外部工具续聊尚未在本轮复验，需安装后以脱敏样本验收。
+
+## 产物记录（v0.45.2）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.45.2.exe`，FileVersion `0.45.2.0`，81,562,251 字节，SHA-256 `3D2DE448F8EA59756B0F09CFBB3CCDED248BDFBFF7167B266031D0309E723D25`。
+- win-x64 Release 自包含发布、XBF/PRI、版本和运行时门禁通过；安装器仅编译校验，未运行、未安装或替换正在运行的实例。
+
+## 历史交付状态（v0.45.1 源码主线）
 
 - Antigravity OAuth 上游 HTTP 429 现在解析安全的结构化状态、`Retry-After` 和 Google `RetryInfo`，下游收到不含上游正文的 OpenAI 兼容限流错误与经验证的等待提示。
 - 仅 Direct 推理在等待不超过 3 秒且没有明确额度耗尽证据时额外重试一次；竞争池成员、模型测试、长等待、显式额度耗尽、未知结构和已取消请求不重试。401 令牌刷新、账号一致性检查和已交付输出后不切换规则保持不变。无数据库迁移。

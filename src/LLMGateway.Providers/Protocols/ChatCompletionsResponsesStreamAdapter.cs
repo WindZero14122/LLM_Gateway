@@ -253,6 +253,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
             item["call_id"] = receivedId;
             _toolCallIdsReceived.Add(index);
         }
+        CopyExtraContent(call, item);
         var functionPart = call.TryGetProperty("function", out var functionElement) ? functionElement : default;
         if (ReadString(functionPart, "name") is { Length: > 0 } chatName)
         {
@@ -318,4 +319,12 @@ public sealed class ChatCompletionsResponsesStreamAdapter
 
     private static string? ReadString(JsonElement root, string name)
         => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static void CopyExtraContent(JsonElement source, JsonObject target)
+    {
+        if (OpenAiProtocolAdapter.CreateThoughtSignatureExtension(source) is { } extension)
+        {
+            target["extra_content"] = extension;
+        }
+    }
 }

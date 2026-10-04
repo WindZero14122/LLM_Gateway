@@ -1,5 +1,11 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.45.2实现记录（2026-10-04）
+
+- Antigravity Gemini 3 工具调用现在保留/回放 part 级 `thoughtSignature`：上游响应转换为 `extra_content.google.thought_signature`，Chat/Responses 的流式与非流式路径均透传，回上游时还原为 `functionCall` 同级的 `thoughtSignature`。
+- 增加按 provider/上游模型/OAuth 账号隔离、24 小时过期的有界内存回放缓存，覆盖 Codex 不保留未知 JSON 字段的情况；只有拿到真实签名才回放，不伪造。
+- 流式多工具调用使用独立 index/id，协议转换只白名单转发签名扩展；无数据库迁移。定向测试 94/94，全量测试 1029/1029；Release/安装器产物验证见 `HANDOFF.md`。
+
 ## v0.45.1实现记录（2026-10-04）
 
 - Antigravity OAuth HTTP 429 增加结构化限流分类与安全错误信封，保留经验证的 `Retry-After`/Google `RetryInfo` 等待提示；Direct 请求仅在等待不超过 3 秒且无明确额度耗尽证据时重试一次。

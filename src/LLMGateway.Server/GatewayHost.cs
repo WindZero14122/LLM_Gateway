@@ -160,6 +160,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<ResponsesChatCompletionsAdapter>();
         builder.Services.AddSingleton<ChatCompletionsResponsesAdapter>();
         builder.Services.AddSingleton<AntigravityOAuthAccountResolver>();
+        builder.Services.AddSingleton<AntigravityThoughtSignatureStore>();
         builder.Services.AddHttpClient("AntigravityApi", static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
             {

@@ -39,7 +39,8 @@ public sealed class AntigravityChatCompletionsAdapter(
     AntigravityOAuthAccountResolver accountResolver,
     IOAuthTokenCoordinator tokenCoordinator,
     AntigravityOAuthOptions oauthOptions,
-    ILogger<AntigravityChatCompletionsAdapter>? logger = null)
+    ILogger<AntigravityChatCompletionsAdapter>? logger = null,
+    AntigravityThoughtSignatureStore? thoughtSignatureStore = null)
 {
     // CPA routes consumer-account inference to daily; cloudcode-pa is used for
     // account/project discovery and is not the default inference endpoint.
@@ -52,6 +53,7 @@ public sealed class AntigravityChatCompletionsAdapter(
     private readonly IOAuthTokenCoordinator _tokenCoordinator = tokenCoordinator ?? throw new ArgumentNullException(nameof(tokenCoordinator));
     private readonly AntigravityOAuthOptions _oauthOptions = oauthOptions ?? throw new ArgumentNullException(nameof(oauthOptions));
     private readonly ILogger<AntigravityChatCompletionsAdapter>? _logger = logger;
+    private readonly AntigravityThoughtSignatureStore _thoughtSignatureStore = thoughtSignatureStore ?? new AntigravityThoughtSignatureStore();
 
     public async Task<AntigravityChatCompletionResult> ExecuteAsync(
         HttpContext context,
@@ -80,10 +82,12 @@ public sealed class AntigravityChatCompletionsAdapter(
             throw new OAuthTokenException("oauth_project_missing", "The Antigravity account is missing its Cloud Code Assist project ID; sign in again.");
         }
 
+        var accountScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(lease.AccountSubjectId);
         // Claude-backed Antigravity models use the SSE endpoint even when the
         // downstream caller asks for a non-streaming Chat/Responses result.
         var claudeModel = upstreamModelId.Contains("claude", StringComparison.OrdinalIgnoreCase);
-        var sendResult = await SendAsync(provider, lease, projectId, rawJson, upstreamModelId, streaming || claudeModel, cancellationToken).ConfigureAwait(false);
+        var sendResult = await SendAsync(provider, lease, projectId, rawJson, upstreamModelId, streaming || claudeModel,
+            accountScopeKey, cancellationToken).ConfigureAwait(false);
         var sendAttempts = sendResult.Attempts;
         var failure = (AntigravityFailureInfo?)null;
         try
@@ -102,7 +106,7 @@ public sealed class AntigravityChatCompletionsAdapter(
                     sendResult.Response.Dispose();
                     await Task.Delay(retryAfter, cancellationToken).ConfigureAwait(false);
                     sendResult = await SendAsync(provider, sendResult.Lease, projectId, rawJson, upstreamModelId,
-                        streaming || claudeModel, cancellationToken, allowUnauthorizedRetry: false).ConfigureAwait(false);
+                        streaming || claudeModel, accountScopeKey, cancellationToken, allowUnauthorizedRetry: false).ConfigureAwait(false);
                     sendAttempts += sendResult.Attempts;
                     failure = null;
                 }
@@ -122,7 +126,6 @@ public sealed class AntigravityChatCompletionsAdapter(
                 }
             }
 
-            var accountScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(sendResult.Lease.AccountSubjectId);
             if (!sendResult.Response.IsSuccessStatusCode)
             {
                 var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(sendResult.Response.Content, cancellationToken).ConfigureAwait(false);
@@ -158,10 +161,13 @@ public sealed class AntigravityChatCompletionsAdapter(
 
             var response = sendResult.Response;
             var result = streaming
-                ? await ForwardStreamingAsync(context, response, upstreamModelId, cancellationToken, streamBridge).ConfigureAwait(false)
+                ? await ForwardStreamingAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
+                    cancellationToken, streamBridge).ConfigureAwait(false)
                 : claudeModel
-                    ? await ForwardClaudeNonStreamingAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false)
-                    : await ForwardJsonAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false);
+                    ? await ForwardClaudeNonStreamingAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
+                        cancellationToken).ConfigureAwait(false)
+                    : await ForwardJsonAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
+                        cancellationToken).ConfigureAwait(false);
             return result with
             {
                 OAuthAccountScopeKey = accountScopeKey,
@@ -182,6 +188,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         string rawJson,
         string upstreamModelId,
         bool streaming,
+        string? accountScopeKey,
         CancellationToken cancellationToken,
         bool allowUnauthorizedRetry = true)
     {
@@ -189,6 +196,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var requestJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
+            requestJson = _thoughtSignatureStore.Apply(provider.Id, upstreamModelId, accountScopeKey, requestJson);
             var envelope = AntigravityRequestAdapter.ChatCompletionsToAntigravity(
                 requestJson,
                 projectId,
@@ -291,10 +299,12 @@ public sealed class AntigravityChatCompletionsAdapter(
             willRetry ? "retry" : "return");
     }
 
-    private static async Task<AntigravityChatCompletionResult> ForwardJsonAsync(
+    private async Task<AntigravityChatCompletionResult> ForwardJsonAsync(
         HttpContext context,
         HttpResponseMessage response,
+        string providerId,
         string model,
+        string? accountScopeKey,
         CancellationToken cancellationToken)
     {
         var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
@@ -308,6 +318,7 @@ public sealed class AntigravityChatCompletionsAdapter(
             return await WriteAdapterErrorAsync(context, exception, cancellationToken).ConfigureAwait(false);
         }
 
+        _thoughtSignatureStore.Remember(providerId, model, accountScopeKey, converted);
         context.Response.StatusCode = (int)response.StatusCode;
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(converted, cancellationToken).ConfigureAwait(false);
@@ -319,10 +330,12 @@ public sealed class AntigravityChatCompletionsAdapter(
             converted);
     }
 
-    private static async Task<AntigravityChatCompletionResult> ForwardClaudeNonStreamingAsync(
+    private async Task<AntigravityChatCompletionResult> ForwardClaudeNonStreamingAsync(
         HttpContext context,
         HttpResponseMessage response,
+        string providerId,
         string model,
+        string? accountScopeKey,
         CancellationToken cancellationToken)
     {
         var events = new List<string>();
@@ -358,6 +371,7 @@ public sealed class AntigravityChatCompletionsAdapter(
             return await WriteAdapterErrorAsync(context, exception, cancellationToken).ConfigureAwait(false);
         }
 
+        _thoughtSignatureStore.Remember(providerId, model, accountScopeKey, converted);
         context.Response.StatusCode = (int)response.StatusCode;
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(converted, cancellationToken).ConfigureAwait(false);
@@ -365,10 +379,12 @@ public sealed class AntigravityChatCompletionsAdapter(
             OpenAiUsageParser.Parse(converted), ttft, converted);
     }
 
-    private static async Task<AntigravityChatCompletionResult> ForwardStreamingAsync(
+    private async Task<AntigravityChatCompletionResult> ForwardStreamingAsync(
         HttpContext context,
         HttpResponseMessage response,
+        string providerId,
         string model,
+        string? accountScopeKey,
         CancellationToken cancellationToken,
         IAntigravityChatStreamBridge? streamBridge)
     {
@@ -384,6 +400,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         }
         var stopwatch = Stopwatch.StartNew();
         var completionId = "chatcmpl-" + Guid.NewGuid().ToString("N");
+        var toolCallIndexOffset = 0;
         var bodyLog = new StringBuilder(16 * 1024);
         var tokens = UsageTokens.Unknown;
         long? ttft = null;
@@ -398,7 +415,8 @@ public sealed class AntigravityChatCompletionsAdapter(
             string chunk;
             try
             {
-                chunk = AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(upstreamEvent.Data, model, completionId);
+                chunk = AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(
+                    upstreamEvent.Data, model, completionId, toolCallIndexOffset);
             }
             catch (AntigravityProtocolException exception)
             {
@@ -421,6 +439,7 @@ public sealed class AntigravityChatCompletionsAdapter(
                 break;
             }
 
+            toolCallIndexOffset += CountToolCalls(chunk);
             if (chunk == "[DONE]")
             {
                 if (streamBridge is null)
@@ -435,6 +454,7 @@ public sealed class AntigravityChatCompletionsAdapter(
                 break;
             }
 
+            _thoughtSignatureStore.Remember(providerId, model, accountScopeKey, chunk);
             if (ttft is null && IsMeaningfulChunk(chunk))
             {
                 ttft = stopwatch.ElapsedMilliseconds;
@@ -533,6 +553,32 @@ public sealed class AntigravityChatCompletionsAdapter(
         });
         await WriteSseDataAsync(writer, error, bodyLog, cancellationToken).ConfigureAwait(false);
         await WriteSseDataAsync(writer, "[DONE]", bodyLog, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static int CountToolCalls(string chunk)
+    {
+        if (string.IsNullOrWhiteSpace(chunk) || string.Equals(chunk, "[DONE]", StringComparison.Ordinal))
+        {
+            return 0;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(chunk);
+            return document.RootElement.TryGetProperty("choices", out var choices) &&
+                   choices.ValueKind == JsonValueKind.Array &&
+                   choices.GetArrayLength() > 0 &&
+                   choices[0].TryGetProperty("delta", out var delta) &&
+                   delta.ValueKind == JsonValueKind.Object &&
+                   delta.TryGetProperty("tool_calls", out var toolCalls) &&
+                   toolCalls.ValueKind == JsonValueKind.Array
+                ? toolCalls.GetArrayLength()
+                : 0;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        {
+            return 0;
+        }
     }
 
     private static bool IsMeaningfulChunk(string json)

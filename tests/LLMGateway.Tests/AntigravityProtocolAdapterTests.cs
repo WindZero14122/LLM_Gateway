@@ -115,6 +115,32 @@ public sealed class AntigravityProtocolAdapterTests
         Assert.Equal("object", declaration.GetProperty("parameters").GetProperty("type").GetString());
     }
 
+    [Fact]
+    public void Chat_tool_call_replays_thought_signature_as_a_part_field()
+    {
+        const string input = """
+            {
+              "model":"gemini-3-pro",
+              "messages":[
+                {"role":"user","content":"Find a file"},
+                {"role":"assistant","tool_calls":[{
+                  "id":"call_signed",
+                  "type":"function",
+                  "extra_content":{"google":{"thought_signature":"AQIDBA=="}},
+                  "function":{"name":"glob","arguments":"{\"pattern\":\"*.cs\"}"}
+                }]}
+              ]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "project"));
+        var part = document.RootElement.GetProperty("request").GetProperty("contents")[1].GetProperty("parts")[0];
+
+        Assert.Equal("glob", part.GetProperty("functionCall").GetProperty("name").GetString());
+        Assert.Equal("call_signed", part.GetProperty("functionCall").GetProperty("id").GetString());
+        Assert.Equal("AQIDBA==", part.GetProperty("thoughtSignature").GetString());
+    }
+
     [Theory]
     [InlineData("gemini-3-pro", "parametersJsonSchema")]
     [InlineData("MODELS/GEMINI-3-PRO", "parametersJsonSchema")]
@@ -248,6 +274,23 @@ public sealed class AntigravityProtocolAdapterTests
     }
 
     [Fact]
+    public void Antigravity_non_stream_response_preserves_function_call_thought_signature()
+    {
+        const string input = """
+            {
+              "candidates":[{"content":{"role":"model","parts":[
+                {"functionCall":{"id":"call_1","name":"glob","args":{"pattern":"*.cs"}},"thoughtSignature":"AQIDBA=="}
+              ]},"finishReason":"STOP"}]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(AntigravityResponseAdapter.AntigravityResponseToChatCompletions(input, "gemini-3-pro"));
+        var tool = document.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("tool_calls")[0];
+
+        Assert.Equal("AQIDBA==", tool.GetProperty("extra_content").GetProperty("google").GetProperty("thought_signature").GetString());
+    }
+
+    [Fact]
     public void Antigravity_stream_events_map_text_tool_calls_and_finish_reason()
     {
         const string textEvent = """
@@ -265,6 +308,58 @@ public sealed class AntigravityProtocolAdapterTests
         Assert.Equal("tool_calls", choice.GetProperty("finish_reason").GetString());
         Assert.Equal("run_task", choice.GetProperty("delta").GetProperty("tool_calls")[0].GetProperty("function").GetProperty("name").GetString());
         Assert.Equal("[DONE]", AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk("[DONE]", "m"));
+    }
+
+    [Fact]
+    public void Antigravity_stream_event_preserves_function_call_thought_signature()
+    {
+        const string toolEvent = """
+            {"candidates":[{"content":{"parts":[
+              {"functionCall":{"id":"call_stream","name":"glob","args":{"pattern":"*.cs"}},"thoughtSignature":"AQIDBA=="}
+            ]},"finishReason":"STOP"}]}
+            """;
+
+        using var document = JsonDocument.Parse(AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(toolEvent, "gemini-3-pro"));
+        var tool = document.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0];
+
+        Assert.Equal("AQIDBA==", tool.GetProperty("extra_content").GetProperty("google").GetProperty("thought_signature").GetString());
+    }
+
+    [Fact]
+    public void Antigravity_stream_tool_call_offsets_keep_separate_calls_distinct()
+    {
+        const string firstEvent = """
+            {"candidates":[{"content":{"parts":[{"functionCall":{"name":"first","args":{"value":1}}}]}}]}
+            """;
+        const string secondEvent = """
+            {"candidates":[{"content":{"parts":[{"functionCall":{"name":"second","args":{"value":2}}}]}}]}
+            """;
+
+        using var first = JsonDocument.Parse(AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(
+            firstEvent, "gemini-3-pro", "stream-1", toolCallIndexOffset: 0));
+        using var second = JsonDocument.Parse(AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(
+            secondEvent, "gemini-3-pro", "stream-1", toolCallIndexOffset: 1));
+        var firstCall = first.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0];
+        var secondCall = second.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0];
+
+        Assert.Equal(0, firstCall.GetProperty("index").GetInt32());
+        Assert.Equal(1, secondCall.GetProperty("index").GetInt32());
+        Assert.NotEqual(firstCall.GetProperty("id").GetString(), secondCall.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void Antigravity_responses_without_response_ids_do_not_reuse_tool_call_ids()
+    {
+        const string response = """
+            {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"value":1}}}]},"finishReason":"STOP"}]}
+            """;
+
+        using var first = JsonDocument.Parse(AntigravityResponseAdapter.AntigravityResponseToChatCompletions(response, "gemini-3-pro"));
+        using var second = JsonDocument.Parse(AntigravityResponseAdapter.AntigravityResponseToChatCompletions(response, "gemini-3-pro"));
+        var firstId = first.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("tool_calls")[0].GetProperty("id").GetString();
+        var secondId = second.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("tool_calls")[0].GetProperty("id").GetString();
+
+        Assert.NotEqual(firstId, secondId);
     }
 
     [Fact]

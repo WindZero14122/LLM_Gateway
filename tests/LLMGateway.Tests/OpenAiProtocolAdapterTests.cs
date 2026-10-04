@@ -389,6 +389,52 @@ public sealed class OpenAiProtocolAdapterTests
     }
 
     [Fact]
+    public void Chat_function_call_thought_signature_round_trips_through_responses_input()
+    {
+        const string response = """
+            {
+              "id":"chatcmpl_signed",
+              "choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{
+                "id":"call_signed",
+                "type":"function",
+                "extra_content":{"google":{"thought_signature":"AQIDBA=="},"vendor":{"drop":"me"}},
+                "function":{"name":"glob","arguments":"{\"pattern\":\"*.cs\"}"}
+              }]},"finish_reason":"tool_calls"}]
+            }
+            """;
+
+        using var convertedResponse = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(response, "public-model"));
+        var functionCall = Assert.Single(convertedResponse.RootElement.GetProperty("output").EnumerateArray(),
+            item => item.GetProperty("type").GetString() == "function_call");
+        Assert.Equal("AQIDBA==", functionCall.GetProperty("extra_content").GetProperty("google").GetProperty("thought_signature").GetString());
+        Assert.False(functionCall.GetProperty("extra_content").TryGetProperty("vendor", out _));
+
+        const string followUp = """
+            {"model":"public-model","input":[
+              {"type":"function_call","call_id":"call_signed","name":"glob","arguments":"{\"pattern\":\"*.cs\"}","extra_content":{"google":{"thought_signature":"AQIDBA=="}}},
+              {"type":"function_call_output","call_id":"call_signed","output":"Program.cs"}
+            ]}
+            """;
+        using var convertedRequest = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(followUp, "upstream"));
+        var replay = convertedRequest.RootElement.GetProperty("messages")[0].GetProperty("tool_calls")[0];
+        Assert.Equal("AQIDBA==", replay.GetProperty("extra_content").GetProperty("google").GetProperty("thought_signature").GetString());
+    }
+
+    [Fact]
+    public void Responses_function_call_thought_signature_round_trips_to_chat_output()
+    {
+        const string response = """
+            {"id":"resp_signed","output":[
+              {"type":"function_call","id":"fc_1","call_id":"call_signed","name":"glob","arguments":"{}","extra_content":{"google":{"thought_signature":"AQIDBA=="}}}
+            ],"status":"completed"}
+            """;
+
+        using var converted = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesToChatCompletions(response, "public-model"));
+        var call = converted.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("tool_calls")[0];
+        Assert.Equal("AQIDBA==", call.GetProperty("extra_content").GetProperty("google").GetProperty("thought_signature").GetString());
+    }
+
+    [Fact]
     public void Chat_response_with_null_error_maps_text_and_usage_to_responses()
     {
         const string response = """

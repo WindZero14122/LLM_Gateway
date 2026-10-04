@@ -296,11 +296,37 @@ public static class AntigravityRequestAdapter
                     args = JsonValue.Create(arguments);
                 }
 
-                result.Add(new JsonObject { ["functionCall"] = new JsonObject { ["name"] = name, ["args"] = args } });
+                var functionCall = new JsonObject { ["name"] = name, ["args"] = args };
+                var functionCallPart = new JsonObject { ["functionCall"] = functionCall };
+                if (ReadThoughtSignature(call) is { Length: > 0 } thoughtSignature)
+                {
+                    if (ReadString(call, "id") is { Length: > 0 } callId)
+                    {
+                        functionCall["id"] = callId;
+                    }
+                    functionCallPart["thoughtSignature"] = thoughtSignature;
+                }
+
+                result.Add(functionCallPart);
             }
         }
 
         return result;
+    }
+
+    private static string? ReadThoughtSignature(JsonElement toolCall)
+    {
+        if (!toolCall.TryGetProperty("extra_content", out var extraContent) ||
+            extraContent.ValueKind != JsonValueKind.Object ||
+            !extraContent.TryGetProperty("google", out var google) ||
+            google.ValueKind != JsonValueKind.Object ||
+            !google.TryGetProperty("thought_signature", out var signature) ||
+            signature.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        return signature.GetString();
     }
 
     private static JsonObject ConvertImage(JsonElement part)
