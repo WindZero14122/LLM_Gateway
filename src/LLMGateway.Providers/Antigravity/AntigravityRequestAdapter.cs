@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using LLMGateway.Core.Antigravity;
 
 namespace LLMGateway.Providers.Antigravity;
 
@@ -125,7 +126,7 @@ public static class AntigravityRequestAdapter
 
         if (root.TryGetProperty("tools", out var tools))
         {
-            request["tools"] = ConvertTools(tools);
+            request["tools"] = ConvertTools(tools, model);
         }
 
         // CPA's Antigravity executor sends Claude through VALIDATED tool mode,
@@ -356,16 +357,19 @@ public static class AntigravityRequestAdapter
         throw InvalidRequest("image_url must be an HTTP(S) URL or base64 image data URL.", "messages.content.image_url.url");
     }
 
-    private static JsonArray ConvertTools(JsonElement tools)
+    private static JsonArray ConvertTools(JsonElement tools, string model)
     {
         if (tools.ValueKind != JsonValueKind.Array)
         {
             throw InvalidRequest("tools must be an array.", "tools");
         }
 
-        var declarations = new JsonArray();
-        foreach (var tool in tools.EnumerateArray())
+        var functionDeclarations = new JsonArray();
+        var usesJsonSchema = AntigravityModelFamily.FromModelId(model) == AntigravityModelFamily.Gemini;
+        var toolDeclarations = tools.EnumerateArray().ToArray();
+        for (var index = 0; index < toolDeclarations.Length; index++)
         {
+            var tool = toolDeclarations[index];
             if (ReadString(tool, "type") != "function" || !tool.TryGetProperty("function", out var function) || function.ValueKind != JsonValueKind.Object)
             {
                 throw InvalidRequest("Only OpenAI function tools are supported.", "tools");
@@ -375,12 +379,26 @@ public static class AntigravityRequestAdapter
             Copy(function, declaration, "description", "description");
             if (function.TryGetProperty("parameters", out var parameters))
             {
-                declaration["parameters"] = JsonNode.Parse(parameters.GetRawText());
+                if (usesJsonSchema)
+                {
+                    if (parameters.ValueKind != JsonValueKind.Object)
+                    {
+                        throw InvalidRequest(
+                            $"Gemini tool parameters at index {index} must be a JSON object.",
+                            $"tools[{index}].function.parameters");
+                    }
+
+                    declaration["parametersJsonSchema"] = JsonNode.Parse(parameters.GetRawText());
+                }
+                else
+                {
+                    declaration["parameters"] = JsonNode.Parse(parameters.GetRawText());
+                }
             }
-            declarations.Add(declaration);
+            functionDeclarations.Add(declaration);
         }
 
-        return new JsonArray { new JsonObject { ["functionDeclarations"] = declarations } };
+        return new JsonArray { new JsonObject { ["functionDeclarations"] = functionDeclarations } };
     }
 
     private static Dictionary<string, string> CollectToolCallNames(JsonElement messages)

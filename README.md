@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.44.1**。Antigravity OAuth 额度参考与 OpenAI 供应商详情页对齐：每个模型组优先显示 5 小时限额，再显示周限额，并将已知周期标题和模型组说明汉化。详情页与侧边栏共用额度视图；额度读取与估算方式未改变。quota-summary 使用未公开的 Google Cloud Code Assist 接口，其行为尚未获官方文档核实。
+当前源码版本：**0.44.2**。Antigravity Gemini 工具声明使用 `parametersJsonSchema` 传递 JSON Schema，保留 `$defs` / `$ref`、联合类型、nullable 类型与布尔枚举；Claude 和其他模型族保持原 `parameters` 路径。Antigravity OAuth 额度参考与 OpenAI 供应商详情页对齐：每个模型组优先显示 5 小时限额，再显示周限额，并将已知周期标题和模型组说明汉化。详情页与侧边栏共用额度视图；额度读取与估算方式未改变。quota-summary 使用未公开的 Google Cloud Code Assist 接口，其行为尚未获官方文档核实。
 
 ## 核心原则
 

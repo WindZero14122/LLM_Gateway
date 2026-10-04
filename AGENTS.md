@@ -1,5 +1,11 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.44.2提交记录（2026-10-04）
+
+- Antigravity Gemini 工具参数使用 `parametersJsonSchema` 原样传递 JSON Schema，兼容 `$defs/$ref`、`oneOf/anyOf`、nullable 类型数组、布尔枚举及高索引声明；Claude 和其他模型族继续使用 `parameters`。Gemini 参数根节点不是 object 时本地按工具索引报错，不发送上游请求。
+- Chat 与 Responses（流式/非流式）均覆盖；220 个复杂 Schema 声明顺序回归通过。全量测试 999/999；用户授权的真实 Antigravity Gemini 上游探测以 `tool_choice=none` 提交 209 个合成声明并获成功响应。该探测不等于 Codex 完整工具调用验收。
+- 无数据库迁移。win-x64 Release 自包含发布、XBF/PRI、版本门禁和安装器编译通过；安装器仅编译，未运行或安装。验证和产物信息见 `HANDOFF.md`。
+
 ## v0.44.1提交记录（2026-10-04）
 
 - Antigravity 每个模型组内将 5 小时额度排在周额度之前，并汉化已知模型组标题、组内模型说明和周期标题；未知周期稳定置后，未知服务端文案保留。

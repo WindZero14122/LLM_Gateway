@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using LLMGateway.Core.Antigravity;
 using LLMGateway.Providers.Antigravity;
 
 namespace LLMGateway.Tests;
@@ -112,6 +114,111 @@ public sealed class AntigravityProtocolAdapterTests
         Assert.Equal("Start a worker", declaration.GetProperty("description").GetString());
         Assert.Equal("object", declaration.GetProperty("parameters").GetProperty("type").GetString());
     }
+
+    [Theory]
+    [InlineData("gemini-3-pro", "parametersJsonSchema")]
+    [InlineData("MODELS/GEMINI-3-PRO", "parametersJsonSchema")]
+    [InlineData("claude-sonnet-4-6", "parameters")]
+    [InlineData("gpt-5", "parameters")]
+    [InlineData("unknown-model", "parameters")]
+    public void Chat_tool_parameters_use_the_schema_field_for_the_upstream_model(string model, string expectedField)
+    {
+        const string schema = """
+            {"$defs":{"Value":{"type":["string","null"]}},"type":"object","properties":{"choice":{"oneOf":[{"$ref":"#/$defs/Value"},{"type":"array","items":{"type":"object","properties":{"enabled":{"enum":[true,false]}}}}]}},"required":["choice"],"additionalProperties":false}
+            """;
+        var input = BuildToolRequest(model, schema);
+
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "project"));
+        var declaration = document.RootElement.GetProperty("request").GetProperty("tools")[0].GetProperty("functionDeclarations")[0];
+
+        Assert.True(declaration.TryGetProperty(expectedField, out var actualSchema));
+        var unexpectedField = expectedField == "parameters" ? "parametersJsonSchema" : "parameters";
+        Assert.False(declaration.TryGetProperty(unexpectedField, out _));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(schema), JsonNode.Parse(actualSchema.GetRawText())));
+    }
+
+    [Fact]
+    public void Gemini_tools_preserve_complex_schemas_and_order_beyond_two_hundred_declarations()
+    {
+        const string schema = """
+            {
+              "$defs": {"Value": {"type": ["string", "null"]}},
+              "type": "object",
+              "properties": {
+                "choice": {
+                  "anyOf": [
+                    {"$ref": "#/$defs/Value"},
+                    {"type": "array", "items": {"type": "object", "properties": {"enabled": {"enum": [true]}}}}
+                  ]
+                }
+              }
+            }
+            """;
+        var tools = new JsonArray();
+        for (var index = 0; index < 220; index++)
+        {
+            tools.Add(new JsonObject
+            {
+                ["type"] = "function",
+                ["function"] = new JsonObject
+                {
+                    ["name"] = $"tool_{index}",
+                    ["parameters"] = JsonNode.Parse(schema)
+                }
+            });
+        }
+        var input = new JsonObject
+        {
+            ["model"] = "gemini-3-pro",
+            ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "hello" }),
+            ["tools"] = tools
+        }.ToJsonString();
+
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "project"));
+        var declarations = document.RootElement.GetProperty("request").GetProperty("tools")[0].GetProperty("functionDeclarations");
+
+        Assert.Equal(220, declarations.GetArrayLength());
+        for (var index = 0; index < declarations.GetArrayLength(); index++)
+        {
+            var declaration = declarations[index];
+            Assert.Equal($"tool_{index}", declaration.GetProperty("name").GetString());
+            Assert.False(declaration.TryGetProperty("parameters", out _));
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(schema), JsonNode.Parse(declaration.GetProperty("parametersJsonSchema").GetRawText())));
+        }
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("true")]
+    [InlineData("[]")]
+    [InlineData("\"schema\"")]
+    public void Gemini_tool_parameters_must_be_a_schema_object(string schema)
+    {
+        var exception = Assert.Throws<AntigravityProtocolException>(() =>
+            AntigravityRequestAdapter.ChatCompletionsToAntigravity(BuildToolRequest("gemini-3-pro", schema), "project"));
+
+        Assert.Equal("invalid_request_error", exception.Code);
+        Assert.Equal("tools[0].function.parameters", exception.Parameter);
+        Assert.Contains("index 0", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(schema, exception.Message, StringComparison.Ordinal);
+    }
+
+    private static string BuildToolRequest(string model, string schema)
+        => new JsonObject
+        {
+            ["model"] = model,
+            ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "hello" }),
+            ["tools"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "function",
+                ["function"] = new JsonObject
+                {
+                    ["name"] = "inspect_schema",
+                    ["description"] = "schema probe",
+                    ["parameters"] = JsonNode.Parse(schema)
+                }
+            })
+        }.ToJsonString();
 
     [Fact]
     public void Antigravity_non_stream_response_maps_text_tools_usage_and_finish_reason()

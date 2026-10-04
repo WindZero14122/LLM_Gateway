@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Server;
@@ -55,6 +56,98 @@ public sealed class AntigravityChatCompletionsAdapterTests
         Assert.StartsWith("-", upstream.RootElement.GetProperty("request").GetProperty("sessionId").GetString());
         Assert.False(upstream.RootElement.TryGetProperty("stream", out _));
         Assert.Contains("hello", await ReadResponseAsync(context));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResponsesAdapter_SendsGeminiToolsAsJsonSchema(bool streaming)
+    {
+        const string schema = """
+            {"$defs":{"Value":{"type":["string","null"]}},"type":"object","properties":{"value":{"oneOf":[{"$ref":"#/$defs/Value"},{"type":"array","items":{"enum":[true,false]}}]}}}
+            """;
+        string? sentBody = null;
+        var handler = new Handler(request =>
+        {
+            sentBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return streaming
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}]}}]}}\n\n" +
+                        "data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1,\"totalTokenCount\":2}}}\n\n",
+                        Encoding.UTF8, "text/event-stream")
+                }
+                : JsonResponse("""
+                    {"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}
+                    """);
+        });
+        var adapter = new AntigravityResponsesAdapter(CreateAdapter(handler, new FakeTokenCoordinator()));
+        var context = CreateContext();
+        var requestJson = new JsonObject
+        {
+            ["model"] = "public-gemini",
+            ["input"] = "hello",
+            ["stream"] = streaming,
+            ["tools"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "function",
+                ["name"] = "inspect_schema",
+                ["description"] = "schema probe",
+                ["parameters"] = JsonNode.Parse(schema)
+            })
+        }.ToJsonString();
+
+        var result = await adapter.ExecuteAsync(context, CreateProvider(), requestJson,
+            "public-gemini", "gemini-3-pro", streaming);
+
+        Assert.True(result.IsSuccessStatusCode);
+        using var envelope = JsonDocument.Parse(sentBody!);
+        var declaration = envelope.RootElement.GetProperty("request").GetProperty("tools")[0].GetProperty("functionDeclarations")[0];
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(schema), JsonNode.Parse(declaration.GetProperty("parametersJsonSchema").GetRawText())));
+        Assert.False(declaration.TryGetProperty("parameters", out _));
+    }
+
+    [Fact]
+    public async Task InvalidGeminiToolSchema_IsRejectedBeforeTheInferenceRequestIsSent()
+    {
+        var sendCount = 0;
+        var handler = new Handler(_ =>
+        {
+            sendCount++;
+            return JsonResponse("{}");
+        });
+        var adapter = CreateAdapter(handler, new FakeTokenCoordinator());
+        var context = CreateContext();
+        const string requestJson = """
+            {"model":"public-gemini","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"bad_schema","parameters":true}}]}
+            """;
+
+        await Assert.ThrowsAsync<AntigravityProtocolException>(() => adapter.ExecuteAsync(
+            context, CreateProvider(), requestJson, "gemini-3-pro", streaming: false));
+
+        Assert.Equal(0, sendCount);
+    }
+
+    [Fact]
+    public async Task ResponsesAdapter_InvalidGeminiToolSchema_IsRejectedBeforeTheInferenceRequestIsSent()
+    {
+        var sendCount = 0;
+        var handler = new Handler(_ =>
+        {
+            sendCount++;
+            return JsonResponse("{}");
+        });
+        var adapter = new AntigravityResponsesAdapter(CreateAdapter(handler, new FakeTokenCoordinator()));
+        var context = CreateContext();
+        const string requestJson = """
+            {"model":"public-gemini","input":"hello","tools":[{"type":"function","name":"bad_schema","parameters":true}]}
+            """;
+
+        await Assert.ThrowsAsync<AntigravityProtocolException>(() => adapter.ExecuteAsync(
+            context, CreateProvider(), requestJson, "public-gemini", "gemini-3-pro", streaming: false));
+
+        Assert.Equal(0, sendCount);
     }
 
     [Fact]

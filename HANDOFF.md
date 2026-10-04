@@ -2,9 +2,21 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.44.1**（版本源：`Directory.Build.props`；本轮未安装或部署）
+当前源码版本：**v0.44.2**（版本源：`Directory.Build.props`；本轮未安装或部署）
 
-## 当前交付状态（v0.44.1 源码主线）
+## 当前交付状态（v0.44.2 源码主线）
+
+- Antigravity Gemini 工具参数通过 `parametersJsonSchema` 原样传递，保留 `$defs/$ref`、`oneOf/anyOf`、nullable 类型数组和布尔 `enum`；Claude 与其他模型族仍使用既有 `parameters` 字段。Gemini schema 根节点非 object 时按工具索引返回本地 `invalid_request_error`，不发上游请求。无数据库迁移。
+- Chat 与 Responses 的流式/非流式路径均有回归；220 个复杂 schema 声明顺序保持测试通过。全量测试 **999/999**（需允许 OAuth 回环监听）。
+- 用户授权的真实账号上游探测经生产请求适配器提交 209 个合成声明，覆盖报错中的高索引与 Schema 结构，`tool_choice=none`，上游返回成功；未执行工具。该验证确认 Schema 被接受，不是完整 Codex→Gateway→Gemini 工具调用回合验收。
+- win-x64 Release 自包含发布、XBF/PRI、版本门禁和安装器编译通过；保留既有 `MainPage.xaml` WMC1506 及测试 `CodexCompactionTests` 三条 CS8602 警告。桌面程序未启动，安装器未运行或安装。
+
+## 产物记录（v0.44.2）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.44.2.exe`，FileVersion `0.44.2.0`，81,537,622 字节，SHA-256 `83C5F0F11E21EC599A751223D553478D0CE879057C068BA2AB611BCB2382644A`。
+- 自包含发布、版本/XBF/PRI 门禁通过；安装器仅编译，未运行、未安装或替换正在运行的实例。
+
+## 历史交付状态（v0.44.1 源码主线）
 
 - Antigravity 各模型组内将 5 小时额度排在周额度之前；已知模型组标题、模型列表说明和周期名汉化，未知周期与服务端文案保留。详情页和侧边栏继续共用展示组件。
 - 额度卡片视觉对齐 OpenAI 详情页：76px 圆环、16px 环与文字间距、次级卡片背景。额度获取、估算、账号状态和 OpenAI 额度获取未改。

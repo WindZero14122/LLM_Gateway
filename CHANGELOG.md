@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.44.2（Antigravity Gemini 工具 Schema 兼容）
+
+- Antigravity Gemini 的工具参数改由 `parametersJsonSchema` 传递，保留 `$defs` / `$ref`、`oneOf` / `anyOf`、nullable 类型数组和布尔 `enum`，避免被 Google Schema proto 当作不支持字段或错误类型解析。Claude 与其他模型族继续使用原 `parameters` 字段。
+- Gemini 工具 Schema 根节点必须为 JSON object；不符合时在本地按工具索引返回 `invalid_request_error`，不发送推理请求。无数据库迁移。
+- Antigravity 定向回归包含 Chat/Responses、流式/非流式及 220 工具顺序与复杂 Schema；全量测试 999/999（含本机 OAuth 回环监听）。
+- 经用户授权的真实 Antigravity Gemini 上游探测以 `tool_choice=none` 提交 209 个合成工具声明并获成功响应；验证 Schema 接受，不代表 Codex 端到端工具调用验收。
+- win-x64 Release 自包含发布、XBF/PRI、版本门禁和安装器编译通过；安装器只编译，未运行或安装。
+
 ## 0.44.1（Antigravity 额度卡片排序与中文展示）
 
 - Antigravity 各模型组内将 5 小时限额置于周限额之前，稳定保留未知周期的原顺序，不为缺失周期创建额度卡片。
