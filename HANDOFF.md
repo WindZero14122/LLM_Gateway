@@ -2,9 +2,19 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.46.0**（版本源：`Directory.Build.props`；本轮未安装或部署）
+当前源码版本：**v0.46.1**（版本源：`Directory.Build.props`；本轮未安装或部署）
 
-## 当前交付状态（v0.46.0 源码主线）
+## 当前交付状态（v0.46.1 源码主线）
+
+- Codex OAuth Responses 发送前将 `input` 中的 system 消息映射为 developer，兼容第一方对显式 system 消息的限制；转换保留位置、文本内容和其他消息字段，非消息项不处理。
+- 归一化器同时继续删除不支持的 `max_output_tokens`；定向测试 **7/7**、全量测试 **1084/1084**。Release 自包含构建、XBF/PRI、版本门禁和安装器编译通过；保留既有 `MainPage.xaml` WMC1506 1 条警告。
+- 无数据库迁移。安装器仅编译，未运行、未安装或替换正在运行的实例；未用真实 Codex CLI 做同会话切模验收。
+
+## 产物记录（v0.46.1）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.46.1.exe`，FileVersion `0.46.1.0`，81,700,051 字节，SHA-256 `F9604C858757BF7BD1925BC9F00AD3B2C330FFEC0421CABE1ACF82C669EA74B0`。
+
+## 历史交付状态（v0.46.0 源码主线）
 
 - 新增 Anthropic Messages 上下游协议：`UpstreamProtocol.AnthropicMessages`、`POST /v1/messages`、`x-api-key` 上游认证、原生 `anthropic-version`/`anthropic-beta` 透传，以及 Direct、竞争池、Chat Completions、Responses 的 JSON/SSE 双向转换。
 - 原生 Anthropic 流严格等待 `message_stop`；Chat→Anthropic 严格等待 `finish_reason`，并在 usage 尾块之后再终止。缺少有效终态、异常断流、thinking 签名、未知内容块和结构化输出均明确失败或拒绝，不伪造完成、不静默丢语义。

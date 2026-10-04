@@ -1,5 +1,10 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.46.1实现记录（2026-10-04）
+
+- Codex Responses 发送归一化将 input 中 `type=message` 或省略 type 的 system 消息映射为 developer；原位置、正文及其他字段保持不变，非消息项不处理。
+- 覆盖便携上下文兼容模式当前指令、Codex OAuth executor 最终发送体和无 `max_output_tokens` 输入；无数据库迁移。验证与发布状态见 `HANDOFF.md`。
+
 ## v0.46.0实现记录（2026-10-04）
 
 - 新增 Anthropic Messages 上下游协议：`UpstreamProtocol.AnthropicMessages`、`/v1/messages`、`x-api-key` 上游认证、原生 version/beta 透传，以及 Direct、竞争池、Chat Completions、Responses 的双向转换。

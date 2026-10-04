@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.46.1（Codex Responses system 消息兼容）
+
+- Codex OAuth 发送前将 `input` 中 `type=message` 或省略 `type` 的 `role=system` 映射为 `developer`，解决开启跨模型上下文兼容后当前请求指令被第一方拒绝的问题。
+- 转换仅作用于 input 消息角色，保留原位置、正文和其他字段；工具调用、工具参数、用户/开发者消息以及第三方上下文快照不改变。继续移除 Codex 不支持的 `max_output_tokens`。
+- 新增归一化边界与最终 HTTP 请求体回归测试；无数据库迁移。
+- 验证、构建、安装器和远端状态见 `HANDOFF.md`。
+
 ## 0.46.0（Anthropic Messages 双向协议）
 
 - 新增 `UpstreamProtocol.AnthropicMessages`、供应商/模型协议选择和 `/v1/messages` 下游入口；原生 Messages 请求保留 `anthropic-version`、`anthropic-beta` 和原始消息结构，上游统一使用 `x-api-key`，下游同时接受 Bearer 与 `x-api-key` 且拒绝两者不一致。

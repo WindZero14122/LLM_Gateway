@@ -3,6 +3,7 @@ using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
+using LLMGateway.Server;
 using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Tests;
@@ -66,13 +67,82 @@ public sealed class CodexResponsesExecutorTests
         using var response = await executor.ExecuteAsync(
             new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
             "a",
-            "{\"model\":\"m\",\"max_output_tokens\":128,\"stream\":true,\"input\":[]}",
+            """{"model":"m","max_output_tokens":128,"stream":true,"input":[{"type":"message","role":"system","content":[{"type":"input_text","text":"Use the current request instructions."}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"Hello"}]}]}""",
             true);
 
         using var document = JsonDocument.Parse(sent!);
         Assert.False(document.RootElement.TryGetProperty("max_output_tokens", out _));
         Assert.True(document.RootElement.GetProperty("stream").GetBoolean());
         Assert.Equal("m", document.RootElement.GetProperty("model").GetString());
+        var input = document.RootElement.GetProperty("input");
+        Assert.Equal("developer", input[0].GetProperty("role").GetString());
+        Assert.Equal("Use the current request instructions.", input[0].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("user", input[1].GetProperty("role").GetString());
+    }
+
+    [Fact]
+    public async Task Rewrites_system_message_even_when_max_output_tokens_is_absent()
+    {
+        string? sent = null;
+        var handler = new Handler(request =>
+        {
+            sent = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(new FakeTokens(), client);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            """{"model":"m","input":[{"role":"system","content":"Current instructions"},{"type":"function_call","role":"system","name":"tool","arguments":"{}"}]}""",
+            false);
+
+        using var document = JsonDocument.Parse(sent!);
+        var input = document.RootElement.GetProperty("input");
+        Assert.Equal("developer", input[0].GetProperty("role").GetString());
+        Assert.Equal("function_call", input[1].GetProperty("type").GetString());
+        Assert.Equal("system", input[1].GetProperty("role").GetString());
+    }
+
+    [Fact]
+    public async Task Portable_current_instructions_reach_codex_as_developer_messages()
+    {
+        string? sent = null;
+        var handler = new Handler(request =>
+        {
+            sent = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(new FakeTokens(), client);
+        var prepared = new ResponsesConversationReplayStore().PreparePortableRequest(
+            """{"model":"m","instructions":"Current request instructions","input":"Hello"}""",
+            "codex-route",
+            null,
+            includeNativeToolReasoning: false);
+
+        Assert.DoesNotContain("Current request instructions", prepared.PortableRequestJson, StringComparison.Ordinal);
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            prepared.UpstreamRequestJson,
+            false);
+
+        using var document = JsonDocument.Parse(sent!);
+        var input = document.RootElement.GetProperty("input");
+        Assert.Equal("developer", input[0].GetProperty("role").GetString());
+        Assert.Equal("Current request instructions", input[0].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("user", input[1].GetProperty("role").GetString());
+        Assert.Equal("Hello", input[1].GetProperty("content")[0].GetProperty("text").GetString());
     }
 
     private sealed class FakeTokens : IOAuthTokenCoordinator
