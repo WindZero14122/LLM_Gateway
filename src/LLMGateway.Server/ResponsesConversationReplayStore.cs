@@ -164,7 +164,7 @@ public sealed class ResponsesConversationReplayStore
             expandedInput,
             preserveNativeCompaction: false,
             stripNativeReasoning: true);
-        var pendingToolCalls = ReadFunctionCallOutputIds(root);
+        var pendingToolCalls = ReadFunctionCallOutputIds(expandedInput);
         var portableRequest = JsonNode.Parse(normalizedJson)!.AsObject();
         portableRequest.Remove("previous_response_id");
         portableRequest.Remove("instructions");
@@ -499,18 +499,16 @@ public sealed class ResponsesConversationReplayStore
         return CodexCompactionText.IsCompactionItemType(ReadString(item, "type"));
     }
 
-    private static HashSet<string> ReadFunctionCallOutputIds(JsonElement root)
+    private static HashSet<string> ReadFunctionCallOutputIds(JsonArray input)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
+        foreach (var item in input)
         {
-            return ids;
-        }
-
-        foreach (var item in input.EnumerateArray())
-        {
-            if (ReadString(item, "type") == "function_call_output" &&
-                ReadString(item, "call_id") is { Length: > 0 } callId)
+            if (item is JsonObject &&
+                item["type"]?.GetValue<string>() == "function_call_output" &&
+                item["call_id"] is JsonValue callIdValue &&
+                callIdValue.TryGetValue<string>(out var callId) &&
+                !string.IsNullOrWhiteSpace(callId))
             {
                 ids.Add(callId);
             }

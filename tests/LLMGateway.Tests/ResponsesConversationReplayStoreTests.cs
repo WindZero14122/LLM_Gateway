@@ -221,6 +221,24 @@ public sealed class ResponsesConversationReplayStoreTests
         var exception = Assert.Throws<ProtocolAdapterException>(() =>
             store.PreparePortableRequest(continuation, "codex/model", "Bearer another-key", includeNativeToolReasoning: true));
         Assert.Equal("previous_response_unavailable", exception.Code);
+
+        Assert.True(store.TryStorePortableCompleted(
+            sameRoute.PortableRequestJson,
+            """{"id":"resp_portable_after_tool","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The result is ready."}]}]}""",
+            streaming: false,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+        var laterTurn = store.PreparePortableRequest(
+            """{"model":"m","previous_response_id":"resp_portable_after_tool","input":"continue"}""",
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+        using var laterUpstream = JsonDocument.Parse(laterTurn.UpstreamRequestJson);
+        var laterInput = laterUpstream.RootElement.GetProperty("input");
+        Assert.Equal("private-reasoning", laterInput[1].GetProperty("encrypted_content").GetString());
+        Assert.Equal("function_call", laterInput[2].GetProperty("type").GetString());
+        Assert.Equal("function_call_output", laterInput[3].GetProperty("type").GetString());
     }
 
     [Fact]
