@@ -94,6 +94,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(128_000, declared.GetProperty("max_context_window").GetInt32());
         Assert.Equal(95, declared.GetProperty("effective_context_window_percent").GetInt32());
         Assert.Equal(115_200, declared.GetProperty("auto_compact_token_limit").GetInt32());
+        Assert.Equal(string.Empty, declared.GetProperty("base_instructions").GetString());
 
         var implicitModel = models[3];
         Assert.Equal(new[] { "low", "high", "max" }, implicitModel.GetProperty("supported_reasoning_levels").EnumerateArray()
@@ -270,6 +271,11 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(new[] { "text", "image" }, declared.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
         Assert.Equal("shell_command", declared.GetProperty("shell_type").GetString());
+        var instructions = declared.GetProperty("base_instructions").GetString();
+        Assert.NotNull(instructions);
+        Assert.Contains("software engineering assistant", instructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("based on GPT-5", instructions, StringComparison.Ordinal);
+        Assert.True(instructions.Length < 2_000);
     }
 
     [Fact]

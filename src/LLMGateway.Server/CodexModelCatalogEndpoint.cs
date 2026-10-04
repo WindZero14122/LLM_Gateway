@@ -5,6 +5,18 @@ namespace LLMGateway.Server;
 /// <summary>Codex-native model discovery for Responses API custom providers.</summary>
 public static class CodexModelCatalogEndpoint
 {
+    private const string AntigravityCompatibilityInstructions =
+        """
+        You are a software engineering assistant working in the user's repository.
+        - Inspect the repository before changing code and follow its existing patterns and instructions.
+        - Use the available tools to read, search, edit, run commands, and verify changes.
+        - Keep edits scoped. Do not overwrite or revert unrelated user changes.
+        - Make reasonable assumptions and continue until the task is complete; ask only when blocked or before destructive or irreversible actions.
+        - Prefer rg and rg --files for search. Use apply_patch for manual file edits.
+        - Run relevant tests, builds, or checks and report the exact results.
+        - In the final response, state what changed, the verification performed, and any unverified or remaining issues. Be concise.
+        """;
+
     public static IEndpointRouteBuilder MapCodexModelCatalogEndpoint(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet("/v1/models/codex", GetModelsAsync);
@@ -36,7 +48,7 @@ public static class CodexModelCatalogEndpoint
                 // x-codex-routing-hint header; GatewayCatalog maps it back.
                 display_name = model.PublicModelId,
                 description = model.Description,
-                base_instructions = string.Empty,
+                base_instructions = model!.BaseInstructions,
                 default_reasoning_level = ResolveDefaultReasoningLevel(model),
                 supported_reasoning_levels = ResolveSupportedReasoningLevels(model),
                 context_window = model.ContextWindowTokens,
@@ -76,10 +88,13 @@ public static class CodexModelCatalogEndpoint
             var modalities = new List<string> { "text" };
             if (members.All(model => ModelCapabilityEditorDefaults.IsEnabled(Capability.Vision, model.Capabilities.GetState(Capability.Vision))))
                 modalities.Add("image");
+            var allAntigravity = members.All(model =>
+                catalog.FindProviderById(model.ProviderId)?.Kind == ProviderKind.AntigravityOAuth);
             return new CodexCatalogModel(exposedModel.PublicModelId, exposedModel.Name, exposedModel.Description,
                 sharedEfforts, null, sharedEfforts.Length > 0,
                 members.All(model => ModelCapabilityEditorDefaults.IsEnabled(Capability.ToolCalling, model.Capabilities.GetState(Capability.ToolCalling))),
-                modalities, members.Min(static model => model.ContextWindowTokens));
+                modalities, members.Min(static model => model.ContextWindowTokens),
+                allAntigravity ? AntigravityCompatibilityInstructions : string.Empty);
         }
         if (exposedModel.DirectMapping is not { IsEnabled: true } mapping ||
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||
@@ -142,7 +157,10 @@ public static class CodexModelCatalogEndpoint
             ModelCapabilityEditorDefaults.IsEnabled(
                 Capability.ToolCalling, providerModel.Capabilities.GetState(Capability.ToolCalling)),
             inputModalities,
-            providerModel.ContextWindowTokens);
+            providerModel.ContextWindowTokens,
+            provider.Kind == ProviderKind.AntigravityOAuth
+                ? AntigravityCompatibilityInstructions
+                : string.Empty);
     }
 
     private static string ToWireEffort(ReasoningEffort effort) => effort switch
@@ -186,5 +204,6 @@ public static class CodexModelCatalogEndpoint
         bool SupportsReasoning,
         bool SupportsToolCalling,
         IReadOnlyList<string> InputModalities,
-        int ContextWindowTokens);
+        int ContextWindowTokens,
+        string BaseInstructions);
 }

@@ -192,6 +192,34 @@ public sealed class CodexModelCatalogMergeBuilderTests
     }
 
     [Fact]
+    public void Build_uses_non_empty_gateway_base_instructions_for_routed_models()
+    {
+        const string bundled = """
+            {"models":[{
+              "slug":"gpt-5.5",
+              "base_instructions":"BUNDLED_FULL_TEMPLATE",
+              "model_messages":{"instructions_template":"BUNDLED_FULL_TEMPLATE"}
+            }]}
+            """;
+        const string gateway = """
+            {"models":[
+              {"slug":"Antigravity OAuth/Gemini","base_instructions":"GATEWAY_COMPACT_TEMPLATE"},
+              {"slug":"Other/Model","base_instructions":""}
+            ]}
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!.AsObject();
+        var models = output["models"]!.AsArray();
+        var antigravity = models[0]!.AsObject();
+        var other = models[1]!.AsObject();
+
+        Assert.Equal("GATEWAY_COMPACT_TEMPLATE", antigravity["base_instructions"]!.GetValue<string>());
+        Assert.Equal("GATEWAY_COMPACT_TEMPLATE", antigravity["model_messages"]!["instructions_template"]!.GetValue<string>());
+        Assert.Equal("BUNDLED_FULL_TEMPLATE", other["base_instructions"]!.GetValue<string>());
+        Assert.Equal("BUNDLED_FULL_TEMPLATE", other["model_messages"]!["instructions_template"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void Build_gives_a_native_row_the_reasoning_ladder_the_bundled_entry_is_missing()
     {
         // Codex 0.156.1 ships the GPT-6 rows with an empty reasoning ladder and

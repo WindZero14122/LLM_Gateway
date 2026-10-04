@@ -2,9 +2,21 @@
 
 更新时间：2026-10-04
 项目目录：`E:\07Code\LLM gateway`
-当前源码版本：**v0.45.2**（版本源：`Directory.Build.props`；本轮未安装或部署）
+当前源码版本：**v0.45.3**（版本源：`Directory.Build.props`；本轮未安装或部署）
 
-## 当前交付状态（v0.45.2 源码主线）
+## 当前交付状态（v0.45.3 源码主线）
+
+- Codex 模型目录中的 Antigravity 直接路由和全 Antigravity 竞争池改用紧凑工程指令；目录合并器仅在网关返回非空 `base_instructions` 时覆盖路由模型继承的 `model_messages.instructions_template`，其他模型保留完整模板。
+- 真实对照确认：相同模型、22 个工具和输入结构下，完整 Codex 指令稳定触发 `429 antigravity_rate_limited`；紧凑指令完成真实两轮工具调用，两次 HTTP 200，第二轮输入约 129k token，`thoughtSignature` 回放保持有效。
+- 定向目录/合并器测试 **18/18**；Debug 与 Release 全量测试均为 **1030/1030**（需允许 OAuth 回环监听）。Release 构建 0 错误，保留既有 `MainPage.xaml` WMC1506 1 条及 `CodexCompactionTests` CS8602 3 条警告；自包含 win-x64 发布、XBF/PRI、版本门禁和安装器编译通过。无数据库迁移；未改其他供应商、协议适配或 429 分类。
+- 对照实验记录见 `docs/research/antigravity-codex-instructions-2026-10-04.md`：完整 Codex 指令 21,459 字符时稳定 429；同一模型、工具和输入结构下压缩到 94/739 字符时 HTTP 200，真实工具续聊输入约 129k token 且 `thoughtSignature` 保持有效。
+
+## 产物记录（v0.45.3）
+
+- 安装器：`artifacts/LLMGateway-Setup-0.45.3.exe`，FileVersion `0.45.3.0`，81,563,724 字节，SHA-256 `4922FB866A906376A9F3A1E41778118B2BECF71704C25F75067E9F072DA0EBA1`。
+- win-x64 Release 自包含发布、XBF/PRI、版本和运行时门禁通过；安装器仅编译校验，未运行、未安装或替换正在运行的实例。
+
+## 历史交付状态（v0.45.2 源码主线）
 
 - Antigravity Gemini 3 工具调用现在读取 part 级 `thoughtSignature`，转换为 Google Chat Completions 兼容的 `extra_content.google.thought_signature`；下一轮请求按真实签名还原 `functionCall` 同级 `thoughtSignature`，并在带签名回放时保留 `functionCall.id`。
 - Responses/Chat 的流式与非流式路径均透传最小化的签名扩展；网关增加按 provider、上游模型、OAuth 账号和 call id 隔离的 24 小时有界内存回放缓存，覆盖 Codex 不保留未知响应字段的情况。缓存不持久化，不合成缺失签名。

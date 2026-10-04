@@ -2,6 +2,12 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.45.3（Antigravity Codex 兼容指令）
+
+- Codex 模型目录中的 Antigravity 路由现在返回一段紧凑工程指令，目录合并器在网关提供非空兼容指令时覆盖继承的 `model_messages.instructions_template`，不再把完整 Codex 模板发送给 Antigravity。
+- 真实 Codex 回归确认：同一模型、工具和输入结构下，完整模板稳定触发 `429 antigravity_rate_limited`；紧凑模板完成两轮真实工具调用，两次均为 HTTP 200，并继续保留 `thoughtSignature` 回放。
+- 仅修改 Codex 模型目录的 Antigravity 兼容指令，其他供应商、协议适配、429 分类、数据库结构和用户数据不变；无数据库迁移。验证与发布状态见 `HANDOFF.md`。
+
 ## 0.45.2（Antigravity Gemini 3 工具签名回放）
 
 - Antigravity Gemini 3 函数调用响应现在把 `Part.thoughtSignature` 转成 Google Chat Completions 兼容的 `extra_content.google.thought_signature`，并在下一轮请求中还原为对应的 `functionCall` part 字段；带签名的函数调用同时保留 `functionCall.id`。

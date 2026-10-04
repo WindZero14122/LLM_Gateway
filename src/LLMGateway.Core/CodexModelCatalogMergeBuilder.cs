@@ -226,6 +226,19 @@ public static class CodexModelCatalogMergeBuilder
             }
         }
 
+        // A non-empty gateway override is a compatibility instruction set, not
+        // merely caller metadata. It must replace the bundled native template
+        // because Codex sends model_messages.instructions_template upstream.
+        var compatibilityInstructions = ReadString(gatewayModel, "base_instructions");
+        if (!string.IsNullOrWhiteSpace(compatibilityInstructions))
+        {
+            result["base_instructions"] = JsonValue.Create(compatibilityInstructions);
+            if (result["model_messages"] is JsonObject modelMessages)
+            {
+                modelMessages["instructions_template"] = JsonValue.Create(compatibilityInstructions);
+            }
+        }
+
         // Codex uses this percentage when computing the usable context budget.
         // Routed models need an explicit value because inheriting the bundled
         // template's value (or omitting it) can suppress the context indicator

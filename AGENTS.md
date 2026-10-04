@@ -1,5 +1,11 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.45.3实现记录（2026-10-04）
+
+- Codex 模型目录对 Antigravity 直接路由和全 Antigravity 竞争池返回紧凑工程指令；合并器仅在网关提供非空 `base_instructions` 时，用它覆盖路由模型继承的 `model_messages.instructions_template`，其他模型保留原模板。
+- 真实 Codex 对照确认完整模板在相同模型、22 个工具和输入结构下触发 `429 antigravity_rate_limited`；紧凑模板完成两轮真实工具调用，两次 HTTP 200，第二轮约 129k 输入 token，`thoughtSignature` 回放保持有效。
+- 无数据库迁移；未改上游协议、429 分类、其他供应商或用户数据。验证与发布状态见 `HANDOFF.md`。
+
 ## v0.45.2实现记录（2026-10-04）
 
 - Antigravity Gemini 3 工具调用现在保留/回放 part 级 `thoughtSignature`：上游响应转换为 `extra_content.google.thought_signature`，Chat/Responses 的流式与非流式路径均透传，回上游时还原为 `functionCall` 同级的 `thoughtSignature`。
