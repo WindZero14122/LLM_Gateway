@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
 
@@ -66,6 +66,10 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
             .Concat(adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"stop"}]}""")))
             .ToArray();
 
+        var messageDone = Assert.Single(events, item => item.Event == "response.output_item.done" && item.Data.Contains("\"message\"", StringComparison.Ordinal));
+        using var messageDoneJson = JsonDocument.Parse(messageDone.Data);
+        Assert.Equal("{\"outcome\":\"allow\"}", messageDoneJson.RootElement.GetProperty("item").GetProperty("content")[0].GetProperty("text").GetString());
+
         var completed = Assert.Single(events, item => item.Event == "response.completed");
         using var json = JsonDocument.Parse(completed.Data);
         var message = Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
@@ -83,6 +87,10 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
                 """)))
             .Concat(adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"stop"}]}""")))
             .ToArray();
+
+        var messageDone = Assert.Single(events, item => item.Event == "response.output_item.done" && item.Data.Contains("\"message\"", StringComparison.Ordinal));
+        using var messageDoneJson = JsonDocument.Parse(messageDone.Data);
+        Assert.Equal("{\"outcome\":\"allow\"}", messageDoneJson.RootElement.GetProperty("item").GetProperty("content")[0].GetProperty("text").GetString());
 
         var completed = Assert.Single(events, item => item.Event == "response.completed");
         using var json = JsonDocument.Parse(completed.Data);

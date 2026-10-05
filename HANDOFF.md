@@ -2,9 +2,22 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.10**（版本源：Directory.Build.props）
+当前源码版本：**v0.49.11**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.49.10 修复 Codex 调用 Gemini 请求被误记为失败）
+## 当前交付状态（v0.49.11 修复 Codex 自动审核 guardian assessment payload 丢失）
+
+- 根因：Codex 0.160+ 的自动审核执行器依赖 last_agent_message 解析结构化评审决策（parse_guardian_assessment）。而 Codex SSE 解析层仅在收到 
+esponse.output_item.done 时将其记录为输出项，在收到 
+esponse.completed 时仅读取状态与用量。网关 ChatCompletionsResponsesStreamAdapter 此前仅对工具调用补发 output_item.done，assistant 消息只填充在 
+esponse.completed.response.output 中，导致 Codex 无法识别出最终审核消息，从而触发 guardian review completed without an assessment payload 拒绝。
+- 修复：
+  1. 在 ChatCompletionsResponsesStreamAdapter.Complete() 中，当 _messageAdded 为 true 时，在发出 
+esponse.completed 之前，向下游补发对应的 
+esponse.output_item.done 事件，保留准确的 output_index。
+  2. 扩展 Antigravity 和竞争池流式路径，传入请求级 RequiresStructuredTextOutput 判定，使两者的流式桥同样具备结构化输出校验与空流失败防护能力。
+- 验证状态：定向测试 14/14 通过，全量测试 1130/1131 通过（唯一失败为既有沙箱 HttpListener 句柄限制），Release 编译 0 错误。无数据库迁移。
+
+## 历史交付状态（v0.49.10 修复 Codex 调用 Gemini 请求被误记为失败）
 
 - 根因：Codex 经 Responses 访问 Antigravity/Gemini 流式模型时，未接入 ResponsesDeliveryTracker 监听真实下游写入。当上游输出完成事件后，Codex 主动关闭连接或尾部断开触发异常，finally 块会将请求误归结为 499 取消或 502 失败，且异常退出时可能丢失 tokens。
 - 修复：在 Antigravity Direct 流式路径装配 ObservedResponsesWriteStream，复用 ResponsesDeliveryTracker 追踪下游写入；结合 AntigravityExecutionCapture 实时记录 tokens 与账号 scope。严格按照完成状态优先级结算：成功交付完成事件后，尾部取消与断开不再改写 Succeeded 状态；完成前取消记 499，传输断开记 502。

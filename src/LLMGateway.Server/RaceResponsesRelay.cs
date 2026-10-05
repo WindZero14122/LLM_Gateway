@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using System.Net.Http.Headers;
 using LLMGateway.Core;
@@ -204,7 +204,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         PreparedResponsesContext? portableRequest)
     {
         var synthetic = CreateRaceContext(context, Stream.Null);
-        var bridge = new ChatToResponsesStream(context, synthetic, pool.PublicModelId, toolNames);
+        var bridge = new ChatToResponsesStream(context, synthetic, pool.PublicModelId, toolNames, ResponsesChatCompletionsAdapter.RequiresStructuredTextOutput(originalRequest));
         synthetic.Response.Body = bridge;
         try
         {
@@ -379,11 +379,11 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         private bool _disposed;
         private string? _completedCapture;
 
-        public ChatToResponsesStream(HttpContext downstream, HttpContext raceContext, string model, ResponsesToolNameMap toolNames)
+        public ChatToResponsesStream(HttpContext downstream, HttpContext raceContext, string model, ResponsesToolNameMap toolNames, bool failEmptyCompletion = false)
         {
             _downstream = downstream;
             _raceContext = raceContext;
-            _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames);
+            _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames, failEmptyCompletion);
         }
 
         public bool IsPassThrough => _passThrough;

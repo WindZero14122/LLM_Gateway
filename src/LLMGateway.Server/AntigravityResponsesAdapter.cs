@@ -28,7 +28,7 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
         var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId, out var toolNames);
         if (streaming)
         {
-            var streamBridge = new ResponsesStreamBridge(downstreamModelId, toolNames);
+            var streamBridge = new ResponsesStreamBridge(downstreamModelId, toolNames, ResponsesChatCompletionsAdapter.RequiresStructuredTextOutput(rawJson));
             var streamed = await _chatAdapter.ExecuteAsync(
                 context,
                 provider,
@@ -124,9 +124,9 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
         return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private sealed class ResponsesStreamBridge(string model, ResponsesToolNameMap toolNames) : IAntigravityChatStreamBridge
+    private sealed class ResponsesStreamBridge(string model, ResponsesToolNameMap toolNames, bool failEmptyCompletion = false) : IAntigravityChatStreamBridge
     {
-        private readonly ChatCompletionsResponsesStreamAdapter _adapter = new(model, toolNames);
+        private readonly ChatCompletionsResponsesStreamAdapter _adapter = new(model, toolNames, failEmptyCompletion);
         private readonly StringBuilder _bodyLog = new(16 * 1024);
         private StreamWriter? _writer;
 

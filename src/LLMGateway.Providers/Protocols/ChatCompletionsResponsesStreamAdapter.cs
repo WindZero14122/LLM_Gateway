@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core.Usage;
 
@@ -150,6 +150,14 @@ public sealed class ChatCompletionsResponsesStreamAdapter
                     ["text"] = string.Concat(_textParts.Select(static part => part?.GetValue<string>() ?? string.Empty)),
                     ["annotations"] = new JsonArray()
                 });
+                var messageOutputIndex = _output.IndexOf(message);
+                events.Add(new ServerSentEvent(new JsonObject
+                {
+                    ["type"] = "response.output_item.done",
+                    ["response_id"] = _responseId,
+                    ["output_index"] = messageOutputIndex >= 0 ? messageOutputIndex : 0,
+                    ["item"] = message.DeepClone()
+                }.ToJsonString(), "response.output_item.done"));
             }
         }
 

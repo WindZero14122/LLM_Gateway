@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -193,7 +193,7 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             ? value.GetString()
             : null;
 
-    private static bool RequiresStructuredTextOutput(string rawJson)
+    internal static bool RequiresStructuredTextOutput(string rawJson)
     {
         try
         {
