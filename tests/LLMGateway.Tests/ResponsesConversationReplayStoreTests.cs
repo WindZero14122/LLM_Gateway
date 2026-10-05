@@ -416,6 +416,84 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
+    public void Portable_context_recovers_a_self_contained_first_party_round_after_restart()
+    {
+        // Empty store: this is the state after a Gateway restart or cache eviction.
+        var store = CreateStore();
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"restart-native-state"},{"type":"function_call","id":"client-fc1","call_id":"call-restart","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-restart","output":"done"}]}""";
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal("reasoning", input[0].GetProperty("type").GetString());
+        Assert.Equal("restart-native-state", input[0].GetProperty("encrypted_content").GetString());
+        Assert.Equal("function_call", input[1].GetProperty("type").GetString());
+        Assert.Equal("function_call_output", input[2].GetProperty("type").GetString());
+        Assert.DoesNotContain("encrypted_content", prepared.PortableRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Portable_context_recovers_a_self_contained_custom_tool_round_after_restart()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"custom-native-state"},{"type":"custom_tool_call","id":"client-ctc1","call_id":"call-custom","name":"exec","input":"{}"},{"type":"custom_tool_call_output","call_id":"call-custom","output":"done"}]}""";
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal("reasoning", input[0].GetProperty("type").GetString());
+        Assert.Equal("custom_tool_call", input[1].GetProperty("type").GetString());
+        Assert.Equal("custom_tool_call_output", input[2].GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void Portable_context_rejects_an_incomplete_round_after_restart()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"incomplete-state"},{"type":"custom_tool_call","id":"client-ctc1","call_id":"call-incomplete","name":"exec","input":"{}"},{"type":"function_call_output","call_id":"call-incomplete","output":"done"}]}""";
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true));
+
+        Assert.Equal("native_tool_context_unavailable", exception.Code);
+    }
+
+    [Fact]
+    public void Portable_context_still_rejects_a_self_contained_round_owned_by_another_stored_route()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"find it"}""",
+            """{"id":"resp_other_owned","object":"response","status":"completed","output":[{"type":"custom_tool_call","id":"ctc1","call_id":"call-owned","name":"exec","input":"{}"}]}""",
+            streaming: false,
+            "vendor/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"owned-state"},{"type":"custom_tool_call","id":"ctc1","call_id":"call-owned","name":"exec","input":"{}"},{"type":"custom_tool_call_output","call_id":"call-owned","output":"done"}]}""";
+        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true));
+
+        Assert.Equal("native_tool_context_unavailable", exception.Code);
+    }
+
+    [Fact]
     public void Uses_current_array_instructions_for_one_switch_but_does_not_inherit_them()
     {
         var store = CreateStore();

@@ -1,5 +1,11 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.49.9 实现记录（2026-10-05）
+
+- 修复第一方工具回合在网关重启/回放缓存淘汰后仍返回 `409 native_tool_context_unavailable`：目标为 CodexOAuth 第一方路由且当前请求内理由、调用与结果成对完整时，恢复客户端原生 reasoning 回放；其他路由拥有该 `call_id` 时继续 fail-closed。
+- 工具身份识别扩展到 `custom_tool_call` 与 `custom_tool_call_output`，覆盖 code-mode/namespaced 工具。无数据库迁移。
+- 新增四项回归：重启后 function 回放、custom 回放、不完整回合拒绝、跨路由归属冲突拒绝。
+
 ## v0.49.8 实现记录（2026-10-05）
 
 - 修复 Codex 使用第一方模型时，网关因旁路 reasoning 缓存缺失或被淘汰而返回 `409 native_tool_context_unavailable`：仅当同一认证分区、同一来源路由的历史快照证明工具 `call_id` 属于当前路由时，恢复客户端原样回放的原生 reasoning；第三方路由继续剥离 reasoning，其他来源或路由冲突继续 fail-closed。

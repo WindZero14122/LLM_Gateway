@@ -2,9 +2,19 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.8**（版本源：Directory.Build.props）
+当前源码版本：**v0.49.9**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.49.8 第一方 reasoning 旁路缺失恢复修复）
+## 当前交付状态（v0.49.9 第一方自洽工具回合回放修复）
+
+- 根因：v0.49.8 的 fallback 仍要求进程内历史快照存在并证明 `call_id` 属于当前路由；网关重启、缓存淘汰、单轮 >8 MiB 未入库后，客户端虽完整回放 `reasoning + function_call/custom_tool_call + 对应结果`，仍会返回 `409 native_tool_context_unavailable`。
+- 修复：先保留 route-key 与分区证明；证明不可用时，仅当目标是 CodexOAuth 第一方路由且当前请求自身包含同一 `call_id` 的完整成对工具回合，才恢复客户端原样回放的原生 reasoning。若同一认证分区的任何已存储路由拥有该 `call_id`，继续 fail-closed；第三方路由继续剥离 reasoning。
+- 工具身份识别扩展到 `function_call` 与 `custom_tool_call`，工具结果识别 `function_call_output` 与 `custom_tool_call_output`；并行工具共享 reasoning 仍只插入一次。无数据库迁移。
+- 验证状态：定向 31/31、本机回环权限全量 1122/1122 通过；Release 全解构建 0 错误（仅保留既有 WMC1506、测试 CS8602 与离线 NuGet 元数据警告）。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.9.exe`（81,742,117 字节，FileVersion 0.49.9.0，SHA-256 `7A42D26B1802ECBA8D277A9951C47E93F046710E38CFCBCF83C7E0B0AA70C4C7`）；仅编译、未运行或安装。
+- 未验证项：尚未安装到运行中的 `D:\LLM Gateway\LLMGateway`，真实 Codex 第一方工具循环需在 0.49.9 上复测。
+- 新增 4 项回归：重启后完整 function 工具回合恢复、完整 custom 工具回合恢复、不完整混配回合拒绝、其他存储路由拥有同一 `call_id` 时拒绝。
+
+## 历史交付状态（v0.49.8 第一方 reasoning 旁路缺失恢复修复）
 
 - 根因：`ResponsesConversationReplayStore.PreparePortableRequest` 在原生 reasoning 旁路缓存缺失时，只要客户端回放了 reasoning 就直接返回 `409 native_tool_context_unavailable`。真实失败会话全程使用同一 `gpt-6.1-sol` 路由，且客户端完整回放了原生 reasoning，说明旁路缓存可能在重启、容量淘汰或未捕获后不可用。
 - 修复：旁路缓存命中时仍优先使用已验证 reasoning；缓存缺失但同一认证分区、同一来源路由的历史快照证明工具 `call_id` 属于当前路由时，恢复客户端原样回放的原生 reasoning。第三方路由继续剥离 reasoning，其他来源或冲突路由继续 fail-closed，并行工具共享的 reasoning 仅恢复一次。

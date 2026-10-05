@@ -75,9 +75,9 @@ public sealed class ResponsesConversationReplayStore
         }
     }
 
-    private bool HasCurrentRouteFunctionCallForTool(
+    private bool HasStoredToolCallForTool(
         string callId,
-        string routeKey,
+        string? routeKey,
         string partitionKey)
     {
         var partitionPrefix = partitionKey + ":";
@@ -86,8 +86,8 @@ public sealed class ResponsesConversationReplayStore
             PruneExpired(UtcNow());
             return _entries.Values.Any(entry =>
                 entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal) &&
-                string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal) &&
-                entry.SemanticItems.Any(item => IsFunctionCallFor(item, callId)));
+                (routeKey is null || string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal)) &&
+                entry.SemanticItems.Any(item => IsToolCallFor(item, callId)));
         }
     }
 
@@ -195,7 +195,7 @@ public sealed class ResponsesConversationReplayStore
         var currentInstructionItems = ReadCurrentInstructionItems(root);
         InsertInstructionItems(upstreamInput, currentInstructionItems, historyItemCount);
         InsertCurrentAdditionalTools(root, upstreamRequest, historyItemCount);
-        var pendingToolCalls = ReadFunctionCallOutputIds(upstreamInput);
+        var pendingToolCalls = ReadToolCallOutputIds(upstreamInput);
         if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
         {
             return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString());
@@ -215,10 +215,13 @@ public sealed class ResponsesConversationReplayStore
                 }
 
                 // The client may replay the exact native reasoning item after the
-                // bounded sidecar expired or was not captured. Reuse it only when
-                // the stored history proves this tool call belongs to the current
-                // route; otherwise keep the cross-route fail-closed behavior.
-                if (!HasCurrentRouteFunctionCallForTool(callId, routeKey, partitionKey))
+                // bounded sidecar expired or was not captured. Prefer stored
+                // provenance; after a process restart only an internally
+                // complete first-party tool round may stand in for it, and a
+                // different stored route still wins the conflict.
+                if (!HasStoredToolCallForTool(callId, routeKey, partitionKey) &&
+                    (!HasSelfContainedToolRound(rawRoot, callId) ||
+                     HasStoredToolCallForTool(callId, routeKey: null, partitionKey)))
                 {
                     throw NativeToolContextUnavailable();
                 }
@@ -228,7 +231,7 @@ public sealed class ResponsesConversationReplayStore
                     continue;
                 }
 
-                var rawCallIndex = FindFunctionCallIndex(upstreamInput, callId);
+                var rawCallIndex = FindToolCallIndex(upstreamInput, callId);
                 if (rawCallIndex < 0)
                 {
                     throw NativeToolContextUnavailable();
@@ -244,7 +247,7 @@ public sealed class ResponsesConversationReplayStore
             }
 
             var callIndex = attachment.CallIds
-                .Select(id => FindFunctionCallIndex(upstreamInput, id))
+                .Select(id => FindToolCallIndex(upstreamInput, id))
                 .Where(index => index >= 0)
                 .DefaultIfEmpty(-1)
                 .Min();
@@ -641,13 +644,13 @@ public sealed class ResponsesConversationReplayStore
         return CodexCompactionText.IsCompactionItemType(ReadString(item, "type"));
     }
 
-    private static HashSet<string> ReadFunctionCallOutputIds(JsonArray input)
+    private static HashSet<string> ReadToolCallOutputIds(JsonArray input)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in input)
         {
             if (item is JsonObject &&
-                item["type"]?.GetValue<string>() == "function_call_output" &&
+                IsToolCallOutputType(item["type"]?.GetValue<string>()) &&
                 item["call_id"] is JsonValue callIdValue &&
                 callIdValue.TryGetValue<string>(out var callId) &&
                 !string.IsNullOrWhiteSpace(callId))
@@ -680,7 +683,7 @@ public sealed class ResponsesConversationReplayStore
             for (var next = index + 1; next < items.Length; next++)
             {
                 var type = ReadString(items[next], "type");
-                if (type == "function_call" &&
+                if (IsToolCallType(type) &&
                     ReadString(items[next], "call_id") is { Length: > 0 } callId)
                 {
                     reasoningItem ??= JsonNode.Parse(items[index].GetRawText())!.AsObject();
@@ -695,12 +698,12 @@ public sealed class ResponsesConversationReplayStore
         return anchors;
     }
 
-    private static int FindFunctionCallIndex(JsonArray input, string callId)
+    private static int FindToolCallIndex(JsonArray input, string callId)
     {
         for (var index = 0; index < input.Count; index++)
         {
             if (input[index] is JsonObject item &&
-                item["type"]?.GetValue<string>() == "function_call" &&
+                IsToolCallType(item["type"]?.GetValue<string>()) &&
                 item["call_id"]?.GetValue<string>() == callId)
             {
                 return index;
@@ -708,6 +711,39 @@ public sealed class ResponsesConversationReplayStore
         }
 
         return -1;
+    }
+
+    private static bool HasSelfContainedToolRound(JsonElement root, string callId)
+    {
+        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        var functionCallIndex = -1;
+        var functionOutputIndex = -1;
+        var customCallIndex = -1;
+        var customOutputIndex = -1;
+        var index = 0;
+        foreach (var item in input.EnumerateArray())
+        {
+            var type = ReadString(item, "type");
+            var itemCallId = ReadString(item, "call_id");
+            if (!string.Equals(itemCallId, callId, StringComparison.Ordinal))
+            {
+                index++;
+                continue;
+            }
+
+            if (string.Equals(type, "function_call", StringComparison.Ordinal)) functionCallIndex = index;
+            else if (string.Equals(type, "function_call_output", StringComparison.Ordinal)) functionOutputIndex = index;
+            else if (string.Equals(type, "custom_tool_call", StringComparison.Ordinal)) customCallIndex = index;
+            else if (string.Equals(type, "custom_tool_call_output", StringComparison.Ordinal)) customOutputIndex = index;
+            index++;
+        }
+
+        return (functionCallIndex >= 0 && functionOutputIndex > functionCallIndex) ||
+               (customCallIndex >= 0 && customOutputIndex > customCallIndex);
     }
 
     private static IReadOnlyList<NativeReasoningAttachment> ExtractNativeReasoningAttachments(JsonElement response)
@@ -730,7 +766,7 @@ public sealed class ResponsesConversationReplayStore
             for (var next = index + 1; next < items.Length; next++)
             {
                 var type = ReadString(items[next], "type");
-                if (type == "function_call" &&
+                if (IsToolCallType(type) &&
                     ReadString(items[next], "call_id") is { Length: > 0 } callId)
                 {
                     callIds.Add(callId);
@@ -790,12 +826,12 @@ public sealed class ResponsesConversationReplayStore
          type.Equals("local_shell_call", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("local_shell_call_output", StringComparison.OrdinalIgnoreCase));
 
-    private static bool IsFunctionCallFor(JsonNode? item, string callId)
+    private static bool IsToolCallFor(JsonNode? item, string callId)
     {
         if (item is not JsonObject value ||
             value["type"] is not JsonValue typeValue ||
             !typeValue.TryGetValue<string>(out var type) ||
-            !string.Equals(type, "function_call", StringComparison.Ordinal) ||
+            !IsToolCallType(type) ||
             value["call_id"] is not JsonValue callIdValue ||
             !callIdValue.TryGetValue<string>(out var storedCallId))
         {
@@ -804,6 +840,14 @@ public sealed class ResponsesConversationReplayStore
 
         return string.Equals(storedCallId, callId, StringComparison.Ordinal);
     }
+
+    private static bool IsToolCallType(string? type)
+        => string.Equals(type, "function_call", StringComparison.Ordinal) ||
+           string.Equals(type, "custom_tool_call", StringComparison.Ordinal);
+
+    private static bool IsToolCallOutputType(string? type)
+        => string.Equals(type, "function_call_output", StringComparison.Ordinal) ||
+           string.Equals(type, "custom_tool_call_output", StringComparison.Ordinal);
 
     private static JsonElement? ParseCompletedResponse(string payload, bool streaming)
     {

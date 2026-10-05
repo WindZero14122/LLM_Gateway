@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.49.9（第一方自洽工具回合回放修复）
+
+- 修复网关重启、回放缓存淘汰或单轮过大导致历史快照不可用后，Codex 第一方模型继续工具回合仍返回 `409 native_tool_context_unavailable`：在目标为第一方 OAuth 路由且当前请求自身包含完整成对关系（reasoning、工具调用、对应工具结果同在一个 `input`）时，允许原样恢复客户端回放的原生 reasoning。
+- 工具调用身份识别从仅 `function_call` 扩展到 `custom_tool_call`，工具结果同步识别 `function_call_output` 与 `custom_tool_call_output`，覆盖 code-mode/namespaced 工具。
+- 边界保持：第三方路由继续剥离 reasoning；只要同一认证分区内已有其他存储路由拥有该 `call_id`，继续 fail-closed；并行工具共享 reasoning 仍只恢复一次。无数据库迁移。
+- 新增四项回归：重启后完整 function 工具回合恢复、完整 custom 工具回合恢复、不完整混配回合仍拒绝、其他存储路由拥有同一 `call_id` 时仍拒绝。
+- 验证状态：定向 31/31、本机回环权限全量 1122/1122 通过；Release 全解构建 0 错误（仅保留既有 WMC1506、测试 CS8602 与离线 NuGet 元数据警告）。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.9.exe`（81,742,117 字节，FileVersion 0.49.9.0，SHA-256 `7A42D26B1802ECBA8D277A9951C47E93F046710E38CFCBCF83C7E0B0AA70C4C7`）；仅编译、未运行或安装。
+
 ## 0.49.8（第一方 reasoning 旁路缺失恢复修复）
 
 - 修复 Codex 连接网关后使用第一方模型时，旁路 reasoning 缓存因重启、容量淘汰或未捕获而缺失，网关把客户端原样回放的原生 reasoning 当成不可用上下文并返回 `409 native_tool_context_unavailable`。
