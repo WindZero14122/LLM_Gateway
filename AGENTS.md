@@ -1,5 +1,12 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.49.8 实现记录（2026-10-05）
+
+- 修复 Codex 使用第一方模型时，网关因旁路 reasoning 缓存缺失或被淘汰而返回 `409 native_tool_context_unavailable`：仅当同一认证分区、同一来源路由的历史快照证明工具 `call_id` 属于当前路由时，恢复客户端原样回放的原生 reasoning；第三方路由继续剥离 reasoning，其他来源或路由冲突继续 fail-closed。
+- 并行工具调用共享同一个 reasoning 条目时按对象去重，避免重复注入上游请求。无数据库迁移。
+- 新增四项回归：旁路缺失恢复客户端 reasoning、并行调用只恢复一次、第三方路由不转发、仅其他路由拥有工具调用时保持 409。
+- 定向 27/27、相关 54/54、全量 1118/1118 通过；Release 全解构建 0 错误（仅保留既有 WMC1506 与测试 CS8602 警告）。
+
 ## v0.49.7 实现记录（2026-10-05）
 
 - 修复 `gpt-6-luna` 等 `tool_mode = code_mode_only` 模型经网关后工具列表丢失：便携上下文准备阶段按前缀位置保留当前请求 `input.additional_tools` 原项，仍从历史快照和后续继承中排除；Responses→Chat 适配器同步识别并转换该工具集合，保留 `custom`/namespace 工具映射、控制项过滤与身份去重。

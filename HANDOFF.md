@@ -2,9 +2,18 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.7**（版本源：Directory.Build.props）
+当前源码版本：**v0.49.8**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.49.7 Codex Responses Lite additional_tools 工具传递修复）
+## 当前交付状态（v0.49.8 第一方 reasoning 旁路缺失恢复修复）
+
+- 根因：`ResponsesConversationReplayStore.PreparePortableRequest` 在原生 reasoning 旁路缓存缺失时，只要客户端回放了 reasoning 就直接返回 `409 native_tool_context_unavailable`。真实失败会话全程使用同一 `gpt-6.1-sol` 路由，且客户端完整回放了原生 reasoning，说明旁路缓存可能在重启、容量淘汰或未捕获后不可用。
+- 修复：旁路缓存命中时仍优先使用已验证 reasoning；缓存缺失但同一认证分区、同一来源路由的历史快照证明工具 `call_id` 属于当前路由时，恢复客户端原样回放的原生 reasoning。第三方路由继续剥离 reasoning，其他来源或冲突路由继续 fail-closed，并行工具共享的 reasoning 仅恢复一次。
+- 新增回归：旁路缺失恢复、并行调用去重、第三方路由不转发、仅其他路由拥有工具调用时保持 409。无数据库迁移。
+- 验证状态：定向 27/27、相关 54/54、全量 1118/1118 通过；Release 全解构建 0 错误（仅保留既有 WMC1506 与测试 CS8602 警告）。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.8.exe`（81,747,392 字节，FileVersion 0.49.8.0，SHA-256 `F71765AC3311D9664433B5641543F66CC32535711BA7D2B15509AFB13FB9D536`）；仅编译、未运行或安装。
+- 未验证项：运行中的 `D:\LLM Gateway\LLMGateway` 尚未更新到 0.49.8；真实 Codex 第一方模型工具循环需安装该版本后复测并回填结果。
+
+## 历史交付状态（v0.49.7 Codex Responses Lite additional_tools 工具传递修复）
 
 - 根因：`gpt-6-luna` 等模型的模型目录声明 `tool_mode = code_mode_only`，Codex 会把直接工具隐藏，只在当前请求的 `input` 前缀放置 `additional_tools` 工具定义（含 `functions` namespace 下的 `exec` / `wait`）。便携上下文准备阶段此前将 `additional_tools` 当作请求级标记整体跳过，导致上游既没有顶层 `tools`，也看不到该定义。
 - 修复：`ResponsesConversationReplayStore` 现在把当前请求的 `additional_tools` 原项按前缀位置保留到上游请求中；历史快照和后续回合仍排除该请求级控制项。Responses→Chat 适配器同步识别 `input.additional_tools`，注册并转换其中的 namespace/custom 工具、跳过控制项并对重复身份去重。

@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.49.8（第一方 reasoning 旁路缺失恢复修复）
+
+- 修复 Codex 连接网关后使用第一方模型时，旁路 reasoning 缓存因重启、容量淘汰或未捕获而缺失，网关把客户端原样回放的原生 reasoning 当成不可用上下文并返回 `409 native_tool_context_unavailable`。
+- 恢复条件保持最小边界：同一认证分区、同一来源路由的历史快照必须证明该工具 `call_id` 属于当前路由；第三方路由继续剥离 reasoning，其他来源或冲突路由继续返回 409。并行调用共享的 reasoning 只恢复一次。
+- 新增四项回归：旁路缺失恢复客户端 reasoning、并行调用去重、第三方路由不转发、仅其他路由拥有工具调用时保持 fail-closed。无数据库迁移。
+- 定向 27/27、相关 54/54、全量 1118/1118 通过；Release 全解构建 0 错误（仅保留既有 WMC1506 与测试 CS8602 警告）。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.8.exe`（81,747,392 字节，FileVersion 0.49.8.0，SHA-256 `F71765AC3311D9664433B5641543F66CC32535711BA7D2B15509AFB13FB9D536`）；仅编译、未运行或安装。
+
 ## 0.49.7（Codex Responses Lite additional_tools 工具传递修复）
 
 - 修复连接网关后使用 `gpt-6-luna` 等 `tool_mode = code_mode_only` 模型时上游看不到工具列表的问题：当前请求 `input` 中的 `additional_tools` 现在保留在上游请求中，同时仍从便携历史快照中排除，避免后续回合重复继承。

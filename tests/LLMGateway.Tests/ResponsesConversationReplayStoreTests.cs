@@ -320,6 +320,102 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
+    public void Portable_context_uses_client_reasoning_when_verified_sidecar_is_missing()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"find it"}""",
+            """{"id":"resp_client_fallback","object":"response","status":"completed","output":[{"type":"function_call","id":"client-fc1","call_id":"call-client","name":"lookup","arguments":"{}"}]}""",
+            streaming: false,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"client-first-party-state"},{"type":"function_call","id":"client-fc1","call_id":"call-client","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-client","output":"done"}]}""";
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal(3, input.GetArrayLength());
+        Assert.Equal("reasoning", input[0].GetProperty("type").GetString());
+        Assert.Equal("client-first-party-state", input[0].GetProperty("encrypted_content").GetString());
+        Assert.Equal("function_call", input[1].GetProperty("type").GetString());
+        Assert.Equal("function_call_output", input[2].GetProperty("type").GetString());
+        Assert.DoesNotContain("encrypted_content", prepared.PortableRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Portable_context_restores_client_reasoning_once_for_parallel_calls()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"run both"}""",
+            """{"id":"resp_client_parallel","object":"response","status":"completed","output":[{"type":"function_call","id":"fc1","call_id":"call-a","name":"lookup","arguments":"{}"},{"type":"function_call","id":"fc2","call_id":"call-b","name":"lookup","arguments":"{}"}]}""",
+            streaming: false,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"client-parallel-state"},{"type":"function_call","id":"fc1","call_id":"call-a","name":"lookup","arguments":"{}"},{"type":"function_call","id":"fc2","call_id":"call-b","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-a","output":"a"},{"type":"function_call_output","call_id":"call-b","output":"b"}]}""";
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal(1, input.EnumerateArray().Count(item => item.GetProperty("type").GetString() == "reasoning"));
+        Assert.Equal("reasoning", input[0].GetProperty("type").GetString());
+        Assert.Equal("call-a", input[1].GetProperty("call_id").GetString());
+        Assert.Equal("call-b", input[2].GetProperty("call_id").GetString());
+    }
+
+    [Fact]
+    public void Portable_context_does_not_forward_client_reasoning_to_third_party_route()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"client-first-party-state"},{"type":"function_call","id":"client-fc1","call_id":"call-client","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-client","output":"done"}]}""";
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "vendor/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: false);
+
+        Assert.DoesNotContain("encrypted_content", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"type\":\"reasoning\"", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Portable_context_rejects_client_reasoning_when_only_another_route_owns_the_tool_call()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"find it"}""",
+            """{"id":"resp_other_route_tool","object":"response","status":"completed","output":[{"type":"function_call","id":"client-fc1","call_id":"call-client","name":"lookup","arguments":"{}"}]}""",
+            streaming: false,
+            "vendor/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"client-first-party-state"},{"type":"function_call","id":"client-fc1","call_id":"call-client","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-client","output":"done"}]}""";
+        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true));
+
+        Assert.Equal("native_tool_context_unavailable", exception.Code);
+    }
+
+    [Fact]
     public void Uses_current_array_instructions_for_one_switch_but_does_not_inherit_them()
     {
         var store = CreateStore();

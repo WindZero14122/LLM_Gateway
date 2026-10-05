@@ -75,6 +75,22 @@ public sealed class ResponsesConversationReplayStore
         }
     }
 
+    private bool HasCurrentRouteFunctionCallForTool(
+        string callId,
+        string routeKey,
+        string partitionKey)
+    {
+        var partitionPrefix = partitionKey + ":";
+        lock (_gate)
+        {
+            PruneExpired(UtcNow());
+            return _entries.Values.Any(entry =>
+                entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal) &&
+                string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal) &&
+                entry.SemanticItems.Any(item => IsFunctionCallFor(item, callId)));
+        }
+    }
+
     /// <summary>
     /// Return a request safe for the selected upstream. Chat Completions is
     /// always replayed from the bounded transcript. Responses upstreams may
@@ -187,16 +203,38 @@ public sealed class ResponsesConversationReplayStore
 
         var rawReasoningAnchors = ReadReasoningAnchors(rawRoot);
         var restoredAttachments = new HashSet<NativeReasoningAttachment>(ReferenceEqualityComparer.Instance);
+        var restoredRawReasoning = new HashSet<JsonObject>(ReferenceEqualityComparer.Instance);
         foreach (var callId in pendingToolCalls)
         {
             var attachment = FindNativeReasoning(callId, routeKey, partitionKey);
             if (attachment is null)
             {
-                if (rawReasoningAnchors.Contains(callId))
+                if (!rawReasoningAnchors.TryGetValue(callId, out var rawReasoning))
+                {
+                    continue;
+                }
+
+                // The client may replay the exact native reasoning item after the
+                // bounded sidecar expired or was not captured. Reuse it only when
+                // the stored history proves this tool call belongs to the current
+                // route; otherwise keep the cross-route fail-closed behavior.
+                if (!HasCurrentRouteFunctionCallForTool(callId, routeKey, partitionKey))
                 {
                     throw NativeToolContextUnavailable();
                 }
 
+                if (!restoredRawReasoning.Add(rawReasoning))
+                {
+                    continue;
+                }
+
+                var rawCallIndex = FindFunctionCallIndex(upstreamInput, callId);
+                if (rawCallIndex < 0)
+                {
+                    throw NativeToolContextUnavailable();
+                }
+
+                upstreamInput.Insert(rawCallIndex, rawReasoning.DeepClone());
                 continue;
             }
 
@@ -621,9 +659,9 @@ public sealed class ResponsesConversationReplayStore
         return ids;
     }
 
-    private static HashSet<string> ReadReasoningAnchors(JsonElement root)
+    private static Dictionary<string, JsonObject> ReadReasoningAnchors(JsonElement root)
     {
-        var anchors = new HashSet<string>(StringComparer.Ordinal);
+        var anchors = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
         {
             return anchors;
@@ -632,18 +670,21 @@ public sealed class ResponsesConversationReplayStore
         var items = input.EnumerateArray().ToArray();
         for (var index = 0; index < items.Length; index++)
         {
-            if (ReadString(items[index], "type") != "reasoning")
+            if (items[index].ValueKind != JsonValueKind.Object ||
+                ReadString(items[index], "type") != "reasoning")
             {
                 continue;
             }
 
+            JsonObject? reasoningItem = null;
             for (var next = index + 1; next < items.Length; next++)
             {
                 var type = ReadString(items[next], "type");
                 if (type == "function_call" &&
                     ReadString(items[next], "call_id") is { Length: > 0 } callId)
                 {
-                    anchors.Add(callId);
+                    reasoningItem ??= JsonNode.Parse(items[index].GetRawText())!.AsObject();
+                    anchors.TryAdd(callId, reasoningItem);
                     continue;
                 }
 
@@ -748,6 +789,21 @@ public sealed class ResponsesConversationReplayStore
          type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("local_shell_call", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("local_shell_call_output", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsFunctionCallFor(JsonNode? item, string callId)
+    {
+        if (item is not JsonObject value ||
+            value["type"] is not JsonValue typeValue ||
+            !typeValue.TryGetValue<string>(out var type) ||
+            !string.Equals(type, "function_call", StringComparison.Ordinal) ||
+            value["call_id"] is not JsonValue callIdValue ||
+            !callIdValue.TryGetValue<string>(out var storedCallId))
+        {
+            return false;
+        }
+
+        return string.Equals(storedCallId, callId, StringComparison.Ordinal);
+    }
 
     private static JsonElement? ParseCompletedResponse(string payload, bool streaming)
     {
