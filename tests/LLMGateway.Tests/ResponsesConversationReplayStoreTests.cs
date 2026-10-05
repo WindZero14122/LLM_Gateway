@@ -644,6 +644,67 @@ public sealed class ResponsesConversationReplayStoreTests
     private static ResponsesConversationReplayStore CreateStore()
         => new(16, 1024 * 1024, 256 * 1024, 16, TimeSpan.FromHours(1), () => DateTimeOffset.UtcNow);
 
+    [Fact]
+    public void Portable_context_preserves_current_additional_tools_without_inheriting_them()
+    {
+        var store = CreateStore();
+        const string request = """
+            {
+              "model": "m",
+              "input": [
+                {
+                  "type": "additional_tools",
+                  "role": "developer",
+                  "tools": [
+                    {"type":"namespace","name":"functions","tools":[
+                      {"type":"custom","name":"exec","description":"Run code."},
+                      {"type":"function","name":"wait","description":"Wait for code.","parameters":{"type":"object"}}
+                    ]}
+                  ]
+                },
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"run it"}]}
+              ]
+            }
+            """;
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        using var portable = JsonDocument.Parse(prepared.PortableRequestJson);
+        var upstreamInput = upstream.RootElement.GetProperty("input");
+        var additionalTools = Assert.Single(upstreamInput.EnumerateArray(), item =>
+            item.GetProperty("type").GetString() == "additional_tools");
+        var namespaceTools = Assert.Single(additionalTools.GetProperty("tools").EnumerateArray());
+        Assert.Equal("namespace", namespaceTools.GetProperty("type").GetString());
+        Assert.Equal("functions", namespaceTools.GetProperty("name").GetString());
+        Assert.Equal(2, namespaceTools.GetProperty("tools").GetArrayLength());
+        Assert.False(upstream.RootElement.TryGetProperty("tools", out _));
+        Assert.DoesNotContain("additional_tools", prepared.PortableRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("additional_tools", portable.RootElement.GetProperty("input").ToString(), StringComparison.Ordinal);
+
+        using var chat = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(
+            prepared.UpstreamRequestJson,
+            "upstream-model"));
+        Assert.Equal(2, chat.RootElement.GetProperty("tools").GetArrayLength());
+
+        Assert.True(store.TryStorePortableCompleted(
+            prepared.PortableRequestJson,
+            Response("resp_after_additional_tools", "done"),
+            streaming: false,
+            "codex/model",
+            "Bearer local-key"));
+        var later = store.PreparePortableRequest(
+            """{"model":"m","previous_response_id":"resp_after_additional_tools","input":"again"}""",
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+        Assert.DoesNotContain("additional_tools", later.UpstreamRequestJson, StringComparison.Ordinal);
+    }
+
     private static string Response(string id, string text)
         => $$"""{"id":"{{id}}","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{{text}}"}]}]}""";
     [Fact]

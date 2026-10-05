@@ -125,6 +125,7 @@ public sealed class ResponsesConversationReplayStore
         // of earlier conversation history in the Chat conversion.
         request.Remove("instructions");
         request["input"] = expandedInput;
+        InsertCurrentAdditionalTools(root, request, 0);
         return request.ToJsonString();
     }
 
@@ -177,6 +178,7 @@ public sealed class ResponsesConversationReplayStore
         var upstreamInput = upstreamRequest["input"]!.AsArray();
         var currentInstructionItems = ReadCurrentInstructionItems(root);
         InsertInstructionItems(upstreamInput, currentInstructionItems, historyItemCount);
+        InsertCurrentAdditionalTools(root, upstreamRequest, historyItemCount);
         var pendingToolCalls = ReadFunctionCallOutputIds(upstreamInput);
         if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
         {
@@ -462,6 +464,42 @@ public sealed class ResponsesConversationReplayStore
         var items = new JsonArray();
         AppendCurrentInstructions(root, items);
         return items;
+    }
+
+    private static void InsertCurrentAdditionalTools(JsonElement root, JsonObject request, int index)
+    {
+        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        if (request["input"] is not JsonArray target)
+        {
+            throw new ProtocolAdapterException("invalid_protocol_payload", "The prepared Responses request must contain an input array.", "input");
+        }
+
+        foreach (var item in input.EnumerateArray())
+        {
+            if (ReadString(item, "type") != "additional_tools")
+            {
+                continue;
+            }
+
+            if (!item.TryGetProperty("tools", out var tools) || tools.ValueKind != JsonValueKind.Array)
+            {
+                throw new ProtocolAdapterException("invalid_protocol_parameter", "additional_tools must contain a tools array.", "input.tools");
+            }
+
+            foreach (var tool in tools.EnumerateArray())
+            {
+                if (tool.ValueKind != JsonValueKind.Object)
+                {
+                    throw new ProtocolAdapterException("invalid_protocol_parameter", "Each additional tool must be an object.", "input.tools");
+                }
+            }
+
+            target.Insert(index++, JsonNode.Parse(item.GetRawText())!);
+        }
     }
 
     private static void InsertInstructionItems(JsonArray input, JsonArray instructionItems, int index)

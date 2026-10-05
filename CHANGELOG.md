@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.49.7（Codex Responses Lite additional_tools 工具传递修复）
+
+- 修复连接网关后使用 `gpt-6-luna` 等 `tool_mode = code_mode_only` 模型时上游看不到工具列表的问题：当前请求 `input` 中的 `additional_tools` 现在保留在上游请求中，同时仍从便携历史快照中排除，避免后续回合重复继承。
+- Responses→Chat Completions 适配器可识别 `input.additional_tools` 的工具声明，完成 namespace/custom 工具映射、控制项过滤和身份去重；原生 Responses 上游继续使用原始 `additional_tools` 语义。
+- 新增两项回归：请求级工具提升与历史隔离；`additional_tools` 中 `custom/exec` 的 Chat 注册、调用与原始名称回传。
+- 定向 30/30、相关 55/55、全量 1114/1114 通过；Server 与测试项目 Release 编译 0 错误。无数据库迁移。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.7.exe`（81,739,294 字节，FileVersion 0.49.7.0，SHA-256 `06125B563E6F6899D1B417020D7EFE7338F4E6088555041074382227621B1D8F`）；仅编译、未运行或安装。
+
 ## 0.49.6（Codex 恢复请求的托管搜索与本地 Shell 回放兼容修复）
 
 - 修复 Codex 重连或全量历史恢复请求包含 `web_search_call`、`item_reference`、`local_shell_call(_output)` 时网关返回 `409 unsupported_conversation_replay`：便携回放存储沿用 v0.26.2 已确认的策略，跳过这些上游无法复现的服务器侧条目；可见 message、function_call 及其结果继续完整回放。

@@ -1,5 +1,11 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.49.7 实现记录（2026-10-05）
+
+- 修复 `gpt-6-luna` 等 `tool_mode = code_mode_only` 模型经网关后工具列表丢失：便携上下文准备阶段按前缀位置保留当前请求 `input.additional_tools` 原项，仍从历史快照和后续继承中排除；Responses→Chat 适配器同步识别并转换该工具集合，保留 `custom`/namespace 工具映射、控制项过滤与身份去重。
+- 新增重放存储与 Chat 适配回归，覆盖请求级工具保留、历史隔离、`custom/exec` 注册调用和原始名称回传。无数据库迁移。
+- 定向 30/30、相关 55/55、全量 1114/1114 通过；Server 与测试项目 Release 编译 0 错误（仅保留既有测试 CS8602 警告）。
+
 ## v0.49.6 实现记录（2026-10-05）
 
 - 修复 Codex 重连/全量历史恢复请求包含 `web_search_call`、`item_reference`、`local_shell_call(_output)` 时，便携回放存储返回 `409 unsupported_conversation_replay`：按 v0.26.2 已验证策略跳过这些上游无法复现的条目，可见 message 与 function_call/结果继续回放；响应快照同样跳过，避免托管搜索回合保存失败。

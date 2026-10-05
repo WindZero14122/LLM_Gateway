@@ -120,6 +120,7 @@ public static class OpenAiProtocolAdapter
         {
             RegisterResponsesTools(declaredTools, toolNames);
         }
+        RegisterAdditionalTools(root, toolNames);
 
         var messages = new JsonArray();
         if (root.TryGetProperty("instructions", out var instructions))
@@ -144,6 +145,11 @@ public static class OpenAiProtocolAdapter
                 foreach (var item in input.EnumerateArray())
                 {
                     var itemType = item.ValueKind == JsonValueKind.Object ? ReadString(item, "type") : null;
+                    if (string.Equals(itemType, "additional_tools", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
                     if (string.Equals(itemType, "local_shell_call", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
@@ -244,9 +250,10 @@ public static class OpenAiProtocolAdapter
             output["response_format"] = ConvertResponsesFormatToChat(format);
         }
 
-        if (root.TryGetProperty("tools", out var tools))
+        var chatTools = ConvertResponsesToolsToChat(root, toolNames);
+        if (chatTools.Count > 0)
         {
-            output["tools"] = ConvertResponsesToolsToChat(tools, toolNames);
+            output["tools"] = chatTools;
         }
 
         if (root.TryGetProperty("tool_choice", out var toolChoice))
@@ -759,6 +766,30 @@ public static class OpenAiProtocolAdapter
         }
     }
 
+    private static void RegisterAdditionalTools(JsonElement root, ResponsesToolNameMap toolNames)
+    {
+        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        foreach (var item in input.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object ||
+                !string.Equals(ReadString(item, "type"), "additional_tools", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!item.TryGetProperty("tools", out var tools) || tools.ValueKind != JsonValueKind.Array)
+            {
+                throw Unsupported("additional_tools must contain a tools array.", "input.tools");
+            }
+
+            RegisterResponsesTools(tools, toolNames);
+        }
+    }
+
     private static void RegisterTool(JsonElement tool, string? toolNamespace, ResponsesToolNameMap toolNames)
     {
         var type = ReadString(tool, "type");
@@ -772,27 +803,68 @@ public static class OpenAiProtocolAdapter
         }
     }
 
-    private static JsonArray ConvertResponsesToolsToChat(JsonElement tools, ResponsesToolNameMap toolNames)
+    private static JsonArray ConvertResponsesToolsToChat(JsonElement root, ResponsesToolNameMap toolNames)
     {
         var result = new JsonArray();
+        var seen = new HashSet<(string? Namespace, string Name, bool IsCustom)>();
+        if (root.TryGetProperty("tools", out var tools))
+        {
+            AppendResponsesToolsToChat(tools, toolNames, seen, result);
+        }
+
+        if (root.TryGetProperty("input", out var input) && input.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in input.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object &&
+                    string.Equals(ReadString(item, "type"), "additional_tools", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!item.TryGetProperty("tools", out var additionalTools) || additionalTools.ValueKind != JsonValueKind.Array)
+                    {
+                        throw Unsupported("additional_tools must contain a tools array.", "input.tools");
+                    }
+
+                    AppendResponsesToolsToChat(additionalTools, toolNames, seen, result);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static void AppendResponsesToolsToChat(
+        JsonElement tools,
+        ResponsesToolNameMap toolNames,
+        HashSet<(string? Namespace, string Name, bool IsCustom)> seen,
+        JsonArray result)
+    {
         foreach (var tool in tools.EnumerateArray())
         {
             if (ReadString(tool, "type") == "namespace")
             {
                 var toolNamespace = RequiredString(tool, "name");
-                foreach (var member in tool.GetProperty("tools").EnumerateArray()) AddChatTool(member, toolNamespace, toolNames, result);
+                foreach (var member in tool.GetProperty("tools").EnumerateArray())
+                    AddChatTool(member, toolNamespace, toolNames, seen, result);
             }
-            else AddChatTool(tool, null, toolNames, result);
+            else AddChatTool(tool, null, toolNames, seen, result);
         }
-        return result;
     }
 
-    private static void AddChatTool(JsonElement tool, string? toolNamespace, ResponsesToolNameMap toolNames, JsonArray result)
+    private static void AddChatTool(
+        JsonElement tool,
+        string? toolNamespace,
+        ResponsesToolNameMap toolNames,
+        HashSet<(string? Namespace, string Name, bool IsCustom)> seen,
+        JsonArray result)
     {
         var type = ReadString(tool, "type");
         if (type is "function" or "custom")
         {
-            var mapped = toolNames.Find(toolNamespace, ResponsesToolNameMap.ReadName(tool), type == "custom")!;
+            var name = ResponsesToolNameMap.ReadName(tool);
+            var isCustom = type == "custom";
+            if (!seen.Add((toolNamespace, name, isCustom))) return;
+
+            var mapped = toolNames.Find(toolNamespace, name, isCustom)!;
             var function = new JsonObject { ["name"] = mapped.ChatName };
             if (type == "function")
             {

@@ -2,9 +2,18 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.6**（版本源：Directory.Build.props）
+当前源码版本：**v0.49.7**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.49.6 Codex 恢复请求的托管搜索与本地 Shell 回放兼容修复）
+## 当前交付状态（v0.49.7 Codex Responses Lite additional_tools 工具传递修复）
+
+- 根因：`gpt-6-luna` 等模型的模型目录声明 `tool_mode = code_mode_only`，Codex 会把直接工具隐藏，只在当前请求的 `input` 前缀放置 `additional_tools` 工具定义（含 `functions` namespace 下的 `exec` / `wait`）。便携上下文准备阶段此前将 `additional_tools` 当作请求级标记整体跳过，导致上游既没有顶层 `tools`，也看不到该定义。
+- 修复：`ResponsesConversationReplayStore` 现在把当前请求的 `additional_tools` 原项按前缀位置保留到上游请求中；历史快照和后续回合仍排除该请求级控制项。Responses→Chat 适配器同步识别 `input.additional_tools`，注册并转换其中的 namespace/custom 工具、跳过控制项并对重复身份去重。
+- 新增回归：请求级工具提升与历史隔离；`additional_tools` 内 `custom/exec` 的 Chat 注册、调用回传和原始名称映射。无数据库迁移。
+- 验证状态：定向 30/30、相关 55/55、全量 1114/1114 通过；Server 与测试项目 Release 编译 0 错误（仅保留既有测试 CS8602 警告）。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.7.exe`（81,739,294 字节，FileVersion 0.49.7.0，SHA-256 `06125B563E6F6899D1B417020D7EFE7338F4E6088555041074382227621B1D8F`）；仅编译、未运行或安装。
+- 未验证项：尚未安装到运行中的 `D:\LLM Gateway\LLMGateway` 实例，也未在真实 Codex 子代理线程中复测 Luna 工具调用；该运行实例启动后请做一次 `exec` 工具冒烟并把结果回填。
+
+## 历史交付状态（v0.49.6 Codex 恢复请求的托管搜索与本地 Shell 回放兼容修复）
 
 - 根因：Codex 在重连或恢复时会回放完整 input。线程先发生 `web_search_call` 后，后续恢复请求把该条目重新送入网关；便携回放白名单不认识 `web_search_call`，`AppendConversationInput` 直接抛出 `409 unsupported_conversation_replay`。会话记录已确认失败回合前存在两条 `web_search_call`，且错误发生在恢复请求上。
 - 修复：`ResponsesConversationReplayStore` 对 `item_reference`、`web_search_call`、`local_shell_call`、`local_shell_call_output` 采用 v0.26.2 已确认的可丢弃策略：输入回放跳过这些上游无法复现的服务器侧条目，响应快照同样跳过，避免托管搜索回合保存失败。可见 `message`、`function_call` 与 `function_call_output` 不受影响。
