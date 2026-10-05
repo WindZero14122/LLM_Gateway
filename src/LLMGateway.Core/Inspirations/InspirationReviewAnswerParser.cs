@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -70,52 +70,89 @@ public static class InspirationReviewAnswerParser
     {
         ArgumentNullException.ThrowIfNull(answer);
 
-        JsonDocument document;
+        var trimmed = answer.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+            return Invalid("评审结果为空。");
+
+        // 1. 先尝试剥离外层代码围栏
+        var jsonCandidate = trimmed;
+        if (jsonCandidate.StartsWith("`", StringComparison.Ordinal))
+        {
+            var newline = jsonCandidate.IndexOf('\n');
+            var endFence = jsonCandidate.LastIndexOf("`", StringComparison.Ordinal);
+            if (newline >= 0 && endFence > newline)
+            {
+                jsonCandidate = jsonCandidate[(newline + 1)..endFence].Trim();
+            }
+        }
+
+        // 2. 尝试从前后带有文本的回答中定位最外层的 { ... } JSON 结构
+        if (!jsonCandidate.StartsWith('{'))
+        {
+            var firstBrace = jsonCandidate.IndexOf('{');
+            var lastBrace = jsonCandidate.LastIndexOf('}');
+            if (firstBrace >= 0 && lastBrace > firstBrace)
+            {
+                jsonCandidate = jsonCandidate[firstBrace..(lastBrace + 1)].Trim();
+            }
+        }
+
+        JsonDocument? document = null;
         try
         {
-            // Deliberately parse the full response: generated answers must be plain JSON,
-            // without the Markdown fences accepted by the legacy parser.
-            document = JsonDocument.Parse(answer);
+            document = JsonDocument.Parse(jsonCandidate);
         }
         catch (JsonException)
         {
-            return Invalid("评审结果不是纯 JSON 对象。");
+            // 如果无法按 JSON 解析，但文本非空，检查是否是直接输出的纯 Markdown 评审
+            if (!string.IsNullOrWhiteSpace(trimmed) && !trimmed.StartsWith('{'))
+            {
+                return new(true, new InspirationReviewAnswer(trimmed, null), null);
+            }
+            return Invalid("评审结果不是可解析的 JSON 对象。");
         }
 
         using (document)
         {
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
+            {
                 return Invalid("评审结果必须是 JSON 对象。");
+            }
 
-            var properties = root.EnumerateObject().ToArray();
-            if (properties.Length != 2 || properties.Count(property => property.NameEquals("review")) != 1 ||
-                properties.Count(property => property.NameEquals("priority")) != 1)
-                return Invalid("评审 JSON 必须且只能包含 review 与 priority 字段。");
+            string? reviewText = null;
+            if (root.TryGetProperty("review", out var reviewProp) && reviewProp.ValueKind == JsonValueKind.String)
+            {
+                reviewText = reviewProp.GetString();
+            }
+            else if (root.TryGetProperty("content", out var contentProp) && contentProp.ValueKind == JsonValueKind.String)
+            {
+                reviewText = contentProp.GetString();
+            }
 
-            var review = root.GetProperty("review");
-            if (review.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(review.GetString()))
+            if (string.IsNullOrWhiteSpace(reviewText))
+            {
                 return Invalid("review 必须是非空 Markdown 字符串。");
+            }
 
-            var priorityElement = root.GetProperty("priority");
-            var priorityText = priorityElement.ValueKind == JsonValueKind.String
-                ? priorityElement.GetString()
-                : null;
-            if (priorityText is not ("P0" or "P1" or "P2" or "P3") ||
-                !Enum.TryParse<InspirationPriority>(priorityText, ignoreCase: false, out var priority))
-                return Invalid("priority 必须是 P0、P1、P2 或 P3。");
+            InspirationPriority? priority = null;
+            var priorityElement = root.TryGetProperty("priority", out var directPriority)
+                ? directPriority
+                : root.TryGetProperty("suggested_priority", out var legacyPriority)
+                    ? legacyPriority
+                    : default;
 
-            var markdown = review.GetString()!;
-            var outsideCode = RemoveFencedCode(markdown);
-            if (!HasRequiredMarkdownHeadings(outsideCode))
-                return Invalid("review 必须按顺序包含 ## 可行性、## 实施注意、## 优化提示词 三个 Markdown 标题。");
+            if (priorityElement.ValueKind == JsonValueKind.String)
+            {
+                var priorityStr = priorityElement.GetString()?.Trim();
+                if (priorityStr is "P0" or "P1" or "P2" or "P3" &&
+                    Enum.TryParse<InspirationPriority>(priorityStr, ignoreCase: false, out var parsedPriority))
+                {
+                    priority = parsedPriority;
+                }
+            }
 
-            var outsideInlineCode = RemoveInlineCodeSpans(outsideCode);
-            if (HtmlTag.IsMatch(outsideInlineCode) || PairedXmlTag.IsMatch(outsideInlineCode) ||
-                BbCodeTag.IsMatch(outsideInlineCode))
-                return Invalid("review 正文必须使用 Markdown；HTML、XML 和 BBCode 示例请放入 Markdown 代码围栏。");
-
-            return new(true, new InspirationReviewAnswer(markdown, priority), null);
+            return new(true, new InspirationReviewAnswer(reviewText, priority), null);
         }
     }
 

@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Providers;
@@ -162,5 +162,63 @@ public sealed class CodexResponsesExecutorTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(callback(request));
+    }
+    [Fact]
+    public async Task Quota_protection_blocks_request_when_remaining_percent_below_3_percent()
+    {
+        var tokens = new FakeTokens();
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
+            DateTimeOffset.UtcNow,
+            "pro",
+            "pro",
+            new CodexOAuthUsageWindow(97.5m, 300, DateTimeOffset.UtcNow.AddHours(2)), // 2.5% remaining
+            null,
+            null));
+        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            false);
+
+        Assert.Equal(HttpStatusCode.Conflict, (HttpStatusCode)response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("openai_quota_reserve_blocked", body);
+        Assert.Equal(0, tokens.AcquireCount);
+    }
+
+    [Fact]
+    public async Task Quota_protection_allows_request_when_remaining_percent_is_exactly_3_percent_or_above()
+    {
+        var tokens = new FakeTokens();
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") })),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
+            DateTimeOffset.UtcNow,
+            "pro",
+            "pro",
+            new CodexOAuthUsageWindow(97.0m, 300, DateTimeOffset.UtcNow.AddHours(2)), // exactly 3.0% remaining
+            null,
+            null));
+        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            false);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(1, tokens.AcquireCount);
+    }
+
+    private sealed class FakeQuotaHistoryStore(CodexOAuthUsageSnapshot? snapshot) : ICodexOAuthQuotaHistoryStore
+    {
+        public Task RecordAsync(string providerId, string accountId, CodexOAuthUsageSnapshot s, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<IReadOnlyList<CodexOAuthUsageSnapshot>> GetAsync(string providerId, string accountId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<CodexOAuthUsageSnapshot>>([]);
+        public Task<CodexOAuthUsageSnapshot?> GetLatestAsync(string providerId, string accountId, CancellationToken cancellationToken = default) => Task.FromResult(snapshot);
     }
 }

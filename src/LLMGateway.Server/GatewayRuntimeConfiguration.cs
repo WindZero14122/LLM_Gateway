@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 using LLMGateway.Core.Search;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
@@ -25,6 +25,7 @@ public sealed class GatewayRuntimeConfiguration(
     CodexOAuthRuntimeConfiguration codexOAuthConfiguration) : IProviderCredentialResolver
 {
     public const string PortableContextSettingKey = "Codex.PortableContextEnabled";
+    public const string QuotaProtectionSettingKey = "Codex.QuotaProtectionEnabled";
     private readonly IStoredGatewayConfigurationRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly ILocalApiKeyService _localApiKeyService = localApiKeyService ?? throw new ArgumentNullException(nameof(localApiKeyService));
@@ -45,6 +46,7 @@ public sealed class GatewayRuntimeConfiguration(
     private IReadOnlyList<string> _thinkingReplayHosts = Array.Empty<string>();
     private bool _acceptCodexClientToken;
     private bool _portableContextEnabled;
+    private bool _quotaProtectionEnabled = true;
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
@@ -194,6 +196,7 @@ public sealed class GatewayRuntimeConfiguration(
         var thinkingReplayHostsSetting = await _repository.GetAppSettingAsync("Upstream.ThinkingReplayHosts", cancellationToken).ConfigureAwait(false);
         var codexClientTokenSetting = await _repository.GetAppSettingAsync("Codex.AcceptClientToken", cancellationToken).ConfigureAwait(false);
         var portableContextSetting = await _repository.GetAppSettingAsync(PortableContextSettingKey, cancellationToken).ConfigureAwait(false);
+        var quotaProtectionSetting = await _repository.GetAppSettingAsync(QuotaProtectionSettingKey, cancellationToken).ConfigureAwait(false);
 
         var searchStrategy = SearchRoutingStrategy.PriorityFailover;
         if (!string.IsNullOrWhiteSpace(searchStrategySetting) &&
@@ -284,6 +287,7 @@ public sealed class GatewayRuntimeConfiguration(
             // instead of a Local API Key when openai_base_url points here.
             _acceptCodexClientToken = string.Equals(codexClientTokenSetting, "true", StringComparison.OrdinalIgnoreCase);
             _portableContextEnabled = string.Equals(portableContextSetting, "true", StringComparison.Ordinal);
+            _quotaProtectionEnabled = !string.Equals(quotaProtectionSetting, "false", StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -314,6 +318,18 @@ public sealed class GatewayRuntimeConfiguration(
             lock (_sync)
             {
                 return _portableContextEnabled;
+            }
+        }
+    }
+
+    /// <summary>Whether OpenAI OAuth requests are blocked when the remaining quota drops below 3%.</summary>
+    public bool QuotaProtectionEnabled
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _quotaProtectionEnabled;
             }
         }
     }

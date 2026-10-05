@@ -1,5 +1,12 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.50.0 实现记录（2026-10-05）
+
+- 在“连接”页面的“OpenAI”生态卡片中增加“OpenAI 额度保护”开关（默认启用，配置键 Codex.QuotaProtectionEnabled），支持网关热重载立即生效。
+- 在第一方统一执行入口 CodexResponsesExecutor 中实现额度保护拦截：当保护开启且该账号最新快照中任一有效窗口剩余额度 < 3% 时，阻断请求并返回 HTTP 409（openai_quota_reserve_blocked），保护账户免于清零并防止客户端发送键被禁用；恰好 3% 或以上放行。
+- Antigravity 详情页“获取额度”与“推算额度”职责彻底分离：服务端 AntigravityOAuthQuotaService.ReadAsync 剥离附带的估算，只读写实时快照；详情页点击“推算额度”仅请求 /quota-estimate，不再重复请求 /usage。
+- 放宽灵感评审机械审核（InspirationReviewAnswerParser.ParseStrict）：兼容带代码围栏输出、前后自然语言、多余 JSON 字段；移除 Markdown 标题顺序与独占一行的硬性拦截；优先级缺失、非法或为 null 时按无建议处理并保留条目当前优先级，只要有效评审文本非空即算通过。
+- 无数据库迁移。新增 CodexResponsesExecutorTests 边界回归（7/7），全量测试 1137/1138（唯一已知沙箱 HttpListener 句柄限制失败），WinUI Release 全解编译 0 错误。
 ## v0.49.10 实现记录（2026-10-05）
 
 - 修复在 Codex 中调用 Gemini/Antigravity 模型在完成输出后因连接断开或尾部异常被网关误记为失败请求（499/502）：在 Antigravity Responses 流式转发链路中引入下游交付追踪器（ObservedResponsesWriteStream + ResponsesDeliveryTracker），只有在成功将完整 esponse.completed 事件写入客户端后才确认成功。

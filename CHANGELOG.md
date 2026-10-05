@@ -2,6 +2,20 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.50.0（OpenAI 额度保护、Antigravity 取额与估算分离、放宽灵感评审机械校验）
+
+- 新增 OpenAI 额度保护机制：
+  - 在“连接”页面的“OpenAI”生态卡片中新增“OpenAI 额度保护”开关（默认启用，配置键 Codex.QuotaProtectionEnabled），支持网关热重载生效；
+  - 在第一方请求统一执行入口 CodexResponsesExecutor 中增加前置防护：若开关开启且该账号最新快照中任一有效窗口剩余额度 < 3%，自动拦截上游请求并返回 HTTP 409（openai_quota_reserve_blocked），避免账户额度清零导致客户端发送键被禁用；恰好 3% 或以上放行。
+- Antigravity 详情页“获取额度”与“推算额度”职责彻底分离：
+  - 服务端 AntigravityOAuthQuotaService.ReadAsync 剥离附带的估算逻辑，专职负责拉取与记录实时额度快照并返回最新快照；
+  - 详情页“获取额度”按钮仅请求实时 /usage 端点；“推算额度”按钮仅请求 /quota-estimate 端点，不再重复触发刷新。
+- 放宽灵感评审（Idea Review）机械审核校验：
+  - 升级 InspirationReviewAnswerParser.ParseStrict 为宽容解析策略：容忍模型返回的代码围栏（``json ... ``）及前后附带的自然语言文本；
+  - 允许 JSON 对象包含冗余字段，提取有效 eview 字段作为 Markdown 正文；
+  - 取消对 Markdown 标题（## 可行性、## 实施注意、## 优化提示词）出现顺序与独占一行的硬性校验；
+  - priority 缺失、格式异常或为 null 时不再导致评审失败，自动按建议为空处理并保留灵感当前优先级；只要正文非空即通过。
+- 无数据库迁移。新增 CodexResponsesExecutorTests 额度保护边界测试，全量测试 1137/1138（唯一已知沙箱 HttpListener 句柄限制失败），Release 构建 0 错误。
 ## 0.49.11（修复 Codex 连接网关后自动审核报错 guardian review completed without an assessment payload）
 
 - 修复 Codex 0.160+ 自动审核（guardian review）在流式完成时报错 guardian review completed without an assessment payload：

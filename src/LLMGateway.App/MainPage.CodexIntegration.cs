@@ -21,6 +21,8 @@ public sealed partial class MainPage
     private bool _codexIntegrationBusy;
     private bool _updatingCodexPortableContext;
     private bool _savingCodexPortableContext;
+    private bool _updatingCodexQuotaProtection;
+    private bool _savingCodexQuotaProtection;
 
     private async Task LoadCodexPortableContextSettingAsync()
     {
@@ -70,6 +72,58 @@ public sealed partial class MainPage
         finally
         {
             _savingCodexPortableContext = false;
+            toggle.IsEnabled = true;
+        }
+    }
+
+    private async Task LoadCodexQuotaProtectionSettingAsync()
+    {
+        _updatingCodexQuotaProtection = true;
+        try
+        {
+            var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.QuotaProtectionSettingKey).ConfigureAwait(true);
+            CodexQuotaProtectionSwitch.IsOn = !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            _updatingCodexQuotaProtection = false;
+        }
+    }
+
+    private async void CodexQuotaProtectionSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingCodexQuotaProtection || _savingCodexQuotaProtection || sender is not ToggleSwitch toggle)
+        {
+            return;
+        }
+
+        var requested = toggle.IsOn;
+        var previous = !requested;
+        _savingCodexQuotaProtection = true;
+        toggle.IsEnabled = false;
+        try
+        {
+            await _repository.SetAppSettingAsync(GatewayRuntimeConfiguration.QuotaProtectionSettingKey, requested ? "true" : "false")
+                .ConfigureAwait(true);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            _updatingCodexQuotaProtection = true;
+            try
+            {
+                toggle.IsOn = previous;
+            }
+            finally
+            {
+                _updatingCodexQuotaProtection = false;
+            }
+
+            await ShowMessageAsync("未能保存设置", "OpenAI 额度保护设置未保存，请重试。", exception);
+        }
+        finally
+        {
+            _savingCodexQuotaProtection = false;
             toggle.IsEnabled = true;
         }
     }

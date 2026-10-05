@@ -1,4 +1,4 @@
-using LLMGateway.Core.Inspirations;
+﻿using LLMGateway.Core.Inspirations;
 
 namespace LLMGateway.Tests;
 
@@ -69,23 +69,38 @@ public sealed class InspirationContentTests
     }
 
     [Theory]
-    [InlineData("```json\n{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\"P2\"}\n```")]
-    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\"}")]
-    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":null}")]
-    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\"0\"}")]
-    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\" P0 \"}")]
-    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\"P9\"}")]
-    [InlineData("{\"review\":\"可行性：a；实施注意：b；优化提示词：c\",\"priority\":\"P2\"}")]
-    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\n<div>c</div>\",\"priority\":\"P2\"}")]
-    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\n[b]c[/b]\",\"priority\":\"P2\"}")]
-    [InlineData("{\"review\":\"```markdown\\n## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\\n```\",\"priority\":\"P2\"}")]
-    public void Strict_review_parser_rejects_invalid_json_priority_or_markup(string answer)
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("{\"other\":\"缺少review字段\"}")]
+    [InlineData("{\"review\":\"\"}")]
+    [InlineData("{\"review\":\"   \"}")]
+    public void Strict_review_parser_rejects_empty_or_missing_review(string answer)
     {
         var parsed = InspirationReviewAnswerParser.ParseStrict(answer);
 
         Assert.False(parsed.IsValid);
         Assert.NotNull(parsed.Error);
         Assert.Null(parsed.Answer.Priority);
+    }
+
+    [Theory]
+    [InlineData("`json\n{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\"P2\"}\n`", "P2")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\"}", null)]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":null}", null)]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\"0\"}", null)]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\" P0 \"}", "P0")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\",\"priority\":\"P9\"}", null)]
+    [InlineData("{\"review\":\"可行性：a；实施注意：b；优化提示词：c\",\"priority\":\"P2\"}", "P2")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\n<div>c</div>\",\"priority\":\"P2\"}", "P2")]
+    [InlineData("{\"review\":\"## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\n[b]c[/b]\",\"priority\":\"P2\"}", "P2")]
+    [InlineData("{\"review\":\"`markdown\\n## 可行性\\na\\n## 实施注意\\nb\\n## 优化提示词\\nc\\n`\",\"priority\":\"P2\"}", "P2")]
+    public void Permissive_review_parser_accepts_fences_flexible_priority_and_markup(string answer, string? expectedPriority)
+    {
+        var parsed = InspirationReviewAnswerParser.ParseStrict(answer);
+
+        Assert.True(parsed.IsValid, parsed.Error);
+        Assert.False(string.IsNullOrWhiteSpace(parsed.Answer.Text));
+        Assert.Equal(expectedPriority is null ? null : Enum.Parse<InspirationPriority>(expectedPriority), parsed.Answer.Priority);
     }
 
     [Fact]

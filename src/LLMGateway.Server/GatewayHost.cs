@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 using LLMGateway.Core.Antigravity;
 using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
@@ -153,7 +153,11 @@ public static class GatewayHost
         builder.Services.AddSingleton<IOAuthProvider>(static services => services.GetRequiredService<AntigravityOAuthProvider>());
         builder.Services.AddSingleton<IOAuthTokenCoordinator, OAuthTokenCoordinator>();
         builder.Services.AddSingleton<CodexAccountModelCatalogService>();
-        builder.Services.AddSingleton<CodexResponsesExecutor>();
+        builder.Services.AddSingleton<CodexResponsesExecutor>(services => new CodexResponsesExecutor(
+            services.GetRequiredService<IOAuthTokenCoordinator>(),
+            services.GetRequiredService<CodexResponsesClient>(),
+            services.GetRequiredService<ICodexOAuthQuotaHistoryStore>(),
+            services.GetRequiredService<GatewayRuntimeConfiguration>()));
         builder.Services.AddSingleton<ICodexResponsesExecutor>(static services => services.GetRequiredService<CodexResponsesExecutor>());
         builder.Services.AddSingleton<CodexAccountResolver>();
         builder.Services.AddSingleton<CodexChatCompletionsAdapter>();

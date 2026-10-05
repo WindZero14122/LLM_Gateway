@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 using LLMGateway.Core.Antigravity;
 using LLMGateway.Core.OAuth;
 using LLMGateway.Infrastructure.Persistence;
@@ -46,14 +46,7 @@ public sealed class AntigravityOAuthQuotaService(
                 _logger.LogWarning(exception, "Failed to persist Antigravity quota observation for provider {ProviderId}.", provider.Id);
             }
 
-            var configurationSnapshot = await _configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
-            return await _estimator.EnrichAsync(
-                provider.Id,
-                account.Id,
-                scopeKey,
-                snapshot,
-                configurationSnapshot.ProviderModels,
-                cancellationToken).ConfigureAwait(false);
+            return snapshot;
         }
         finally
         {

@@ -2,9 +2,18 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.11**（版本源：Directory.Build.props）
+当前源码版本：**v0.50.0**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.49.11 修复 Codex 自动审核 guardian assessment payload 丢失）
+## 当前交付状态（v0.50.0 OpenAI 额度保护、Antigravity 估算分离、放宽灵感评审机械校验）
+
+- 功能更新：
+  1. 在“连接”页面的“OpenAI”卡片中新增“OpenAI 额度保护”开关（默认启用，配置键 Codex.QuotaProtectionEnabled），支持网关热重载立即生效。
+  2. 在第一方请求统一执行入口 CodexResponsesExecutor 中实现额度保护拦截：当保护开启且该账号最新快照中任一有效窗口剩余额度 < 3% 时，阻断请求并返回 HTTP 409（openai_quota_reserve_blocked），保护账户免于清零并防止客户端发送键被禁用；恰好 3% 或以上放行。
+  3. Antigravity 详情页“获取额度”与“推算额度”职责彻底分离：服务端 AntigravityOAuthQuotaService.ReadAsync 剥离附带的估算，只读写实时快照；详情页点击“推算额度”仅请求 /quota-estimate，不再重复请求 /usage。
+  4. 放宽灵感评审机械审核（InspirationReviewAnswerParser.ParseStrict）：兼容带代码围栏输出、前后自然语言、多余 JSON 字段；移除 Markdown 标题顺序与独占一行的硬性拦截；优先级缺失、非法或为 null 时按无建议处理并保留条目当前优先级，只要有效评审文本非空即算通过。
+- 验证状态：定向测试与回归测试（InspirationContentTests 36/36、CodexResponsesExecutorTests 7/7、AntigravityOAuthQuota 12/12）全部通过，全量测试 1137/1138（唯一已知沙箱 HttpListener 句柄限制失败），Release 构建 0 错误。无数据库迁移。
+
+## 历史交付状态（v0.49.11 修复 Codex 自动审核 guardian assessment payload 丢失）
 
 - 根因：Codex 0.160+ 的自动审核执行器依赖 last_agent_message 解析结构化评审决策（parse_guardian_assessment）。而 Codex SSE 解析层仅在收到 
 esponse.output_item.done 时将其记录为输出项，在收到 
