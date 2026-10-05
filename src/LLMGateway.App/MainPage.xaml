@@ -714,11 +714,13 @@
                                                                 <TextBlock Text="内部调用" VerticalAlignment="Center" />
                                                                 <ToggleSwitch IsOn="{x:Bind InternalReuse, Mode=OneWay}" Toggled="RacePoolInternalReuse_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="内部调用" ToolTipService.ToolTip="允许网关内部功能复用此竞争池" />
                                                             </StackPanel>
-                                                            <Button Tag="{x:Bind Source}" Content="删除" Click="RacePoolDelete_Click" Tapped="RacePoolInteractive_Tapped" Padding="8,6" VerticalAlignment="Center" AutomationProperties.Name="删除竞争池" ToolTipService.ToolTip="删除竞争池" />
                                                         </StackPanel>
-                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                            <TextBlock Text="启用" VerticalAlignment="Center" />
-                                                            <ToggleSwitch Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="RacePoolToggle_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind PublicModelId}" ToolTipService.ToolTip="启用或停用此竞争池" />
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
+                                                            <Button Tag="{x:Bind Source}" Content="删除" Click="RacePoolDelete_Click" Tapped="RacePoolInteractive_Tapped" Padding="8,6" VerticalAlignment="Center" AutomationProperties.Name="删除竞争池" ToolTipService.ToolTip="删除竞争池" />
+                                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                                <TextBlock Text="启用" VerticalAlignment="Center" />
+                                                                <ToggleSwitch Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="RacePoolToggle_Toggled" Tapped="RacePoolInteractive_Tapped" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind PublicModelId}" ToolTipService.ToolTip="启用或停用此竞争池" />
+                                                            </StackPanel>
                                                         </StackPanel>
                                                     </Grid>
                                                 </StackPanel>
