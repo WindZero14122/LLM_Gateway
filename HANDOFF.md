@@ -2,9 +2,16 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.51.0**（版本源：Directory.Build.props）
+当前源码版本：**v0.51.1**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.51.0 解决两个 OAuth 供应商额度推算条件过严问题）
+## 当前交付状态（v0.51.1 修复侧边栏额度卡片刷新顺序）
+
+- 问题：侧边栏成本页中，每个供应商的"上次记录恢复"与"实时刷新"原先在同一个串行循环中交替执行。供应商按 SortOrder 排序，OpenAI（SortOrder 0）在 Antigravity（SortOrder 10）之前，因此 OpenAI 的实时网络读取会阻塞 Antigravity 恢复上次快照；Antigravity 卡片先以"尚未获取额度"占位，等 OpenAI 刷新完成后才从无到有突然出现。
+- 修复：`SidebarCostPage.RefreshQuotasAsync` 现在先在独立循环中为所有供应商读取并应用上次快照，之后才清空并重新发布卡片，最后逐个执行实时刷新。两张卡片都会先显示上次数据，与 OpenAI 额度卡片机制一致。
+- 证据：隔离 WinUI 夹具（`tmp/sidebar-cost-preview`，假数据、无数据库/网络）以调用顺序记录 A/B 验证。修复前 `Saved:OpenAI → Refresh:OpenAI → Saved:Antigravity → Refresh:Antigravity`（FAIL）；修复后 `Saved:OpenAI → Saved:Antigravity → Refresh:OpenAI → Refresh:Antigravity`（PASS）。
+- 验证状态：全量测试 1140/1140 通过；WinUI Release 全解编译 0 错误（仅保留既有 MainPage WMC1506 警告）。无接口、算法、数据库迁移或版本行为改动。未安装部署，未启动生产 App。
+
+## 历史交付状态（v0.51.0 解决两个 OAuth 供应商额度推算条件过严问题）
 
 - 功能更新：
   1. 引入额度推算三级结果机制：支持完整参考、保守参考与历史参考。当存在缺价、未知调用或微小额度变化时，不再一票否决整个周期，而是按已知分项尽可能累计，降级为保守参考并保留审计警告。

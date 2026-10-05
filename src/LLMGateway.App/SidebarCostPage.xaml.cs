@@ -155,7 +155,9 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
             if (!IsCurrent(generation, token)) return;
             var wanted = providers.Select(static provider => provider.Key).ToHashSet(StringComparer.Ordinal);
             foreach (var key in _quotaCards.Keys.Where(key => !wanted.Contains(key)).ToArray()) _quotaCards.Remove(key);
-            QuotaProvidersPanel.Children.Clear();
+            // Restore every provider's last observation first and publish the cards only
+            // afterwards, so each card paints with its previous values instead of showing
+            // a placeholder while an earlier provider's live read is still in flight.
             foreach (var provider in providers)
             {
                 if (!_quotaCards.TryGetValue(provider.Key, out var card))
@@ -164,25 +166,25 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                     _quotaCards.Add(provider.Key, card);
                 }
                 card.SetProvider(provider);
-                QuotaProvidersPanel.Children.Add(card);
+                if (card.HasSnapshot) continue;
+                try
+                {
+                    var saved = await _source.ReadSavedQuotaAsync(provider, token);
+                    if (!IsCurrent(generation, token)) return;
+                    if (saved is not null) card.ApplySnapshot(saved, _now());
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch { /* Cache is optional; a fresh read can still succeed. */ }
             }
+
+            QuotaProvidersPanel.Children.Clear();
+            foreach (var provider in providers) QuotaProvidersPanel.Children.Add(_quotaCards[provider.Key]);
             QuotaStatusText.Text = string.Empty;
+
             foreach (var provider in providers)
             {
                 if (!IsCurrent(generation, token)) return;
                 var card = _quotaCards[provider.Key];
-                if (!card.HasSnapshot)
-                {
-                    try
-                    {
-                        var saved = await _source.ReadSavedQuotaAsync(provider, token);
-                        if (!IsCurrent(generation, token)) return;
-                        if (saved is not null) card.ApplySnapshot(saved, _now());
-                    }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-                    catch { /* Cache is optional; a fresh read can still succeed. */ }
-                }
-                if (!IsCurrent(generation, token)) return;
                 try
                 {
                     var quota = await _source.RefreshQuotaAsync(provider, token);

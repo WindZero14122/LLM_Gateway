@@ -1,5 +1,10 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.51.1 实现记录（2026-10-05）
+
+- 修复侧边栏成本页额度卡片刷新顺序导致的"从无到有突然出现"：原先每个供应商的"上次记录恢复"与"实时刷新"在同一串行循环内交替执行，排序在前的 OpenAI 实时网络请求会阻塞 Antigravity 的上次快照读取（供应商按 SortOrder 排序：OpenAI 0、Antigravity 10）。
+- `SidebarCostPage.RefreshQuotasAsync` 改为两阶段：先在独立循环中为所有供应商读取并应用上次快照，再清空并统一发布卡片，最后逐个实时刷新。Antigravity 卡片现在与 OpenAI 一致，先显示上次数据再更新为最新值。
+- 无接口、算法、数据库迁移或版本行为改动。隔离 WinUI 夹具 A/B：修复前 `Saved:OpenAI → Refresh:OpenAI → Saved:Antigravity`（FAIL），修复后 `Saved:OpenAI → Saved:Antigravity → Refresh:OpenAI → Refresh:Antigravity`（PASS）。全量测试 1140/1140，WinUI Release 全解编译 0 错误。
 ## v0.51.0 实现记录（2026-10-05）
 
 - 解决两个 OAuth 供应商（OpenAI 与 Antigravity）额度推算条件过严问题：

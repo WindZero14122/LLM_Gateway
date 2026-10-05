@@ -2,6 +2,11 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.51.1（修复侧边栏 Antigravity 额度卡片从无到有突然出现）
+
+- 修复侧边栏成本页额度卡片刷新顺序：此前每个供应商的"上次记录恢复"与"实时刷新"在同一个串行循环里交替执行，排序在前的 OpenAI 实时网络请求会阻塞排在后面的 Antigravity 恢复上次快照，导致 Antigravity 卡片先以"尚未获取额度"占位、随后从无到有突然出现。
+- 现在先一次性读取并应用所有供应商的上次快照，再统一发布卡片并逐个实时刷新；两张卡片都会先显示上次数据，与 OpenAI 额度卡片机制一致。
+- 无接口、算法、数据库或版本行为改动。隔离 WinUI 夹具 A/B 验证：修复前调用顺序为 `Saved:OpenAI → Refresh:OpenAI → Saved:Antigravity → Refresh:Antigravity`（判定 FAIL），修复后为 `Saved:OpenAI → Saved:Antigravity → Refresh:OpenAI → Refresh:Antigravity`（判定 PASS）。全量测试 1140/1140 通过，WinUI Release 全解编译 0 错误。
 ## 0.51.0（解决两个 OAuth 供应商额度推算条件过严问题、引入三级结果机制与分项容错计价）
 
 - 解决 OpenAI (Codex) 与 Antigravity 两个 OAuth 供应商额度推算条件过严、一票否决导致界面无法显示金额：
