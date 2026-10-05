@@ -250,13 +250,26 @@
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                 <Grid RowDefinitions="Auto,Auto,*" RowSpacing="4">
-                    <TextBlock Text="合并后的提示词" FontSize="12" FontWeight="SemiBold" />
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                        <TextBlock Text="合并后的提示词" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Button x:Name="MergeCopyPromptButton" Grid.Column="1"
+                                Content="复制" Padding="6,2" MinWidth="0" MinHeight="24" FontSize="11"
+                                Click="MergeCopyPromptButton_Click"
+                                IsEnabled="False"
+                                ToolTipService.ToolTip="复制完整合并提示词"
+                                AutomationProperties.Name="复制合并提示词" />
+                    </Grid>
                     <TextBlock x:Name="MergeStatusText" Grid.Row="1" FontSize="11"
                                Opacity="0.72" TextWrapping="Wrap" />
-                    <TextBox x:Name="MergePromptOutputBox" Grid.Row="2" AcceptsReturn="True"
-                             IsReadOnly="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
-                             MinHeight="0" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                             IsTextPredictionEnabled="False" />
+                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <markdown:MarkdownTextBlock x:Name="MergePromptOutputText"
+                                                   FontSize="12"
+                                                   CopyOriginalText="复制合并提示词原文"
+                                                   EmptyText="（尚未生成合并提示词）"
+                                                   HorizontalAlignment="Stretch"
+                                                   AutomationProperties.Name="合并提示词正文" />
+                    </ScrollViewer>
                 </Grid>
             </Border>
         </Grid>

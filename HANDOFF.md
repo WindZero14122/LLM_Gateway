@@ -2,7 +2,15 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.4**（版本源：Directory.Build.props）
+当前源码版本：**v0.49.5**（版本源：Directory.Build.props）
+
+## 当前交付状态（v0.49.5 侧边栏灵感需求合并页 Markdown 渲染与快捷复制）
+
+- 需求与实现：侧边栏灵感需求合并页面原本使用只读 `TextBox` 展示合并生成的提示词，无法渲染 Markdown 标题、列表、粗体、代码块等结构。现将展示框替换为嵌套于 `ScrollViewer` 内的原生 `MarkdownTextBlock`，完全复用项目安全 Markdown 解析与渲染管线。
+- 复制与交互增强：保留 `MarkdownTextBlock` 自带的右键菜单（支持“复制选中文本”与“复制合并提示词原文”）；同时在卡片头部增加显式“复制”按钮，支持一键完整拷贝 Markdown 提示词，复制后状态栏实时反馈；合并生成前或失败时展示半透明弱化占位文本。
+- 边界与安全：继承 `ReviewMarkdownRenderer` 安全沙箱限制（仅允许绝对 HTTP/HTTPS 链接，不执行脚本与 HTML，超长/过深纯文本回退）；不改动任何模型请求体、数据库存储或合并算法。
+- 验证状态：定向测试 66/66、全量自动化测试 1109/1110（唯一失败为沙箱环境 loopback HttpListener 权限，与本次 UI 改动无关）；WinUI Release 与 Server Release 编译 0 错误；安装器 `artifacts/LLMGateway-Setup-0.49.5.exe` 构建通过（81,734,434 字节，FileVersion 0.49.5.0，SHA-256 `24410FA951A237F643C2FAD7F78BF42E31770C5D050EEC7DF121D44C49EEAF74`）。
+- 未验证项：安装器仅编译，未在当前运行的生产实例中自动覆盖安装。
 
 ## 当前交付状态（v0.49.4 跨模型上下文原生 reasoning 流式回放修复）
 

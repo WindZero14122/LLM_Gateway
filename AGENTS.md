@@ -1,5 +1,12 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.49.5 实现记录（2026-10-05）
+
+- 侧边栏灵感“需求合并”页面的展示框支持 Markdown 渲染：将只读 `TextBox` 替换为嵌套在 `ScrollViewer` 内的 `MarkdownTextBlock`，原生支持标题、列表、粗体、斜体、引用、代码块与行内代码的富文本展示。
+- 提供安全降级与快捷复制：复用项目既有安全 Markdown 渲染器，右键菜单支持“复制选中文本”与“复制合并提示词原文”；在卡片顶部增加独立的“复制”按钮，一键将完整 Markdown 提示词拷贝到剪贴板；尚未生成时展示弱化占位文本。
+- 无数据库迁移；全量测试 1109/1110（唯一失败为沙箱 loopback HttpListener 权限，与改动无关），WinUI Release 编译 0 错误。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.5.exe`（81,734,434 字节，SHA-256 `24410FA951A237F643C2FAD7F78BF42E31770C5D050EEC7DF121D44C49EEAF74`）；仅编译、未运行或安装。
+
 ## v0.49.4 实现记录（2026-10-05）
 
 - 修复第一方 Responses 流式回合的跨模型工具续聊 409：终帧 `response.completed.response.output` 为空、截断或只含部分条目时，回放存储以同一流的 `response.output_item.done` 事件顺序为准收集条目，再由终帧补齐缺失项；原生 reasoning 仍按来源路由和认证分区隔离，不进入第三方历史。

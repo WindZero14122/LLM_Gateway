@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.49.5（灵感需求合并页提示词 Markdown 渲染与一键复制）
+
+- 侧边栏灵感“需求合并”页面的展示框支持 Markdown 渲染：将只读 `TextBox` 替换为带有纵向滚动的 `MarkdownTextBlock`，原生支持标题、列表、粗体、斜体、引用、代码块与行内代码的富文本展示。
+- 提供安全降级与复制：复用安全 Markdown 渲染器，右键支持“复制选中文本”与“复制合并提示词原文”；在卡片顶部增加独立的“复制”按钮，一键将完整 Markdown 提示词拷贝到剪贴板；尚未生成时展示弱化占位文本。
+- 无数据库迁移；定向与全量自动化测试通过，WinUI Release 编译 0 错误。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.5.exe`（81,734,434 字节，SHA-256 `24410FA951A237F643C2FAD7F78BF42E31770C5D050EEC7DF121D44C49EEAF74`）；安装器仅编译，未运行或安装。
+
 ## 0.49.4（跨模型上下文原生 reasoning 流式回放修复）
 
 - 修复 Codex 使用第一方模型续写跨模型工具调用时可能返回 `409 native_tool_context_unavailable`：Responses 流式回合现在会从 `response.output_item.done` 恢复终帧缺失或截断的 `reasoning`、`function_call` 等输出条目。

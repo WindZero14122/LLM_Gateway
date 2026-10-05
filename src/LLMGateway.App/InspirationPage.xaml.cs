@@ -40,6 +40,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private readonly ObservableCollection<InspirationCardViewModel> _archivedCards = new();
     private readonly ObservableCollection<InspirationMergeCardViewModel> _mergeCards = new();
     private readonly HashSet<string> _mergeSelectedItemIds = new(StringComparer.Ordinal);
+    private string _latestMergedPrompt = string.Empty;
     private static readonly HashSet<string> MergeImageMediaTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "image/png", "image/jpeg", "image/webp", "image/gif"
@@ -1897,7 +1898,10 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             _mergeCards.Add(new InspirationMergeCardViewModel(card.Item));
 
         MergeSelectionHeaderText.Text = $"所选灵感（{selectedCards.Length} 条；正文和附图将提交给当前评审模型，附图需要模型支持视觉）";
-        MergePromptOutputBox.Text = string.Empty;
+        _latestMergedPrompt = string.Empty;
+        MergePromptOutputText.Markdown = string.Empty;
+        MergePromptOutputText.Opacity = 0.68;
+        MergeCopyPromptButton.IsEnabled = false;
         MergeStatusText.Text = "正在准备灵感内容与附图…";
         MainView.Visibility = Visibility.Collapsed;
         ArchiveView.Visibility = Visibility.Collapsed;
@@ -1918,6 +1922,25 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         MergeView.Visibility = Visibility.Collapsed;
         MainView.Visibility = Visibility.Visible;
         NotifyPageLevelChanged();
+    }
+
+    private void MergeCopyPromptButton_Click(object sender, RoutedEventArgs e)
+    {
+        var text = _latestMergedPrompt;
+        if (string.IsNullOrEmpty(text)) return;
+        try
+        {
+            var package = new DataPackage();
+            package.RequestedOperation = DataPackageOperation.Copy;
+            package.SetText(text);
+            Clipboard.SetContent(package);
+            Clipboard.Flush();
+            MergeStatusText.Text = "提示词已复制到剪贴板。";
+        }
+        catch (Exception)
+        {
+            // 避免剪贴板争用引发未捕获异常
+        }
     }
 
     private async Task GenerateMergePromptAsync(IReadOnlyCollection<InspirationItem>? selectedSnapshot = null)
@@ -1943,7 +1966,10 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         UpdateMergeSelectionBindings();
         MergeBackButton.IsEnabled = false;
         MergeRegenerateButton.IsEnabled = false;
-        MergePromptOutputBox.Text = string.Empty;
+        _latestMergedPrompt = string.Empty;
+        MergePromptOutputText.Markdown = string.Empty;
+        MergePromptOutputText.Opacity = 0.68;
+        MergeCopyPromptButton.IsEnabled = false;
         MergeStatusText.Text = "正在读取所选灵感和附图，并请求模型合并…";
 
         try
@@ -2033,11 +2059,18 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             var mergedPrompt = ReadChatAnswer(responseBody).Trim();
             if (string.IsNullOrWhiteSpace(mergedPrompt))
                 throw new InvalidDataException("模型返回了空的合并提示词。");
-            MergePromptOutputBox.Text = mergedPrompt;
+            _latestMergedPrompt = mergedPrompt;
+            MergePromptOutputText.Markdown = mergedPrompt;
+            MergePromptOutputText.Opacity = 1;
+            MergeCopyPromptButton.IsEnabled = true;
             MergeStatusText.Text = $"已将 {selectedItems.Count} 条灵感及 {imageCount} 张附图提交给模型。可选择并复制下方生成结果。";
         }
         catch (Exception exception)
         {
+            _latestMergedPrompt = string.Empty;
+            MergePromptOutputText.Markdown = string.Empty;
+            MergePromptOutputText.Opacity = 0.68;
+            MergeCopyPromptButton.IsEnabled = false;
             MergeStatusText.Text = "合并失败：" + exception.Message;
         }
         finally
@@ -2054,6 +2087,14 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         _mergeSelectionMode = false;
         _mergeSelectedItemIds.Clear();
         _mergeCards.Clear();
+        _latestMergedPrompt = string.Empty;
+        if (MergePromptOutputText is not null)
+        {
+            MergePromptOutputText.Markdown = string.Empty;
+            MergePromptOutputText.Opacity = 0.68;
+        }
+        if (MergeCopyPromptButton is not null)
+            MergeCopyPromptButton.IsEnabled = false;
         if (MergeView is not null)
             MergeView.Visibility = Visibility.Collapsed;
         UpdateMergeSelectionBindings();
