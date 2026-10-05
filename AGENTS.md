@@ -1,5 +1,9 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.49.6 实现记录（2026-10-05）
+
+- 修复 Codex 重连/全量历史恢复请求包含 `web_search_call`、`item_reference`、`local_shell_call(_output)` 时，便携回放存储返回 `409 unsupported_conversation_replay`：按 v0.26.2 已验证策略跳过这些上游无法复现的条目，可见 message 与 function_call/结果继续回放；响应快照同样跳过，避免托管搜索回合保存失败。
+
 ## v0.49.5 实现记录（2026-10-05）
 
 - 侧边栏灵感“需求合并”页面的展示框支持 Markdown 渲染：将只读 `TextBox` 替换为嵌套在 `ScrollViewer` 内的 `MarkdownTextBlock`，原生支持标题、列表、粗体、斜体、引用、代码块与行内代码的富文本展示。

@@ -569,6 +569,78 @@ public sealed class ResponsesConversationReplayStoreTests
         Assert.Equal("call_indexed", input[2].GetProperty("call_id").GetString());
     }
 
+    [Fact]
+    public void Portable_context_drops_hosted_search_and_reference_items_from_full_input()
+    {
+        var store = CreateStore();
+        const string request = """
+            {
+              "model": "m",
+              "input": [
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"question"}]},
+                {"type":"item_reference","id":"ref_1"},
+                {"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"docs"}},
+                {"type":"local_shell_call","call_id":"call_shell","action":{"type":"exec","command":["ls"]}},
+                {"type":"local_shell_call_output","call_id":"call_shell","output":"file.txt"},
+                {"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call_1","output":"value"}
+              ]
+            }
+            """;
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "vendor/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: false);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input").EnumerateArray().ToArray();
+        Assert.Equal(3, input.Length);
+        Assert.Equal("message", input[0].GetProperty("type").GetString());
+        Assert.Equal("function_call", input[1].GetProperty("type").GetString());
+        Assert.Equal("function_call_output", input[2].GetProperty("type").GetString());
+        Assert.DoesNotContain("web_search_call", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("item_reference", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("local_shell_call", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Portable_context_stores_hosted_search_turn_and_replays_visible_message()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":"find it"}""";
+        const string response = """
+            {
+              "id": "resp_search",
+              "object": "response",
+              "status": "completed",
+              "output": [
+                {"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"docs"}},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"The docs say X."}]}
+              ]
+            }
+            """;
+
+        Assert.True(store.TryStorePortableCompleted(
+            request,
+            response,
+            streaming: false,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        var prepared = store.PreparePortableRequest(
+            """{"model":"m","previous_response_id":"resp_search","input":"continue"}""",
+            "vendor/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: false);
+
+        Assert.Contains("find it", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.Contains("The docs say X.", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("web_search_call", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+    }
+
     private static ResponsesConversationReplayStore CreateStore()
         => new(16, 1024 * 1024, 256 * 1024, 16, TimeSpan.FromHours(1), () => DateTimeOffset.UtcNow);
 

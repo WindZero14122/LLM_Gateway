@@ -2,9 +2,18 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.5**（版本源：Directory.Build.props）
+当前源码版本：**v0.49.6**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.49.5 侧边栏灵感需求合并页 Markdown 渲染与快捷复制）
+## 当前交付状态（v0.49.6 Codex 恢复请求的托管搜索与本地 Shell 回放兼容修复）
+
+- 根因：Codex 在重连或恢复时会回放完整 input。线程先发生 `web_search_call` 后，后续恢复请求把该条目重新送入网关；便携回放白名单不认识 `web_search_call`，`AppendConversationInput` 直接抛出 `409 unsupported_conversation_replay`。会话记录已确认失败回合前存在两条 `web_search_call`，且错误发生在恢复请求上。
+- 修复：`ResponsesConversationReplayStore` 对 `item_reference`、`web_search_call`、`local_shell_call`、`local_shell_call_output` 采用 v0.26.2 已确认的可丢弃策略：输入回放跳过这些上游无法复现的服务器侧条目，响应快照同样跳过，避免托管搜索回合保存失败。可见 `message`、`function_call` 与 `function_call_output` 不受影响。
+- 新增回归：全量恢复输入过滤（message/function_call 保留，四类条目剔除）；托管搜索回合可保存并回放可见 assistant 文本。
+- 验证状态：定向 22/22、相关 81/81、正常回环权限全量 1112/1112 通过；Server Release 与 WinUI Release 编译 0 错误（仅保留既有 WMC1506 警告）。无数据库迁移。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.6.exe`（81,716,829 字节，FileVersion 0.49.6.0，SHA-256 `895BFAB45D40A645B34B2291522177BA3FD5C10E6C073516C170FCFB76732F9C`）；仅编译、未运行或安装。
+- 未验证项：尚未把 0.49.6 安装到运行中的实例，也未在真实 Codex 线程中复测该恢复请求；当前运行实例仍为 0.49.5。
+
+## 历史交付状态（v0.49.5 侧边栏灵感需求合并页 Markdown 渲染与快捷复制）
 
 - 需求与实现：侧边栏灵感需求合并页面原本使用只读 `TextBox` 展示合并生成的提示词，无法渲染 Markdown 标题、列表、粗体、代码块等结构。现将展示框替换为嵌套于 `ScrollViewer` 内的原生 `MarkdownTextBlock`，完全复用项目安全 Markdown 解析与渲染管线。
 - 复制与交互增强：保留 `MarkdownTextBlock` 自带的右键菜单（支持“复制选中文本”与“复制合并提示词原文”）；同时在卡片头部增加显式“复制”按钮，支持一键完整拷贝 Markdown 提示词，复制后状态栏实时反馈；合并生成前或失败时展示半透明弱化占位文本。

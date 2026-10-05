@@ -439,6 +439,15 @@ public sealed class ResponsesConversationReplayStore
                 continue;
             }
 
+            // Hosted search calls, local shell calls, and item references carry
+            // no content another upstream can reproduce. Codex still sends the
+            // visible messages that follow, so dropping these keeps a resumed
+            // session usable instead of failing the whole turn with a 409.
+            if (IsDroppableReplayItem(type))
+            {
+                continue;
+            }
+
             if (type is not ("message" or "function_call" or "function_call_output" or "custom_tool_call" or "custom_tool_call_output"))
             {
                 throw new ProtocolAdapterException("unsupported_conversation_replay", "A Responses input item cannot be safely replayed across upstreams.", "input");
@@ -488,6 +497,11 @@ public sealed class ResponsesConversationReplayStore
             {
                 // Reasoning summaries and encrypted_content are upstream-specific
                 // opaque state. Never claim they can be replayed cross-provider.
+                continue;
+            }
+
+            if (IsDroppableReplayItem(type))
+            {
                 continue;
             }
 
@@ -689,6 +703,13 @@ public sealed class ResponsesConversationReplayStore
         message = new JsonObject { ["type"] = "message", ["role"] = role, ["content"] = parts };
         return true;
     }
+
+    private static bool IsDroppableReplayItem(string? type) =>
+        type is not null &&
+        (type.Equals("item_reference", StringComparison.OrdinalIgnoreCase) ||
+         type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase) ||
+         type.Equals("local_shell_call", StringComparison.OrdinalIgnoreCase) ||
+         type.Equals("local_shell_call_output", StringComparison.OrdinalIgnoreCase));
 
     private static JsonElement? ParseCompletedResponse(string payload, bool streaming)
     {

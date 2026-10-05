@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.49.6（Codex 恢复请求的托管搜索与本地 Shell 回放兼容修复）
+
+- 修复 Codex 重连或全量历史恢复请求包含 `web_search_call`、`item_reference`、`local_shell_call(_output)` 时网关返回 `409 unsupported_conversation_replay`：便携回放存储沿用 v0.26.2 已确认的策略，跳过这些上游无法复现的服务器侧条目；可见 message、function_call 及其结果继续完整回放。
+- 响应快照同样跳过托管搜索/本地 Shell 条目，避免包含 `web_search_call` 的回合保存失败并中断后续 `previous_response_id` 续聊。
+- 新增两类回归：全量恢复输入过滤；托管搜索回合存储与可见消息回放。无数据库迁移。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.49.6.exe`（81,716,829 字节，SHA-256 `895BFAB45D40A645B34B2291522177BA3FD5C10E6C073516C170FCFB76732F9C`）；安装器仅编译，未运行或安装。
+
 ## 0.49.5（灵感需求合并页提示词 Markdown 渲染与一键复制）
 
 - 侧边栏灵感“需求合并”页面的展示框支持 Markdown 渲染：将只读 `TextBox` 替换为带有纵向滚动的 `MarkdownTextBlock`，原生支持标题、列表、粗体、斜体、引用、代码块与行内代码的富文本展示。
