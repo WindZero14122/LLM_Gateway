@@ -2,9 +2,16 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.51.2**（版本源：Directory.Build.props）
+当前源码版本：**v0.52.0**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.51.2 将 OpenAI 账户额度保护拦截报错改为自然语言英文纯文本）
+## 当前交付状态（v0.52.0 解除模型测试思考预算限制、放宽竞争池成员准入条件）
+
+- 本轮完成两项功能改进与体验优化：
+  1. **删除模型测试中的思考预算限制**：移除 `ModelTestService` 与 `AntigravityOAuthModelTestService` 探针在文本、推理、工具、视觉与视频测试中注入的硬编码 `max_tokens` 限制；移除视觉测试中将 `finish_reason == "length"` 视为 `output_budget_exhausted` 的分支，允许带推理能力的模型自然完成思考并输出答案。
+  2. **放宽竞争池创建与启用条件**：卡片启用与删除成员校验放宽为竞争池（竞争组）与保底池（保底组）中任意池存在至少一个已启用的成员模型即可；更新相关提示文案与单元测试。
+- 全量单元测试 1141/1141 全部通过，项目静态验证通过。
+
+## 历史交付状态（v0.51.2 将 OpenAI 账户额度保护拦截报错改为自然语言英文纯文本）
 
 - 问题：额度保护触发（有效周期剩余额度 < 3%）时原先返回 `application/json` 且包裹在 `OpenAiApiErrorResponse` 中，导致客户端（Codex 桌面端）在 HTTP 409 时将整个 Body 格式化为 `unexpected status 409 Conflict: {"Error":{"Message":"\u8D26\u6237..."}}`，呈现未转义的 Unicode 乱码与生硬机器结构。
 - 修复：`CodexResponsesExecutor` 拦截时直接返回 `text/plain; charset=utf-8` 纯文本英文自然语言消息：`OpenAI account quota remaining is {X}% in the current cycle (below 3% safety threshold). Upstream requests are automatically blocked to prevent account exhaustion from disabling the send button.`，使客户端直接展示人类可读的自然语言报错，并保留 HTTP 409 阻断语义。

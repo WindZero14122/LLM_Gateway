@@ -84,7 +84,6 @@ public sealed class AntigravityOAuthModelTestService(
             {
                 model = model.UpstreamModelId,
                 messages = new[] { new { role = "user", content = "请只回答：2" } },
-                max_tokens = 128,
                 stream
             });
             var response = await ExecuteAsync(provider, model, body, stream, cancellationToken).ConfigureAwait(false);
@@ -121,7 +120,6 @@ public sealed class AntigravityOAuthModelTestService(
             {
                 model = model.UpstreamModelId,
                 messages = new[] { new { role = "user", content = "请调用 lookup_test_value 查询 code=42，不要直接回答。" } },
-                max_tokens = 128,
                 stream = false,
                 tool_choice = "required",
                 tools = new[]
@@ -189,7 +187,6 @@ public sealed class AntigravityOAuthModelTestService(
                         }
                     }
                 },
-                max_tokens = 128,
                 stream = false
             });
             var response = await ExecuteAsync(provider, model, body, streaming: false, cancellationToken).ConfigureAwait(false);

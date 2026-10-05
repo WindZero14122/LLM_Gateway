@@ -157,11 +157,11 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.Contains("识别出蓝色圆形和红色三角形", results[TestCapabilityKeys.Vision].Detail, StringComparison.Ordinal);
         using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
         Assert.Contains("input_image", upstream.RootElement.GetProperty("input").ToString(), StringComparison.Ordinal);
-        Assert.Equal(512, upstream.RootElement.GetProperty("max_output_tokens").GetInt32());
+        Assert.False(upstream.RootElement.TryGetProperty("max_output_tokens", out _));
     }
 
     [Fact]
-    public async Task Model_vision_test_uses_512_tokens_for_model_responses_override()
+    public async Task Model_vision_test_does_not_impose_budget_for_model_responses_override()
     {
         var provider = new Provider("compatible-test", "Compatible", _upstream.Urls.First() + "/v1",
             ProviderKind.OpenAiCompatibleApiKey, protocol: UpstreamProtocol.ChatCompletions);
@@ -174,11 +174,11 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
         Assert.Equal("/v1/responses", Assert.Single(_upstreamPaths));
         using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
-        Assert.Equal(512, upstream.RootElement.GetProperty("max_output_tokens").GetInt32());
+        Assert.False(upstream.RootElement.TryGetProperty("max_output_tokens", out _));
     }
 
     [Fact]
-    public async Task Model_vision_test_keeps_32_token_budget_for_chat_upstream()
+    public async Task Model_vision_test_does_not_impose_token_budget_for_chat_upstream()
     {
         var provider = new Provider("compatible-test", "Compatible", _upstream.Urls.First() + "/v1",
             ProviderKind.OpenAiCompatibleApiKey, protocol: UpstreamProtocol.ChatCompletions);
@@ -190,7 +190,7 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
         Assert.Equal("/v1/chat/completions", Assert.Single(_upstreamPaths));
         using var upstream = JsonDocument.Parse(Assert.Single(_upstreamBodies));
-        Assert.Equal(32, upstream.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.False(upstream.RootElement.TryGetProperty("max_tokens", out _));
     }
 
     [Theory]
@@ -207,8 +207,7 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         var results = await service.RunAsync(provider, model, [TestCapabilityKeys.Vision], CancellationToken.None);
 
         Assert.Equal(TestStatus.Inconclusive, results[TestCapabilityKeys.Vision].Status);
-        Assert.Contains("预算", results[TestCapabilityKeys.Vision].Detail, StringComparison.Ordinal);
-        Assert.Contains("耗尽", results[TestCapabilityKeys.Vision].Detail, StringComparison.Ordinal);
+        Assert.Contains("截断", results[TestCapabilityKeys.Vision].Detail, StringComparison.Ordinal);
     }
 
     [Theory]

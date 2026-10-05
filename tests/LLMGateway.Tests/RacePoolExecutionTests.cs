@@ -20,6 +20,30 @@ public sealed class RacePoolExecutionTests
     private const string StreamingRequest = "{\"model\":\"race\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
 
     [Fact]
+    public async Task Fallback_only_race_pool_executes_fallback_without_competition_members()
+    {
+        var specs = new[]
+        {
+            Candidate("backup-1", RaceMemberStage.Fallback, 10),
+            Candidate("backup-2", RaceMemberStage.Fallback, 20)
+        };
+        var client = new RecordingUpstreamClient((request, _) =>
+        {
+            var id = ModelId(request);
+            return Task.FromResult(id == "backup-1" ? Success(id) : Failure());
+        });
+        var fixture = CreateFixture(specs, client);
+
+        var context = NewContext();
+        await fixture.Service.ForwardAsync(context, fixture.Race, NonStreamingRequest, new CapabilityRequirements());
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        var record = Assert.Single(await fixture.Ledger.GetRecentAsync());
+        Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
+        Assert.Equal("Fallback", Assert.Single(record.Attempts).PoolStage);
+    }
+
+    [Fact]
     public async Task Competition_winner_does_not_start_fallback()
     {
         var specs = new[] { Candidate("main", RaceMemberStage.Competition, 0), Candidate("backup", RaceMemberStage.Fallback, 0) };

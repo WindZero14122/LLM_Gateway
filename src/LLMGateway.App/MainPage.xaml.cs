@@ -6501,7 +6501,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var updated = NormalizeRacePoolMembers(card.Pool with { Members = members.ToArray() });
             var exposed = card.Source with
             {
-                Enabled = card.Source.Enabled && updated.Members.Any(static item => item.Stage == RaceMemberStage.Competition)
+                Enabled = card.Source.Enabled && updated.Members.Any(static item => item.IsEnabled)
             };
             await _repository.SaveRacePoolAsync(updated, exposed);
             await AfterRacePoolSaveAsync();
@@ -6642,12 +6642,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 return;
             }
 
-            if (enabled && !card.Pool.Members.Any(static member => member.Stage == RaceMemberStage.Competition && member.IsEnabled))
+            if (enabled && !card.Pool.Members.Any(static member => member.IsEnabled))
             {
                 toggle.Tag = null;
                 toggle.IsOn = false;
                 toggle.Tag = card;
-                await ShowMessageAsync("竞争池缺少成员", "至少添加一个可用的竞争组成员后才能启用。", null);
+                await ShowMessageAsync("竞争池缺少成员", "至少添加一个可用的竞争组或保底组成员后才能启用。", null);
                 return;
             }
 

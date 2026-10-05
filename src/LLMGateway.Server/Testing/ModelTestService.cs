@@ -152,9 +152,6 @@ public sealed class ModelTestService(
             {
                 model = model.UpstreamModelId,
                 messages = new[] { new { role = "user", content = "请只回答一个数字：1+1 等于几？" } },
-                // 注意：DeepSeek V4 / GLM-5 默认思考模式会先输出推理 token；max_tokens 太小会导致
-                // content 为空被误判为未响应，这里留足推理 + 答案的空间。
-                max_tokens = 256,
                 stream
             });
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
@@ -213,7 +210,6 @@ public sealed class ModelTestService(
             {
                 model = model.UpstreamModelId,
                 messages = new[] { new { role = "user", content = "只回答：2+2 等于几？" } },
-                max_tokens = 16,
                 stream = false,
                 reasoning_effort = "low"
             });
@@ -279,7 +275,6 @@ public sealed class ModelTestService(
                 {
                     new { role = "user", content = "请调用 lookup_test_value 查询 code=42 的值，并只返回它的结果。" }
                 },
-                max_tokens = 64,
                 stream = false,
                 tools
             });
@@ -647,9 +642,6 @@ public sealed class ModelTestService(
                         }
                     }
                 },
-                // Responses output limits include reasoning tokens. 32 was entirely
-                // consumed by flash-lite reasoning before any visible answer.
-                max_tokens = GetUpstreamProtocol(provider, model) is UpstreamProtocol.Responses or UpstreamProtocol.AnthropicMessages ? 512 : 32,
                 stream = false
             });
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
@@ -692,8 +684,8 @@ public sealed class ModelTestService(
                     finishReason.ValueKind == JsonValueKind.String && finishReason.GetString() == "length")
                 {
                     return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
-                        "输出预算耗尽，未生成可判断的视觉答案（预算包含思考 Token）；不能据此判定不支持图片。",
-                        TestSource.AutoTest, stopwatch.ElapsedMilliseconds, "{\"judge\":\"output_budget_exhausted\"}");
+                        "输出截断（finish_reason=length），未生成可判断的视觉答案；不能据此判定不支持图片。",
+                        TestSource.AutoTest, stopwatch.ElapsedMilliseconds, "{\"judge\":\"output_truncated\"}");
                 }
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision, "接口成功但没有返回可判断的视觉文本。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds,
                     "{\"judge\":\"empty\"}");
@@ -737,7 +729,6 @@ public sealed class ModelTestService(
                         }
                     }
                 },
-                max_tokens = 32,
                 stream = false
             });
 
