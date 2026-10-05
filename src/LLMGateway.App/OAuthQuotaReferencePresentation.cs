@@ -50,6 +50,16 @@ internal sealed record OAuthQuotaReferencePresentation(
                         { } => QuotaRingState.Red,
                         _ => QuotaRingState.Unknown
                     };
+                    string? estimateStatus = bucket.EstimatedAmountCny is null ? bucket.EstimateStatus : null;
+                    string? estimateReference = bucket.EstimateReference;
+                    if (bucket.EstimateMetadata is { } meta && meta.Warnings.Count > 0)
+                    {
+                        var warningDetail = string.Join("; ", meta.Warnings);
+                        estimateReference = string.IsNullOrWhiteSpace(estimateReference)
+                            ? warningDetail
+                            : $"{estimateReference} ({warningDetail})";
+                    }
+
                     return new OAuthQuotaReferenceWindow(
                         GetAntigravityWindowDisplayName(bucket, item.Kind),
                         used,
@@ -59,8 +69,9 @@ internal sealed record OAuthQuotaReferencePresentation(
                         remaining is { } known ? (double?)(known / 100m) : null,
                         state,
                         bucket.EstimatedAmountCny,
-                        bucket.EstimatedAmountCny is null ? bucket.EstimateStatus : null,
-                        bucket.EstimateReference);
+                        estimateStatus,
+                        estimateReference,
+                        bucket.EstimateMetadata);
                 }).ToArray();
 
             return new OAuthQuotaReferenceGroup(
@@ -157,4 +168,7 @@ internal sealed record OAuthQuotaReferenceWindow(
     QuotaRingState RingState,
     decimal? EstimateValue = null,
     string? EstimateStatus = null,
-    string? EstimateReference = null);
+    string? EstimateReference = null,
+    LLMGateway.Core.OAuth.OAuthQuotaEstimateMetadata? EstimateMetadata = null);
+
+

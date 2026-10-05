@@ -97,15 +97,37 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
         });
         if (window.EstimateValue is { } estimate)
         {
+            var suffix = string.Empty;
+            if (window.EstimateMetadata?.Quality == LLMGateway.Core.OAuth.QuotaEstimateQuality.Conservative)
+            {
+                suffix = "·保守";
+            }
+            else if (window.EstimateMetadata?.IsHistorical == true)
+            {
+                suffix = "·历史";
+            }
+
             var estimateText = new TextBlock
             {
-                Text = "(¥" + estimate.ToString("N2", CultureInfo.CurrentCulture) + ")",
+                Text = $"(≈¥{estimate.ToString("N2", CultureInfo.CurrentCulture)}{suffix})",
                 VerticalAlignment = VerticalAlignment.Center,
                 TextWrapping = TextWrapping.Wrap
             };
             Grid.SetColumn(estimateText, 1);
-            if (!string.IsNullOrWhiteSpace(window.EstimateReference))
-                ToolTipService.SetToolTip(estimateText, window.EstimateReference);
+
+            var tooltip = window.EstimateReference;
+            if (window.EstimateMetadata is { } meta)
+            {
+                var parts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(tooltip)) parts.Add(tooltip);
+                parts.Add($"观测变化: {meta.ObservedPercentDelta:N2}%");
+                parts.Add($"已知成本: ¥{meta.KnownCostCny:N4}");
+                if (meta.Warnings.Count > 0) parts.Add($"提示: {string.Join(", ", meta.Warnings)}");
+                tooltip = string.Join(Environment.NewLine, parts);
+            }
+
+            if (!string.IsNullOrWhiteSpace(tooltip))
+                ToolTipService.SetToolTip(estimateText, tooltip);
             heading.Children.Add(estimateText);
         }
         content.Children.Add(heading);
@@ -170,3 +192,4 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
     private static Brush SecondaryBrush()
         => (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
 }
+

@@ -298,6 +298,218 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
                HasPriceForReportedTokens(tokens.OutputTokens, pricing.OutputPerMillionTokens);
     }
 
+    /// <summary>
+    /// 为额度推算提取具备容错与质量分级的分项成本证据。
+    /// 不因某笔调用缺少输出价格或缺少缓存价格而整批舍弃已知输入成本，
+    /// 而是按已知分项尽可能累计，并准确记录完整/部分/未计价/未归属调用数。
+    /// </summary>
+    public async Task<QuotaPricingEvidence> ReadQuotaPricingEvidenceAsync(
+        string providerId,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
+        string? oauthAccountScopeKey = null,
+        IReadOnlyCollection<string>? recognizedProviderModelIds = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        ArgumentNullException.ThrowIfNull(pricingByProviderModelId);
+        await using var db = new GatewayDbContext(_options);
+
+        var attempts = db.UpstreamAttempts
+            .AsNoTracking()
+            .Where(attempt => attempt.ProviderId == providerId);
+
+        if (oauthAccountScopeKey is not null)
+        {
+            attempts = attempts.Where(attempt => attempt.OAuthAccountScopeKey == oauthAccountScopeKey || attempt.OAuthAccountScopeKey == null);
+        }
+
+        var rows = await attempts
+            .Join(
+                db.LogicalRequests.AsNoTracking(),
+                attempt => attempt.LogicalRequestId,
+                request => request.Id,
+                (attempt, request) => new
+                {
+                    request.StartedAtUtc,
+                    attempt.ProviderModelId,
+                    attempt.OAuthAccountScopeKey,
+                    attempt.InputTokens,
+                    attempt.CachedReadTokens,
+                    attempt.CacheWriteTokens,
+                    attempt.OutputTokens,
+                    attempt.ReasoningTokens,
+                    attempt.TotalTokens
+                })
+            .Where(row => row.StartedAtUtc >= fromUtc.UtcDateTime && row.StartedAtUtc < toUtc.UtcDateTime)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        decimal totalKnownCny = 0m;
+        var fullyPriced = 0;
+        var partiallyPriced = 0;
+        var unpriced = 0;
+        var unattributed = 0;
+        var warnings = new HashSet<string>(StringComparer.Ordinal);
+
+        var recognizedSet = recognizedProviderModelIds is not null
+            ? new HashSet<string>(recognizedProviderModelIds, StringComparer.OrdinalIgnoreCase)
+            : null;
+
+        foreach (var row in rows)
+        {
+            // 归属检查：如果指定了 account scope，且此调用没有 scope 或者是未被识别的模型族
+            if (oauthAccountScopeKey is not null)
+            {
+                if (row.OAuthAccountScopeKey is null)
+                {
+                    unattributed++;
+                    warnings.Add("legacy_unscoped_usage");
+                    continue;
+                }
+
+                if (recognizedSet is not null && !recognizedSet.Contains(row.ProviderModelId))
+                {
+                    unattributed++;
+                    warnings.Add("unrecognized_model_family_usage");
+                    continue;
+                }
+            }
+
+            if (!pricingByProviderModelId.TryGetValue(row.ProviderModelId, out var pricing))
+            {
+                unpriced++;
+                warnings.Add("model_pricing_missing");
+                continue;
+            }
+
+            var tokens = new UsageTokens(
+                row.InputTokens,
+                row.CachedReadTokens,
+                row.CacheWriteTokens,
+                row.OutputTokens,
+                row.ReasoningTokens,
+                row.TotalTokens);
+
+            // 分项计算成本
+            var (costCny, isFull, isPartial) = CalculateSubItemCostInCny(tokens, pricing);
+            if (costCny > 0m)
+            {
+                totalKnownCny += costCny;
+            }
+
+            if (isFull)
+            {
+                fullyPriced++;
+            }
+            else if (isPartial)
+            {
+                partiallyPriced++;
+                warnings.Add("partial_pricing_detected");
+            }
+            else
+            {
+                unpriced++;
+                warnings.Add("unpriced_attempt_detected");
+            }
+        }
+
+        return new QuotaPricingEvidence(
+            decimal.Round(totalKnownCny, 6, MidpointRounding.AwayFromZero),
+            fullyPriced,
+            partiallyPriced,
+            unpriced,
+            unattributed,
+            warnings.ToArray());
+    }
+
+    private static (decimal CostCny, bool IsFull, bool IsPartial) CalculateSubItemCostInCny(
+        UsageTokens tokens,
+        ProviderModelPricing pricing)
+    {
+        const decimal PerMillion = 1_000_000m;
+        decimal nativeTotal = 0m;
+        var computedAny = false;
+        var missedAny = false;
+
+        // 1. 输入 / 缓存
+        if (tokens.InputTokens is { } inputTokens)
+        {
+            var nonCachedInputTokens = Math.Max(
+                0L,
+                inputTokens - (tokens.CachedReadTokens ?? 0L) - (tokens.CacheWriteTokens ?? 0L));
+
+            if (pricing.InputPerMillionTokens is { } inPrice)
+            {
+                nativeTotal += nonCachedInputTokens * inPrice / PerMillion;
+                computedAny = true;
+            }
+            else if (nonCachedInputTokens > 0)
+            {
+                missedAny = true;
+            }
+
+            if (tokens.CachedReadTokens is { } cr && cr > 0)
+            {
+                if (pricing.CachedReadPerMillionTokens is { } crPrice)
+                {
+                    nativeTotal += cr * crPrice / PerMillion;
+                    computedAny = true;
+                }
+                else
+                {
+                    missedAny = true;
+                }
+            }
+
+            if (tokens.CacheWriteTokens is { } cw && cw > 0)
+            {
+                if (pricing.CacheWritePerMillionTokens is { } cwPrice)
+                {
+                    nativeTotal += cw * cwPrice / PerMillion;
+                    computedAny = true;
+                }
+                else
+                {
+                    missedAny = true;
+                }
+            }
+        }
+        else
+        {
+            missedAny = true;
+        }
+
+        // 2. 输出
+        if (tokens.OutputTokens is { } outTokens && outTokens > 0)
+        {
+            if (pricing.OutputPerMillionTokens is { } outPrice)
+            {
+                nativeTotal += outTokens * outPrice / PerMillion;
+                computedAny = true;
+            }
+            else
+            {
+                missedAny = true;
+            }
+        }
+
+        if (!computedAny)
+        {
+            return (0m, false, false);
+        }
+
+        if (!CurrencyExchangeRates.TryConvertToCny(nativeTotal, pricing.Currency, out var cny))
+        {
+            return (0m, false, false);
+        }
+
+        var isFull = !missedAny;
+        var isPartial = missedAny && computedAny;
+        return (cny, isFull, isPartial);
+    }
+
     private static bool HasPriceForReportedTokens(long? tokens, decimal? price)
         => tokens is not > 0 || price is not null;
 
@@ -339,3 +551,4 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         long? ReasoningTokens,
         long? TotalTokens);
 }
+

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Quota;
 
 namespace LLMGateway.Core.Antigravity;
@@ -59,16 +60,27 @@ public sealed record AntigravityQuotaBucket(
     string? Window,
     decimal? EstimatedAmountCny = null,
     string? EstimateStatus = null,
-    string? EstimateReference = null)
+    string? EstimateReference = null,
+    OAuthQuotaEstimateMetadata? EstimateMetadata = null)
 {
     public decimal? GetRemainingPercent()
         => !Disabled && RemainingFraction is { } fraction && fraction is >= 0m and <= 1m
             ? decimal.Round(fraction * 100m, 1, MidpointRounding.ToEven)
             : null;
 
+    public decimal? GetExactRemainingPercent()
+        => !Disabled && RemainingFraction is { } fraction && fraction is >= 0m and <= 1m
+            ? fraction * 100m
+            : null;
+
     public decimal? GetUsedPercent()
         => GetRemainingPercent() is { } remaining
             ? decimal.Round(100m - remaining, 1, MidpointRounding.ToEven)
+            : null;
+
+    public decimal? GetExactUsedPercent()
+        => GetExactRemainingPercent() is { } remaining
+            ? 100m - remaining
             : null;
 
     public double? GetRemainingSweepFraction()
@@ -102,7 +114,8 @@ public sealed record AntigravityQuotaBucketEstimate(
     string BucketId,
     decimal? AmountCny,
     string Status,
-    string? Reference);
+    string? Reference,
+    OAuthQuotaEstimateMetadata? Metadata = null);
 
 public interface IAntigravityOAuthQuotaHistoryStore
 {

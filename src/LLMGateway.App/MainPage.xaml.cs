@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
@@ -3937,11 +3937,28 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        target.Text = $"({FormatQuotaCny(estimate.EstimatedCycleLimitCny)})";
+        var suffix = string.Empty;
+        if (estimate.IsLowerBound)
+        {
+            suffix = "·保守";
+        }
+        else if (diagnostic?.IsHistorical == true)
+        {
+            suffix = "·历史";
+        }
+
+        target.Text = $"(≈{FormatQuotaCny(estimate.EstimatedCycleLimitCny)}{suffix})";
         target.Visibility = Visibility.Visible;
-        ToolTipService.SetToolTip(
-            target,
-            diagnostic?.IsHistorical == true ? "历史参考" : null);
+
+        var tooltip = diagnostic?.IsHistorical == true ? "历史参考" : null;
+        if (estimate.IsLowerBound)
+        {
+            tooltip = string.IsNullOrWhiteSpace(tooltip)
+                ? "保守参考（包含部分计价、未知调用或小幅变化）"
+                : $"{tooltip}（保守参考）";
+        }
+
+        ToolTipService.SetToolTip(target, tooltip);
     }
 
     private void ClearOAuthQuotaEstimateTitles()

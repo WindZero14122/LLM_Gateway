@@ -33,7 +33,7 @@ public sealed class AntigravityOAuthQuotaEstimateServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Refuses_estimation_when_a_legacy_unscoped_attempt_overlaps_the_observation()
+    public async Task Refuses_estimation_when_a_legacy_unscoped_attempt_overlaps_and_no_known_cost_exists()
     {
         var (directories, history, usage, model, _, _, from, _, _, current) = await CreateFixtureAsync();
         await usage.RecordAsync(Record("legacy", from.AddSeconds(20),
@@ -47,6 +47,31 @@ public sealed class AntigravityOAuthQuotaEstimateServiceTests : IDisposable
 
         Assert.Null(bucket.EstimatedAmountCny);
         Assert.Equal("存在无法归类到额度分组的网关调用", bucket.EstimateStatus);
+    }
+
+    [Fact]
+    public async Task Degrades_to_conservative_estimate_when_unscoped_attempts_coexist_with_known_cost()
+    {
+        var (directories, history, usage, model, scopeA, _, from, _, _, current) = await CreateFixtureAsync();
+        // 有效可计价调用
+        await usage.RecordAsync(Record("scope-a", from.AddSeconds(10),
+            new UsageAttempt("agy-provider", model.Id, model.UpstreamModelId, 200, true, false,
+                Tokens(1_000_000, 100_000), 100, 700, OAuthAccountScopeKey: scopeA)));
+        // 无 scope 的旧调用
+        await usage.RecordAsync(Record("legacy", from.AddSeconds(20),
+            new UsageAttempt("agy-provider", model.Id, model.UpstreamModelId, 200, true, false,
+                Tokens(1_000_000, 100_000), 100, 700)));
+
+        var service = new AntigravityOAuthQuotaEstimateService(history, new SqliteProviderQuotaUsageReader(directories));
+        var result = await service.EnrichAsync(
+            "agy-provider", "agy-account", scopeA, current, [model]);
+        var bucket = Assert.Single(Assert.Single(result.Groups).Buckets);
+
+        Assert.NotNull(bucket.EstimatedAmountCny);
+        Assert.Equal(23m, bucket.EstimatedAmountCny);
+        Assert.Equal("available", bucket.EstimateStatus);
+        Assert.Equal(LLMGateway.Core.OAuth.QuotaEstimateQuality.Conservative, bucket.EstimateMetadata?.Quality);
+        Assert.Equal("保守参考", bucket.EstimateReference);
     }
 
     private async Task<(LocalAppDataDirectoryProvider Directories, SqliteAntigravityOAuthQuotaHistoryStore History,
@@ -106,3 +131,5 @@ public sealed class AntigravityOAuthQuotaEstimateServiceTests : IDisposable
         catch { }
     }
 }
+
+

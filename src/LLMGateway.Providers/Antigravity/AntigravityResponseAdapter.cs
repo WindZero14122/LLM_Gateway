@@ -294,14 +294,35 @@ public static class AntigravityResponseAdapter
     private static JsonObject? ConvertUsage(JsonElement usage)
     {
         var prompt = ReadInt64(usage, "promptTokenCount");
-        var completion = ReadInt64(usage, "candidatesTokenCount");
+        var candidates = ReadInt64(usage, "candidatesTokenCount");
+        var thoughts = ReadInt64(usage, "thoughtsTokenCount");
         var total = ReadInt64(usage, "totalTokenCount");
-        if (prompt is null && completion is null && total is null) return null;
+        if (prompt is null && candidates is null && thoughts is null && total is null) return null;
+
         var result = new JsonObject();
         if (prompt is not null) result["prompt_tokens"] = prompt.Value;
-        if (completion is not null) result["completion_tokens"] = completion.Value;
+
+        // 根据 Google 官方计费/用量口径，output tokens 包含 candidates 与 thoughts；
+        // 如果两者均存在，合并为 completion_tokens，并在 completion_tokens_details 中单独提供 reasoning_tokens。
+        long? completion = null;
+        if (candidates is not null || thoughts is not null)
+        {
+            completion = (candidates ?? 0L) + (thoughts ?? 0L);
+            result["completion_tokens"] = completion.Value;
+        }
+
         if (total is not null) result["total_tokens"] = total.Value;
-        if (ReadInt64(usage, "cachedContentTokenCount") is { } cached) result["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = cached };
+
+        if (ReadInt64(usage, "cachedContentTokenCount") is { } cached)
+        {
+            result["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = cached };
+        }
+
+        if (thoughts is not null)
+        {
+            result["completion_tokens_details"] = new JsonObject { ["reasoning_tokens"] = thoughts.Value };
+        }
+
         return result;
     }
 
@@ -343,3 +364,4 @@ public static class AntigravityResponseAdapter
     private static AntigravityProtocolException InvalidPayload(string message)
         => new("invalid_protocol_payload", message);
 }
+

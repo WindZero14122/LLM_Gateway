@@ -1,5 +1,7 @@
 namespace LLMGateway.Core;
 
+using LLMGateway.Core.OAuth;
+
 /// <summary>
 /// A read-only quota snapshot returned for a Codex OAuth account. This data is
 /// for the desktop quota-reference display only; it must not be used for
@@ -67,9 +69,10 @@ public sealed record CodexOAuthQuotaWindowEstimate(
     DateTimeOffset ObservedToUtc,
     int? WindowMinutes,
     DateTimeOffset? ResetsAtUtc,
-    string Confidence)
+    string Confidence,
+    OAuthQuotaEstimateMetadata? Metadata = null)
 {
-    public bool IsLowerBound => UnknownAttemptCount > 0;
+    public bool IsLowerBound => UnknownAttemptCount > 0 || (Metadata?.Quality == QuotaEstimateQuality.Conservative);
 }
 
 /// <summary>
@@ -85,7 +88,8 @@ public sealed record CodexOAuthQuotaWindowDiagnostic(
     int UnknownAttemptCount,
     DateTimeOffset? ObservedFromUtc,
     DateTimeOffset? ObservedToUtc,
-    bool IsHistorical = false);
+    bool IsHistorical = false,
+    OAuthQuotaEstimateMetadata? Metadata = null);
 
 /// <summary>Display-only inference results for the two Codex account windows.</summary>
 public sealed record CodexOAuthQuotaEstimateResult(
@@ -109,6 +113,7 @@ public sealed record CodexOAuthQuotaEstimatePair(
 public static class CodexOAuthQuotaEstimator
 {
     public const decimal MinimumObservedPercentDelta = 0.5m;
+    public const decimal LowThresholdObservedPercentDelta = 0.1m;
 
     public static CodexOAuthQuotaWindowEstimate? EstimateWindow(
         CodexOAuthUsageWindow fromWindow,
@@ -117,7 +122,9 @@ public static class CodexOAuthQuotaEstimator
         DateTimeOffset toUtc,
         decimal? gatewayCostCny,
         int unknownAttemptCount,
-        int sampleCount)
+        int sampleCount,
+        decimal minimumObservedPercentDelta = MinimumObservedPercentDelta,
+        OAuthQuotaEstimateMetadata? metadata = null)
     {
         ArgumentNullException.ThrowIfNull(fromWindow);
         ArgumentNullException.ThrowIfNull(toWindow);
@@ -133,15 +140,15 @@ public static class CodexOAuthQuotaEstimator
         // A decrease means the provider reset or changed the measurement
         // epoch. Never infer a limit across that boundary.
         var delta = toUsed - fromUsed;
-        if (delta < MinimumObservedPercentDelta)
+        if (delta < minimumObservedPercentDelta)
         {
             return null;
         }
 
         var estimated = decimal.Round(knownCost * 100m / delta, 2, MidpointRounding.AwayFromZero);
-        var confidence = delta >= 5m && unknownAttemptCount == 0
+        var confidence = delta >= 5m && unknownAttemptCount == 0 && (metadata?.Quality != QuotaEstimateQuality.Conservative)
             ? "高"
-            : delta >= 2m && unknownAttemptCount == 0
+            : delta >= 2m && unknownAttemptCount == 0 && (metadata?.Quality != QuotaEstimateQuality.Conservative)
                 ? "中"
                 : "低";
         return new(
@@ -154,7 +161,8 @@ public static class CodexOAuthQuotaEstimator
             toUtc,
             toWindow.WindowMinutes ?? fromWindow.WindowMinutes,
             toWindow.ResetsAtUtc ?? fromWindow.ResetsAtUtc,
-            confidence);
+            confidence,
+            metadata);
     }
 
     public static CodexOAuthQuotaEstimatePair? EstimateComparablePair(

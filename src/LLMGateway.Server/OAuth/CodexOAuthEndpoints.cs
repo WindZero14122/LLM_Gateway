@@ -483,7 +483,20 @@ public static class CodexOAuthEndpoints
                 windowMinutes = estimate.WindowMinutes,
                 resetsAtUtc = estimate.ResetsAtUtc,
                 confidence = estimate.Confidence,
-                isLowerBound = estimate.IsLowerBound
+                isLowerBound = estimate.IsLowerBound,
+                quality = estimate.Metadata?.Quality.ToString().ToLowerInvariant(),
+                metadata = estimate.Metadata is { } meta ? new
+                {
+                    quality = meta.Quality.ToString().ToLowerInvariant(),
+                    isHistorical = meta.IsHistorical,
+                    observedPercentDelta = meta.ObservedPercentDelta,
+                    knownCostCny = meta.KnownCostCny,
+                    fullyPricedAttemptCount = meta.FullyPricedAttemptCount,
+                    partiallyPricedAttemptCount = meta.PartiallyPricedAttemptCount,
+                    unpricedAttemptCount = meta.UnpricedAttemptCount,
+                    unattributedAttemptCount = meta.UnattributedAttemptCount,
+                    warnings = meta.Warnings
+                } : null
             };
 
     private static object ToEstimateDiagnosticResponse(CodexOAuthQuotaWindowDiagnostic diagnostic)
@@ -496,7 +509,20 @@ public static class CodexOAuthEndpoints
             unknownAttemptCount = diagnostic.UnknownAttemptCount,
             observedFromUtc = diagnostic.ObservedFromUtc,
             observedToUtc = diagnostic.ObservedToUtc,
-            isHistorical = diagnostic.IsHistorical
+            isHistorical = diagnostic.IsHistorical,
+            quality = diagnostic.Metadata?.Quality.ToString().ToLowerInvariant(),
+            metadata = diagnostic.Metadata is { } meta ? new
+            {
+                quality = meta.Quality.ToString().ToLowerInvariant(),
+                isHistorical = meta.IsHistorical,
+                observedPercentDelta = meta.ObservedPercentDelta,
+                knownCostCny = meta.KnownCostCny,
+                fullyPricedAttemptCount = meta.FullyPricedAttemptCount,
+                partiallyPricedAttemptCount = meta.PartiallyPricedAttemptCount,
+                unpricedAttemptCount = meta.UnpricedAttemptCount,
+                unattributedAttemptCount = meta.UnattributedAttemptCount,
+                warnings = meta.Warnings
+            } : null
         };
 
     private static async Task<CodexOAuthUsageSnapshot> ReadUsageAsync(
@@ -1084,3 +1110,4 @@ public static class CodexOAuthEndpoints
         return true;
     }
 }
+

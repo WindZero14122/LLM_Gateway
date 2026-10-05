@@ -1,7 +1,19 @@
-﻿# Changelog
+# Changelog
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.51.0（解决两个 OAuth 供应商额度推算条件过严问题、引入三级结果机制与分项容错计价）
+
+- 解决 OpenAI (Codex) 与 Antigravity 两个 OAuth 供应商额度推算条件过严、一票否决导致界面无法显示金额：
+  - 引入推算结果三级判定机制：**完整参考**（数据完备、归属清晰）、**保守参考**（存在部分计价、未知调用或微小变化，但有正数已知成本和有效变化）、**历史参考**（当前周期未形成有效估算时平滑继承同账号同套餐的最近有效结果）；
+  - 取消对缺少输出/缓存价格、未归组网关调用的直接否决：在 `SqliteProviderQuotaUsageReader` 中增加 `ReadQuotaPricingEvidenceAsync` 分项成本拆解读取，已知分项尽可能累计，未知项与未归属项准确记录为缺口与警告；
+  - 增加重置时间漂移 30 秒容错容差（`OAuthQuotaReferenceCalculator`）：避免由于服务端毫秒或秒级漂移导致原本连续的额度观测被错误截断；
+  - 放宽有效额度变化率阈值（常规 0.5%，低门槛 0.1%），微小变化标记为保守参考并降级置信度，不再直接拒绝计算。
+- 修复 Antigravity 响应转换丢失思考用量导致总 token 无法解释的问题：
+  - 在 `AntigravityResponseAdapter.ConvertUsage` 中正确解析与透传 `thoughtsTokenCount`，遵循官方 `completion_tokens = candidates + thoughts` 计价口径，并在 `completion_tokens_details` 中提供 `reasoning_tokens`。
+- 界面展示升级：
+  - 金额统一规范标记为 `(≈¥金额)`、`(≈¥金额·保守)` 或 `(≈¥金额·历史)`；Tooltip 提供时间跨度、观测变化率、已知成本及审计提示。
+- 无数据库迁移。新增分项计价回归与思考 token 协议测试，全量测试 1139/1140（唯一已知沙箱 HttpListener 句柄限制失败），WinUI Release 全解编译 0 错误。
 ## 0.50.0（OpenAI 额度保护、Antigravity 取额与估算分离、放宽灵感评审机械校验）
 
 - 新增 OpenAI 额度保护机制：
@@ -2232,4 +2244,5 @@ esponse.output_item.done 事件，并在 output_index 中准确映射消息在 o
 - 交付形态：zip 双 exe → All-in-One 单 exe（网关内嵌 App 进程，双击即用）
 - 模型测试闪退：`ConfigureAwait(false)` 后线程池建对话框 → 移除
 - 自定义图标（PIL 自绘 ICO/PNG 全套 + ApplicationIcon）
+
 

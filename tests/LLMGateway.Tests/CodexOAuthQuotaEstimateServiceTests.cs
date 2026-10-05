@@ -138,7 +138,7 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Reports_incomplete_pricing_instead_of_using_a_partial_cost()
+    public async Task Uses_conservative_estimate_when_pricing_is_partial()
     {
         var directories = await CreateDataDirectoryAsync();
         var history = new SqliteCodexOAuthQuotaHistoryStore(directories);
@@ -163,10 +163,41 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
                 ["model"] = new ProviderModelPricing(1m, null, null, null, "CNY")
             });
 
+        Assert.NotNull(result.Primary);
+        Assert.Equal(10m, result.Primary.EstimatedCycleLimitCny);
+        Assert.True(result.Primary.IsLowerBound);
+        Assert.Equal(LLMGateway.Core.OAuth.QuotaEstimateQuality.Conservative, result.Primary.Metadata?.Quality);
+    }
+
+    [Fact]
+    public async Task Reports_unpriced_gateway_usage_when_no_known_cost_could_be_computed()
+    {
+        var directories = await CreateDataDirectoryAsync();
+        var history = new SqliteCodexOAuthQuotaHistoryStore(directories);
+        var usage = new SqliteUsageLedger(directories);
+        var from = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var to = from.AddMinutes(1);
+        var fiveHourReset = from.AddHours(4);
+        var weeklyReset = from.AddDays(6);
+        await history.RecordAsync("provider", "account", Snapshot(from, 10m, 5m, fiveHourReset, weeklyReset));
+        await history.RecordAsync("provider", "account", Snapshot(to, 20m, 10m, fiveHourReset, weeklyReset));
+        await usage.RecordAsync(Record("request", from.AddSeconds(30),
+            new UsageAttempt("provider", "unpriced_model", "upstream", 200, true, false, Tokens(1_000_000, 100_000), 100, 700)));
+
+        var service = new CodexOAuthQuotaEstimateService(history, new SqliteProviderQuotaUsageReader(directories));
+        var result = await service.EstimateAsync(
+            "provider",
+            "account",
+            from.AddDays(-1),
+            to.AddMinutes(1),
+            new Dictionary<string, ProviderModelPricing>
+            {
+                ["model"] = new ProviderModelPricing(1m, null, null, null, "CNY")
+            });
+
         Assert.Null(result.Primary);
         Assert.Equal("unpriced_gateway_usage", result.PrimaryDiagnostic.ReasonCode);
         Assert.Equal(1, result.PrimaryDiagnostic.UnknownAttemptCount);
-        Assert.Null(result.Secondary);
     }
 
     private async Task<LocalAppDataDirectoryProvider> CreateDataDirectoryAsync()
@@ -256,3 +287,4 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
         }
     }
 }
+

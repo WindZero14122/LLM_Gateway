@@ -1,6 +1,7 @@
 using LLMGateway.Core;
 using LLMGateway.Core.Antigravity;
 using LLMGateway.Core.OAuth;
+using LLMGateway.Core.Quota;
 using LLMGateway.Infrastructure.Persistence;
 
 namespace LLMGateway.Server.OAuth;
@@ -44,7 +45,6 @@ public sealed class AntigravityOAuthQuotaEstimateService(
             .SelectMany(static family => family.ModelIds)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var unassignedCounts = new Dictionary<(DateTimeOffset From, DateTimeOffset To), int>();
 
         var groups = new List<AntigravityQuotaGroup>(current.Groups.Count);
         foreach (var group in current.Groups)
@@ -60,13 +60,13 @@ public sealed class AntigravityOAuthQuotaEstimateService(
                     snapshots,
                     modelFamilies,
                     recognizedModelIds,
-                    unassignedCounts,
                     cancellationToken).ConfigureAwait(false);
                 buckets.Add(bucket with
                 {
                     EstimatedAmountCny = estimate.AmountCny,
                     EstimateStatus = estimate.Status,
-                    EstimateReference = estimate.Reference
+                    EstimateReference = estimate.Reference,
+                    EstimateMetadata = estimate.Metadata
                 });
             }
             groups.Add(group with { Buckets = buckets });
@@ -83,7 +83,6 @@ public sealed class AntigravityOAuthQuotaEstimateService(
         IReadOnlyList<AntigravityQuotaSnapshot> snapshots,
         IReadOnlyDictionary<string, FamilyPricing> modelFamilies,
         IReadOnlyCollection<string> recognizedModelIds,
-        IDictionary<(DateTimeOffset From, DateTimeOffset To), int> unassignedCounts,
         CancellationToken cancellationToken)
     {
         if (currentBucket.Disabled) return Unavailable(currentBucket, "此额度窗口当前不可用");
@@ -114,63 +113,87 @@ public sealed class AntigravityOAuthQuotaEstimateService(
             var from = segment.From;
             var to = segment.To;
             var delta = to.Window.UsedPercent!.Value - from.Window.UsedPercent!.Value;
-            if (delta < CodexOAuthQuotaEstimator.MinimumObservedPercentDelta)
+            if (delta < CodexOAuthQuotaEstimator.LowThresholdObservedPercentDelta)
             {
                 diagnostic = "等待额度比例产生可测变化";
                 continue;
             }
 
-            var unassignedKey = (from.FetchedAtUtc, to.FetchedAtUtc);
-            if (!unassignedCounts.TryGetValue(unassignedKey, out var unassigned))
-            {
-                unassigned = await _usageReader.GetUnattributedAntigravityAttemptCountAsync(
-                    providerId,
-                    accountScopeKey,
-                    recognizedModelIds,
-                    from.FetchedAtUtc,
-                    to.FetchedAtUtc,
-                    cancellationToken).ConfigureAwait(false);
-                unassignedCounts[unassignedKey] = unassigned;
-            }
-            if (unassigned > 0)
-            {
-                diagnostic = "存在无法归类到额度分组的网关调用";
-                continue;
-            }
-
-            var cost = await _usageReader.GetCompleteAntigravityCostWithPricingAsync(
+            var evidence = await _usageReader.ReadQuotaPricingEvidenceAsync(
                 providerId,
-                accountScopeKey,
-                pricing.ModelIds,
                 from.FetchedAtUtc,
                 to.FetchedAtUtc,
                 pricing.ByProviderModelId,
+                accountScopeKey,
+                recognizedModelIds,
                 cancellationToken).ConfigureAwait(false);
-            if (cost.UnknownAttemptCount > 0)
+
+            if (evidence.KnownCostCny <= 0m)
             {
-                diagnostic = "观测区间存在未完整计价的网关调用";
+                if (evidence.UnattributedAttemptCount > 0)
+                {
+                    diagnostic = "存在无法归类到额度分组的网关调用";
+                }
+                else if (evidence.UnpricedAttemptCount > 0 || evidence.PartiallyPricedAttemptCount > 0)
+                {
+                    diagnostic = "观测区间存在未完整计价的网关调用";
+                }
+                else
+                {
+                    diagnostic = "观测区间没有可计费的网关用量";
+                }
                 continue;
             }
-            if (cost.KnownCostCny is not > 0m)
+
+            var warnings = new List<string>(evidence.Warnings);
+            if (delta < CodexOAuthQuotaEstimator.MinimumObservedPercentDelta)
             {
-                diagnostic = "观测区间没有可计费的网关用量";
-                continue;
+                warnings.Add("small_observed_delta");
             }
+
+            var isHistorical = index > 0;
+            var quality = (evidence.Quality == QuotaEstimateQuality.Complete &&
+                           delta >= CodexOAuthQuotaEstimator.MinimumObservedPercentDelta)
+                ? QuotaEstimateQuality.Complete
+                : QuotaEstimateQuality.Conservative;
+
+            var metadata = new OAuthQuotaEstimateMetadata(
+                quality,
+                isHistorical,
+                decimal.Round(delta, 2, MidpointRounding.AwayFromZero),
+                evidence.KnownCostCny,
+                evidence.FullyPricedAttemptCount,
+                evidence.PartiallyPricedAttemptCount,
+                evidence.UnpricedAttemptCount,
+                evidence.UnattributedAttemptCount,
+                from.FetchedAtUtc,
+                to.FetchedAtUtc,
+                warnings);
 
             var estimate = CodexOAuthQuotaEstimator.EstimateWindow(
                 from.Window,
                 from.FetchedAtUtc,
                 to.Window,
                 to.FetchedAtUtc,
-                cost.KnownCostCny,
-                cost.UnknownAttemptCount,
-                segment.Observations.Count);
+                evidence.KnownCostCny,
+                evidence.UnpricedAttemptCount + evidence.PartiallyPricedAttemptCount + evidence.UnattributedAttemptCount,
+                segment.Observations.Count,
+                minimumObservedPercentDelta: CodexOAuthQuotaEstimator.LowThresholdObservedPercentDelta,
+                metadata: metadata);
+
             if (estimate is null) continue;
+
+            string? referenceText = isHistorical ? "历史周期参考" : null;
+            if (quality == QuotaEstimateQuality.Conservative)
+            {
+                referenceText = isHistorical ? "历史参考·保守" : "保守参考";
+            }
+
             return new(currentBucket.BucketId, estimate.EstimatedCycleLimitCny, "available",
-                index == 0 ? null : "历史周期参考");
+                referenceText, metadata);
         }
 
-        return new(currentBucket.BucketId, null, diagnostic, null);
+        return new(currentBucket.BucketId, null, diagnostic, null, null);
     }
 
     private static IReadOnlyList<WindowSegment> BuildSegments(
@@ -180,52 +203,37 @@ public sealed class AntigravityOAuthQuotaEstimateService(
         int windowMinutes)
     {
         var segments = new List<WindowSegment>();
-        var current = new List<WindowObservation>();
-        var startedAfterReset = false;
+        var candidates = new List<(DateTimeOffset FetchedAtUtc, AntigravityQuotaBucket Bucket)>();
+
         foreach (var snapshot in snapshots.OrderBy(static item => item.FetchedAtUtc))
         {
             var bucket = snapshot.Groups
                 .FirstOrDefault(candidate => string.Equals(candidate.Id, groupId, StringComparison.Ordinal))?.Buckets
                 .FirstOrDefault(candidate => string.Equals(candidate.BucketId, bucketId, StringComparison.Ordinal));
-            if (bucket is null || bucket.Disabled || bucket.GetRemainingPercent() is not { } remaining || bucket.GetWindowMinutes() != windowMinutes)
+            if (bucket is null || bucket.Disabled || bucket.GetExactRemainingPercent() is null || bucket.GetWindowMinutes() != windowMinutes)
             {
-                Flush();
                 continue;
             }
-
-            var observation = new WindowObservation(
-                snapshot.FetchedAtUtc,
-                new CodexOAuthUsageWindow(100m - remaining, windowMinutes, bucket.ResetsAtUtc));
-            if (current.Count > 0)
-            {
-                var previous = current[^1];
-                if (observation.FetchedAtUtc <= previous.FetchedAtUtc) continue;
-                if (!SameMeasurementEpoch(previous.Window, observation.Window))
-                {
-                    Flush();
-                    startedAfterReset = true;
-                }
-            }
-            current.Add(observation);
+            candidates.Add((snapshot.FetchedAtUtc, bucket));
         }
-        Flush();
-        return segments;
 
-        void Flush()
+        if (candidates.Count == 0) return segments;
+
+        var rawSegments = OAuthQuotaReferenceCalculator.SplitIntoSegments(
+            candidates,
+            item => (item.Bucket.GetExactUsedPercent()!.Value, item.Bucket.GetWindowMinutes(), item.Bucket.ResetsAtUtc, item.FetchedAtUtc));
+
+        var startedAfterReset = false;
+        foreach (var raw in rawSegments)
         {
-            if (current.Count == 0) return;
-            segments.Add(new WindowSegment(current.ToArray(), startedAfterReset));
-            current.Clear();
-            startedAfterReset = false;
+            var observations = raw.Select(r => new WindowObservation(
+                r.FetchedAtUtc,
+                new CodexOAuthUsageWindow(r.Bucket.GetExactUsedPercent()!.Value, windowMinutes, r.Bucket.ResetsAtUtc))).ToArray();
+            segments.Add(new WindowSegment(observations, startedAfterReset));
+            startedAfterReset = true;
         }
-    }
 
-    private static bool SameMeasurementEpoch(CodexOAuthUsageWindow left, CodexOAuthUsageWindow right)
-    {
-        if (left.WindowMinutes != right.WindowMinutes) return false;
-        if (left.ResetsAtUtc is { } leftReset && right.ResetsAtUtc is { } rightReset)
-            return Math.Abs((leftReset - rightReset).TotalSeconds) < 1;
-        return left.ResetsAtUtc is null && right.ResetsAtUtc is null;
+        return segments;
     }
 
     private static FamilyPricing BuildModelPricing(IEnumerable<StoredProviderModel> models)
@@ -257,7 +265,7 @@ public sealed class AntigravityOAuthQuotaEstimateService(
            pricing.OutputPerMillionTokens is not null;
 
     private static AntigravityQuotaBucketEstimate Unavailable(AntigravityQuotaBucket bucket, string status)
-        => new(bucket.BucketId, null, status, null);
+        => new(bucket.BucketId, null, status, null, null);
 
     private sealed record FamilyPricing(string[] ModelIds, IReadOnlyDictionary<string, ProviderModelPricing> ByProviderModelId);
     private sealed record WindowObservation(DateTimeOffset FetchedAtUtc, CodexOAuthUsageWindow Window);

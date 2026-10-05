@@ -256,7 +256,7 @@ public sealed class AntigravityProtocolAdapterTests
                 {"text":"Searching."},
                 {"functionCall":{"name":"lookup","args":{"id":7}}}
               ]},"finishReason":"STOP"}],
-              "usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":5,"totalTokenCount":16}
+              "usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":5,"thoughtsTokenCount":3,"totalTokenCount":19}
             }
             """;
 
@@ -270,7 +270,9 @@ public sealed class AntigravityProtocolAdapterTests
         var tool = choice.GetProperty("message").GetProperty("tool_calls")[0];
         Assert.Equal("lookup", tool.GetProperty("function").GetProperty("name").GetString());
         Assert.Equal("{\"id\":7}", tool.GetProperty("function").GetProperty("arguments").GetString());
-        Assert.Equal(16, root.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+        Assert.Equal(19, root.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+        Assert.Equal(8, root.GetProperty("usage").GetProperty("completion_tokens").GetInt32());
+        Assert.Equal(3, root.GetProperty("usage").GetProperty("completion_tokens_details").GetProperty("reasoning_tokens").GetInt32());
     }
 
     [Fact]
@@ -376,3 +378,4 @@ public sealed class AntigravityProtocolAdapterTests
         Assert.DoesNotContain("not json", responseException.Message, StringComparison.Ordinal);
     }
 }
+

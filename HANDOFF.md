@@ -1,10 +1,20 @@
-﻿# LLM Gateway 开发交接文档
+# LLM Gateway 开发交接文档
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.50.0**（版本源：Directory.Build.props）
+当前源码版本：**v0.51.0**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.50.0 OpenAI 额度保护、Antigravity 估算分离、放宽灵感评审机械校验）
+## 当前交付状态（v0.51.0 解决两个 OAuth 供应商额度推算条件过严问题）
+
+- 功能更新：
+  1. 引入额度推算三级结果机制：支持完整参考、保守参考与历史参考。当存在缺价、未知调用或微小额度变化时，不再一票否决整个周期，而是按已知分项尽可能累计，降级为保守参考并保留审计警告。
+  2. 在 `SqliteProviderQuotaUsageReader` 中实现 `ReadQuotaPricingEvidenceAsync` 分项成本拆解读取，保留已知输入、输出和缓存分项成本。
+  3. 增加重置时间漂移 30 秒容错容差（`OAuthQuotaReferenceCalculator`），避免由于服务端毫秒或秒级漂移导致原本连续的额度观测被错误截断。
+  4. 修复 Antigravity 响应转换丢失思考用量：在 `AntigravityResponseAdapter.ConvertUsage` 中正确解析与透传 `thoughtsTokenCount`，遵循官方 `completion_tokens = candidates + thoughts` 计价口径，并在 `completion_tokens_details` 中提供 `reasoning_tokens`。
+  5. 界面展示升级：金额统一规范标记为 `(≈¥金额)`、`(≈¥金额·保守)` 或 `(≈¥金额·历史)`；Tooltip 提供时间跨度、观测变化率、已知成本及审计提示。
+- 验证状态：定向测试 195/195 通过，全量测试 1139/1140（唯一已知沙箱 HttpListener 句柄限制失败），WinUI Release 构建 0 错误。无数据库迁移。
+
+## 历史交付状态（v0.50.0 OpenAI 额度保护、Antigravity 估算分离、放宽灵感评审机械校验）
 
 - 功能更新：
   1. 在“连接”页面的“OpenAI”卡片中新增“OpenAI 额度保护”开关（默认启用，配置键 Codex.QuotaProtectionEnabled），支持网关热重载立即生效。
@@ -1330,4 +1340,5 @@ CalculatedCost / Currency / CostSource
 - ✅ v0.9.19：限额圆环改为显示**剩余量**：弧段、中心百分比和颜色统一按剩余比例计算；等待调用状态显示 100% 剩余满环，仍保留卡片文字中的已用/剩余明细。
 - 语义示例：额度刷新时间设为 09:00，用户在 12:00 校准并输入目前已用 ¥300；当前显示从 ¥300 开始，只加 12:00 之后的新调用，下一次 09:00 刷新后校准读数失效并重新按新周期统计。
 - ✅ v0.10.0：使用统计页新增「搜索请求」独立区块（请求数、成功率、平均耗时、结果数；按日期/搜索供应商分组）；`/v1/search`、`/v1/search/messages`、MCP `web_search` 统一写入 `search_requests` 元数据账本。按隐私约定不保存 query 正文；失败和空结果也计入；搜索统计写入故障为旁路故障，不影响搜索请求本身。
+
 
