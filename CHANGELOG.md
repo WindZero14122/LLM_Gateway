@@ -1,7 +1,20 @@
-# Changelog
+﻿# Changelog
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.52.2（修复竞争池拖拽卡片清空、锚点跳动、内部调用持久化与OpenAIOAuth模型添加）
+
+- 修复拖动排序卡片超出竞争池范围导致 UI 异常或所有卡片清空：
+  - 根因：成员 ListView 缺少 `Tag="{x:Bind}"` 导致 `DragItemsCompleted` 事件丢失卡片上下文；此外 `ApplyPool` 在排序后执行全量集合 `Clear()` 与重新 `Add()`，破坏了正在进行的原生拖拽容器并触发全量重建。
+  - 修复：为竞争组和保底组 ListView 补齐 `Tag="{x:Bind}"`；`ApplyPool` 升级为原地差量同步（`SyncMembers`），按成员 ID 智能复用卡片、就地 `Move`/`Insert`/`Remove`，彻底杜绝拖出池外或跨卡片高度时 UI 异常与容器元素清空。
+- 修复拖动时鼠标在模型卡片内的相对位置与悬停锚点偏移跳动：
+  - 确保成员卡片在拖拽开始与完成生命周期中保持稳定上下文与正确的容器归属，消除容器重新绑定导致的像素跳跃。
+- 修复内部调用开关自动关闭及识图模型/灵感评审模型无法选择竞争池映射模型：
+  - 根因：“未知能力”与“内部调用”`ToggleSwitch` 缺失 `Tag="{x:Bind}"`，导致 `UpdateRacePoolSetting` 中因 `toggle.Tag is not RacePoolCard` 直接早退、从未将配置保存至 SQLite。
+  - 修复：补齐 `Tag="{x:Bind}"`；开关切换时支持防重入，重新加载最新配置并更新数据库 `race_pools.EnableInternalReuse` 与 `AllowUnknownCapabilities`；保存后直接更新卡片并联动触发 `RefreshVisionModelComboAsync` 与 `RefreshInspirationReviewModelComboAsync`，并在网关重载后立即使“识图模型”与“灵感评审模型”列表中正常出现已开启内部调用的竞争池模型。
+- 修复竞争池无法添加来自 OpenAIOAuth（CodexOAuth）供应商模型：
+  - 规范并统一 `RacePoolUiRules.IsSelectableForRacePool` 准入规则，明确兼容 OAuth 供应商（免 API Key）与标准 API Key 供应商；
+  - 确保 OpenAIOAuth 导入的启用模型能够稳定出现在“添加模型”候选列表中，并补充持久化与候选测试。
 ## 0.52.1（调整竞争池删除按钮右对齐至启用开关左侧）
 
 - 竞争池卡片底栏布局优化：

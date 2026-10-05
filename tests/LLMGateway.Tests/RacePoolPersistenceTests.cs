@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
@@ -175,5 +175,53 @@ public sealed class RacePoolPersistenceTests : IDisposable
         SqliteConnection.ClearPool(connection);
         connection.Dispose();
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
+
+    [Fact]
+    public async Task Save_and_load_race_pool_with_codex_oauth_provider_member_succeeds()
+    {
+        await _repository.InitializeAsync();
+        var oauthProvider = new StoredProvider(
+            "provider-builtin-codex-oauth",
+            "GPT OAuth",
+            string.Empty,
+            string.Empty,
+            true,
+            0,
+            Kind: ProviderKind.CodexOAuth,
+            Protocol: UpstreamProtocol.Responses);
+        await _repository.UpsertProviderAsync(oauthProvider);
+        var oauthModel = new StoredProviderModel(
+            "m-gpt-oauth",
+            oauthProvider.Id,
+            "gpt-6.1-sol",
+            "GPT-6.1 Sol",
+            "{}",
+            true,
+            0);
+        await _repository.UpsertProviderModelAsync(oauthModel);
+
+        var pool = new StoredRacePool(
+            "oauth-pool",
+            "OAuth Race Pool",
+            true,
+            [new StoredRacePoolMember("member-oauth", "oauth-pool", oauthModel.Id, 0, true, RaceMemberStage.Competition)],
+            RaceFallbackMode.Serial,
+            true,
+            30,
+            30);
+        var exposed = new StoredExposedModel("exposed-oauth", "auto-fast-oauth", "Auto Fast OAuth", "Race", null, null, true, 0, pool.Id);
+
+        await _repository.SaveRacePoolAsync(pool, exposed);
+
+        var snapshot = await _repository.LoadAsync();
+        var savedPool = Assert.Single(snapshot.RacePools, p => p.Id == pool.Id);
+        Assert.True(savedPool.EnableInternalReuse);
+        var member = Assert.Single(savedPool.Members);
+        Assert.Equal(oauthModel.Id, member.ProviderModelId);
+        Assert.Equal(RaceMemberStage.Competition, member.Stage);
+
+        var savedExposed = Assert.Single(snapshot.ExposedModels, e => e.Id == exposed.Id);
+        Assert.Equal("auto-fast-oauth", savedExposed.PublicModelId);
     }
 }

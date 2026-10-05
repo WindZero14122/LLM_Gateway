@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Server;
 using Microsoft.UI.Xaml;
@@ -118,8 +118,16 @@ public sealed partial class MainPage
     {
         var providerNames = snapshot.Providers.ToDictionary(static provider => provider.Id, static provider => provider.Name, StringComparer.OrdinalIgnoreCase);
         var selectableModels = snapshot.ProviderModels
-            .Where(model => model.Enabled && !excludedIds.Contains(model.Id) && snapshot.Providers.Any(provider =>
-                string.Equals(provider.Id, model.ProviderId, StringComparison.OrdinalIgnoreCase) && provider.Enabled && !IsRetiredSenseNovaBuiltIn(provider)))
+            .Where(model =>
+            {
+                var provider = snapshot.Providers.FirstOrDefault(p => string.Equals(p.Id, model.ProviderId, StringComparison.OrdinalIgnoreCase));
+                return provider is not null && RacePoolUiRules.IsSelectableForRacePool(
+                    model.Enabled,
+                    model.Id,
+                    excludedIds,
+                    provider.Enabled,
+                    provider.Id);
+            })
             .OrderBy(model => providerNames.GetValueOrDefault(model.ProviderId, model.ProviderId), StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(static model => model.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ToArray();

@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 
 namespace LLMGateway.Tests;
 
@@ -24,5 +24,51 @@ public sealed class UIModelRulesTests
         Assert.True(RacePoolUiRules.HasUniqueMemberIds([new[] { "a" }, new[] { "b" }]));
         Assert.False(RacePoolUiRules.HasUniqueMemberIds([new[] { "a" }, new[] { "A" }]));
         Assert.False(RacePoolUiRules.HasUniqueMemberIds([new[] { "" }, Array.Empty<string>()]));
+    }
+
+    [Fact]
+    public void IsSelectableForRacePool_allows_enabled_oauth_model_and_filters_disabled_or_excluded()
+    {
+        var excluded = new HashSet<string>(["existing-member"], StringComparer.OrdinalIgnoreCase);
+
+        // Standard enabled model from enabled OAuth provider
+        Assert.True(RacePoolUiRules.IsSelectableForRacePool(
+            modelEnabled: true,
+            modelId: "gpt-model-1",
+            excludedMemberModelIds: excluded,
+            providerEnabled: true,
+            providerId: "provider-builtin-codex-oauth"));
+
+        // Already in pool
+        Assert.False(RacePoolUiRules.IsSelectableForRacePool(
+            modelEnabled: true,
+            modelId: "existing-member",
+            excludedMemberModelIds: excluded,
+            providerEnabled: true,
+            providerId: "provider-builtin-codex-oauth"));
+
+        // Disabled model
+        Assert.False(RacePoolUiRules.IsSelectableForRacePool(
+            modelEnabled: false,
+            modelId: "disabled-model",
+            excludedMemberModelIds: excluded,
+            providerEnabled: true,
+            providerId: "provider-builtin-codex-oauth"));
+
+        // Disabled provider
+        Assert.False(RacePoolUiRules.IsSelectableForRacePool(
+            modelEnabled: true,
+            modelId: "model-disabled-provider",
+            excludedMemberModelIds: excluded,
+            providerEnabled: false,
+            providerId: "provider-builtin-codex-oauth"));
+
+        // Retired SenseNova provider
+        Assert.False(RacePoolUiRules.IsSelectableForRacePool(
+            modelEnabled: true,
+            modelId: "sensenova-model",
+            excludedMemberModelIds: excluded,
+            providerEnabled: true,
+            providerId: "provider-builtin-sensenova"));
     }
 }

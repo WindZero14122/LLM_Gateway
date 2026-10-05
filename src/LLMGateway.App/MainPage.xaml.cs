@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
@@ -6560,7 +6560,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void UpdateRacePoolSetting(ToggleSwitch toggle, bool unknownCapabilities)
     {
-        if (toggle.Tag is not RacePoolCard card)
+        if (toggle.Tag is not RacePoolCard cardAtEvent)
         {
             return;
         }
@@ -6568,6 +6568,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var value = toggle.IsOn;
         DispatcherQueue.TryEnqueue(async () =>
         {
+            if (toggle.Tag is not RacePoolCard card || !ReferenceEquals(card, cardAtEvent))
+            {
+                return;
+            }
+
             var current = unknownCapabilities ? card.UnknownCapabilities : card.InternalReuse;
             if (current == value)
             {
@@ -6576,11 +6581,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             try
             {
+                var snapshot = await _repository.LoadAsync();
+                var currentPool = GetPool(snapshot, card.Source.RacePoolId) ?? card.Pool;
+                var currentExposed = snapshot.ExposedModels.FirstOrDefault(item => item.Id == card.Source.Id) ?? card.Source;
                 var updated = unknownCapabilities
-                    ? card.Pool with { AllowUnknownCapabilities = value }
-                    : card.Pool with { EnableInternalReuse = value };
-                await _repository.SaveRacePoolAsync(updated, card.Source);
-                await AfterRacePoolSaveAsync();
+                    ? currentPool with { AllowUnknownCapabilities = value }
+                    : currentPool with { EnableInternalReuse = value };
+                await _repository.SaveRacePoolAsync(updated, currentExposed);
+                card.ApplyPool(updated);
+                if (_snapshot is not null)
+                {
+                    _snapshot = _snapshot with
+                    {
+                        RacePools = _snapshot.RacePools.Select(pool => pool.Id == updated.Id ? updated : pool).ToArray()
+                    };
+                }
+                var gatewayReloadToken = RequestGatewayReload();
+                await RefreshVisionModelComboAsync();
+                await RefreshInspirationReviewModelComboAsync();
+                await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
             }
             catch (Exception exception)
             {
@@ -8887,20 +8906,48 @@ public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
         _pool = pool;
         _unknownCapabilities = pool.AllowUnknownCapabilities;
         _internalReuse = pool.EnableInternalReuse;
-        CompetitionMembers.Clear();
-        FallbackMembers.Clear();
-        foreach (var member in pool.Members
-                     .Select(static member => member with { IsEnabled = true })
-                     .OrderBy(static member => member.Stage)
-                     .ThenBy(static member => member.Priority))
-        {
-            var entry = new RaceMemberCard(this, member, _snapshot);
-            (member.Stage == RaceMemberStage.Fallback ? FallbackMembers : CompetitionMembers).Add(entry);
-        }
+        SyncMembers(CompetitionMembers, pool.Members.Where(m => m.Stage == RaceMemberStage.Competition).OrderBy(m => m.Priority));
+        SyncMembers(FallbackMembers, pool.Members.Where(m => m.Stage == RaceMemberStage.Fallback).OrderBy(m => m.Priority));
 
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Pool)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(UnknownCapabilities)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(InternalReuse)));
+    }
+
+    private void SyncMembers(ObservableCollection<RaceMemberCard> collection, IEnumerable<StoredRacePoolMember> updatedMembers)
+    {
+        var targetList = updatedMembers.Select(static m => m with { IsEnabled = true }).ToList();
+        var existingById = collection.ToDictionary(card => card.Source.Id, StringComparer.OrdinalIgnoreCase);
+
+        // Remove members that no longer exist
+        for (var i = collection.Count - 1; i >= 0; i--)
+        {
+            if (!targetList.Any(target => string.Equals(target.Id, collection[i].Source.Id, StringComparison.OrdinalIgnoreCase)))
+            {
+                collection.RemoveAt(i);
+            }
+        }
+
+        // Add or move members in-place to preserve container references and avoid drag flicker
+        for (var targetIndex = 0; targetIndex < targetList.Count; targetIndex++)
+        {
+            var target = targetList[targetIndex];
+            if (existingById.TryGetValue(target.Id, out var existingCard))
+            {
+                existingCard.UpdateSource(target);
+                var currentIndex = collection.IndexOf(existingCard);
+                if (currentIndex >= 0 && currentIndex != targetIndex)
+                {
+                    collection.Move(currentIndex, targetIndex);
+                }
+            }
+            else
+            {
+                var newCard = new RaceMemberCard(this, target, _snapshot);
+                collection.Insert(targetIndex, newCard);
+                existingById[target.Id] = newCard;
+            }
+        }
     }
 
     public void UpdateSortOrder(int sortOrder)
@@ -8928,10 +8975,12 @@ public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
 
 public sealed class RaceMemberCard
 {
+    private StoredRacePoolMember _source;
+
     public RaceMemberCard(RacePoolCard poolCard, StoredRacePoolMember source, StoredGatewaySnapshot? snapshot = null)
     {
         PoolCard = poolCard;
-        Source = source;
+        _source = source;
         if (snapshot is null)
         {
             Label = source.ProviderModelId;
@@ -8950,10 +8999,15 @@ public sealed class RaceMemberCard
     }
 
     public RacePoolCard PoolCard { get; }
-    public StoredRacePoolMember Source { get; }
+    public StoredRacePoolMember Source => _source;
     public string Label { get; }
     public string Detail { get; }
     public bool IsAvailable { get; }
+
+    public void UpdateSource(StoredRacePoolMember source)
+    {
+        _source = source;
+    }
 }
 
 public sealed class LocalApiKeyCard : System.ComponentModel.INotifyPropertyChanged
