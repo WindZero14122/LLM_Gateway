@@ -185,8 +185,10 @@ public sealed class CodexResponsesExecutorTests
             false);
 
         Assert.Equal(HttpStatusCode.Conflict, (HttpStatusCode)response.StatusCode);
+        Assert.Equal("text/plain", response.Content.Headers.ContentType?.MediaType);
         var body = await response.Content.ReadAsStringAsync();
-        Assert.Contains("openai_quota_reserve_blocked", body);
+        Assert.Contains("OpenAI account quota remaining is 2.5% in the current cycle (below 3% safety threshold)", body);
+        Assert.Contains("automatically blocked to prevent account exhaustion", body);
         Assert.Equal(0, tokens.AcquireCount);
     }
 

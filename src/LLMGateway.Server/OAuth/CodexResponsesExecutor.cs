@@ -86,13 +86,10 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
                 if (minRemaining.HasValue && minRemaining.Value < 3.0m)
                 {
-                    var errorPayload = System.Text.Json.JsonSerializer.Serialize(OpenAiApiErrorResponse.Create(
-                        $"OpenAI 账户当前周期剩余额度为 {minRemaining.Value:0.#}%（低于 3% 安全阈值）。为避免账户耗尽导致 Codex 发送键被禁用，已自动拦截上游请求。",
-                        "openai_quota_reserve_blocked",
-                        "quota"));
+                    var errorMessage = $"OpenAI account quota remaining is {minRemaining.Value:0.#}% in the current cycle (below 3% safety threshold). Upstream requests are automatically blocked to prevent account exhaustion from disabling the send button.";
                     var message = new HttpResponseMessage(HttpStatusCode.Conflict)
                     {
-                        Content = new StringContent(errorPayload, System.Text.Encoding.UTF8, "application/json")
+                        Content = new StringContent(errorMessage, System.Text.Encoding.UTF8, "text/plain")
                     };
                     return new UpstreamResponse(message);
                 }

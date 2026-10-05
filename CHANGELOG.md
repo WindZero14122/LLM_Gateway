@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.51.2（将 OpenAI 账户额度保护拦截报错改为自然语言英文纯文本）
+
+- 优化 OpenAI 账户额度保护拦截体验：
+  - 此前额度保护触发（剩余额度 < 3%）时返回 `application/json` 与 `OpenAiApiErrorResponse` 结构体，导致客户端无法提取自然语言、以系统级报错展示未转义的 JSON Unicode 乱码（`unexpected status 409 Conflict: {"Error":{"Message":"\u8D26\u6237..."}}`）；
+  - 现改为直接返回 `text/plain` 纯文本英文自然语言：`OpenAI account quota remaining is {X}% in the current cycle (below 3% safety threshold). Upstream requests are automatically blocked to prevent account exhaustion from disabling the send button.`；
+  - 消除冗余机器结构与转义字符，使客户端呈现清晰易读的人类语言错误提示，同时保留 HTTP 409 Conflict 阻断语义。
+- 无数据库迁移。更新 CodexResponsesExecutorTests 测试，全量相关测试通过。
+
 ## 0.51.1（修复侧边栏 Antigravity 额度卡片从无到有突然出现）
 
 - 修复侧边栏成本页额度卡片刷新顺序：此前每个供应商的"上次记录恢复"与"实时刷新"在同一个串行循环里交替执行，排序在前的 OpenAI 实时网络请求会阻塞排在后面的 Antigravity 恢复上次快照，导致 Antigravity 卡片先以"尚未获取额度"占位、随后从无到有突然出现。

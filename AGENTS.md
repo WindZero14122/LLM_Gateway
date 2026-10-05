@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.51.2 实现记录（2026-10-05）
+
+- 优化第一方统一执行入口 `CodexResponsesExecutor` 额度保护拦截响应：
+  - 触发额度保护拦截（剩余额度 < 3%）时，响应体由原来的 `OpenAiApiErrorResponse` JSON 调整为 `text/plain` 纯文本英文自然语言：`OpenAI account quota remaining is {X}% in the current cycle (below 3% safety threshold). Upstream requests are automatically blocked to prevent account exhaustion from disabling the send button.`；
+  - 解决客户端在收到 HTTP 409 报错时因嵌套 JSON 和 Unicode 转义显示为 `\uXXXX` 乱码机器结构的问题，使报错直接呈现为清晰的自然语言；保留 HTTP 409 Conflict 错误阻断语义。
+- 无数据库迁移。更新 CodexResponsesExecutorTests 边界回归测试，全量测试通过。
+
 ## v0.51.1 实现记录（2026-10-05）
 
 - 修复侧边栏成本页额度卡片刷新顺序导致的"从无到有突然出现"：原先每个供应商的"上次记录恢复"与"实时刷新"在同一串行循环内交替执行，排序在前的 OpenAI 实时网络请求会阻塞 Antigravity 的上次快照读取（供应商按 SortOrder 排序：OpenAI 0、Antigravity 10）。

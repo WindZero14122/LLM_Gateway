@@ -2,9 +2,15 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.51.1**（版本源：Directory.Build.props）
+当前源码版本：**v0.51.2**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.51.1 修复侧边栏额度卡片刷新顺序）
+## 当前交付状态（v0.51.2 将 OpenAI 账户额度保护拦截报错改为自然语言英文纯文本）
+
+- 问题：额度保护触发（有效周期剩余额度 < 3%）时原先返回 `application/json` 且包裹在 `OpenAiApiErrorResponse` 中，导致客户端（Codex 桌面端）在 HTTP 409 时将整个 Body 格式化为 `unexpected status 409 Conflict: {"Error":{"Message":"\u8D26\u6237..."}}`，呈现未转义的 Unicode 乱码与生硬机器结构。
+- 修复：`CodexResponsesExecutor` 拦截时直接返回 `text/plain; charset=utf-8` 纯文本英文自然语言消息：`OpenAI account quota remaining is {X}% in the current cycle (below 3% safety threshold). Upstream requests are automatically blocked to prevent account exhaustion from disabling the send button.`，使客户端直接展示人类可读的自然语言报错，并保留 HTTP 409 阻断语义。
+- 验证状态：`CodexResponsesExecutorTests` 定向测试（7/7）与 Responses 相关测试（225/225）全部通过。无数据库迁移。
+
+## 历史交付状态（v0.51.1 修复侧边栏额度卡片刷新顺序）
 
 - 问题：侧边栏成本页中，每个供应商的"上次记录恢复"与"实时刷新"原先在同一个串行循环中交替执行。供应商按 SortOrder 排序，OpenAI（SortOrder 0）在 Antigravity（SortOrder 10）之前，因此 OpenAI 的实时网络读取会阻塞 Antigravity 恢复上次快照；Antigravity 卡片先以"尚未获取额度"占位，等 OpenAI 刷新完成后才从无到有突然出现。
 - 修复：`SidebarCostPage.RefreshQuotasAsync` 现在先在独立循环中为所有供应商读取并应用上次快照，之后才清空并重新发布卡片，最后逐个执行实时刷新。两张卡片都会先显示上次数据，与 OpenAI 额度卡片机制一致。
