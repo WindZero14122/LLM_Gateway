@@ -27,7 +27,7 @@ $artifactsPrefix = $artifactsRoot + '\'
 if ([string]::IsNullOrWhiteSpace($Output)) {
     $Output = Join-Path $artifactsRoot "LLMGateway-Setup-$version.exe"
 }
-$resolvedOutput = if ([System.IO.Path]::IsPathFullyQualified($Output)) {
+$resolvedOutput = if ([System.IO.Path]::IsPathRooted($Output) -and [System.IO.Path]::GetPathRoot($Output) -match "^[a-zA-Z]:\\") {
     [System.IO.Path]::GetFullPath($Output)
 } else {
     [System.IO.Path]::GetFullPath((Join-Path $repo $Output))
