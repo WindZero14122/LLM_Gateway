@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.49.10（修复 Codex 调用 Gemini 请求被误记为失败）
+
+- 修复在 Codex 中调用 Gemini/Antigravity 模型在完成输出后因连接断开或尾部异常被网关误记为失败请求（499/502）：在 Antigravity Responses 流式转发链路中引入下游交付追踪器（ObservedResponsesWriteStream + ResponsesDeliveryTracker），只有在成功将完整 esponse.completed 事件写入客户端后才确认成功。
+- 遵循终态判定优先级：在已成功交付完整完成事件后，后续的连接关闭、网络断开或取消异常不再将请求覆盖为失败，正确记录为 Succeeded 并保留 tokens 与用量；完成事件交付前发生的客户端取消记为 Cancelled (499)，传输异常记为 Failed (502)。
+- 引入请求级执行捕获容器 AntigravityExecutionCapture：在流式过程中实时捕获账号 scope 和 usage tokens，并在协议异常时标记 ProtocolFailed，防止异常路径丢失已解析用量或账号信息。
+- 修复 Antigravity Responses 路径响应格式标记：将原来固定的 ResponseStreaming = false 改为按实际流式状态传递，确保流式压缩及后续回放存储正确识别。
+- 无数据库迁移。新增 ObservedResponsesWriteStreamTests（4/4）与 AntigravityResponsesUsageAccountingTests（5/5），覆盖正常完成、完成后取消、完成后断开、完成前取消及完成前断开场景。
+- 安装器产物：rtifacts/LLMGateway-Setup-0.49.10.exe（81,752,033 字节，FileVersion 0.49.10.0，SHA-256 D7C7F63AC7DFDFB84F5AE03E1CA3F0BCECA30795D4244F229B8B469E403B64AA）；仅编译、未运行或安装。
 ## 0.49.9（第一方自洽工具回合回放修复）
 
 - 修复网关重启、回放缓存淘汰或单轮过大导致历史快照不可用后，Codex 第一方模型继续工具回合仍返回 `409 native_tool_context_unavailable`：在目标为第一方 OAuth 路由且当前请求自身包含完整成对关系（reasoning、工具调用、对应工具结果同在一个 `input`）时，允许原样恢复客户端回放的原生 reasoning。

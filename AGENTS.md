@@ -1,5 +1,13 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.49.10 实现记录（2026-10-05）
+
+- 修复在 Codex 中调用 Gemini/Antigravity 模型在完成输出后因连接断开或尾部异常被网关误记为失败请求（499/502）：在 Antigravity Responses 流式转发链路中引入下游交付追踪器（ObservedResponsesWriteStream + ResponsesDeliveryTracker），只有在成功将完整 esponse.completed 事件写入客户端后才确认成功。
+- 遵循终态判定优先级：在已成功交付完整完成事件后，后续的连接关闭、网络断开或取消异常不再将请求覆盖为失败，正确记录为 Succeeded 并保留 tokens 与用量；完成事件交付前发生的客户端取消记为 Cancelled (499)，传输异常记为 Failed (502)。
+- 引入请求级执行捕获容器 AntigravityExecutionCapture：在流式过程中实时捕获账号 scope 和 usage tokens，并在协议异常时标记 ProtocolFailed，防止异常路径丢失已解析用量或账号信息。
+- 修复 Antigravity Responses 路径响应格式标记：将原来固定的 ResponseStreaming = false 改为按实际流式状态传递，确保流式压缩及后续回放存储正确识别。
+- 无数据库迁移。新增 ObservedResponsesWriteStreamTests（4/4）与 AntigravityResponsesUsageAccountingTests（5/5）。
+
 ## v0.49.9 实现记录（2026-10-05）
 
 - 修复第一方工具回合在网关重启/回放缓存淘汰后仍返回 `409 native_tool_context_unavailable`：目标为 CodexOAuth 第一方路由且当前请求内理由、调用与结果成对完整时，恢复客户端原生 reasoning 回放；其他路由拥有该 `call_id` 时继续 fail-closed。

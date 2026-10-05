@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
@@ -21,7 +21,8 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
         string downstreamModelId,
         string upstreamModelId,
         bool streaming,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        AntigravityExecutionCapture? executionCapture = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId, out var toolNames);
@@ -35,7 +36,7 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
                 upstreamModelId,
                 streaming: true,
                 cancellationToken,
-                streamBridge).ConfigureAwait(false);
+                streamBridge, executionCapture: executionCapture).ConfigureAwait(false);
             return new ResponsesChatCompletionsResult(
                 streamed.StatusCode,
                 streamed.IsSuccessStatusCode,

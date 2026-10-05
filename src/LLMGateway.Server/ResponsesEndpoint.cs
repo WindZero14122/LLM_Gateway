@@ -1,4 +1,4 @@
-using System.Net.Http.Headers;
+﻿using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text;
@@ -99,6 +99,7 @@ public static class ResponsesEndpoint
         ProviderModel? selectedProviderModel = null;
         // 透传的同时镜像响应文本用于提取 usage（上限内）；失败不影响转发。
         var usageCapture = new UsageCapture();
+        AntigravityExecutionCapture? antigravityExecutionCapture = null;
 
         try
         {
@@ -302,6 +303,17 @@ public static class ResponsesEndpoint
         }
 
         var upstreamJson = ReplaceModelId(preparedJson, upstreamModelId);
+        
+        if (provider.Kind == ProviderKind.AntigravityOAuth)
+        {
+            antigravityExecutionCapture = new AntigravityExecutionCapture();
+            if (requestWasStreaming)
+            {
+                usageCapture.Delivery = new ResponsesDeliveryTracker(streaming: true);
+                context.Response.Body = new ObservedResponsesWriteStream(context.Response.Body, usageCapture.Delivery);
+            }
+        }
+
         MemoryStream? compactionBuffer = null;
         Stream? originalResponseBody = null;
         var compactionUpstreamStreaming = requestWasStreaming;
@@ -357,11 +369,11 @@ public static class ResponsesEndpoint
                     modelId,
                     providerModel.ModelId,
                     compactionUpstreamStreaming,
-                    upstreamCancellationToken).ConfigureAwait(false);
+                    upstreamCancellationToken, antigravityExecutionCapture).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.OAuthAccountScopeKey = adapted.OAuthAccountScopeKey;
                 usageCapture.ResponsePayload = adapted.Body;
-                usageCapture.ResponseStreaming = false;
+                usageCapture.ResponseStreaming = compactionUpstreamStreaming;
             }
             else if (upstreamProtocol == UpstreamProtocol.AnthropicMessages)
             {
@@ -588,6 +600,19 @@ public static class ResponsesEndpoint
         }
         finally
         {
+            if (antigravityExecutionCapture is not null)
+            {
+                if (usageCapture.Tokens == UsageTokens.Unknown && antigravityExecutionCapture.Tokens != UsageTokens.Unknown)
+                {
+                    usageCapture.Tokens = antigravityExecutionCapture.Tokens;
+                }
+                usageCapture.OAuthAccountScopeKey ??= antigravityExecutionCapture.OAuthAccountScopeKey;
+                if (antigravityExecutionCapture.ProtocolFailed)
+                {
+                    usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+                }
+            }
+
             var statusCode = upstreamResponseTooLarge
                 ? StatusCodes.Status502BadGateway
                 : usageCapture.Delivery is { } delivery

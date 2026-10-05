@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -66,7 +66,8 @@ public sealed class AntigravityChatCompletionsAdapter(
         bool streaming,
         CancellationToken cancellationToken = default,
         IAntigravityChatStreamBridge? streamBridge = null,
-        bool allowTransient429Retry = true)
+        bool allowTransient429Retry = true,
+        AntigravityExecutionCapture? executionCapture = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(provider);
@@ -100,6 +101,10 @@ public sealed class AntigravityChatCompletionsAdapter(
         }
 
         var accountScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(lease.AccountSubjectId);
+        if (executionCapture is not null)
+        {
+            executionCapture.OAuthAccountScopeKey = accountScopeKey;
+        }
         // Claude-backed Antigravity models use the SSE endpoint even when the
         // downstream caller asks for a non-streaming Chat/Responses result.
         var claudeModel = upstreamModelId.Contains("claude", StringComparison.OrdinalIgnoreCase);
@@ -179,7 +184,7 @@ public sealed class AntigravityChatCompletionsAdapter(
             var response = sendResult.Response;
             var result = streaming
                 ? await ForwardStreamingAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
-                    cancellationToken, streamBridge).ConfigureAwait(false)
+                    cancellationToken, streamBridge, executionCapture).ConfigureAwait(false)
                 : claudeModel
                     ? await ForwardClaudeNonStreamingAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
                         cancellationToken).ConfigureAwait(false)
@@ -403,7 +408,8 @@ public sealed class AntigravityChatCompletionsAdapter(
         string model,
         string? accountScopeKey,
         CancellationToken cancellationToken,
-        IAntigravityChatStreamBridge? streamBridge)
+        IAntigravityChatStreamBridge? streamBridge,
+        AntigravityExecutionCapture? executionCapture = null)
     {
         context.Response.StatusCode = (int)response.StatusCode;
         if (streamBridge is null)
@@ -437,6 +443,11 @@ public sealed class AntigravityChatCompletionsAdapter(
             }
             catch (AntigravityProtocolException exception)
             {
+                if (executionCapture is not null)
+                {
+                    executionCapture.ProtocolFailed = true;
+                }
+
                 if (streamBridge is not null)
                 {
                     await streamBridge.ReportErrorAsync(exception, cancellationToken).ConfigureAwait(false);
@@ -480,6 +491,7 @@ public sealed class AntigravityChatCompletionsAdapter(
             if (chunkTokens.TotalTokens is not null || chunkTokens.InputTokens is not null || chunkTokens.OutputTokens is not null)
             {
                 tokens = chunkTokens;
+                executionCapture?.UpdateTokens(chunkTokens);
             }
             if (streamBridge is null)
             {

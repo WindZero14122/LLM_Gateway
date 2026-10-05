@@ -2,9 +2,17 @@
 
 更新时间：2026-10-05
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.49.9**（版本源：Directory.Build.props）
+当前源码版本：**v0.49.10**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.49.9 第一方自洽工具回合回放修复）
+## 当前交付状态（v0.49.10 修复 Codex 调用 Gemini 请求被误记为失败）
+
+- 根因：Codex 经 Responses 访问 Antigravity/Gemini 流式模型时，未接入 ResponsesDeliveryTracker 监听真实下游写入。当上游输出完成事件后，Codex 主动关闭连接或尾部断开触发异常，finally 块会将请求误归结为 499 取消或 502 失败，且异常退出时可能丢失 tokens。
+- 修复：在 Antigravity Direct 流式路径装配 ObservedResponsesWriteStream，复用 ResponsesDeliveryTracker 追踪下游写入；结合 AntigravityExecutionCapture 实时记录 tokens 与账号 scope。严格按照完成状态优先级结算：成功交付完成事件后，尾部取消与断开不再改写 Succeeded 状态；完成前取消记 499，传输断开记 502。
+- 格式对齐：纠正 Antigravity Responses 路径硬编码 ResponseStreaming = false 问题，按实际流式状态标记。无数据库迁移。
+- 验证状态：定向 9/9（4+5），全量 1130/1131（唯一已知沙箱 HttpListener 句柄限制失败），Release 构建 0 错误（11 既有告警），版本校验通过。
+- 安装器产物：rtifacts/LLMGateway-Setup-0.49.10.exe（81,752,033 字节，FileVersion 0.49.10.0，SHA-256 D7C7F63AC7DFDFB84F5AE03E1CA3F0BCECA30795D4244F229B8B469E403B64AA）；仅编译、未运行或安装。
+
+## 历史交付状态（v0.49.9 第一方自洽工具回合回放修复）
 
 - 根因：v0.49.8 的 fallback 仍要求进程内历史快照存在并证明 `call_id` 属于当前路由；网关重启、缓存淘汰、单轮 >8 MiB 未入库后，客户端虽完整回放 `reasoning + function_call/custom_tool_call + 对应结果`，仍会返回 `409 native_tool_context_unavailable`。
 - 修复：先保留 route-key 与分区证明；证明不可用时，仅当目标是 CodexOAuth 第一方路由且当前请求自身包含同一 `call_id` 的完整成对工具回合，才恢复客户端原样回放的原生 reasoning。若同一认证分区的任何已存储路由拥有该 `call_id`，继续 fail-closed；第三方路由继续剥离 reasoning。
