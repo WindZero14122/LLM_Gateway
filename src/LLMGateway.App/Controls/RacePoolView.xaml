@@ -91,15 +91,15 @@
                                                     Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                                 <Grid x:Name="MemberRowGrid" ColumnSpacing="6" RowSpacing="4">
                                                     <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
                                                     <Grid.RowDefinitions>
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
-                                                    <Button x:Name="MemberDragHandle" Grid.RowSpan="2" Grid.Column="0" Content="&#xE76F;"
+                                                    <Button x:Name="MemberDragHandle" Grid.RowSpan="2" Grid.Column="1" Content="&#xE76F;"
                                                             FontFamily="Segoe MDL2 Assets" Padding="6"
                                                             VerticalAlignment="Center" AutomationProperties.Name="拖动排序"
                                                             ToolTipService.ToolTip="拖动排序"
@@ -107,7 +107,7 @@
                                                             Unloaded="DragHandle_Unloaded"
                                                             DragStarting="MemberHandle_DragStarting"
                                                             DropCompleted="DragHandle_DropCompleted" />
-                                                    <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="1" Spacing="2" VerticalAlignment="Center" MinWidth="0">
+                                                    <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="0" Spacing="2" VerticalAlignment="Center" MinWidth="0">
                                                         <TextBlock Text="{x:Bind Label}" Style="{ThemeResource BodyTextBlockStyle}"
                                                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
                                                         <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}"
@@ -156,15 +156,15 @@
                                                     Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                                 <Grid x:Name="MemberRowGrid" ColumnSpacing="6" RowSpacing="4">
                                                     <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
                                                     <Grid.RowDefinitions>
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
-                                                    <Button x:Name="MemberDragHandle" Grid.RowSpan="2" Grid.Column="0" Content="&#xE76F;"
+                                                    <Button x:Name="MemberDragHandle" Grid.RowSpan="2" Grid.Column="1" Content="&#xE76F;"
                                                             FontFamily="Segoe MDL2 Assets" Padding="6"
                                                             VerticalAlignment="Center" AutomationProperties.Name="拖动排序"
                                                             ToolTipService.ToolTip="拖动排序"
@@ -172,7 +172,7 @@
                                                             Unloaded="DragHandle_Unloaded"
                                                             DragStarting="MemberHandle_DragStarting"
                                                             DropCompleted="DragHandle_DropCompleted" />
-                                                    <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="1" Spacing="2" VerticalAlignment="Center" MinWidth="0">
+                                                    <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="0" Spacing="2" VerticalAlignment="Center" MinWidth="0">
                                                         <TextBlock Text="{x:Bind Label}" Style="{ThemeResource BodyTextBlockStyle}"
                                                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
                                                         <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}"
@@ -191,9 +191,16 @@
                                 </ListView>
                             </StackPanel>
 
-                            <StackPanel x:Name="FooterPanel" Orientation="Horizontal" Spacing="10"
-                                        HorizontalAlignment="Stretch">
-                                <StackPanel x:Name="SettingsPanel" Orientation="Horizontal" Spacing="18">
+                            <Grid x:Name="FooterPanel" ColumnSpacing="10" HorizontalAlignment="Stretch">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <StackPanel x:Name="SettingsPanel" Orientation="Horizontal" Spacing="18" Grid.Column="0">
                                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                         <TextBlock Text="未知能力" VerticalAlignment="Center" />
                                         <ToggleSwitch Tag="{x:Bind}" IsOn="{x:Bind UnknownCapabilities, Mode=OneWay}"
@@ -209,7 +216,8 @@
                                                       ToolTipService.ToolTip="允许网关内部功能复用此竞争池" />
                                     </StackPanel>
                                 </StackPanel>
-                                <StackPanel x:Name="PoolActionsPanel" Orientation="Horizontal" Spacing="14">
+                                <StackPanel x:Name="PoolActionsPanel" Orientation="Horizontal" Spacing="14"
+                                            Grid.Column="1" HorizontalAlignment="Right">
                                     <Button Tag="{x:Bind}" Content="删除" Click="DeletePool_Click" Padding="8,6"
                                             VerticalAlignment="Center" AutomationProperties.Name="删除竞争池"
                                             ToolTipService.ToolTip="删除竞争池" />
@@ -222,7 +230,7 @@
                                                       ToolTipService.ToolTip="启用或停用此竞争池" />
                                     </StackPanel>
                                 </StackPanel>
-                            </StackPanel>
+                            </Grid>
                         </StackPanel>
                     </Border>
                 </DataTemplate>

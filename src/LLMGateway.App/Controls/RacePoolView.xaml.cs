@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using LLMGateway.Core;
+using LLMGateway.Infrastructure.Persistence;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -24,7 +25,6 @@ public sealed partial class RacePoolView : UserControl
     private DragSession? _dragSession;
     private UIElement? _dropCompletedHandle;
     private string? _dropCompletedToken;
-    private bool _reorderPending;
 
     private static readonly string? DiagnosticsPath = Environment.GetEnvironmentVariable("RACE_POOL_DRAG_DIAGNOSTICS");
 
@@ -80,15 +80,11 @@ public sealed partial class RacePoolView : UserControl
             return;
         }
 
-        var footer = width >= 720 ? Orientation.Horizontal : Orientation.Vertical;
-        var settings = width >= 480 ? Orientation.Horizontal : Orientation.Vertical;
         foreach (var item in Items)
         {
             if (PoolList.ContainerFromItem(item) is DependencyObject container)
             {
-                SetNamedOrientation(container, "FooterPanel", footer);
-                SetNamedOrientation(container, "SettingsPanel", settings);
-                SetNamedOrientation(container, "PoolActionsPanel", Orientation.Horizontal);
+                ApplyFooterLayout(container, width);
                 ApplyMemberLayout(container, width);
             }
         }
@@ -139,42 +135,78 @@ public sealed partial class RacePoolView : UserControl
 
     private void ApplyContainerLayout(DependencyObject container, double width)
     {
-        var footer = width >= 720 ? Orientation.Horizontal : Orientation.Vertical;
-        var settings = width >= 480 ? Orientation.Horizontal : Orientation.Vertical;
-        SetNamedOrientation(container, "FooterPanel", footer);
-        SetNamedOrientation(container, "SettingsPanel", settings);
-        SetNamedOrientation(container, "PoolActionsPanel", Orientation.Horizontal);
+        ApplyFooterLayout(container, width);
+    }
+
+    private static void ApplyFooterLayout(DependencyObject root, double width)
+    {
+        var footer = FindNamedGrid(root, "FooterPanel");
+        var actions = FindNamedStackPanel(root, "PoolActionsPanel");
+        var settings = FindNamedStackPanel(root, "SettingsPanel");
+        if (footer is null || actions is null || settings is null)
+        {
+            return;
+        }
+
+        SetNamedOrientation(settings, "SettingsPanel", width >= 480 ? Orientation.Horizontal : Orientation.Vertical);
+        if (width >= 720)
+        {
+            Grid.SetRow(actions, 0);
+            Grid.SetColumn(actions, 1);
+            Grid.SetColumnSpan(actions, 1);
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+        else
+        {
+            Grid.SetRow(actions, 1);
+            Grid.SetColumn(actions, 0);
+            Grid.SetColumnSpan(actions, 2);
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+        }
     }
 
     private static void ApplyMemberLayout(DependencyObject root, double width)
     {
         var grid = FindNamedGrid(root, "MemberRowGrid");
         var text = FindNamedStackPanel(root, "MemberTextPanel");
+        var handle = FindNamedButton(root, "MemberDragHandle");
         var remove = FindNamedButton(root, "MemberRemoveButton");
-        if (grid is null || text is null || remove is null)
+        if (grid is null || text is null || handle is null || remove is null)
             return;
 
         var narrow = width < 360;
         if (narrow)
         {
             Grid.SetRow(text, 0);
-            Grid.SetColumn(text, 1);
-            Grid.SetColumnSpan(text, 2);
+            Grid.SetRowSpan(text, 1);
+            Grid.SetColumn(text, 0);
+            Grid.SetColumnSpan(text, 3);
+            Grid.SetRow(handle, 1);
+            Grid.SetRowSpan(handle, 1);
+            Grid.SetColumn(handle, 1);
+            Grid.SetColumnSpan(handle, 1);
             Grid.SetRow(remove, 1);
-            Grid.SetColumn(remove, 1);
-            Grid.SetColumnSpan(remove, 2);
-            remove.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetRowSpan(remove, 1);
+            Grid.SetColumn(remove, 2);
+            Grid.SetColumnSpan(remove, 1);
+            handle.HorizontalAlignment = HorizontalAlignment.Center;
+            remove.HorizontalAlignment = HorizontalAlignment.Center;
         }
         else
         {
             Grid.SetRow(text, 0);
             Grid.SetRowSpan(text, 2);
-            Grid.SetColumn(text, 1);
+            Grid.SetColumn(text, 0);
             Grid.SetColumnSpan(text, 1);
+            Grid.SetRow(handle, 0);
+            Grid.SetRowSpan(handle, 2);
+            Grid.SetColumn(handle, 1);
+            Grid.SetColumnSpan(handle, 1);
             Grid.SetRow(remove, 0);
             Grid.SetRowSpan(remove, 2);
             Grid.SetColumn(remove, 2);
             Grid.SetColumnSpan(remove, 1);
+            handle.HorizontalAlignment = HorizontalAlignment.Center;
             remove.HorizontalAlignment = HorizontalAlignment.Center;
         }
     }
@@ -265,8 +297,14 @@ public sealed partial class RacePoolView : UserControl
             return;
         }
 
+        if (!_sessionState.TryBeginPress(out var token) || token is null)
+        {
+            WriteDiagnostic($"press-rejected-active kind={kind} phase={_sessionState.Phase}");
+            e.Handled = true;
+            return;
+        }
+
         ClearPresses();
-        var token = _sessionState.BeginPress();
         var sourceElement = FindCardElement(handle) ?? element;
         var anchor = e.GetCurrentPoint(sourceElement).Position;
         _presses[handle] = new PressState(e.Pointer, anchor, item!, kind, sourceElement, token);
@@ -309,20 +347,17 @@ public sealed partial class RacePoolView : UserControl
             handle.ReleasePointerCapture(press.Pointer);
             WriteDiagnostic($"starting kind={kind} token={press.Token}");
             var operation = await handle.StartDragAsync(e.GetCurrentPoint(press.SourceElement));
-            if (operation == DataPackageOperation.None)
-            {
-                WriteDiagnostic($"start-returned-none kind={kind} token={press.Token}");
-                if (_sessionState.IsCurrent(press.Token))
-                {
-                    ClearDragState(press.Token);
-                }
-            }
+            WriteDiagnostic($"drag-operation-completed kind={kind} token={press.Token} result={operation}");
         }
         catch (Exception exception)
         {
             System.Diagnostics.Debug.WriteLine($"竞争池拖拽启动失败: {exception.Message}");
             WriteDiagnostic($"start-failed kind={kind} token={press.Token} error={exception.GetType().Name}:{exception.Message}");
-            ClearDragState(press.Token);
+        }
+        finally
+        {
+            _sessionState.CompleteNativeOperation(press.Token);
+            TryFinalizeDragSession(press.Token);
         }
     }
 
@@ -345,19 +380,15 @@ public sealed partial class RacePoolView : UserControl
     {
         WriteDiagnostic($"drop-completed status={args.DropResult}");
         if (!ReferenceEquals(sender, _dropCompletedHandle) ||
-            !string.Equals(_dropCompletedToken, _dragSession?.Token, StringComparison.Ordinal))
+            string.IsNullOrWhiteSpace(_dropCompletedToken) ||
+            !_sessionState.IsCurrent(_dropCompletedToken))
         {
             WriteDiagnostic("drop-completed-stale");
             return;
         }
 
-        if (_reorderPending)
-        {
-            WriteDiagnostic("drop-completed-deferred-for-save");
-            return;
-        }
-
-        ClearDragState(_dropCompletedToken);
+        _sessionState.CompleteNativeOperation(_dropCompletedToken);
+        TryFinalizeDragSession(_dropCompletedToken);
     }
 
     private void EndPress(object sender, Pointer pointer)
@@ -500,15 +531,15 @@ public sealed partial class RacePoolView : UserControl
 
     private async void PoolList_Drop(object sender, DragEventArgs e)
     {
-        if (_reorderPending ||
-            _dragSession is not { Kind: DragItemKind.Pool } session ||
-            !IsCurrentLocalDrag(e, DragItemKind.Pool))
+        if (_dragSession is not { Kind: DragItemKind.Pool } session ||
+            !IsCurrentLocalDrag(e, DragItemKind.Pool) ||
+            !_sessionState.TryBeginDrop(session.Token))
         {
             return;
         }
 
-        _reorderPending = true;
         var deferral = e.GetDeferral();
+        RacePoolReorderResult? result = null;
         try
         {
             if (!await IsCurrentLocalDragAsync(e, DragItemKind.Pool, session) ||
@@ -536,31 +567,31 @@ public sealed partial class RacePoolView : UserControl
             }
 
             e.AcceptedOperation = DataPackageOperation.Move;
-            await RequestReorderAsync(new RacePoolReorderRequestedEventArgs(
-                RacePoolReorderKind.Pool, session.SourcePoolId, null, null, null, null, index),
-                () => MovePool(session.Pool!, index));
+            result = await RequestReorderAsync(new RacePoolReorderRequestedEventArgs(
+                RacePoolReorderKind.Pool, session.SourcePoolId, null, null, null, null, index));
         }
         finally
         {
-            _reorderPending = false;
-            ClearDragState(session.Token);
             deferral.Complete();
+            session.ReorderResult = result;
+            _sessionState.CompleteDrop(session.Token);
+            TryFinalizeDragSession(session.Token);
         }
     }
 
     private async void MemberList_Drop(object sender, DragEventArgs e)
     {
-        if (_reorderPending ||
-            sender is not ListView { Tag: RacePoolCard targetPool } targetList ||
+        if (sender is not ListView { Tag: RacePoolCard targetPool } targetList ||
             _dragSession is not { Kind: DragItemKind.Member, Member: { } member } session ||
             !IsCurrentLocalDrag(e, DragItemKind.Member) ||
-            session.SourcePoolId != targetPool.Pool.Id)
+            session.SourcePoolId != targetPool.Pool.Id ||
+            !_sessionState.TryBeginDrop(session.Token))
         {
             return;
         }
 
-        _reorderPending = true;
         var deferral = e.GetDeferral();
+        RacePoolReorderResult? result = null;
         try
         {
             if (!await IsCurrentLocalDragAsync(e, DragItemKind.Member, session) ||
@@ -604,39 +635,31 @@ public sealed partial class RacePoolView : UserControl
             }
 
             e.AcceptedOperation = DataPackageOperation.Move;
-            await RequestReorderAsync(new RacePoolReorderRequestedEventArgs(
+            result = await RequestReorderAsync(new RacePoolReorderRequestedEventArgs(
                 RacePoolReorderKind.Member, session.SourcePoolId, member.Source.Id,
-                session.SourceGroup, targetPool.Pool.Id, targetGroup, index),
-                () => MoveMember(member, collection, index));
-            // MainPage applies the authoritative snapshot after a successful
-            // save. Do not move the stale member reference a second time.
+                session.SourceGroup, targetPool.Pool.Id, targetGroup, index));
         }
         finally
         {
-            _reorderPending = false;
-            ClearDragState(session.Token);
             deferral.Complete();
+            session.ReorderResult = result;
+            _sessionState.CompleteDrop(session.Token);
+            TryFinalizeDragSession(session.Token);
         }
     }
 
-    private async Task<bool> RequestReorderAsync(RacePoolReorderRequestedEventArgs args, Action applyMove)
+    private async Task<RacePoolReorderResult?> RequestReorderAsync(RacePoolReorderRequestedEventArgs args)
     {
         var handler = ReorderRequested;
         if (handler is null)
         {
-            return false;
+            return null;
         }
 
-        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = new TaskCompletionSource<RacePoolReorderResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
         args.SetCompletion(completion);
         handler(this, args);
-        if (!await completion.Task)
-        {
-            return false;
-        }
-
-        applyMove();
-        return true;
+        return await completion.Task;
     }
 
     private static async Task<bool> IsCurrentLocalDragAsync(DragEventArgs e, DragItemKind kind, DragSession session)
@@ -814,19 +837,26 @@ public sealed partial class RacePoolView : UserControl
         }
 
         handle.ReleasePointerCapture(press.Pointer);
-        if (_sessionState.Phase != RacePoolDragSessionPhase.Starting)
+        if (_sessionState.Phase == RacePoolDragSessionPhase.Pressed)
         {
             _sessionState.End(press.Token);
         }
     }
 
     private void ClearDragState()
-        => ClearDragState(_dragSession?.Token);
+        => ClearDragState(_dragSession?.Token ?? _sessionState.CurrentToken);
 
     private void ClearDragState(string? token)
     {
         if (string.IsNullOrWhiteSpace(token))
         {
+            if (_sessionState.CurrentToken is { } currentToken)
+            {
+                _dragSession = null;
+                _dropCompletedHandle = null;
+                _dropCompletedToken = null;
+                _sessionState.End(currentToken);
+            }
             ClearPresses();
             return;
         }
@@ -841,6 +871,46 @@ public sealed partial class RacePoolView : UserControl
         _dropCompletedToken = null;
         ClearPresses();
         _sessionState.End(token);
+    }
+
+    private void TryFinalizeDragSession(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token) ||
+            !_sessionState.CanFinalize(token) ||
+            _dragSession is not { } session ||
+            !string.Equals(session.Token, token, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (!_sessionState.TryFinalize(token))
+        {
+            return;
+        }
+
+        _dragSession = null;
+        _dropCompletedHandle = null;
+        _dropCompletedToken = null;
+        ClearPresses();
+
+        if (session.ReorderResult is { Saved: true } result)
+        {
+            ApplyReorderResult(session, result);
+        }
+    }
+
+    private void ApplyReorderResult(DragSession session, RacePoolReorderResult result)
+    {
+        if (session.Kind == DragItemKind.Pool && session.Pool is { } pool)
+        {
+            MovePool(pool, result.TargetIndex);
+            return;
+        }
+
+        if (session.Member is { } member && result.UpdatedPool is { } updatedPool)
+        {
+            member.PoolCard.ApplyPool(updatedPool);
+        }
     }
 
     private static string DescribeDataType(UIElement handle)
@@ -864,6 +934,8 @@ public sealed partial class RacePoolView : UserControl
         FrameworkElement SourceElement,
         string Token)
     {
+        public RacePoolReorderResult? ReorderResult { get; set; }
+
         public static DragSession From(object item, DragItemKind kind, Windows.Foundation.Point anchor, FrameworkElement sourceElement, string token)
             => item switch
             {
@@ -893,6 +965,8 @@ public enum RacePoolMemberGroup { Competition, Fallback }
 public enum RacePoolSetting { UnknownCapabilities, InternalReuse }
 public enum RacePoolReorderKind { Pool, Member }
 
+public sealed record RacePoolReorderResult(bool Saved, int TargetIndex, StoredRacePool? UpdatedPool);
+
 public sealed record RacePoolEditRequestedEventArgs(string ExposedModelId);
 public sealed record RacePoolAddMembersRequestedEventArgs(string PoolId, string ExposedModelId, RacePoolMemberGroup Group);
 public sealed record RacePoolRemoveMemberRequestedEventArgs(string PoolId, string ExposedModelId, string MemberId);
@@ -902,7 +976,7 @@ public sealed record RacePoolSettingToggledEventArgs(string PoolId, string Expos
 
 public sealed class RacePoolReorderRequestedEventArgs : EventArgs
 {
-    private TaskCompletionSource<bool>? _completion;
+    private TaskCompletionSource<RacePoolReorderResult?>? _completion;
 
     internal RacePoolReorderRequestedEventArgs(
         RacePoolReorderKind kind,
@@ -930,9 +1004,9 @@ public sealed class RacePoolReorderRequestedEventArgs : EventArgs
     public RacePoolMemberGroup? TargetGroup { get; }
     public int TargetIndex { get; }
 
-    public void Complete(bool saved)
-        => _completion?.TrySetResult(saved);
+    public void Complete(bool saved, StoredRacePool? updatedPool = null)
+        => _completion?.TrySetResult(new RacePoolReorderResult(saved, TargetIndex, updatedPool));
 
-    internal void SetCompletion(TaskCompletionSource<bool> completion)
+    internal void SetCompletion(TaskCompletionSource<RacePoolReorderResult?> completion)
         => _completion = completion;
 }

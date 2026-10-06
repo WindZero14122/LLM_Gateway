@@ -6541,6 +6541,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private async void RacePoolView_ReorderRequested(object? sender, RacePoolReorderRequestedEventArgs e)
     {
         var saved = false;
+        StoredRacePool? updatedPool = null;
         try
         {
             if (e.Kind == RacePoolReorderKind.Pool)
@@ -6577,20 +6578,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 order.Insert(Math.Clamp(e.TargetIndex, 0, order.Count), e.MemberId);
                 var stage = e.SourceGroup == RacePoolMemberGroup.Fallback ? RaceMemberStage.Fallback : RaceMemberStage.Competition;
                 _snapshot = await _racePoolMutations.ReorderMembersAsync(card.Source.Id, stage, order);
-                if (GetPool(_snapshot, card.Source.RacePoolId) is { } updated)
-                    card.ApplyPool(updated);
+                updatedPool = GetPool(_snapshot, card.Source.RacePoolId);
                 RequestGatewayReload();
                 saved = true;
             }
         }
         catch (Exception exception)
         {
-            await ReloadAsync();
+            // Release the drag session before opening a modal error dialog;
+            // the visual order was never changed for a failed save.
+            e.Complete(false);
             await ShowMessageAsync("未能保存排序", "排序没有保存，已恢复原配置。", exception);
         }
         finally
         {
-            e.Complete(saved);
+            e.Complete(saved, updatedPool);
         }
     }
 

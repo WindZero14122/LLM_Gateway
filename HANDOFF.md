@@ -2,9 +2,19 @@
 
 更新时间：2026-10-06
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.52.6**（版本源：Directory.Build.props）
+当前源码版本：**v0.52.7**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.52.6 修复竞争池拖拽阈值状态与异步放下生命周期）
+## 当前交付状态（v0.52.7 修复竞争池连续拖拽与操作区布局）
+
+- 修复连续拖拽失效：`RacePoolDragSessionState` 在 `Idle` 之外拒绝新的按下，新增 `DropPending`；不再允许新 token 覆盖尚未收尾的旧会话。
+- 将原生拖拽与异步 Drop 的完成拆分为两个状态标记，两者都完成后才调用 `TryFinalize`，随后才应用排序结果；`DropCompleted` 可作为原生结束兜底，按 token 忽略过期事件。
+- `MainPage` 不再在成员保存回调内立即重建 `ObservableCollection`，而是返回 `RacePoolReorderResult`，由 `RacePoolView` 在会话收尾后应用权威池快照，避免拖放尚未完成时容器被重建。
+- 底栏操作区改为 Grid 右对齐；竞争组和保底组成员手柄移动到删除按钮左侧，并补齐窄屏两行布局。
+- 验证：`RacePoolDragSessionStateTests` 9/9；全量测试 1169/1170，唯一失败项为沙箱 loopback HttpListener 句柄限制，单独在沙箱外重跑该项已通过；Release 全解编译 0 错误，版本门禁 0.52.7 / 0.52.7.0 通过。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.52.7.exe`（81,835,352 字节，FileVersion 0.52.7.0，SHA-256 `9670E9BD3B000D21C71FDB3538276748D21A717A669EAA1ECC8680A40A415416`）；仅编译，未运行或安装。
+- 待完成：安装 `artifacts/LLMGateway-Setup-0.52.7.exe` 后使用普通权限进行真实鼠标验收；管理员模式不支持 `StartDragAsync`。
+
+## 历史交付状态（v0.52.6 修复竞争池拖拽阈值状态与异步放下生命周期）
 
 - 定位到 0.52.5 现场仍拖不动的确定性根因：`MoveHandleAsync` 在计算 8 DIP 位移前调用 `TryBeginStarting`。首次阈值内移动会把会话锁在 `Starting`，之后所有移动都因阶段不匹配被忽略；释放清理又不会结束 `Starting`。
 - 将阈值判断移入 `RacePoolDragSessionState.TryBeginStarting(token, deltaX, deltaY, threshold)`：阈值内保持 `Pressed`，达到阈值才原子式进入 `Starting`；新增连续 1/3/7.99 DIP 后 8 DIP 可启动的回归。

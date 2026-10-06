@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.52.7（修复竞争池连续拖拽与操作区布局）
+
+- 修复拖拽手柄“拖两次后失效”：会话状态新增活动会话准入和 `DropPending` 阶段，`Pressed/Starting/Dragging/DropPending` 未收尾前拒绝新的按下，不再用新 token 覆盖旧会话。
+- 将原生 `StartDragAsync` 完成和异步 `Drop` 处理完成拆成两个独立标记，只有两者都结束才原子提交排序结果并释放会话；`DropCompleted` 也可作为原生结束的兜底信号，避免事件顺序差异造成锁死。
+- 成员排序持久化结果通过 `RacePoolReorderResult` 交给控件，在拖拽会话完全结束后才调用 `ApplyPool`；池排序成功后才执行视觉移动，拖拽期间不再重建成员集合。
+- 竞争池底栏改为两列网格：删除和启用操作区靠右；竞争组和保底组的拖动手柄移到删除按钮左侧，窄屏下也保持右侧相邻排列。
+- 增加连续三会话、Drop 先于原生结束、原生先于 Drop 结束和无 Drop 路径的状态机回归；定向 9/9、App Release 编译 0 错误。全量测试结果见本轮交付记录。
+
 ## 0.52.6（修复竞争池拖拽阈值状态与异步放下生命周期）
 
 - 根因修复：`MoveHandleAsync` 原先在位移未达到 8 DIP 前就把会话从 `Pressed` 改为 `Starting`；首次轻微移动会返回，后续移动因状态不再是 `Pressed` 永远无法启动拖拽。现在由 `RacePoolDragSessionState.TryBeginStarting` 同一步完成阈值判断和状态转换，阈值内移动保持 `Pressed`，超过阈值后只启动一次。
