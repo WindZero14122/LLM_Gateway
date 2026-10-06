@@ -11,6 +11,7 @@
 - 修正捕获判断：先检查 `PointerCaptures` 是否已持有同一 `PointerId`，只有未持有且捕获失败才取消；日志区分 `already-captured` 与 `capture-failed`。
 - 两个异步 `Drop` 处理器在首个 await 前防重入并取得 deferral，`finally` 按发起令牌清理并完成 deferral；`DropCompleted` 在保存期间不提前清除。预览目标改为明确的池/成员卡片 Border。
 - 验证：定向 18/18、App Release 编译 0 错误；真实鼠标拖动仍需安装 0.52.6 后确认。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.52.6.exe`（81,849,144 字节，FileVersion 0.52.6.0，SHA-256 `AC5FFE9DA46C8B3B0899C4637ECE247AD18A1C4D3CBC342F99E4664EBD9A8878`）；仅编译，未运行或安装。
 
 ## 当前交付状态（v0.52.5 竞争池手柄拖拽启动链修复）
 
