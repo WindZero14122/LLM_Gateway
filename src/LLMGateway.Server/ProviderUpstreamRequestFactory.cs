@@ -84,6 +84,15 @@ internal static class ProviderUpstreamRequestFactory
             headers["x-request-id"] = safeRequestId;
         }
 
+        if (CommandCodeProviderIdentity.IsCommandCode(provider))
+        {
+            var zdr = FirstHeader(incomingHeaders, "x-cmd-zdr");
+            if (zdr is not null)
+            {
+                headers["x-cmd-zdr"] = zdr;
+            }
+        }
+
         if (streaming)
         {
             headers["Accept"] = "text/event-stream";
@@ -106,6 +115,35 @@ internal static class ProviderUpstreamRequestFactory
         => provider.Kind == ProviderKind.SenseNovaLegacyApiKey
             ? SenseNovaLegacyChatAdapter.AdaptStreamingData(data)
             : data;
+
+    public static IReadOnlyDictionary<string, string>? UpstreamHeaders(
+        Provider provider,
+        IHeaderDictionary? incomingHeaders,
+        string? requestId,
+        string? rawJson = null,
+        string? sessionIdOverride = null)
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var openCode = OpenCodeHeaders(provider, incomingHeaders, requestId, rawJson, sessionIdOverride);
+        if (openCode is not null)
+        {
+            foreach (var pair in openCode)
+            {
+                headers[pair.Key] = pair.Value;
+            }
+        }
+
+        if (CommandCodeProviderIdentity.IsCommandCode(provider))
+        {
+            var zdr = FirstHeader(incomingHeaders, "x-cmd-zdr");
+            if (zdr is not null)
+            {
+                headers["x-cmd-zdr"] = zdr;
+            }
+        }
+
+        return headers.Count > 0 ? headers : null;
+    }
 
     public static IReadOnlyDictionary<string, string>? OpenCodeHeaders(
         Provider provider,

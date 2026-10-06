@@ -275,7 +275,7 @@ public sealed class RaceExecutionService(
                                 if (winner is not null && ReferenceEquals(session.Candidate, winner.Candidate)) outputFailed = true;
                             }
                         }
-                        var captured = session.TransportResponse.Usage?.Attempts.FirstOrDefault();
+                        var captured = session.TransportResponse.Usage?.Attempts.FirstOrDefault(a => a.IsWinner) ?? session.TransportResponse.Usage?.Attempts.LastOrDefault();
                         if (captured is not null && HasUsage(captured.Tokens)) session.Outcome.Tokens = captured.Tokens;
                     }
                     session.ProviderTimeout?.Dispose();
@@ -376,27 +376,57 @@ public sealed class RaceExecutionService(
             : winner is not null
             ? StatusCodes.Status200OK
             : StatusCodes.Status502BadGateway;
-        var attempts = sessions.Select(session =>
+        var attempts = new List<UsageAttempt>();
+        foreach (var session in sessions)
         {
             var isWinner = winner is not null && ReferenceEquals(session.Candidate, winner.Candidate);
             var pricing = session.Candidate.RaceCandidate.ProviderModel.Pricing;
-            var cost = CostCalculator.Calculate(session.Outcome.Tokens, pricing);
-            return new UsageAttempt(
-                session.Candidate.Provider.Id,
-                session.Candidate.RaceCandidate.ProviderModel.Id,
-                session.Candidate.RaceCandidate.UpstreamModelId,
-                session.Outcome.StatusCode,
-                isWinner,
-                session.Outcome.WasCancelled,
-                session.Outcome.Tokens,
-                session.Outcome.TimeToFirstMeaningfulOutputMilliseconds,
-                session.Outcome.DurationMilliseconds,
-                cost?.CalculatedCost,
-                ToPriceSnapshot(pricing),
-                cost?.CostSource,
-                session.Candidate.RaceCandidate.Member.Stage.ToString(),
-                session.Outcome.FailureReason);
-        }).ToArray();
+            var capturedAttempts = session.TransportResponse?.Usage?.Attempts;
+            if (capturedAttempts is { Count: > 1 })
+            {
+                for (var i = 0; i < capturedAttempts.Count; i++)
+                {
+                    var ca = capturedAttempts[i];
+                    var isAttemptWinner = isWinner && (ca.IsWinner || i == capturedAttempts.Count - 1);
+                    var tokens = isAttemptWinner ? session.Outcome.Tokens : UsageTokens.Unknown;
+                    var cost = isAttemptWinner ? CostCalculator.Calculate(tokens, pricing) : null;
+                    attempts.Add(new UsageAttempt(
+                        session.Candidate.Provider.Id,
+                        session.Candidate.RaceCandidate.ProviderModel.Id,
+                        session.Candidate.RaceCandidate.UpstreamModelId,
+                        ca.StatusCode,
+                        isAttemptWinner,
+                        ca.WasCancelled,
+                        tokens,
+                        isAttemptWinner ? session.Outcome.TimeToFirstMeaningfulOutputMilliseconds : null,
+                        ca.DurationMilliseconds,
+                        cost?.CalculatedCost,
+                        ToPriceSnapshot(pricing),
+                        cost?.CostSource,
+                        session.Candidate.RaceCandidate.Member.Stage.ToString(),
+                        ca.FailureReason ?? session.Outcome.FailureReason));
+                }
+            }
+            else
+            {
+                var cost = CostCalculator.Calculate(session.Outcome.Tokens, pricing);
+                attempts.Add(new UsageAttempt(
+                    session.Candidate.Provider.Id,
+                    session.Candidate.RaceCandidate.ProviderModel.Id,
+                    session.Candidate.RaceCandidate.UpstreamModelId,
+                    session.Outcome.StatusCode,
+                    isWinner,
+                    session.Outcome.WasCancelled,
+                    session.Outcome.Tokens,
+                    session.Outcome.TimeToFirstMeaningfulOutputMilliseconds,
+                    session.Outcome.DurationMilliseconds,
+                    cost?.CalculatedCost,
+                    ToPriceSnapshot(pricing),
+                    cost?.CostSource,
+                    session.Candidate.RaceCandidate.Member.Stage.ToString(),
+                    session.Outcome.FailureReason));
+            }
+        }
 
         try
         {
@@ -498,7 +528,7 @@ public sealed class RaceExecutionService(
                 }
 
                 requestJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, requestJson);
-                var providerHeaders = ProviderUpstreamRequestFactory.OpenCodeHeaders(provider, incomingHeaders, requestId, requestJson);
+                var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(provider, incomingHeaders, requestId, requestJson);
                 prepared.Add(new PreparedCandidate(candidate, provider, apiKey, requestJson, providerHeaders));
             }
             catch (Exception)
@@ -553,7 +583,14 @@ public sealed class RaceExecutionService(
                     session.Candidate.ApiKey,
                     session.Candidate.RequestJson,
                     isStreaming,
-                    session.Candidate.Headers),
+                    session.Candidate.Headers,
+                    UpstreamAuthentication.Bearer,
+                    new UpstreamExecutionContext(
+                        session.Candidate.Provider.Kind,
+                        session.Candidate.Provider.BaseUrl,
+                        session.Candidate.RaceCandidate.UpstreamModelId,
+                        UpstreamProtocol.ChatCompletions,
+                        AllowRetry: true)),
                 requestCancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)

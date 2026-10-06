@@ -1,5 +1,13 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.53.0 实现记录（2026-10-07）
+
+- 新增内置供应商 CommandCodeApiKey = 8：支持卡片展示、专属目录导入（获取 /models 端点并自动识别端点协议与上下文窗口）、就地平滑升级旧版 CommandCode 配置，不破坏已有模型与公开模型映射。
+- 解决连接 Codex 调用 CommandCode DeepSeek-V4.1-Flash 偶发报错 invalid_request_error 400 且附带 trace_id 的问题：在共享上游客户端引入专属请求策略，对目标模型精确判定空 code 瞬态 400 错误，在 64KB 探测上限内无损还原响应流，并执行最多 2 次有界延迟重试（1s、2s）；错误 trace 和每轮 attempt 准确记账至 UsageLedger。
+- 修复“灵感评审模型”下拉菜单选择后无法保存的问题：修复 RefreshInspirationReviewModelComboAsync 在 finally 块中未重置 _updatingInspirationReviewModel 导致后续 SelectionChanged 被误屏蔽的缺陷；增加锁串行化、选择保存失败时自动回滚 UI 及大小写无关匹配。
+- 跨模型协议适配层接入统一执行上下文与 x-cmd-zdr 隐私标头透传；竞争池候选与单次测试记账支持多轮尝试精确展开，并屏蔽 TTFT 缓存命中时的重复记账。
+- 验证结果：全量测试 1209/1210（唯一失败为沙箱 loopback HttpListener 权限限制），Release 全解 0 错误，版本门禁 0.53.0 / 0.53.0.0 通过。
+
 ## v0.52.6 实现记录（2026-10-06）
 
 - 修复 0.52.5 现场仍拖不动的阈值状态缺陷：`TryBeginStarting` 现在携带位移与阈值，在 `Pressed` 阶段原子判断；不足 8 DIP 不改变状态，超过后只进入一次 `Starting`。

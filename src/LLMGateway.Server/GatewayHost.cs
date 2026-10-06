@@ -1,4 +1,4 @@
-﻿using LLMGateway.Core;
+using LLMGateway.Core;
 using LLMGateway.Core.Antigravity;
 using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
@@ -213,7 +213,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<IExposedModelRegistry>(static services => services.GetRequiredService<GatewayCatalog>());
         builder.Services.AddSingleton<IProviderModelRegistry>(static services => services.GetRequiredService<GatewayCatalog>());
         builder.Services.AddSingleton<IModelRouter, FixedModelRouter>();
-        builder.Services.AddHttpClient<IUpstreamClient, OpenAiCompatibleUpstreamClient>()
+        builder.Services.AddHttpClient<IUpstreamClient, OpenAiCompatibleUpstreamClient>(static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,

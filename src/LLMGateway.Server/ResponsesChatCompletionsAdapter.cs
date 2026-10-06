@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -49,7 +49,9 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             apiKey,
             chatJson,
             streaming,
-            ProviderUpstreamRequestFactory.OpenCodeHeaders(provider, context.Request.Headers, context.TraceIdentifier, chatJson));
+            ProviderUpstreamRequestFactory.UpstreamHeaders(provider, context.Request.Headers, context.TraceIdentifier, chatJson),
+            UpstreamAuthentication.Bearer,
+            new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.ChatCompletions, AllowRetry: true));
         await using var response = await _upstreamClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)

@@ -76,6 +76,23 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         {
             await using var db = new GatewayDbContext(_options);
             await db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            var legacyCommandCodeProviders = await db.Providers
+                .Where(row => row.Kind == ProviderKind.OpenAiCompatibleApiKey)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            foreach (var provider in legacyCommandCodeProviders)
+            {
+                if (CommandCodeProviderIdentity.IsCanonicalEndpoint(provider.BaseUrl))
+                {
+                    provider.Kind = ProviderKind.CommandCodeApiKey;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {

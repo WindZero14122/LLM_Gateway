@@ -1,3 +1,5 @@
+using LLMGateway.Core;
+
 namespace LLMGateway.Providers;
 
 public enum UpstreamAuthentication
@@ -6,6 +8,47 @@ public enum UpstreamAuthentication
     ApiKeyHeader
 }
 
+public sealed record UpstreamTransportAttempt(
+    int AttemptIndex,
+    int StatusCode,
+    long DurationMs,
+    string? FailureReason = null,
+    string? TraceId = null);
+
+public sealed class UpstreamAttemptCollector
+{
+    private readonly List<UpstreamTransportAttempt> _attempts = [];
+    private readonly object _sync = new();
+
+    public void Add(UpstreamTransportAttempt attempt)
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+        lock (_sync)
+        {
+            _attempts.Add(attempt);
+        }
+    }
+
+    public IReadOnlyList<UpstreamTransportAttempt> Attempts
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _attempts.ToArray();
+            }
+        }
+    }
+}
+
+public sealed record UpstreamExecutionContext(
+    ProviderKind Kind,
+    string BaseUrl,
+    string? UpstreamModelId = null,
+    UpstreamProtocol? Protocol = null,
+    bool AllowRetry = true,
+    UpstreamAttemptCollector? AttemptCollector = null);
+
 /// <summary>A raw OpenAI-compatible request ready to send upstream.</summary>
 public sealed record UpstreamRequest(
     Uri Endpoint,
@@ -13,7 +56,8 @@ public sealed record UpstreamRequest(
     string RawJson,
     bool IsStreaming,
     IReadOnlyDictionary<string, string>? Headers = null,
-    UpstreamAuthentication Authentication = UpstreamAuthentication.Bearer);
+    UpstreamAuthentication Authentication = UpstreamAuthentication.Bearer,
+    UpstreamExecutionContext? ExecutionContext = null);
 
 /// <summary>
 /// Owns the upstream response. Dispose it when the downstream request ends so

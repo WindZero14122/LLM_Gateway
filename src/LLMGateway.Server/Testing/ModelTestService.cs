@@ -92,7 +92,7 @@ public sealed class ModelTestService(
     /// <summary>把单次测试写入 usage ledger（tokens 未知不伪造 0；记账失败不影响测试结论）。</summary>
     private async Task RecordTestUsageAsync(Provider provider, ProviderModel model, string testKey, ModelTestResult result)
     {
-        if (_usageLedger is null)
+        if (_usageLedger is null || result.Detail?.Contains("复用 TTFT 测量数据", StringComparison.Ordinal) == true)
         {
             return;
         }
@@ -475,6 +475,10 @@ public sealed class ModelTestService(
             : useAnthropic
                 ? AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(payload, model.UpstreamModelId)
                 : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
+        if (useResponses && CommandCodeProviderIdentity.IsCommandCode(provider))
+        {
+            outboundPayload = CommandCodeRequestPolicy.NormalizeResponsesRequest(outboundPayload, model.UpstreamModelId);
+        }
         var candidates = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
             ? new[] { ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider).ToString() }
             : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) || baseUrl.EndsWith("/messages", StringComparison.OrdinalIgnoreCase)
@@ -542,7 +546,7 @@ public sealed class ModelTestService(
     private static void ApplyProviderHeaders(HttpRequestMessage request, Provider provider, string requestJson)
     {
         var testSession = "model-test-" + Guid.NewGuid().ToString("N");
-        var headers = ProviderUpstreamRequestFactory.OpenCodeHeaders(
+        var headers = ProviderUpstreamRequestFactory.UpstreamHeaders(
             provider,
             incomingHeaders: null,
             requestId: Guid.NewGuid().ToString("N"),

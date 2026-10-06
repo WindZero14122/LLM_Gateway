@@ -379,7 +379,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             var app = Application.Current as App;
             _reviewReady = app?.GatewayRunning == true &&
                            app.InspirationReviewModelAvailable &&
-                           string.Equals(app.InspirationReviewModelId, _preferredReviewModel, StringComparison.Ordinal) &&
+                           string.Equals(app.InspirationReviewModelId, _preferredReviewModel, StringComparison.OrdinalIgnoreCase) &&
                            !string.IsNullOrWhiteSpace(_preferredReviewModel);
             if (_reviewReady)
                 _deferredAutoReviewIds.Clear();

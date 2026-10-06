@@ -20,7 +20,13 @@ public sealed class ResponsesAnthropicMessagesAdapter(IUpstreamClient upstreamCl
         var headers = ProviderUpstreamRequestFactory.AnthropicHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, preserveDownstreamVersion: true, streaming: streaming)!;
         await using var response = await _upstreamClient.SendAsync(new UpstreamRequest(
-            ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider), apiKey, anthropicJson, streaming, headers, UpstreamAuthentication.ApiKeyHeader), cancellationToken).ConfigureAwait(false);
+            ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider),
+            apiKey,
+            anthropicJson,
+            streaming,
+            headers,
+            UpstreamAuthentication.ApiKeyHeader,
+            new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.AnthropicMessages, AllowRetry: true)), cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {

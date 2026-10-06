@@ -391,7 +391,9 @@ public sealed class ChatCompletionProxy(
                 providerKey,
                 upstreamJson,
                 isStreaming,
-                ProviderUpstreamRequestFactory.OpenCodeHeaders(provider, context.Request.Headers, requestId, upstreamJson));
+                ProviderUpstreamRequestFactory.UpstreamHeaders(provider, context.Request.Headers, requestId, upstreamJson),
+                UpstreamAuthentication.Bearer,
+                new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.ChatCompletions, AllowRetry: true));
 
             await using var upstreamResponse = await _upstreamClient.SendAsync(upstreamRequest, upstreamCancellationToken).ConfigureAwait(false);
             var (capture, responseBody) = await CopyUpstreamResponseAsync(

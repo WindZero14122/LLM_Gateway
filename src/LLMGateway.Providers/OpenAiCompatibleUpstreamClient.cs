@@ -1,5 +1,7 @@
 using System.Net.Http.Headers;
+using System.Diagnostics;
 using System.Text;
+using LLMGateway.Core;
 
 namespace LLMGateway.Providers;
 
@@ -24,9 +26,91 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             throw new ArgumentException("An upstream API key is required.", nameof(request));
         }
 
-        using var message = new HttpRequestMessage(HttpMethod.Post, request.Endpoint)
+        var execution = request.ExecutionContext;
+        var commandCode = execution is not null &&
+                          (execution.Kind == ProviderKind.CommandCodeApiKey || IsCommandCodeBaseUrl(execution.BaseUrl));
+        var modelMatchesRetryPolicy = execution?.UpstreamModelId?.Contains(
+            "deepseek/deepseek-v4.1-flash", StringComparison.OrdinalIgnoreCase) == true;
+        var rawJson = request.RawJson ?? throw new ArgumentNullException(nameof(request.RawJson));
+        if (commandCode && execution!.Protocol == UpstreamProtocol.Responses)
         {
-            Content = new StringContent(request.RawJson ?? throw new ArgumentNullException(nameof(request.RawJson)), Encoding.UTF8, "application/json")
+            rawJson = CommandCodeRequestPolicy.NormalizeResponsesRequest(rawJson, execution.UpstreamModelId);
+        }
+
+        var retryEnabled = commandCode && execution!.AllowRetry && modelMatchesRetryPolicy;
+        for (var attemptIndex = 1; ; attemptIndex++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var message = CreateRequestMessage(request, rawJson);
+            var stopwatch = Stopwatch.StartNew();
+            HttpResponseMessage response;
+            try
+            {
+                response = await _httpClient.SendAsync(
+                    message,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                stopwatch.Stop();
+                execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
+                    attemptIndex,
+                    0,
+                    stopwatch.ElapsedMilliseconds,
+                    exception is OperationCanceledException ? "cancelled" : exception.GetType().Name));
+                throw;
+            }
+
+            if (response.IsSuccessStatusCode)
+            {
+                stopwatch.Stop();
+                execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
+                return new UpstreamResponse(response);
+            }
+
+            if (!retryEnabled)
+            {
+                stopwatch.Stop();
+                execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
+                return new UpstreamResponse(response);
+            }
+
+            var bodyBytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            var inspectedLength = Math.Min(bodyBytes.Length, CommandCodeRequestPolicy.MaxErrorInspectBytes);
+            var inspectedBody = Encoding.UTF8.GetString(bodyBytes, 0, inspectedLength);
+            string? traceId = null;
+            var retryable = bodyBytes.Length <= CommandCodeRequestPolicy.MaxErrorInspectBytes &&
+                            CommandCodeRequestPolicy.IsRetryableError(
+                (int)response.StatusCode,
+                inspectedBody,
+                execution!.UpstreamModelId,
+                out traceId);
+            stopwatch.Stop();
+            var shouldRetry = retryable && attemptIndex <= CommandCodeRequestPolicy.MaxRetries;
+            execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
+                attemptIndex,
+                (int)response.StatusCode,
+                stopwatch.ElapsedMilliseconds,
+                retryable ? "invalid_request_error_transient" : null,
+                retryable ? traceId : null));
+
+            response.Content = RestoreContent(response.Content, bodyBytes);
+            if (!shouldRetry)
+            {
+                return new UpstreamResponse(response);
+            }
+
+            response.Dispose();
+            await Task.Delay(CommandCodeRequestPolicy.GetRetryDelay(attemptIndex - 1), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static HttpRequestMessage CreateRequestMessage(UpstreamRequest request, string rawJson)
+    {
+        var message = new HttpRequestMessage(HttpMethod.Post, request.Endpoint)
+        {
+            Content = new StringContent(rawJson, Encoding.UTF8, "application/json")
         };
         if (request.Authentication == UpstreamAuthentication.ApiKeyHeader)
         {
@@ -62,10 +146,21 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             }
         }
 
-        var response = await _httpClient.SendAsync(
-            message,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken).ConfigureAwait(false);
-        return new UpstreamResponse(response);
+        return message;
     }
+
+    private static HttpContent RestoreContent(HttpContent original, byte[] bodyBytes)
+    {
+        var restored = new ByteArrayContent(bodyBytes);
+        foreach (var header in original.Headers)
+        {
+            restored.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        return restored;
+    }
+
+    private static bool IsCommandCodeBaseUrl(string baseUrl)
+        => Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) &&
+           string.Equals(uri.IdnHost, "api.commandcode.ai", StringComparison.OrdinalIgnoreCase);
 }

@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.52.8**。竞争池拖拽改为控件内指针会话与覆盖层预览，不再依赖 WinUI 原生 `StartDragAsync` / `DataPackage`；连续拖动、拖出池外和窄窗口底栏都有稳定边界。底栏四个控件固定单行，操作组右对齐。Antigravity 指令兼容表已加入 Codex `0.160.0` 的 `gpt-6.1-sol` 实测模板指纹，修复同会话第一方/Gemini 交替时第二轮完整模板触发 429。
+当前源码版本：**0.53.0**。竞争池拖拽改为控件内指针会话与覆盖层预览，不再依赖 WinUI 原生 `StartDragAsync` / `DataPackage`；连续拖动、拖出池外和窄窗口底栏都有稳定边界。底栏四个控件固定单行，操作组右对齐。Antigravity 指令兼容表已加入 Codex `0.160.0` 的 `gpt-6.1-sol` 实测模板指纹，修复同会话第一方/Gemini 交替时第二轮完整模板触发 429。
 
 ## 核心原则
 

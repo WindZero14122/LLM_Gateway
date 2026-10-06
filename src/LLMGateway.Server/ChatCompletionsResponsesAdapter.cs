@@ -30,10 +30,18 @@ public sealed class ChatCompletionsResponsesAdapter(IUpstreamClient upstreamClie
 
         foreach (var endpoint in candidates)
         {
-            var headers = ProviderUpstreamRequestFactory.OpenCodeHeaders(
+            var headers = ProviderUpstreamRequestFactory.UpstreamHeaders(
                 provider, context.Request.Headers, context.TraceIdentifier, responsesJson);
             await using var response = await _upstreamClient.SendAsync(
-                new UpstreamRequest(endpoint, apiKey, responsesJson, streaming, headers), cancellationToken).ConfigureAwait(false);
+                new UpstreamRequest(
+                    endpoint,
+                    apiKey,
+                    responsesJson,
+                    streaming,
+                    headers,
+                    UpstreamAuthentication.Bearer,
+                    new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.Responses, AllowRetry: true)),
+                cancellationToken).ConfigureAwait(false);
             if (response.StatusCode is 404 or 405 && endpoint != candidates[^1])
             {
                 continue;

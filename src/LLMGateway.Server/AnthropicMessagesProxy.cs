@@ -148,7 +148,13 @@ public sealed class AnthropicMessagesProxy(
             var headers = ProviderUpstreamRequestFactory.AnthropicHeaders(
                 provider, context.Request.Headers, requestId, preserveDownstreamVersion: true, streaming: isStreaming)!;
             await using var response = await _upstreamClient.SendAsync(new UpstreamRequest(
-                ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider), _credentials.GetProviderApiKey(provider.Id), requestJson, isStreaming, headers, UpstreamAuthentication.ApiKeyHeader), cancellationToken).ConfigureAwait(false);
+                ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider),
+                _credentials.GetProviderApiKey(provider.Id),
+                requestJson,
+                isStreaming,
+                headers,
+                UpstreamAuthentication.ApiKeyHeader,
+                new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.AnthropicMessages, AllowRetry: true)), cancellationToken).ConfigureAwait(false);
             status = response.StatusCode;
             context.Response.StatusCode = status;
             context.Response.ContentType = response.Message.Content.Headers.ContentType?.ToString() ?? (isStreaming ? "text/event-stream" : "application/json");

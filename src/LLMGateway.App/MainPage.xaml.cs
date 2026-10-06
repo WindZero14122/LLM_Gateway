@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
@@ -55,6 +55,7 @@ public sealed partial class MainPage : Page
         Timeout = TimeSpan.FromSeconds(30)
     };
     private static readonly SenseNovaModelCatalogClient SenseNovaModelCatalogClient = new(SharedHttpClient);
+    private static readonly CommandCodeModelCatalogClient CommandCodeModelCatalogClient = new(SharedHttpClient);
     private StoredGatewaySnapshot? _snapshot;
     private ModelTestService? _testService;
     private bool _isLoaded;
@@ -1266,7 +1267,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 InspirationReviewModelCombo.Items.Insert(0, new ComboBoxItem { Content = "选择评审模型", IsEnabled = false });
             else
                 InspirationReviewModelCombo.SelectedItem = InspirationReviewModelCombo.Items.OfType<ComboBoxItem>()
-                    .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), configured, StringComparison.Ordinal));
+                    .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), configured, StringComparison.OrdinalIgnoreCase));
 
             InspirationReviewModelCombo.IsEnabled = modelIds.Length > 0;
             InspirationReviewModelHint.Text = modelIds.Length == 0 ? "没有可用的内部模型。" : isAvailable ? $"可用内部模型：{modelIds.Length}" : "已保存的选择不可用；原设置已保留。";
@@ -1274,6 +1275,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         finally
         {
+            _updatingInspirationReviewModel = false;
             _inspirationReviewModelLoadLock.Release();
         }
     }
@@ -1282,6 +1284,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     {
         if (_updatingInspirationReviewModel || InspirationReviewModelCombo.SelectedItem is not ComboBoxItem { Tag: string modelId })
             return;
+
+        await _inspirationReviewModelLoadLock.WaitAsync();
+        _updatingInspirationReviewModel = true;
         try
         {
             await _repository.SetAppSettingAsync("Inspiration.ReviewModel", modelId);
@@ -1291,6 +1296,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         catch (Exception exception)
         {
             await ShowMessageAsync("未能保存设置", "灵感评审模型选择未保存，请重试。", exception);
+            try
+            {
+                var previous = await _repository.GetAppSettingAsync("Inspiration.ReviewModel");
+                InspirationReviewModelCombo.SelectedItem = InspirationReviewModelCombo.Items.OfType<ComboBoxItem>()
+                    .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), previous, StringComparison.OrdinalIgnoreCase));
+            }
+            catch
+            {
+                // UI rollback best effort
+            }
+        }
+        finally
+        {
+            _updatingInspirationReviewModel = false;
+            _inspirationReviewModelLoadLock.Release();
         }
     }
 
@@ -1784,9 +1804,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             var snapshot = await _repository.LoadAsync();
             var protectedKey = _secretProtector.Protect(key);
+            var effectiveKind = providerKind == ProviderKind.OpenAiCompatibleApiKey && CommandCodeProviderIdentity.IsCanonicalEndpoint(baseUrl)
+                ? ProviderKind.CommandCodeApiKey
+                : providerKind;
             var provider = new StoredProvider(
                 "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, true,
-                snapshot.Providers.Count * 10, 4, 10, providerKind);
+                snapshot.Providers.Count * 10, 4, 10, effectiveKind);
             await _repository.UpsertProviderAsync(provider);
             await AfterSaveAsync();
         }
@@ -1806,6 +1829,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             new("provider-builtin-opencode-zen", "OpenCode Zen", "https://opencode.ai/zen/v1", protectedPlaceholderKey, false, sortOrder, 4, 10, ProviderKind.OpenCodeZenApiKey),
             new("provider-builtin-opencode-go", "OpenCode Go", "https://opencode.ai/zen/go/v1", protectedPlaceholderKey, false, sortOrder + 1, 4, 10, ProviderKind.OpenCodeGoApiKey),
             new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 4, null, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
+            new("provider-builtin-commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1", protectedPlaceholderKey, false, sortOrder + 3, 4, null, ProviderKind.CommandCodeApiKey),
             new("provider-builtin-codex-oauth", "GPT OAuth", string.Empty, string.Empty, true, sortOrder + 4, 4, null, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
             new("provider-builtin-antigravity-oauth", "Antigravity OAuth", string.Empty, string.Empty, true, sortOrder + 5, 4, null, ProviderKind.AntigravityOAuth)
         ];
@@ -1813,6 +1837,48 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private static bool IsOAuthProviderKind(ProviderKind providerKind)
         => providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
+
+    private static UpstreamProtocol ResolveCommandCodeProtocol(
+        CommandCodeModelCatalogEntry entry,
+        UpstreamProtocol? fallbackProtocol)
+    {
+        var endpoints = entry.SupportedEndpoints;
+        if (endpoints.Count == 0)
+        {
+            return fallbackProtocol ?? UpstreamProtocol.ChatCompletions;
+        }
+
+        var hasChat = endpoints.Any(static ep => ep.Contains("/chat/completions", StringComparison.OrdinalIgnoreCase));
+        var hasResponses = endpoints.Any(static ep => ep.Contains("/responses", StringComparison.OrdinalIgnoreCase));
+        var hasMessages = endpoints.Any(static ep => ep.Contains("/messages", StringComparison.OrdinalIgnoreCase));
+
+        if (hasMessages && !hasChat && !hasResponses)
+        {
+            return UpstreamProtocol.AnthropicMessages;
+        }
+
+        if (entry.Id.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase) && hasResponses)
+        {
+            return UpstreamProtocol.Responses;
+        }
+
+        if (hasChat)
+        {
+            return UpstreamProtocol.ChatCompletions;
+        }
+
+        if (hasResponses)
+        {
+            return UpstreamProtocol.Responses;
+        }
+
+        if (hasMessages)
+        {
+            return UpstreamProtocol.AnthropicMessages;
+        }
+
+        return fallbackProtocol ?? UpstreamProtocol.ChatCompletions;
+    }
 
     // Retire the two former built-in cards without deleting their stored keys,
     // models or usage. Non-built-in providers of the same legacy kinds remain visible.
@@ -1839,7 +1905,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private static bool IsBuiltInProvider(ProviderKind providerKind)
         => providerKind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
             or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey
-            or ProviderKind.SenseNovaResponsesApiKey
+            or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.CommandCodeApiKey
             or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
 
     private async Task<UsagePerformanceSnapshot> GetRecentUsagePerformanceSnapshotAsync()
@@ -5611,6 +5677,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             statusText.Text = "旧版融合模态接口没有兼容的模型目录端点，请在下方手动填写模型 ID。";
         }
 
+        var commandCodeEntries = new Dictionary<string, CommandCodeModelCatalogEntry>(StringComparer.OrdinalIgnoreCase);
+
         async Task FetchIntoListAsync()
         {
             fetchButton.IsEnabled = false;
@@ -5618,11 +5686,33 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             modelList.Items.Clear();
             try
             {
-                var models = IsOAuthProviderKind(provider.Kind)
-                    ? await FetchOAuthProviderModelsAsync(provider)
-                    : (await FetchProviderModelsAsync(provider))
+                OAuthModelOption[] models;
+                if (IsOAuthProviderKind(provider.Kind))
+                {
+                    models = await FetchOAuthProviderModelsAsync(provider);
+                }
+                else if (provider.Kind == ProviderKind.CommandCodeApiKey || CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl))
+                {
+                    var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
+                    var entries = await CommandCodeModelCatalogClient
+                        .FetchCatalogAsync(new Uri(provider.BaseUrl), apiKey)
+                        .ConfigureAwait(false);
+                    commandCodeEntries.Clear();
+                    foreach (var entry in entries)
+                    {
+                        commandCodeEntries[entry.Id] = entry;
+                    }
+
+                    models = entries
+                        .Select(static entry => new OAuthModelOption(entry.Id, string.IsNullOrWhiteSpace(entry.Name) ? entry.Id : $"{entry.Name} ({entry.Id})"))
+                        .ToArray();
+                }
+                else
+                {
+                    models = (await FetchProviderModelsAsync(provider))
                         .Select(static id => new OAuthModelOption(id, id))
                         .ToArray();
+                }
                 foreach (var model in models)
                 {
                     modelList.Items.Add(model);
@@ -5699,17 +5789,30 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                         continue;
                     }
 
+                    UpstreamProtocol? modelProtocol = null;
+                    int? contextTokens = null;
+                    var displayName = model.DisplayName;
+
+                    if (commandCodeEntries.TryGetValue(model.Id, out var catalogEntry))
+                    {
+                        displayName = string.IsNullOrWhiteSpace(catalogEntry.Name) ? model.Id : catalogEntry.Name;
+                        contextTokens = catalogEntry.ContextLength;
+                        modelProtocol = ResolveCommandCodeProtocol(catalogEntry, provider.Protocol);
+                    }
+
                     await _repository.UpsertProviderModelAsync(new StoredProviderModel(
                         "provider-model-" + Guid.NewGuid().ToString("N"),
                         provider.Id,
                         model.Id,
-                        model.DisplayName,
+                        displayName,
                         GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
                         true,
                         sortOrder,
                         ModelPricePresets.TryGet(model.Id) is { } preset
                             ? GatewayConfigurationJson.SerializePricing(preset)
-                            : null));
+                            : null,
+                        Protocol: modelProtocol,
+                        ContextWindowTokens: contextTokens));
                     sortOrder += 10;
                     imported++;
                 }
@@ -8082,6 +8185,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 .ConfigureAwait(false);
         }
 
+        if (provider.Kind == ProviderKind.CommandCodeApiKey || CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl))
+        {
+            var entries = await CommandCodeModelCatalogClient
+                .FetchCatalogAsync(new Uri(provider.BaseUrl), apiKey)
+                .ConfigureAwait(false);
+            return entries.Select(static entry => entry.Id).ToArray();
+        }
+
         if (provider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
             !OpenCodeApiKeyFormat.IsSingleToken(apiKey))
         {
@@ -8629,6 +8740,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public bool IsOAuth => _source.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
     public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
         or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey
+        or ProviderKind.CommandCodeApiKey
         or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
     public Visibility ApiProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey) ? Visibility.Collapsed : Visibility.Visible;
     public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;

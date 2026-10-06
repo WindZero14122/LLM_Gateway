@@ -1,7 +1,8 @@
-﻿using System.Net.Http.Headers;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text;
+using LLMGateway.Providers;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
@@ -288,7 +289,7 @@ public static class ResponsesEndpoint
                     rawJson,
                     routeKey,
                     statelessUpstream: provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
-                        (upstreamProtocol == UpstreamProtocol.Responses && LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.AppliesTo(provider)) ||
+                        (upstreamProtocol == UpstreamProtocol.Responses && CommandCodeProviderIdentity.IsCommandCode(provider)) ||
                         upstreamProtocol == UpstreamProtocol.AnthropicMessages ||
                         (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
                     conversationPartition,
@@ -421,7 +422,7 @@ public static class ResponsesEndpoint
             }
             else
             {
-                await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture).ConfigureAwait(false);
+                await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture, upstreamModelId).ConfigureAwait(false);
             }
 
             if (isCompactionTurn && compactionBuffer is not null && originalResponseBody is not null)
@@ -727,37 +728,48 @@ public static class ResponsesEndpoint
         string apiKey,
         HttpClient httpClient,
         CancellationToken cancellationToken,
-        UsageCapture usageCapture)
+        UsageCapture usageCapture,
+        string? upstreamModelId = null)
     {
         if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
         {
             upstreamJson = LLMGateway.Server.Compatibility.SenseNovaResponsesRequestNormalizer.Normalize(upstreamJson);
         }
-        else if (LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.AppliesTo(provider))
+        else if (CommandCodeProviderIdentity.IsCommandCode(provider))
         {
-            upstreamJson = LLMGateway.Server.Compatibility.CommandCodeResponsesRequestNormalizer.Normalize(upstreamJson);
+            upstreamJson = CommandCodeRequestPolicy.NormalizeResponsesRequest(upstreamJson, upstreamModelId);
         }
         var baseUrl = provider.BaseUrl.TrimEnd('/');
         var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
             ? new[] { baseUrl + "/responses" }
             : new[] { baseUrl + "/responses", baseUrl + "/v1/responses" };
 
-        HttpResponseMessage? upstreamResponse = null;
+        var attemptCollector = new UpstreamAttemptCollector();
+        var execution = new UpstreamExecutionContext(
+            provider.Kind,
+            provider.BaseUrl,
+            upstreamModelId,
+            UpstreamProtocol.Responses,
+            AllowRetry: true,
+            attemptCollector);
+
+        var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(
+            provider, context.Request.Headers, context.TraceIdentifier, upstreamJson);
+
+        var upstreamClient = new OpenAiCompatibleUpstreamClient(httpClient);
+        UpstreamResponse? upstreamResponse = null;
         foreach (var candidate in candidates)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, candidate);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            var providerHeaders = ProviderUpstreamRequestFactory.OpenCodeHeaders(
-                provider, context.Request.Headers, context.TraceIdentifier, upstreamJson);
-            if (providerHeaders is not null)
-            {
-                foreach (var header in providerHeaders)
-                {
-                    request.Headers.TryAddWithoutValidation(header.Key, header.Value);
-                }
-            }
-            request.Content = new StringContent(upstreamJson, Encoding.UTF8, "application/json");
-            upstreamResponse = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            var request = new UpstreamRequest(
+                new Uri(candidate),
+                apiKey,
+                upstreamJson,
+                IsStreaming: true,
+                providerHeaders,
+                UpstreamAuthentication.Bearer,
+                execution);
+
+            upstreamResponse = await upstreamClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
             // Only probe the alternate base-path form for the conventional
             // route-not-found responses. An authentication, quota, or server
             // error must be returned as-is instead of being masked by a second
@@ -773,6 +785,8 @@ public static class ResponsesEndpoint
             upstreamResponse = null;
         }
 
+        usageCapture.Attempts = attemptCollector.Attempts;
+
         if (upstreamResponse is null)
         {
             await WriteErrorAsync(context, StatusCodes.Status502BadGateway, "无法构造上游 Responses 请求地址。", "upstream_unreachable").ConfigureAwait(false);
@@ -782,9 +796,9 @@ public static class ResponsesEndpoint
         using (upstreamResponse)
         {
             context.Response.StatusCode = (int)upstreamResponse.StatusCode;
-            foreach (var header in upstreamResponse.Headers)
+            foreach (var header in upstreamResponse.Message.Headers)
             {
-                if (ShouldForwardHeader(upstreamResponse, header.Key))
+                if (ShouldForwardHeader(upstreamResponse.Message, header.Key))
                 {
                     context.Response.Headers[header.Key] = header.Value.ToArray();
                 }
@@ -792,7 +806,7 @@ public static class ResponsesEndpoint
 
             foreach (var header in upstreamResponse.Content.Headers)
             {
-                if (ShouldForwardHeader(upstreamResponse, header.Key))
+                if (ShouldForwardHeader(upstreamResponse.Message, header.Key))
                 {
                     context.Response.Headers[header.Key] = header.Value.ToArray();
                 }
@@ -1011,6 +1025,7 @@ public static class ResponsesEndpoint
     internal sealed class UsageCapture
     {
         internal ResponsesDeliveryTracker? Delivery { get; set; }
+        internal IReadOnlyList<UpstreamTransportAttempt>? Attempts { get; set; }
         internal int? TransportFailureCode { get; set; }
         internal bool? ResponseStreaming { get; set; }
         internal string? OAuthAccountScopeKey { get; set; }

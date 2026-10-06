@@ -2,6 +2,12 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.53.0（内置 CommandCode 供应商专属适配、瞬态 400 有界重试、灵感评审模型保存修复）
+
+- 新增内置供应商 CommandCodeApiKey = 8：支持卡片展示、专属目录导入（获取 /models 端点并自动识别端点协议与上下文窗口）、就地平滑升级旧版 CommandCode 配置，不破坏已有模型与公开模型映射。
+- 解决连接 Codex 调用 CommandCode DeepSeek-V4.1-Flash 偶发报错 invalid_request_error 400 且附带 	race_id 的问题：在共享上游客户端引入专属请求策略，对目标模型精确判定空 code 瞬态 400 错误，在 64KB 探测上限内无损还原响应流，并执行最多 2 次有界延迟重试（1s、2s）；错误 trace 和每轮 attempt 准确记账至 UsageLedger。
+- 修复“灵感评审模型”下拉菜单选择后无法保存的问题：修复 RefreshInspirationReviewModelComboAsync 在 finally 块中未重置 _updatingInspirationReviewModel 导致后续 SelectionChanged 被误屏蔽的缺陷；增加锁串行化、选择保存失败时自动回滚 UI 及大小写无关匹配。
+- 跨模型协议适配层接入统一执行上下文与 x-cmd-zdr 隐私标头透传；竞争池候选与单次测试记账支持多轮尝试精确展开，并屏蔽 TTFT 缓存命中时的重复记账。
 ## 0.52.8（竞争池拖拽重做、底栏单行、Codex 0.160.0 模板兼容）
 
 - 竞争池拖拽不再调用 WinUI 原生 `StartDragAsync` / `DataPackage` / `DropCompleted`。三个手柄改为由根元素捕获指针，超过 8 DIP 后显示独立覆盖层卡片预览并降低源卡片透明度；鼠标松开后沿用现有排序规则持久化，成功才更新集合。Esc、指针取消、捕获丢失、页面卸载和尺寸变化会清理会话，连续拖动不会锁死或残留预览。
