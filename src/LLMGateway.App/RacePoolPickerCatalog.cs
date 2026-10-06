@@ -28,30 +28,27 @@ public static class RacePoolPickerCatalog
               ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         return snapshot.ProviderModels
-            .Where(model => !providers.TryGetValue(model.ProviderId, out var provider) || !RetiredProviderIds.Contains(provider.Id))
+            .Where(model => providers.TryGetValue(model.ProviderId, out var provider) &&
+                            provider.Enabled &&
+                            !RetiredProviderIds.Contains(provider.Id))
             .Select(model =>
             {
-                providers.TryGetValue(model.ProviderId, out var provider);
+                var provider = providers[model.ProviderId];
                 var inPool = existingMembers.Contains(model.Id);
-                var canSelect = provider is not null &&
-                                RacePoolUiRules.IsSelectableForRacePool(
-                                    modelEnabled: true,
+                var canSelect = RacePoolUiRules.IsSelectableForRacePool(
+                                    modelEnabled: model.Enabled,
                                     modelId: model.Id,
                                     excludedMemberModelIds: existingMembers,
-                                    providerEnabled: true,
+                                    providerEnabled: provider.Enabled,
                                     providerId: provider.Id);
-                var status = provider is null
-                    ? "供应商不存在"
-                    : inPool
+                var status = inPool
                         ? "已在此竞争池"
-                        : !provider.Enabled
-                            ? "供应商已停用"
                             : !model.Enabled
                                 ? "模型已停用"
                                 : canSelect
                                     ? "可添加"
                                     : "不可添加";
-                return new RacePoolPickerCandidate(model, provider?.Name ?? "未知供应商", canSelect, status);
+                return new RacePoolPickerCandidate(model, provider.Name, canSelect, status);
             })
             .OrderBy(static candidate => candidate.ProviderName, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(static candidate => candidate.Model.DisplayName, StringComparer.CurrentCultureIgnoreCase)

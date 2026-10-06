@@ -2,6 +2,16 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.52.4（修复竞争池手柄拖拽启动失败与候选列表显示已关闭供应商模型）
+
+- 修复竞争池手柄拖动无响应：
+  - 根因：手柄按钮未显式声明 `CanDrag="True"`，且在进入 `MoveHandleAsync` 后于 `StartDragAsync` 调用之前过早触发了 `handle.ReleasePointerCapture`，导致系统立即引发 `PointerCaptureLost` 并提前清空拖拽会话（`ClearDragState`）。
+  - 修复：补齐 `PoolDragHandle` 与 `MemberDragHandle` 的 `CanDrag="True"` 声明；调整释放捕获与启动时序，确保在会话构建并启动拖拽时才移交控制权。
+- 修复添加竞争池模型候选弹窗展示已关闭供应商模型：
+  - 根因：`RacePoolPickerCatalog.Build` 之前未在 `Where` 阶段前置排除 `provider.Enabled == false` 的供应商模型，且调用 `IsSelectableForRacePool` 时硬编码了 `providerEnabled: true`。
+  - 修复：在 `RacePoolPickerCatalog.Build` 中严格限定仅包含已启用的供应商模型（`provider.Enabled && !RetiredProviderIds.Contains(...)`），并将真实的 `model.Enabled` 与 `provider.Enabled` 传入规则判定；已关闭的供应商及其模型不再出现在选择列表中。
+- 补充单元测试断言覆盖，全量测试 1160/1161，Release 编译 0 错误。
+
 ## 0.52.3（竞争池拖拽与布局重构、内部模型选择修复、OpenAI OAuth 模型导入）
 
 - 将竞争池生产列表替换为独立 `RacePoolView` 控件：

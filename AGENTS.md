@@ -1,5 +1,15 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.52.4 实现记录（2026-10-06）
+
+- 修复竞争池手柄无法拖动的问题：
+  - 在 `RacePoolView.xaml` 中为 `PoolDragHandle` 与成员的 `MemberDragHandle` 显式添加 `CanDrag="True"` 声明；
+  - 调整 `RacePoolView.xaml.cs` 的指针释放时序：在 `_dragSession` 初始化完成后，先安全移除按键记录再释放 Capture 并启动 `StartDragAsync`，杜绝因提前释放指针捕获导致系统立即发出 `PointerCaptureLost` 并强行中断拖拽流程的问题。
+- 修复添加竞争池模型弹窗展示已关闭供应商模型的问题：
+  - 修复 `RacePoolPickerCatalog.Build`：通过 `providers.TryGetValue(..., out var provider) && provider.Enabled` 前置过滤，彻底将已关闭/已停用的供应商及其所属模型排除出候选集合；
+  - 纠正对 `RacePoolUiRules.IsSelectableForRacePool` 的调用参数，传入真实的 `model.Enabled` 与 `provider.Enabled`；
+  - 更新 `RacePoolUiRuleAndCoordinatorTests` 单元测试，增加针对停用/孤儿供应商模型的隔离过滤断言。
+
 ## v0.52.3 实现记录（2026-10-06）
 
 - 竞争池拖拽与布局从原生 `ListView` 拖拽重构为 `RacePoolView` 显式拖拽会话：关闭原生 `CanDragItems`/`CanReorderItems`，使用局部会话令牌、跨池/跨阶段拒绝、持久化成功后提交集合移动，避免拖出池外或拖到卡片上方时清空列表。

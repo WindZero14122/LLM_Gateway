@@ -246,11 +246,11 @@ public sealed partial class RacePoolView : UserControl
             return;
         }
 
-        _presses.Remove(handle);
-        handle.ReleasePointerCapture(press.Pointer);
         _dragSession = DragSession.From(press.Item, press.Kind, press.Position, press.SourceElement);
         try
         {
+            _presses.Remove(handle);
+            handle.ReleasePointerCapture(press.Pointer);
             await handle.StartDragAsync(e.GetCurrentPoint(press.SourceElement));
         }
         catch (Exception exception)

@@ -144,27 +144,33 @@ public sealed class RacePoolUiRuleAndCoordinatorTests
     }
 
     [Fact]
-    public void Picker_keeps_disabled_models_visible_selectable_and_marks_existing_and_orphaned()
+    public void Picker_excludes_disabled_or_missing_providers_and_filters_disabled_or_existing_models()
     {
-        var provider = new StoredProvider("provider", "Provider", "", "", false, 0);
+        var enabledProvider = new StoredProvider("provider-enabled", "Enabled Provider", "", "", true, 0);
+        var disabledProvider = new StoredProvider("provider-disabled", "Disabled Provider", "", "", false, 1);
         var snapshot = Snapshot(
-            providers: [provider],
+            providers: [enabledProvider, disabledProvider],
             models: [
-                new StoredProviderModel("disabled", "provider", "disabled", "A", "{}", false, 0),
-                new StoredProviderModel("member", "provider", "member", "B", "{}", true, 1),
-                new StoredProviderModel("orphan", "gone", "orphan", "C", "{}", true, 2)],
-            pools: [new StoredRacePool("pool", "Pool", true, [new StoredRacePoolMember("m", "pool", "member", 0, true)])]);
+                new StoredProviderModel("disabled-model", "provider-enabled", "disabled-model", "A", "{}", false, 0),
+                new StoredProviderModel("member-model", "provider-enabled", "member-model", "B", "{}", true, 1),
+                new StoredProviderModel("valid-model", "provider-enabled", "valid-model", "C", "{}", true, 2),
+                new StoredProviderModel("disabled-provider-model", "provider-disabled", "disabled-provider-model", "D", "{}", true, 3),
+                new StoredProviderModel("orphan-model", "gone", "orphan-model", "E", "{}", true, 4)],
+            pools: [new StoredRacePool("pool", "Pool", true, [new StoredRacePoolMember("m", "pool", "member-model", 0, true)])]);
         var catalog = RacePoolPickerCatalog.Build(snapshot, "pool");
-        var disabled = catalog.Single(candidate => candidate.Model.Id == "disabled");
-        var member = catalog.Single(candidate => candidate.Model.Id == "member");
-        var orphan = catalog.Single(candidate => candidate.Model.Id == "orphan");
+        Assert.DoesNotContain(catalog, candidate => candidate.Model.Id == "disabled-provider-model");
+        Assert.DoesNotContain(catalog, candidate => candidate.Model.Id == "orphan-model");
 
-        Assert.True(disabled.CanSelect);
-        Assert.Equal("供应商已停用", disabled.StatusText);
+        var valid = catalog.Single(candidate => candidate.Model.Id == "valid-model");
+        var disabled = catalog.Single(candidate => candidate.Model.Id == "disabled-model");
+        var member = catalog.Single(candidate => candidate.Model.Id == "member-model");
+
+        Assert.True(valid.CanSelect);
+        Assert.Equal("可添加", valid.StatusText);
+        Assert.False(disabled.CanSelect);
+        Assert.Equal("模型已停用", disabled.StatusText);
         Assert.False(member.CanSelect);
         Assert.Equal("已在此竞争池", member.StatusText);
-        Assert.False(orphan.CanSelect);
-        Assert.Equal("供应商不存在", orphan.StatusText);
     }
 
     [Fact]
