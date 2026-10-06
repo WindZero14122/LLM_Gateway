@@ -49,6 +49,8 @@ public sealed class AntigravityChatCompletionsAdapter(
     private const string GenerateContentEndpoint = "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent";
     private const string StreamGenerateContentEndpoint = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
     private static readonly TimeSpan MaxTransient429RetryDelay = TimeSpan.FromSeconds(3);
+    private const int MaxTransient429Attempts = 3;
+    private static readonly TimeSpan FirstFallback429RetryDelay = TimeSpan.FromMilliseconds(500);
 
     private readonly IHttpClientFactory _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
     private readonly AntigravityOAuthAccountResolver _accountResolver = accountResolver ?? throw new ArgumentNullException(nameof(accountResolver));
@@ -114,46 +116,27 @@ public sealed class AntigravityChatCompletionsAdapter(
         var failure = (AntigravityFailureInfo?)null;
         try
         {
-            if (IsRateLimited(sendResult.Response))
-            {
-                var firstErrorBody = await UpstreamResponseReader.ReadUtf8StringAsync(sendResult.Response.Content, cancellationToken).ConfigureAwait(false);
-                failure = AntigravityUpstreamErrorParser.Parse(sendResult.Response, firstErrorBody);
-                if (allowTransient429Retry &&
-                    failure.IsRetryableRateLimit &&
-                    failure.RetryAfter is { } retryAfter &&
-                    retryAfter > TimeSpan.Zero &&
-                    retryAfter <= MaxTransient429RetryDelay)
-                {
-                    LogRateLimitDecision(context, provider, upstreamModelId, failure, sendAttempts, willRetry: true);
-                    sendResult.Response.Dispose();
-                    await Task.Delay(retryAfter, cancellationToken).ConfigureAwait(false);
-                    sendResult = await SendAsync(provider, sendResult.Lease, projectId, rawJson, upstreamModelId,
-                        streaming || claudeModel, accountScopeKey, cancellationToken, allowUnauthorizedRetry: false).ConfigureAwait(false);
-                    sendAttempts += sendResult.Attempts;
-                    failure = null;
-                }
-                else
-                {
-                    LogRateLimitDecision(context, provider, upstreamModelId, failure, sendAttempts, willRetry: false);
-                    var errorBody = await WriteRateLimitErrorAsync(context, failure, cancellationToken).ConfigureAwait(false);
-                    return new AntigravityChatCompletionResult(
-                        StatusCodes.Status429TooManyRequests,
-                        false,
-                        UsageTokens.Unknown,
-                        null,
-                        errorBody,
-                        null,
-                        failure,
-                        sendAttempts);
-                }
-            }
-
-            if (!sendResult.Response.IsSuccessStatusCode)
+            while (!sendResult.Response.IsSuccessStatusCode)
             {
                 var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(sendResult.Response.Content, cancellationToken).ConfigureAwait(false);
                 if (IsRateLimited(sendResult.Response))
                 {
                     failure = AntigravityUpstreamErrorParser.Parse(sendResult.Response, errorBody);
+                    var retryDelay = allowTransient429Retry
+                        ? GetTransient429RetryDelay(sendAttempts, failure)
+                        : null;
+                    if (retryDelay is { } delay)
+                    {
+                        LogRateLimitDecision(context, provider, upstreamModelId, failure, sendAttempts, willRetry: true);
+                        sendResult.Response.Dispose();
+                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                        sendResult = await SendAsync(provider, sendResult.Lease, projectId, rawJson, upstreamModelId,
+                            streaming || claudeModel, accountScopeKey, cancellationToken, allowUnauthorizedRetry: false).ConfigureAwait(false);
+                        sendAttempts += sendResult.Attempts;
+                        failure = null;
+                        continue;
+                    }
+
                     LogRateLimitDecision(context, provider, upstreamModelId, failure, sendAttempts, willRetry: false);
                     var safeBody = await WriteRateLimitErrorAsync(context, failure, cancellationToken).ConfigureAwait(false);
                     return new AntigravityChatCompletionResult(
@@ -162,7 +145,7 @@ public sealed class AntigravityChatCompletionsAdapter(
                         UsageTokens.Unknown,
                         null,
                         safeBody,
-                        accountScopeKey,
+                        null,
                         failure,
                         sendAttempts);
                 }
@@ -201,6 +184,27 @@ public sealed class AntigravityChatCompletionsAdapter(
         {
             sendResult.Response.Dispose();
         }
+    }
+
+    private static TimeSpan? GetTransient429RetryDelay(int attemptsAlreadyMade, AntigravityFailureInfo failure)
+    {
+        if (!failure.IsRetryableRateLimit || attemptsAlreadyMade >= MaxTransient429Attempts)
+        {
+            return null;
+        }
+
+        if (failure.RetryAfter is { } retryAfter)
+        {
+            return retryAfter > TimeSpan.Zero && retryAfter <= MaxTransient429RetryDelay
+                ? retryAfter
+                : null;
+        }
+
+        // Cloud Code sometimes returns RESOURCE_EXHAUSTED without RetryInfo.
+        // Keep the retry bounded so the downstream client does not exhaust its
+        // own retry budget while the upstream per-minute window recovers.
+        var multiplier = 1 << Math.Max(0, attemptsAlreadyMade - 1);
+        return TimeSpan.FromMilliseconds(FirstFallback429RetryDelay.TotalMilliseconds * multiplier);
     }
 
     private async Task<(HttpResponseMessage Response, OAuthAccessTokenLease Lease, int Attempts)> SendAsync(

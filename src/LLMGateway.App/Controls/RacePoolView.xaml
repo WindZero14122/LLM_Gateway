@@ -3,15 +3,12 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:LLMGateway.App">
-    <Grid HorizontalAlignment="Stretch">
+    <Grid x:Name="DragRoot" HorizontalAlignment="Stretch" SizeChanged="DragRoot_SizeChanged">
         <ListView x:Name="PoolList"
                   ItemsSource="{x:Bind Items, Mode=OneWay}"
                   CanDragItems="False"
                   CanReorderItems="False"
-                  AllowDrop="True"
-                  DragOver="PoolList_DragOver"
-                  DragLeave="DropTarget_DragLeave"
-                  Drop="PoolList_Drop"
+                  AllowDrop="False"
                   ContainerContentChanging="PoolList_ContainerContentChanging"
                   SelectionMode="None"
                   MinHeight="100"
@@ -52,8 +49,6 @@
                                         ToolTipService.ToolTip="拖动排序"
                                         Loaded="DragHandle_Loaded"
                                         Unloaded="DragHandle_Unloaded"
-                                        DragStarting="PoolHandle_DragStarting"
-                                        DropCompleted="DragHandle_DropCompleted"
                                         Visibility="Visible" />
                                 <TextBlock Grid.Column="1" Text="{x:Bind PublicModelId}"
                                            Style="{ThemeResource BodyStrongTextBlockStyle}"
@@ -72,8 +67,7 @@
                                             Tag="{x:Bind}" Click="CompetitionAdd_Click" />
                                 </Grid>
                                 <ListView ItemsSource="{x:Bind CompetitionMembers}"
-                                          Tag="{x:Bind}" CanDragItems="False" CanReorderItems="False" AllowDrop="True"
-                                          DragOver="MemberList_DragOver" DragLeave="DropTarget_DragLeave" Drop="MemberList_Drop"
+                                          Tag="{x:Bind}" CanDragItems="False" CanReorderItems="False" AllowDrop="False"
                                           SizeChanged="MemberList_SizeChanged" ContainerContentChanging="MemberList_ContainerContentChanging"
                                           SelectionMode="None" IsItemClickEnabled="False"
                                           HorizontalContentAlignment="Stretch" Padding="0" MinHeight="0"
@@ -105,8 +99,7 @@
                                                             ToolTipService.ToolTip="拖动排序"
                                                             Loaded="DragHandle_Loaded"
                                                             Unloaded="DragHandle_Unloaded"
-                                                            DragStarting="MemberHandle_DragStarting"
-                                                            DropCompleted="DragHandle_DropCompleted" />
+                                                            />
                                                     <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="0" Spacing="2" VerticalAlignment="Center" MinWidth="0">
                                                         <TextBlock Text="{x:Bind Label}" Style="{ThemeResource BodyTextBlockStyle}"
                                                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
@@ -137,8 +130,7 @@
                                             Tag="{x:Bind}" Click="FallbackAdd_Click" />
                                 </Grid>
                                 <ListView ItemsSource="{x:Bind FallbackMembers}"
-                                          Tag="{x:Bind}" CanDragItems="False" CanReorderItems="False" AllowDrop="True"
-                                          DragOver="MemberList_DragOver" DragLeave="DropTarget_DragLeave" Drop="MemberList_Drop"
+                                          Tag="{x:Bind}" CanDragItems="False" CanReorderItems="False" AllowDrop="False"
                                           SizeChanged="MemberList_SizeChanged" ContainerContentChanging="MemberList_ContainerContentChanging"
                                           SelectionMode="None" IsItemClickEnabled="False"
                                           HorizontalContentAlignment="Stretch" Padding="0" MinHeight="0"
@@ -170,8 +162,7 @@
                                                             ToolTipService.ToolTip="拖动排序"
                                                             Loaded="DragHandle_Loaded"
                                                             Unloaded="DragHandle_Unloaded"
-                                                            DragStarting="MemberHandle_DragStarting"
-                                                            DropCompleted="DragHandle_DropCompleted" />
+                                                            />
                                                     <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="0" Spacing="2" VerticalAlignment="Center" MinWidth="0">
                                                         <TextBlock Text="{x:Bind Label}" Style="{ThemeResource BodyTextBlockStyle}"
                                                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
@@ -191,16 +182,17 @@
                                 </ListView>
                             </StackPanel>
 
-                            <Grid x:Name="FooterPanel" ColumnSpacing="10" HorizontalAlignment="Stretch">
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Enabled"
+                                          VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled"
+                                          HorizontalContentAlignment="Stretch">
+                            <Grid x:Name="FooterPanel" ColumnSpacing="10" HorizontalAlignment="Stretch"
+                                  MinWidth="440">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <StackPanel x:Name="SettingsPanel" Orientation="Horizontal" Spacing="18" Grid.Column="0">
+                                <StackPanel x:Name="SettingsPanel" Orientation="Horizontal" Spacing="18"
+                                            Grid.Column="0" Grid.Row="0" VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                         <TextBlock Text="未知能力" VerticalAlignment="Center" />
                                         <ToggleSwitch Tag="{x:Bind}" IsOn="{x:Bind UnknownCapabilities, Mode=OneWay}"
@@ -217,7 +209,8 @@
                                     </StackPanel>
                                 </StackPanel>
                                 <StackPanel x:Name="PoolActionsPanel" Orientation="Horizontal" Spacing="14"
-                                            Grid.Column="1" HorizontalAlignment="Right">
+                                            Grid.Column="1" Grid.Row="0" HorizontalAlignment="Right"
+                                            VerticalAlignment="Center">
                                     <Button Tag="{x:Bind}" Content="删除" Click="DeletePool_Click" Padding="8,6"
                                             VerticalAlignment="Center" AutomationProperties.Name="删除竞争池"
                                             ToolTipService.ToolTip="删除竞争池" />
@@ -231,10 +224,22 @@
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>
+                            </ScrollViewer>
                         </StackPanel>
                     </Border>
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>
+        <Canvas x:Name="DragPreviewLayer" IsHitTestVisible="False" Visibility="Collapsed">
+            <Border x:Name="DragPreviewCard" Padding="10,6" CornerRadius="6"
+                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    Opacity="0.94" MinWidth="160" MaxWidth="420">
+                <StackPanel Spacing="2">
+                    <TextBlock x:Name="DragPreviewTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock x:Name="DragPreviewDetail" Opacity="0.72" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+        </Canvas>
     </Grid>
 </UserControl>

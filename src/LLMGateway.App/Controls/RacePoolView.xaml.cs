@@ -7,10 +7,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.ApplicationModel.DataTransfer;
-using Windows.Graphics.Imaging;
-using Windows.Storage.Streams;
 using Windows.System;
 
 namespace LLMGateway.App.Controls;
@@ -18,13 +14,10 @@ namespace LLMGateway.App.Controls;
 public sealed partial class RacePoolView : UserControl
 {
     private const double DragThreshold = 8;
-    private const string LocalDragFormat = "application/x-llmgateway-racepool-drag";
-    private readonly Dictionary<UIElement, PressState> _presses = new();
     private readonly Dictionary<UIElement, HandleRegistration> _handleRegistrations = new();
     private readonly RacePoolDragSessionState _sessionState = new();
     private DragSession? _dragSession;
-    private UIElement? _dropCompletedHandle;
-    private string? _dropCompletedToken;
+    private bool _releasingCapture;
 
     private static readonly string? DiagnosticsPath = Environment.GetEnvironmentVariable("RACE_POOL_DRAG_DIAGNOSTICS");
 
@@ -51,6 +44,10 @@ public sealed partial class RacePoolView : UserControl
         Unloaded += RacePoolView_Unloaded;
         KeyDown += RacePoolView_KeyDown;
         SizeChanged += RacePoolView_SizeChanged;
+        DragRoot.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(DragRoot_PointerMoved), true);
+        DragRoot.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(DragRoot_PointerReleased), true);
+        DragRoot.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(DragRoot_PointerCanceled), true);
+        DragRoot.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(DragRoot_PointerCaptureLost), true);
         ApplyAvailableWidth(ActualWidth);
     }
 
@@ -148,21 +145,14 @@ public sealed partial class RacePoolView : UserControl
             return;
         }
 
-        SetNamedOrientation(settings, "SettingsPanel", width >= 480 ? Orientation.Horizontal : Orientation.Vertical);
-        if (width >= 720)
-        {
-            Grid.SetRow(actions, 0);
-            Grid.SetColumn(actions, 1);
-            Grid.SetColumnSpan(actions, 1);
-            actions.HorizontalAlignment = HorizontalAlignment.Right;
-        }
-        else
-        {
-            Grid.SetRow(actions, 1);
-            Grid.SetColumn(actions, 0);
-            Grid.SetColumnSpan(actions, 2);
-            actions.HorizontalAlignment = HorizontalAlignment.Right;
-        }
+        // Keep all four footer controls on one line at every width. The
+        // surrounding card already scrolls vertically; horizontal overflow is
+        // preferable to wrapping or overlapping the toggles on narrow windows.
+        settings.Orientation = Orientation.Horizontal;
+        Grid.SetRow(actions, 0);
+        Grid.SetColumn(actions, 1);
+        Grid.SetColumnSpan(actions, 1);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
     }
 
     private static void ApplyMemberLayout(DependencyObject root, double width)
@@ -255,10 +245,6 @@ public sealed partial class RacePoolView : UserControl
         var kind = sender is FrameworkElement { DataContext: RaceMemberCard } ? DragItemKind.Member : DragItemKind.Pool;
         var registration = new HandleRegistration(handle, this, kind);
         handle.AddHandler(UIElement.PointerPressedEvent, registration.PointerPressedHandler, true);
-        handle.AddHandler(UIElement.PointerMovedEvent, registration.PointerMovedHandler, true);
-        handle.AddHandler(UIElement.PointerReleasedEvent, registration.PointerReleasedHandler, true);
-        handle.AddHandler(UIElement.PointerCanceledEvent, registration.PointerCanceledHandler, true);
-        handle.AddHandler(UIElement.PointerCaptureLostEvent, registration.PointerCaptureLostHandler, true);
         _handleRegistrations[handle] = registration;
     }
 
@@ -270,11 +256,11 @@ public sealed partial class RacePoolView : UserControl
         }
 
         handle.RemoveHandler(UIElement.PointerPressedEvent, registration.PointerPressedHandler);
-        handle.RemoveHandler(UIElement.PointerMovedEvent, registration.PointerMovedHandler);
-        handle.RemoveHandler(UIElement.PointerReleasedEvent, registration.PointerReleasedHandler);
-        handle.RemoveHandler(UIElement.PointerCanceledEvent, registration.PointerCanceledHandler);
-        handle.RemoveHandler(UIElement.PointerCaptureLostEvent, registration.PointerCaptureLostHandler);
-        ClearPress(handle);
+        if (_dragSession is { } session && ReferenceEquals(session.Handle, handle) &&
+            _sessionState.Phase != RacePoolDragSessionPhase.Saving)
+        {
+            ClearDragState(session.Token);
+        }
     }
 
     private void BeginPress(object sender, PointerRoutedEventArgs e, DragItemKind kind)
@@ -304,186 +290,259 @@ public sealed partial class RacePoolView : UserControl
             return;
         }
 
-        ClearPresses();
         var sourceElement = FindCardElement(handle) ?? element;
         var anchor = e.GetCurrentPoint(sourceElement).Position;
-        _presses[handle] = new PressState(e.Pointer, anchor, item!, kind, sourceElement, token);
-        var alreadyCaptured = handle.PointerCaptures.Any(captured => captured.PointerId == e.Pointer.PointerId);
-        if (!alreadyCaptured && !handle.CapturePointer(e.Pointer))
+        var pointerPosition = e.GetCurrentPoint(DragRoot).Position;
+        var origin = sourceElement.TransformToVisual(DragRoot).TransformPoint(new Windows.Foundation.Point(0, 0));
+        var session = DragSession.From(item!, kind, anchor, new Windows.Foundation.Point(pointerPosition.X - origin.X, pointerPosition.Y - origin.Y),
+            pointerPosition, sourceElement, handle, e.Pointer, token, DragRoot.ActualWidth, DragRoot.ActualHeight);
+        _dragSession = session;
+
+        _releasingCapture = true;
+        if (handle.PointerCaptures.Any(captured => captured.PointerId == e.Pointer.PointerId))
+        {
+            handle.ReleasePointerCapture(e.Pointer);
+        }
+        _releasingCapture = false;
+        if (!DragRoot.CapturePointer(e.Pointer))
         {
             WriteDiagnostic($"capture-failed kind={kind} pointer={e.Pointer.PointerId}");
-            ClearPress(handle);
+            ClearDragState(token);
             e.Handled = true;
             return;
         }
 
-        WriteDiagnostic($"pressed kind={kind} pointer={e.Pointer.PointerId} already-captured={alreadyCaptured} anchor={anchor.X:0.##},{anchor.Y:0.##}");
+        WriteDiagnostic($"pressed kind={kind} pointer={e.Pointer.PointerId} anchor={anchor.X:0.##},{anchor.Y:0.##}");
         e.Handled = true;
     }
 
-    private async Task MoveHandleAsync(object sender, PointerRoutedEventArgs e, DragItemKind kind)
+    private void DragRoot_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (sender is not UIElement handle || !_presses.TryGetValue(handle, out var press) ||
-            press.Kind != kind || press.Pointer.PointerId != e.Pointer.PointerId ||
-            !e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed)
+        if (_dragSession is not { } session || session.Pointer.PointerId != e.Pointer.PointerId ||
+            !e.GetCurrentPoint(DragRoot).Properties.IsLeftButtonPressed)
         {
             return;
         }
 
-        var current = e.GetCurrentPoint(press.SourceElement).Position;
-        var deltaX = current.X - press.Position.X;
-        var deltaY = current.Y - press.Position.Y;
-        if (!_sessionState.TryBeginStarting(press.Token, deltaX, deltaY, DragThreshold))
+        var current = e.GetCurrentPoint(DragRoot).Position;
+        var deltaX = current.X - session.PressPosition.X;
+        var deltaY = current.Y - session.PressPosition.Y;
+        if (_sessionState.Phase == RacePoolDragSessionPhase.Pressed &&
+            _sessionState.TryBeginDragging(session.Token, deltaX, deltaY, DragThreshold))
         {
-            return;
-        }
-
-        _dragSession = DragSession.From(press.Item, press.Kind, press.Position, press.SourceElement, press.Token);
-        try
-        {
-            _presses.Remove(handle);
-            _dropCompletedHandle = handle;
-            _dropCompletedToken = press.Token;
-            handle.ReleasePointerCapture(press.Pointer);
-            WriteDiagnostic($"starting kind={kind} token={press.Token}");
-            var operation = await handle.StartDragAsync(e.GetCurrentPoint(press.SourceElement));
-            WriteDiagnostic($"drag-operation-completed kind={kind} token={press.Token} result={operation}");
-        }
-        catch (Exception exception)
-        {
-            System.Diagnostics.Debug.WriteLine($"竞争池拖拽启动失败: {exception.Message}");
-            WriteDiagnostic($"start-failed kind={kind} token={press.Token} error={exception.GetType().Name}:{exception.Message}");
-        }
-        finally
-        {
-            _sessionState.CompleteNativeOperation(press.Token);
-            TryFinalizeDragSession(press.Token);
-        }
-    }
-
-    private void DragHandle_PointerReleased(object sender, PointerRoutedEventArgs e)
-        => EndPress(sender, e.Pointer);
-
-    private void DragHandle_PointerCanceled(object sender, PointerRoutedEventArgs e)
-        => EndPress(sender, e.Pointer);
-
-    private void DragHandle_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is UIElement handle)
-        {
-            WriteDiagnostic($"capture-lost kind={DescribeDataType(handle)}");
-            ClearPress(handle);
-        }
-    }
-
-    private void DragHandle_DropCompleted(UIElement sender, DropCompletedEventArgs args)
-    {
-        WriteDiagnostic($"drop-completed status={args.DropResult}");
-        if (!ReferenceEquals(sender, _dropCompletedHandle) ||
-            string.IsNullOrWhiteSpace(_dropCompletedToken) ||
-            !_sessionState.IsCurrent(_dropCompletedToken))
-        {
-            WriteDiagnostic("drop-completed-stale");
-            return;
-        }
-
-        _sessionState.CompleteNativeOperation(_dropCompletedToken);
-        TryFinalizeDragSession(_dropCompletedToken);
-    }
-
-    private void EndPress(object sender, Pointer pointer)
-    {
-        if (sender is UIElement handle && _presses.TryGetValue(handle, out var press) &&
-            press.Pointer.PointerId == pointer.PointerId)
-        {
-            ClearPress(handle);
-        }
-    }
-
-    private async void PoolHandle_DragStarting(UIElement sender, DragStartingEventArgs e)
-    {
-        var session = _dragSession;
-        var deferral = e.GetDeferral();
-        try
-        {
-            if (session is null || session.Kind != DragItemKind.Pool)
+            session.SourceElement.Opacity = 0.38;
+            DragPreviewTitle.Text = session.Item switch
             {
-                WriteDiagnostic("drag-starting-rejected-pool");
-                e.Cancel = true;
+                RacePoolCard pool => pool.PublicModelId,
+                RaceMemberCard member => member.Label,
+                _ => string.Empty
+            };
+            DragPreviewDetail.Text = session.Item is RaceMemberCard memberCard ? memberCard.Detail : string.Empty;
+            DragPreviewLayer.Visibility = Visibility.Visible;
+            WriteDiagnostic($"dragging kind={session.Kind} token={session.Token}");
+        }
+
+        if (_sessionState.Phase == RacePoolDragSessionPhase.Dragging)
+        {
+            PositionPreview(session, current);
+            UpdateTarget(session, current);
+            e.Handled = true;
+        }
+    }
+
+    private void DragRoot_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_dragSession is not { } session || session.Pointer.PointerId != e.Pointer.PointerId)
+        {
+            return;
+        }
+
+        var point = e.GetCurrentPoint(DragRoot).Position;
+        if (_sessionState.Phase == RacePoolDragSessionPhase.Dragging && _sessionState.TryBeginSaving(session.Token))
+        {
+            ReleaseRootCapture(session);
+            _ = SaveDropAsync(session, point);
+        }
+        else
+        {
+            ClearDragState(session.Token);
+        }
+        e.Handled = true;
+    }
+
+    private void DragRoot_PointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (_dragSession is { } session && session.Pointer.PointerId == e.Pointer.PointerId &&
+            _sessionState.Phase != RacePoolDragSessionPhase.Saving)
+        {
+            ClearDragState(session.Token);
+        }
+    }
+
+    private void DragRoot_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_releasingCapture && _dragSession is { } session && session.Pointer.PointerId == e.Pointer.PointerId &&
+            _sessionState.Phase != RacePoolDragSessionPhase.Saving)
+        {
+            WriteDiagnostic($"capture-lost kind={session.Kind}");
+            ClearDragState(session.Token);
+        }
+    }
+
+    private void DragRoot_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_dragSession is { } session &&
+            _sessionState.Phase != RacePoolDragSessionPhase.Saving &&
+            (Math.Abs(session.RootWidth - e.NewSize.Width) > 0.5 || Math.Abs(session.RootHeight - e.NewSize.Height) > 0.5))
+        {
+            ClearDragState(session.Token);
+        }
+    }
+
+    private void PositionPreview(DragSession session, Windows.Foundation.Point pointer)
+    {
+        var left = pointer.X - session.AnchorInRoot.X;
+        var top = pointer.Y - session.AnchorInRoot.Y;
+        Canvas.SetLeft(DragPreviewCard, left);
+        Canvas.SetTop(DragPreviewCard, top);
+    }
+
+    private void UpdateTarget(DragSession session, Windows.Foundation.Point rootPoint)
+    {
+        session.TargetIndex = null;
+        if (session.Kind == DragItemKind.Pool)
+        {
+            if (TryGetListPoint(PoolList, rootPoint, out var listPoint))
+            {
+                var sourceIndex = Items.IndexOf(session.Pool!);
+                if (sourceIndex >= 0)
+                {
+                    session.TargetIndex = AdjustInsertionIndex(sourceIndex, InsertionIndex(PoolList, listPoint));
+                }
+            }
+            return;
+        }
+
+        if (session.Member is not { } member || session.SourceGroup is not { } group)
+        {
+            return;
+        }
+
+        var targetList = FindMemberListAt(rootPoint, session.SourcePoolId, group);
+        if (targetList is null || targetList.Tag is not RacePoolCard targetPool)
+        {
+            return;
+        }
+        var targetGroup = GroupFor(targetList, targetPool, member);
+        if (!RacePoolDragRules.IsMatchingStage(ToStage(group), ToStage(targetGroup)) ||
+            !TryGetListPoint(targetList, rootPoint, out var memberPoint))
+        {
+            return;
+        }
+        var collection = CollectionFor(targetPool, targetGroup);
+        var memberSourceIndex = collection.IndexOf(member);
+        if (memberSourceIndex >= 0)
+        {
+            session.TargetIndex = AdjustInsertionIndex(memberSourceIndex, InsertionIndex(targetList, memberPoint));
+        }
+    }
+
+    private async Task SaveDropAsync(DragSession session, Windows.Foundation.Point rootPoint)
+    {
+        RacePoolReorderResult? result = null;
+        try
+        {
+            UpdateTarget(session, rootPoint);
+            if (session.TargetIndex is not { } targetIndex)
+            {
                 return;
             }
 
-            e.Data.SetData(LocalDragFormat, session.Token);
-            e.AllowedOperations = DataPackageOperation.Move;
-            await TryPrepareDragVisualAsync(e, session);
-            _sessionState.TryBeginDragging(session.Token);
-            WriteDiagnostic($"drag-starting kind=Pool token={session.Token}");
-        }
-        catch (Exception exception)
-        {
-            System.Diagnostics.Debug.WriteLine($"竞争池拖拽启动数据准备失败: {exception.Message}");
-            WriteDiagnostic($"drag-starting-failed kind=Pool error={exception.GetType().Name}:{exception.Message}");
-            e.Cancel = true;
-        }
-        finally
-        {
-            deferral.Complete();
-        }
-    }
-
-    private async void MemberHandle_DragStarting(UIElement sender, DragStartingEventArgs e)
-    {
-        var session = _dragSession;
-        var deferral = e.GetDeferral();
-        try
-        {
-            if (session is null || session.Kind != DragItemKind.Member)
+            if (session.Kind == DragItemKind.Pool)
             {
-                WriteDiagnostic("drag-starting-rejected-member");
-                e.Cancel = true;
-                return;
-            }
+                var sourceIndex = Items.IndexOf(session.Pool!);
+                var proposed = Items.Select(static item => item.Pool.Id).ToList();
+                proposed.RemoveAt(sourceIndex);
+                proposed.Insert(Math.Clamp(targetIndex, 0, proposed.Count), session.SourcePoolId);
+                var current = Items.Select(static item => item.Pool.Id).ToArray();
+                if (!RacePoolDragRules.ValidateDrop(DragKind.Pool, [session.SourcePoolId], proposed, current).IsValid)
+                    return;
 
-            e.Data.SetData(LocalDragFormat, session.Token);
-            e.AllowedOperations = DataPackageOperation.Move;
-            await TryPrepareDragVisualAsync(e, session);
-            _sessionState.TryBeginDragging(session.Token);
-            WriteDiagnostic($"drag-starting kind=Member token={session.Token}");
+                result = await RequestReorderAsync(new RacePoolReorderRequestedEventArgs(
+                    RacePoolReorderKind.Pool, session.SourcePoolId, null, null, null, null, targetIndex));
+            }
+            else if (session.Member is { } member && session.SourceGroup is { } group)
+            {
+                var collection = CollectionFor(member.PoolCard, group);
+                var sourceIndex = collection.IndexOf(member);
+                var proposed = collection.Select(static item => item.Source.Id).ToList();
+                proposed.RemoveAt(sourceIndex);
+                proposed.Insert(Math.Clamp(targetIndex, 0, proposed.Count), member.Source.Id);
+                var current = collection.Select(static item => item.Source.Id).ToArray();
+                if (!RacePoolDragRules.ValidateDrop(DragKind.Member, [member.Source.Id], proposed, current,
+                        session.SourcePoolId, session.SourcePoolId, ToStage(group), ToStage(group)).IsValid)
+                    return;
+
+                result = await RequestReorderAsync(new RacePoolReorderRequestedEventArgs(
+                    RacePoolReorderKind.Member, session.SourcePoolId, member.Source.Id, group,
+                    session.SourcePoolId, group, targetIndex));
+            }
         }
         catch (Exception exception)
         {
-            System.Diagnostics.Debug.WriteLine($"竞争池成员拖拽启动数据准备失败: {exception.Message}");
-            WriteDiagnostic($"drag-starting-failed kind=Member error={exception.GetType().Name}:{exception.Message}");
-            e.Cancel = true;
+            WriteDiagnostic($"save-failed token={session.Token} error={exception.GetType().Name}");
         }
         finally
         {
-            deferral.Complete();
+            if (_sessionState.End(session.Token))
+            {
+                ResetDragVisual(session);
+                _dragSession = null;
+                if (result is { Saved: true } saved)
+                {
+                    ApplyReorderResult(session, saved);
+                }
+            }
         }
     }
 
-    private static async Task TryPrepareDragVisualAsync(DragStartingEventArgs e, DragSession session)
+    private ListView? FindMemberListAt(Windows.Foundation.Point rootPoint, string poolId, RacePoolMemberGroup group)
     {
-        var source = session.SourceElement;
-        try
+        foreach (var list in DescendantElements<ListView>(DragRoot))
         {
-            var bitmap = new RenderTargetBitmap();
-            await bitmap.RenderAsync(source);
-            var pixels = await bitmap.GetPixelsAsync();
-            using var softwareBitmap = SoftwareBitmap.CreateCopyFromBuffer(
-                pixels, BitmapPixelFormat.Bgra8, bitmap.PixelWidth, bitmap.PixelHeight,
-                BitmapAlphaMode.Premultiplied);
-            var scaleX = source.ActualWidth > 0 ? bitmap.PixelWidth / source.ActualWidth : 1d;
-            var scaleY = source.ActualHeight > 0 ? bitmap.PixelHeight / source.ActualHeight : 1d;
-            e.DragUI.SetContentFromSoftwareBitmap(softwareBitmap, new Windows.Foundation.Point(
-                Math.Clamp(session.Anchor.X * scaleX, 0, bitmap.PixelWidth),
-                Math.Clamp(session.Anchor.Y * scaleY, 0, bitmap.PixelHeight)));
-            WriteDiagnostic($"visual-ready kind={session.Kind} size={bitmap.PixelWidth}x{bitmap.PixelHeight}");
+            if (list.Tag is not RacePoolCard pool || !string.Equals(pool.Pool.Id, poolId, StringComparison.OrdinalIgnoreCase) ||
+                !ReferenceEquals(list.ItemsSource, CollectionFor(pool, group)) || !TryGetListPoint(list, rootPoint, out _))
+            {
+                continue;
+            }
+            return list;
         }
-        catch (Exception exception)
+        return null;
+    }
+
+    private static IEnumerable<T> DescendantElements<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T match)
+            yield return match;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
         {
-            WriteDiagnostic($"visual-fallback kind={session.Kind} error={exception.GetType().Name}:{exception.Message}");
+            foreach (var child in DescendantElements<T>(VisualTreeHelper.GetChild(root, index)))
+                yield return child;
         }
+    }
+
+    private bool TryGetListPoint(FrameworkElement list, Windows.Foundation.Point rootPoint, out Windows.Foundation.Point listPoint)
+    {
+        listPoint = DragRoot.TransformToVisual(list).TransformPoint(rootPoint);
+        return list.Visibility == Visibility.Visible && list.ActualWidth > 0 && list.ActualHeight > 0 &&
+               listPoint.X >= 0 && listPoint.Y >= 0 && listPoint.X <= list.ActualWidth && listPoint.Y <= list.ActualHeight;
+    }
+
+    private void ReleaseRootCapture(DragSession session)
+    {
+        _releasingCapture = true;
+        DragRoot.ReleasePointerCapture(session.Pointer);
+        _releasingCapture = false;
     }
 
     private static FrameworkElement? FindCardElement(DependencyObject element)
@@ -494,158 +553,6 @@ public sealed partial class RacePoolView : UserControl
                 return card;
         }
         return null;
-    }
-
-    private void PoolList_DragOver(object sender, DragEventArgs e)
-    {
-        if (IsCurrentLocalDrag(e, DragItemKind.Pool))
-        {
-            e.AcceptedOperation = DataPackageOperation.Move;
-        }
-    }
-
-    private void DropTarget_DragLeave(object sender, DragEventArgs e)
-    {
-        var point = e.GetPosition(this);
-        if (point.X < 0 || point.Y < 0 || point.X > ActualWidth || point.Y > ActualHeight)
-        {
-            WriteDiagnostic("drag-left-view");
-        }
-    }
-
-    private void MemberList_DragOver(object sender, DragEventArgs e)
-    {
-        if (sender is ListView { Tag: RacePoolCard targetPool } targetList &&
-            IsCurrentLocalDrag(e, DragItemKind.Member) &&
-            _dragSession is { Member: { } member } session &&
-            session.SourcePoolId == targetPool.Pool.Id &&
-            session.SourceGroup is { } sourceGroup &&
-            RacePoolDragRules.IsMatchingStage(ToStage(sourceGroup), ToStage(GroupFor(targetList, targetPool, member))))
-        {
-            e.AcceptedOperation = DataPackageOperation.Move;
-        }
-    }
-
-    private bool IsCurrentLocalDrag(DragEventArgs e, DragItemKind kind)
-        => _dragSession is { } session && session.Kind == kind && e.DataView.Contains(LocalDragFormat);
-
-    private async void PoolList_Drop(object sender, DragEventArgs e)
-    {
-        if (_dragSession is not { Kind: DragItemKind.Pool } session ||
-            !IsCurrentLocalDrag(e, DragItemKind.Pool) ||
-            !_sessionState.TryBeginDrop(session.Token))
-        {
-            return;
-        }
-
-        var deferral = e.GetDeferral();
-        RacePoolReorderResult? result = null;
-        try
-        {
-            if (!await IsCurrentLocalDragAsync(e, DragItemKind.Pool, session) ||
-                !_sessionState.IsCurrent(session.Token) ||
-                !ReferenceEquals(_dragSession, session))
-            {
-                return;
-            }
-
-            var sourceIndex = Items.IndexOf(session.Pool!);
-            if (sourceIndex < 0)
-            {
-                return;
-            }
-
-            var insertionIndex = InsertionIndex(PoolList, e.GetPosition(PoolList));
-            var index = AdjustInsertionIndex(sourceIndex, insertionIndex);
-            var proposedOrder = Items.Select(static item => item.Pool.Id).ToList();
-            proposedOrder.RemoveAt(sourceIndex);
-            proposedOrder.Insert(Math.Clamp(index, 0, proposedOrder.Count), session.SourcePoolId);
-            var currentOrder = Items.Select(static item => item.Pool.Id).ToArray();
-            if (!RacePoolDragRules.ValidateDrop(DragKind.Pool, [session.SourcePoolId], proposedOrder, currentOrder).IsValid)
-            {
-                return;
-            }
-
-            e.AcceptedOperation = DataPackageOperation.Move;
-            result = await RequestReorderAsync(new RacePoolReorderRequestedEventArgs(
-                RacePoolReorderKind.Pool, session.SourcePoolId, null, null, null, null, index));
-        }
-        finally
-        {
-            deferral.Complete();
-            session.ReorderResult = result;
-            _sessionState.CompleteDrop(session.Token);
-            TryFinalizeDragSession(session.Token);
-        }
-    }
-
-    private async void MemberList_Drop(object sender, DragEventArgs e)
-    {
-        if (sender is not ListView { Tag: RacePoolCard targetPool } targetList ||
-            _dragSession is not { Kind: DragItemKind.Member, Member: { } member } session ||
-            !IsCurrentLocalDrag(e, DragItemKind.Member) ||
-            session.SourcePoolId != targetPool.Pool.Id ||
-            !_sessionState.TryBeginDrop(session.Token))
-        {
-            return;
-        }
-
-        var deferral = e.GetDeferral();
-        RacePoolReorderResult? result = null;
-        try
-        {
-            if (!await IsCurrentLocalDragAsync(e, DragItemKind.Member, session) ||
-                !_sessionState.IsCurrent(session.Token) ||
-                !ReferenceEquals(_dragSession, session))
-            {
-                return;
-            }
-
-            var targetGroup = GroupFor(targetList, targetPool, member);
-            if (session.SourceGroup != targetGroup)
-            {
-                return;
-            }
-
-            var collection = CollectionFor(targetPool, targetGroup);
-            var sourceIndex = collection.IndexOf(member);
-            if (sourceIndex < 0)
-            {
-                return;
-            }
-
-            var insertionIndex = InsertionIndex(targetList, e.GetPosition(targetList));
-            var index = AdjustInsertionIndex(sourceIndex, insertionIndex);
-            var proposedOrder = collection.Select(static item => item.Source.Id).ToList();
-            proposedOrder.RemoveAt(sourceIndex);
-            proposedOrder.Insert(Math.Clamp(index, 0, proposedOrder.Count), member.Source.Id);
-            var currentOrder = collection.Select(static item => item.Source.Id).ToArray();
-            var validation = RacePoolDragRules.ValidateDrop(
-                DragKind.Member,
-                [member.Source.Id],
-                proposedOrder,
-                currentOrder,
-                session.SourcePoolId,
-                targetPool.Pool.Id,
-                ToStage(session.SourceGroup!.Value),
-                ToStage(targetGroup));
-            if (!validation.IsValid)
-            {
-                return;
-            }
-
-            e.AcceptedOperation = DataPackageOperation.Move;
-            result = await RequestReorderAsync(new RacePoolReorderRequestedEventArgs(
-                RacePoolReorderKind.Member, session.SourcePoolId, member.Source.Id,
-                session.SourceGroup, targetPool.Pool.Id, targetGroup, index));
-        }
-        finally
-        {
-            deferral.Complete();
-            session.ReorderResult = result;
-            _sessionState.CompleteDrop(session.Token);
-            TryFinalizeDragSession(session.Token);
-        }
     }
 
     private async Task<RacePoolReorderResult?> RequestReorderAsync(RacePoolReorderRequestedEventArgs args)
@@ -660,24 +567,6 @@ public sealed partial class RacePoolView : UserControl
         args.SetCompletion(completion);
         handler(this, args);
         return await completion.Task;
-    }
-
-    private static async Task<bool> IsCurrentLocalDragAsync(DragEventArgs e, DragItemKind kind, DragSession session)
-    {
-        if (session.Kind != kind || !e.DataView.Contains(LocalDragFormat))
-        {
-            return false;
-        }
-
-        try
-        {
-            var token = await e.DataView.GetDataAsync(LocalDragFormat);
-            return string.Equals(token as string, session.Token, StringComparison.Ordinal);
-        }
-        catch (Exception)
-        {
-            return false;
-        }
     }
 
     private void MovePool(RacePoolCard card, int targetIndex)
@@ -821,82 +710,36 @@ public sealed partial class RacePoolView : UserControl
         }
     }
 
-    private void ClearPresses()
-    {
-        foreach (var pair in _presses.ToArray())
-        {
-            ClearPress(pair.Key);
-        }
-    }
-
-    private void ClearPress(UIElement handle)
-    {
-        if (!_presses.Remove(handle, out var press))
-        {
-            return;
-        }
-
-        handle.ReleasePointerCapture(press.Pointer);
-        if (_sessionState.Phase == RacePoolDragSessionPhase.Pressed)
-        {
-            _sessionState.End(press.Token);
-        }
-    }
-
     private void ClearDragState()
         => ClearDragState(_dragSession?.Token ?? _sessionState.CurrentToken);
 
     private void ClearDragState(string? token)
     {
-        if (string.IsNullOrWhiteSpace(token))
+        if (string.IsNullOrWhiteSpace(token) || !_sessionState.IsCurrent(token))
         {
-            if (_sessionState.CurrentToken is { } currentToken)
-            {
-                _dragSession = null;
-                _dropCompletedHandle = null;
-                _dropCompletedToken = null;
-                _sessionState.End(currentToken);
-            }
-            ClearPresses();
             return;
         }
 
-        if (!_sessionState.IsCurrent(token))
+        var session = _dragSession;
+        if (session is null || !string.Equals(session.Token, token, StringComparison.Ordinal))
         {
+            _sessionState.End(token);
             return;
         }
 
         _dragSession = null;
-        _dropCompletedHandle = null;
-        _dropCompletedToken = null;
-        ClearPresses();
+        ResetDragVisual(session);
+        _releasingCapture = true;
+        DragRoot.ReleasePointerCapture(session.Pointer);
+        _releasingCapture = false;
         _sessionState.End(token);
     }
 
-    private void TryFinalizeDragSession(string? token)
+    private void ResetDragVisual(DragSession session)
     {
-        if (string.IsNullOrWhiteSpace(token) ||
-            !_sessionState.CanFinalize(token) ||
-            _dragSession is not { } session ||
-            !string.Equals(session.Token, token, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        if (!_sessionState.TryFinalize(token))
-        {
-            return;
-        }
-
-        _dragSession = null;
-        _dropCompletedHandle = null;
-        _dropCompletedToken = null;
-        ClearPresses();
-
-        if (session.ReorderResult is { Saved: true } result)
-        {
-            ApplyReorderResult(session, result);
-        }
+        session.SourceElement.Opacity = session.SourceOpacity;
+        DragPreviewLayer.Visibility = Visibility.Collapsed;
+        session.TargetIndex = null;
     }
 
     private void ApplyReorderResult(DragSession session, RacePoolReorderResult result)
@@ -913,38 +756,53 @@ public sealed partial class RacePoolView : UserControl
         }
     }
 
-    private static string DescribeDataType(UIElement handle)
-        => handle is FrameworkElement { DataContext: RaceMemberCard } ? "member" : "pool";
-
-    private sealed record PressState(
-        Pointer Pointer,
-        Windows.Foundation.Point Position,
-        object Item,
-        DragItemKind Kind,
-        FrameworkElement SourceElement,
-        string Token);
-
-    private sealed record DragSession(
-        DragItemKind Kind,
-        string SourcePoolId,
-        RacePoolCard? Pool,
-        RaceMemberCard? Member,
-        RacePoolMemberGroup? SourceGroup,
-        Windows.Foundation.Point Anchor,
-        FrameworkElement SourceElement,
-        string Token)
+    private sealed class DragSession(
+        DragItemKind kind,
+        string sourcePoolId,
+        RacePoolCard? pool,
+        RaceMemberCard? member,
+        RacePoolMemberGroup? sourceGroup,
+        object item,
+        Windows.Foundation.Point anchor,
+        Windows.Foundation.Point anchorInRoot,
+        Windows.Foundation.Point pressPosition,
+        FrameworkElement sourceElement,
+        UIElement handle,
+        Pointer pointer,
+        string token,
+        double rootWidth,
+        double rootHeight)
     {
-        public RacePoolReorderResult? ReorderResult { get; set; }
+        public DragItemKind Kind { get; } = kind;
+        public string SourcePoolId { get; } = sourcePoolId;
+        public RacePoolCard? Pool { get; } = pool;
+        public RaceMemberCard? Member { get; } = member;
+        public RacePoolMemberGroup? SourceGroup { get; } = sourceGroup;
+        public object Item { get; } = item;
+        public Windows.Foundation.Point Anchor { get; } = anchor;
+        public Windows.Foundation.Point AnchorInRoot { get; } = anchorInRoot;
+        public Windows.Foundation.Point PressPosition { get; } = pressPosition;
+        public FrameworkElement SourceElement { get; } = sourceElement;
+        public UIElement Handle { get; } = handle;
+        public Pointer Pointer { get; } = pointer;
+        public string Token { get; } = token;
+        public double RootWidth { get; } = rootWidth;
+        public double RootHeight { get; } = rootHeight;
+        public double SourceOpacity { get; } = sourceElement.Opacity;
+        public int? TargetIndex { get; set; }
 
-        public static DragSession From(object item, DragItemKind kind, Windows.Foundation.Point anchor, FrameworkElement sourceElement, string token)
+        public static DragSession From(object item, DragItemKind kind, Windows.Foundation.Point anchor,
+            Windows.Foundation.Point anchorInRoot, Windows.Foundation.Point pressPosition, FrameworkElement sourceElement, UIElement handle,
+            Pointer pointer, string token, double rootWidth, double rootHeight)
             => item switch
             {
-                RacePoolCard pool => new DragSession(kind, pool.Pool.Id, pool, null, null, anchor, sourceElement, token),
+                RacePoolCard pool => new DragSession(kind, pool.Pool.Id, pool, null, null, item, anchor, anchorInRoot,
+                    pressPosition, sourceElement, handle, pointer, token, rootWidth, rootHeight),
                 RaceMemberCard member => new DragSession(kind, member.PoolCard.Pool.Id, null, member,
-                    ReferenceEquals(member.PoolCard.FallbackMembers.FirstOrDefault(entry => ReferenceEquals(entry, member)), member)
+                    member.PoolCard.FallbackMembers.Contains(member)
                         ? RacePoolMemberGroup.Fallback
                         : RacePoolMemberGroup.Competition,
-                    anchor, sourceElement, token),
+                    item, anchor, anchorInRoot, pressPosition, sourceElement, handle, pointer, token, rootWidth, rootHeight),
                 _ => throw new ArgumentOutOfRangeException(nameof(item))
             };
     }
@@ -952,10 +810,6 @@ public sealed partial class RacePoolView : UserControl
     private sealed class HandleRegistration(UIElement handle, RacePoolView owner, DragItemKind kind)
     {
         public PointerEventHandler PointerPressedHandler { get; } = (_, e) => owner.BeginPress(handle, e, kind);
-        public PointerEventHandler PointerMovedHandler { get; } = async (s, e) => await owner.MoveHandleAsync(s, e, kind);
-        public PointerEventHandler PointerReleasedHandler { get; } = (s, e) => owner.EndPress(s, e.Pointer);
-        public PointerEventHandler PointerCanceledHandler { get; } = (s, e) => owner.EndPress(s, e.Pointer);
-        public PointerEventHandler PointerCaptureLostHandler { get; } = (_, _) => owner.ClearPress(handle);
     }
 
     private enum DragItemKind { Pool, Member }

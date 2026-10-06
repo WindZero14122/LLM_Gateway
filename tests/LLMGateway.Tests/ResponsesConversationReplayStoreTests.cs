@@ -815,6 +815,94 @@ public sealed class ResponsesConversationReplayStoreTests
         Assert.DoesNotContain("web_search_call", prepared.UpstreamRequestJson, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Alternating_first_party_and_third_party_routes_keeps_semantic_history_stable()
+    {
+        const string partition = "Bearer local-key";
+        const string codexRoute = "codex/route";
+        const string geminiRoute = "antigravity/route";
+        var store = CreateStore();
+
+        var first = store.PreparePortableRequest(
+            """{"model":"gpt","instructions":"FIRST ONLY","input":"turn one"}""",
+            codexRoute,
+            partition,
+            includeNativeToolReasoning: true);
+        Assert.True(store.TryStorePortableCompleted(
+            first.PortableRequestJson,
+            """{"id":"resp_switch_1","object":"response","status":"completed","output":[{"type":"reasoning","id":"r1","encrypted_content":"private-reasoning"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer one"}]}]}""",
+            streaming: false,
+            codexRoute,
+            partition,
+            captureNativeToolReasoning: true));
+
+        var second = store.PreparePortableRequest(
+            """{"model":"gemini","previous_response_id":"resp_switch_1","instructions":"SECOND CURRENT","input":"turn two"}""",
+            geminiRoute,
+            partition,
+            includeNativeToolReasoning: false);
+        using (var secondUpstream = JsonDocument.Parse(second.UpstreamRequestJson))
+        {
+            var input = secondUpstream.RootElement.GetProperty("input");
+            Assert.Equal(4, input.GetArrayLength());
+            Assert.DoesNotContain("private-reasoning", second.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("FIRST ONLY", second.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.Contains("SECOND CURRENT", second.UpstreamRequestJson, StringComparison.Ordinal);
+        }
+
+        Assert.True(store.TryStorePortableCompleted(
+            second.PortableRequestJson,
+            Response("resp_switch_2", "answer two"),
+            streaming: false,
+            geminiRoute,
+            partition));
+
+        var third = store.PreparePortableRequest(
+            """{"model":"gpt","previous_response_id":"resp_switch_2","instructions":"THIRD CURRENT","input":"turn three"}""",
+            codexRoute,
+            partition,
+            includeNativeToolReasoning: true);
+        using (var thirdUpstream = JsonDocument.Parse(third.UpstreamRequestJson))
+        {
+            var input = thirdUpstream.RootElement.GetProperty("input");
+            Assert.Equal(6, input.GetArrayLength());
+            Assert.DoesNotContain("SECOND CURRENT", third.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.Contains("THIRD CURRENT", third.UpstreamRequestJson, StringComparison.Ordinal);
+        }
+
+        Assert.True(store.TryStorePortableCompleted(
+            third.PortableRequestJson,
+            Response("resp_switch_3", "answer three"),
+            streaming: false,
+            codexRoute,
+            partition,
+            captureNativeToolReasoning: true));
+
+        var fourth = store.PreparePortableRequest(
+            """{"model":"gemini","previous_response_id":"resp_switch_3","instructions":"FOURTH CURRENT","input":"turn four"}""",
+            geminiRoute,
+            partition,
+            includeNativeToolReasoning: false);
+        using (var fourthUpstream = JsonDocument.Parse(fourth.UpstreamRequestJson))
+        {
+            var input = fourthUpstream.RootElement.GetProperty("input");
+            Assert.Equal(8, input.GetArrayLength());
+            Assert.Equal("turn four", input[7].GetProperty("content")[0].GetProperty("text").GetString());
+            Assert.DoesNotContain("FIRST ONLY", fourth.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("SECOND CURRENT", fourth.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("THIRD CURRENT", fourth.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.Contains("FOURTH CURRENT", fourth.UpstreamRequestJson, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(1, CountOccurrences(fourth.UpstreamRequestJson, "turn one"));
+        Assert.Equal(1, CountOccurrences(fourth.UpstreamRequestJson, "answer one"));
+        Assert.Equal(1, CountOccurrences(fourth.UpstreamRequestJson, "turn two"));
+        Assert.Equal(1, CountOccurrences(fourth.UpstreamRequestJson, "answer two"));
+        Assert.Equal(1, CountOccurrences(fourth.UpstreamRequestJson, "turn three"));
+        Assert.Equal(1, CountOccurrences(fourth.UpstreamRequestJson, "answer three"));
+        Assert.Equal(1, CountOccurrences(fourth.UpstreamRequestJson, "turn four"));
+    }
+
     private static ResponsesConversationReplayStore CreateStore()
         => new(16, 1024 * 1024, 256 * 1024, 16, TimeSpan.FromHours(1), () => DateTimeOffset.UtcNow);
 
@@ -881,6 +969,9 @@ public sealed class ResponsesConversationReplayStoreTests
 
     private static string Response(string id, string text)
         => $$"""{"id":"{{id}}","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{{text}}"}]}]}""";
+
+    private static int CountOccurrences(string value, string search)
+        => value.Split(search, StringSplitOptions.None).Length - 1;
     [Fact]
     public void Portable_context_preserves_custom_tool_calls_and_outputs_in_semantic_history()
     {

@@ -12,12 +12,12 @@ public sealed class RacePoolDragSessionStateTests
         Assert.NotNull(first);
 
         Assert.Equal(RacePoolDragSessionPhase.Pressed, state.Phase);
-        Assert.False(state.TryBeginStarting(first!, 3, 4, 8));
+        Assert.False(state.TryBeginDragging(first!, 3, 4, 8));
         Assert.Equal(RacePoolDragSessionPhase.Pressed, state.Phase);
-        Assert.True(state.TryBeginStarting(first!, 5, 6.25, 8));
-        Assert.False(state.TryBeginStarting(first!, 8, 0, 8));
-        Assert.True(state.TryBeginDragging(first!));
-        Assert.False(state.TryBeginDragging(first!));
+        Assert.True(state.TryBeginDragging(first!, 5, 6.25, 8));
+        Assert.False(state.TryBeginDragging(first!, 8, 0, 8));
+        Assert.True(state.TryBeginSaving(first!));
+        Assert.False(state.TryBeginSaving(first!));
 
         Assert.True(state.End(first!));
         Assert.True(state.TryBeginPress(out var second));
@@ -35,12 +35,12 @@ public sealed class RacePoolDragSessionStateTests
     {
         var state = new RacePoolDragSessionState();
         Assert.True(state.TryBeginPress(out var oldToken));
-        state.TryBeginStarting(oldToken!, 8, 0, 8);
+        state.TryBeginDragging(oldToken!, 8, 0, 8);
         Assert.False(state.TryBeginPress(out var newToken));
 
         Assert.Null(newToken);
         Assert.True(state.IsCurrent(oldToken!));
-        Assert.Equal(RacePoolDragSessionPhase.Starting, state.Phase);
+        Assert.Equal(RacePoolDragSessionPhase.Dragging, state.Phase);
 
         Assert.True(state.End(oldToken!));
         Assert.Equal(RacePoolDragSessionPhase.Idle, state.Phase);
@@ -53,8 +53,8 @@ public sealed class RacePoolDragSessionStateTests
         var state = new RacePoolDragSessionState();
         Assert.True(state.TryBeginPress(out var token));
         Assert.True(state.End(token!));
-        Assert.False(state.TryBeginStarting(token!, 8, 0, 8));
-        Assert.False(state.TryBeginDragging(token!));
+        Assert.False(state.TryBeginDragging(token!, 8, 0, 8));
+        Assert.False(state.TryBeginSaving(token!));
     }
 
     [Fact]
@@ -63,13 +63,13 @@ public sealed class RacePoolDragSessionStateTests
         var state = new RacePoolDragSessionState();
         Assert.True(state.TryBeginPress(out var token));
 
-        Assert.False(state.TryBeginStarting(token!, 1, 0, 8));
-        Assert.False(state.TryBeginStarting(token!, 3, 0, 8));
-        Assert.False(state.TryBeginStarting(token!, 7.99, 0, 8));
+        Assert.False(state.TryBeginDragging(token!, 1, 0, 8));
+        Assert.False(state.TryBeginDragging(token!, 3, 0, 8));
+        Assert.False(state.TryBeginDragging(token!, 7.99, 0, 8));
         Assert.Equal(RacePoolDragSessionPhase.Pressed, state.Phase);
 
-        Assert.True(state.TryBeginStarting(token!, 8, 0, 8));
-        Assert.Equal(RacePoolDragSessionPhase.Starting, state.Phase);
+        Assert.True(state.TryBeginDragging(token!, 8, 0, 8));
+        Assert.Equal(RacePoolDragSessionPhase.Dragging, state.Phase);
     }
 
     [Fact]
@@ -77,64 +77,29 @@ public sealed class RacePoolDragSessionStateTests
     {
         var state = new RacePoolDragSessionState();
         Assert.True(state.TryBeginPress(out var first));
-        Assert.True(state.TryBeginStarting(first!, 8, 0, 8));
-        Assert.True(state.TryBeginDragging(first!));
+        Assert.True(state.TryBeginDragging(first!, 8, 0, 8));
 
         Assert.False(state.TryBeginPress(out var rejected));
         Assert.Null(rejected);
         Assert.True(state.IsCurrent(first!));
 
-        Assert.True(state.CompleteNativeOperation(first!));
-        Assert.True(state.TryFinalize(first!));
+        Assert.True(state.TryBeginSaving(first!));
+        Assert.True(state.End(first!));
         Assert.True(state.TryBeginPress(out var second));
         Assert.NotEqual(first, second);
     }
 
     [Fact]
-    public void Drop_handler_must_finish_before_the_session_can_be_finalized()
+    public void Saving_phase_rejects_duplicate_save_and_allows_next_session()
     {
         var state = new RacePoolDragSessionState();
         Assert.True(state.TryBeginPress(out var token));
-        Assert.True(state.TryBeginStarting(token!, 8, 0, 8));
-        Assert.True(state.TryBeginDragging(token!));
-        Assert.True(state.TryBeginDrop(token!));
-
-        Assert.False(state.CompleteNativeOperation(token!));
-        Assert.False(state.TryFinalize(token!));
-        Assert.Equal(RacePoolDragSessionPhase.DropPending, state.Phase);
-
-        Assert.True(state.CompleteDrop(token!));
-        Assert.True(state.TryFinalize(token!));
+        Assert.True(state.TryBeginDragging(token!, 8, 0, 8));
+        Assert.True(state.TryBeginSaving(token!));
+        Assert.False(state.TryBeginSaving(token!));
+        Assert.True(state.End(token!));
         Assert.Equal(RacePoolDragSessionPhase.Idle, state.Phase);
         Assert.Null(state.CurrentToken);
-    }
-
-    [Fact]
-    public void Native_completion_is_enough_when_no_drop_handler_was_started()
-    {
-        var state = new RacePoolDragSessionState();
-        Assert.True(state.TryBeginPress(out var token));
-        Assert.True(state.TryBeginStarting(token!, 8, 0, 8));
-        Assert.True(state.TryBeginDragging(token!));
-
-        Assert.True(state.CompleteNativeOperation(token!));
-        Assert.True(state.TryFinalize(token!));
-        Assert.False(state.TryFinalize(token!));
-    }
-
-    [Fact]
-    public void Drop_handler_can_finish_before_the_native_operation()
-    {
-        var state = new RacePoolDragSessionState();
-        Assert.True(state.TryBeginPress(out var token));
-        Assert.True(state.TryBeginStarting(token!, 8, 0, 8));
-        Assert.True(state.TryBeginDragging(token!));
-        Assert.True(state.TryBeginDrop(token!));
-
-        Assert.False(state.CompleteDrop(token!));
-        Assert.False(state.TryFinalize(token!));
-        Assert.True(state.CompleteNativeOperation(token!));
-        Assert.True(state.TryFinalize(token!));
     }
 
     [Fact]
@@ -145,10 +110,9 @@ public sealed class RacePoolDragSessionStateTests
         for (var attempt = 0; attempt < 3; attempt++)
         {
             Assert.True(state.TryBeginPress(out var token));
-            Assert.True(state.TryBeginStarting(token!, 8, 0, 8));
-            Assert.True(state.TryBeginDragging(token!));
-            Assert.True(state.CompleteNativeOperation(token!));
-            Assert.True(state.TryFinalize(token!));
+            Assert.True(state.TryBeginDragging(token!, 8, 0, 8));
+            Assert.True(state.TryBeginSaving(token!));
+            Assert.True(state.End(token!));
             Assert.Equal(RacePoolDragSessionPhase.Idle, state.Phase);
         }
     }

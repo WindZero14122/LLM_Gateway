@@ -441,6 +441,71 @@ public sealed class AntigravityChatCompletionsAdapterTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_RetriesTransientRateLimitWithoutRetryInfoThenSucceeds()
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return calls < 3
+                ? new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent(
+                        """{"error":{"status":"RESOURCE_EXHAUSTED","message":"private upstream message"}}""",
+                        Encoding.UTF8,
+                        "application/json")
+                }
+                : JsonResponse("""{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""");
+        });
+
+        var result = await CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+            CreateContext(),
+            CreateProvider(),
+            """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "m",
+            streaming: false);
+
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal(3, calls);
+        Assert.Equal(3, result.SendAttempts);
+        Assert.Null(result.Failure);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_StopsAfterBoundedTransientRateLimitRetries()
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    """{"error":{"status":"RESOURCE_EXHAUSTED","message":"private upstream message"}}""",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+
+        var context = CreateContext();
+        var result = await CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+            context,
+            CreateProvider(),
+            """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "m",
+            streaming: false);
+
+        var body = await ReadResponseAsync(context);
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal(429, result.StatusCode);
+        Assert.Equal(3, calls);
+        Assert.Equal(3, result.SendAttempts);
+        Assert.Equal(AntigravityFailureKind.RateLimited, result.Failure!.Kind);
+        Assert.Contains("antigravity_rate_limited", body);
+        Assert.DoesNotContain("private upstream message", body);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_LongRateLimitReturnsSafeErrorAndRetryAfter()
     {
         var calls = 0;
@@ -767,7 +832,7 @@ public sealed class AntigravityChatCompletionsAdapterTests
         var body = await ReadResponseAsync(context);
         Assert.False(result.IsSuccessStatusCode);
         Assert.Equal(429, result.StatusCode);
-        Assert.Equal(1, calls);
+        Assert.Equal(3, calls);
         Assert.Equal("application/json", context.Response.ContentType);
         Assert.Contains("antigravity_rate_limited", body);
         Assert.DoesNotContain("private account detail", body);

@@ -11,6 +11,17 @@ public sealed class AntigravityCodexInstructionNormalizerTests
     private const string CompactTemplate = "COMPACT INSTRUCTIONS\n";
 
     [Fact]
+    public void Default_fingerprints_include_the_current_gpt_6_1_sol_template()
+    {
+        var fingerprint = Assert.Single(
+            AntigravityCodexInstructionNormalizer.DefaultFingerprints,
+            candidate => candidate.ProfileId.EndsWith("gpt-6.1-sol", StringComparison.Ordinal));
+
+        Assert.Equal(21769, fingerprint.NormalizedLength);
+        Assert.Equal("E1BDD4F8F0DF4B20F4A0FFC8A861CE819DF45325D8CECDFB92E80379CF8D142E", fingerprint.Sha256);
+    }
+
+    [Fact]
     public void Replaces_a_verified_template_prefix_and_preserves_appended_rules()
     {
         var normalizer = CreateNormalizer();

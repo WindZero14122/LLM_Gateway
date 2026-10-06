@@ -2,9 +2,18 @@
 
 更新时间：2026-10-06
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.52.7**（版本源：Directory.Build.props）
+当前源码版本：**v0.52.8**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.52.7 修复竞争池连续拖拽与操作区布局）
+## 当前交付状态（v0.52.8 竞争池拖拽重做、底栏单行、Codex 0.160.0 模板兼容）
+
+- 将竞争池原生拖放替换为控件内指针拖动：根元素捕获、8 DIP 阈值、覆盖层卡片预览、源卡片半透明、Esc/捕获丢失/卸载/尺寸变化取消；松开后等待现有持久化结果，成功才移动集合。连续拖动不再依赖 `StartDragAsync` 或 `DropCompleted` 配对。
+- 竞争池底栏四个控件固定单行；删除/启用右对齐，窄窗口整条底栏局部横向滚动，不再换行挤压开关。隔离 WinUI 夹具已实际启动并截图验证宽窗口单行、窄窗口 `FooterPanel` 保持 `440x40`。
+- 实测 Codex `0.160.0` / `gpt-6.1-sol` 模板长度 21769、SHA-256 `E1BDD4F8F0DF4B20F4A0FFC8A861CE819DF45325D8CECDFB92E80379CF8D142E`，已加入 Antigravity 指令归一化指纹；这解决同会话第二/第四次 Gemini 请求未压缩完整模板导致的 429。
+- Antigravity 瞬时限流在无 `RetryInfo` 时最多退避重试 3 次；四轮第一方/Gemini 交替回放回归验证顶层旧指令不继承、历史不重复、第一方 reasoning 不进入第三方。
+- 验证结果：定向 72/72；全量 1171/1172，唯一失败项为沙箱 loopback HttpListener 权限限制，沙箱外单独重跑通过；Release 全解 0 错误，仅既有 MainPage WMC1506 警告。
+- 安装器产物：`artifacts/LLMGateway-Setup-0.52.8.exe`（81,852,570 字节，FileVersion 0.52.8.0，SHA-256 `62954B9829B02E46EC1F951978E26D8C7D9D51BD0771F50182BB522D5E67F402`）；仅编译，未运行或安装。真实鼠标验收仍待安装后进行。
+
+## 历史交付状态（v0.52.7 修复竞争池连续拖拽与操作区布局）
 
 - 修复连续拖拽失效：`RacePoolDragSessionState` 在 `Idle` 之外拒绝新的按下，新增 `DropPending`；不再允许新 token 覆盖尚未收尾的旧会话。
 - 将原生拖拽与异步 Drop 的完成拆分为两个状态标记，两者都完成后才调用 `TryFinalize`，随后才应用排序结果；`DropCompleted` 可作为原生结束兜底，按 token 忽略过期事件。

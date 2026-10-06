@@ -32,10 +32,13 @@ internal sealed record InstructionNormalizationResult(
 /// </summary>
 public sealed class AntigravityCodexInstructionNormalizer
 {
-    // Generated from the installed Codex CLI 0.157.1 bundled catalog. Values
-    // intentionally contain only profile names and digests, never prompt text.
-    private static readonly CodexInstructionTemplateFingerprint[] DefaultFingerprints =
+    // Generated from installed Codex bundled catalogs. Values intentionally
+    // contain only profile names and digests, never prompt text. The 0.160.0
+    // gpt-6.1-sol entry is required because its template is larger than the
+    // previously recorded profiles and is not byte-compatible with them.
+    internal static readonly CodexInstructionTemplateFingerprint[] DefaultFingerprints =
     [
+        new("codex-cli-0.160.0/gpt-6.1-sol", 21769, "E1BDD4F8F0DF4B20F4A0FFC8A861CE819DF45325D8CECDFB92E80379CF8D142E"),
         new("codex-cli-0.157.1/gpt-6-astra", 21420, "35BD51B5F577CB7B24CD5F4629E49E37CB724AB57754CE6F8F202001635BAB8A"),
         new("codex-cli-0.157.1/gpt-5.5", 21459, "2351631DFC5644DC5A45EAACA4139475BD02810EE6CB792D058B551559B3242E"),
         new("codex-cli-0.157.1/gpt-6-sol", 18992, "B1DD8718C037906C53A305C5CBCCB4A4BE35CCBB7837461EC349BFC495412F0D"),

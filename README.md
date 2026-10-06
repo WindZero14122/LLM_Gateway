@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.52.7**。竞争池拖拽会话现在要求原生 `StartDragAsync` 与异步 `Drop` 处理都收尾后才提交视觉顺序；连续拖动不会再复用或覆盖尚未结束的会话。竞争池底栏操作区右对齐，成员拖动手柄位于删除按钮左侧。网关现在支持 Anthropic Messages 上下游协议：`/v1/messages` 可原生透传到 Anthropic 上游，也可在 Direct、竞争池、Chat Completions 和 Responses 路由间双向转换；上游使用 `x-api-key`，下游同时接受 Bearer 与 `x-api-key`。Codex OAuth Responses 发送前会把 input 中的 system 消息映射为 developer，兼容启用时可保留当前请求指令。流式 usage 按累计快照合并，缺少 `message_stop`、`message_delta.stop_reason` 或 Chat `finish_reason` 的响应不会被伪装成成功。
+当前源码版本：**0.52.8**。竞争池拖拽改为控件内指针会话与覆盖层预览，不再依赖 WinUI 原生 `StartDragAsync` / `DataPackage`；连续拖动、拖出池外和窄窗口底栏都有稳定边界。底栏四个控件固定单行，操作组右对齐。Antigravity 指令兼容表已加入 Codex `0.160.0` 的 `gpt-6.1-sol` 实测模板指纹，修复同会话第一方/Gemini 交替时第二轮完整模板触发 429。
 
 ## 核心原则
 
