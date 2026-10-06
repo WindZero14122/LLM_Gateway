@@ -114,23 +114,11 @@ public sealed partial class MainPage
         return result == ContentDialogResult.Primary && saveSucceeded;
     }
 
-    private async Task<IReadOnlyList<StoredProviderModel>?> RacePoolModelPickerDialogAsync(StoredGatewaySnapshot snapshot, IReadOnlySet<string> excludedIds)
+    private async Task<RacePoolPickerResult> RacePoolModelPickerDialogAsync(StoredGatewaySnapshot snapshot, string poolId)
     {
         var providerNames = snapshot.Providers.ToDictionary(static provider => provider.Id, static provider => provider.Name, StringComparer.OrdinalIgnoreCase);
-        var selectableModels = snapshot.ProviderModels
-            .Where(model =>
-            {
-                var provider = snapshot.Providers.FirstOrDefault(p => string.Equals(p.Id, model.ProviderId, StringComparison.OrdinalIgnoreCase));
-                return provider is not null && RacePoolUiRules.IsSelectableForRacePool(
-                    model.Enabled,
-                    model.Id,
-                    excludedIds,
-                    provider.Enabled,
-                    provider.Id);
-            })
-            .OrderBy(model => providerNames.GetValueOrDefault(model.ProviderId, model.ProviderId), StringComparer.CurrentCultureIgnoreCase)
-            .ThenBy(static model => model.DisplayName, StringComparer.CurrentCultureIgnoreCase)
-            .ToArray();
+        var candidates = RacePoolPickerCatalog.Build(snapshot, poolId);
+        var selectableCandidates = candidates.Where(static candidate => candidate.CanSelect).ToArray();
         var selectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var search = new TextBox { PlaceholderText = "搜索供应商、模型名称或 ID", MinWidth = 0 };
         var results = new StackPanel { Spacing = 8 };
@@ -145,7 +133,39 @@ public sealed partial class MainPage
         content.Children.Add(search);
         content.Children.Add(scrollViewer);
 
+        var importProviders = snapshot.Providers
+            .Where(provider => !IsRetiredSenseNovaBuiltIn(provider))
+            .OrderBy(static provider => provider.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToArray();
+        var importProviderCombo = new ComboBox
+        {
+            Header = "导入模型到供应商",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinWidth = 0,
+            IsEnabled = importProviders.Length > 0
+        };
+        foreach (var provider in importProviders)
+            importProviderCombo.Items.Add(new ComboBoxItem { Content = provider.Name, Tag = provider.Id });
+        if (importProviderCombo.Items.Count > 0)
+            importProviderCombo.SelectedIndex = 0;
+        var importButton = new Button
+        {
+            Content = "从供应商导入模型…",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = importProviders.Length > 0
+        };
+        ToolTipService.SetToolTip(importButton, "先导入供应商目录中的模型，再回到本窗口选择。");
+        content.Children.Add(importProviderCombo);
+        content.Children.Add(importButton);
+
         ContentDialog? dialog = null;
+        string? requestedImportProviderId = null;
+        importButton.Click += (_, _) =>
+        {
+            requestedImportProviderId = (importProviderCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+            if (!string.IsNullOrWhiteSpace(requestedImportProviderId))
+                dialog?.Hide();
+        };
         void UpdateSelectionButton()
         {
             if (dialog is null)
@@ -158,27 +178,29 @@ public sealed partial class MainPage
         {
             results.Children.Clear();
             var query = search.Text.Trim();
-            var filtered = selectableModels.Where(model =>
+            var filtered = selectableCandidates.Where(candidate =>
             {
-                var providerName = providerNames.GetValueOrDefault(model.ProviderId, model.ProviderId);
+                var model = candidate.Model;
+                var providerName = candidate.ProviderName;
                 return query.Length == 0 || model.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
                     model.UpstreamModelId.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
                     (model.PublicModelId?.Contains(query, StringComparison.CurrentCultureIgnoreCase) ?? false) ||
                     providerName.Contains(query, StringComparison.CurrentCultureIgnoreCase);
             });
 
-            foreach (var providerGroup in filtered.GroupBy(model => model.ProviderId, StringComparer.OrdinalIgnoreCase))
+            foreach (var providerGroup in filtered.GroupBy(candidate => candidate.Model.ProviderId, StringComparer.OrdinalIgnoreCase))
             {
                 var providerName = providerNames.GetValueOrDefault(providerGroup.Key, providerGroup.Key);
                 var group = new StackPanel { Spacing = 6 };
                 group.Children.Add(new TextBlock { Text = providerName, FontWeight = FontWeights.SemiBold });
-                foreach (var model in providerGroup)
+                foreach (var candidate in providerGroup)
                 {
+                    var model = candidate.Model;
                     var details = new StackPanel { Spacing = 2 };
                     details.Children.Add(new TextBlock { Text = model.DisplayName, TextWrapping = TextWrapping.Wrap });
                     details.Children.Add(new TextBlock
                     {
-                        Text = model.UpstreamModelId,
+                        Text = model.UpstreamModelId + " · " + candidate.StatusText,
                         FontSize = 12,
                         Opacity = 0.75,
                         TextWrapping = TextWrapping.Wrap
@@ -229,9 +251,11 @@ public sealed partial class MainPage
         };
         RenderResults();
         var result = await dialog.ShowAsync();
+        if (!string.IsNullOrWhiteSpace(requestedImportProviderId))
+            return new RacePoolPickerResult(null, requestedImportProviderId);
         return result == ContentDialogResult.Primary
-            ? selectableModels.Where(model => selectedIds.Contains(model.Id)).ToArray()
-            : null;
+            ? new RacePoolPickerResult(selectableCandidates.Select(static candidate => candidate.Model).Where(model => selectedIds.Contains(model.Id)).ToArray(), null)
+            : new RacePoolPickerResult(null, null);
     }
 
     private static NumberBox CreateTimeoutBox(int seconds) => new()

@@ -35,6 +35,7 @@ public interface IStoredGatewayConfigurationRepository
     Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default);
     Task UpsertProviderModelAsync(StoredProviderModel providerModel, CancellationToken cancellationToken = default);
     Task UpsertExposedModelAsync(StoredExposedModel exposedModel, CancellationToken cancellationToken = default);
+    Task ReorderRacePoolsAsync(IReadOnlyList<string> exposedModelIds, CancellationToken cancellationToken = default);
     Task UpsertLocalApiKeyAsync(StoredLocalApiKey localApiKey, CancellationToken cancellationToken = default);
     Task UpsertRacePoolAsync(StoredRacePool racePool, CancellationToken cancellationToken = default);
     Task SaveRacePoolAsync(StoredRacePool pool, StoredExposedModel exposed, CancellationToken cancellationToken = default)
@@ -223,6 +224,40 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             CreatedAtUtc = now,
             UpdatedAtUtc = now
         }));
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task ReorderRacePoolsAsync(IReadOnlyList<string> exposedModelIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(exposedModelIds);
+
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var exposedRows = await db.ExposedModels.ToListAsync(cancellationToken).ConfigureAwait(false);
+        var raceMappings = exposedRows
+            .Where(row => string.Equals(row.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var requestedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var exposedModelId in exposedModelIds)
+        {
+            if (!requestedIds.Add(exposedModelId))
+                throw new ArgumentException($"Race mapping ID '{exposedModelId}' appears more than once.", nameof(exposedModelIds));
+        }
+
+        var raceMappingIds = raceMappings.Select(static row => row.Id).ToHashSet(StringComparer.Ordinal);
+        var unknownIds = requestedIds.Except(raceMappingIds, StringComparer.Ordinal).ToArray();
+        if (unknownIds.Length > 0)
+            throw new ArgumentException($"ID(s) do not identify a race mapping: {string.Join(", ", unknownIds)}.", nameof(exposedModelIds));
+
+        var missingIds = raceMappingIds.Except(requestedIds, StringComparer.Ordinal).ToArray();
+        if (missingIds.Length > 0)
+            throw new ArgumentException($"The order is missing race mapping ID(s): {string.Join(", ", missingIds)}.", nameof(exposedModelIds));
+
+        var mappingsById = raceMappings.ToDictionary(static row => row.Id, StringComparer.Ordinal);
+        for (var index = 0; index < exposedModelIds.Count; index++)
+            mappingsById[exposedModelIds[index]].SortOrder = checked(index * 10);
+
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }

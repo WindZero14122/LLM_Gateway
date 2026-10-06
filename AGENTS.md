@@ -1,18 +1,13 @@
-﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
+# LLM Gateway — Agent 交接文档（AGENTS.md）
 
-## v0.52.2 实现记录（2026-10-06）
+## v0.52.3 实现记录（2026-10-06）
 
-- 解决竞争池拖拽卡片超出范围导致 UI 异常与卡片被清空：
-  - 为竞争组 `RacePoolCompetitionMembers` 与保底组 `RacePoolFallbackMembers` 列表视图补齐 `Tag="{x:Bind}"`；
-  - 重构 `RacePoolCard.ApplyPool` 为安全的原地差量同步机制（`SyncMembers`），避免全量清空集合导致原生拖拽容器生命周期断裂、防止卡片被销毁清空。
-- 解决拖拽时鼠标在模型卡片内的相对位置与悬停锚点偏移跳动：
-  - 避免拖拽生命周期中重建集合，维持卡片在容器中的稳定引用与正确的视觉原点。
-- 解决内部调用开关自动关闭及识图模型/灵感评审模型无法选择竞争池映射模型：
-  - 为“未知能力”与“内部调用”`ToggleSwitch` 补齐 `Tag="{x:Bind}"`，修复原先因 Tag 为 null 导致开关变更直接早退未持久化至 SQLite 数据库的缺陷；
-  - 开关切换支持防重入，重新加载配置后更新 `race_pools.EnableInternalReuse`，并主动刷新 `RefreshVisionModelComboAsync` 与 `RefreshInspirationReviewModelComboAsync`，使开启内部调用的竞争池立即出现在“识图模型”与“灵感评审模型”的下拉选择项中。
-- 解决竞争池无法添加来自 OpenAIOAuth（CodexOAuth）供应商模型：
-  - 提取并规范 `RacePoolUiRules.IsSelectableForRacePool` 准入规则，明确兼容免 API Key 的 OAuth 供应商与标准 API Key 供应商，支持已启用的 OpenAI OAuth 模型正常加入竞争池；
-  - 新增持久化与 UI 模型规则测试覆盖。
+- 竞争池拖拽与布局从原生 `ListView` 拖拽重构为 `RacePoolView` 显式拖拽会话：关闭原生 `CanDragItems`/`CanReorderItems`，使用局部会话令牌、跨池/跨阶段拒绝、持久化成功后提交集合移动，避免拖出池外或拖到卡片上方时清空列表。
+- 拖拽视觉锚点改为按源卡片坐标记录并生成渲染预览；成员顺序更新只在保存成功后重建视觉顺序，卡片集合不再整体清空。
+- 竞争池页面解除 `MainContentStackPanel` 的 1120 宽度上限；成员卡片在窄宽度下启用两行响应式布局，文字列可收缩，删除操作不再挤压文字。
+- 内部调用与未知能力开关改为事件参数携带池/映射 ID，经 `RacePoolMutationCoordinator` 持久化到最新的 `race_pools` 行；保存后刷新 README 中所述的两个内部模型下拉项。
+- 竞争池模型选择器统一通过 `RacePoolPickerCatalog` 构建候选，保留已存在成员禁用、孤儿供应商拒绝和停用项可见规则；新增“从供应商导入模型…”入口并在导入后重新打开选择器，覆盖 OpenAI OAuth 模型导入路径。
+- v0.52.2 的现场记录已修正：该版本提交了初次修复，但用户现场验证仍出现卡片下移/空白、宽度不自适应和 OAuth 模型不可添加；v0.52.3 以新控件和选择器路径替代原有原生拖拽实现。
 ## v0.51.2 实现记录（2026-10-05）
 
 - 优化第一方统一执行入口 `CodexResponsesExecutor` 额度保护拦截响应：

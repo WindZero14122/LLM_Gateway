@@ -153,6 +153,78 @@ public sealed class RacePoolPersistenceTests : IDisposable
         Assert.Empty(loaded.RacePools);
     }
 
+    [Fact]
+    public async Task Reorder_race_pools_updates_sort_order_and_preserves_mapping_fields_and_members()
+    {
+        await SeedAsync();
+        var firstPool = CreatePool("pool-a");
+        var secondPool = CreatePool("pool-b");
+        var firstMapping = new StoredExposedModel("race-a", "public-a", "Race A", "Race", null, "{\"config\":1}", false, 40, firstPool.Id);
+        var secondMapping = new StoredExposedModel("race-b", "public-b", "Race B", "Race", null, "{\"config\":2}", true, 10, secondPool.Id);
+        await _repository.SaveRacePoolAsync(firstPool, firstMapping);
+        await _repository.SaveRacePoolAsync(secondPool, secondMapping);
+        await _repository.UpsertExposedModelAsync(new StoredExposedModel("direct", "direct-public", "Direct", "Direct", "m1", null, true, 20));
+        var before = await _repository.LoadAsync();
+
+        await _repository.ReorderRacePoolsAsync([secondMapping.Id, firstMapping.Id]);
+
+        var after = await _repository.LoadAsync();
+        var savedFirst = Assert.Single(after.ExposedModels, model => model.Id == firstMapping.Id);
+        var savedSecond = Assert.Single(after.ExposedModels, model => model.Id == secondMapping.Id);
+        Assert.Equal(firstMapping with { SortOrder = 10 }, savedFirst);
+        Assert.Equal(secondMapping with { SortOrder = 0 }, savedSecond);
+        Assert.Equal(20, Assert.Single(after.ExposedModels, model => model.Id == "direct").SortOrder);
+        Assert.Equal(
+            before.RacePools.SelectMany(pool => pool.Members).OrderBy(member => member.Id),
+            after.RacePools.SelectMany(pool => pool.Members).OrderBy(member => member.Id));
+    }
+
+    [Fact]
+    public async Task Reorder_race_pools_rejects_duplicate_mapping_ids()
+    {
+        await SeedRaceMappingsAsync();
+
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() =>
+            _repository.ReorderRacePoolsAsync(["race-a", "race-a"]));
+
+        Assert.Contains("appears more than once", exception.Message);
+    }
+
+    [Fact]
+    public async Task Reorder_race_pools_rejects_unknown_and_missing_mapping_ids()
+    {
+        await SeedRaceMappingsAsync();
+
+        var unknown = await Assert.ThrowsAsync<ArgumentException>(() =>
+            _repository.ReorderRacePoolsAsync(["race-a", "unknown"]));
+        Assert.Contains("do not identify a race mapping", unknown.Message);
+
+        var missing = await Assert.ThrowsAsync<ArgumentException>(() =>
+            _repository.ReorderRacePoolsAsync(["race-a"]));
+        Assert.Contains("missing race mapping", missing.Message);
+    }
+
+    [Fact]
+    public async Task Reorder_race_pools_rejects_non_race_mapping_ids()
+    {
+        await SeedRaceMappingsAsync();
+        await _repository.UpsertExposedModelAsync(new StoredExposedModel("direct", "direct-public", "Direct", "Direct", "m1", null, true, 20));
+
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() =>
+            _repository.ReorderRacePoolsAsync(["race-a", "race-b", "direct"]));
+
+        Assert.Contains("do not identify a race mapping", exception.Message);
+    }
+
+    private async Task SeedRaceMappingsAsync()
+    {
+        await SeedAsync();
+        await _repository.SaveRacePoolAsync(
+            CreatePool("pool-a"), new StoredExposedModel("race-a", "public-a", "Race A", "Race", null, null, true, 0, "pool-a"));
+        await _repository.SaveRacePoolAsync(
+            CreatePool("pool-b"), new StoredExposedModel("race-b", "public-b", "Race B", "Race", null, null, true, 10, "pool-b"));
+    }
+
     private async Task SeedAsync()
     {
         await _repository.InitializeAsync();

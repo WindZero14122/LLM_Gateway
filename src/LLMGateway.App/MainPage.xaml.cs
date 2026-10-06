@@ -17,6 +17,7 @@ using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ToDo;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
+using LLMGateway.App.Controls;
 using LLMGateway.Server.Testing;
 using LLMGateway.Server;
 using LLMGateway.Server.OAuth;
@@ -41,6 +42,7 @@ public sealed partial class MainPage : Page
     private readonly IReversibleSecretProtector _secretProtector = new WindowsDpapiSecretProtector();
     private readonly ILocalApiKeyService _localApiKeyService = new LocalApiKeyService();
     private readonly SqliteGatewayConfigurationRepository _repository;
+    private readonly RacePoolMutationCoordinator _racePoolMutations;
     private readonly SqliteOAuthCredentialRepository _oauthRepository;
     private readonly SqliteUsageLedger _usageLedger;
     private readonly SqliteSearchUsageStore _searchUsageStore;
@@ -133,9 +135,12 @@ public sealed partial class MainPage : Page
 
     private sealed record OAuthModelOption(string Id, string DisplayName);
 
+    private sealed record RacePoolPickerResult(IReadOnlyList<StoredProviderModel>? Selected, string? ImportProviderId);
+
 public MainPage()
     {
         _repository = new SqliteGatewayConfigurationRepository(_dataDirectories);
+        _racePoolMutations = new RacePoolMutationCoordinator(_repository);
         _oauthRepository = new SqliteOAuthCredentialRepository(_dataDirectories);
         _usageLedger = new SqliteUsageLedger(_dataDirectories);
         _searchUsageStore = new SqliteSearchUsageStore(_dataDirectories);
@@ -143,6 +148,13 @@ public MainPage()
         _oauthQuotaHistoryStore = new SqliteCodexOAuthQuotaHistoryStore(_dataDirectories);
         _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
+        RacePoolViewControl.EditRequested += RacePoolView_EditRequested;
+        RacePoolViewControl.AddMembersRequested += RacePoolView_AddMembersRequested;
+        RacePoolViewControl.RemoveMemberRequested += RacePoolView_RemoveMemberRequested;
+        RacePoolViewControl.DeletePoolRequested += RacePoolView_DeletePoolRequested;
+        RacePoolViewControl.TogglePoolRequested += RacePoolView_TogglePoolRequested;
+        RacePoolViewControl.SettingToggledRequested += RacePoolView_SettingToggledRequested;
+        RacePoolViewControl.ReorderRequested += RacePoolView_ReorderRequested;
         _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
         _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
         _quotaRefreshTimer.Tick += QuotaRefreshTimer_Tick;
@@ -602,6 +614,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         // 菜单重排或首次加载时，NavigationView 可能短暂产生 SelectedItem=null；
         // 默认保持首页可见，避免所有区块被折叠后只能切页才能恢复。
         var selectedTag = string.IsNullOrWhiteSpace(tag) ? "home" : tag;
+        MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
         HomeSection.Visibility = selectedTag == "home" ? Visibility.Visible : Visibility.Collapsed;
         ProvidersSection.Visibility = selectedTag == "providers" ? Visibility.Visible : Visibility.Collapsed;
         ModelSelectorSection.Visibility = selectedTag == "racepools" ? Visibility.Visible : Visibility.Collapsed;
@@ -836,6 +849,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             // 空状态只在没有配置池时显示。
             RacePoolEmptyHint.Visibility = RacePools.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            RacePoolViewControl.SetItems(RacePools);
 
             LocalApiKeys.Clear();
             foreach (var key in snapshot.LocalApiKeys)
@@ -6357,43 +6371,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async void RacePoolList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
-    {
-        if (_snapshot is null || RacePools.Count == 0)
-        {
-            return;
-        }
-
-        try
-        {
-            var updatedModels = new Dictionary<string, StoredExposedModel>(StringComparer.Ordinal);
-            foreach (var card in RacePools.Select((card, index) => (card, index)))
-            {
-                var exposed = card.card.Source with { SortOrder = card.index * 10 };
-                await _repository.UpsertExposedModelAsync(exposed);
-                card.card.UpdateSortOrder(exposed.SortOrder);
-                updatedModels[exposed.Id] = exposed;
-            }
-
-            // Do not rebuild the ItemsSource while WinUI is finishing its native
-            // drag operation. Rebuilding containers here is what leaves a stale
-            // card-shaped drag image behind; update the snapshot and signal the
-            // gateway instead.
-            _snapshot = _snapshot with
-            {
-                ExposedModels = _snapshot.ExposedModels
-                    .Select(model => updatedModels.TryGetValue(model.Id, out var updated) ? updated : model)
-                    .ToArray()
-            };
-            RequestGatewayReload();
-        }
-        catch (Exception exception)
-        {
-            await ReloadAsync();
-            await ShowMessageAsync("未能保存排序", "模型选择器排序没有保存，请重试。", exception);
-        }
-    }
-
     // ---------- 映射模型（Direct / Auto Fast） ----------
 
     private async void AddRacePoolButton_Click(object sender, RoutedEventArgs e)
@@ -6410,16 +6387,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             await ShowMessageAsync("未能添加竞争模型", "配置未保存，请重试。", exception);
         }
-    }
-
-    private async void RacePoolCard_Tapped(object sender, TappedRoutedEventArgs e)
-    {
-        if (e.Handled || sender is not FrameworkElement { Tag: RacePoolCard card })
-        {
-            return;
-        }
-
-        await OpenRacePoolEditorAsync(card);
     }
 
     private void RacePoolInteractive_Tapped(object sender, TappedRoutedEventArgs e)
@@ -6442,43 +6409,56 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async void RacePoolCompetitionAdd_Click(object sender, RoutedEventArgs e)
-        => await AddRacePoolMembersAsync(sender, RaceMemberStage.Competition);
-
-    private async void RacePoolFallbackAdd_Click(object sender, RoutedEventArgs e)
-        => await AddRacePoolMembersAsync(sender, RaceMemberStage.Fallback);
-
-    private async Task AddRacePoolMembersAsync(object sender, RaceMemberStage stage)
+    private async void RacePoolView_EditRequested(object? sender, RacePoolEditRequestedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: RacePoolCard card })
-        {
-            return;
-        }
+        var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Source.Id, e.ExposedModelId, StringComparison.OrdinalIgnoreCase));
+        if (card is not null)
+            await OpenRacePoolEditorAsync(card);
+    }
 
+    private async void RacePoolView_AddMembersRequested(object? sender, RacePoolAddMembersRequestedEventArgs e)
+    {
+        var stage = e.Group == RacePoolMemberGroup.Fallback ? RaceMemberStage.Fallback : RaceMemberStage.Competition;
+        await AddRacePoolMembersAsync(e.ExposedModelId, stage);
+    }
+
+    private async Task AddRacePoolMembersAsync(string exposedModelId, RaceMemberStage stage)
+    {
         try
         {
             var snapshot = await _repository.LoadAsync();
-            var pool = GetPool(snapshot, card.Source.RacePoolId);
+            var exposed = snapshot.ExposedModels.FirstOrDefault(model => string.Equals(model.Id, exposedModelId, StringComparison.OrdinalIgnoreCase));
+            var pool = exposed is null ? null : GetPool(snapshot, exposed.RacePoolId);
             if (pool is null)
-            {
                 return;
+            var poolId = pool.Id;
+
+            IReadOnlyList<StoredProviderModel>? selected = null;
+            while (selected is null)
+            {
+                var picker = await RacePoolModelPickerDialogAsync(snapshot, poolId);
+                if (!string.IsNullOrWhiteSpace(picker.ImportProviderId))
+                {
+                    var provider = snapshot.Providers.FirstOrDefault(item => string.Equals(item.Id, picker.ImportProviderId, StringComparison.OrdinalIgnoreCase));
+                    if (provider is null)
+                        return;
+                    await AddProviderModelsFromProviderAsync(provider);
+                    snapshot = await _repository.LoadAsync();
+                    pool = GetPool(snapshot, poolId);
+                    if (pool is null)
+                        return;
+                    continue;
+                }
+
+                selected = picker.Selected;
+                if (selected is null || selected.Count == 0)
+                    return;
             }
 
-            var excluded = pool.Members.Select(static member => member.ProviderModelId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var selected = await RacePoolModelPickerDialogAsync(snapshot, excluded);
             if (selected is null || selected.Count == 0)
-            {
                 return;
-            }
 
-            var nextPriority = pool.Members.Count(member => member.Stage == stage) * 10;
-            var members = pool.Members
-                .Concat(selected.Select((model, index) => new StoredRacePoolMember(
-                    "race-pool-member-" + Guid.NewGuid().ToString("N"), pool.Id, model.Id,
-                    nextPriority + index * 10, true, stage)))
-                .ToArray();
-            var updated = NormalizeRacePoolMembers(pool with { Members = members });
-            await _repository.SaveRacePoolAsync(updated, card.Source);
+            await _racePoolMutations.AddMembersAsync(pool.Id, selected.Select(static model => model.Id).ToArray(), stage);
             await AfterRacePoolSaveAsync();
         }
         catch (Exception exception)
@@ -6487,23 +6467,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async void RacePoolMemberRemove_Click(object sender, RoutedEventArgs e)
+    private async void RacePoolView_RemoveMemberRequested(object? sender, RacePoolRemoveMemberRequestedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: RaceMemberCard member })
-        {
-            return;
-        }
-
         try
         {
-            var card = member.PoolCard;
-            var members = card.Pool.Members.Where(item => !string.Equals(item.Id, member.Source.Id, StringComparison.OrdinalIgnoreCase));
-            var updated = NormalizeRacePoolMembers(card.Pool with { Members = members.ToArray() });
-            var exposed = card.Source with
-            {
-                Enabled = card.Source.Enabled && updated.Members.Any(static item => item.IsEnabled)
-            };
-            await _repository.SaveRacePoolAsync(updated, exposed);
+            await _racePoolMutations.RemoveMemberAsync(e.ExposedModelId, e.MemberId);
             await AfterRacePoolSaveAsync();
         }
         catch (Exception exception)
@@ -6512,118 +6480,117 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async void RacePoolMemberList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    private async void RacePoolView_DeletePoolRequested(object? sender, RacePoolDeleteRequestedEventArgs e)
     {
-        if (sender is not ListView { Tag: RacePoolCard card })
-        {
+        var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Source.Id, e.ExposedModelId, StringComparison.OrdinalIgnoreCase));
+        if (card is null || !await ConfirmDeleteAsync($"删除竞争模型“{card.PublicModelId}”？", "竞争池及其成员配置将一并删除。此操作不可撤销。"))
             return;
-        }
 
         try
         {
-            // The ListView has already applied the new visual order. Persist the
-            // source collection order without rebuilding the ItemsSource during
-            // the native drag completion event.
-            var reordered = new List<StoredRacePoolMember>();
-            foreach (var collection in new[] { card.CompetitionMembers, card.FallbackMembers })
-            {
-                for (var index = 0; index < collection.Count; index++)
-                {
-                    var item = collection[index];
-                    reordered.Add(item.Source with
-                    {
-                        Priority = index * 10,
-                        Stage = ReferenceEquals(collection, card.FallbackMembers) ? RaceMemberStage.Fallback : RaceMemberStage.Competition,
-                        IsEnabled = true
-                    });
-                }
-            }
+            await _racePoolMutations.DeletePoolAsync(e.ExposedModelId);
+            await AfterRacePoolSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能删除竞争模型", "删除未完成，请重试。", exception);
+        }
+    }
 
-            var updated = card.Pool with { Members = reordered };
-            await _repository.SaveRacePoolAsync(updated, card.Source);
-            card.ApplyPool(updated);
-            if (_snapshot is not null)
-            {
-                _snapshot = _snapshot with
-                {
-                    RacePools = _snapshot.RacePools.Select(pool => pool.Id == updated.Id ? updated : pool).ToArray()
-                };
-            }
-            RequestGatewayReload();
+    private async void RacePoolView_TogglePoolRequested(object? sender, RacePoolToggleRequestedEventArgs e)
+    {
+        var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Source.Id, e.ExposedModelId, StringComparison.OrdinalIgnoreCase));
+        if (card is null || card.Source.Enabled == e.IsEnabled)
+            return;
+
+        try
+        {
+            _snapshot = await _racePoolMutations.SetPoolEnabledAsync(e.ExposedModelId, e.IsEnabled);
+            card.ApplyEnabled(e.IsEnabled);
+            var gatewayReloadToken = RequestGatewayReload();
+            await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
         }
         catch (Exception exception)
         {
             await ReloadAsync();
-            await ShowMessageAsync("未能保存成员顺序", "顺序没有保存，已恢复原配置。", exception);
+            await ShowMessageAsync("未能更新竞争模型状态", "状态未保存，请重试。", exception);
         }
     }
 
-    private void UpdateRacePoolSetting(ToggleSwitch toggle, bool unknownCapabilities)
+    private async void RacePoolView_SettingToggledRequested(object? sender, RacePoolSettingToggledEventArgs e)
     {
-        if (toggle.Tag is not RacePoolCard cardAtEvent)
+        try
         {
-            return;
-        }
-
-        var value = toggle.IsOn;
-        DispatcherQueue.TryEnqueue(async () =>
-        {
-            if (toggle.Tag is not RacePoolCard card || !ReferenceEquals(card, cardAtEvent))
-            {
-                return;
-            }
-
-            var current = unknownCapabilities ? card.UnknownCapabilities : card.InternalReuse;
-            if (current == value)
-            {
-                return;
-            }
-
-            try
-            {
-                var snapshot = await _repository.LoadAsync();
-                var currentPool = GetPool(snapshot, card.Source.RacePoolId) ?? card.Pool;
-                var currentExposed = snapshot.ExposedModels.FirstOrDefault(item => item.Id == card.Source.Id) ?? card.Source;
-                var updated = unknownCapabilities
-                    ? currentPool with { AllowUnknownCapabilities = value }
-                    : currentPool with { EnableInternalReuse = value };
-                await _repository.SaveRacePoolAsync(updated, currentExposed);
+            var unknownCapabilities = e.Setting == RacePoolSetting.UnknownCapabilities;
+            _snapshot = await _racePoolMutations.SetPoolSettingAsync(e.ExposedModelId, unknownCapabilities, e.IsEnabled);
+            var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Source.Id, e.ExposedModelId, StringComparison.OrdinalIgnoreCase));
+            if (card is not null && GetPool(_snapshot, card.Source.RacePoolId) is { } updated)
                 card.ApplyPool(updated);
-                if (_snapshot is not null)
-                {
-                    _snapshot = _snapshot with
-                    {
-                        RacePools = _snapshot.RacePools.Select(pool => pool.Id == updated.Id ? updated : pool).ToArray()
-                    };
-                }
-                var gatewayReloadToken = RequestGatewayReload();
-                await RefreshVisionModelComboAsync();
-                await RefreshInspirationReviewModelComboAsync();
-                await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
-            }
-            catch (Exception exception)
-            {
-                toggle.Tag = null;
-                toggle.IsOn = !value;
-                toggle.Tag = card;
-                await ShowMessageAsync("未能更新竞争池设置", "设置没有保存，请重试。", exception);
-            }
-        });
-    }
-
-    private void RacePoolUnknownCapabilities_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (sender is ToggleSwitch toggle)
+            var gatewayReloadToken = RequestGatewayReload();
+            await RefreshVisionModelComboAsync();
+            await RefreshInspirationReviewModelComboAsync();
+            await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
+        }
+        catch (Exception exception)
         {
-            UpdateRacePoolSetting(toggle, unknownCapabilities: true);
+            await ReloadAsync();
+            await ShowMessageAsync("未能更新竞争池设置", "设置没有保存，请重试。", exception);
         }
     }
 
-    private void RacePoolInternalReuse_Toggled(object sender, RoutedEventArgs e)
+    private async void RacePoolView_ReorderRequested(object? sender, RacePoolReorderRequestedEventArgs e)
     {
-        if (sender is ToggleSwitch toggle)
+        var saved = false;
+        try
         {
-            UpdateRacePoolSetting(toggle, unknownCapabilities: false);
+            if (e.Kind == RacePoolReorderKind.Pool)
+            {
+                var cards = RacePoolViewControl.Items.ToArray();
+                var sourceIndex = Array.FindIndex(cards, card => string.Equals(card.Pool.Id, e.SourcePoolId, StringComparison.OrdinalIgnoreCase));
+                if (sourceIndex < 0)
+                    return;
+                var order = cards.Select(static card => card.Pool.Id).ToList();
+                order.RemoveAt(sourceIndex);
+                order.Insert(Math.Clamp(e.TargetIndex, 0, order.Count), e.SourcePoolId);
+                var mapping = cards.ToDictionary(static card => card.Pool.Id, static card => card.Source.Id, StringComparer.OrdinalIgnoreCase);
+                var exposedIds = order.Select(id => mapping[id]).ToArray();
+                _snapshot = await _racePoolMutations.ReorderPoolsAsync(exposedIds);
+                for (var index = 0; index < order.Count; index++)
+                {
+                    var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Pool.Id, order[index], StringComparison.OrdinalIgnoreCase));
+                    card?.UpdateSortOrder(index * 10);
+                }
+                RequestGatewayReload();
+                saved = true;
+            }
+            else
+            {
+                var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Pool.Id, e.SourcePoolId, StringComparison.OrdinalIgnoreCase));
+                if (card is null || e.MemberId is null || e.SourceGroup is null)
+                    return;
+                var members = e.SourceGroup == RacePoolMemberGroup.Fallback ? card.FallbackMembers : card.CompetitionMembers;
+                var sourceIndex = members.ToList().FindIndex(member => string.Equals(member.Source.Id, e.MemberId, StringComparison.OrdinalIgnoreCase));
+                if (sourceIndex < 0)
+                    return;
+                var order = members.Select(static member => member.Source.Id).ToList();
+                order.RemoveAt(sourceIndex);
+                order.Insert(Math.Clamp(e.TargetIndex, 0, order.Count), e.MemberId);
+                var stage = e.SourceGroup == RacePoolMemberGroup.Fallback ? RaceMemberStage.Fallback : RaceMemberStage.Competition;
+                _snapshot = await _racePoolMutations.ReorderMembersAsync(card.Source.Id, stage, order);
+                if (GetPool(_snapshot, card.Source.RacePoolId) is { } updated)
+                    card.ApplyPool(updated);
+                RequestGatewayReload();
+                saved = true;
+            }
+        }
+        catch (Exception exception)
+        {
+            await ReloadAsync();
+            await ShowMessageAsync("未能保存排序", "排序没有保存，已恢复原配置。", exception);
+        }
+        finally
+        {
+            e.Complete(saved);
         }
     }
 
@@ -6635,111 +6602,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private void RacePoolToggle_Toggled(object sender, RoutedEventArgs e)
-    {
-        // 竞争池卡片开关（v0.8.1：原「停用/启用」按钮改为右侧 ToggleSwitch，停用时卡片变红）。
-        if (sender is not ToggleSwitch toggle || toggle.Tag is not RacePoolCard cardAtEvent)
-        {
-            return;
-        }
-
-        var enabledAtEvent = toggle.IsOn;
-        // 延迟到下一帧（v0.8.5）：容器回收/重建时 Tag 可能尚未切换到新数据源；
-        // ReferenceEquals 失败（绑定切换）跳过写库。
-        DispatcherQueue.TryEnqueue(async () =>
-        {
-            if (toggle.Tag is not RacePoolCard card || !ReferenceEquals(card, cardAtEvent))
-            {
-                return;
-            }
-
-            var enabled = toggle.IsOn;
-            // 幂等保护：初始化/容器回收绑定（Tag 与 IsOn 同源）时状态一致，跳过写库。
-            if (card.Source.Enabled == enabled)
-            {
-                card.ApplyEnabled(enabled);
-                return;
-            }
-
-            if (enabled && !card.Pool.Members.Any(static member => member.IsEnabled))
-            {
-                toggle.Tag = null;
-                toggle.IsOn = false;
-                toggle.Tag = card;
-                await ShowMessageAsync("竞争池缺少成员", "至少添加一个可用的竞争组或保底组成员后才能启用。", null);
-                return;
-            }
-
-            var exposed = card.Source;
-            try
-            {
-                await _repository.UpsertExposedModelAsync(exposed with { Enabled = enabled });
-                if (_snapshot is not null)
-                {
-                    _snapshot = _snapshot with
-                    {
-                        ExposedModels = _snapshot.ExposedModels
-                            .Select(item => item.Id == exposed.Id ? item with { Enabled = enabled } : item)
-                            .ToArray()
-                    };
-                }
-
-                card.ApplyEnabled(enabled);
-                var gatewayReloadToken = RequestGatewayReload();
-                await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
-            }
-            catch (Exception exception)
-            {
-                // 失败回拨开关；先摘除 Tag 让 Toggled 处理器早退，避免回拨重入。
-                toggle.Tag = null;
-                toggle.IsOn = !enabled;
-                toggle.Tag = card;
-                await ShowMessageAsync("未能更新竞争模型状态", "状态未保存，请重试。", exception);
-            }
-        });
-    }
-
-    private async void RacePoolDelete_Click(object sender, RoutedEventArgs e)
-    {
-        if (((Button)sender).Tag is not StoredExposedModel exposed)
-        {
-            return;
-        }
-
-        try
-        {
-            if (!await ConfirmDeleteAsync($"删除竞争模型“{exposed.PublicModelId}”？", "竞争池及其成员配置将一并删除。此操作不可撤销。"))
-            {
-                return;
-            }
-
-            if (!string.IsNullOrWhiteSpace(exposed.RacePoolId))
-            {
-                await _repository.DeleteRacePoolAsync(exposed.RacePoolId);
-            }
-
-            await _repository.DeleteExposedModelAsync(exposed.Id);
-            await AfterRacePoolSaveAsync();
-        }
-        catch (Exception exception)
-        {
-            await ShowMessageAsync("未能删除竞争模型", "删除未完成，请重试。", exception);
-        }
-    }
-
     private async Task<bool> ShowRacePoolEditorAsync(StoredGatewaySnapshot snapshot, StoredExposedModel? existing)
         => await RacePoolEditorDialogAsync(snapshot, existing);
-
-    private static StoredRacePool NormalizeRacePoolMembers(StoredRacePool pool)
-        => pool with
-        {
-            Members = pool.Members
-                .Select(member => member with { IsEnabled = true })
-                .OrderBy(static member => member.Stage)
-                .ThenBy(static member => member.Priority)
-                .ToArray()
-        };
-
 
     private static StoredRacePool? GetPool(StoredGatewaySnapshot snapshot, string? poolId)
         => string.IsNullOrWhiteSpace(poolId) ? null : snapshot.RacePools.FirstOrDefault(pool => pool.Id == poolId);
@@ -8858,155 +8722,6 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         _source = _source with { UseFastMode = enabled };
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Source)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(UseFastMode)));
-    }
-}
-
-public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
-{
-    private StoredExposedModel _exposed;
-    private StoredRacePool _pool;
-    private readonly StoredGatewaySnapshot _snapshot;
-    private bool _unknownCapabilities;
-    private bool _internalReuse;
-
-    public RacePoolCard(StoredExposedModel exposed, StoredRacePool pool, StoredGatewaySnapshot snapshot)
-    {
-        _exposed = exposed;
-        _pool = pool;
-        _snapshot = snapshot;
-        _unknownCapabilities = pool.AllowUnknownCapabilities;
-        _internalReuse = pool.EnableInternalReuse;
-        RebuildMembers(snapshot);
-    }
-
-    public StoredExposedModel Source => _exposed;
-    public StoredRacePool Pool => _pool;
-    public string PublicModelId => _exposed.PublicModelId;
-    public bool IsEnabled => _exposed.Enabled;
-    public bool UnknownCapabilities => _unknownCapabilities;
-    public bool InternalReuse => _internalReuse;
-    public ObservableCollection<RaceMemberCard> CompetitionMembers { get; } = new();
-    public ObservableCollection<RaceMemberCard> FallbackMembers { get; } = new();
-    public string StateText => _exposed.Enabled ? "已启用" : "已停用";
-
-    public Microsoft.UI.Xaml.Media.Brush CardBackground => _exposed.Enabled
-        ? (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
-        : new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 92, 26, 26));
-
-    public void ApplyEnabled(bool enabled)
-    {
-        _exposed = _exposed with { Enabled = enabled };
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabled)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
-    }
-
-    public void ApplyPool(StoredRacePool pool)
-    {
-        _pool = pool;
-        _unknownCapabilities = pool.AllowUnknownCapabilities;
-        _internalReuse = pool.EnableInternalReuse;
-        SyncMembers(CompetitionMembers, pool.Members.Where(m => m.Stage == RaceMemberStage.Competition).OrderBy(m => m.Priority));
-        SyncMembers(FallbackMembers, pool.Members.Where(m => m.Stage == RaceMemberStage.Fallback).OrderBy(m => m.Priority));
-
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Pool)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(UnknownCapabilities)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(InternalReuse)));
-    }
-
-    private void SyncMembers(ObservableCollection<RaceMemberCard> collection, IEnumerable<StoredRacePoolMember> updatedMembers)
-    {
-        var targetList = updatedMembers.Select(static m => m with { IsEnabled = true }).ToList();
-        var existingById = collection.ToDictionary(card => card.Source.Id, StringComparer.OrdinalIgnoreCase);
-
-        // Remove members that no longer exist
-        for (var i = collection.Count - 1; i >= 0; i--)
-        {
-            if (!targetList.Any(target => string.Equals(target.Id, collection[i].Source.Id, StringComparison.OrdinalIgnoreCase)))
-            {
-                collection.RemoveAt(i);
-            }
-        }
-
-        // Add or move members in-place to preserve container references and avoid drag flicker
-        for (var targetIndex = 0; targetIndex < targetList.Count; targetIndex++)
-        {
-            var target = targetList[targetIndex];
-            if (existingById.TryGetValue(target.Id, out var existingCard))
-            {
-                existingCard.UpdateSource(target);
-                var currentIndex = collection.IndexOf(existingCard);
-                if (currentIndex >= 0 && currentIndex != targetIndex)
-                {
-                    collection.Move(currentIndex, targetIndex);
-                }
-            }
-            else
-            {
-                var newCard = new RaceMemberCard(this, target, _snapshot);
-                collection.Insert(targetIndex, newCard);
-                existingById[target.Id] = newCard;
-            }
-        }
-    }
-
-    public void UpdateSortOrder(int sortOrder)
-    {
-        if (_exposed.SortOrder == sortOrder)
-        {
-            return;
-        }
-
-        _exposed = _exposed with { SortOrder = sortOrder };
-    }
-
-    private void RebuildMembers(StoredGatewaySnapshot snapshot)
-    {
-        _pool = _pool with { Members = _pool.Members.Select(static member => member with { IsEnabled = true }).ToArray() };
-        foreach (var member in _pool.Members.OrderBy(static item => item.Stage).ThenBy(static item => item.Priority))
-        {
-            var entry = new RaceMemberCard(this, member, snapshot);
-            (member.Stage == RaceMemberStage.Fallback ? FallbackMembers : CompetitionMembers).Add(entry);
-        }
-    }
-
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-}
-
-public sealed class RaceMemberCard
-{
-    private StoredRacePoolMember _source;
-
-    public RaceMemberCard(RacePoolCard poolCard, StoredRacePoolMember source, StoredGatewaySnapshot? snapshot = null)
-    {
-        PoolCard = poolCard;
-        _source = source;
-        if (snapshot is null)
-        {
-            Label = source.ProviderModelId;
-            Detail = source.ProviderModelId;
-            IsAvailable = true;
-            return;
-        }
-
-        var model = snapshot.ProviderModels.FirstOrDefault(item => string.Equals(item.Id, source.ProviderModelId, StringComparison.OrdinalIgnoreCase));
-        var provider = model is null ? null : snapshot.Providers.FirstOrDefault(item => string.Equals(item.Id, model.ProviderId, StringComparison.OrdinalIgnoreCase));
-        IsAvailable = model is { Enabled: true } && provider is { Enabled: true };
-        Label = model is null ? "已删除模型" : provider is null ? model.DisplayName : provider.Name + "/" + model.DisplayName;
-        Detail = model is null
-            ? source.ProviderModelId
-            : model.UpstreamModelId + (IsAvailable ? string.Empty : " · 模型不可用");
-    }
-
-    public RacePoolCard PoolCard { get; }
-    public StoredRacePoolMember Source => _source;
-    public string Label { get; }
-    public string Detail { get; }
-    public bool IsAvailable { get; }
-
-    public void UpdateSource(StoredRacePoolMember source)
-    {
-        _source = source;
     }
 }
 

@@ -1,8 +1,27 @@
-﻿# Changelog
+# Changelog
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
-## 0.52.2（修复竞争池拖拽卡片清空、锚点跳动、内部调用持久化与OpenAIOAuth模型添加）
+## 0.52.3（竞争池拖拽与布局重构、内部模型选择修复、OpenAI OAuth 模型导入）
+
+- 将竞争池生产列表替换为独立 `RacePoolView` 控件：
+  - 关闭原生 `CanDragItems` / `CanReorderItems`，改用显式拖拽手柄、局部会话令牌和源卡片坐标锚点；
+  - 跨竞争池、跨竞争组/保底组的拖放直接拒绝；只有持久化成功后才移动集合，拖出池外或拖到卡片上方不会清空 UI；
+  - 成员顺序更新不再对 `ObservableCollection` 执行破坏性 `Move`，保存后按新顺序重建集合，避免容器生命周期断裂、卡片下移和上方空白。
+- 竞争池页面宽度与卡片布局自适应：
+  - `racepools` 页面不再受 1120 宽度上限约束；
+  - 成员卡片在窄宽度下使用两行响应式布局，文字列可收缩，删除操作不再挤压模型名称；
+  - 增加隔离 WinUI 夹具的宽/窄截图验证。
+- 修复内部调用开关与内部模型候选：
+  - 开关事件携带池和映射 ID，经 `RacePoolMutationCoordinator` 读写最新 `race_pools` 快照，持久化 `EnableInternalReuse` 与 `AllowUnknownCapabilities`；
+  - 保存后立即刷新识图模型和灵感评审模型下拉项，并保留内部模型的严格可用性判断。
+- 修复 OpenAI OAuth 模型不可添加：
+  - 统一由 `RacePoolPickerCatalog` 构建候选，停用供应商/模型仍可见可选，已存在成员和孤儿引用不可选；
+  - 选择器新增“从供应商导入模型…”入口，导入后重新打开并读取最新快照；
+  - 增加 CodexOAuth 供应商候选回归测试与选择器/协调器持久化测试。
+- 全量测试 1160/1161（唯一失败为沙箱 loopback `HttpListener` 句柄限制），Release 全解编译 0 错误。版本号 0.52.3 / 0.52.3.0。
+
+## 0.52.2（初次修复竞争池拖拽、内部调用与 OpenAIOAuth 准入；现场验证后由 0.52.3 重构）
 
 - 修复拖动排序卡片超出竞争池范围导致 UI 异常或所有卡片清空：
   - 根因：成员 ListView 缺少 `Tag="{x:Bind}"` 导致 `DragItemsCompleted` 事件丢失卡片上下文；此外 `ApplyPool` 在排序后执行全量集合 `Clear()` 与重新 `Add()`，破坏了正在进行的原生拖拽容器并触发全量重建。
