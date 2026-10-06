@@ -2,9 +2,17 @@
 
 更新时间：2026-10-06
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.52.4**（版本源：Directory.Build.props）
+当前源码版本：**v0.52.5**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.52.4 修复竞争池手柄拖动启动与候选列表排除已关闭供应商模型）
+## 当前交付状态（v0.52.5 竞争池手柄拖拽启动链修复）
+
+- 纠正 0.52.4 的错误假设：给 `Button` 增加 `CanDrag="True"` 并不能修复手柄拖不动；按钮可能自行处理 `PointerPressed`，自动拖拽又可能与手动 `StartDragAsync` 争用同一指针。
+- `RacePoolView` 的三个手柄改为在 `Loaded` 时使用 `AddHandler(..., handledEventsToo: true)` 注册指针事件，`Unloaded` 成对移除；关闭 `CanDrag`，统一走 8 DIP 阈值后的手动启动。
+- 新增纯 C# `RacePoolDragSessionState`：`Idle/Pressed/Starting/Dragging` 与每次按下令牌。旧回调不能清理新会话；捕获移交不再提前清空会话；拖出列表再移回仍可继续；启动异常安全回收。
+- 预览位图失败改为降级而非取消排序；`Drop` 增加保存中防重入；成员保存继续以 `MainPage` 应用后的权威快照为准，避免旧成员引用二次移动。
+- 验证：`RacePoolDragSessionStateTests` 3/3，定向规则与会话 17/17，全量 1163/1164（唯一已知失败为沙箱 loopback HttpListener 句柄限制），Release 编译 0 错误；隔离夹具已用最新源码启动无异常。真实鼠标拖动不属于自动化验收，安装后需现场确认。
+
+## 历史交付状态（v0.52.4 修复竞争池手柄拖动启动与候选列表排除已关闭供应商模型）
 
 - 本轮完成两项关键修复：
   1. **手柄拖拽启动修复**：为手柄补齐 `CanDrag="True"`，修正 `MoveHandleAsync` 中过早释放指针捕获触发 `PointerCaptureLost` 导致拖拽中断的漏洞，使池手柄与成员手柄可以稳定拉起拖拽会话。

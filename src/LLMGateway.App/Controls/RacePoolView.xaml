@@ -41,7 +41,7 @@
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                <Button x:Name="PoolDragHandle"
+                                <Button x:Name="PoolDragHandle"
                                         Grid.Column="0"
                                         Content="&#xE76F;"
                                         FontFamily="Segoe MDL2 Assets"
@@ -49,12 +49,8 @@
                                         VerticalAlignment="Center"
                                         AutomationProperties.Name="拖动排序"
                                         ToolTipService.ToolTip="拖动排序"
-                                        CanDrag="True"
-                                        PointerPressed="PoolHandle_PointerPressed"
-                                        PointerMoved="PoolHandle_PointerMoved"
-                                        PointerReleased="DragHandle_PointerReleased"
-                                        PointerCanceled="DragHandle_PointerCanceled"
-                                        PointerCaptureLost="DragHandle_PointerCaptureLost"
+                                        Loaded="DragHandle_Loaded"
+                                        Unloaded="DragHandle_Unloaded"
                                         DragStarting="PoolHandle_DragStarting"
                                         DropCompleted="DragHandle_DropCompleted"
                                         Visibility="Visible" />
@@ -106,12 +102,8 @@
                                                             FontFamily="Segoe MDL2 Assets" Padding="6"
                                                             VerticalAlignment="Center" AutomationProperties.Name="拖动排序"
                                                             ToolTipService.ToolTip="拖动排序"
-                                                            CanDrag="True"
-                                                            PointerPressed="MemberHandle_PointerPressed"
-                                                            PointerMoved="MemberHandle_PointerMoved"
-                                                            PointerReleased="DragHandle_PointerReleased"
-                                                            PointerCanceled="DragHandle_PointerCanceled"
-                                                            PointerCaptureLost="DragHandle_PointerCaptureLost"
+                                                            Loaded="DragHandle_Loaded"
+                                                            Unloaded="DragHandle_Unloaded"
                                                             DragStarting="MemberHandle_DragStarting"
                                                             DropCompleted="DragHandle_DropCompleted" />
                                                     <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="1" Spacing="2" VerticalAlignment="Center" MinWidth="0">
@@ -175,12 +167,8 @@
                                                             FontFamily="Segoe MDL2 Assets" Padding="6"
                                                             VerticalAlignment="Center" AutomationProperties.Name="拖动排序"
                                                             ToolTipService.ToolTip="拖动排序"
-                                                            CanDrag="True"
-                                                            PointerPressed="MemberHandle_PointerPressed"
-                                                            PointerMoved="MemberHandle_PointerMoved"
-                                                            PointerReleased="DragHandle_PointerReleased"
-                                                            PointerCanceled="DragHandle_PointerCanceled"
-                                                            PointerCaptureLost="DragHandle_PointerCaptureLost"
+                                                            Loaded="DragHandle_Loaded"
+                                                            Unloaded="DragHandle_Unloaded"
                                                             DragStarting="MemberHandle_DragStarting"
                                                             DropCompleted="DragHandle_DropCompleted" />
                                                     <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="1" Spacing="2" VerticalAlignment="Center" MinWidth="0">

@@ -1,6 +1,16 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.52.5 实现记录（2026-10-06）
+
+- 修复竞争池三个拖拽手柄仍无法拖动：
+  - 不再依赖 `Button` 的普通 `PointerPressed` XAML 注册，改在 `Loaded` 时通过 `AddHandler(..., handledEventsToo: true)` 接收已被按钮处理的指针事件，`Unloaded` 成对移除；
+  - 移除 `CanDrag="True"`，消除系统自动拖拽与手动 `StartDragAsync` 对同一指针的争用；
+  - 新增 `RacePoolDragSessionState`，以会话令牌隔离旧异步回调，预览位图失败降级为默认视觉，`Drop` 增加保存中防重入。
+- 0.52.4 的“补 CanDrag + 调整释放时序”现场无效；本版是替代方案。真实鼠标拖动仍需安装后验收。
+
 ## v0.52.4 实现记录（2026-10-06）
+
+> v0.52.5 已纠正：本版“补齐 CanDrag + 调整释放时序”现场验证无效。
 
 - 修复竞争池手柄无法拖动的问题：
   - 在 `RacePoolView.xaml` 中为 `PoolDragHandle` 与成员的 `MemberDragHandle` 显式添加 `CanDrag="True"` 声明；

@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.52.5（修复竞争池手柄拖拽启动链）
+
+- 替换 0.52.4 的错误修复方式：`Button` 的普通 `PointerPressed` 注册可能收不到已被按钮标记处理的输入，且 `CanDrag="True"` 与手动 `StartDragAsync` 会争用同一指针；“补齐 CanDrag”并不能解决现场拖不动的问题。
+- 三个手柄统一在 `Loaded` 时通过 `AddHandler(..., handledEventsToo: true)` 注册按下、移动、释放、取消和捕获丢失事件，卸载时成对移除；关闭自动 `CanDrag`，只保留单一路径的手动启动。
+- 引入 `RacePoolDragSessionState`（`Idle/Pressed/Starting/Dragging`）和每次按下唯一令牌；旧异步回调不能清理新会话，拖出列表再移回不会丢失上下文，启动异常或空返回值会安全回收。
+- 拖拽预览改为可选增强：位图渲染失败时保留默认拖动视觉，不再取消排序；`Drop` 增加保存中防重入，成员保存后只以主页面快照为准，避免旧成员引用二次移动。
+- 增加 `RacePoolDragSessionStateTests`（3 项），定向测试 17/17 通过；Release 编译 0 错误。现场真实鼠标拖拽仍需安装 0.52.5 后验收。
+
 ## 0.52.4（修复竞争池手柄拖拽启动失败与候选列表显示已关闭供应商模型）
 
 - 修复竞争池手柄拖动无响应：
