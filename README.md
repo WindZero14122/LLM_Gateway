@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.52.5**。网关现在支持 Anthropic Messages 上下游协议：`/v1/messages` 可原生透传到 Anthropic 上游，也可在 Direct、竞争池、Chat Completions 和 Responses 路由间双向转换；上游使用 `x-api-key`，下游同时接受 Bearer 与 `x-api-key`。Codex OAuth Responses 发送前会把 input 中的 system 消息映射为 developer，兼容启用时可保留当前请求指令。流式 usage 按累计快照合并，缺少 `message_stop`、`message_delta.stop_reason` 或 Chat `finish_reason` 的响应不会被伪装成成功。
+当前源码版本：**0.52.6**。竞争池拖拽会先判断位移阈值，再进入启动阶段，避免首次轻微移动锁死会话；异步放下处理使用 deferral，并按发起会话令牌清理。网关现在支持 Anthropic Messages 上下游协议：`/v1/messages` 可原生透传到 Anthropic 上游，也可在 Direct、竞争池、Chat Completions 和 Responses 路由间双向转换；上游使用 `x-api-key`，下游同时接受 Bearer 与 `x-api-key`。Codex OAuth Responses 发送前会把 input 中的 system 消息映射为 developer，兼容启用时可保留当前请求指令。流式 usage 按累计快照合并，缺少 `message_stop`、`message_delta.stop_reason` 或 Chat `finish_reason` 的响应不会被伪装成成功。
 
 ## 核心原则
 

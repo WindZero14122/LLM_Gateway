@@ -28,7 +28,8 @@
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="local:RacePoolCard">
-                    <Border Padding="14"
+                    <Border x:Name="PoolCardBorder"
+                            Padding="14"
                             Margin="0,0,0,8"
                             CornerRadius="10"
                             Background="{x:Bind CardBackground, Mode=OneWay}"
@@ -86,7 +87,7 @@
                                     </ListView.ItemContainerStyle>
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="local:RaceMemberCard">
-                                            <Border Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
+                                            <Border x:Name="MemberCardBorder" Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
                                                     Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                                 <Grid x:Name="MemberRowGrid" ColumnSpacing="6" RowSpacing="4">
                                                     <Grid.ColumnDefinitions>
@@ -151,7 +152,7 @@
                                     </ListView.ItemContainerStyle>
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="local:RaceMemberCard">
-                                            <Border Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
+                                            <Border x:Name="MemberCardBorder" Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
                                                     Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                                 <Grid x:Name="MemberRowGrid" ColumnSpacing="6" RowSpacing="4">
                                                     <Grid.ColumnDefinitions>

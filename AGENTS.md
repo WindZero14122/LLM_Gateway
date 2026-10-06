@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.52.6 实现记录（2026-10-06）
+
+- 修复 0.52.5 现场仍拖不动的阈值状态缺陷：`TryBeginStarting` 现在携带位移与阈值，在 `Pressed` 阶段原子判断；不足 8 DIP 不改变状态，超过后只进入一次 `Starting`。
+- 捕获判断先查 `PointerCaptures`，避免按钮已捕获同一指针时把重复捕获的 `false` 误判为失败；补充 `capture-failed` / `already-captured` 诊断。
+- 两个异步 `Drop` 在首个 await 前设置防重入并取得 deferral，`finally` 按发起令牌清理；`DropCompleted` 在保存期间不提前清理；预览源改为明确的池/成员 Border。
+- 定向 18/18、App Release 编译 0 错误通过；真实鼠标安装后验收仍待完成。
+
 ## v0.52.5 实现记录（2026-10-06）
 
 - 修复竞争池三个拖拽手柄仍无法拖动：
@@ -61,7 +68,8 @@
 - 无数据库迁移。新增 CodexResponsesExecutorTests 边界回归（7/7），全量测试 1137/1138（唯一已知沙箱 HttpListener 句柄限制失败），WinUI Release 全解编译 0 错误。
 ## v0.49.10 实现记录（2026-10-05）
 
-- 修复在 Codex 中调用 Gemini/Antigravity 模型在完成输出后因连接断开或尾部异常被网关误记为失败请求（499/502）：在 Antigravity Responses 流式转发链路中引入下游交付追踪器（ObservedResponsesWriteStream + ResponsesDeliveryTracker），只有在成功将完整 esponse.completed 事件写入客户端后才确认成功。
+- 修复在 Codex 中调用 Gemini/Antigravity 模型在完成输出后因连接断开或尾部异常被网关误记为失败请求（499/502）：在 Antigravity Responses 流式转发链路中引入下游交付追踪器（ObservedResponsesWriteStream + ResponsesDeliveryTracker），只有在成功将完整 
+esponse.completed 事件写入客户端后才确认成功。
 - 遵循终态判定优先级：在已成功交付完整完成事件后，后续的连接关闭、网络断开或取消异常不再将请求覆盖为失败，正确记录为 Succeeded 并保留 tokens 与用量；完成事件交付前发生的客户端取消记为 Cancelled (499)，传输异常记为 Failed (502)。
 - 引入请求级执行捕获容器 AntigravityExecutionCapture：在流式过程中实时捕获账号 scope 和 usage tokens，并在协议异常时标记 ProtocolFailed，防止异常路径丢失已解析用量或账号信息。
 - 修复 Antigravity Responses 路径响应格式标记：将原来固定的 ResponseStreaming = false 改为按实际流式状态传递，确保流式压缩及后续回放存储正确识别。

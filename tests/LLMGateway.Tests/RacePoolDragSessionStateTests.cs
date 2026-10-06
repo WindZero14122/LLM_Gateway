@@ -11,8 +11,10 @@ public sealed class RacePoolDragSessionStateTests
         var first = state.BeginPress();
 
         Assert.Equal(RacePoolDragSessionPhase.Pressed, state.Phase);
-        Assert.True(state.TryBeginStarting(first));
-        Assert.False(state.TryBeginStarting(first));
+        Assert.False(state.TryBeginStarting(first, 3, 4, 8));
+        Assert.Equal(RacePoolDragSessionPhase.Pressed, state.Phase);
+        Assert.True(state.TryBeginStarting(first, 5, 6.25, 8));
+        Assert.False(state.TryBeginStarting(first, 8, 0, 8));
         Assert.True(state.TryBeginDragging(first));
         Assert.False(state.TryBeginDragging(first));
 
@@ -31,7 +33,7 @@ public sealed class RacePoolDragSessionStateTests
     {
         var state = new RacePoolDragSessionState();
         var oldToken = state.BeginPress();
-        state.TryBeginStarting(oldToken);
+        state.TryBeginStarting(oldToken, 8, 0, 8);
         var newToken = state.BeginPress();
 
         Assert.False(state.End(oldToken));
@@ -45,7 +47,22 @@ public sealed class RacePoolDragSessionStateTests
         var state = new RacePoolDragSessionState();
         var token = state.BeginPress();
         Assert.True(state.End(token));
-        Assert.False(state.TryBeginStarting(token));
+        Assert.False(state.TryBeginStarting(token, 8, 0, 8));
         Assert.False(state.TryBeginDragging(token));
+    }
+
+    [Fact]
+    public void Sub_threshold_moves_keep_the_session_pressable_until_the_threshold_is_crossed()
+    {
+        var state = new RacePoolDragSessionState();
+        var token = state.BeginPress();
+
+        Assert.False(state.TryBeginStarting(token, 1, 0, 8));
+        Assert.False(state.TryBeginStarting(token, 3, 0, 8));
+        Assert.False(state.TryBeginStarting(token, 7.99, 0, 8));
+        Assert.Equal(RacePoolDragSessionPhase.Pressed, state.Phase);
+
+        Assert.True(state.TryBeginStarting(token, 8, 0, 8));
+        Assert.Equal(RacePoolDragSessionPhase.Starting, state.Phase);
     }
 }

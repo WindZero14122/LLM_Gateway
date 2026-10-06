@@ -20,9 +20,14 @@ public sealed class RacePoolDragSessionState
         return _currentToken;
     }
 
-    public bool TryBeginStarting(string token)
+    public bool TryBeginStarting(string token, double deltaX, double deltaY, double threshold)
     {
         if (!IsCurrent(token) || _phase != RacePoolDragSessionPhase.Pressed)
+        {
+            return false;
+        }
+
+        if (deltaX * deltaX + deltaY * deltaY < threshold * threshold)
         {
             return false;
         }

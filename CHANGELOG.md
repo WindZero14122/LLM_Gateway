@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.52.6（修复竞争池拖拽阈值状态与异步放下生命周期）
+
+- 根因修复：`MoveHandleAsync` 原先在位移未达到 8 DIP 前就把会话从 `Pressed` 改为 `Starting`；首次轻微移动会返回，后续移动因状态不再是 `Pressed` 永远无法启动拖拽。现在由 `RacePoolDragSessionState.TryBeginStarting` 同一步完成阈值判断和状态转换，阈值内移动保持 `Pressed`，超过阈值后只启动一次。
+- 指针捕获不再把 `CapturePointer()` 的 `false` 直接视为失败：先按 `PointerId` 检查手柄当前捕获集合，只有未持有该指针且捕获失败时才取消本次按下；诊断日志记录 `capture-failed` 与 `already-captured`。
+- 池与成员 `Drop` 处理器在首次异步等待前设置防重入、取得 `GetDeferral()`，并在 `finally` 以发起会话令牌清理和完成 deferral；`DropCompleted` 在保存进行中不会提前清除会话。
+- 拖拽预览改为定位明确的 `PoolCardBorder` / `MemberCardBorder`，不再用“第一个祖先 Border”的模糊规则；未改变排序规则、持久化接口或响应式布局。
+- 回归覆盖阈值内 3 次移动后仍可越界启动、旧令牌隔离和原有排序校验；定向测试 18/18、App Release 编译 0 错误。现场鼠标拖动需安装 0.52.6 后验收。
+
 ## 0.52.5（修复竞争池手柄拖拽启动链）
 
 - 替换 0.52.4 的错误修复方式：`Button` 的普通 `PointerPressed` 注册可能收不到已被按钮标记处理的输入，且 `CanDrag="True"` 与手动 `StartDragAsync` 会争用同一指针；“补齐 CanDrag”并不能解决现场拖不动的问题。
@@ -105,7 +113,8 @@
   - 详情页“获取额度”按钮仅请求实时 /usage 端点；“推算额度”按钮仅请求 /quota-estimate 端点，不再重复触发刷新。
 - 放宽灵感评审（Idea Review）机械审核校验：
   - 升级 InspirationReviewAnswerParser.ParseStrict 为宽容解析策略：容忍模型返回的代码围栏（``json ... ``）及前后附带的自然语言文本；
-  - 允许 JSON 对象包含冗余字段，提取有效 eview 字段作为 Markdown 正文；
+  - 允许 JSON 对象包含冗余字段，提取有效 
+eview 字段作为 Markdown 正文；
   - 取消对 Markdown 标题（## 可行性、## 实施注意、## 优化提示词）出现顺序与独占一行的硬性校验；
   - priority 缺失、格式异常或为 null 时不再导致评审失败，自动按建议为空处理并保留灵感当前优先级；只要正文非空即通过。
 - 无数据库迁移。新增 CodexResponsesExecutorTests 额度保护边界测试，全量测试 1137/1138（唯一已知沙箱 HttpListener 句柄限制失败），Release 构建 0 错误。
@@ -123,7 +132,8 @@ esponse.output_item.done 事件，并在 output_index 中准确映射消息在 o
 
 ## 0.49.10（修复 Codex 调用 Gemini 请求被误记为失败）
 
-- 修复在 Codex 中调用 Gemini/Antigravity 模型在完成输出后因连接断开或尾部异常被网关误记为失败请求（499/502）：在 Antigravity Responses 流式转发链路中引入下游交付追踪器（ObservedResponsesWriteStream + ResponsesDeliveryTracker），只有在成功将完整 esponse.completed 事件写入客户端后才确认成功。
+- 修复在 Codex 中调用 Gemini/Antigravity 模型在完成输出后因连接断开或尾部异常被网关误记为失败请求（499/502）：在 Antigravity Responses 流式转发链路中引入下游交付追踪器（ObservedResponsesWriteStream + ResponsesDeliveryTracker），只有在成功将完整 
+esponse.completed 事件写入客户端后才确认成功。
 - 遵循终态判定优先级：在已成功交付完整完成事件后，后续的连接关闭、网络断开或取消异常不再将请求覆盖为失败，正确记录为 Succeeded 并保留 tokens 与用量；完成事件交付前发生的客户端取消记为 Cancelled (499)，传输异常记为 Failed (502)。
 - 引入请求级执行捕获容器 AntigravityExecutionCapture：在流式过程中实时捕获账号 scope 和 usage tokens，并在协议异常时标记 ProtocolFailed，防止异常路径丢失已解析用量或账号信息。
 - 修复 Antigravity Responses 路径响应格式标记：将原来固定的 ResponseStreaming = false 改为按实际流式状态传递，确保流式压缩及后续回放存储正确识别。

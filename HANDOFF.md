@@ -2,7 +2,15 @@
 
 更新时间：2026-10-06
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.52.5**（版本源：Directory.Build.props）
+当前源码版本：**v0.52.6**（版本源：Directory.Build.props）
+
+## 当前交付状态（v0.52.6 修复竞争池拖拽阈值状态与异步放下生命周期）
+
+- 定位到 0.52.5 现场仍拖不动的确定性根因：`MoveHandleAsync` 在计算 8 DIP 位移前调用 `TryBeginStarting`。首次阈值内移动会把会话锁在 `Starting`，之后所有移动都因阶段不匹配被忽略；释放清理又不会结束 `Starting`。
+- 将阈值判断移入 `RacePoolDragSessionState.TryBeginStarting(token, deltaX, deltaY, threshold)`：阈值内保持 `Pressed`，达到阈值才原子式进入 `Starting`；新增连续 1/3/7.99 DIP 后 8 DIP 可启动的回归。
+- 修正捕获判断：先检查 `PointerCaptures` 是否已持有同一 `PointerId`，只有未持有且捕获失败才取消；日志区分 `already-captured` 与 `capture-failed`。
+- 两个异步 `Drop` 处理器在首个 await 前防重入并取得 deferral，`finally` 按发起令牌清理并完成 deferral；`DropCompleted` 在保存期间不提前清除。预览目标改为明确的池/成员卡片 Border。
+- 验证：定向 18/18、App Release 编译 0 错误；真实鼠标拖动仍需安装 0.52.6 后确认。
 
 ## 当前交付状态（v0.52.5 竞争池手柄拖拽启动链修复）
 
