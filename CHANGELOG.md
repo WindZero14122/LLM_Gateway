@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.53.2（修复供应商改名后 Codex 旧别名 404）
+
+- 修复网关连接 Codex 后调用 Antigravity OAuth 的 Gemini 模型报 `unexpected status 404 Not Found: No enabled exposed model exists for 'llmgw_codex_...'`：供应商显示名称变更（本机 `Antigravity OAuth` → `Gemini OAuth`）会让隐式公开 ID `供应商名称/模型名称` 随之改变，而 Codex 根 `model` 里保存的是按旧名称生成的解码别名，无法再命中任何当前模型（供应商 ID 仍是 `provider-builtin-antigravity-oauth`）。
+- 在 `GatewayCatalog.FindEnabledByPublicModelId` 的别名解码路径上新增改名容忍解析：旧别名解码后按“模型段”（首个 `/` 之后）在当前隐式模型中唯一匹配；若别名尾部带稳定的 ` [供应商ID/模型ID]` 后缀，则直接按稳定身份解析。唯一命中才接受，多候选或不可确定时保持原 404 语义。
+- 仅放宽别名（`llmgw_codex_*`）解析；显式公开 ID、竞争池 ID、旧格式与上游 ID 兼容查找、哈希别名行为均不变。不改动 Codex 根 `model` 写入逻辑（该行归 Codex 模型选择器所有，被 `HashManagedRootSettings` 排除在完整性哈希外），不动供应商/模型/竞争池数据。
+- 无数据库迁移。新增 4 项回归：供应商改名后旧别名解析、模型名同时变化 fail-closed、身份后缀解析、模型段歧义 fail-closed。
+
 ## 0.53.1（修复 Antigravity Gemini Responses 频繁重连）
 
 - 修复 `HttpIOException(ResponseEnded)` 在 Antigravity `HttpClient.SendAsync` 阶段没有进入现有重试分支，导致 Codex Responses 请求返回 502 并触发客户端重连：识别 `HttpRequestException` 与 `HttpIOException`，在单请求共享预算内最多发送 3 次，仅对响应头到达前的 `ResponseEnded` 以 1 秒、2 秒退避重试。

@@ -101,4 +101,89 @@ public sealed class GatewayCatalogTests
         Assert.Equal("model", catalog.FindEnabledByPublicModelId(alias)!.DirectMapping!.ProviderModelId);
         Assert.Equal("model", catalog.FindEnabledByPublicModelId(publicId)!.DirectMapping!.ProviderModelId);
     }
+
+    [Fact]
+    public void Codex_alias_from_a_renamed_provider_still_resolves_the_implicit_model()
+    {
+        // Mirrors the live failure: the Antigravity OAuth provider was renamed
+        // from "Antigravity OAuth" to "Gemini OAuth", so the ID pinned in Codex
+        // still decodes to the old provider name.
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll(
+            new[] { new Provider("provider-builtin-antigravity-oauth", "Gemini OAuth", "https://provider.example", ProviderKind.AntigravityOAuth) },
+            new[] { new ProviderModel("gemini-flash-high", "provider-builtin-antigravity-oauth", "gemini-3.8-flash", displayName: "Gemini 3.8 Flash (High)") },
+            Array.Empty<ExposedModel>());
+
+        var staleAlias = CodexModelIdAlias.ToSlug("Antigravity OAuth/Gemini 3.8 Flash (High)");
+        var currentAlias = CodexModelIdAlias.ToSlug("Gemini OAuth/Gemini 3.8 Flash (High)");
+
+        Assert.True(CodexModelIdAlias.TryDecode(staleAlias, out var decoded));
+        Assert.Equal("Antigravity OAuth/Gemini 3.8 Flash (High)", decoded);
+        Assert.Equal("gemini-flash-high", catalog.FindEnabledByPublicModelId(staleAlias)!.DirectMapping!.ProviderModelId);
+        Assert.Equal("gemini-flash-high", catalog.FindEnabledByPublicModelId(currentAlias)!.DirectMapping!.ProviderModelId);
+        // Only the alias form is tolerant; the raw stale display ID is not a public model.
+        Assert.Null(catalog.FindEnabledByPublicModelId("Antigravity OAuth/Gemini 3.8 Flash (High)"));
+    }
+
+    [Fact]
+    public void Codex_alias_fails_closed_when_the_model_name_also_changed()
+    {
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll(
+            new[] { new Provider("provider-builtin-antigravity-oauth", "Gemini OAuth", "https://provider.example", ProviderKind.AntigravityOAuth) },
+            new[] { new ProviderModel("gemini-flash-high", "provider-builtin-antigravity-oauth", "gemini-3.8-flash", displayName: "Gemini 3.8 Flash (High)") },
+            Array.Empty<ExposedModel>());
+
+        var staleAlias = CodexModelIdAlias.ToSlug("Antigravity OAuth/Gemini 3.8 Flash");
+
+        Assert.Null(catalog.FindEnabledByPublicModelId(staleAlias));
+    }
+
+    [Fact]
+    public void Codex_alias_with_identity_suffix_resolves_after_a_provider_rename()
+    {
+        // Both providers render the same display name, so the second implicit ID
+        // carries a stable " [providerId/providerModelId]" suffix that survives a rename.
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll(
+            new[]
+            {
+                new Provider("provider-a", "Same Provider", "https://a.example"),
+                new Provider("provider-b", "Same Provider", "https://b.example")
+            },
+            new[]
+            {
+                new ProviderModel("model-a", "provider-a", "upstream-a", displayName: "Same Model"),
+                new ProviderModel("model-b", "provider-b", "upstream-b", displayName: "Same Model")
+            },
+            Array.Empty<ExposedModel>());
+
+        var currentId = "Same Provider/Same Model [provider-b/model-b]";
+        var staleAliasWithIdentity = CodexModelIdAlias.ToSlug("Different Provider/Same Model [provider-b/model-b]");
+
+        Assert.Equal("model-b", catalog.FindEnabledByPublicModelId(staleAliasWithIdentity)!.DirectMapping!.ProviderModelId);
+        Assert.Equal("model-b", catalog.FindEnabledByPublicModelId(CodexModelIdAlias.ToSlug(currentId))!.DirectMapping!.ProviderModelId);
+    }
+
+    [Fact]
+    public void Codex_alias_fails_closed_when_the_model_segment_is_ambiguous()
+    {
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll(
+            new[]
+            {
+                new Provider("provider-a", "Alpha", "https://a.example"),
+                new Provider("provider-b", "Beta", "https://b.example")
+            },
+            new[]
+            {
+                new ProviderModel("model-a", "provider-a", "upstream-a", displayName: "Shared"),
+                new ProviderModel("model-b", "provider-b", "upstream-b", displayName: "Shared")
+            },
+            Array.Empty<ExposedModel>());
+
+        var staleAlias = CodexModelIdAlias.ToSlug("Gamma/Shared");
+
+        Assert.Null(catalog.FindEnabledByPublicModelId(staleAlias));
+    }
 }

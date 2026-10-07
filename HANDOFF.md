@@ -2,9 +2,19 @@
 
 更新时间：2026-10-07
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.53.1**（版本源：Directory.Build.props）
+当前源码版本：**v0.53.2**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.53.1 Antigravity Gemini Responses 重连修复）
+## 当前交付状态（v0.53.2 修复供应商改名后 Codex 旧别名 404）
+
+- 修复连接 Codex 后调用 Antigravity OAuth 的 Gemini 模型报 `unexpected status 404 Not Found: No enabled exposed model exists for 'llmgw_codex_...'`：供应商显示名称被改名（本机 `Antigravity OAuth` → `Gemini OAuth`）会让隐式公开 ID `供应商名称/模型名称` 随之变化，而 Codex 根 `model` 中保存的是按旧名称生成的解码别名，解码后无法命中任何当前模型（供应商 ID 仍为 `provider-builtin-antigravity-oauth`，可经网关 `/v1/models` 与审计日志核对）。
+- `GatewayCatalog.FindEnabledByPublicModelId` 在“别名解码精确命中”之后新增改名容忍解析：按别名“模型段”（首个 `/` 之后）在当前隐式模型中唯一匹配；若别名尾部带稳定的 ` [供应商ID/模型ID]` 后缀，则直接按稳定身份解析。仅唯一命中才接受，多候选或不可确定时返回 null（保持 404，不猜测）。
+- 仅放宽别名（`llmgw_codex_*`）解析路径；显式公开 ID、竞争池 ID、旧格式与上游 ID 兼容查找、哈希别名行为均不变。刻意不改 Codex 根 `model` 写入：该行归 Codex 模型选择器所有，并被 `HashManagedRootSettings` 排除在完整性哈希之外（本机复算该块 SHA-256 与配置记录一致，证明该行非网关写入）。
+- 无数据库迁移。新增 4 项回归：供应商改名后旧别名解析（复刻本机 ID）、模型显示名同时变化 fail-closed、身份后缀按稳定 ID 解析、模型段歧义 fail-closed。
+- 验证：定向 `GatewayCatalogTests` 8/8；全量测试 1231/1231（受控权限下 loopback 监听项亦通过）；Release 全解 0 错误（仅保留既有 3 条测试 CS8602 与 1 条 MainPage WMC1506 警告）；版本门禁 0.53.2 / 0.53.2.0 通过。
+- 安装器：`artifacts/LLMGateway-Setup-0.53.2.exe`（81,865,459 字节，FileVersion 0.53.2.0，SHA-256 `30057B9BD8AE978045FF6CEA7E5F767493D6E70BCFFC42640597B6B719A6309B`）；仅编译，未运行或安装。
+- 待完成：重启网关与 Codex 后，用钉死在本机 config.toml 的旧别名（`llmgw_codex_QW50aWdyYXZpdHkgT0F1dGgv...`）实际发起 `/v1/responses` 验收；上游是否成功另计（审计日志近期该供应商存在 429 `cloud_code_assist`，与本 404 无关）。哈希别名与模型名同时改名仍不可解，需在 Codex 中重新选择模型。
+
+## 历史交付状态（v0.53.1 Antigravity Gemini Responses 重连修复）
 
 - 修复本机日志中 `HttpIOException(ResponseEnded)` 在 Antigravity `HttpClient.SendAsync` 阶段没有进入现有传输重试分支的问题。与 `HttpRequestException(ResponseEnded)` 共用请求预算，最多 3 次发送，退避 1 秒、2 秒；只在响应头到达前重试，不重放已开始交付的响应流。401、429 继续共享同一预算，取消、其他错误、竞争池候选与模型测试不扩大重试范围。
 - 失败发送轮次与原因写入请求级执行捕获和 UsageLedger；非流式 Responses 也携带执行捕获，流中断或取消时保留已捕获的 tokens、首次有效输出时间与 OAuth 账号 scope。

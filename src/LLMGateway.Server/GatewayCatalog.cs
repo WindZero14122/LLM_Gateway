@@ -114,11 +114,7 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
                 return decodedExposed;
             }
 
-            var usedIds = new HashSet<string>(
-                _exposedModels.Values
-                    .Where(static model => model.IsEnabled)
-                    .Select(static model => model.PublicModelId),
-                StringComparer.OrdinalIgnoreCase);
+            var usedIds = BuildUsedIdsLocked();
 
             // 供应商模型天然暴露：下游 ID = "供应商名称/模型名称"（未配置公开 ID 时）。
             // 同时兼容旧格式（PublicModelId / 上游模型 ID），避免客户端升级后立刻失效。
@@ -140,6 +136,14 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
                 }
             }
 
+            // 供应商改名后，旧别名里的“供应商名称”段会失配。别名的模型段（首个 '/' 之后）
+            // 在只改名供应商时保持不变，可按稳定的模型身份唯一匹配；无法唯一确定时不猜测。
+            if (hasDecodedCodexAlias &&
+                ResolveRenamedImplicitModelLocked(decodedPublicModelId) is { } renamedImplicit)
+            {
+                return renamedImplicit;
+            }
+
             if (isHashedCodexAlias)
             {
                 var hashedExposed = _exposedModels.Values.FirstOrDefault(model =>
@@ -156,6 +160,70 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
             return null;
         }
     }
+
+    /// <summary>
+    /// Resolves a decoded Codex alias whose provider display name has since changed.
+    /// The alias only encodes provider/model display names, so the trailing model
+    /// segment is matched against current implicit IDs; a stale
+    /// " [providerId/providerModelId]" suffix resolves by stable identity instead.
+    /// Ambiguous or unknown results fail closed.
+    /// </summary>
+    private ExposedModel? ResolveRenamedImplicitModelLocked(string decodedPublicModelId)
+    {
+        var suffixStart = decodedPublicModelId.LastIndexOf(" [", StringComparison.Ordinal);
+        if (suffixStart > 0 && decodedPublicModelId.EndsWith(']'))
+        {
+            var suffix = decodedPublicModelId[(suffixStart + 2)..^1];
+            var separator = suffix.IndexOf('/');
+            if (separator > 0 && separator < suffix.Length - 1)
+            {
+                var providerId = suffix[..separator];
+                var providerModelId = suffix[(separator + 1)..];
+                if (_providerModels.GetValueOrDefault(providerModelId) is { IsEnabled: true } model &&
+                    string.Equals(model.ProviderId, providerId, StringComparison.OrdinalIgnoreCase) &&
+                    _providers.GetValueOrDefault(model.ProviderId) is { IsEnabled: true })
+                {
+                    foreach (var implicitModel in BuildImplicitModelsLocked(BuildUsedIdsLocked()))
+                    {
+                        if (string.Equals(implicitModel.Model.Id, providerModelId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return CreateDirectFromProviderModel(implicitModel.Model, implicitModel.PublicModelId);
+                        }
+                    }
+                }
+
+                return null;
+            }
+        }
+
+        if (ModelSegmentOf(decodedPublicModelId) is not { } modelSegment)
+        {
+            return null;
+        }
+
+        var matches = BuildImplicitModelsLocked(BuildUsedIdsLocked())
+            .Where(implicitModel => string.Equals(ModelSegmentOf(implicitModel.PublicModelId), modelSegment, StringComparison.OrdinalIgnoreCase))
+            .Take(2)
+            .ToArray();
+        return matches.Length == 1
+            ? CreateDirectFromProviderModel(matches[0].Model, matches[0].PublicModelId)
+            : null;
+    }
+
+    /// <summary>Returns the model portion of a public ID, or null when there is no separator.</summary>
+    private static string? ModelSegmentOf(string publicModelId)
+    {
+        var separator = publicModelId.IndexOf('/');
+        return separator > 0 && separator < publicModelId.Length - 1
+            ? publicModelId[(separator + 1)..]
+            : null;
+    }
+
+    private HashSet<string> BuildUsedIdsLocked() => new(
+        _exposedModels.Values
+            .Where(static model => model.IsEnabled)
+            .Select(static model => model.PublicModelId),
+        StringComparer.OrdinalIgnoreCase);
 
     public IEnumerable<ProviderModel> GetAll()
     {

@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.53.2 实现记录（2026-10-07）
+
+- 修复连接 Codex 后调用 Antigravity OAuth Gemini 模型报 `unexpected status 404 Not Found: No enabled exposed model exists for 'llmgw_codex_...'`：根因是供应商显示名称被改名（本机 `Antigravity OAuth` → `Gemini OAuth`），隐式公开 ID `供应商名称/模型名称` 随之变化，而 Codex 根 `model` 中钉死的是按旧名称生成的解码别名，无法再命中任何当前模型（供应商 ID 仍为 `provider-builtin-antigravity-oauth`）。
+- `GatewayCatalog.FindEnabledByPublicModelId` 在别名解码路径之后新增改名容忍解析：按别名“模型段”（首个 `/` 之后）在当前隐式模型中唯一匹配；带稳定 ` [供应商ID/模型ID]` 后缀的别名直接按稳定身份解析。唯一命中才接受，多候选或不可确定仍返回 null（保持 404）。
+- 仅影响别名（`llmgw_codex_*`）解析；显式公开 ID、竞争池 ID、旧格式/上游 ID 兼容、哈希别名行为不变。刻意不改 Codex 根 `model` 写入：该行归 Codex 模型选择器所有，并被 `HashManagedRootSettings` 排除在完整性哈希之外。
+- 无数据库迁移。定向 8/8，全量 1231/1231；Release 全解 0 错误（仅保留既有 3 条测试 CS8602 与 1 条 MainPage WMC1506 警告）；版本门禁 0.53.2 / 0.53.2.0 通过。
+
 ## v0.53.1 实现记录（2026-10-07）
 
 - 修复本机诊断确认的 Antigravity `HttpIOException(ResponseEnded)`：在 `HttpClient.SendAsync` 传输异常分类中识别 `HttpIOException` 与 `HttpRequestException`，只对响应头到达前的 `ResponseEnded` 在单请求共享发送预算中最多尝试 3 次，按 1 秒、2 秒退避；401/429、竞争池候选和模型测试保持原有预算/禁重试边界。
