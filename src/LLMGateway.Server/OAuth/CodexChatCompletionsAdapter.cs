@@ -33,7 +33,8 @@ public sealed class CodexChatCompletionsAdapter(
         string upstreamModelId,
         bool streaming,
         CancellationToken cancellationToken = default,
-        bool useFastMode = false)
+        bool useFastMode = false,
+        bool allowTransportRetry = true)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(provider);
@@ -55,6 +56,8 @@ public sealed class CodexChatCompletionsAdapter(
             responsesJson,
             streaming,
             useFastMode,
+            allowTransportRetry,
+            executionCapture: null,
             cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)

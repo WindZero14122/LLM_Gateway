@@ -101,6 +101,7 @@ public static class ResponsesEndpoint
         // 透传的同时镜像响应文本用于提取 usage（上限内）；失败不影响转发。
         var usageCapture = new UsageCapture();
         AntigravityExecutionCapture? antigravityExecutionCapture = null;
+        CodexExecutionCapture? codexExecutionCapture = null;
 
         try
         {
@@ -305,7 +306,16 @@ public static class ResponsesEndpoint
 
         var upstreamJson = ReplaceModelId(preparedJson, upstreamModelId);
         
-        if (provider.Kind == ProviderKind.AntigravityOAuth)
+        if (provider.Kind == ProviderKind.CodexOAuth)
+        {
+            codexExecutionCapture = new CodexExecutionCapture();
+            if (requestWasStreaming)
+            {
+                usageCapture.Delivery = new ResponsesDeliveryTracker(streaming: true);
+                context.Response.Body = new ObservedResponsesWriteStream(context.Response.Body, usageCapture.Delivery);
+            }
+        }
+        else if (provider.Kind == ProviderKind.AntigravityOAuth)
         {
             antigravityExecutionCapture = new AntigravityExecutionCapture();
             if (requestWasStreaming)
@@ -359,7 +369,7 @@ public static class ResponsesEndpoint
         {
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, compactionUpstreamStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture, providerModel.UseFastMode).ConfigureAwait(false);
+                await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, compactionUpstreamStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture, providerModel.UseFastMode, codexExecutionCapture).ConfigureAwait(false);
             }
             else if (provider.Kind == ProviderKind.AntigravityOAuth)
             {
@@ -511,6 +521,20 @@ public static class ResponsesEndpoint
                     "The upstream Responses request timed out.", "upstream_timeout").ConfigureAwait(false);
             }
         }
+        catch (CodexTransportException exception)
+        {
+            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+            usageCapture.FailureReason = exception.Code;
+            logger.LogWarning(exception,
+                "Codex Responses upstream send failed request={RequestId} attempts={Attempts} code={Code}",
+                requestId, exception.SendAttempts, exception.Code);
+            RestoreCompactionBuffer();
+            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                    "The upstream Responses request could not be completed.", exception.Code).ConfigureAwait(false);
+            }
+        }
         catch (AntigravityTransportException exception)
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
@@ -618,7 +642,23 @@ public static class ResponsesEndpoint
         }
         finally
         {
-            if (antigravityExecutionCapture is not null)
+            if (codexExecutionCapture is not null)
+            {
+                if (usageCapture.Tokens == UsageTokens.Unknown && codexExecutionCapture.Tokens != UsageTokens.Unknown)
+                {
+                    usageCapture.Tokens = codexExecutionCapture.Tokens;
+                }
+                usageCapture.OAuthAccountScopeKey ??= codexExecutionCapture.OAuthAccountScopeKey;
+                if (codexExecutionCapture.ProtocolFailed)
+                {
+                    usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+                }
+                usageCapture.Attempts = codexExecutionCapture.Attempts.Attempts;
+                usageCapture.FailureReason ??= codexExecutionCapture.FailureReason;
+                usageCapture.TimeToFirstMeaningfulOutputMilliseconds ??=
+                    codexExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds;
+            }
+            else if (antigravityExecutionCapture is not null)
             {
                 if (usageCapture.Tokens == UsageTokens.Unknown && antigravityExecutionCapture.Tokens != UsageTokens.Unknown)
                 {
@@ -653,6 +693,15 @@ public static class ResponsesEndpoint
                 if (selectedProvider is null || selectedProviderModel is null)
                 {
                     attempts = Array.Empty<UsageAttempt>();
+                }
+                else if (codexExecutionCapture is not null)
+                {
+                    attempts = CodexUsageAttemptMapper.Map(
+                        selectedProvider.Id, selectedProviderModel.Id, selectedProviderModel.ModelId,
+                        statusCode, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
+                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        selectedProviderModel.Pricing, usageCapture.Attempts ?? [], usageCapture.FailureReason,
+                        usageCapture.OAuthAccountScopeKey);
                 }
                 else if (antigravityExecutionCapture is not null)
                 {
@@ -733,9 +782,10 @@ public static class ResponsesEndpoint
         ICodexResponsesExecutor executor,
         CancellationToken cancellationToken,
         UsageCapture usageCapture,
-        bool useFastMode)
+        bool useFastMode,
+        CodexExecutionCapture? executionCapture = null)
     {
-        await using var response = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode, cancellationToken).ConfigureAwait(false);
+        await using var response = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode, allowTransportRetry: true, executionCapture, cancellationToken).ConfigureAwait(false);
         context.Response.StatusCode = response.StatusCode;
         foreach (var header in response.Message.Headers)
         {

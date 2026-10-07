@@ -218,7 +218,8 @@ public sealed class ChatCompletionProxy(
                     upstreamModelId,
                     isStreaming,
                     upstreamCancellationToken,
-                    providerModel.UseFastMode).ConfigureAwait(false);
+                    providerModel.UseFastMode,
+                    allowTransportRetry: candidateModel is null).ConfigureAwait(false);
                 captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
                 var adaptedCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)

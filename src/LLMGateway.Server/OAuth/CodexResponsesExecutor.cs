@@ -1,7 +1,9 @@
-﻿using System.Net;
+using System.Diagnostics;
+using System.Net;
 using LLMGateway.Core;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
+using Microsoft.Extensions.Logging;
 
 namespace LLMGateway.Server.OAuth;
 
@@ -28,32 +30,74 @@ public interface ICodexResponsesExecutor
             CodexFastModeRequest.Apply(rawJson, useFastMode),
             streaming,
             cancellationToken);
+
+    Task<UpstreamResponse> ExecuteAsync(
+        Provider provider,
+        string accountId,
+        string rawJson,
+        bool streaming,
+        bool useFastMode,
+        bool allowTransportRetry,
+        CodexExecutionCapture? executionCapture,
+        CancellationToken cancellationToken = default)
+        => ExecuteAsync(
+            provider,
+            accountId,
+            rawJson,
+            streaming,
+            useFastMode,
+            cancellationToken);
 }
 
 public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 {
+    private const int MaxSendAttempts = 3;
+
     private readonly IOAuthTokenCoordinator _tokens;
     private readonly CodexResponsesClient _client;
     private readonly ICodexOAuthQuotaHistoryStore? _historyStore;
     private readonly GatewayRuntimeConfiguration? _runtimeConfiguration;
+    private readonly ILogger<CodexResponsesExecutor>? _logger;
 
     public CodexResponsesExecutor(
         IOAuthTokenCoordinator tokens,
         CodexResponsesClient client,
         ICodexOAuthQuotaHistoryStore? historyStore = null,
-        GatewayRuntimeConfiguration? runtimeConfiguration = null)
+        GatewayRuntimeConfiguration? runtimeConfiguration = null,
+        ILogger<CodexResponsesExecutor>? logger = null)
     {
         _tokens = tokens ?? throw new ArgumentNullException(nameof(tokens));
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _historyStore = historyStore;
         _runtimeConfiguration = runtimeConfiguration;
+        _logger = logger;
     }
+
+    public Task<UpstreamResponse> ExecuteAsync(
+        Provider provider,
+        string accountId,
+        string rawJson,
+        bool streaming,
+        CancellationToken cancellationToken = default)
+        => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode: false, allowTransportRetry: true, executionCapture: null, cancellationToken);
+
+    public Task<UpstreamResponse> ExecuteAsync(
+        Provider provider,
+        string accountId,
+        string rawJson,
+        bool streaming,
+        bool useFastMode,
+        CancellationToken cancellationToken = default)
+        => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, allowTransportRetry: true, executionCapture: null, cancellationToken);
 
     public async Task<UpstreamResponse> ExecuteAsync(
         Provider provider,
         string accountId,
         string rawJson,
         bool streaming,
+        bool useFastMode,
+        bool allowTransportRetry,
+        CodexExecutionCapture? executionCapture,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(provider);
@@ -96,27 +140,122 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             }
         }
 
-        var normalizedJson = CodexResponsesRequestNormalizer.Normalize(rawJson);
+        var preparedJson = CodexFastModeRequest.Apply(rawJson, useFastMode);
+        var normalizedJson = CodexResponsesRequestNormalizer.Normalize(preparedJson);
+
+        var sendBudget = new CodexSendBudget(MaxSendAttempts);
         var lease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
-        var response = await _client.SendAsync(
-            lease.AccessToken,
-            normalizedJson,
-            streaming,
-            cancellationToken,
-            lease.ChatGptAccountId).ConfigureAwait(false);
-        if (response.StatusCode != (int)HttpStatusCode.Unauthorized)
+        var unauthorizedRetryUsed = false;
+
+        while (true)
         {
-            return response;
+            if (!sendBudget.TryBegin(out var attemptIndex))
+            {
+                throw new CodexTransportException(
+                    "codex_transport_failed",
+                    "The Codex upstream send budget was exhausted.",
+                    sendBudget.Attempts,
+                    new HttpRequestException("The Codex upstream send budget was exhausted."),
+                    executionCapture?.Attempts.Attempts);
+            }
+
+            var stopwatch = Stopwatch.StartNew();
+            UpstreamResponse response;
+            try
+            {
+                response = await _client.SendAsync(
+                    lease.AccessToken,
+                    normalizedJson,
+                    streaming,
+                    cancellationToken,
+                    lease.ChatGptAccountId).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
+            {
+                var responseEnded = IsResponseEnded(exception);
+                var reason = responseEnded ? HttpRequestError.ResponseEnded.ToString() : GetTransportFailureReason(exception);
+                executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
+                    attemptIndex, 0, stopwatch.ElapsedMilliseconds, reason));
+                if (executionCapture is not null)
+                {
+                    executionCapture.FailureReason = reason;
+                }
+
+                if (allowTransportRetry && responseEnded && sendBudget.HasRemaining)
+                {
+                    var delay = TimeSpan.FromSeconds(Math.Clamp(attemptIndex, 1, 2));
+                    _logger?.LogWarning(exception,
+                        "Codex upstream response ended before headers; retrying provider={ProviderId} account={AccountId} attempt={Attempt}/{MaxAttempts} delayMs={DelayMs}",
+                        provider.Id, accountId, attemptIndex, MaxSendAttempts, delay.TotalMilliseconds);
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                throw new CodexTransportException(
+                    "codex_transport_failed",
+                    "The Codex upstream request could not be completed.",
+                    sendBudget.Attempts,
+                    exception,
+                    executionCapture?.Attempts.Attempts);
+            }
+
+            executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
+                attemptIndex, response.StatusCode, stopwatch.ElapsedMilliseconds));
+            if (executionCapture is not null)
+            {
+                executionCapture.FailureReason = response.IsSuccessStatusCode ? null : "upstream_http_error";
+            }
+
+            if (response.StatusCode != (int)HttpStatusCode.Unauthorized || unauthorizedRetryUsed || !sendBudget.HasRemaining)
+            {
+                return response;
+            }
+
+            response.Dispose();
+            await _tokens.InvalidateAsync(accountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
+            lease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
+            unauthorizedRetryUsed = true;
+        }
+    }
+
+    private sealed class CodexSendBudget(int maximumAttempts)
+    {
+        public int Attempts { get; private set; }
+        public bool HasRemaining => Attempts < maximumAttempts;
+
+        public bool TryBegin(out int attemptIndex)
+        {
+            if (!HasRemaining)
+            {
+                attemptIndex = Attempts;
+                return false;
+            }
+
+            attemptIndex = ++Attempts;
+            return true;
+        }
+    }
+
+    private static bool IsResponseEnded(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is HttpRequestException requestException && requestException.HttpRequestError == HttpRequestError.ResponseEnded)
+            {
+                return true;
+            }
+
+            if (current is HttpIOException ioException && ioException.HttpRequestError == HttpRequestError.ResponseEnded)
+            {
+                return true;
+            }
         }
 
-        response.Dispose();
-        await _tokens.InvalidateAsync(accountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
-        var retryLease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
-        return await _client.SendAsync(
-            retryLease.AccessToken,
-            normalizedJson,
-            streaming,
-            cancellationToken,
-            retryLease.ChatGptAccountId).ConfigureAwait(false);
+        return false;
     }
+
+    private static string GetTransportFailureReason(Exception exception)
+        => exception is HttpRequestException requestException
+            ? requestException.HttpRequestError.ToString()
+            : exception.GetType().Name;
 }

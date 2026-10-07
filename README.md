@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.53.1**。修复 Antigravity `HttpIOException(ResponseEnded)` 在 `HttpClient.SendAsync` 阶段绕过传输重试、导致 Codex Responses 请求频繁返回 502 并重连的问题：在既有共享发送预算内最多三次尝试，仅对响应头到达前的 `ResponseEnded` 以 1 秒、2 秒退避重试；取消、其他传输错误及已交付输出的流不重放。失败尝试写入 UsageLedger；流式 Responses 已开始输出后丢弃后续非 SSE 错误正文，避免破坏下游协议。
+当前源码版本：**0.53.3**。修复第一方 Codex Responses 与 Antigravity `HttpIOException(ResponseEnded)` 在 `HttpClient.SendAsync` 阶段绕过传输重试、导致 Codex Responses 请求频繁返回 502 并重连的问题：在既有共享发送预算内最多三次尝试，仅对响应头到达前的 `ResponseEnded` 以 1 秒、2 秒退避重试；取消、其他传输错误及已交付输出的流不重放。失败尝试写入 UsageLedger；流式 Responses 已开始输出后丢弃后续非 SSE 错误正文，避免破坏下游协议。
 
 ## 核心原则
 

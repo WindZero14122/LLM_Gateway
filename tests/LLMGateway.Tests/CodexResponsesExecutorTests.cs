@@ -223,4 +223,165 @@ public sealed class CodexResponsesExecutorTests
         public Task<IReadOnlyList<CodexOAuthUsageSnapshot>> GetAsync(string providerId, string accountId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<CodexOAuthUsageSnapshot>>([]);
         public Task<CodexOAuthUsageSnapshot?> GetLatestAsync(string providerId, string accountId, CancellationToken cancellationToken = default) => Task.FromResult(snapshot);
     }
+
+    [Fact]
+    public async Task Retries_HttpRequestException_ResponseEnded_before_headers_and_records_attempts()
+    {
+        var calls = 0;
+        var capture = new CodexExecutionCapture();
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "response ended", new IOException("response ended"));
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var tokens = new FakeTokens();
+        var executor = new CodexResponsesExecutor(tokens, client);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            capture,
+            CancellationToken.None);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(2, calls);
+        Assert.Equal(1, tokens.AcquireCount);
+        Assert.Collection(capture.Attempts.Attempts,
+            first => { Assert.Equal(0, first.StatusCode); Assert.Equal("ResponseEnded", first.FailureReason); },
+            second => Assert.Equal((int)HttpStatusCode.OK, second.StatusCode));
+    }
+
+    [Fact]
+    public async Task Retries_HttpIOException_ResponseEnded_before_headers()
+    {
+        var calls = 0;
+        var capture = new CodexExecutionCapture();
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                throw new HttpIOException(HttpRequestError.ResponseEnded, "response ended", new IOException("response ended"));
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var tokens = new FakeTokens();
+        var executor = new CodexResponsesExecutor(tokens, client);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            capture,
+            CancellationToken.None);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(2, calls);
+        Assert.Collection(capture.Attempts.Attempts,
+            first => { Assert.Equal(0, first.StatusCode); Assert.Equal("ResponseEnded", first.FailureReason); },
+            second => Assert.Equal((int)HttpStatusCode.OK, second.StatusCode));
+    }
+
+    [Fact]
+    public async Task TransportRetry_Disabled_Throws_Immediately()
+    {
+        var calls = 0;
+        var capture = new CodexExecutionCapture();
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            throw new HttpRequestException(HttpRequestError.ResponseEnded, "response ended", new IOException("response ended"));
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var tokens = new FakeTokens();
+        var executor = new CodexResponsesExecutor(tokens, client);
+
+        await Assert.ThrowsAsync<CodexTransportException>(() => executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: false,
+            capture,
+            CancellationToken.None));
+
+        Assert.Equal(1, calls);
+        Assert.Single(capture.Attempts.Attempts);
+    }
+
+    [Fact]
+    public async Task Unauthorized_And_ResponseEnded_Share_Single_Send_Budget()
+    {
+        var calls = 0;
+        var capture = new CodexExecutionCapture();
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                // 1st attempt: 401 Unauthorized -> refreshes token and retries (2nd attempt)
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                {
+                    Content = new StringContent("{}")
+                };
+            }
+            if (calls == 2)
+            {
+                // 2nd attempt: ResponseEnded -> transport retry (3rd attempt)
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "response ended", new IOException("response ended"));
+            }
+
+            // 3rd attempt: Success
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var tokens = new FakeTokens();
+        var executor = new CodexResponsesExecutor(tokens, client);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            capture,
+            CancellationToken.None);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(3, calls);
+        Assert.Equal(2, tokens.AcquireCount);
+        Assert.Equal(1, tokens.InvalidateCount);
+        Assert.Equal(3, capture.Attempts.Attempts.Count);
+    }
+
 }

@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.53.3 实现记录（2026-10-07）
+
+- 修复连接 Codex 后调用第一方模型（如 6.1 Sol / gpt-6.1-sol）因上游连接在响应头到达前提前断开（`ResponseEnded`）导致网关直接返回 502 并触发 Codex 客户端 5 次连续重连的问题：在 `CodexResponsesExecutor` 中引入请求级发送预算（单请求上限 3 次，1s、2s 退避），识别 `HttpRequestException` 与 `HttpIOException` 中的 `ResponseEnded`，仅在响应头到达前自动有界重试。
+- 401 Unauthorized Token 刷新与传输重试统一受单请求最多 3 次发送预算约束，防止重试扩散；竞争池候选调用显式禁用传输重试，避免影响竞争选择行为；流式已开始向下游交付字节后禁止重试重放。
+- 新增 `CodexExecutionCapture`、`CodexTransportException` 与 `CodexUsageAttemptMapper`：将各轮发送尝试（耗时、状态码、失败原因）完整记入 `UsageLedger`，仅将最终成功轮次标记为 `IsWinner`，使第一方请求审计与诊断信息完整透明。
+- 无数据库迁移。定向 13/13，全量测试通过，Release 全解 0 错误；版本门禁 0.53.3 / 0.53.3.0 通过。
+
 ## v0.53.2 实现记录（2026-10-07）
 
 - 修复连接 Codex 后调用 Antigravity OAuth Gemini 模型报 `unexpected status 404 Not Found: No enabled exposed model exists for 'llmgw_codex_...'`：根因是供应商显示名称被改名（本机 `Antigravity OAuth` → `Gemini OAuth`），隐式公开 ID `供应商名称/模型名称` 随之变化，而 Codex 根 `model` 中钉死的是按旧名称生成的解码别名，无法再命中任何当前模型（供应商 ID 仍为 `provider-builtin-antigravity-oauth`）。

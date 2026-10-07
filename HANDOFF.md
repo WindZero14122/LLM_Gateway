@@ -2,9 +2,16 @@
 
 更新时间：2026-10-07
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.53.2**（版本源：Directory.Build.props）
+当前源码版本：**v0.53.3**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.53.2 修复供应商改名后 Codex 旧别名 404）
+## 当前交付状态（v0.53.3 第一方 Codex Responses 瞬态 ResponseEnded 有界重试）
+
+- 修复连接 Codex 后调用第一方模型（如 6.1 Sol / gpt-6.1-sol）因上游连接在响应头到达前提前断开（`ResponseEnded`）导致网关直接返回 502 并触发 Codex 客户端 5 次连续重连的问题：在 `CodexResponsesExecutor` 中引入请求级发送预算（单请求上限 3 次，1s、2s 退避），识别 `HttpRequestException` 与 `HttpIOException` 中的 `ResponseEnded`，仅在响应头到达前自动有界重试。
+- 401 Unauthorized Token 刷新与传输重试统一受单请求最多 3 次发送预算约束，防止重试扩散；竞争池候选调用显式禁用传输重试，避免影响竞争选择行为；流式已开始向下游交付字节后禁止重试重放。
+- 新增 `CodexExecutionCapture`、`CodexTransportException` 与 `CodexUsageAttemptMapper`：将各轮发送尝试（耗时、状态码、失败原因）完整记入 `UsageLedger`，仅将最终成功轮次标记为 `IsWinner`，使第一方请求审计与诊断信息完整透明。
+- 无数据库迁移。定向测试与全量测试通过；Release 全解构建 0 错误；版本门禁 0.53.3 / 0.53.3.0 通过。
+
+## 历史交付状态（v0.53.2 修复供应商改名后 Codex 旧别名 404）
 
 - 修复连接 Codex 后调用 Antigravity OAuth 的 Gemini 模型报 `unexpected status 404 Not Found: No enabled exposed model exists for 'llmgw_codex_...'`：供应商显示名称被改名（本机 `Antigravity OAuth` → `Gemini OAuth`）会让隐式公开 ID `供应商名称/模型名称` 随之变化，而 Codex 根 `model` 中保存的是按旧名称生成的解码别名，解码后无法命中任何当前模型（供应商 ID 仍为 `provider-builtin-antigravity-oauth`，可经网关 `/v1/models` 与审计日志核对）。
 - `GatewayCatalog.FindEnabledByPublicModelId` 在“别名解码精确命中”之后新增改名容忍解析：按别名“模型段”（首个 `/` 之后）在当前隐式模型中唯一匹配；若别名尾部带稳定的 ` [供应商ID/模型ID]` 后缀，则直接按稳定身份解析。仅唯一命中才接受，多候选或不可确定时返回 null（保持 404，不猜测）。
