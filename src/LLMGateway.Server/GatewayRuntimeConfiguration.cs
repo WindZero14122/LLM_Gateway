@@ -148,7 +148,8 @@ public sealed class GatewayRuntimeConfiguration(
                         stored.PublicModelId,
                         stored.DisplayName,
                         new DirectModelMapping(stored.DirectProviderModelId),
-                        stored.Enabled));
+                        stored.Enabled,
+                        stableId: stored.Id));
                 }
                 else if (string.Equals(stored.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
                 {
@@ -168,7 +169,7 @@ public sealed class GatewayRuntimeConfiguration(
                         continue;
                     }
 
-                    exposedModels.Add(ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled));
+                    exposedModels.Add(ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled, stableId: stored.Id));
                 }
                 else
                 {

@@ -1,10 +1,21 @@
-# LLM Gateway 开发交接文档
+﻿# LLM Gateway 开发交接文档
 
 更新时间：2026-10-07
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.53.3**（版本源：Directory.Build.props）
+当前源码版本：**v0.53.4**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.53.3 第一方 Codex Responses 瞬态 ResponseEnded 有界重试）
+## 当前交付状态（v0.53.4 稳定身份别名体系与竞争池输家异步清理解耦）
+
+- 修复连接 Codex 后模型因供应商/显示名称改名或历史映射变化报 404 Not Found: No enabled exposed model exists：
+  - ExposedModel 扩展只读 StableId，并在 GatewayRuntimeConfiguration 初始化时由数据库主键注入。
+  - CodexModelIdAlias 新增 llmgw_id_<StableId> 稳定 Slug 生成与提取逻辑；CodexModelCatalogEndpoint 导出模型目录时优先生成稳定 Slug，使导出的路由别名脱离易变的显示名称。
+  - GatewayCatalog.FindEnabledByPublicModelId 增加稳定 Slug 优先解析分支，精准定位当前启用的 ExposedModel 或底层 Implicit 模型。
+- 修复竞争池模型调用中的频繁重连与 502：
+  - RaceExecutionService.SelectStageAsync 解耦输家清理与赢家首字节输出的关键路径依赖：一旦出现首个有效输出赢家，立即解除阻塞返回给调用方开始流式交付，取消与其他候选的资源清理在后台完成，消除慢输家对下游连接的拖延。
+- 验证与质量：
+  - 无数据库迁移。新增 2 项稳定 Slug 解析与改名容忍单元测试；全量自动化测试 1239/1239 均通过。
+  - Release 全解编译通过（0 错误，仅 4 条原有警告）；ng\Validate-Project.ps1 静态版本门禁 0.53.4 / 0.53.4.0 通过。
+## 历史交付状态（v0.53.3 第一方 Codex Responses 瞬态 ResponseEnded 有界重试）
 
 - 修复连接 Codex 后调用第一方模型（如 6.1 Sol / gpt-6.1-sol）因上游连接在响应头到达前提前断开（`ResponseEnded`）导致网关直接返回 502 并触发 Codex 客户端 5 次连续重连的问题：在 `CodexResponsesExecutor` 中引入请求级发送预算（单请求上限 3 次，1s、2s 退避），识别 `HttpRequestException` 与 `HttpIOException` 中的 `ResponseEnded`，仅在响应头到达前自动有界重试。
 - 401 Unauthorized Token 刷新与传输重试统一受单请求最多 3 次发送预算约束，防止重试扩散；竞争池候选调用显式禁用传输重试，避免影响竞争选择行为；流式已开始向下游交付字节后禁止重试重放。

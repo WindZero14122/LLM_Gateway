@@ -345,7 +345,7 @@ public sealed class RaceExecutionService(
                 else
                     session.Cancellation.Cancel();
             }
-            await all.ConfigureAwait(false);
+            if (selected is null) { await all.ConfigureAwait(false); }
             clientCancellation.Token.ThrowIfCancellationRequested();
             return selected;
         }

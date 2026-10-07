@@ -28,7 +28,7 @@ public static class CodexModelCatalogEndpoint
             .DistinctBy(static model => model!.PublicModelId, StringComparer.OrdinalIgnoreCase)
             .Select((model, priority) => new
             {
-                slug = CodexModelIdAlias.ToSlug(model!.PublicModelId),
+                slug = !string.IsNullOrWhiteSpace(model!.StableId) ? CodexModelIdAlias.ToStableSlug(model!.StableId) : CodexModelIdAlias.ToSlug(model!.PublicModelId),
                 // Codex renders display_name verbatim. Third-party Gateway IDs
                 // carry the provider namespace, so keeping the full public ID
                 // preserves the readable provider/model name. The slug is
@@ -82,7 +82,8 @@ public static class CodexModelCatalogEndpoint
                 sharedEfforts, null, sharedEfforts.Length > 0,
                 members.All(model => ModelCapabilityEditorDefaults.IsEnabled(Capability.ToolCalling, model.Capabilities.GetState(Capability.ToolCalling))),
                 modalities, members.Min(static model => model.ContextWindowTokens),
-                allAntigravity ? CodexInstructionTemplates.AntigravityCompact : string.Empty);
+                allAntigravity ? CodexInstructionTemplates.AntigravityCompact : string.Empty,
+                exposedModel.StableId);
         }
         if (exposedModel.DirectMapping is not { IsEnabled: true } mapping ||
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||
@@ -148,7 +149,8 @@ public static class CodexModelCatalogEndpoint
             providerModel.ContextWindowTokens,
             provider.Kind == ProviderKind.AntigravityOAuth
                 ? CodexInstructionTemplates.AntigravityCompact
-                : string.Empty);
+                : string.Empty,
+            exposedModel.StableId);
     }
 
     private static string ToWireEffort(ReasoningEffort effort) => effort switch
@@ -193,5 +195,6 @@ public static class CodexModelCatalogEndpoint
         bool SupportsToolCalling,
         IReadOnlyList<string> InputModalities,
         int ContextWindowTokens,
-        string BaseInstructions);
+        string BaseInstructions,
+        string? StableId = null);
 }

@@ -1,5 +1,11 @@
-# LLM Gateway — Agent 交接文档（AGENTS.md）
+﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.53.4 实现记录（2026-10-07）
+
+- 修复连接 Codex 后模型因改名或历史映射变动报 404 及竞争池频繁重连与 502 的问题：
+  - 稳定身份别名体系：ExposedModel 新增只读 StableId 贯穿持久化与内存目录；CodexModelIdAlias 引入 llmgw_id_<StableId> 稳定 Slug 生成与解析；CodexModelCatalogEndpoint 导出稳定 Slug，解耦展示名与路由；GatewayCatalog 新增稳定 Slug 优先解析，即使供应商/模型改名也能稳定正确定位。
+  - 竞争池异步清理解耦：RaceExecutionService.SelectStageAsync 在选出赢家后，立即解除阻塞向下游交付输出，将输家任务的取消与回收从首字节关键路径剥离，彻底消除慢候选拖垮首包延迟的问题。
+- 无数据库迁移。新增 2 项稳定 Slug 单元测试；定向 10/10，全量 1239/1239；Release 全解 0 错误；版本门禁 0.53.4 / 0.53.4.0 通过。
 ## v0.53.3 实现记录（2026-10-07）
 
 - 修复连接 Codex 后调用第一方模型（如 6.1 Sol / gpt-6.1-sol）因上游连接在响应头到达前提前断开（`ResponseEnded`）导致网关直接返回 502 并触发 Codex 客户端 5 次连续重连的问题：在 `CodexResponsesExecutor` 中引入请求级发送预算（单请求上限 3 次，1s、2s 退避），识别 `HttpRequestException` 与 `HttpIOException` 中的 `ResponseEnded`，仅在响应头到达前自动有界重试。

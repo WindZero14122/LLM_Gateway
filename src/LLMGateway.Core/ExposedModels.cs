@@ -1,4 +1,4 @@
-namespace LLMGateway.Core;
+﻿namespace LLMGateway.Core;
 
 /// <summary>A fixed mapping from one public model id to one provider model.</summary>
 public sealed record DirectModelMapping
@@ -146,6 +146,7 @@ public sealed record RaceModelConfig
 public record ExposedModel
 {
     public string PublicModelId { get; }
+    public string? StableId { get; }
 
     public string Id => PublicModelId;
 
@@ -178,7 +179,7 @@ public record ExposedModel
         DirectModelMapping? directMapping = null,
         RaceModelConfig? raceConfig = null,
         bool isEnabled = true,
-        string? description = null)
+        string? description = null, string? stableId = null)
     {
         PublicModelId = DomainGuard.Required(publicModelId, nameof(publicModelId));
         Name = DomainGuard.Required(name, nameof(name));
@@ -197,15 +198,16 @@ public record ExposedModel
         RaceConfig = raceConfig;
         IsEnabled = isEnabled;
         Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+        StableId = string.IsNullOrWhiteSpace(stableId) ? null : stableId.Trim();
     }
 
-    public ExposedModel(string publicModelId, string name, DirectModelMapping mapping, bool isEnabled = true, string? description = null)
-        : this(publicModelId, name, ExposedModelKind.Direct, mapping, null, isEnabled, description)
+    public ExposedModel(string publicModelId, string name, DirectModelMapping mapping, bool isEnabled = true, string? description = null, string? stableId = null)
+        : this(publicModelId, name, ExposedModelKind.Direct, mapping, null, isEnabled, description, stableId)
     {
     }
 
-    public ExposedModel(string publicModelId, string name, RaceModelConfig config, bool isEnabled = true, string? description = null)
-        : this(publicModelId, name, ExposedModelKind.Race, null, config, isEnabled, description)
+    public ExposedModel(string publicModelId, string name, RaceModelConfig config, bool isEnabled = true, string? description = null, string? stableId = null)
+        : this(publicModelId, name, ExposedModelKind.Race, null, config, isEnabled, description, stableId)
     {
     }
 
@@ -214,16 +216,16 @@ public record ExposedModel
         string name,
         DirectModelMapping mapping,
         bool isEnabled = true,
-        string? description = null)
-        => new(publicModelId, name, mapping, isEnabled, description);
+        string? description = null, string? stableId = null)
+        => new(publicModelId, name, mapping, isEnabled, description, stableId);
 
     public static ExposedModel Race(
         string publicModelId,
         string name,
         RaceModelConfig config,
         bool isEnabled = true,
-        string? description = null)
-        => new(publicModelId, name, config, isEnabled, description);
+        string? description = null, string? stableId = null)
+        => new(publicModelId, name, config, isEnabled, description, stableId);
 }
 
 public sealed record DirectExposedModel : ExposedModel
@@ -235,8 +237,8 @@ public sealed record DirectExposedModel : ExposedModel
         string name,
         DirectModelMapping mapping,
         bool isEnabled = true,
-        string? description = null)
-        : base(publicModelId, name, mapping, isEnabled, description)
+        string? description = null, string? stableId = null)
+        : base(publicModelId, name, mapping, isEnabled, description, stableId)
     {
     }
 }
@@ -250,8 +252,8 @@ public sealed record RaceExposedModel : ExposedModel
         string name,
         RaceModelConfig config,
         bool isEnabled = true,
-        string? description = null)
-        : base(publicModelId, name, config, isEnabled, description)
+        string? description = null, string? stableId = null)
+        : base(publicModelId, name, config, isEnabled, description, stableId)
     {
     }
 }

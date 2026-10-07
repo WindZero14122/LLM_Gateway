@@ -38,6 +38,34 @@ public static class CodexModelIdAlias
         return Prefix + HashMarker + digest;
     }
 
+    public const string StableIdPrefix = "llmgw_id_";
+
+    /// <summary>
+    /// Generates a stable ASCII-safe slug derived directly from the model's persistent ID.
+    /// </summary>
+    public static string ToStableSlug(string stableId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stableId);
+        return StableIdPrefix + stableId.Trim().ToLowerInvariant().Replace(' ', '-').Replace('/', '-');
+    }
+
+    /// <summary>Checks whether a slug is formatted as a stable-ID alias.</summary>
+    public static bool IsStableSlug(string slug)
+        => slug.StartsWith(StableIdPrefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Extracts the stable ID from a stable-ID slug.</summary>
+    public static bool TryExtractStableId(string slug, out string stableId)
+    {
+        stableId = string.Empty;
+        if (string.IsNullOrWhiteSpace(slug) || !IsStableSlug(slug))
+        {
+            return false;
+        }
+
+        stableId = slug[StableIdPrefix.Length..].Trim();
+        return !string.IsNullOrEmpty(stableId);
+    }
+
     public static bool IsHashedSlug(string slug)
         => slug.StartsWith(Prefix + HashMarker, StringComparison.Ordinal);
 

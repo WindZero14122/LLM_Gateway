@@ -106,6 +106,26 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
                 return exposed;
             }
 
+            if (CodexModelIdAlias.TryExtractStableId(publicModelId, out var targetStableId))
+            {
+                var byStableId = _exposedModels.Values.FirstOrDefault(model =>
+                    model.IsEnabled &&
+                    !string.IsNullOrWhiteSpace(model.StableId) &&
+                    string.Equals(model.StableId, targetStableId, StringComparison.OrdinalIgnoreCase));
+                if (byStableId is not null)
+                {
+                    return byStableId;
+                }
+
+                foreach (var implicitCandidate in BuildImplicitModelsLocked(BuildUsedIdsLocked()))
+                {
+                    if (string.Equals(implicitCandidate.Model.Id, targetStableId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return CreateDirectFromProviderModel(implicitCandidate.Model, implicitCandidate.PublicModelId);
+                    }
+                }
+            }
+
             var isHashedCodexAlias = CodexModelIdAlias.IsHashedSlug(publicModelId);
             var hasDecodedCodexAlias = CodexModelIdAlias.TryDecode(publicModelId, out var decodedPublicModelId);
             if (hasDecodedCodexAlias &&

@@ -186,4 +186,45 @@ public sealed class GatewayCatalogTests
 
         Assert.Null(catalog.FindEnabledByPublicModelId(staleAlias));
     }
+
+    [Fact]
+    public void Stable_slug_resolves_exposed_model_regardless_of_display_name()
+    {
+        var catalog = new GatewayCatalog();
+        var exposedDirect = ExposedModel.Direct(
+            "Antigravity OAuth/Gemini 3.8 Flash (High)",
+            "Gemini Flash",
+            new DirectModelMapping("model-gemini"),
+            isEnabled: true,
+            stableId: "exposed-gemini-stable-id");
+
+        catalog.ReplaceAll(
+            new[] { new Provider("provider-antigravity", "Antigravity OAuth", "https://provider.example", ProviderKind.AntigravityOAuth) },
+            new[] { new ProviderModel("model-gemini", "provider-antigravity", "gemini-3.8-flash") },
+            new[] { exposedDirect });
+
+        var stableSlug = CodexModelIdAlias.ToStableSlug("exposed-gemini-stable-id");
+        var resolved = catalog.FindEnabledByPublicModelId(stableSlug);
+
+        Assert.NotNull(resolved);
+        Assert.Equal("exposed-gemini-stable-id", resolved.StableId);
+        Assert.Equal("Antigravity OAuth/Gemini 3.8 Flash (High)", resolved.PublicModelId);
+        Assert.Equal("model-gemini", resolved.DirectMapping!.ProviderModelId);
+    }
+
+    [Fact]
+    public void Stable_slug_resolves_implicit_provider_model_by_model_id()
+    {
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll(
+            new[] { new Provider("provider-builtin-antigravity-oauth", "Gemini OAuth", "https://provider.example", ProviderKind.AntigravityOAuth) },
+            new[] { new ProviderModel("gemini-flash-high", "provider-builtin-antigravity-oauth", "gemini-3.8-flash", displayName: "Gemini 3.8 Flash (High)") },
+            Array.Empty<ExposedModel>());
+
+        var stableSlug = CodexModelIdAlias.ToStableSlug("gemini-flash-high");
+        var resolved = catalog.FindEnabledByPublicModelId(stableSlug);
+
+        Assert.NotNull(resolved);
+        Assert.Equal("gemini-flash-high", resolved.DirectMapping!.ProviderModelId);
+    }
 }
