@@ -58,7 +58,8 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
                 chatJson,
                 upstreamModelId,
                 streaming: false,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                executionCapture: executionCapture).ConfigureAwait(false);
         }
         finally
         {
@@ -126,7 +127,7 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
 
     private sealed class ResponsesStreamBridge(string model, ResponsesToolNameMap toolNames, bool failEmptyCompletion = false) : IAntigravityChatStreamBridge
     {
-        private readonly ChatCompletionsResponsesStreamAdapter _adapter = new(model, toolNames, failEmptyCompletion);
+        private readonly ChatCompletionsResponsesStreamAdapter _adapter = new(model, toolNames, failEmptyCompletion, requireTrustedFinish: true);
         private readonly StringBuilder _bodyLog = new(16 * 1024);
         private StreamWriter? _writer;
 

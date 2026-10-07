@@ -24,6 +24,7 @@ public sealed class AntigravityResponsesUsageAccountingTests
     [InlineData("disconnect_after_complete", 200, LogicalRequestStatus.Succeeded)]
     [InlineData("abort_before_complete", 499, LogicalRequestStatus.Cancelled)]
     [InlineData("disconnect_before_complete", 502, LogicalRequestStatus.Failed)]
+    [InlineData("transport_failure", 502, LogicalRequestStatus.Failed)]
     public async Task Antigravity_responses_stream_records_correct_status_and_tokens(
         string scenario, int expectedCode, LogicalRequestStatus expectedStatus)
     {
@@ -65,7 +66,8 @@ public sealed class AntigravityResponsesUsageAccountingTests
 
             var context = new DefaultHttpContext { RequestServices = services, RequestAborted = cancellation.Token };
             context.Request.Headers.Authorization = "Bearer sk-test";
-            context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new { model = modelId, input = "hello", stream = true })));
+            var streaming = scenario != "transport_failure";
+            context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new { model = modelId, input = "hello", stream = streaming })));
             context.Response.Body = new MemoryStream();
 
             await ResponsesEndpoint.HandleAsync(
@@ -85,13 +87,25 @@ public sealed class AntigravityResponsesUsageAccountingTests
             Assert.Equal(expectedCode, record.FinalStatusCode);
             Assert.Equal(expectedStatus, record.FinalStatus);
 
-            var attempt = Assert.Single(record.Attempts);
-            Assert.Equal(expectedCode, attempt.StatusCode);
-            Assert.Equal(expectedCode == 200, attempt.IsWinner);
-            Assert.Equal(expectedCode == 499, attempt.WasCancelled);
+            if (scenario == "transport_failure")
+            {
+                Assert.Equal(3, record.Attempts.Count);
+                Assert.All(record.Attempts, attempt => Assert.Equal(StatusCodes.Status502BadGateway, attempt.StatusCode));
+                Assert.All(record.Attempts, attempt => Assert.False(attempt.IsWinner));
+                Assert.Equal("ResponseEnded", record.Attempts[0].FailureReason);
+                Assert.Equal("antigravity_transport_failed", record.Attempts[^1].FailureReason);
+            }
+            else
+            {
+                var attempt = Assert.Single(record.Attempts);
+                Assert.Equal(expectedCode, attempt.StatusCode);
+                Assert.Equal(expectedCode == 200, attempt.IsWinner);
+                Assert.Equal(expectedCode == 499, attempt.WasCancelled);
+            }
 
             if (scenario == "normal" || scenario.EndsWith("_after_complete"))
             {
+                var attempt = Assert.Single(record.Attempts);
                 Assert.Equal(15, attempt.Tokens.TotalTokens);
                 Assert.Equal(10, attempt.Tokens.InputTokens);
                 Assert.Equal(5, attempt.Tokens.OutputTokens);
@@ -106,8 +120,16 @@ public sealed class AntigravityResponsesUsageAccountingTests
 
     private sealed class ScenarioHandler(string scenario, CancellationTokenSource cancellation) : HttpMessageHandler
     {
+        private int _sendCount;
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (scenario == "transport_failure")
+            {
+                _sendCount++;
+                throw new HttpIOException(HttpRequestError.ResponseEnded, "simulated ResponseEnded", new IOException("response ended"));
+            }
+
             var contentPart1 = "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello\"}]}}]}}\n\n";
             var contentPart2 = "data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"totalTokenCount\":15}}}\n\n";
             var contentDone = "data: [DONE]\n\n";

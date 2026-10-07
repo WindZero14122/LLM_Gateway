@@ -406,6 +406,116 @@ public sealed class AntigravityChatCompletionsAdapterTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_RetriesResponseEndedBeforeHeadersAndCapturesEachSend()
+    {
+        var calls = 0;
+        var capture = new AntigravityExecutionCapture();
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "response ended", new IOException("response ended"));
+            }
+
+            return JsonResponse("""{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""");
+        });
+
+        var result = await CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+            CreateContext(), CreateProvider(),
+            """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "m", streaming: false, executionCapture: capture);
+
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal(2, calls);
+        Assert.Equal(2, result.SendAttempts);
+        Assert.Collection(capture.Attempts.Attempts,
+            first => { Assert.Equal(0, first.StatusCode); Assert.Equal("ResponseEnded", first.FailureReason); },
+            second => Assert.Equal((int)HttpStatusCode.OK, second.StatusCode));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RetriesHttpIOExceptionResponseEndedBeforeHeaders()
+    {
+        var calls = 0;
+        var capture = new AntigravityExecutionCapture();
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                throw new HttpIOException(HttpRequestError.ResponseEnded, "response ended", new IOException("response ended"));
+            }
+
+            return JsonResponse("""{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""");
+        });
+
+        var result = await CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+            CreateContext(), CreateProvider(),
+            """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+            "m", streaming: false, executionCapture: capture);
+
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal(2, calls);
+        Assert.Collection(capture.Attempts.Attempts,
+            first => { Assert.Equal(0, first.StatusCode); Assert.Equal("ResponseEnded", first.FailureReason); },
+            second => Assert.Equal((int)HttpStatusCode.OK, second.StatusCode));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_401And429ShareTransportSendBudget()
+    {
+        var calls = 0;
+        var capture = new AntigravityExecutionCapture();
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return calls switch
+            {
+                1 => new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("{}") },
+                2 => new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent(
+                        """{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0.050s"}]}}""")
+                },
+                _ => throw new HttpRequestException(HttpRequestError.ResponseEnded, "response ended", null)
+            };
+        });
+
+        var exception = await Assert.ThrowsAsync<AntigravityTransportException>(() =>
+            CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+                CreateContext(), CreateProvider(),
+                """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+                "m", streaming: false, executionCapture: capture));
+
+        Assert.Equal(3, calls);
+        Assert.Equal(3, exception.SendAttempts);
+        Assert.Equal(new[] { 401, 429, 0 }, capture.Attempts.Attempts.Select(attempt => attempt.StatusCode));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DisabledTransportRetryUsesSingleSend()
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            throw new HttpRequestException(HttpRequestError.ResponseEnded, "response ended", null);
+        });
+        var capture = new AntigravityExecutionCapture();
+
+        var exception = await Assert.ThrowsAsync<AntigravityTransportException>(() =>
+            CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+                CreateContext(), CreateProvider(),
+                """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
+                "m", streaming: false, allowTransportRetry: false, executionCapture: capture));
+
+        Assert.Equal(1, calls);
+        Assert.Single(capture.Attempts.Attempts);
+        Assert.Equal(1, exception.SendAttempts);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_RetriesOnceAfterShortRateLimitThenSucceeds()
     {
         var coordinator = new FakeTokenCoordinator();

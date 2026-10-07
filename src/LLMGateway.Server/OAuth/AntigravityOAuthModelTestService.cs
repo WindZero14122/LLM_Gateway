@@ -239,7 +239,7 @@ public sealed class AntigravityOAuthModelTestService(
         context.RequestAborted = timeout?.Token ?? cancellationToken;
         context.Response.Body = new MemoryStream();
         return await _adapter.ExecuteAsync(context, provider, rawJson, model.UpstreamModelId, streaming,
-                context.RequestAborted, allowTransient429Retry: false)
+                context.RequestAborted, allowTransient429Retry: false, allowTransportRetry: false)
             .ConfigureAwait(false);
     }
 

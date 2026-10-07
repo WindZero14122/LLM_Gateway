@@ -1,10 +1,19 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-10-06
+更新时间：2026-10-07
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.53.0**（版本源：Directory.Build.props）
+当前源码版本：**v0.53.1**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.53.0 内置 CommandCode 供应商专属适配、瞬态 400 有界重试、灵感评审模型保存修复）
+## 当前交付状态（v0.53.1 Antigravity Gemini Responses 重连修复）
+
+- 修复本机日志中 `HttpIOException(ResponseEnded)` 在 Antigravity `HttpClient.SendAsync` 阶段没有进入现有传输重试分支的问题。与 `HttpRequestException(ResponseEnded)` 共用请求预算，最多 3 次发送，退避 1 秒、2 秒；只在响应头到达前重试，不重放已开始交付的响应流。401、429 继续共享同一预算，取消、其他错误、竞争池候选与模型测试不扩大重试范围。
+- 失败发送轮次与原因写入请求级执行捕获和 UsageLedger；非流式 Responses 也携带执行捕获，流中断或取消时保留已捕获的 tokens、首次有效输出时间与 OAuth 账号 scope。
+- 修复竞争池 Responses bridge 已发出转换后 SSE 时继续追加非 SSE 错误正文的情况；丢弃尾随错误数据，避免输出混合协议。
+- 无数据库迁移。`HttpIOException(ResponseEnded)` 重试和三轮记账、Race SSE/JSON 隔离、流式终态与协议映射回归通过。
+- 验证：定向 85/85；全量测试在沙箱中 1226/1227，唯一失败为 loopback `HttpListener` 权限限制，该项在受控权限下单独复跑 1/1 通过；Release 全解 0 错误（保留既有 WMC1506 和三条 CS8602 警告）；版本门禁 0.53.1 / 0.53.1.0 通过。
+- 安装器：`artifacts/LLMGateway-Setup-0.53.1.exe`（81,874,784 字节，FileVersion 0.53.1.0，SHA-256 `BE80F0D426B9EB7A3B20ECBA21273F739F1C8E247D0C6C8242F71B99180CC6DB`）；仅编译，不运行或安装。
+
+## 历史交付状态（v0.53.0 内置 CommandCode 供应商专属适配、瞬态 400 有界重试、灵感评审模型保存修复）
 
 - 新增内置供应商 CommandCodeApiKey = 8：支持卡片展示、专属目录导入（获取 /models 端点并自动识别端点协议与上下文窗口）、就地平滑升级旧版 CommandCode 配置，不破坏已有模型与公开模型映射。
 - 解决连接 Codex 调用 CommandCode DeepSeek-V4.1-Flash 偶发报错 invalid_request_error 400 且附带 	race_id 的问题：在共享上游客户端引入专属请求策略，对目标模型精确判定空 code 瞬态 400 错误，在 64KB 探测上限内无损还原响应流，并执行最多 2 次有界延迟重试（1s、2s）；错误 trace 和每轮 attempt 准确记账至 UsageLedger。

@@ -10,6 +10,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
     private readonly string _model;
     private readonly ResponsesToolNameMap _toolNames;
     private readonly bool _failEmptyCompletion;
+    private readonly bool _requireTrustedFinish;
     private string _responseId = "resp-adapted-" + Guid.NewGuid().ToString("N");
     private readonly List<JsonObject> _output = [];
     private readonly Dictionary<int, JsonObject> _toolCalls = [];
@@ -20,15 +21,18 @@ public sealed class ChatCompletionsResponsesStreamAdapter
     private bool _started;
     private bool _finished;
     private bool _messageAdded;
+    private bool _hasTrustedFinish;
 
     public ChatCompletionsResponsesStreamAdapter(
         string model,
         ResponsesToolNameMap? toolNames = null,
-        bool failEmptyCompletion = false)
+        bool failEmptyCompletion = false,
+        bool requireTrustedFinish = false)
     {
         _model = string.IsNullOrWhiteSpace(model) ? throw new ArgumentException("A model is required.", nameof(model)) : model;
         _toolNames = toolNames ?? new ResponsesToolNameMap();
         _failEmptyCompletion = failEmptyCompletion;
+        _requireTrustedFinish = requireTrustedFinish;
     }
 
     public UsageTokens Tokens { get; private set; } = UsageTokens.Unknown;
@@ -94,6 +98,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
 
             if (choice.TryGetProperty("finish_reason", out var finish) && finish.ValueKind == JsonValueKind.String && finish.GetString() is not null)
             {
+                _hasTrustedFinish = true;
                 result.AddRange(Complete(finish.GetString()));
             }
         }
@@ -108,6 +113,8 @@ public sealed class ChatCompletionsResponsesStreamAdapter
     public IReadOnlyList<ServerSentEvent> Complete(string? finishReason = null)
     {
         if (_finished) return [];
+        if (_requireTrustedFinish && !_hasTrustedFinish)
+            return [Failure("The upstream Chat Completions stream ended without a trusted finish reason.", "upstream_stream_incomplete")];
         if (_toolCalls.Count != _toolOutputIndices.Count)
             return [Failure("The upstream Chat Completions stream ended without a tool name or call ID.")];
         var hasToolCall = _toolCalls.Count > 0;
@@ -190,7 +197,8 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         response["output"] = new JsonArray(_output.Select(static item => item.DeepClone()).ToArray());
         if (finishReason is "length" or "content_filter") response["incomplete_details"] = new JsonObject { ["reason"] = finishReason };
         if (ConvertUsage(Tokens) is { } usage) response["usage"] = usage;
-        events.Add(new ServerSentEvent(new JsonObject { ["type"] = "response.completed", ["response"] = response }.ToJsonString(), "response.completed"));
+        var terminalEvent = finishReason is "length" or "content_filter" ? "response.incomplete" : "response.completed";
+        events.Add(new ServerSentEvent(new JsonObject { ["type"] = terminalEvent, ["response"] = response }.ToJsonString(), terminalEvent));
         return events;
     }
 
@@ -406,12 +414,12 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         }
     }
 
-    private ServerSentEvent Failure(string message)
+    private ServerSentEvent Failure(string message, string code = "upstream_chat_completions_failed")
     {
         _finished = true;
         HasError = true;
         var response = ResponseObject("failed");
-        response["error"] = new JsonObject { ["message"] = message, ["code"] = "upstream_chat_completions_failed" };
+        response["error"] = new JsonObject { ["message"] = message, ["code"] = code };
         return new ServerSentEvent(new JsonObject { ["type"] = "response.failed", ["response"] = response }.ToJsonString(), "response.failed");
     }
 

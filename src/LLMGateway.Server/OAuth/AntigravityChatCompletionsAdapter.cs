@@ -22,7 +22,8 @@ public sealed record AntigravityChatCompletionResult(
     string? Body,
     string? OAuthAccountScopeKey = null,
     AntigravityFailureInfo? Failure = null,
-    int SendAttempts = 1);
+    int SendAttempts = 1,
+    string? FailureReason = null);
 
 public interface IAntigravityChatStreamBridge
 {
@@ -50,6 +51,7 @@ public sealed class AntigravityChatCompletionsAdapter(
     private const string StreamGenerateContentEndpoint = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
     private static readonly TimeSpan MaxTransient429RetryDelay = TimeSpan.FromSeconds(3);
     private const int MaxTransient429Attempts = 3;
+    private const int MaxSendAttempts = 3;
     private static readonly TimeSpan FirstFallback429RetryDelay = TimeSpan.FromMilliseconds(500);
 
     private readonly IHttpClientFactory _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
@@ -69,6 +71,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         CancellationToken cancellationToken = default,
         IAntigravityChatStreamBridge? streamBridge = null,
         bool allowTransient429Retry = true,
+        bool allowTransportRetry = true,
         AntigravityExecutionCapture? executionCapture = null)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -110,9 +113,10 @@ public sealed class AntigravityChatCompletionsAdapter(
         // Claude-backed Antigravity models use the SSE endpoint even when the
         // downstream caller asks for a non-streaming Chat/Responses result.
         var claudeModel = upstreamModelId.Contains("claude", StringComparison.OrdinalIgnoreCase);
+        var sendBudget = new AntigravitySendBudget(MaxSendAttempts);
         var sendResult = await SendAsync(provider, lease, projectId, rawJson, upstreamModelId, streaming || claudeModel,
-            accountScopeKey, cancellationToken).ConfigureAwait(false);
-        var sendAttempts = sendResult.Attempts;
+            accountScopeKey, sendBudget, cancellationToken, allowTransportRetry: allowTransportRetry,
+            executionCapture: executionCapture).ConfigureAwait(false);
         var failure = (AntigravityFailureInfo?)null;
         try
         {
@@ -122,22 +126,23 @@ public sealed class AntigravityChatCompletionsAdapter(
                 if (IsRateLimited(sendResult.Response))
                 {
                     failure = AntigravityUpstreamErrorParser.Parse(sendResult.Response, errorBody);
-                    var retryDelay = allowTransient429Retry
-                        ? GetTransient429RetryDelay(sendAttempts, failure)
+                    var retryDelay = allowTransient429Retry && sendBudget.HasRemaining
+                        ? GetTransient429RetryDelay(sendBudget.Attempts, failure)
                         : null;
                     if (retryDelay is { } delay)
                     {
-                        LogRateLimitDecision(context, provider, upstreamModelId, failure, sendAttempts, willRetry: true);
+                        LogRateLimitDecision(context, provider, upstreamModelId, failure, sendBudget.Attempts, willRetry: true);
                         sendResult.Response.Dispose();
                         await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                         sendResult = await SendAsync(provider, sendResult.Lease, projectId, rawJson, upstreamModelId,
-                            streaming || claudeModel, accountScopeKey, cancellationToken, allowUnauthorizedRetry: false).ConfigureAwait(false);
-                        sendAttempts += sendResult.Attempts;
+                            streaming || claudeModel, accountScopeKey, sendBudget, cancellationToken,
+                            allowUnauthorizedRetry: false, allowTransportRetry: allowTransportRetry,
+                            executionCapture: executionCapture).ConfigureAwait(false);
                         failure = null;
                         continue;
                     }
 
-                    LogRateLimitDecision(context, provider, upstreamModelId, failure, sendAttempts, willRetry: false);
+                    LogRateLimitDecision(context, provider, upstreamModelId, failure, sendBudget.Attempts, willRetry: false);
                     var safeBody = await WriteRateLimitErrorAsync(context, failure, cancellationToken).ConfigureAwait(false);
                     return new AntigravityChatCompletionResult(
                         StatusCodes.Status429TooManyRequests,
@@ -147,7 +152,8 @@ public sealed class AntigravityChatCompletionsAdapter(
                         safeBody,
                         null,
                         failure,
-                        sendAttempts);
+                        sendBudget.Attempts,
+                        failure.Kind.ToString());
                 }
 
                 context.Response.StatusCode = (int)sendResult.Response.StatusCode;
@@ -161,7 +167,8 @@ public sealed class AntigravityChatCompletionsAdapter(
                     errorBody,
                     accountScopeKey,
                     null,
-                    sendAttempts);
+                    sendBudget.Attempts,
+                    "upstream_http_error");
             }
 
             var response = sendResult.Response;
@@ -177,7 +184,7 @@ public sealed class AntigravityChatCompletionsAdapter(
             {
                 OAuthAccountScopeKey = accountScopeKey,
                 Failure = null,
-                SendAttempts = sendAttempts
+                SendAttempts = sendBudget.Attempts
             };
         }
         finally
@@ -215,11 +222,15 @@ public sealed class AntigravityChatCompletionsAdapter(
         string upstreamModelId,
         bool streaming,
         string? accountScopeKey,
+        AntigravitySendBudget sendBudget,
         CancellationToken cancellationToken,
-        bool allowUnauthorizedRetry = true)
+        bool allowUnauthorizedRetry = true,
+        bool allowTransportRetry = true,
+        AntigravityExecutionCapture? executionCapture = null)
     {
         var client = _httpClientFactory.CreateClient("AntigravityApi");
-        for (var attempt = 0; attempt < 2; attempt++)
+        var unauthorizedRetryUsed = false;
+        while (true)
         {
             var requestJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
             requestJson = _thoughtSignatureStore.Apply(provider.Id, upstreamModelId, accountScopeKey, requestJson);
@@ -237,10 +248,59 @@ public sealed class AntigravityChatCompletionsAdapter(
             request.Headers.TryAddWithoutValidation("User-Agent", _oauthOptions.UserAgent);
             request.Headers.Accept.ParseAdd(streaming ? "text/event-stream" : "application/json");
 
-            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            if (response.StatusCode != HttpStatusCode.Unauthorized || !allowUnauthorizedRetry || attempt != 0)
+            if (!sendBudget.TryBegin(out var attemptIndex))
             {
-                return (response, lease, attempt + 1);
+                throw new AntigravityTransportException(
+                    "antigravity_transport_failed",
+                    "The Antigravity upstream send budget was exhausted.",
+                    sendBudget.Attempts,
+                    new HttpRequestException("The Antigravity upstream send budget was exhausted."),
+                    executionCapture?.Attempts.Attempts);
+            }
+
+            var stopwatch = Stopwatch.StartNew();
+            HttpResponseMessage response;
+            try
+            {
+                response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
+            {
+                var responseEnded = IsResponseEnded(exception);
+                executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
+                    attemptIndex, 0, stopwatch.ElapsedMilliseconds,
+                    responseEnded ? HttpRequestError.ResponseEnded.ToString() : GetTransportFailureReason(exception)));
+                var reason = responseEnded ? HttpRequestError.ResponseEnded.ToString() : GetTransportFailureReason(exception);
+                executionCapture?.FailureReason = reason;
+                if (allowTransportRetry && responseEnded && sendBudget.HasRemaining)
+                {
+                    var delay = TimeSpan.FromSeconds(Math.Clamp(attemptIndex, 1, 2));
+                    _logger?.LogWarning(exception,
+                        "Antigravity upstream response ended before headers; retrying provider={ProviderId} model={ModelId} attempt={Attempt}/{MaxAttempts} delayMs={DelayMs}",
+                        provider.Id, upstreamModelId, attemptIndex, MaxSendAttempts, delay.TotalMilliseconds);
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                throw new AntigravityTransportException(
+                    "antigravity_transport_failed",
+                    "The Antigravity upstream request could not be completed.",
+                    sendBudget.Attempts,
+                    exception,
+                    executionCapture?.Attempts.Attempts);
+            }
+
+            executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
+                attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
+            executionCapture?.FailureReason = response.IsSuccessStatusCode ? null : "upstream_http_error";
+            if (response.StatusCode != HttpStatusCode.Unauthorized || !allowUnauthorizedRetry || unauthorizedRetryUsed)
+            {
+                return (response, lease, sendBudget.Attempts);
+            }
+
+            if (!sendBudget.HasRemaining)
+            {
+                return (response, lease, sendBudget.Attempts);
             }
 
             response.Dispose();
@@ -262,10 +322,50 @@ public sealed class AntigravityChatCompletionsAdapter(
                 throw new OAuthTokenException("antigravity_account_changed", "The Antigravity account changed during the request.");
             }
             projectId = lease.Metadata?.GetValueOrDefault("projectId") ?? projectId;
+            unauthorizedRetryUsed = true;
+        }
+    }
+
+    private sealed class AntigravitySendBudget(int maximumAttempts)
+    {
+        public int Attempts { get; private set; }
+        public bool HasRemaining => Attempts < maximumAttempts;
+
+        public bool TryBegin(out int attemptIndex)
+        {
+            if (!HasRemaining)
+            {
+                attemptIndex = Attempts;
+                return false;
+            }
+
+            attemptIndex = ++Attempts;
+            return true;
+        }
+    }
+
+    private static bool IsResponseEnded(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is HttpRequestException requestException && requestException.HttpRequestError == HttpRequestError.ResponseEnded)
+            {
+                return true;
+            }
+
+            if (current is HttpIOException ioException && ioException.HttpRequestError == HttpRequestError.ResponseEnded)
+            {
+                return true;
+            }
         }
 
-        throw new InvalidOperationException("The Antigravity request retry loop ended unexpectedly.");
+        return false;
     }
+
+    private static string GetTransportFailureReason(Exception exception)
+        => exception is HttpRequestException requestException
+            ? requestException.HttpRequestError.ToString()
+            : exception.GetType().Name;
 
     private static bool IsRateLimited(HttpResponseMessage response)
         => response.StatusCode == HttpStatusCode.TooManyRequests;
@@ -490,6 +590,7 @@ public sealed class AntigravityChatCompletionsAdapter(
             if (ttft is null && IsMeaningfulChunk(chunk))
             {
                 ttft = stopwatch.ElapsedMilliseconds;
+                executionCapture?.UpdateTimeToFirstMeaningfulOutput(ttft.Value);
             }
             var chunkTokens = OpenAiUsageParser.Parse(chunk);
             if (chunkTokens.TotalTokens is not null || chunkTokens.InputTokens is not null || chunkTokens.OutputTokens is not null)

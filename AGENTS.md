@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.53.1 实现记录（2026-10-07）
+
+- 修复本机诊断确认的 Antigravity `HttpIOException(ResponseEnded)`：在 `HttpClient.SendAsync` 传输异常分类中识别 `HttpIOException` 与 `HttpRequestException`，只对响应头到达前的 `ResponseEnded` 在单请求共享发送预算中最多尝试 3 次，按 1 秒、2 秒退避；401/429、竞争池候选和模型测试保持原有预算/禁重试边界。
+- Antigravity Responses 全请求共享 `AntigravityExecutionCapture`，记录每轮发送状态与耗时、失败原因、部分 tokens、TTFT 和 OAuth 账号 scope；UsageLedger 将每轮尝试展开且只将最终成功尝试记为赢家。
+- Race Responses SSE 已开始交付后若上游写入非 SSE 错误正文，bridge 丢弃尾随内容；不重放已交付的流。
+- 无数据库迁移。定向 85/85；全量测试 1226/1227，唯一回环 `HttpListener` 权限失败在受控权限下单独复跑 1/1 通过；Release 全解 0 错误，版本门禁 0.53.1 / 0.53.1.0 通过。安装器 `artifacts/LLMGateway-Setup-0.53.1.exe`（81,874,784 字节，SHA-256 `BE80F0D426B9EB7A3B20ECBA21273F739F1C8E247D0C6C8242F71B99180CC6DB`）已编译，未运行或安装；实际 Codex + Antigravity Gemini 会话尚未验收。
+
 ## v0.53.0 实现记录（2026-10-07）
 
 - 新增内置供应商 CommandCodeApiKey = 8：支持卡片展示、专属目录导入（获取 /models 端点并自动识别端点协议与上下文窗口）、就地平滑升级旧版 CommandCode 配置，不破坏已有模型与公开模型映射。

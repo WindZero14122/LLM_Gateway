@@ -110,6 +110,7 @@ public sealed class ChatCompletionProxy(
         CancellationTokenSource? providerTimeout = null;
         var requestWasStreaming = false;
         ResponseUsageCapture? captured = null;
+        AntigravityExecutionCapture? antigravityExecutionCapture = null;
         try
         {
             if (context.Request.ContentLength is > MaxRequestBodyBytes)
@@ -250,6 +251,7 @@ public sealed class ChatCompletionProxy(
 
             if (provider.Kind == ProviderKind.AntigravityOAuth)
             {
+                antigravityExecutionCapture = new AntigravityExecutionCapture();
                 var adapted = await _antigravityChatCompletionsAdapter.ExecuteAsync(
                     context,
                     provider,
@@ -257,9 +259,10 @@ public sealed class ChatCompletionProxy(
                     upstreamModelId,
                     isStreaming,
                     upstreamCancellationToken,
-                    allowTransient429Retry: candidateModel is null).ConfigureAwait(false);
+                    allowTransient429Retry: candidateModel is null,
+                    allowTransportRetry: candidateModel is null,
+                    executionCapture: antigravityExecutionCapture).ConfigureAwait(false);
                 captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
-                var adaptedCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
                 {
                     await DetailedBodyLogger.WriteAsync(
@@ -275,11 +278,11 @@ public sealed class ChatCompletionProxy(
                     isStreaming,
                     adapted.StatusCode,
                     stopwatch.ElapsedMilliseconds,
-                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
-                        IsWinner: adapted.IsSuccessStatusCode, WasCancelled: false, adapted.Tokens,
-                        adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
-                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource,
-                        OAuthAccountScopeKey: adapted.OAuthAccountScopeKey)],
+                    AntigravityUsageAttemptMapper.Map(
+                        provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
+                        wasCancelled: false, adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds,
+                        stopwatch.ElapsedMilliseconds, providerModel.Pricing, antigravityExecutionCapture.Attempts.Attempts,
+                        adapted.FailureReason, adapted.OAuthAccountScopeKey),
                     adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
                     CancellationToken.None).ConfigureAwait(false);
                 _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
@@ -502,6 +505,26 @@ public sealed class ChatCompletionProxy(
             }
             await WriteErrorAsync(context, status, exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
         }
+        catch (AntigravityTransportException exception) when (CanWriteError(context))
+        {
+            WriteDiagnostics("chat.completions.antigravity_transport_failed", exception);
+            var attempts = antigravityExecutionCapture?.Attempts.Attempts ?? exception.Attempts;
+            var usageAttempts = routedProviderModel is null || providerId is null || providerModelId is null || upstreamModelId is null
+                ? Array.Empty<UsageAttempt>()
+                : AntigravityUsageAttemptMapper.Map(
+                    providerId, providerModelId, upstreamModelId, StatusCodes.Status502BadGateway,
+                    wasCancelled: false, antigravityExecutionCapture?.Tokens ?? UsageTokens.Unknown,
+                    null, stopwatch.ElapsedMilliseconds, routedProviderModel.Pricing, attempts,
+                    exception.Code, antigravityExecutionCapture?.OAuthAccountScopeKey);
+            await RecordUsageAsync(context, new UsageRecord(
+                requestId, startedAt, publicModelId ?? "unknown_model", requestWasStreaming,
+                StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, usageAttempts, LogicalRequestStatus.Failed),
+                CancellationToken.None).ConfigureAwait(false);
+            _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId,
+                requestId, StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, exception.Code));
+            await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                "The Antigravity upstream request could not be completed.", exception.Code).ConfigureAwait(false);
+        }
         catch (Exception exception) when (exception is JsonException or DecoderFallbackException or InvalidOperationException)
         {
             WriteDiagnostics("chat.completions.invalid_request", exception);
@@ -550,10 +573,20 @@ public sealed class ChatCompletionProxy(
 
             // 客户端断开/超时时若已捕获部分 usage（流式事件里的最终统计），
             // 记录真实 token 而不是整单 Unknown。
-            var tokens = partialTokens ?? UsageTokens.Unknown;
+            var tokens = partialTokens ?? antigravityExecutionCapture?.Tokens ?? UsageTokens.Unknown;
             var cost = routedProviderModel is { Pricing: { } pricing }
                 ? CostCalculator.Calculate(tokens, pricing)
                 : null;
+            var attempts = antigravityExecutionCapture is null
+                ? [new UsageAttempt(providerId, providerModelId, upstreamModelId, statusCode,
+                    IsWinner: false, wasCancelled, tokens, null, stopwatch.ElapsedMilliseconds,
+                    cost?.CalculatedCost, ToPriceSnapshot(routedProviderModel?.Pricing), cost?.CostSource)]
+                : AntigravityUsageAttemptMapper.Map(
+                    providerId, providerModelId, upstreamModelId, statusCode, wasCancelled, tokens,
+                    antigravityExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds,
+                    stopwatch.ElapsedMilliseconds, routedProviderModel?.Pricing,
+                    antigravityExecutionCapture.Attempts.Attempts, antigravityExecutionCapture.FailureReason,
+                    antigravityExecutionCapture.OAuthAccountScopeKey);
             await RecordUsageAsync(context, new UsageRecord(
                 requestId,
                 startedAt,
@@ -561,9 +594,7 @@ public sealed class ChatCompletionProxy(
                 IsStreaming: requestWasStreaming,
                 statusCode,
                 stopwatch.ElapsedMilliseconds,
-                [new UsageAttempt(providerId, providerModelId, upstreamModelId, statusCode,
-                    IsWinner: false, wasCancelled, tokens, null, stopwatch.ElapsedMilliseconds,
-                    cost?.CalculatedCost, ToPriceSnapshot(routedProviderModel?.Pricing), cost?.CostSource)],
+                attempts,
                 wasCancelled ? LogicalRequestStatus.Cancelled : LogicalRequestStatus.Failed), CancellationToken.None).ConfigureAwait(false);
         }
 

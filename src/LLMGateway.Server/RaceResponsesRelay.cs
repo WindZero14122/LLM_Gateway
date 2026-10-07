@@ -361,7 +361,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         }
     }
 
-    private sealed class ChatToResponsesStream : Stream
+    internal sealed class ChatToResponsesStream : Stream
     {
         private readonly HttpContext _downstream;
         private readonly HttpContext _raceContext;
@@ -474,9 +474,18 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
             var raw = Encoding.UTF8.GetString(bytes);
             if (!IsEventStream(_raceContext.Response.ContentType))
             {
+                if (_hasForwardedOutput && !_passThrough)
+                {
+                    _discardAfterOutput = true;
+                    return;
+                }
+
                 _passThrough = true;
-                _downstream.Response.StatusCode = _raceContext.Response.StatusCode;
-                _downstream.Response.ContentType = _raceContext.Response.ContentType ?? "application/json";
+                if (!_hasForwardedOutput && !_downstream.Response.HasStarted)
+                {
+                    _downstream.Response.StatusCode = _raceContext.Response.StatusCode;
+                    _downstream.Response.ContentType = _raceContext.Response.ContentType ?? "application/json";
+                }
                 await WriteDownstreamAsync(bytes, cancellationToken).ConfigureAwait(false);
                 return;
             }
@@ -563,6 +572,12 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
             {
                 var final = _frame.ToArray();
                 _frame.SetLength(0);
+                if (_hasForwardedOutput && !_passThrough && !IsEventStream(_raceContext.Response.ContentType))
+                {
+                    _discardAfterOutput = true;
+                    return;
+                }
+
                 await ProcessFrameAsync(final, cancellationToken).ConfigureAwait(false);
             }
             if (!_started || _adapter.HasError) return;

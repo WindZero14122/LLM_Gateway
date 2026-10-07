@@ -6,6 +6,7 @@ using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Protocols;
 using LLMGateway.Server;
 using LLMGateway.Server.Testing;
 using Microsoft.AspNetCore.Http;
@@ -17,6 +18,30 @@ namespace LLMGateway.Tests;
 
 public sealed class RaceResponsesRelayTests
 {
+    [Fact]
+    public async Task Stream_bridge_discards_json_error_after_converted_output_has_started()
+    {
+        var downstreamBody = new MemoryStream();
+        var downstream = NewContext("Bearer account-a", downstreamBody);
+        var raceContext = NewContext("Bearer account-a");
+        raceContext.Response.ContentType = "text/event-stream";
+        var bridge = new RaceResponsesRelay.ChatToResponsesStream(
+            downstream, raceContext, "race", new ResponsesToolNameMap());
+
+        await bridge.WriteAsync(Encoding.UTF8.GetBytes(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"));
+        raceContext.Response.StatusCode = StatusCodes.Status502BadGateway;
+        raceContext.Response.ContentType = "application/json";
+        await bridge.WriteAsync(Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"upstream failed\"}}"));
+        await bridge.CompleteAsync(CancellationToken.None);
+        await bridge.DisposeAsync();
+
+        var output = Encoding.UTF8.GetString(downstreamBody.ToArray());
+        Assert.Contains("response.output_text.delta", output);
+        Assert.DoesNotContain("upstream failed", output);
+        Assert.DoesNotContain("response.failed", output);
+    }
+
     [Fact]
     public async Task Competition_success_returns_responses_and_records_only_race_ledger()
     {

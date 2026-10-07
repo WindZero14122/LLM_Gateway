@@ -313,6 +313,32 @@ public sealed class AntigravityProtocolAdapterTests
     }
 
     [Fact]
+    public void Antigravity_stream_tool_frames_without_finish_reason_do_not_synthesize_terminal_chunks()
+    {
+        const string first = """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"first","args":{}}}]}}]}""";
+        const string second = """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"second","args":{}}}]}}]}""";
+
+        using var firstChunk = JsonDocument.Parse(AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(first, "m", "stream", 0));
+        using var secondChunk = JsonDocument.Parse(AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(second, "m", "stream", 1));
+
+        Assert.True(firstChunk.RootElement.GetProperty("choices")[0].GetProperty("finish_reason").ValueKind is JsonValueKind.Null);
+        Assert.True(secondChunk.RootElement.GetProperty("choices")[0].GetProperty("finish_reason").ValueKind is JsonValueKind.Null);
+        Assert.Equal(0, firstChunk.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0].GetProperty("index").GetInt32());
+        Assert.Equal(1, secondChunk.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0].GetProperty("index").GetInt32());
+    }
+
+    [Fact]
+    public void Antigravity_sse_top_level_error_throws_protocol_exception()
+    {
+        var exception = Assert.Throws<AntigravityProtocolException>(() =>
+            AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(
+                """{"error":{"status":"UNAVAILABLE","message":"private"}}""", "m"));
+
+        Assert.Equal("invalid_protocol_payload", exception.Code);
+        Assert.DoesNotContain("private", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Antigravity_stream_event_preserves_function_call_thought_signature()
     {
         const string toolEvent = """

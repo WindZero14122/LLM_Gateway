@@ -179,6 +179,11 @@ public static class AntigravityResponseAdapter
 
         using var document = ParseObject(eventJson, "The Antigravity stream event must be a JSON object.");
         var root = document.RootElement;
+        if (root.TryGetProperty("error", out var error) && error.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+        {
+            throw InvalidPayload("The Antigravity stream returned an upstream error.");
+        }
+
         var payload = ResponsePayload(root);
         var responseId = completionId ?? ReadString(root, "responseId") ?? ReadString(payload, "responseId") ?? ReadString(root, "id") ?? NewResponseId();
         var candidate = FirstCandidate(payload);
@@ -236,10 +241,16 @@ public static class AntigravityResponseAdapter
             delta["role"] = "assistant";
         }
 
-        var finishReason = candidate.ValueKind == JsonValueKind.Object
-            ? MapFinishReason(ReadString(candidate, "finishReason"))
+        var upstreamFinishReason = candidate.ValueKind == JsonValueKind.Object
+            ? ReadString(candidate, "finishReason")
             : null;
-        if (toolCalls.Count > 0 && finishReason is null or "stop") finishReason = "tool_calls";
+        var finishReason = upstreamFinishReason?.ToUpperInvariant() switch
+        {
+            "STOP" => toolCalls.Count > 0 ? "tool_calls" : "stop",
+            "MAX_TOKENS" => "length",
+            "SAFETY" or "RECITATION" or "BLOCKLIST" or "PROHIBITED_CONTENT" or "SPII" => "content_filter",
+            _ => null
+        };
         if (delta.Count == 0 && finishReason is null) delta["role"] = "assistant";
 
         var chunk = new JsonObject

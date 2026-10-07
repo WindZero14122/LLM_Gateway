@@ -29,6 +29,56 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
     }
 
     [Fact]
+    public void Trusted_finish_is_required_for_Antigravity_done_and_eof()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("m", requireTrustedFinish: true);
+        _ = adapter.Start();
+        _ = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"content":"partial"},"finish_reason":null}]}"""));
+
+        var failed = adapter.Convert(new ServerSentEvent("[DONE]"));
+
+        var terminal = Assert.Single(failed, item => item.Event == "response.failed");
+        using var json = JsonDocument.Parse(terminal.Data);
+        Assert.Equal("upstream_stream_incomplete", json.RootElement.GetProperty("response").GetProperty("error").GetProperty("code").GetString());
+        Assert.Empty(adapter.Complete());
+
+        var eofAdapter = new ChatCompletionsResponsesStreamAdapter("m", requireTrustedFinish: true);
+        _ = eofAdapter.Start();
+        var eof = eofAdapter.Complete();
+        Assert.Equal("response.failed", Assert.Single(eof).Event);
+    }
+
+    [Fact]
+    public void Trusted_finish_completes_without_done_and_incomplete_reasons_stay_incomplete()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("m", requireTrustedFinish: true);
+        var events = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"""));
+        Assert.Contains(events, item => item.Event == "response.completed");
+        Assert.Empty(adapter.Convert(new ServerSentEvent("[DONE]")));
+
+        var limited = new ChatCompletionsResponsesStreamAdapter("m", requireTrustedFinish: true);
+        var incompleteEvents = limited.Convert(new ServerSentEvent("""{"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}"""));
+        var incomplete = Assert.Single(incompleteEvents, item => item.Event == "response.incomplete");
+        using var json = JsonDocument.Parse(incomplete.Data);
+        var response = json.RootElement.GetProperty("response");
+        Assert.Equal("incomplete", response.GetProperty("status").GetString());
+        Assert.Equal("length", response.GetProperty("incomplete_details").GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public void Antigravity_multiple_tool_chunks_wait_for_finish_reason()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("m", requireTrustedFinish: true);
+        _ = adapter.Start();
+        var first = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"first"}}]},"finish_reason":null}]}"""));
+        var second = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"second"}}]},"finish_reason":null}]}"""));
+
+        Assert.DoesNotContain(first.Concat(second), item => item.Event is "response.completed" or "response.failed");
+        var final = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"""));
+        Assert.Contains(final, item => item.Event == "response.completed");
+    }
+
+    [Fact]
     public void Chat_sse_with_null_error_preserves_text_delta_and_usage()
     {
         var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");

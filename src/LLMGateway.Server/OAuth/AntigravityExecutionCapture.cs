@@ -1,4 +1,5 @@
 using LLMGateway.Core.Usage;
+using LLMGateway.Providers;
 
 namespace LLMGateway.Server.OAuth;
 
@@ -8,8 +9,11 @@ namespace LLMGateway.Server.OAuth;
 public sealed class AntigravityExecutionCapture
 {
     public UsageTokens Tokens { get; internal set; } = UsageTokens.Unknown;
+    public long? TimeToFirstMeaningfulOutputMilliseconds { get; internal set; }
     public string? OAuthAccountScopeKey { get; internal set; }
     public bool ProtocolFailed { get; internal set; }
+    public UpstreamAttemptCollector Attempts { get; } = new();
+    public string? FailureReason { get; internal set; }
 
     internal void UpdateTokens(UsageTokens latest)
     {
@@ -26,4 +30,7 @@ public sealed class AntigravityExecutionCapture
             latest.ReasoningTokens ?? Tokens.ReasoningTokens,
             latest.TotalTokens ?? Tokens.TotalTokens);
     }
+
+    internal void UpdateTimeToFirstMeaningfulOutput(long elapsedMilliseconds)
+        => TimeToFirstMeaningfulOutputMilliseconds ??= elapsedMilliseconds;
 }

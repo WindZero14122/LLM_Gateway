@@ -373,6 +373,7 @@ public static class ResponsesEndpoint
                     upstreamCancellationToken, antigravityExecutionCapture).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.OAuthAccountScopeKey = adapted.OAuthAccountScopeKey;
+                usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;
                 usageCapture.ResponsePayload = adapted.Body;
                 usageCapture.ResponseStreaming = compactionUpstreamStreaming;
             }
@@ -510,9 +511,24 @@ public static class ResponsesEndpoint
                     "The upstream Responses request timed out.", "upstream_timeout").ConfigureAwait(false);
             }
         }
-        catch (HttpRequestException)
+        catch (AntigravityTransportException exception)
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+            usageCapture.FailureReason = exception.Code;
+            logger.LogWarning(exception,
+                "Antigravity Responses upstream send failed request={RequestId} attempts={Attempts} code={Code}",
+                requestId, exception.SendAttempts, exception.Code);
+            RestoreCompactionBuffer();
+            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                    "The Antigravity upstream request could not be completed.", exception.Code).ConfigureAwait(false);
+            }
+        }
+        catch (HttpRequestException exception)
+        {
+            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+            logger.LogWarning(exception, "Responses upstream transport failed request={RequestId}", requestId);
             RestoreCompactionBuffer();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
@@ -574,9 +590,10 @@ public static class ResponsesEndpoint
                     exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
             }
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+            logger.LogError(exception, "Responses request failed unexpectedly request={RequestId}", requestId);
             RestoreCompactionBuffer();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
@@ -612,6 +629,10 @@ public static class ResponsesEndpoint
                 {
                     usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
                 }
+                usageCapture.Attempts = antigravityExecutionCapture.Attempts.Attempts;
+                usageCapture.FailureReason ??= antigravityExecutionCapture.FailureReason;
+                usageCapture.TimeToFirstMeaningfulOutputMilliseconds ??=
+                    antigravityExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds;
             }
 
             var statusCode = upstreamResponseTooLarge
@@ -628,9 +649,24 @@ public static class ResponsesEndpoint
                 var cost = selectedProviderModel is null
                     ? null
                     : CostCalculator.Calculate(usageCapture.Tokens, selectedProviderModel.Pricing);
-                var attempts = selectedProvider is not null && selectedProviderModel is not null
-                    ? new[]
-                    {
+                IReadOnlyList<UsageAttempt> attempts;
+                if (selectedProvider is null || selectedProviderModel is null)
+                {
+                    attempts = Array.Empty<UsageAttempt>();
+                }
+                else if (antigravityExecutionCapture is not null)
+                {
+                    attempts = AntigravityUsageAttemptMapper.Map(
+                        selectedProvider.Id, selectedProviderModel.Id, selectedProviderModel.ModelId,
+                        statusCode, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
+                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        selectedProviderModel.Pricing, usageCapture.Attempts ?? [], usageCapture.FailureReason,
+                        usageCapture.OAuthAccountScopeKey);
+                }
+                else
+                {
+                    attempts =
+                    [
                         new UsageAttempt(
                             selectedProvider.Id,
                             selectedProviderModel.Id,
@@ -645,8 +681,8 @@ public static class ResponsesEndpoint
                             ToPriceSnapshot(selectedProviderModel.Pricing),
                             cost?.CostSource,
                             OAuthAccountScopeKey: usageCapture.OAuthAccountScopeKey)
-                    }
-                    : Array.Empty<UsageAttempt>();
+                    ];
+                }
                 var finalStatus = statusCode == StatusCodes.Status499ClientClosedRequest
                     ? LogicalRequestStatus.Cancelled
                     : statusCode is >= 200 and < 300
@@ -1028,7 +1064,9 @@ public static class ResponsesEndpoint
         internal IReadOnlyList<UpstreamTransportAttempt>? Attempts { get; set; }
         internal int? TransportFailureCode { get; set; }
         internal bool? ResponseStreaming { get; set; }
+        internal long? TimeToFirstMeaningfulOutputMilliseconds { get; set; }
         internal string? OAuthAccountScopeKey { get; set; }
+        internal string? FailureReason { get; set; }
         public UsageTokens Tokens { get; set; } = UsageTokens.Unknown;
 
         public string? ResponsePayload { get; set; }

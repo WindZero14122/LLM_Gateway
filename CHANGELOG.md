@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.53.1（修复 Antigravity Gemini Responses 频繁重连）
+
+- 修复 `HttpIOException(ResponseEnded)` 在 Antigravity `HttpClient.SendAsync` 阶段没有进入现有重试分支，导致 Codex Responses 请求返回 502 并触发客户端重连：识别 `HttpRequestException` 与 `HttpIOException`，在单请求共享预算内最多发送 3 次，仅对响应头到达前的 `ResponseEnded` 以 1 秒、2 秒退避重试。
+- 保持取消、其他传输异常、聊天池候选和模型测试的既有重试边界；上游每轮发送和失败原因均进入请求级捕获及 UsageLedger，多轮结果不重复计入 token。
+- 修复流式响应已开始输出后追加非 SSE 上游错误正文的问题；保留已捕获的部分 token 与首次有效输出时间用于取消/失败记账。
+- 无数据库迁移。新增 `HttpIOException(ResponseEnded)` 发送重试、UsageLedger 多轮记账和 SSE 后续非 SSE 正文隔离回归。
+
 ## 0.53.0（内置 CommandCode 供应商专属适配、瞬态 400 有界重试、灵感评审模型保存修复）
 
 - 新增内置供应商 CommandCodeApiKey = 8：支持卡片展示、专属目录导入（获取 /models 端点并自动识别端点协议与上下文窗口）、就地平滑升级旧版 CommandCode 配置，不破坏已有模型与公开模型映射。
