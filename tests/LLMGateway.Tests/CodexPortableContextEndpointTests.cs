@@ -77,11 +77,10 @@ public sealed class CodexPortableContextEndpointTests
             var secondResponseId = secondResponse.RootElement.GetProperty("id").GetString();
 
             using var nativeRequest = JsonDocument.Parse(executor.Requests[1]);
-            Assert.False(nativeRequest.RootElement.TryGetProperty("previous_response_id", out _));
-            Assert.Equal("reasoning", nativeRequest.RootElement.GetProperty("input")[1].GetProperty("type").GetString());
-            Assert.Equal("function_call", nativeRequest.RootElement.GetProperty("input")[2].GetProperty("type").GetString());
-            Assert.Equal("function_call_output", nativeRequest.RootElement.GetProperty("input")[3].GetProperty("type").GetString());
-            Assert.Contains("Check the weather.", executor.Requests[1], StringComparison.Ordinal);
+            Assert.True(nativeRequest.RootElement.TryGetProperty("previous_response_id", out var prevIdVal));
+            Assert.Equal(firstResponseId, prevIdVal.GetString());
+            Assert.Equal("function_call_output", nativeRequest.RootElement.GetProperty("input")[0].GetProperty("type").GetString());
+            Assert.Single(nativeRequest.RootElement.GetProperty("input").EnumerateArray());
 
             var stores = services.GetRequiredService<ResponsesReplayStores>();
             var thirdParty = stores.Portable.PreparePortableRequest(
@@ -199,3 +198,4 @@ public sealed class CodexPortableContextEndpointTests
         public Task DeleteAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 }
+

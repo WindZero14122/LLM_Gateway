@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Providers;
@@ -384,4 +384,38 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(3, capture.Attempts.Attempts.Count);
     }
 
+
+    [Fact]
+    public async Task ExecuteAsync_forwards_explicit_session_id_to_upstream()
+    {
+        HttpRequestMessage? captured = null;
+        var handler = new Handler(req =>
+        {
+            captured = req;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var tokens = new FakeTokens();
+        var executor = new CodexResponsesExecutor(tokens, client);
+        const string expectedSessionId = "downstream-session-998877";
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            executionCapture: null,
+            sessionId: expectedSessionId);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.NotNull(captured);
+        Assert.Equal(expectedSessionId, captured.Headers.GetValues("session_id").Single());
+    }
 }
+

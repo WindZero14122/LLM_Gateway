@@ -151,6 +151,15 @@ public sealed class ResponsesConversationReplayStore
         string routeKey,
         string? conversationPartition,
         bool includeNativeToolReasoning)
+        => PreparePortableRequest(rawJson, routeKey, conversationPartition, includeNativeToolReasoning, preserveNativeIfSameRoute: false);
+
+    /// <summary>Builds provider-neutral history and adds verified native reasoning only for its source route.</summary>
+    public PreparedResponsesContext PreparePortableRequest(
+        string rawJson,
+        string routeKey,
+        string? conversationPartition,
+        bool includeNativeToolReasoning,
+        bool preserveNativeIfSameRoute)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
@@ -187,6 +196,12 @@ public sealed class ResponsesConversationReplayStore
         portableRequest.Remove("instructions");
         portableRequest["input"] = expandedInput;
         var portableJson = portableRequest.ToJsonString();
+
+        if (preserveNativeIfSameRoute && history.Count > 0 && string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
+        {
+            var nativeUpstreamJson = ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true);
+            return new PreparedResponsesContext(portableJson, nativeUpstreamJson);
+        }
 
         // Instructions are request-scoped. Keep them out of the portable snapshot
         // and add them back only to this request's upstream copy.
@@ -1076,6 +1091,7 @@ public sealed class ResponsesConversationReplayStore
 }
 
 public sealed record PreparedResponsesContext(string PortableRequestJson, string UpstreamRequestJson);
+
 
 
 

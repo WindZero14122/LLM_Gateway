@@ -76,6 +76,33 @@ public sealed class CodexResponsesClientTests
         Assert.True(document.RootElement.GetProperty("future_field").GetBoolean());
     }
 
+    [Fact]
+    public async Task Sends_explicit_session_id_when_provided()
+    {
+        HttpRequestMessage? captured = null;
+        var handler = new CaptureHandler(request =>
+        {
+            captured = request;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("data: done\n\n")
+            };
+        });
+        var profile = CodexCompatibilityProfile.Create(new Uri("https://codex.example/responses"), "codex-client", "LLMGateway-Codex/0.1");
+        var client = new CodexResponsesClient(new HttpClient(handler), profile);
+        const string explicitSessionId = "session-fixed-affinity-12345";
+
+        await using var response = await client.SendAsync(
+            "access-secret",
+            "{\"model\":\"gpt-codex\"}",
+            true,
+            chatGptAccountId: "acct-123",
+            sessionId: explicitSessionId);
+
+        var request = Assert.IsType<HttpRequestMessage>(captured);
+        Assert.Equal(explicitSessionId, request.Headers.GetValues("session_id").Single());
+    }
+
     private sealed class CaptureHandler(Func<HttpRequestMessage, HttpResponseMessage> callback) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

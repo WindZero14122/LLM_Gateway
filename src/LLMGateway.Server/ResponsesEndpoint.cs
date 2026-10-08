@@ -281,7 +281,7 @@ public static class ResponsesEndpoint
                     rawJson,
                     routeKey,
                     conversationPartition,
-                    includeNativeToolReasoning: provider.Kind == ProviderKind.CodexOAuth);
+                    includeNativeToolReasoning: provider.Kind == ProviderKind.CodexOAuth, preserveNativeIfSameRoute: provider.Kind == ProviderKind.CodexOAuth);
                 preparedJson = portableRequest.UpstreamRequestJson;
             }
             else
@@ -369,7 +369,8 @@ public static class ResponsesEndpoint
         {
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, compactionUpstreamStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture, providerModel.UseFastMode, codexExecutionCapture).ConfigureAwait(false);
+                var downstreamSessionId = ExtractDownstreamSessionId(context, rawJson);
+                await ForwardCodexAsync(context, provider, oauthAccountId!, upstreamJson, compactionUpstreamStreaming, codexResponsesExecutor, upstreamCancellationToken, usageCapture, providerModel.UseFastMode, codexExecutionCapture, downstreamSessionId).ConfigureAwait(false);
             }
             else if (provider.Kind == ProviderKind.AntigravityOAuth)
             {
@@ -773,6 +774,46 @@ public static class ResponsesEndpoint
                 pricing.OutputPerMillionTokens,
                 pricing.Currency);
 
+    private static string? ExtractDownstreamSessionId(HttpContext context, string rawJson)
+    {
+        foreach (var headerName in new[] { "session_id", "sessionId", "x-session-id", "x-conversation-id" })
+        {
+            if (context.Request.Headers.TryGetValue(headerName, out var values) && values.Count > 0 && !string.IsNullOrWhiteSpace(values[0]))
+            {
+                return values[0]!.Trim();
+            }
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(rawJson);
+            var root = document.RootElement;
+            foreach (var prop in new[] { "session_id", "sessionId", "conversation_id", "conversationId" })
+            {
+                if (root.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
+                {
+                    return value.GetString()!.Trim();
+                }
+            }
+
+            if (root.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in new[] { "session_id", "sessionId", "conversation_id", "conversationId" })
+                {
+                    if (metadata.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
+                    {
+                        return value.GetString()!.Trim();
+                    }
+                }
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return null;
+    }
+
     private static async Task ForwardCodexAsync(
         HttpContext context,
         Provider provider,
@@ -783,9 +824,10 @@ public static class ResponsesEndpoint
         CancellationToken cancellationToken,
         UsageCapture usageCapture,
         bool useFastMode,
-        CodexExecutionCapture? executionCapture = null)
+        CodexExecutionCapture? executionCapture = null,
+        string? sessionId = null)
     {
-        await using var response = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode, allowTransportRetry: true, executionCapture, cancellationToken).ConfigureAwait(false);
+        await using var response = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode, allowTransportRetry: true, executionCapture, sessionId, cancellationToken).ConfigureAwait(false);
         context.Response.StatusCode = response.StatusCode;
         foreach (var header in response.Message.Headers)
         {
@@ -1122,3 +1164,4 @@ public static class ResponsesEndpoint
         public string? ResponsePayload { get; set; }
     }
 }
+

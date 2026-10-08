@@ -47,6 +47,26 @@ public interface ICodexResponsesExecutor
             streaming,
             useFastMode,
             cancellationToken);
+
+    Task<UpstreamResponse> ExecuteAsync(
+        Provider provider,
+        string accountId,
+        string rawJson,
+        bool streaming,
+        bool useFastMode,
+        bool allowTransportRetry,
+        CodexExecutionCapture? executionCapture,
+        string? sessionId,
+        CancellationToken cancellationToken = default)
+        => ExecuteAsync(
+            provider,
+            accountId,
+            rawJson,
+            streaming,
+            useFastMode,
+            allowTransportRetry,
+            executionCapture,
+            cancellationToken);
 }
 
 public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
@@ -79,7 +99,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         string rawJson,
         bool streaming,
         CancellationToken cancellationToken = default)
-        => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode: false, allowTransportRetry: true, executionCapture: null, cancellationToken);
+        => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode: false, allowTransportRetry: true, executionCapture: null, sessionId: null, cancellationToken);
 
     public Task<UpstreamResponse> ExecuteAsync(
         Provider provider,
@@ -88,7 +108,18 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         bool streaming,
         bool useFastMode,
         CancellationToken cancellationToken = default)
-        => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, allowTransportRetry: true, executionCapture: null, cancellationToken);
+        => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, allowTransportRetry: true, executionCapture: null, sessionId: null, cancellationToken);
+
+    public Task<UpstreamResponse> ExecuteAsync(
+        Provider provider,
+        string accountId,
+        string rawJson,
+        bool streaming,
+        bool useFastMode,
+        bool allowTransportRetry,
+        CodexExecutionCapture? executionCapture,
+        CancellationToken cancellationToken = default)
+        => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, allowTransportRetry, executionCapture, sessionId: null, cancellationToken);
 
     public async Task<UpstreamResponse> ExecuteAsync(
         Provider provider,
@@ -98,6 +129,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         bool useFastMode,
         bool allowTransportRetry,
         CodexExecutionCapture? executionCapture,
+        string? sessionId,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(provider);
@@ -168,7 +200,8 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                     normalizedJson,
                     streaming,
                     cancellationToken,
-                    lease.ChatGptAccountId).ConfigureAwait(false);
+                    lease.ChatGptAccountId,
+                    sessionId).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {

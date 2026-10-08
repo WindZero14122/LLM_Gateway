@@ -1,4 +1,12 @@
-﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
+# LLM Gateway — Agent 交接文档（AGENTS.md）
+
+## v0.53.5 实现记录（2026-10-08）
+
+- 修复连接 Codex 后使用第一方模型 Prompt Cache 被破坏导致额度消耗暴涨 5 倍的问题：
+  - 第一方同路由原生保留：在 `ResponsesConversationReplayStore.PreparePortableRequest` 中引入 `preserveNativeIfSameRoute`，当连续请求属于同一第一方路由（`CodexOAuth`）时短路跳过破坏性的历史展开与指令插队，完整保留客户端增量请求结构与 `previous_response_id`，彻底恢复 OpenAI 上游原生 KV Cache / Prefix Cache 100% 复用；
+  - 稳定会话亲和性透传：在 `ResponsesEndpoint`、`CodexResponsesExecutor` 和 `CodexResponsesClient` 中提取下游客户端传入的稳定会话头（`session_id`、`sessionId`、`x-session-id`、`x-conversation-id` 或请求体标识），消除每请求无脑生成新 GUID 的破坏性行为，保持集群会话亲和性；
+  - 跨模型切换无缝兼容：当发生跨模型切换（如第一方切至第三方）时，语义历史快照依然完整展开回放，保持模型平滑互切能力。
+- 无数据库迁移。新增第一方会话透传与同路由 `previous_response_id` 保留单元测试；定向 37/37，全量 1242/1242 通过；版本门禁 0.53.5 / 0.53.5.0 通过。
 
 ## v0.53.4 实现记录（2026-10-07）
 
@@ -768,5 +776,6 @@ pwsh -File eng/Publish-App.ps1
 - 完成新版本后，先把版本源码和交接记录推送到目标 GitHub 分支，并确认 GitHub 分支指向已上传的提交；只有远端校验成功后，才允许清理本地旧安装包。推送失败、网络不可用或远端提交无法核实时，保留全部安装包。
 - 安装包保留策略仅作用于 `artifacts/LLMGateway-Setup-X.Y.Z.exe`：按语义版本保留最新两个，较旧的安装包移入 Windows 回收站。使用 `eng/Prune-Installers.ps1` 时先预览；只有确认该版本已上传后，才传入对应分支及精确提交 SHA 并加 `-Apply`。
 - 该规则不删除源码工作区、Git 分支、提交或历史记录；`artifacts/` 仍不纳入 Git。源码历史继续由私有 GitHub 仓库保存。
+
 
 

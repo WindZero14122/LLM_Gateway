@@ -1034,4 +1034,55 @@ public sealed class ResponsesConversationReplayStoreTests
             item.GetProperty("type").GetString() == "custom_tool_call_output" &&
             item.GetProperty("call_id").GetString() == "call_3448586");
     }
+
+    [Fact]
+    public void Preserves_previous_response_id_when_same_first_party_route_requested()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"gpt-6.1-sol","input":"first prompt"}""";
+        const string response = """{"id":"resp_first_party","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"response one"}]}]}""";
+        Assert.True(store.TryStorePortableCompleted(
+            request,
+            response,
+            streaming: false,
+            "codex-oauth/gpt-6.1-sol",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string continuation = """{"model":"gpt-6.1-sol","previous_response_id":"resp_first_party","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"second prompt"}]}]}""";
+
+        // Same route with preserveNativeIfSameRoute: true
+        var sameRoute = store.PreparePortableRequest(
+            continuation,
+            "codex-oauth/gpt-6.1-sol",
+            "Bearer local-key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true);
+
+        using var upstreamDoc = JsonDocument.Parse(sameRoute.UpstreamRequestJson);
+        var upstreamRoot = upstreamDoc.RootElement;
+        Assert.True(upstreamRoot.TryGetProperty("previous_response_id", out var prevIdProp));
+        Assert.Equal("resp_first_party", prevIdProp.GetString());
+        // Input should not be expanded to include turn 1 history in upstream request
+        var upstreamInput = upstreamRoot.GetProperty("input");
+        Assert.Single(upstreamInput.EnumerateArray());
+
+        // Portable request json still records expanded semantic state for future cross-model switches
+        using var portableDoc = JsonDocument.Parse(sameRoute.PortableRequestJson);
+        Assert.False(portableDoc.RootElement.TryGetProperty("previous_response_id", out _));
+
+        // When switching to a different route, previous_response_id must be stripped and input expanded
+        var differentRoute = store.PreparePortableRequest(
+            continuation,
+            "other-provider/other-model",
+            "Bearer local-key",
+            includeNativeToolReasoning: false,
+            preserveNativeIfSameRoute: true);
+
+        using var diffDoc = JsonDocument.Parse(differentRoute.UpstreamRequestJson);
+        Assert.False(diffDoc.RootElement.TryGetProperty("previous_response_id", out _));
+        var diffInput = diffDoc.RootElement.GetProperty("input");
+        Assert.True(diffInput.GetArrayLength() > 1);
+    }
 }
+
