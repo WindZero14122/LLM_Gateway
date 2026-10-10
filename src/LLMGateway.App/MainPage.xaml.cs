@@ -137,6 +137,21 @@ public sealed partial class MainPage : Page
     private sealed record OAuthModelOption(string Id, string DisplayName);
 
     private sealed record RacePoolPickerResult(IReadOnlyList<StoredProviderModel>? Selected, string? ImportProviderId);
+    private enum ModelImportCloseReason
+    {
+        Completed,
+        Canceled
+    }
+
+    private sealed record ModelImportSession(
+        IReadOnlyCollection<string> SelectedUpstreamIds,
+        string ManualText,
+        OAuthModelCatalogRecoveryAction RecoveryAction)
+    {
+        public static readonly ModelImportSession Empty = new(Array.Empty<string>(), string.Empty, OAuthModelCatalogRecoveryAction.None);
+    }
+
+    private sealed record ModelImportOutcome(ModelImportCloseReason Reason, ModelImportSession? Session);
 
 public MainPage()
     {
@@ -5649,9 +5664,37 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     /// <summary>同步模型：调用供应商 GET /models 拉取列表，勾选后导入；也可在此手动输入。</summary>
-    private async Task AddProviderModelsFromProviderAsync(StoredProvider provider)
+    private Task AddProviderModelsFromProviderAsync(StoredProvider provider)
+        => RunProviderModelImportAsync(provider, ModelImportSession.Empty);
+
+    /// <summary>
+    /// Import loop for one provider. The dialog is rebuilt after an OAuth recovery round trip so
+    /// checked upstream IDs and manual input survive; only a completed close ends the session.
+    /// </summary>
+    private async Task<ModelImportOutcome> RunProviderModelImportAsync(StoredProvider provider, ModelImportSession session)
     {
-        var manualBox = new TextBox { Header = "手动添加（可多个，逗号分隔；留空则从下方列表导入）", PlaceholderText = "model-a, model-b" };
+        while (true)
+        {
+            var outcome = await ShowProviderModelImportDialogAsync(provider, session);
+            if (outcome.Reason == ModelImportCloseReason.Completed)
+                return outcome;
+
+            if (outcome.Session is null || outcome.Session.RecoveryAction == OAuthModelCatalogRecoveryAction.None)
+                return outcome;
+
+            // WinUI allows a single ContentDialog at a time: the import dialog fully closed above,
+            // so the existing browser-login flow may own its dialogs now. Catalog success is
+            // judged by the next fetch, not by the login helper's return value.
+            await StartOAuthBrowserLoginAsync(
+                provider,
+                modelCatalogOnly: outcome.Session.RecoveryAction == OAuthModelCatalogRecoveryAction.CatalogAuthorization);
+            session = outcome.Session;
+        }
+    }
+
+    private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(StoredProvider provider, ModelImportSession session)
+    {
+        var manualBox = new TextBox { Header = "手动添加（可多个，逗号分隔；留空则从下方列表导入）", PlaceholderText = "model-a, model-b", Text = session.ManualText };
         var fetchButton = new Button { Content = "重新获取", HorizontalAlignment = HorizontalAlignment.Stretch };
         var statusText = new TextBlock { Opacity = 0.72, TextWrapping = TextWrapping.Wrap };
         var modelList = new ListView
@@ -5678,9 +5721,29 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         var commandCodeEntries = new Dictionary<string, CommandCodeModelCatalogEntry>(StringComparer.OrdinalIgnoreCase);
+        var pendingRecoveryAction = OAuthModelCatalogRecoveryAction.None;
+        // Serializes the initial auto-fetch with manual refreshes; saves are guarded separately below.
+        var fetchGate = new SemaphoreSlim(1, 1);
+        var saveInProgress = false;
+
+        void RestoreCatalogSelection(IReadOnlyList<OAuthModelOption> models)
+        {
+            if (session.SelectedUpstreamIds.Count == 0)
+                return;
+            var byId = models.ToDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
+            foreach (var id in session.SelectedUpstreamIds)
+            {
+                // IDs missing from a refreshed catalog stay unselected but remain in the session so
+                // they can come back with a later fetch instead of being silently dropped.
+                if (byId.TryGetValue(id, out var option))
+                    modelList.SelectedItems.Add(option);
+            }
+        }
 
         async Task FetchIntoListAsync()
         {
+            if (!await fetchGate.WaitAsync(0))
+                return;
             fetchButton.IsEnabled = false;
             statusText.Text = $"正在获取“{provider.Name}”的模型列表…";
             modelList.Items.Clear();
@@ -5718,6 +5781,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     modelList.Items.Add(model);
                 }
 
+                RestoreCatalogSelection(models);
                 statusText.Text = models.Length == 0
                     ? IsOAuthProviderKind(provider.Kind)
                         ? "OAuth 账号返回的可用模型列表为空；请确认账号已登录且当前账号有可用模型权限。"
@@ -5726,17 +5790,65 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
             catch (Exception exception)
             {
-                statusText.Text = "获取失败：" + exception.Message;
+                var code = exception is OAuthModelCatalogException catalogException ? catalogException.Code : null;
+                pendingRecoveryAction = OAuthModelCatalogRecovery.ResolveAction(provider.Kind, code);
+                RestoreCatalogSelection(Array.Empty<OAuthModelOption>());
+                statusText.Text = pendingRecoveryAction == OAuthModelCatalogRecoveryAction.None
+                    ? "获取失败：" + exception.Message
+                    : exception.Message + (pendingRecoveryAction == OAuthModelCatalogRecoveryAction.CatalogAuthorization
+                        ? " 可点击下方“完成 OpenAI 模型目录授权”后重试。"
+                        : " 可点击下方“完成账号登录”后重试。");
             }
             finally
             {
+                UpdateRecoveryButton();
                 fetchButton.IsEnabled = true;
+                fetchGate.Release();
             }
         }
 
+        var recoverButton = new Button
+        {
+            Content = provider.Kind == ProviderKind.CodexOAuth ? "完成 OpenAI 模型目录授权" : "完成账号登录",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Visibility = Visibility.Collapsed
+        };
+        var recoverHint = new TextBlock { Text = "授权或登录完成后关闭窗口，将自动重新获取模型列表。", Opacity = 0.65, FontSize = 12, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+
+        void UpdateRecoveryButton()
+        {
+            var visible = pendingRecoveryAction != OAuthModelCatalogRecoveryAction.None;
+            recoverButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            recoverHint.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        ModelImportSession CaptureSession() => new(
+            modelList.SelectedItems.Cast<OAuthModelOption>().Select(static model => model.Id).ToArray(),
+            manualBox.Text,
+            pendingRecoveryAction);
+
+        ContentDialog? dialog = null;
+        ModelImportOutcome? completeOutcome = null;
+        recoverButton.Click += (_, _) =>
+        {
+            if (saveInProgress)
+                return;
+            // Keep the captured action even if a later fetch succeeds before this dialog closes.
+            var captured = CaptureSession() with { RecoveryAction = pendingRecoveryAction };
+            dialog?.Hide();
+            completeOutcome = new ModelImportOutcome(ModelImportCloseReason.Canceled, captured);
+        };
         fetchButton.Click += async (_, _) => await FetchIntoListAsync();
 
-        var dialog = new ContentDialog
+        var contentPanel = new StackPanel { Spacing = 8 };
+        contentPanel.Children.Add(fetchButton);
+        contentPanel.Children.Add(statusText);
+        contentPanel.Children.Add(modelList);
+        contentPanel.Children.Add(recoverButton);
+        contentPanel.Children.Add(recoverHint);
+        contentPanel.Children.Add(manualBox);
+
+        dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = $"同步模型：{provider.Name}",
@@ -5746,11 +5858,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Content = new ScrollViewer
             {
                 MaxHeight = 540,
-                Content = new StackPanel
-                {
-                    Spacing = 8,
-                    Children = { fetchButton, statusText, modelList, manualBox }
-                }
+                Content = contentPanel
             }
         };
 
@@ -5759,66 +5867,81 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var deferral = args.GetDeferral();
             try
             {
-            var selectedModels = modelList.SelectedItems.Cast<OAuthModelOption>().ToList();
-            var manual = manualBox.Text
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(static id => new OAuthModelOption(id, id));
-            selectedModels.AddRange(manual);
-            selectedModels = selectedModels
-                .GroupBy(static model => model.Id, StringComparer.OrdinalIgnoreCase)
-                .Select(static group => group.First())
-                .ToList();
-            if (selectedModels.Count == 0)
-            {
-                args.Cancel = true;
-                statusText.Text = "请先勾选要导入的模型，或在手动输入中填写模型 ID。";
-                return;
-            }
-
-                var snapshot = await _repository.LoadAsync();
-                var existingIds = snapshot.ProviderModels
-                    .Where(model => model.ProviderId == provider.Id)
-                    .Select(static model => model.UpstreamModelId)
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var sortOrder = snapshot.ProviderModels.Count(model => model.ProviderId == provider.Id) * 10;
-                var imported = 0;
-                foreach (var model in selectedModels)
+                var selectedModels = modelList.SelectedItems.Cast<OAuthModelOption>().ToList();
+                var manual = manualBox.Text
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(static id => new OAuthModelOption(id, id));
+                selectedModels.AddRange(manual);
+                selectedModels = selectedModels
+                    .GroupBy(static model => model.Id, StringComparer.OrdinalIgnoreCase)
+                    .Select(static group => group.First())
+                    .ToList();
+                if (selectedModels.Count == 0)
                 {
-                    if (existingIds.Contains(model.Id))
-                    {
-                        continue;
-                    }
-
-                    UpstreamProtocol? modelProtocol = null;
-                    int? contextTokens = null;
-                    var displayName = model.DisplayName;
-
-                    if (commandCodeEntries.TryGetValue(model.Id, out var catalogEntry))
-                    {
-                        displayName = string.IsNullOrWhiteSpace(catalogEntry.Name) ? model.Id : catalogEntry.Name;
-                        contextTokens = catalogEntry.ContextLength;
-                        modelProtocol = ResolveCommandCodeProtocol(catalogEntry, provider.Protocol);
-                    }
-
-                    await _repository.UpsertProviderModelAsync(new StoredProviderModel(
-                        "provider-model-" + Guid.NewGuid().ToString("N"),
-                        provider.Id,
-                        model.Id,
-                        displayName,
-                        GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
-                        true,
-                        sortOrder,
-                        ModelPricePresets.TryGet(model.Id) is { } preset
-                            ? GatewayConfigurationJson.SerializePricing(preset)
-                            : null,
-                        Protocol: modelProtocol,
-                        ContextWindowTokens: contextTokens));
-                    sortOrder += 10;
-                    imported++;
+                    args.Cancel = true;
+                    statusText.Text = "请先勾选要导入的模型，或在手动输入中填写模型 ID。";
+                    return;
                 }
 
-                statusText.Text = imported == 0 ? "所选模型已全部存在，未重复导入。" : $"已导入 {imported} 个模型（重复项已跳过）。";
-                await AfterSaveAsync();
+                if (saveInProgress)
+                {
+                    args.Cancel = true;
+                    return;
+                }
+
+                saveInProgress = true;
+                try
+                {
+                    var snapshot = await _repository.LoadAsync();
+                    var existingIds = snapshot.ProviderModels
+                        .Where(model => model.ProviderId == provider.Id)
+                        .Select(static model => model.UpstreamModelId)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var sortOrder = snapshot.ProviderModels.Count(model => model.ProviderId == provider.Id) * 10;
+                    var imported = 0;
+                    foreach (var model in selectedModels)
+                    {
+                        if (existingIds.Contains(model.Id))
+                        {
+                            continue;
+                        }
+
+                        UpstreamProtocol? modelProtocol = null;
+                        int? contextTokens = null;
+                        var displayName = model.DisplayName;
+
+                        if (commandCodeEntries.TryGetValue(model.Id, out var catalogEntry))
+                        {
+                            displayName = string.IsNullOrWhiteSpace(catalogEntry.Name) ? model.Id : catalogEntry.Name;
+                            contextTokens = catalogEntry.ContextLength;
+                            modelProtocol = ResolveCommandCodeProtocol(catalogEntry, provider.Protocol);
+                        }
+
+                        await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+                            "provider-model-" + Guid.NewGuid().ToString("N"),
+                            provider.Id,
+                            model.Id,
+                            displayName,
+                            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
+                            true,
+                            sortOrder,
+                            ModelPricePresets.TryGet(model.Id) is { } preset
+                                ? GatewayConfigurationJson.SerializePricing(preset)
+                                : null,
+                            Protocol: modelProtocol,
+                            ContextWindowTokens: contextTokens));
+                        sortOrder += 10;
+                        imported++;
+                    }
+
+                    statusText.Text = imported == 0 ? "所选模型已全部存在，未重复导入。" : $"已导入 {imported} 个模型（重复项已跳过）。";
+                    await AfterSaveAsync();
+                    completeOutcome = new ModelImportOutcome(ModelImportCloseReason.Completed, ModelImportSession.Empty);
+                }
+                finally
+                {
+                    saveInProgress = false;
+                }
             }
             catch (Exception exception)
             {
@@ -5836,7 +5959,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             await FetchIntoListAsync();
         }
+        else
+        {
+            RestoreCatalogSelection(Array.Empty<OAuthModelOption>());
+        }
         await showTask;
+        return completeOutcome ?? new ModelImportOutcome(ModelImportCloseReason.Canceled, CaptureSession() with { RecoveryAction = OAuthModelCatalogRecoveryAction.None });
     }
     private async void ProviderModelCard_Tapped(object sender, TappedRoutedEventArgs e)
     {
@@ -6536,13 +6664,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 return;
             var poolId = pool.Id;
 
+            // Shared across picker rebuilds so an import round trip keeps the user's checks.
+            var selection = new RacePoolPickerSelectionState();
             IReadOnlyList<StoredProviderModel>? selected = null;
             while (selected is null)
             {
-                var picker = await RacePoolModelPickerDialogAsync(snapshot, poolId);
-                if (!string.IsNullOrWhiteSpace(picker.ImportProviderId))
+                var picker = await RacePoolModelPickerDialogAsync(snapshot, poolId, selection);
+                if (!string.IsNullOrWhiteSpace(picker.Result.ImportProviderId))
                 {
-                    var provider = snapshot.Providers.FirstOrDefault(item => string.Equals(item.Id, picker.ImportProviderId, StringComparison.OrdinalIgnoreCase));
+                    var provider = snapshot.Providers.FirstOrDefault(item => string.Equals(item.Id, picker.Result.ImportProviderId, StringComparison.OrdinalIgnoreCase));
                     if (provider is null)
                         return;
                     await AddProviderModelsFromProviderAsync(provider);
@@ -6553,7 +6683,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     continue;
                 }
 
-                selected = picker.Selected;
+                selected = picker.Result.Selected;
                 if (selected is null || selected.Count == 0)
                     return;
             }
@@ -8304,7 +8434,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 "oauth_provider_missing" => GetOAuthProviderDisplayName(provider) + " 供应商不存在或已停用。",
                 _ => "模型目录获取失败（" + code + "）。"
             };
-            throw new InvalidOperationException(detail);
+            // Keep the sanitized code so the import dialog can offer the right recovery flow.
+            throw new OAuthModelCatalogException(code, detail);
         }
 
         try

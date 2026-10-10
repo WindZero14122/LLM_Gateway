@@ -11,11 +11,10 @@ public sealed record RacePoolPickerCandidate(
 
 public static class RacePoolPickerCatalog
 {
-    private static readonly HashSet<string> RetiredProviderIds = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "provider-builtin-sensenova",
-        "provider-builtin-sensenova-legacy"
-    };
+    /// <summary>Shared retired-provider filter so the picker, import entry, and save validation agree.</summary>
+    public static bool IsRetiredSenseNovaBuiltIn(string providerId)
+        => string.Equals(providerId, "provider-builtin-sensenova", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(providerId, "provider-builtin-sensenova-legacy", StringComparison.OrdinalIgnoreCase);
 
     public static IReadOnlyList<RacePoolPickerCandidate> Build(StoredGatewaySnapshot snapshot, string? poolId)
     {
@@ -30,7 +29,7 @@ public static class RacePoolPickerCatalog
         return snapshot.ProviderModels
             .Where(model => providers.TryGetValue(model.ProviderId, out var provider) &&
                             provider.Enabled &&
-                            !RetiredProviderIds.Contains(provider.Id))
+                            !IsRetiredSenseNovaBuiltIn(provider.Id))
             .Select(model =>
             {
                 var provider = providers[model.ProviderId];
@@ -54,5 +53,19 @@ public static class RacePoolPickerCatalog
             .ThenBy(static candidate => candidate.Model.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(static candidate => candidate.Model.Id, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    /// <summary>Shared search predicate so filtering stays consistent across picker redraws.</summary>
+    public static bool MatchesQuery(RacePoolPickerCandidate candidate, string query)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        if (string.IsNullOrWhiteSpace(query))
+            return true;
+
+        var model = candidate.Model;
+        return candidate.ProviderName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+            model.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+            model.UpstreamModelId.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+            (model.PublicModelId?.Contains(query, StringComparison.CurrentCultureIgnoreCase) ?? false);
     }
 }

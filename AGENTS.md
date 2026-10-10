@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.53.6 实现记录（2026-10-10）
+
+- 修复竞争池模型不能添加 OpenAI OAuth（CodexOAuth）供应商模型的问题。根因不是准入规则（`RacePoolUiRules.IsSelectableForRacePool` 一直允许 CodexOAuth），而是流程缺口：
+  - 选择器把不可选候选整体隐藏，未导入/已停用/已在池中的模型看起来都像"不存在"；现改为全部展示、无效项禁用勾选并显示状态原因；
+  - 勾选状态原先随对话框销毁，进入"从供应商导入模型…"再返回即丢失；新增 `RacePoolPickerSelectionState` 跨重建保留，并在重开时按最新快照 Reconcile 且提示被移除项；
+  - OpenAI 模型目录独立授权（SIWC）流程此前无任何 UI 调用入口；导入窗现按 `OAuthModelCatalogException` 结构化错误码显示"完成账号登录 / 完成 OpenAI 模型目录授权"恢复按钮，关闭导入窗后复用既有 `StartOAuthBrowserLoginAsync(modelCatalogOnly:)` 浏览器流程，以恢复后的目录重新查询为成功依据；取消授权不写成员；
+  - `AddMembersAsync` 保存前用最新快照复核存在/启用/供应商可用/非退役/未重复，任一项失败整批拒绝且不落库；退役 SenseNova 过滤统一为 `RacePoolPickerCatalog.IsRetiredSenseNovaBuiltIn`。
+- 无数据库迁移；不改 SIWC/旧目录回退、OAuth 凭据存储、竞争执行与拖拽链路。定向 62/62，全量 1255/1255 通过；Release 全解 0 错误（仅既有 WMC1506 警告）；版本门禁 0.53.6 / 0.53.6.0 通过。真实 WinUI 桌面验收待安装后进行。
+
 ## v0.53.5 实现记录（2026-10-08）
 
 - 修复连接 Codex 后使用第一方模型 Prompt Cache 被破坏导致额度消耗暴涨 5 倍的问题：

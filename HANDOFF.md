@@ -1,10 +1,22 @@
 ﻿# LLM Gateway 开发交接文档
 
-更新时间：2026-10-07
+更新时间：2026-10-10
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.53.4**（版本源：Directory.Build.props）
+当前源码版本：**v0.53.6**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.53.4 稳定身份别名体系与竞争池输家异步清理解耦）
+## 当前交付状态（v0.53.6 竞争池 OpenAI OAuth 模型添加流程修复）
+
+- 修复“竞争池模型不能添加 OpenAI OAuth 供应商的模型”。准入规则本身一直允许 CodexOAuth（既有单测覆盖），根因是四个流程缺口，本版全部闭合：
+  - **候选可见性**：RacePoolModelPickerDialogAsync 不再只渲染 CanSelect 项；启用供应商下已导入模型全部展示，停用/已在池项禁用勾选并显示“模型已停用 / 已在此竞争池”原因；搜索统一走 RacePoolPickerCatalog.MatchesQuery。
+  - **选择状态跨对话框保留**：新增纯 C# RacePoolPickerSelectionState（大小写无关 ID 集合 + Reconcile/ResolveSelectedModels），由 AddRacePoolMembersAsync 在一次添加操作内持有；进入导入窗再返回不再丢勾选，失效选择在重开时自动取消并提示被移除 ID。
+  - **OAuth 目录授权恢复入口**：FetchOAuthProviderModelsAsync 对管理端点非成功响应抛结构化 OAuthModelCatalogException(code, message)（中文文案不变）；新增 OAuthModelCatalogRecovery.ResolveAction 把 oauth_account_missing/oauth_login_required 映射为账号登录、仅 Codex 的三个 codex_siwc_* 码映射为模型目录独立授权，其余（网络/429/格式/停用/未知）不自动登录。导入窗据此显示恢复按钮，关闭自身后复用既有 StartOAuthBrowserLoginAsync(provider, modelCatalogOnly) 浏览器流程（严格单个 ContentDialog 生命周期），重新打开导入窗并以再次查询结果判定成功；取消授权保留输入不误写成员。SIWC 优先与旧 Codex 账号目录回退逻辑未改动。
+  - **保存前最新快照复核**：RacePoolMutationCoordinator.AddMembersAsync 用 RacePoolUiRules.IsSelectableForRacePool 逐项校验存在/启用/供应商可用/非退役内置卡/未重复，任一项失败整批拒绝且不调用 SaveRacePoolAsync；退役 SenseNova 判断统一到 RacePoolPickerCatalog.IsRetiredSenseNovaBuiltIn。
+- 手动输入的模型 ID 在关窗/恢复往返中按原文保留；目录刷新后消失的已选上游 ID 不静默丢弃，留待下次查询恢复。
+- 无接口协议、数据库迁移、认证凭据存储、竞争算法、拖拽或第一方 Prompt Cache 链路改动。
+- 验证：定向 RacePool/恢复映射 62/62；全量测试 1255/1255；Release 全解编译 0 错误（仅保留既有 MainPage WMC1506 XAML 警告）；ng/Validate-Project.ps1 版本门禁 0.53.6 / 0.53.6.0 通过。
+- 待完成：安装本版本后在真实 WinUI 窗口验收——OpenAI OAuth 已导入模型加入竞争组/保底组并重启后仍在；停用/已有成员原因可见；勾选→导入→返回选择保留；取消授权不误加；桌面验收与真实竞争调用运行验收均未执行。
+
+## 历史交付状态（v0.53.4 稳定身份别名体系与竞争池输家异步清理解耦）
 
 - 修复连接 Codex 后模型因供应商/显示名称改名或历史映射变化报 404 Not Found: No enabled exposed model exists：
   - ExposedModel 扩展只读 StableId，并在 GatewayRuntimeConfiguration 初始化时由数据库主键注入。

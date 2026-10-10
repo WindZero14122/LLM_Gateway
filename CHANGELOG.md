@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.53.6（修复竞争池无法添加 OpenAI OAuth 供应商模型）
+
+- 竞争池模型选择器不再隐藏不可添加候选：启用供应商下已导入的模型全部展示，停用模型显示"模型已停用"、已有成员显示"已在此竞争池"并禁用勾选，避免"看起来像模型不存在"；搜索改为共享谓词 `RacePoolPickerCatalog.MatchesQuery`。
+- 新增 `RacePoolPickerSelectionState`：勾选状态跨对话框重建保留，进入导入窗口再返回后原勾选与手动输入不丢失；失效选择在重开时自动取消并明确提示被移除的 ID。
+- 模型导入窗接入 OAuth 目录错误恢复：`FetchOAuthProviderModelsAsync` 改抛携带结构化错误码的 `OAuthModelCatalogException`，`OAuthModelCatalogRecovery` 按码映射"完成账号登录 / 完成 OpenAI 模型目录授权"恢复按钮；恢复流程复用既有浏览器授权端点（SIWC 优先、旧账号目录回退不变），以恢复后的目录重新查询为成功依据，取消授权不误写成员。
+- `RacePoolMutationCoordinator.AddMembersAsync` 保存前按最新快照复核每个请求（存在、启用、供应商可用、非退役内置卡、未重复），任一项不满足整批拒绝且不落库；退役供应商过滤统一到 `RacePoolPickerCatalog.IsRetiredSenseNovaBuiltIn`。
+- 无数据库迁移。新增选择状态、目录错误映射与竞争池准入回归测试；定向 62/62，全量 1255/1255 通过；Release 全解 0 错误（仅保留既有 MainPage WMC1506 警告）；版本门禁 0.53.6 / 0.53.6.0 通过。真实 WinUI 桌面操作验收待安装后进行。
+
 ## 0.53.3（修复第一方 Codex Responses 瞬态 ResponseEnded 触发 502 与客户端重连）
 
 - 修复连接 Codex 后调用第一方模型（如 6.1 Sol / gpt-6.1-sol）因上游在响应头到达前提前断开连接（`ResponseEnded`）导致网关直接返回 502 并触发 Codex 客户端 5 次连续重连的问题：在 `CodexResponsesExecutor` 中引入请求级发送预算（单请求上限 3 次，1s、2s 退避），识别 `HttpRequestException` 与 `HttpIOException` 中的 `ResponseEnded`，仅在响应头到达前自动有界重试。

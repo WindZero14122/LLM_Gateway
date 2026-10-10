@@ -189,6 +189,95 @@ public sealed class RacePoolUiRuleAndCoordinatorTests
         Assert.Equal("GPT OAuth", candidate.ProviderName);
     }
 
+    [Fact]
+    public async Task Add_members_accepts_enabled_codex_oauth_model()
+    {
+        var repository = CreateMemberRepository();
+        var codex = new StoredProvider("provider-builtin-codex-oauth", "GPT OAuth", "", "", true, 9, Kind: ProviderKind.CodexOAuth);
+        var codexModel = new StoredProviderModel("codex-model", codex.Id, "gpt-5-codex", "GPT-5 Codex", "{}", true, 4);
+        repository.Snapshot = repository.Snapshot with
+        {
+            Providers = repository.Snapshot.Providers.Append(codex).ToArray(),
+            ProviderModels = repository.Snapshot.ProviderModels.Append(codexModel).ToArray()
+        };
+
+        var result = await new RacePoolMutationCoordinator(repository).AddMembersAsync("pool", ["codex-model"], RaceMemberStage.Competition);
+
+        Assert.Contains(result.RacePools.Single().Members, member => member.ProviderModelId == "codex-model");
+    }
+
+    [Fact]
+    public async Task Add_members_rejects_disabled_provider_without_saving()
+    {
+        var repository = CreateMemberRepository();
+        repository.Snapshot = repository.Snapshot with
+        {
+            Providers = repository.Snapshot.Providers
+                .Select(provider => provider.Id == "provider" ? provider with { Enabled = false } : provider)
+                .ToArray()
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new RacePoolMutationCoordinator(repository).AddMembersAsync("pool", ["new-model"], RaceMemberStage.Competition));
+        Assert.Empty(repository.SavedPools);
+    }
+
+    [Fact]
+    public async Task Add_members_rejects_retired_builtin_provider_without_saving()
+    {
+        var repository = CreateMemberRepository();
+        var retired = new StoredProvider("provider-builtin-sensenova", "SenseNova", "", "", true, 9);
+        var retiredModel = new StoredProviderModel("retired-model", retired.Id, "legacy", "Legacy", "{}", true, 4);
+        repository.Snapshot = repository.Snapshot with
+        {
+            Providers = repository.Snapshot.Providers.Append(retired).ToArray(),
+            ProviderModels = repository.Snapshot.ProviderModels.Append(retiredModel).ToArray()
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new RacePoolMutationCoordinator(repository).AddMembersAsync("pool", ["retired-model"], RaceMemberStage.Fallback));
+        Assert.Empty(repository.SavedPools);
+    }
+
+    [Fact]
+    public void Selection_state_survives_filtering_and_drops_invalid_ids_on_reconcile()
+    {
+        var provider = new StoredProvider("provider-enabled", "Enabled Provider", "", "", true, 0);
+        var snapshot = Snapshot(
+            providers: [provider],
+            models: [
+                new StoredProviderModel("valid-model", provider.Id, "valid", "Valid", "{}", true, 0),
+                new StoredProviderModel("disabled-model", provider.Id, "disabled", "Disabled", "{}", false, 1)]);
+        var candidates = RacePoolPickerCatalog.Build(snapshot, "pool");
+        var selection = new RacePoolPickerSelectionState();
+        selection.SetSelected("valid-model", true);
+        selection.SetSelected("disabled-model", true);
+
+        // Filtering hides rows but must not touch the shared selection.
+        Assert.True(RacePoolPickerCatalog.MatchesQuery(candidates.Single(c => c.Model.Id == "valid-model"), "val"));
+        Assert.True(selection.IsSelected("valid-model"));
+
+        var removed = selection.Reconcile(candidates);
+        Assert.Equal(["disabled-model"], removed);
+        Assert.True(selection.IsSelected("valid-model"));
+
+        var resolved = selection.ResolveSelectedModels(candidates);
+        Assert.Single(resolved, model => model.Id == "valid-model");
+    }
+
+    [Theory]
+    [InlineData(ProviderKind.CodexOAuth, "oauth_login_required", OAuthModelCatalogRecoveryAction.ProviderLogin)]
+    [InlineData(ProviderKind.AntigravityOAuth, "oauth_account_missing", OAuthModelCatalogRecoveryAction.ProviderLogin)]
+    [InlineData(ProviderKind.CodexOAuth, "codex_siwc_catalog_login_required", OAuthModelCatalogRecoveryAction.CatalogAuthorization)]
+    [InlineData(ProviderKind.CodexOAuth, "codex_siwc_account_mismatch", OAuthModelCatalogRecoveryAction.CatalogAuthorization)]
+    [InlineData(ProviderKind.CodexOAuth, "codex_siwc_permission_missing", OAuthModelCatalogRecoveryAction.CatalogAuthorization)]
+    [InlineData(ProviderKind.AntigravityOAuth, "codex_siwc_catalog_login_required", OAuthModelCatalogRecoveryAction.None)]
+    [InlineData(ProviderKind.CodexOAuth, "oauth_models_unreachable", OAuthModelCatalogRecoveryAction.None)]
+    [InlineData(ProviderKind.CodexOAuth, "http_500", OAuthModelCatalogRecoveryAction.None)]
+    [InlineData(ProviderKind.CodexOAuth, null, OAuthModelCatalogRecoveryAction.None)]
+    public void Catalog_recovery_maps_codes_to_actions(ProviderKind kind, string? code, OAuthModelCatalogRecoveryAction expected)
+        => Assert.Equal(expected, OAuthModelCatalogRecovery.ResolveAction(kind, code));
+
     private static StoredExposedModel RaceMapping(string id, int order, string? config = null, bool enabled = true)
         => new(id, id, id, "Race", null, config, enabled, order, "pool-" + id);
 

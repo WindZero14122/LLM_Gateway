@@ -88,11 +88,27 @@ public sealed class RacePoolMutationCoordinator
             var pool = snapshot.RacePools.FirstOrDefault(candidate => string.Equals(candidate.Id, poolId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidOperationException($"Race pool '{poolId}' was not found.");
             var exposed = GetRaceExposed(snapshot, pool.Id);
-            var knownModels = snapshot.ProviderModels.Select(static model => model.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var existing = pool.Members.Select(static member => member.ProviderModelId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var invalid = requested.FirstOrDefault(id => !knownModels.Contains(id) || existing.Contains(id));
-            if (invalid is not null)
-                throw new InvalidOperationException($"Provider model '{invalid}' is missing or already belongs to the race pool.");
+            // Re-check every request against the latest snapshot with the same rules the picker applies,
+            // so models disabled or moved between picking and saving are rejected instead of silently added.
+            var modelsById = snapshot.ProviderModels.ToDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
+            var providersById = snapshot.Providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+            foreach (var id in requested)
+            {
+                if (existing.Contains(id))
+                    throw new InvalidOperationException($"Provider model '{id}' already belongs to the race pool.");
+                if (!modelsById.TryGetValue(id, out var model))
+                    throw new InvalidOperationException($"Provider model '{id}' was not found.");
+                if (!providersById.TryGetValue(model.ProviderId, out var provider))
+                    throw new InvalidOperationException($"Provider '{model.ProviderId}' for model '{id}' no longer exists.");
+                if (!RacePoolUiRules.IsSelectableForRacePool(
+                        modelEnabled: model.Enabled,
+                        modelId: model.Id,
+                        excludedMemberModelIds: existing,
+                        providerEnabled: provider.Enabled,
+                        providerId: provider.Id))
+                    throw new InvalidOperationException($"Provider model '{id}' is disabled or its provider is unavailable.");
+            }
 
             var nextPriority = pool.Members.Count(member => member.Stage == stage) * 10;
             var additions = requested.Select((id, index) => new StoredRacePoolMember(

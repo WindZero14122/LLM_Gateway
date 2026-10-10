@@ -36,6 +36,8 @@
     <Compile Include="..\..\src\LLMGateway.App\RequestLogModelText.cs" Link="RequestLog\RequestLogModelText.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolDragRules.cs" Link="RacePools\RacePoolDragRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerCatalog.cs" Link="RacePools\RacePoolPickerCatalog.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerSelectionState.cs" Link="RacePools\RacePoolPickerSelectionState.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\OAuthModelCatalogRecovery.cs" Link="OAuth\OAuthModelCatalogRecovery.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolMutationCoordinator.cs" Link="RacePools\RacePoolMutationCoordinator.cs" />
   </ItemGroup>
 
