@@ -55,4 +55,18 @@ public static class RacePoolPickerCatalog
             .ThenBy(static candidate => candidate.Model.Id, StringComparer.OrdinalIgnoreCase)
             .ToArray();
     }
+
+    /// <summary>Shared search predicate so filtering stays consistent across picker redraws.</summary>
+    public static bool MatchesQuery(RacePoolPickerCandidate candidate, string query)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        if (string.IsNullOrWhiteSpace(query))
+            return true;
+
+        var model = candidate.Model;
+        return candidate.ProviderName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+            model.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+            model.UpstreamModelId.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+            (model.PublicModelId?.Contains(query, StringComparison.CurrentCultureIgnoreCase) ?? false);
+    }
 }

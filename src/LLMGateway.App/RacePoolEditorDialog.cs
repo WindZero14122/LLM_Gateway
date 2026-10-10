@@ -1,4 +1,4 @@
-﻿using LLMGateway.Core;
+using LLMGateway.Core;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Server;
 using Microsoft.UI.Xaml;
@@ -102,7 +102,7 @@ public sealed partial class MainPage
             }
             catch (Exception exception)
             {
-                SetValidationMessage("保存失败，内容仍保留在此窗口。" + Environment.NewLine + exception.Message);
+                SetValidationMessage("保存失败：" + exception.Message);
             }
             finally
             {
@@ -116,11 +116,32 @@ public sealed partial class MainPage
 
     private async Task<RacePoolPickerResult> RacePoolModelPickerDialogAsync(StoredGatewaySnapshot snapshot, string poolId)
     {
+        var picker = await RacePoolModelPickerDialogAsync(snapshot, poolId, new RacePoolPickerSelectionState());
+        return picker.Result;
+    }
+
+    /// <summary>
+    /// Shows the picker reusing <paramref name="selection"/> across dialog rebuilds so a provider
+    /// import round trip never silently drops models the user already checked.
+    /// </summary>
+    private async Task<(RacePoolPickerResult Result, IReadOnlyList<string> RemovedIds)> RacePoolModelPickerDialogAsync(
+        StoredGatewaySnapshot snapshot,
+        string poolId,
+        RacePoolPickerSelectionState selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
         var providerNames = snapshot.Providers.ToDictionary(static provider => provider.Id, static provider => provider.Name, StringComparer.OrdinalIgnoreCase);
         var candidates = RacePoolPickerCatalog.Build(snapshot, poolId);
-        var selectableCandidates = candidates.Where(static candidate => candidate.CanSelect).ToArray();
-        var selectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var removedIds = selection.Reconcile(candidates);
         var search = new TextBox { PlaceholderText = "搜索供应商、模型名称或 ID", MinWidth = 0 };
+        var notice = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.75,
+            Visibility = removedIds.Count == 0 ? Visibility.Collapsed : Visibility.Visible
+        };
+        if (removedIds.Count > 0)
+            notice.Text = $"有 {removedIds.Count} 个此前勾选的模型已不可添加，本次自动取消：{string.Join("、", removedIds)}";
         var results = new StackPanel { Spacing = 8 };
         var scrollViewer = new ScrollViewer
         {
@@ -131,6 +152,7 @@ public sealed partial class MainPage
         };
         var content = new StackPanel { Spacing = 10, MinWidth = 360 };
         content.Children.Add(search);
+        content.Children.Add(notice);
         content.Children.Add(scrollViewer);
 
         var importProviders = snapshot.Providers
@@ -154,7 +176,7 @@ public sealed partial class MainPage
             HorizontalAlignment = HorizontalAlignment.Stretch,
             IsEnabled = importProviders.Length > 0
         };
-        ToolTipService.SetToolTip(importButton, "先导入供应商目录中的模型，再回到本窗口选择。");
+        ToolTipService.SetToolTip(importButton, "先导入供应商目录中的模型，再回到本窗口选择；已勾选的模型会保留。");
         content.Children.Add(importProviderCombo);
         content.Children.Add(importButton);
 
@@ -170,23 +192,15 @@ public sealed partial class MainPage
         {
             if (dialog is null)
                 return;
-            dialog.PrimaryButtonText = $"添加所选 ({selectedIds.Count})";
-            dialog.IsPrimaryButtonEnabled = selectedIds.Count > 0;
+            dialog.PrimaryButtonText = $"添加所选 ({selection.SelectedIds.Count})";
+            dialog.IsPrimaryButtonEnabled = selection.SelectedIds.Count > 0;
         }
 
         void RenderResults()
         {
             results.Children.Clear();
             var query = search.Text.Trim();
-            var filtered = selectableCandidates.Where(candidate =>
-            {
-                var model = candidate.Model;
-                var providerName = candidate.ProviderName;
-                return query.Length == 0 || model.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
-                    model.UpstreamModelId.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
-                    (model.PublicModelId?.Contains(query, StringComparison.CurrentCultureIgnoreCase) ?? false) ||
-                    providerName.Contains(query, StringComparison.CurrentCultureIgnoreCase);
-            });
+            var filtered = candidates.Where(candidate => RacePoolPickerCatalog.MatchesQuery(candidate, query));
 
             foreach (var providerGroup in filtered.GroupBy(candidate => candidate.Model.ProviderId, StringComparer.OrdinalIgnoreCase))
             {
@@ -208,17 +222,20 @@ public sealed partial class MainPage
                     var checkBox = new CheckBox
                     {
                         Content = details,
-                        IsChecked = selectedIds.Contains(model.Id),
+                        IsChecked = candidate.CanSelect && selection.IsSelected(model.Id),
+                        IsEnabled = candidate.CanSelect,
                         HorizontalAlignment = HorizontalAlignment.Stretch
                     };
+                    // Register handlers after the initial IsChecked assignment so restoring a saved
+                    // selection cannot fire Checked/Unchecked and rewrite state during redraw.
                     checkBox.Checked += (_, _) =>
                     {
-                        selectedIds.Add(model.Id);
+                        selection.SetSelected(model.Id, true);
                         UpdateSelectionButton();
                     };
                     checkBox.Unchecked += (_, _) =>
                     {
-                        selectedIds.Remove(model.Id);
+                        selection.SetSelected(model.Id, false);
                         UpdateSelectionButton();
                     };
                     group.Children.Add(new Border
@@ -235,7 +252,7 @@ public sealed partial class MainPage
             }
 
             if (results.Children.Count == 0)
-                results.Children.Add(new TextBlock { Text = "没有匹配的可用模型。", Opacity = 0.75 });
+                results.Children.Add(new TextBlock { Text = "没有匹配的模型。可先在下方导入供应商模型。", Opacity = 0.75 });
         }
 
         search.TextChanged += (_, _) => RenderResults();
@@ -249,30 +266,32 @@ public sealed partial class MainPage
             IsPrimaryButtonEnabled = false,
             Content = content
         };
+        UpdateSelectionButton();
         RenderResults();
         var result = await dialog.ShowAsync();
         if (!string.IsNullOrWhiteSpace(requestedImportProviderId))
-            return new RacePoolPickerResult(null, requestedImportProviderId);
+            return (new RacePoolPickerResult(null, requestedImportProviderId), removedIds);
         return result == ContentDialogResult.Primary
-            ? new RacePoolPickerResult(selectableCandidates.Select(static candidate => candidate.Model).Where(model => selectedIds.Contains(model.Id)).ToArray(), null)
-            : new RacePoolPickerResult(null, null);
+            ? (new RacePoolPickerResult(selection.ResolveSelectedModels(candidates), null), removedIds)
+            : (new RacePoolPickerResult(null, null), removedIds);
     }
 
     private static NumberBox CreateTimeoutBox(int seconds) => new()
     {
         Value = seconds,
         Minimum = 1,
-        Maximum = RaceModelConfig.MaximumFirstOutputTimeoutSeconds,
-        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-        HorizontalAlignment = HorizontalAlignment.Stretch,
-        MinWidth = 0
+        Maximum = 86400,
+        SmallChange = 1,
+        LargeChange = 5,
+        StepFrequency = 1,
+        HorizontalAlignment = HorizontalAlignment.Stretch
     };
 
-    private static StackPanel BuildTimeoutPanel(string title, NumberBox competition, NumberBox fallback)
+    private static StackPanel BuildTimeoutPanel(string header, NumberBox competition, NumberBox fallback)
     {
         var panel = new StackPanel { Spacing = 6 };
-        panel.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold });
-        var grid = new Grid { ColumnSpacing = 8 };
+        panel.Children.Add(new TextBlock { Text = header, FontWeight = FontWeights.SemiBold });
+        var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var left = new StackPanel { Spacing = 3 };
@@ -287,77 +306,4 @@ public sealed partial class MainPage
         panel.Children.Add(grid);
         return panel;
     }
-
-    private static GatewayCatalog BuildInternalModelCatalog(StoredGatewaySnapshot snapshot)
-    {
-        var providers = snapshot.Providers.Where(provider => !IsRetiredSenseNovaBuiltIn(provider)).ToArray();
-        var providerIds = providers.Select(static provider => provider.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var providerModels = snapshot.ProviderModels.Where(model => providerIds.Contains(model.ProviderId)).ToArray();
-        var exposedModels = snapshot.ExposedModels
-            .Where(stored => string.Equals(stored.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase) ||
-                providerModels.Any(model => string.Equals(model.Id, stored.DirectProviderModelId, StringComparison.OrdinalIgnoreCase)))
-            .Select(stored =>
-        {
-            if (string.Equals(stored.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
-            {
-                var storedPool = GetPool(snapshot, stored.RacePoolId);
-                var members = (storedPool?.Members ?? [])
-                    .Select(static member => new RaceModelMember(member.ProviderModelId, member.Priority, member.IsEnabled,
-                        stage: member.Stage));
-                var config = new RaceModelConfig(members, storedPool?.AllowUnknownCapabilities ?? false,
-                    storedPool?.FallbackMode ?? RaceFallbackMode.Serial, storedPool?.EnableInternalReuse ?? false,
-                    storedPool?.CompetitionFirstOutputTimeoutSeconds ?? 30, storedPool?.FallbackFirstOutputTimeoutSeconds ?? 30);
-                return ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled);
-            }
-
-            var mappingId = string.IsNullOrWhiteSpace(stored.DirectProviderModelId) ? string.Empty : stored.DirectProviderModelId;
-            return ExposedModel.Direct(stored.PublicModelId, stored.DisplayName,
-                new DirectModelMapping(mappingId.Length == 0 ? "missing-provider-model-" + stored.Id : mappingId, stored.Enabled), stored.Enabled);
-        }).ToArray();
-        var catalog = new GatewayCatalog();
-        catalog.ReplaceAll(providers.Select(ToDomain), providerModels.Select(ToDomain), exposedModels);
-        return catalog;
-    }
-
-    private static bool IsVisionQualifiedInternalModel(ExposedModel exposed, StoredGatewaySnapshot snapshot)
-    {
-        var providerById = snapshot.Providers
-            .Where(provider => !IsRetiredSenseNovaBuiltIn(provider))
-            .ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
-        var modelById = snapshot.ProviderModels.ToDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
-
-        bool IsEnabledVisionModel(string modelId, bool allowUnknown)
-        {
-            if (!modelById.TryGetValue(modelId, out var storedModel) || !storedModel.Enabled ||
-                !providerById.TryGetValue(storedModel.ProviderId, out var provider) || !provider.Enabled)
-                return false;
-            var capabilities = GatewayConfigurationJson.DeserializeCapabilities(storedModel.CapabilitiesJson);
-            return capabilities.IsCompatibleWith(Capability.Vision, allowUnknown);
-        }
-
-        if (exposed.DirectMapping is { IsEnabled: true } mapping)
-            return IsEnabledVisionModel(mapping.ProviderModelId, allowUnknown: false);
-        if (exposed.RaceConfig is not { EnableInternalReuse: true } race)
-            return false;
-        return race.Members.Any(member => member.IsEnabled && IsEnabledVisionModel(member.ProviderModelId, race.AllowUnknownCapabilities));
-    }
-
-    private static bool IsAvailableInternalModel(ExposedModel exposed, StoredGatewaySnapshot snapshot)
-    {
-        var activeProviders = snapshot.Providers
-            .Where(provider => provider.Enabled && !IsRetiredSenseNovaBuiltIn(provider))
-            .Select(static provider => provider.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var activeModels = snapshot.ProviderModels
-            .Where(model => model.Enabled && activeProviders.Contains(model.ProviderId))
-            .Select(static model => model.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        if (exposed.DirectMapping is { IsEnabled: true } direct)
-            return activeModels.Contains(direct.ProviderModelId);
-        if (exposed.RaceConfig is not { EnableInternalReuse: true } race)
-            return false;
-        return race.Members.Any(member => member.IsEnabled && activeModels.Contains(member.ProviderModelId));
-    }
-
 }
