@@ -25,7 +25,92 @@ public sealed class RequestLogModelTextTests
         ]);
 
         Assert.Equal("friendly-model", RequestLogModelText.Resolve(Record("friendly-model"), snapshot));
-        Assert.Equal("auto-fast-model", RequestLogModelText.Resolve(Record("auto-fast-model"), snapshot));
+        Assert.Equal("无上游尝试", RequestLogModelText.Resolve(Record("auto-fast-model"), snapshot));
+    }
+
+    [Fact]
+    public void Race_request_lists_all_upstream_models_and_marks_the_winner()
+    {
+        var snapshot = Snapshot(exposed:
+        [
+            new StoredExposedModel("race", "Review", "Review Pool", "Race", null, "{}", true, 0)
+        ]);
+        var record = new UsageRecord(
+            "request",
+            DateTimeOffset.UtcNow,
+            "Review",
+            false,
+            200,
+            10,
+            [
+                new UsageAttempt("provider-a", "model-a", "upstream-a", 200, false, true, UsageTokens.Unknown, null, 10, PoolStage: "Competition"),
+                new UsageAttempt("provider-b", "model-b", "upstream-b", 200, true, false, UsageTokens.Unknown, null, 10, PoolStage: "Competition"),
+                new UsageAttempt("provider-c", "model-c", "upstream-c", 503, false, false, UsageTokens.Unknown, null, 10, PoolStage: "Fallback")
+            ]);
+
+        Assert.Equal("upstream-a · upstream-b（胜出） · upstream-c", RequestLogModelText.Resolve(record, snapshot));
+    }
+
+    [Fact]
+    public void Race_tooltip_includes_provider_stage_status_and_retry_round()
+    {
+        var snapshot = Snapshot(
+            exposed:
+            [
+                new StoredExposedModel("race", "Review", "Review Pool", "Race", null, "{}", true, 0)
+            ],
+            providers:
+            [
+                new StoredProvider("provider-a", "Provider A", "https://a.example", string.Empty, true, 0),
+                new StoredProvider("provider-b", "Provider B", "https://b.example", string.Empty, true, 1)
+            ]);
+        var record = new UsageRecord(
+            "request",
+            DateTimeOffset.UtcNow,
+            "Review",
+            false,
+            200,
+            10,
+            [
+                new UsageAttempt("provider-a", "model-a", "upstream-a", 502, false, false, UsageTokens.Unknown, null, 10, PoolStage: "Competition"),
+                new UsageAttempt("provider-a", "model-a", "upstream-a", 200, true, false, UsageTokens.Unknown, null, 10, PoolStage: "Competition"),
+                new UsageAttempt("provider-b", "model-b", "upstream-b", 200, false, true, UsageTokens.Unknown, null, 10, PoolStage: "Fallback")
+            ]);
+
+        var tooltip = RequestLogModelText.ResolveRaceTooltip(record, snapshot);
+        Assert.Contains("Provider A · upstream-a · 竞争 · 502", tooltip, StringComparison.Ordinal);
+        Assert.Contains("Provider A · upstream-a · 竞争 · 胜出 第2轮", tooltip, StringComparison.Ordinal);
+        Assert.Contains("Provider B · upstream-b · 保底 · 已取消", tooltip, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Race_request_without_attempts_does_not_fall_back_to_nonexistent_pool_id()
+    {
+        var snapshot = Snapshot(exposed:
+        [
+            new StoredExposedModel("race", "Review", "Review Pool", "Race", null, "{}", true, 0)
+        ]);
+
+        Assert.Equal("无上游尝试", RequestLogModelText.Resolve(Record("Review"), snapshot));
+    }
+
+    [Fact]
+    public void Race_identity_is_recognized_through_exposed_alias()
+    {
+        var snapshot = Snapshot(exposed:
+        [
+            new StoredExposedModel("race", "Review", "Review Pool", "Race", null, "{}", true, 0)
+        ]);
+        var record = new UsageRecord(
+            "request",
+            DateTimeOffset.UtcNow,
+            CodexModelIdAlias.ToSlug("Review"),
+            false,
+            200,
+            10,
+            [new UsageAttempt("provider", "model", "upstream", 200, true, false, UsageTokens.Unknown, null, 10, PoolStage: "Competition")]);
+
+        Assert.Equal("upstream（胜出）", RequestLogModelText.Resolve(record, snapshot));
     }
 
     [Fact]
@@ -85,9 +170,10 @@ public sealed class RequestLogModelTextTests
     private static StoredGatewaySnapshot Snapshot(
         IReadOnlyList<StoredExposedModel>? exposed = null,
         string providerName = "商汤日日新",
-        string displayName = "Max")
+        string displayName = "Max",
+        IReadOnlyList<StoredProvider>? providers = null)
         => new(
-            [new StoredProvider("provider", providerName, "https://example.test", string.Empty, true, 0)],
+            providers ?? [new StoredProvider("provider", providerName, "https://example.test", string.Empty, true, 0)],
             [new StoredProviderModel("model", "provider", "upstream", displayName, "{}", true, 0)],
             exposed ?? [],
             [],

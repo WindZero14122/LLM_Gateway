@@ -87,6 +87,26 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Race_attempt_identifiers_round_trip_without_field_aliasing()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(CreateRecord("request-race", DateTimeOffset.UtcNow, "Review",
+            attempts:
+            [
+                new UsageAttempt("provider", "catalog-model", "actual-upstream", 200, true, false,
+                    Tokens(10, 5), 100, 800, PoolStage: "Competition")
+            ]));
+
+        var recent = await new SqliteUsageLedger(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot)).GetRecentAsync();
+        var attempt = Assert.Single(Assert.Single(recent).Attempts);
+
+        Assert.Equal("Review", Assert.Single(recent).PublicModelId);
+        Assert.Equal("catalog-model", attempt.ProviderModelId);
+        Assert.Equal("actual-upstream", attempt.UpstreamModelId);
+        Assert.Equal("Competition", attempt.PoolStage);
+    }
+
+    [Fact]
     public async Task Re_recording_same_request_id_is_idempotent()
     {
         var ledger = await CreateLedgerAsync(_temporaryRoot);

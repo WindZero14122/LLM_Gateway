@@ -1,10 +1,18 @@
 ﻿# LLM Gateway 开发交接文档
 
-更新时间：2026-10-10
+更新时间：2026-10-11
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.53.7**（版本源：Directory.Build.props）
+当前源码版本：**v0.53.8**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.53.7 选择模型弹窗矮窗口自适应）
+## 当前交付状态（v0.53.8 竞争池日志显示实际上游模型）
+
+- 竞争池请求日志不再显示下游映射 ID（例如 `Review`），改为列出本次实际参与竞争/保底的上游模型 ID，并在赢家后标注“胜出”；尝试去重、按首次出现顺序显示，全部失败时不虚构赢家。
+- `RequestLogModelText` 从持久化的 `UsageAttempt` 生成标题和悬浮明细；优先使用 `PoolStage`，兼容 `Kind = Race` 与编码/稳定别名。没有 attempt 时显示“无上游尝试”，不从当前池配置补未启动模型。悬浮明细包含供应商、上游模型、竞争/保底阶段、状态码、取消状态与重试轮次。
+- `MainPage.xaml` 两处日志模板将模型标题改为受约束的可换行区域；普通直连请求显示规则不变，`PublicModelId` 仍用于审计与统计。无数据库迁移、无协议或记账字段变化。
+- 验证：定向 25/25，全量 1260/1260，App Release 编译 0 错误（仅既有 MainPage WMC1506 XAML 警告）；版本门禁 0.53.8 / 0.53.8.0 通过。
+- 待完成：安装 0.53.8 后在真实 WinUI 窗口验收竞争池日志长模型列表的换行、悬浮提示、窄窗口和 100%/150%/200% DPI；未运行或安装安装器产物。
+
+## 上一版交付状态（v0.53.7 选择模型弹窗矮窗口自适应）
 
 - RacePoolModelPickerDialogAsync 内容区由纵向 StackPanel + 列表固定 MaxHeight = 520 改为四行 Grid（搜索 Auto、提示 Auto、列表星号行 MinHeight = 96、导入行 Auto），导入下拉框与按钮合并到同一自动高度行；新增 UpdateContentHeightBudget 按 XamlRoot.Size.Height 扣除约 220 DIP 弹窗装饰预算设置 content.MaxHeight（下限 240 DIP），并在 ShowAsync 前后订阅/退订 XamlRoot.Changed，使主窗口在弹窗打开期间改高度时布局实时重算。
 - 未改动候选过滤、勾选状态保留、OpenAI OAuth 添加与导入往返流程；无数据库迁移、无协议改动。

@@ -9011,6 +9011,10 @@ public string TimeText => record.StartedAt.ToLocalTime().ToString("HH:mm:ss");
     };
     public string ModelText => RequestLogModelText.Resolve(record, snapshot);
 
+    public string ModelToolTip => RequestLogModelText.HasRaceDetails(record, snapshot)
+        ? RequestLogModelText.ResolveRaceTooltip(record, snapshot)
+        : string.Empty;
+
     /// <summary>完整请求明细，供请求日志页使用。</summary>
     public string UsageText => string.Join(" · ", BuildDetailParts());
 

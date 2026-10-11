@@ -7,9 +7,91 @@ namespace LLMGateway.App;
 /// <summary>Resolves historical Codex routing aliases to names suitable for request logs.</summary>
 public static class RequestLogModelText
 {
+    public static bool IsRaceRequest(UsageRecord record, StoredGatewaySnapshot? snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+
+        if (record.Attempts.Any(static attempt => !string.IsNullOrWhiteSpace(attempt.PoolStage)))
+        {
+            return true;
+        }
+
+        return snapshot is not null && FindExposedModel(record.PublicModelId, snapshot) is { Kind: "Race" };
+    }
+
+    public static bool HasRaceDetails(UsageRecord record, StoredGatewaySnapshot? snapshot)
+        => IsRaceRequest(record, snapshot) && record.Attempts.Count > 0;
+
+    /// <summary>Builds the compact title for a race request from its persisted attempts.</summary>
+    public static string ResolveRaceTitle(UsageRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+
+        var attempts = record.Attempts
+            .Where(static attempt => !string.IsNullOrWhiteSpace(attempt.UpstreamModelId))
+            .ToArray();
+        if (attempts.Length == 0)
+        {
+            return "无上游尝试";
+        }
+
+        var winnerId = attempts.FirstOrDefault(static attempt => attempt.IsWinner)?.UpstreamModelId;
+        var orderedIds = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var attempt in attempts)
+        {
+            if (seen.Add(attempt.UpstreamModelId))
+            {
+                orderedIds.Add(attempt.UpstreamModelId);
+            }
+        }
+
+        return string.Join(" · ", orderedIds.Select(id =>
+            string.Equals(id, winnerId, StringComparison.OrdinalIgnoreCase) ? $"{id}（胜出）" : id));
+    }
+
+    /// <summary>Builds detailed model and attempt text for a race request tooltip.</summary>
+    public static string ResolveRaceTooltip(UsageRecord record, StoredGatewaySnapshot? snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+
+        var lines = new List<string>();
+        if (record.Attempts.Count == 0)
+        {
+            lines.Add("无上游尝试");
+        }
+        else
+        {
+            for (var index = 0; index < record.Attempts.Count; index++)
+            {
+                var attempt = record.Attempts[index];
+                var previousAttempts = record.Attempts
+                    .Take(index)
+                    .Count(previous => SameAttemptIdentity(previous, attempt));
+                var providerName = snapshot?.Providers.FirstOrDefault(provider =>
+                    string.Equals(provider.Id, attempt.ProviderId, StringComparison.OrdinalIgnoreCase))?.Name;
+                var stageText = string.Equals(attempt.PoolStage, nameof(RaceMemberStage.Competition), StringComparison.OrdinalIgnoreCase)
+                    ? "竞争"
+                    : string.Equals(attempt.PoolStage, nameof(RaceMemberStage.Fallback), StringComparison.OrdinalIgnoreCase)
+                        ? "保底"
+                        : "上游";
+                var status = attempt.WasCancelled ? "已取消" : attempt.IsWinner ? "胜出" : $"{attempt.StatusCode}";
+                var retryText = previousAttempts > 0 ? $" 第{previousAttempts + 1}轮" : string.Empty;
+                lines.Add($"{providerName ?? "未知供应商"} · {attempt.UpstreamModelId} · {stageText} · {status}{retryText}");
+            }
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
     public static string Resolve(UsageRecord record, StoredGatewaySnapshot? snapshot)
     {
         ArgumentNullException.ThrowIfNull(record);
+
+        if (IsRaceRequest(record, snapshot))
+        {
+            return ResolveRaceTitle(record);
+        }
 
         var requestedId = record.PublicModelId;
         if (snapshot is null)
@@ -17,7 +99,7 @@ public static class RequestLogModelText
             return requestedId;
         }
 
-        // An exact exposed ID is meaningful as configured, including race pool IDs.
+        // An exact exposed ID is meaningful as configured for direct models.
         var exposed = snapshot.ExposedModels.FirstOrDefault(model =>
             string.Equals(model.PublicModelId, requestedId, StringComparison.OrdinalIgnoreCase));
         if (exposed is not null)
@@ -77,6 +159,46 @@ public static class RequestLogModelText
         }
 
         return requestedId;
+    }
+
+    private static bool SameAttemptIdentity(UsageAttempt left, UsageAttempt right)
+        => string.Equals(left.ProviderId, right.ProviderId, StringComparison.OrdinalIgnoreCase)
+           && string.Equals(left.UpstreamModelId, right.UpstreamModelId, StringComparison.OrdinalIgnoreCase)
+           && string.Equals(left.PoolStage, right.PoolStage, StringComparison.OrdinalIgnoreCase);
+
+    private static StoredExposedModel? FindExposedModel(string requestedId, StoredGatewaySnapshot snapshot)
+    {
+        var exposed = snapshot.ExposedModels.FirstOrDefault(model =>
+            string.Equals(model.PublicModelId, requestedId, StringComparison.OrdinalIgnoreCase));
+        if (exposed is not null)
+        {
+            return exposed;
+        }
+
+        if (CodexModelIdAlias.TryExtractStableId(requestedId, out var stableId))
+        {
+            exposed = snapshot.ExposedModels.FirstOrDefault(model =>
+                string.Equals(model.Id, stableId, StringComparison.OrdinalIgnoreCase));
+            if (exposed is not null)
+            {
+                return exposed;
+            }
+        }
+
+        exposed = snapshot.ExposedModels.FirstOrDefault(model =>
+            string.Equals(CodexModelIdAlias.ToSlug(model.PublicModelId), requestedId, StringComparison.Ordinal));
+        if (exposed is not null)
+        {
+            return exposed;
+        }
+
+        if (CodexModelIdAlias.TryDecode(requestedId, out var decodedId))
+        {
+            exposed = snapshot.ExposedModels.FirstOrDefault(model =>
+                string.Equals(model.PublicModelId, decodedId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return exposed;
     }
 
     private static string? FindImplicitProviderModelId(string requestId, StoredGatewaySnapshot snapshot)

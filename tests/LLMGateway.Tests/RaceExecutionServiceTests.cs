@@ -80,8 +80,10 @@ public sealed class RaceExecutionServiceTests
             var winner = Assert.Single(record.Attempts, static attempt => attempt.IsWinner);
             Assert.Equal("fast", winner.ProviderId);
             Assert.Equal("fast-model", winner.ProviderModelId);
+            Assert.Equal("fast-upstream", winner.UpstreamModelId);
             var loser = Assert.Single(record.Attempts, static attempt => !attempt.IsWinner);
             Assert.Equal("slow", loser.ProviderId);
+            Assert.Equal("slow-upstream", loser.UpstreamModelId);
             Assert.True(loser.WasCancelled);
         }
         finally
