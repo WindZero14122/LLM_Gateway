@@ -1,5 +1,10 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.53.7 实现记录（2026-10-10）
+
+- 修复“选择模型”弹窗在软件窗口高度较矮时底部内容不可达的问题：`RacePoolModelPickerDialogAsync` 的内容区从纵向 `StackPanel` + 列表固定 `MaxHeight = 520` 改为四行 `Grid`（搜索、提示、列表星号行含 `MinHeight = 96`、导入行），导入下拉框与按钮合并进同一自动高度行；新增 `UpdateContentHeightBudget`，按 `XamlRoot.Size.Height` 扣除约 220 DIP 弹窗装饰预算得到内容区上限（下限 240 DIP），并订阅/退订 `XamlRoot.Changed` 使弹窗打开期间调整窗口高度实时生效。
+- 只改选择器布局与尺寸监听，不改候选过滤、勾选状态、OpenAI OAuth 添加与导入往返流程；无数据库迁移。定向竞争池 62/62 通过。真实 WinUI 桌面短窗口验收待安装后进行。
+
 ## v0.53.6 实现记录（2026-10-10）
 
 - 修复竞争池模型不能添加 OpenAI OAuth（CodexOAuth）供应商模型的问题。根因不是准入规则（`RacePoolUiRules.IsSelectableForRacePool` 一直允许 CodexOAuth），而是流程缺口：

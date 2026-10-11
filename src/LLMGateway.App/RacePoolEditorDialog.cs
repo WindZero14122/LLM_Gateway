@@ -145,12 +145,21 @@ public sealed partial class MainPage
         var results = new StackPanel { Spacing = 8 };
         var scrollViewer = new ScrollViewer
         {
-            MaxHeight = 520,
             VerticalScrollMode = ScrollMode.Auto,
             HorizontalScrollMode = ScrollMode.Disabled,
             Content = results
         };
-        var content = new StackPanel { Spacing = 10, MinWidth = 360 };
+        // A bounded Grid lets the model list take whatever height the dialog has left after
+        // the search box, notice, and import row, so a short app window shrinks the list
+        // instead of pushing its bottom rows out of view.
+        var content = new Grid { RowSpacing = 10, MinWidth = 360 };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 96 });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(search, 0);
+        Grid.SetRow(notice, 1);
+        Grid.SetRow(scrollViewer, 2);
         content.Children.Add(search);
         content.Children.Add(notice);
         content.Children.Add(scrollViewer);
@@ -177,8 +186,16 @@ public sealed partial class MainPage
             IsEnabled = importProviders.Length > 0
         };
         ToolTipService.SetToolTip(importButton, "先导入供应商目录中的模型，再回到本窗口选择；已勾选的模型会保留。");
-        content.Children.Add(importProviderCombo);
-        content.Children.Add(importButton);
+        // The import controls share one auto-sized row so they stay reachable below the list.
+        var importRow = new Grid { ColumnSpacing = 8 };
+        importRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        importRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(importProviderCombo, 0);
+        Grid.SetColumn(importButton, 1);
+        importRow.Children.Add(importProviderCombo);
+        importRow.Children.Add(importButton);
+        Grid.SetRow(importRow, 3);
+        content.Children.Add(importRow);
 
         ContentDialog? dialog = null;
         string? requestedImportProviderId = null;
@@ -255,6 +272,21 @@ public sealed partial class MainPage
                 results.Children.Add(new TextBlock { Text = "没有匹配的模型。可先在下方导入供应商模型。", Opacity = 0.75 });
         }
 
+        void UpdateContentHeightBudget()
+        {
+            if (XamlRoot is null)
+                return;
+            // Reserve room for the dialog title, action buttons, padding, and outer margin so
+            // the measured content never exceeds what the host window can show.
+            const double chromeBudget = 220d;
+            const double minimumContentHeight = 240d;
+            content.MaxHeight = Math.Max(minimumContentHeight, XamlRoot.Size.Height - chromeBudget);
+        }
+
+        Windows.Foundation.TypedEventHandler<XamlRoot, XamlRootChangedEventArgs> resizeHandler = (_, _) => UpdateContentHeightBudget();
+        UpdateContentHeightBudget();
+        XamlRoot.Changed += resizeHandler;
+
         search.TextChanged += (_, _) => RenderResults();
         dialog = new ContentDialog
         {
@@ -269,6 +301,7 @@ public sealed partial class MainPage
         UpdateSelectionButton();
         RenderResults();
         var result = await dialog.ShowAsync();
+        XamlRoot.Changed -= resizeHandler;
         if (!string.IsNullOrWhiteSpace(requestedImportProviderId))
             return (new RacePoolPickerResult(null, requestedImportProviderId), removedIds);
         return result == ContentDialogResult.Primary

@@ -2,9 +2,16 @@
 
 更新时间：2026-10-10
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.53.6**（版本源：Directory.Build.props）
+当前源码版本：**v0.53.7**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.53.6 竞争池 OpenAI OAuth 模型添加流程修复）
+## 当前交付状态（v0.53.7 选择模型弹窗矮窗口自适应）
+
+- RacePoolModelPickerDialogAsync 内容区由纵向 StackPanel + 列表固定 MaxHeight = 520 改为四行 Grid（搜索 Auto、提示 Auto、列表星号行 MinHeight = 96、导入行 Auto），导入下拉框与按钮合并到同一自动高度行；新增 UpdateContentHeightBudget 按 XamlRoot.Size.Height 扣除约 220 DIP 弹窗装饰预算设置 content.MaxHeight（下限 240 DIP），并在 ShowAsync 前后订阅/退订 XamlRoot.Changed，使主窗口在弹窗打开期间改高度时布局实时重算。
+- 未改动候选过滤、勾选状态保留、OpenAI OAuth 添加与导入往返流程；无数据库迁移、无协议改动。
+- 验证：定向竞争池 62/62；全量测试 1255/1255；Release 全解编译 0 错误（仅保留既有 MainPage WMC1506 XAML 警告）。安装器产物 artifacts/LLMGateway-Setup-0.53.7.exe，版本门禁 0.53.7 / 0.53.7.0 通过。
+- 待完成：真实 WinUI 桌面验收——正常、矮、最大化窗口、弹窗打开期间缩放窗口、100%/150%/200% DPI 下最后一个模型可勾选、导入控件与“添加所选 / 取消”始终可达、调整窗口不丢勾选。
+
+## 上一版交付状态（v0.53.6 竞争池 OpenAI OAuth 模型添加流程修复）
 
 - 修复“竞争池模型不能添加 OpenAI OAuth 供应商的模型”。准入规则本身一直允许 CodexOAuth（既有单测覆盖），根因是四个流程缺口，本版全部闭合：
   - **候选可见性**：RacePoolModelPickerDialogAsync 不再只渲染 CanSelect 项；启用供应商下已导入模型全部展示，停用/已在池项禁用勾选并显示“模型已停用 / 已在此竞争池”原因；搜索统一走 RacePoolPickerCatalog.MatchesQuery。
