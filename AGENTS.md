@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.53.9 实现记录（2026-10-12）
+
+- 侧边栏灵感窗口：进入合并选择状态后右上角按钮由项目菜单图标切换为关闭图标（提示/无障碍名称“取消选择状态”），点击调用页面 `CancelMergeSelection()` 清空勾选并退出选择模式；退出后恢复项目菜单。
+- `InspirationPage` 新增 `MergeSelectionStateChanged` 事件、只读 `IsMergeSelectionActive` 与公共 `CancelMergeSelection()`；通知统一挂在 `UpdateMergeSelectionBindings()`，覆盖进入/取消选择、勾选变化、列表刷新与工作区切换。合并结果页仍为二级页返回箭头，返回列表后若仍在选择模式自动恢复取消按钮；生成中忽略取消。
+- `InspirationWindow` 按“二级页返回 > 取消选择 > 项目菜单”三态更新图标/Tooltip/AutomationProperties；选择模式下悬停不打开菜单，异步刷新完成后复核层级与选择状态防迟到回调弹出。
+- 仅 UI 状态联动，不改合并提示词、数据持久化与导航契约；无数据库迁移。Release 全解编译 0 错误（仅既有 WMC1506/CS8602 警告）；全量测试 1260/1260（沙箱内唯一失败为 OAuth 回环 HttpListener 权限项，沙箱外复跑 4/4 通过）；版本门禁 0.53.9 / 0.53.9.0。真实 WinUI 桌面验收待安装后进行。
+
 ## v0.53.8 实现记录（2026-10-11）
 
 - 竞争池请求日志与首页最近请求不再显示 `Review` 等下游映射 ID，改为从 `UsageAttempt` 读取本次实际参与的上游模型 ID，按首次出现顺序去重列出，并在赢家后标注“胜出”；全部失败或取消时不伪造赢家。

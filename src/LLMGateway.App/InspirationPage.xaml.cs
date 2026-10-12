@@ -65,6 +65,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private bool _loadingReviewModels;
     private bool _showArchived;
     private bool _mergeSelectionMode;
+    private bool _notifyingMergeSelectionState;
     private bool _mergeGenerationInFlight;
     private bool _reviewReady;
     private string? _editingId;
@@ -79,6 +80,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     public event Action<bool>? AlwaysOnTopChanged;
     public event Action<SidebarPageLevel>? PageLevelChanged;
+    public event Action<bool>? MergeSelectionStateChanged;
 
     public void SetAlwaysOnTop(bool value) => PinSwitch.IsOn = value;
 
@@ -88,6 +90,9 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         MergeView.Visibility == Visibility.Visible
             ? SidebarPageLevel.Secondary
             : SidebarPageLevel.Primary;
+    /// <summary>Whether the inspiration list is currently in merge-selection mode.</summary>
+    public bool IsMergeSelectionActive => _mergeSelectionMode;
+
 
     public string CurrentProjectScopeId => _currentWorkspaceId;
 
@@ -128,6 +133,34 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         AttachmentGestureController.CancelPendingForPage();
         PageLevelChanged?.Invoke(PageLevel);
     }
+
+    /// <summary>Public entry used by the window header to leave merge-selection mode.</summary>
+    public void CancelMergeSelection()
+    {
+        if (_mergeGenerationInFlight) return;
+        if (MergeView.Visibility == Visibility.Visible)
+        {
+            MergeView.Visibility = Visibility.Collapsed;
+            MainView.Visibility = Visibility.Visible;
+            NotifyPageLevelChanged();
+        }
+        CancelMergeSelectionMode();
+    }
+
+    private void NotifyMergeSelectionStateChanged()
+    {
+        if (_notifyingMergeSelectionState) return;
+        _notifyingMergeSelectionState = true;
+        try
+        {
+            MergeSelectionStateChanged?.Invoke(_mergeSelectionMode);
+        }
+        finally
+        {
+            _notifyingMergeSelectionState = false;
+        }
+    }
+
 
     public InspirationPage()
     {
@@ -2104,6 +2137,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     {
         foreach (var card in _cards)
             card.SetMergeSelectionState(_mergeSelectionMode, _mergeSelectedItemIds.Contains(card.Item.Id));
+
+        NotifyMergeSelectionStateChanged();
 
         if (MergeButton is null) return;
         MergeButton.Content = !_mergeSelectionMode
