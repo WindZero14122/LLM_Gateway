@@ -5,6 +5,7 @@ using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
+using LLMGateway.Server;
 
 namespace LLMGateway.Server.OAuth;
 
@@ -58,6 +59,7 @@ public sealed class CodexChatCompletionsAdapter(
             useFastMode,
             allowTransportRetry,
             executionCapture: null,
+            sessionId: CodexSessionIdentity.Extract(context, rawJson),
             cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)

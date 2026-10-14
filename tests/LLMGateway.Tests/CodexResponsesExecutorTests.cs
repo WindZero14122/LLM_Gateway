@@ -27,9 +27,11 @@ public sealed class CodexResponsesExecutorTests
     public async Task Unauthorized_response_forces_one_refresh_and_retries()
     {
         var calls = 0;
-        var handler = new Handler(_ =>
+        var sessionIds = new List<string>();
+        var handler = new Handler(request =>
         {
             calls++;
+            sessionIds.Add(request.Headers.GetValues("session_id").Single());
             return new HttpResponseMessage(calls == 1 ? HttpStatusCode.Unauthorized : HttpStatusCode.OK)
             {
                 Content = new StringContent("{}")
@@ -44,6 +46,8 @@ public sealed class CodexResponsesExecutorTests
             new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{\"model\":\"m\"}", false);
 
         Assert.Equal(2, calls);
+        Assert.Equal(2, sessionIds.Count);
+        Assert.Equal(sessionIds[0], sessionIds[1]);
         Assert.Equal(2, tokens.AcquireCount);
         Assert.Equal(1, tokens.InvalidateCount);
     }

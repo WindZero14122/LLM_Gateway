@@ -123,6 +123,73 @@ public sealed class CodexPortableContextEndpointTests
         }
     }
 
+    [Fact]
+    public async Task Full_history_first_party_turns_preserve_native_input_and_still_capture_cross_model_history()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-native-prefix-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Native prefix test", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            var executor = new RecordingCodexExecutor(
+                """{"id":"resp-prefix-1","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first answer"}]}]}""",
+                """{"id":"resp-prefix-2","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second answer"}]}]}""");
+            var ledger = new InMemoryUsageLedger();
+            var request = JsonNode.Parse("""
+                {"instructions":"stable instructions","prompt_cache_key":"stable-thread","input":[
+                  {"type":"message","role":"user","content":[{"type":"input_text","text":"original question"}]},
+                  {"type":"reasoning","id":"r1","encrypted_content":"first-party-only"},
+                  {"type":"message","role":"assistant","content":[{"type":"output_text","text":"earlier answer"}]},
+                  {"type":"additional_tools","tools":[{"type":"custom","name":"exec"}]},
+                  {"type":"message","role":"user","content":[{"type":"input_text","text":"next question"}]}]}
+                """)!.AsObject();
+            var first = await SendAsync(request.ToJsonString(), modelId, services, runtime, catalog, ledger, executor);
+            Assert.Equal(StatusCodes.Status200OK, first.StatusCode);
+            request["input"]!.AsArray().Add(new JsonObject
+            {
+                ["type"] = "message", ["role"] = "user", ["content"] = "one more question"
+            });
+            var second = await SendAsync(request.ToJsonString(), modelId, services, runtime, catalog, ledger, executor);
+            Assert.Equal(StatusCodes.Status200OK, second.StatusCode);
+            Assert.Equal(2, executor.Requests.Count);
+            foreach (var upstream in executor.Requests)
+            {
+                using var parsed = JsonDocument.Parse(upstream);
+                Assert.Equal("stable instructions", parsed.RootElement.GetProperty("instructions").GetString());
+                Assert.Equal("stable-thread", parsed.RootElement.GetProperty("prompt_cache_key").GetString());
+                Assert.Equal("first-party-only", parsed.RootElement.GetProperty("input")[1].GetProperty("encrypted_content").GetString());
+                Assert.Equal("additional_tools", parsed.RootElement.GetProperty("input")[3].GetProperty("type").GetString());
+            }
+            var switched = services.GetRequiredService<ResponsesReplayStores>().Portable.PreparePortableRequest(
+                """{"previous_response_id":"resp-prefix-2","input":"third-party continuation"}""",
+                "vendor/model", "Bearer sk-portable-test", false);
+            Assert.Contains("original question", switched.UpstreamRequestJson);
+            Assert.Contains("second answer", switched.UpstreamRequestJson);
+            Assert.DoesNotContain("first-party-only", switched.UpstreamRequestJson);
+            Assert.DoesNotContain("additional_tools", switched.UpstreamRequestJson);
+            Assert.DoesNotContain("stable instructions", switched.UpstreamRequestJson);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
     private static async Task<(int StatusCode, string Body)> SendAsync(
         string requestBody,
         string modelId,

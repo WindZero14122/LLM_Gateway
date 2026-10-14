@@ -174,6 +174,11 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
         var preparedJson = CodexFastModeRequest.Apply(rawJson, useFastMode);
         var normalizedJson = CodexResponsesRequestNormalizer.Normalize(preparedJson);
+        // Keep one isolated session identity for this logical request across
+        // token refreshes and bounded transport retries.
+        var effectiveSessionId = string.IsNullOrWhiteSpace(sessionId)
+            ? Guid.NewGuid().ToString("D")
+            : sessionId.Trim();
 
         var sendBudget = new CodexSendBudget(MaxSendAttempts);
         var lease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
@@ -201,7 +206,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                     streaming,
                     cancellationToken,
                     lease.ChatGptAccountId,
-                    sessionId).ConfigureAwait(false);
+                    effectiveSessionId).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {

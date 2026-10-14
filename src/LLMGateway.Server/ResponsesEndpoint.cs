@@ -775,44 +775,7 @@ public static class ResponsesEndpoint
                 pricing.Currency);
 
     private static string? ExtractDownstreamSessionId(HttpContext context, string rawJson)
-    {
-        foreach (var headerName in new[] { "session_id", "sessionId", "x-session-id", "x-conversation-id" })
-        {
-            if (context.Request.Headers.TryGetValue(headerName, out var values) && values.Count > 0 && !string.IsNullOrWhiteSpace(values[0]))
-            {
-                return values[0]!.Trim();
-            }
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(rawJson);
-            var root = document.RootElement;
-            foreach (var prop in new[] { "session_id", "sessionId", "conversation_id", "conversationId" })
-            {
-                if (root.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
-                {
-                    return value.GetString()!.Trim();
-                }
-            }
-
-            if (root.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var prop in new[] { "session_id", "sessionId", "conversation_id", "conversationId" })
-                {
-                    if (metadata.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
-                    {
-                        return value.GetString()!.Trim();
-                    }
-                }
-            }
-        }
-        catch (JsonException)
-        {
-        }
-
-        return null;
-    }
+        => CodexSessionIdentity.Extract(context, rawJson);
 
     private static async Task ForwardCodexAsync(
         HttpContext context,
@@ -1075,18 +1038,24 @@ public static class ResponsesEndpoint
         var input = GetInt64(usage, "input_tokens");
         var output = GetInt64(usage, "output_tokens");
         var total = GetInt64(usage, "total_tokens");
+        long? reasoning = null;
         long? cached = null;
         if (usage.TryGetProperty("input_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object)
         {
             cached = GetInt64(details, "cached_tokens");
         }
 
-        if (input is null && output is null && total is null && cached is null)
+        if (usage.TryGetProperty("output_tokens_details", out var outputDetails) && outputDetails.ValueKind == JsonValueKind.Object)
+        {
+            reasoning = GetInt64(outputDetails, "reasoning_tokens");
+        }
+
+        if (input is null && output is null && total is null && cached is null && reasoning is null)
         {
             return null;
         }
 
-        return new UsageTokens(input, cached, null, output, null, total);
+        return new UsageTokens(input, cached, null, output, reasoning, total);
     }
 
     private static bool ShouldForwardHeader(HttpResponseMessage response, string headerName)

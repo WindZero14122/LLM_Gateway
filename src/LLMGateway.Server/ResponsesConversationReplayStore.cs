@@ -164,18 +164,28 @@ public sealed class ResponsesConversationReplayStore
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
 
-        var normalizedJson = ResponsesInputPortability.NormalizeRequest(
-            rawJson,
-            preserveNativeCompaction: false,
-            stripNativeReasoning: true);
         using var rawDocument = ParseRequest(rawJson);
         var rawRoot = rawDocument.RootElement;
-        using var document = ParseRequest(normalizedJson);
-        var root = document.RootElement;
         var partitionKey = CreatePartitionKey(conversationPartition);
-        var history = ReadString(root, "previous_response_id") is { Length: > 0 } previousId
+        var history = ReadString(rawRoot, "previous_response_id") is { Length: > 0 } previousId
             ? ReadHistory(previousId, partitionKey)
             : [];
+        // HTTP Codex turns also send complete input arrays without a response ID.
+        // Preparing a portable snapshot must not rewrite those native requests:
+        // instructions, reasoning and append-only tool loading are cached context.
+        var preserveNative = preserveNativeIfSameRoute && includeNativeToolReasoning &&
+            (history.Count == 0 || string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal));
+        if (preserveNative)
+        {
+            preserveNative = CanPreserveNativeInput(rawRoot, routeKey, partitionKey);
+        }
+
+        var normalizedJson = ResponsesInputPortability.NormalizeRequest(
+            rawJson,
+            preserveNativeCompaction: preserveNative,
+            stripNativeReasoning: true);
+        using var document = ParseRequest(normalizedJson);
+        var root = document.RootElement;
         var expandedInput = new JsonArray();
         foreach (var entry in history)
         {
@@ -189,7 +199,7 @@ public sealed class ResponsesConversationReplayStore
         AppendConversationInput(root, expandedInput);
         _ = ResponsesInputPortability.NormalizeInput(
             expandedInput,
-            preserveNativeCompaction: false,
+            preserveNativeCompaction: preserveNative,
             stripNativeReasoning: true);
         var portableRequest = JsonNode.Parse(normalizedJson)!.AsObject();
         portableRequest.Remove("previous_response_id");
@@ -197,7 +207,7 @@ public sealed class ResponsesConversationReplayStore
         portableRequest["input"] = expandedInput;
         var portableJson = portableRequest.ToJsonString();
 
-        if (preserveNativeIfSameRoute && history.Count > 0 && string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
+        if (preserveNative)
         {
             var nativeUpstreamJson = ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true);
             return new PreparedResponsesContext(portableJson, nativeUpstreamJson);
@@ -275,6 +285,34 @@ public sealed class ResponsesConversationReplayStore
         }
 
         return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString());
+    }
+
+    private bool CanPreserveNativeInput(JsonElement root, string routeKey, string partitionKey)
+    {
+        var anchors = ReadReasoningAnchors(root);
+        var canPreserve = true;
+        foreach (var (callId, reasoning) in anchors)
+        {
+            var ownedByRoute = HasStoredToolCallForTool(callId, routeKey, partitionKey);
+            if (!ownedByRoute && HasStoredToolCallForTool(callId, routeKey: null, partitionKey))
+            {
+                throw NativeToolContextUnavailable();
+            }
+
+            var attachment = FindNativeReasoning(callId, routeKey, partitionKey);
+            if (attachment is not null)
+            {
+                // Keep the established trusted-sidecar fallback when a client
+                // supplies a different copy, rather than forwarding that copy.
+                canPreserve &= JsonNode.DeepEquals(attachment.Item, reasoning);
+            }
+            else if (!ownedByRoute && !HasSelfContainedToolRound(root, callId))
+            {
+                throw NativeToolContextUnavailable();
+            }
+        }
+
+        return canPreserve;
     }
 
     /// <summary>

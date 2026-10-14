@@ -7,7 +7,7 @@ namespace LLMGateway.Tests;
 
 public sealed class ResponsesDeliveryTrackerTests
 {
-    private const string Complete = "event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"error\":null,\"usage\":{\"input_tokens\":100,\"output_tokens\":7,\"total_tokens\":107,\"input_tokens_details\":{\"cached_tokens\":80}}}}\r\n\r\n";
+    private const string Complete = "event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"error\":null,\"usage\":{\"input_tokens\":100,\"output_tokens\":7,\"total_tokens\":107,\"input_tokens_details\":{\"cached_tokens\":80},\"output_tokens_details\":{\"reasoning_tokens\":3}}}}\r\n\r\n";
 
     [Fact]
     public void Completed_event_survives_client_abort_and_late_transport_failure()
@@ -21,6 +21,7 @@ public sealed class ResponsesDeliveryTrackerTests
         Assert.Equal(200, tracker.ResolveStatus(200, clientAborted: true, transportFailure: 504));
         Assert.Equal(107, tracker.Tokens.TotalTokens);
         Assert.Equal(80, tracker.Tokens.CachedReadTokens);
+        Assert.Equal(3, tracker.Tokens.ReasoningTokens);
     }
 
     [Theory]

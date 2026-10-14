@@ -46,6 +46,46 @@ public sealed class CodexChatCompletionsAdapterTests
     }
 
     [Fact]
+    public async Task Chat_adapter_preserves_cache_key_and_prefers_header_session_identity()
+    {
+        var executor = new FakeExecutor(_ => """
+            {"id":"resp_1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}
+            """);
+        var adapter = CreateAdapter(executor);
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        context.Request.Headers["session_id"] = "header-session";
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+        const string request = """
+            {"model":"public-model","messages":[{"role":"user","content":"Hi"}],"prompt_cache_key":"stable-cache","metadata":{"session_id":"body-session"}}
+            """;
+
+        var result = await adapter.ExecuteAsync(context, provider, request, "gpt-upstream", streaming: false);
+
+        using var upstream = JsonDocument.Parse(executor.Payloads.Single());
+        Assert.Equal("stable-cache", upstream.RootElement.GetProperty("prompt_cache_key").GetString());
+        Assert.Equal("header-session", Assert.Single(executor.SessionIds));
+        Assert.True(result.IsSuccessStatusCode);
+    }
+
+    [Fact]
+    public async Task Chat_adapter_uses_prompt_cache_key_as_session_fallback()
+    {
+        var executor = new FakeExecutor(_ => "{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}");
+        var adapter = CreateAdapter(executor);
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+
+        await adapter.ExecuteAsync(
+            context,
+            provider,
+            "{\"model\":\"public-model\",\"messages\":[],\"prompt_cache_key\":\"cache-session\"}",
+            "gpt-upstream",
+            streaming: false);
+
+        Assert.Equal("cache-session", Assert.Single(executor.SessionIds));
+    }
+
+    [Fact]
     public async Task Streaming_responses_events_are_written_as_chat_sse()
     {
         var executor = new FakeExecutor(_ => "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n");
@@ -98,6 +138,7 @@ public sealed class CodexChatCompletionsAdapterTests
     private sealed class FakeExecutor(Func<string, string> responseFactory) : ICodexResponsesExecutor
     {
         public List<string> Payloads { get; } = [];
+        public List<string?> SessionIds { get; } = [];
 
         public Task<UpstreamResponse> ExecuteAsync(
             Provider provider,
@@ -112,6 +153,21 @@ public sealed class CodexChatCompletionsAdapterTests
                 Content = new StringContent(responseFactory(rawJson), Encoding.UTF8, streaming ? "text/event-stream" : "application/json")
             };
             return Task.FromResult(new UpstreamResponse(message));
+        }
+
+        public Task<UpstreamResponse> ExecuteAsync(
+            Provider provider,
+            string accountId,
+            string rawJson,
+            bool streaming,
+            bool useFastMode,
+            bool allowTransportRetry,
+            CodexExecutionCapture? executionCapture,
+            string? sessionId,
+            CancellationToken cancellationToken = default)
+        {
+            SessionIds.Add(sessionId);
+            return ExecuteAsync(provider, accountId, CodexFastModeRequest.Apply(rawJson, useFastMode), streaming, cancellationToken);
         }
     }
 

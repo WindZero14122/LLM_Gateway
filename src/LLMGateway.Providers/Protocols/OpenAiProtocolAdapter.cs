@@ -71,6 +71,18 @@ public static class OpenAiProtocolAdapter
 
         CopyOptional(root, output, "temperature", "top_p", "parallel_tool_calls", "service_tier", "metadata");
 
+        // The cache key has the same meaning on both protocols. Preserve it so
+        // first-party requests keep the caller's cache partition on this route.
+        if (root.TryGetProperty("prompt_cache_key", out var promptCacheKey))
+        {
+            if (promptCacheKey.ValueKind != JsonValueKind.String)
+            {
+                throw Unsupported("prompt_cache_key must be a string.", "prompt_cache_key");
+            }
+
+            output["prompt_cache_key"] = Clone(promptCacheKey);
+        }
+
         if (root.TryGetProperty("user", out var user))
         {
             output["safety_identifier"] = Clone(user);
@@ -1437,7 +1449,7 @@ public static class OpenAiProtocolAdapter
         {
             if (property.Name is "model" or "messages" or "stream" or "max_completion_tokens" or "max_tokens" or
                 "temperature" or "top_p" or "parallel_tool_calls" or "service_tier" or "metadata" or "user" or
-                "reasoning_effort" or "response_format" or "tools" or "tool_choice" or "stream_options" or "store")
+                "reasoning_effort" or "response_format" or "tools" or "tool_choice" or "stream_options" or "store" or "prompt_cache_key")
             {
                 continue;
             }

@@ -475,9 +475,19 @@ public static class OpenAiUsageParser
             cachedRead ??= ReadInt64(promptDetails, "cached_tokens");
         }
 
+        if (usage.TryGetProperty("input_tokens_details", out var inputDetails) && inputDetails.ValueKind == JsonValueKind.Object)
+        {
+            cachedRead ??= ReadInt64(inputDetails, "cached_tokens");
+        }
+
         if (usage.TryGetProperty("completion_tokens_details", out var completionDetails) && completionDetails.ValueKind == JsonValueKind.Object)
         {
             reasoning ??= ReadInt64(completionDetails, "reasoning_tokens");
+        }
+
+        if (usage.TryGetProperty("output_tokens_details", out var outputDetails) && outputDetails.ValueKind == JsonValueKind.Object)
+        {
+            reasoning ??= ReadInt64(outputDetails, "reasoning_tokens");
         }
 
         return new UsageTokens(input, cachedRead, cacheWrite, output, reasoning, total);

@@ -1,10 +1,18 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-10-12
+更新时间：2026-10-14
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.53.9**（版本源：Directory.Build.props）
+当前源码版本：**v0.53.11**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.53.9 侧边栏合并选择取消按钮）
+## 当前交付状态（v0.53.11 Codex 第一方缓存上下文保真）
+
+- 第一方完整历史与首轮请求不再因无 previous ID 而重排原生上下文。便携快照单独生成；普通推理只传第一方，第三方仍剥离；工具归属冲突、可信旁路恢复与认证分区检查保留。
+- 修复竞争池第一方会话头两级传递、Chat/Responses 缓存键往返、请求内重试 ID 一致性；补齐 Responses 缓存/推理明细，未知值保留 null，推理不重复加到输出。
+- 无数据库迁移；不改用户快速模式、额度保护或客户端配置。真实上游缓存命中与额度节省比例尚未验收。
+- 采用 `.worktrees/cache-preservation` 独立分支隔离原工作区的 0.53.10 未提交侧边栏修正，本分支不包含那部分修改。未安装或替换运行中的网关，不生成可能回退该侧边栏修正的安装器。
+- 验证：全量 1283/1283（新增 23 项）；竞争池内部完整链路覆盖 Responses relay、race scheduler、candidate transport、Chat proxy、Codex adapter 至模拟 executor，断言两种 session 头连续调用与缓存键保留、赢家/用量记账。Release 全解 0 错误，仅既有警告；版本门禁、App/Server DLL FileVersion 0.53.11.0 通过。全程未调用真实上游；真实缓存与额度节省验收待部署后对照。
+
+## 上一版交付状态（v0.53.9 侧边栏合并选择取消按钮）
 
 - 灵感列表进入合并选择状态后，侧边栏窗口右上角按钮变为关闭图标（提示/无障碍名称“取消选择状态”），点击清空勾选并退出选择模式；退出后恢复项目菜单三态。
 - `InspirationPage` 新增 `MergeSelectionStateChanged` / `IsMergeSelectionActive` / `CancelMergeSelection()`，通知统一挂在 `UpdateMergeSelectionBindings()`；合并结果页仍为返回箭头，返回列表自动恢复取消按钮，生成中忽略取消。

@@ -50,7 +50,7 @@ public sealed class ResponsesUsageAccountingTests
             context.Request.Headers.Authorization = "Bearer sk-test";
             context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new { model = modelId, input = "synthetic fixture", stream = streaming })));
             context.Response.Body = new MemoryStream();
-            var json = $"{{\"status\":\"{status}\",\"error\":null,\"usage\":{{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}}";
+            var json = $"{{\"status\":\"{status}\",\"error\":null,\"usage\":{{\"input_tokens\":10,\"input_tokens_details\":{{\"cached_tokens\":6}},\"output_tokens\":2,\"output_tokens_details\":{{\"reasoning_tokens\":1}},\"total_tokens\":12}}}}";
             var payload = streaming
                 ? $"data: {{\"type\":\"response.{(status == "in_progress" ? "in_progress" : status)}\",\"response\":{json}}}\n\n"
                 : json;
@@ -70,6 +70,10 @@ public sealed class ResponsesUsageAccountingTests
             Assert.Equal(expectedCode, attempt.StatusCode);
             Assert.Equal(expectedCode == 200, attempt.IsWinner);
             Assert.Equal(expectedCode == 499, attempt.WasCancelled);
+            Assert.Equal(10, attempt.Tokens.InputTokens);
+            Assert.Equal(6, attempt.Tokens.CachedReadTokens);
+            Assert.Equal(2, attempt.Tokens.OutputTokens);
+            Assert.Equal(1, attempt.Tokens.ReasoningTokens);
             Assert.Equal(12, attempt.Tokens.TotalTokens);
         }
         finally

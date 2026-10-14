@@ -15,7 +15,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
     private static readonly string[] ForwardedHeaders =
     [
         "x-opencode-client", "x-opencode-project", "x-opencode-session", "x-opencode-request",
-        "x-session-affinity", "x-session-id", "x-conversation-id"
+        "x-session-affinity", "x-session-id", "x-conversation-id", "session_id", "sessionId"
     ];
 
     private readonly RaceExecutionService _raceService = raceService ?? throw new ArgumentNullException(nameof(raceService));

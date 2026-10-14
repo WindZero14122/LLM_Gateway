@@ -21,6 +21,38 @@ public sealed class UsageLedgerTests
     }
 
     [Fact]
+    public void Parser_reads_responses_usage_details_and_keeps_zero_as_known()
+    {
+        var tokens = OpenAiUsageParser.Parse("""
+            {"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0,
+            "input_tokens_details":{"cached_tokens":0},
+            "output_tokens_details":{"reasoning_tokens":0}}}
+            """);
+
+        Assert.Equal(0, tokens.InputTokens);
+        Assert.Equal(0, tokens.CachedReadTokens);
+        Assert.Equal(0, tokens.OutputTokens);
+        Assert.Equal(0, tokens.ReasoningTokens);
+        Assert.Equal(0, tokens.TotalTokens);
+    }
+
+    [Fact]
+    public void Parser_supports_responses_detail_names_alongside_chat_compatibility()
+    {
+        var tokens = OpenAiUsageParser.Parse("""
+            {"usage":{"input_tokens":100,"output_tokens":25,"total_tokens":125,
+            "input_tokens_details":{"cached_tokens":80},
+            "output_tokens_details":{"reasoning_tokens":7}}}
+            """);
+
+        Assert.Equal(100, tokens.InputTokens);
+        Assert.Equal(80, tokens.CachedReadTokens);
+        Assert.Equal(25, tokens.OutputTokens);
+        Assert.Equal(7, tokens.ReasoningTokens);
+        Assert.Equal(125, tokens.TotalTokens);
+    }
+
+    [Fact]
     public void Parser_treats_valid_non_object_json_as_unknown()
     {
         Assert.Equal(UsageTokens.Unknown, OpenAiUsageParser.Parse("[]"));

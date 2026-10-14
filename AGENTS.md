@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.53.11 实现记录（2026-10-14）
+
+- 第一方开启上下文兼容时，首轮、无 previous ID 的完整历史请求与同路由增量请求都保留原始上游结构；普通 reasoning、instructions、additional_tools 原位置不变。便携快照继续剥离原生推理与请求级指令/工具，不改变第三方隔离和切换规则。
+- 原生路径也复核当前请求的工具归属与可信 reasoning sidecar，避免同路由 previous ID 绕过当前条目的冲突检查；保留不完整工具回合/异路由归属/未知 previous ID/认证分区拒绝规则。原生 compaction 可在第一方续用，不可移植时跨路由明确拒绝。
+- 缓存键双向协议转换、竞争池 session 头转发、直接/Chat 第一方共享会话提取及请求内重试 ID 一致性；Responses 缓存与推理明细解析补齐，推理不重复加到输出。
+- 本分支从已提交 0.53.9 隔离修复，未混入原工作区未提交的 0.53.10 侧边栏修改；无数据库迁移、不改快速模式和额度保护、不安装或替换正在运行的网关。
+- 0.53.5 的“100% 缓存复用”未经过真实对照验收，且仅覆盖有 previous ID 的同路由请求，不能作为实测保证。当前修复需以原生前缀回归、跨路由隔离和真实上游对照分别验收。
+- 验证：全量 1283/1283（较隔离基线新增 23 项），包含完整历史原样/追加前缀、当前工具归属冲突、跨路由隔离、SSE/非流式用量及竞争池真实内部调用链；Release 全解 0 错误，仅既有 XAML/测试空引用警告。版本门禁和 App/Server 实际 DLL 均为 0.53.11 / 0.53.11.0。未安装、未真实调用上游，不能宣称已恢复现场缓存命中率或降低指定比例额度。
+
 ## v0.53.9 实现记录（2026-10-12）
 
 - 侧边栏灵感窗口：进入合并选择状态后右上角按钮由项目菜单图标切换为关闭图标（提示/无障碍名称“取消选择状态”），点击调用页面 `CancelMergeSelection()` 清空勾选并退出选择模式；退出后恢复项目菜单。
@@ -29,8 +38,8 @@
 
 ## v0.53.5 实现记录（2026-10-08）
 
-- 修复连接 Codex 后使用第一方模型 Prompt Cache 被破坏导致额度消耗暴涨 5 倍的问题：
-  - 第一方同路由原生保留：在 `ResponsesConversationReplayStore.PreparePortableRequest` 中引入 `preserveNativeIfSameRoute`，当连续请求属于同一第一方路由（`CodexOAuth`）时短路跳过破坏性的历史展开与指令插队，完整保留客户端增量请求结构与 `previous_response_id`，彻底恢复 OpenAI 上游原生 KV Cache / Prefix Cache 100% 复用；
+- 针对连接 Codex 后第一方模型额度高消耗加入初步缓存修复；当时未进行真实额度倍率对照：
+  - 第一方同路由原生保留：在 `ResponsesConversationReplayStore.PreparePortableRequest` 中引入 `preserveNativeIfSameRoute`，仅在 previous ID 可读取且属于同路由时保留原生增量结构；本次核查确认未覆盖完整历史请求，原“100% 复用”说法无真实命中率对照依据，由 0.53.11 更正；
   - 稳定会话亲和性透传：在 `ResponsesEndpoint`、`CodexResponsesExecutor` 和 `CodexResponsesClient` 中提取下游客户端传入的稳定会话头（`session_id`、`sessionId`、`x-session-id`、`x-conversation-id` 或请求体标识），消除每请求无脑生成新 GUID 的破坏性行为，保持集群会话亲和性；
   - 跨模型切换无缝兼容：当发生跨模型切换（如第一方切至第三方）时，语义历史快照依然完整展开回放，保持模型平滑互切能力。
 - 无数据库迁移。新增第一方会话透传与同路由 `previous_response_id` 保留单元测试；定向 37/37，全量 1242/1242 通过；版本门禁 0.53.5 / 0.53.5.0 通过。

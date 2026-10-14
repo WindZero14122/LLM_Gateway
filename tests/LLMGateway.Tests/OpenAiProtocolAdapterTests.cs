@@ -56,6 +56,51 @@ public sealed class OpenAiProtocolAdapterTests
     }
 
     [Fact]
+    public void Chat_request_preserves_prompt_cache_key_in_responses_round_trip()
+    {
+        const string request = "{\"model\":\"public-model\",\"messages\":[],\"prompt_cache_key\":\"cache-partition\"}";
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsToResponses(request, "gpt-oauth-model"));
+
+        Assert.Equal("cache-partition", document.RootElement.GetProperty("prompt_cache_key").GetString());
+    }
+
+    [Fact]
+    public void Responses_chat_protocol_round_trip_preserves_prompt_cache_key()
+    {
+        const string request = """
+            {"model":"m","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}],"prompt_cache_key":"cache-partition"}
+            """;
+
+        var chatRequest = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m");
+        using var roundTrip = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsToResponses(chatRequest, "m"));
+
+        Assert.Equal("cache-partition", roundTrip.RootElement.GetProperty("prompt_cache_key").GetString());
+    }
+
+    [Fact]
+    public void Chat_request_rejects_non_string_prompt_cache_key()
+    {
+        const string request = "{\"model\":\"public-model\",\"messages\":[],\"prompt_cache_key\":42}";
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() =>
+            OpenAiProtocolAdapter.ChatCompletionsToResponses(request, "gpt-oauth-model"));
+
+        Assert.Equal("prompt_cache_key", exception.Parameter);
+    }
+
+    [Fact]
+    public void Responses_request_rejects_non_string_prompt_cache_key()
+    {
+        const string request = "{\"model\":\"m\",\"input\":[],\"prompt_cache_key\":false}";
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() =>
+            OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "m"));
+
+        Assert.Equal("prompt_cache_key", exception.Parameter);
+    }
+
+    [Fact]
     public void Chat_request_maps_assistant_history_to_output_text_for_multi_turn_responses()
     {
         const string request = """
