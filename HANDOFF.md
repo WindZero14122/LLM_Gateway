@@ -9,8 +9,9 @@
 - 第一方完整历史与首轮请求不再因无 previous ID 而重排原生上下文。便携快照单独生成；普通推理只传第一方，第三方仍剥离；工具归属冲突、可信旁路恢复与认证分区检查保留。
 - 修复竞争池第一方会话头两级传递、Chat/Responses 缓存键往返、请求内重试 ID 一致性；补齐 Responses 缓存/推理明细，未知值保留 null，推理不重复加到输出。
 - 无数据库迁移；不改用户快速模式、额度保护或客户端配置。真实上游缓存命中与额度节省比例尚未验收。
-- 采用 `.worktrees/cache-preservation` 独立分支隔离原工作区的 0.53.10 未提交侧边栏修正，本分支不包含那部分修改。未安装或替换运行中的网关，不生成可能回退该侧边栏修正的安装器。
+- 采用 `.worktrees/cache-preservation` 独立分支隔离原工作区的 0.53.10 未提交侧边栏修正，本分支不包含那部分修改。用户随后要求补打安装包；安装器仍以此独立修复分支生成，不自动安装或替换运行中的网关。安装该包不包含本机未提交的 0.53.10 侧边栏修正。
 - 验证：全量 1283/1283（新增 23 项）；竞争池内部完整链路覆盖 Responses relay、race scheduler、candidate transport、Chat proxy、Codex adapter 至模拟 executor，断言两种 session 头连续调用与缓存键保留、赢家/用量记账。Release 全解 0 错误，仅既有警告；版本门禁、App/Server DLL FileVersion 0.53.11.0 通过。全程未调用真实上游；真实缓存与额度节省验收待部署后对照。
+- 安装器补交：基于源码提交 `ad3bcc3d01b941e135b202cc63e069f2b1815ac4`，通过 `eng/Build-Installer.ps1 -SkipRestore` 生成并通过自包含运行时、XBF/PRI 与版本门禁。主交付路径 `E:\07Code\LLM gateway\artifacts\LLMGateway-Setup-0.53.11.exe`，81,933,805 字节（78.14 MiB），FileVersion `0.53.11.0`，SHA-256 `6DC4155C904E014AA19FF71AD0BB6AAD0255259D0147F4A2B634B446DD6A6A62`；与独立工作树原包哈希一致。仅编译和复制，未运行或安装。
 
 ## 上一版交付状态（v0.53.9 侧边栏合并选择取消按钮）
 
