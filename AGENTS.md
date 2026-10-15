@@ -1,5 +1,13 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.55.2 实现记录（2026-10-15）
+
+- 修复供应商详情页点击“获取模型 / 添加模型”后闪退：`ShowProviderModelImportDialogAsync` 的 `FetchIntoListAsync` 在 CommandCode 目录分支对 `CommandCodeModelCatalogClient.FetchCatalogAsync` 使用了 `.ConfigureAwait(false)`，网络返回后续体在非 UI 线程继续，随后写 `modelList.Items`、`statusText.Text` 以及 `finally` 里的 `recoverButton.Visibility`，抛 `COMException 0x8001010E (RPC_E_WRONG_THREAD)` 未处理异常退出。
+- 现场日志 `%TEMP%\LLMGateway-app.log` 在 2026-10-15T14:33–14:35 连续记录三段相同栈：`UpdateRecoveryButton` → `FetchIntoListAsync` → `ShowProviderModelImportDialogAsync`。
+- 移除该分支的 `.ConfigureAwait(false)`，续体保持 UI 线程；网络请求仍是异步共享 `HttpClient`，不改变目录协议、导入去重或 OAuth 恢复流程。无数据库迁移、无配置格式变化。
+- 审计确认其余 `ConfigureAwait(false)` 均位于数据层或不访问 XAML 的方法；本路径是唯一在 UI 续体中访问控件的调用点。
+- 验证：Release 构建 0 错误（首次全量编译仅保留既有 WMC1506 警告）；沙箱外全量 1301/1301 通过；版本门禁 0.55.2 / 0.55.2.0 通过。安装版真实点击验收待完成。
+
 ## v0.55.1 实现记录（2026-10-15）
 
 - 修复 CommandCode 免费模型在响应头前断连（`ResponseEnded`）时直接 502：传输级有界重试从“仅 DeepSeek-V4.1-Flash”扩展到全部 CommandCode 模型，继续复用单请求最多 3 次发送预算与 1s / 2s 退避。

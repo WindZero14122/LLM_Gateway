@@ -2,9 +2,17 @@
 
 更新时间：2026-10-15
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.55.1**（版本源：Directory.Build.props）
+当前源码版本：**v0.55.2**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.55.1 CommandCode 免费模型传输重试修复）
+## 当前交付状态（v0.55.2 供应商详情“获取模型”闪退修复）
+
+- 修复供应商详情页点击“获取模型 / 添加模型”后闪退：模型导入对话框的 `FetchIntoListAsync` 在 CommandCode 目录分支使用 `.ConfigureAwait(false)`，续体被调度到线程池后继续写 UI（`modelList.Items.Add`、`statusText.Text`、`finally` 中的 `recoverButton.Visibility`），触发 `COMException 0x8001010E (RPC_E_WRONG_THREAD)` 未处理异常退出。
+- 现场日志 `%TEMP%\LLMGateway-app.log` 在 2026-10-15T14:33–14:35 记录三段相同崩溃栈，均指向 `UpdateRecoveryButton` → `FetchIntoListAsync`。
+- 移除该分支的 `.ConfigureAwait(false)`，续体保持 UI 线程；网络请求仍走共享 `HttpClient` 异步执行，目录协议、导入去重与 OAuth 恢复流程不变。无数据库迁移、无配置格式变化。
+- 审计确认其余 `ConfigureAwait(false)` 仅在数据层或不访问 XAML 的方法中；本路径是唯一在 UI 续体里访问控件的调用点。
+- 验证：Release 构建 0 错误（仅既有 WMC1506 警告）；沙箱外全量 1301/1301 通过。安装版真实点击验收待完成。
+
+## 上一版交付状态（v0.55.1 CommandCode 免费模型传输重试修复）
 
 - 修复 CommandCode 免费模型响应头前断连（`ResponseEnded`）直接报 502：`OpenAiCompatibleUpstreamClient` 将传输重试从仅 DeepSeek-V4.1-Flash 扩展到全部 CommandCode 模型，单请求最多发送 3 次、退避 1s / 2s；已有 401/429 与瞬态 400 边界不变。
 - 瞬态空 `code` 的 `invalid_request_error` 400 仍只对 `deepseek/deepseek-v4.1-flash` 重试，其他 CommandCode 模型 400 原样返回；无数据库迁移、无配置格式变化。

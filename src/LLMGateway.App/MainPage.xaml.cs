@@ -5760,8 +5760,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 {
                     var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
                     var entries = await CommandCodeModelCatalogClient
-                        .FetchCatalogAsync(new Uri(provider.BaseUrl), apiKey)
-                        .ConfigureAwait(false);
+                        .FetchCatalogAsync(new Uri(provider.BaseUrl), apiKey);
                     commandCodeEntries.Clear();
                     foreach (var entry in entries)
                     {

@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.55.2（供应商详情“获取模型”闪退修复）
+
+- 修复在供应商详情页点击“获取模型 / 添加模型”后软件闪退：模型导入对话框的 `FetchIntoListAsync` 在 CommandCode 目录分支使用 `.ConfigureAwait(false)`，等待网络返回后续体被调度到线程池，随后继续写 UI（`modelList.Items.Add`、`statusText.Text` 及 `finally` 中的 `recoverButton.Visibility`）触发 `COMException 0x8001010E (RPC_E_WRONG_THREAD)`，导致进程未处理异常退出。
+- 移除该分支的 `.ConfigureAwait(false)`，让续体保持在 UI 线程；供应商目录获取仍通过共享 `HttpClient` 异步执行，不改变网络行为、导入去重或 OAuth 恢复流程。
+- 无数据库迁移、无配置格式变化。其余 `ConfigureAwait(false)` 仅位于不触碰 UI 的数据层辅助方法；本路径是唯一在续体中访问 XAML 控件的调用点。
+- 验证：Release 构建 0 错误（仅既有 WMC1506 警告）；沙箱外全量 1301/1301 通过。已安装版本的真实点击验收仍以安装包为准。
+
 ## 0.55.1（CommandCode 免费模型传输重试修复）
 
 - 修复 CommandCode 免费模型在响应头到达前连接中断（`ResponseEnded`）时直接以 502 失败：`OpenAiCompatibleUpstreamClient` 现对全部 CommandCode 模型使用既有共享发送预算内的最多 2 次有界延迟重试（1 秒、2 秒），不再仅限 `deepseek/deepseek-v4.1-flash`。
