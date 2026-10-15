@@ -2,7 +2,15 @@
 
 更新时间：2026-10-15
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.54.3**（版本源：Directory.Build.props）
+当前源码版本：**v0.55.0**（版本源：Directory.Build.props）
+
+## 当前交付状态（v0.55.0 OpenAI 额度保护精细阈值）
+
+- “连接”页 OpenAI 卡片的额度保护改为同一折叠入口：启用总开关、5 小时剩余额度阈值、周剩余额度阈值。两个窗口分别使用自己的阈值，任一有效窗口低于阈值即拦截；等于阈值放行，阈值为 `0` 时该窗口不参与保护。
+- 新增 `Codex.QuotaProtection.FiveHourThresholdPercent`、`Codex.QuotaProtection.WeeklyThresholdPercent`；保留 `Codex.QuotaProtectionEnabled`。旧安装缺少新键时默认 `3% / 3%`，非法值回退默认并记录警告；三个设置原子写入并复用热重载，无数据库迁移。
+- 拦截规则抽为 `CodexQuotaProtectionRules`，优先按 `WindowMinutes` 识别 300 分钟与 10080 分钟窗口；缺少分钟数的旧快照按主/次位置回退且每个位置最多消费一次。HTTP 409 自然语言响应包含实际窗口与配置阈值。
+- 验证：定向 29/29；沙箱外全量 1299/1299；Release Server 与 App 构建 0 错误（仅既有 WMC1506 警告）。安装包与真实 WinUI 折叠菜单验收见本轮交付记录。
+- x64 / ARM64 自包含安装器均已构建并通过版本、运行时、资源与 PE 架构门禁：`artifacts/LLMGateway-Setup-0.55.0-x64.exe`（SHA-256 `647385217EB40C25FA3DBEFC6EA13AE57EC819C2263D1732AA6E395A76E95091`）与 `artifacts/LLMGateway-Setup-0.55.0-arm64.exe`（SHA-256 `A2D4E62776FE6F224B268C5D82673E170EB242AEB60183D659E0DE5E5A6722BD`）；仅构建，未运行或安装，真实 WinUI 折叠菜单与保存/热重载验收仍待安装。
 
 ## 当前交付状态（v0.54.3 竞争池 Responses 记账修复）
 

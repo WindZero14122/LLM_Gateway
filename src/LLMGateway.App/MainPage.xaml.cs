@@ -175,6 +175,7 @@ public MainPage()
         _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
         _quotaRefreshTimer.Tick += QuotaRefreshTimer_Tick;
         _quotaAutoSaveTimer.Tick += QuotaAutoSaveTimer_Tick;
+        _codexQuotaProtectionSaveTimer.Tick += CodexQuotaProtectionSaveTimer_Tick;
         // 关于页版本号：读取程序集 InformationalVersion（如 0.8.17）。
         var versionAttr = typeof(MainPage).Assembly
             .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), inherit: false)
@@ -343,6 +344,7 @@ public MainPage()
         _gatewayInfoBarHideTimer.Stop();
         _quotaRefreshTimer.Stop();
         _quotaAutoSaveTimer.Stop();
+        _codexQuotaProtectionSaveTimer.Stop();
         _oauthQuotaLoadVersion++;
         ((App)Application.Current).GatewayStatusChanged -= OnGatewayStatusChanged;
         _isLoaded = false;

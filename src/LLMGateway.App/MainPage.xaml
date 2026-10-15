@@ -967,7 +967,20 @@
                                 <TextBlock Text="OpenAI" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock Text="将 Codex 配置为单一本地 Responses 提供方，支持在同一会话中无缝切换官方 GPT 与已启用的第三方模型。" TextWrapping="Wrap" Opacity="0.72" />
                                 <ToggleSwitch x:Name="CodexPortableContextSwitch" Header="跨模型上下文兼容" MinWidth="0" OnContent="" OffContent="" Toggled="CodexPortableContextSwitch_Toggled" />
-<ToggleSwitch x:Name="CodexQuotaProtectionSwitch" Header="OpenAI 额度保护" MinWidth="0" OnContent="" OffContent="" Toggled="CodexQuotaProtectionSwitch_Toggled" ToolTipService.ToolTip="当 OpenAI 账号 5 小时或周剩余额度小于 3% 时自动拦截请求，避免额度清零导致 Codex 发送键被禁用。" />
+                                <Expander Header="OpenAI 额度保护" HorizontalAlignment="Stretch">
+                                    <StackPanel Spacing="10" Margin="0,8,0,0">
+                                        <ToggleSwitch x:Name="CodexQuotaProtectionSwitch" Header="启用额度保护" MinWidth="0" OnContent="" OffContent="" Toggled="CodexQuotaProtectionSwitch_Toggled" />
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                            </Grid.ColumnDefinitions>
+                                            <NumberBox x:Name="CodexQuotaProtectionFiveHourThresholdBox" Header="5 小时剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="CodexQuotaProtectionThreshold_ValueChanged" />
+                                            <NumberBox x:Name="CodexQuotaProtectionWeeklyThresholdBox" Grid.Column="1" Header="周剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="CodexQuotaProtectionThreshold_ValueChanged" />
+                                        </Grid>
+                                        <TextBlock Text="任一有效窗口低于自己的阈值时自动拦截请求；恰好等于阈值不拦截。填 0 可关闭该窗口的保护。" TextWrapping="Wrap" Opacity="0.72" />
+                                    </StackPanel>
+                                </Expander>
                                 <TextBlock x:Name="CodexIntegrationStatusText" Text="尚未连接 Codex。" TextWrapping="Wrap" Opacity="0.85" />
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
                                     <Button x:Name="CodexIntegrationApplyButton" Content="连接 Codex 并同步模型" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="CodexIntegrationApplyButton_Click" />

@@ -1,5 +1,12 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.55.0 实现记录（2026-10-15）
+
+- 将 OpenAI 额度保护从一个布尔开关扩展为同一折叠入口下的总开关、5 小时剩余额度阈值和周剩余额度阈值；两个窗口分别比较，任一低于自己的阈值即拦截，逻辑关系为或。阈值为 `0` 时关闭该窗口保护，恰好等于阈值放行。
+- 新增 `CodexQuotaProtectionSettings`、`CodexQuotaProtectionRules`，执行器不再硬编码 `3%`；优先按 `WindowMinutes`（300 / 10080）识别窗口，旧快照缺少分钟数时按主/次位置回退且每个位置最多消费一次。
+- 新增配置键 `Codex.QuotaProtection.FiveHourThresholdPercent` 与 `Codex.QuotaProtection.WeeklyThresholdPercent`，保留 `Codex.QuotaProtectionEnabled`；缺失值默认 `3% / 3%`，非法值回退默认并记录警告，三个设置原子保存并热重载，无数据库迁移。
+- 验证：定向额度规则与执行器回归 29/29；沙箱外全量 1299/1299；Release Server 与 App 构建 0 错误（仅既有 WMC1506 警告）。x64 / ARM64 安装器及版本、运行时、资源、PE 架构门禁均通过：`artifacts/LLMGateway-Setup-0.55.0-x64.exe`（SHA-256 `647385217EB40C25FA3DBEFC6EA13AE57EC819C2263D1732AA6E395A76E95091`）与 `artifacts/LLMGateway-Setup-0.55.0-arm64.exe`（SHA-256 `A2D4E62776FE6F224B268C5D82673E170EB242AEB60183D659E0DE5E5A6722BD`）；真实 WinUI 折叠菜单待安装后验收。
+
 ## v0.54.3 实现记录（2026-10-15）
 
 - 修复 Responses 协议竞争池下游调用成功后请求日志显示“未调用上游”：`ResponsesEndpoint` 在将 race 请求转交 `RaceResponsesRelay` 后，外层 `finally` 仍以同一 `TraceIdentifier` 写入一条 `Attempts=[]` 的普通 Responses 记录；SQLite 按 RequestId 覆盖时会删除 `RaceExecutionService` 已写入的真实候选 attempts。

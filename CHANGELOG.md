@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.55.0（OpenAI 额度保护按 5 小时与周窗口精细化配置）
+
+- 将“连接”页 OpenAI 卡片中的单一额度保护开关改为同一折叠入口：总开关、5 小时剩余额度阈值、周剩余额度阈值。两个阈值分别作用于对应窗口，任一有效窗口低于自己的阈值即拦截，逻辑关系为或；等于阈值时放行，阈值为 `0` 时该窗口不参与保护。
+- 额度拦截从 `CodexResponsesExecutor` 的硬编码 `3%` 迁移到共享纯规则，优先按快照中的 `WindowMinutes` 识别 5 小时（300）与周（10080）窗口；兼容缺少窗口分钟数的旧快照，并避免同一位置被重复计为两个窗口。
+- 新增独立配置键 `Codex.QuotaProtection.FiveHourThresholdPercent` 与 `Codex.QuotaProtection.WeeklyThresholdPercent`；保留总开关键 `Codex.QuotaProtectionEnabled`。缺失阈值按 `3% / 3%` 继承旧行为，非法值回退默认并记录警告；三点使用原子写入并继续走既有热重载链路，无数据库迁移。
+- 拦截响应改为包含实际触发窗口和对应阈值的英文纯文本 HTTP 409；普通 Responses、Chat Completions、竞争池候选与模型测试均继续汇聚到同一执行器。
+- 验证：新增额度规则定向回归覆盖 5 小时/周独立阈值、逻辑或、等于阈值放行、窗口过期、位置回退与 0 阈值；沙箱外全量 1299/1299 通过。Release Server 与 App 构建 0 错误（仅既有 WMC1506 警告）。真实 WinUI 折叠菜单和安装后桌面验收仍以安装包产物为准。
+- x64 / ARM64 自包含安装器均已构建并通过版本、运行时、资源与 PE 架构门禁：`artifacts/LLMGateway-Setup-0.55.0-x64.exe`（SHA-256 `647385217EB40C25FA3DBEFC6EA13AE57EC819C2263D1732AA6E395A76E95091`）与 `artifacts/LLMGateway-Setup-0.55.0-arm64.exe`（SHA-256 `A2D4E62776FE6F224B268C5D82673E170EB242AEB60183D659E0DE5E5A6722BD`）；仅构建，未运行或安装。
+
 ## 0.54.3（Responses 竞争池记账覆盖修复）
 
 - 修复 Responses 协议竞争池下游返回成功后，请求日志显示 `(池名)未调用上游`：race relay 已由 `RaceExecutionService` 写入真实候选 attempts，外层 `ResponsesEndpoint` 仍以相同 `TraceIdentifier` 写入空 attempts；SQLite 按 RequestId 覆盖并删除真实记录。

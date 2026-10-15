@@ -26,6 +26,8 @@ public sealed class GatewayRuntimeConfiguration(
 {
     public const string PortableContextSettingKey = "Codex.PortableContextEnabled";
     public const string QuotaProtectionSettingKey = "Codex.QuotaProtectionEnabled";
+    public const string QuotaProtectionFiveHourThresholdSettingKey = "Codex.QuotaProtection.FiveHourThresholdPercent";
+    public const string QuotaProtectionWeeklyThresholdSettingKey = "Codex.QuotaProtection.WeeklyThresholdPercent";
     private readonly IStoredGatewayConfigurationRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly ILocalApiKeyService _localApiKeyService = localApiKeyService ?? throw new ArgumentNullException(nameof(localApiKeyService));
@@ -46,7 +48,7 @@ public sealed class GatewayRuntimeConfiguration(
     private IReadOnlyList<string> _thinkingReplayHosts = Array.Empty<string>();
     private bool _acceptCodexClientToken;
     private bool _portableContextEnabled;
-    private bool _quotaProtectionEnabled = true;
+    private CodexQuotaProtectionSettings _quotaProtection = CodexQuotaProtectionSettings.Default;
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
@@ -198,6 +200,12 @@ public sealed class GatewayRuntimeConfiguration(
         var codexClientTokenSetting = await _repository.GetAppSettingAsync("Codex.AcceptClientToken", cancellationToken).ConfigureAwait(false);
         var portableContextSetting = await _repository.GetAppSettingAsync(PortableContextSettingKey, cancellationToken).ConfigureAwait(false);
         var quotaProtectionSetting = await _repository.GetAppSettingAsync(QuotaProtectionSettingKey, cancellationToken).ConfigureAwait(false);
+        var quotaProtectionFiveHourThresholdSetting = await _repository.GetAppSettingAsync(QuotaProtectionFiveHourThresholdSettingKey, cancellationToken).ConfigureAwait(false);
+        var quotaProtectionWeeklyThresholdSetting = await _repository.GetAppSettingAsync(QuotaProtectionWeeklyThresholdSettingKey, cancellationToken).ConfigureAwait(false);
+        var quotaProtection = ParseQuotaProtection(
+            quotaProtectionSetting,
+            quotaProtectionFiveHourThresholdSetting,
+            quotaProtectionWeeklyThresholdSetting);
 
         var searchStrategy = SearchRoutingStrategy.PriorityFailover;
         if (!string.IsNullOrWhiteSpace(searchStrategySetting) &&
@@ -288,8 +296,31 @@ public sealed class GatewayRuntimeConfiguration(
             // instead of a Local API Key when openai_base_url points here.
             _acceptCodexClientToken = string.Equals(codexClientTokenSetting, "true", StringComparison.OrdinalIgnoreCase);
             _portableContextEnabled = string.Equals(portableContextSetting, "true", StringComparison.Ordinal);
-            _quotaProtectionEnabled = !string.Equals(quotaProtectionSetting, "false", StringComparison.OrdinalIgnoreCase);
+            _quotaProtection = quotaProtection;
         }
+    }
+
+    private CodexQuotaProtectionSettings ParseQuotaProtection(
+        string? enabledSetting,
+        string? fiveHourThresholdSetting,
+        string? weeklyThresholdSetting)
+    {
+        var enabled = !string.Equals(enabledSetting, "false", StringComparison.OrdinalIgnoreCase);
+        if (!CodexQuotaProtectionSettings.TryParseThreshold(fiveHourThresholdSetting, out var fiveHourThreshold))
+        {
+            _logger.LogWarning(
+                "Ignoring invalid Codex five-hour quota protection threshold; using {DefaultThreshold}.",
+                CodexQuotaProtectionSettings.DefaultThresholdPercent);
+        }
+
+        if (!CodexQuotaProtectionSettings.TryParseThreshold(weeklyThresholdSetting, out var weeklyThreshold))
+        {
+            _logger.LogWarning(
+                "Ignoring invalid Codex weekly quota protection threshold; using {DefaultThreshold}.",
+                CodexQuotaProtectionSettings.DefaultThresholdPercent);
+        }
+
+        return new CodexQuotaProtectionSettings(enabled, fiveHourThreshold, weeklyThreshold);
     }
 
     private static bool IsRetiredSenseNovaBuiltIn(string providerId)
@@ -323,17 +354,21 @@ public sealed class GatewayRuntimeConfiguration(
         }
     }
 
-    /// <summary>Whether OpenAI OAuth requests are blocked when the remaining quota drops below 3%.</summary>
-    public bool QuotaProtectionEnabled
+    /// <summary>OpenAI OAuth quota reserve settings, reloaded atomically from app settings.</summary>
+    public CodexQuotaProtectionSettings QuotaProtection
     {
         get
         {
             lock (_sync)
             {
-                return _quotaProtectionEnabled;
+                return _quotaProtection;
             }
         }
     }
+
+    /// <summary>Whether OpenAI OAuth quota protection is currently enabled.</summary>
+    public bool QuotaProtectionEnabled
+        => QuotaProtection.Enabled;
 
     /// <summary>Whether the gateway appends request/response bodies to request-bodies.log（默认关闭，临时排查用）。</summary>
     public bool DetailedRequestLoggingEnabled

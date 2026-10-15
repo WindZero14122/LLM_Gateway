@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Server;
+using LLMGateway.Server.OAuth;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -23,6 +24,8 @@ public sealed partial class MainPage
     private bool _savingCodexPortableContext;
     private bool _updatingCodexQuotaProtection;
     private bool _savingCodexQuotaProtection;
+    private bool _codexQuotaProtectionSavePending;
+    private readonly DispatcherTimer _codexQuotaProtectionSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
 
     private async Task LoadCodexPortableContextSettingAsync()
     {
@@ -78,11 +81,20 @@ public sealed partial class MainPage
 
     private async Task LoadCodexQuotaProtectionSettingAsync()
     {
+        if (_savingCodexQuotaProtection || _codexQuotaProtectionSavePending)
+        {
+            return;
+        }
+
         _updatingCodexQuotaProtection = true;
         try
         {
             var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.QuotaProtectionSettingKey).ConfigureAwait(true);
             CodexQuotaProtectionSwitch.IsOn = !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+            CodexQuotaProtectionFiveHourThresholdBox.Value = await LoadCodexQuotaProtectionThresholdAsync(
+                GatewayRuntimeConfiguration.QuotaProtectionFiveHourThresholdSettingKey).ConfigureAwait(true);
+            CodexQuotaProtectionWeeklyThresholdBox.Value = await LoadCodexQuotaProtectionThresholdAsync(
+                GatewayRuntimeConfiguration.QuotaProtectionWeeklyThresholdSettingKey).ConfigureAwait(true);
         }
         finally
         {
@@ -90,42 +102,102 @@ public sealed partial class MainPage
         }
     }
 
+    private async Task<double> LoadCodexQuotaProtectionThresholdAsync(string key)
+    {
+        var value = await _repository.GetAppSettingAsync(key).ConfigureAwait(true);
+        return CodexQuotaProtectionSettings.TryParseThreshold(value, out var threshold)
+            ? (double)threshold
+            : (double)CodexQuotaProtectionSettings.DefaultThresholdPercent;
+    }
+
     private async void CodexQuotaProtectionSwitch_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_updatingCodexQuotaProtection || _savingCodexQuotaProtection || sender is not ToggleSwitch toggle)
+        if (_updatingCodexQuotaProtection || sender is not ToggleSwitch)
         {
             return;
         }
 
-        var requested = toggle.IsOn;
-        var previous = !requested;
+        if (_savingCodexQuotaProtection)
+        {
+            _codexQuotaProtectionSavePending = true;
+            return;
+        }
+
+        await SaveCodexQuotaProtectionAsync();
+    }
+
+    private void CodexQuotaProtectionThreshold_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_updatingCodexQuotaProtection)
+        {
+            return;
+        }
+
+        if (_savingCodexQuotaProtection)
+        {
+            _codexQuotaProtectionSavePending = true;
+            return;
+        }
+
+        _codexQuotaProtectionSaveTimer.Stop();
+        _codexQuotaProtectionSaveTimer.Start();
+    }
+
+    private async void CodexQuotaProtectionSaveTimer_Tick(object? sender, object e)
+    {
+        _codexQuotaProtectionSaveTimer.Stop();
+        await SaveCodexQuotaProtectionAsync();
+    }
+
+    private async Task SaveCodexQuotaProtectionAsync()
+    {
+        if (_updatingCodexQuotaProtection)
+        {
+            return;
+        }
+
+        if (_savingCodexQuotaProtection)
+        {
+            _codexQuotaProtectionSavePending = true;
+            return;
+        }
+
         _savingCodexQuotaProtection = true;
-        toggle.IsEnabled = false;
         try
         {
-            await _repository.SetAppSettingAsync(GatewayRuntimeConfiguration.QuotaProtectionSettingKey, requested ? "true" : "false")
-                .ConfigureAwait(true);
-            await AfterSaveAsync();
+            do
+            {
+                _codexQuotaProtectionSavePending = false;
+                var fiveHourThreshold = ReadCodexQuotaProtectionThreshold(CodexQuotaProtectionFiveHourThresholdBox);
+                var weeklyThreshold = ReadCodexQuotaProtectionThreshold(CodexQuotaProtectionWeeklyThresholdBox);
+                await _repository.SetAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [GatewayRuntimeConfiguration.QuotaProtectionSettingKey] = CodexQuotaProtectionSwitch.IsOn ? "true" : "false",
+                    [GatewayRuntimeConfiguration.QuotaProtectionFiveHourThresholdSettingKey] = CodexQuotaProtectionSettings.FormatThreshold(fiveHourThreshold),
+                    [GatewayRuntimeConfiguration.QuotaProtectionWeeklyThresholdSettingKey] = CodexQuotaProtectionSettings.FormatThreshold(weeklyThreshold)
+                }).ConfigureAwait(true);
+                await AfterSaveAsync();
+            }
+            while (_codexQuotaProtectionSavePending);
         }
         catch (Exception exception)
         {
-            _updatingCodexQuotaProtection = true;
-            try
-            {
-                toggle.IsOn = previous;
-            }
-            finally
-            {
-                _updatingCodexQuotaProtection = false;
-            }
-
             await ShowMessageAsync("未能保存设置", "OpenAI 额度保护设置未保存，请重试。", exception);
         }
         finally
         {
             _savingCodexQuotaProtection = false;
-            toggle.IsEnabled = true;
         }
+    }
+
+    private static decimal ReadCodexQuotaProtectionThreshold(NumberBox box)
+    {
+        if (box.Value is double.NaN)
+        {
+            return CodexQuotaProtectionSettings.DefaultThresholdPercent;
+        }
+
+        return decimal.Round((decimal)Math.Clamp(box.Value, 0, 100), 2, MidpointRounding.AwayFromZero);
     }
 
     private void RefreshCodexIntegrationStatus()
