@@ -1,5 +1,12 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.55.1 实现记录（2026-10-15）
+
+- 修复 CommandCode 免费模型在响应头前断连（`ResponseEnded`）时直接 502：传输级有界重试从“仅 DeepSeek-V4.1-Flash”扩展到全部 CommandCode 模型，继续复用单请求最多 3 次发送预算与 1s / 2s 退避。
+- 瞬态空 `code` 的 `invalid_request_error` 400 重试边界保持不变，仍只对 `deepseek/deepseek-v4.1-flash` 生效；其他 CommandCode 模型 400 原样返回。无数据库迁移。
+- 现场核验：`inclusionai/ling-3.1-flash:free` 已被 CommandCode 官方退役，直连返回 403 并提示改用 `inclusionai/ling-3.1-flash`；`poolside/laguna-s-2.1-free` 当时返回上游 429；`stealth/glyph-cluster:free` 与 `meta/muse-spark-1.3-contributor` 返回 200。免费模型清单会动态变化，不能把历史 ID 视为永久可用。
+- 验证：定向 CommandCode 回归 16/16；沙箱外全量 1301/1301；Release 构建通过。真实用户会话与 WinUI 验收仍需在安装本版后确认。
+
 ## v0.55.0 实现记录（2026-10-15）
 
 - 将 OpenAI 额度保护从一个布尔开关扩展为同一折叠入口下的总开关、5 小时剩余额度阈值和周剩余额度阈值；两个窗口分别比较，任一低于自己的阈值即拦截，逻辑关系为或。阈值为 `0` 时关闭该窗口保护，恰好等于阈值放行。

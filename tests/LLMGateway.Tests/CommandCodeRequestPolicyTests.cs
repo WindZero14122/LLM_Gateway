@@ -113,6 +113,50 @@ public sealed class CommandCodeRequestPolicyTests
     }
 
     [Fact]
+    public async Task UpstreamClient_RetriesResponseEndedForNonDeepSeekCommandCodeModel()
+    {
+        var count = 0;
+        using var httpClient = new HttpClient(new StubHandler((_, _) =>
+        {
+            count++;
+            if (count == 1)
+            {
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "Response ended prematurely.");
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") });
+        }));
+        var collector = new UpstreamAttemptCollector();
+        var sut = new OpenAiCompatibleUpstreamClient(httpClient);
+
+        using var response = await sut.SendAsync(CreateRequest(collector, "stealth/glyph-cluster:free"));
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal(2, count);
+        Assert.Collection(collector.Attempts,
+            attempt => { Assert.Equal(1, attempt.AttemptIndex); Assert.Equal(0, attempt.StatusCode); Assert.Equal("ResponseEnded", attempt.FailureReason); },
+            attempt => { Assert.Equal(2, attempt.AttemptIndex); Assert.Equal(200, attempt.StatusCode); Assert.Null(attempt.FailureReason); });
+    }
+
+    [Fact]
+    public async Task UpstreamClient_DoesNotRetryTransient400ForNonDeepSeekCommandCodeModel()
+    {
+        var count = 0;
+        using var httpClient = new HttpClient(new StubHandler((_, _) =>
+        {
+            count++;
+            return Task.FromResult(ErrorResponse());
+        }));
+        var collector = new UpstreamAttemptCollector();
+        var sut = new OpenAiCompatibleUpstreamClient(httpClient);
+
+        using var response = await sut.SendAsync(CreateRequest(collector, "stealth/glyph-cluster:free"));
+
+        Assert.Equal(400, response.StatusCode);
+        Assert.Equal(1, count);
+    }
+
+    [Fact]
     public async Task UpstreamClient_StopsAfterThreeSendsAndPreservesFinalErrorBody()
     {
         var count = 0;
@@ -160,7 +204,7 @@ public sealed class CommandCodeRequestPolicyTests
         }
     }
 
-    private static UpstreamRequest CreateRequest(UpstreamAttemptCollector collector)
+    private static UpstreamRequest CreateRequest(UpstreamAttemptCollector collector, string upstreamModelId = "deepseek/deepseek-v4.1-flash")
         => new(
             new Uri("https://api.commandcode.ai/provider/v1/responses"),
             "test-key",
@@ -169,7 +213,7 @@ public sealed class CommandCodeRequestPolicyTests
             ExecutionContext: new UpstreamExecutionContext(
                 ProviderKind.CommandCodeApiKey,
                 "https://api.commandcode.ai/provider/v1",
-                "deepseek/deepseek-v4.1-flash",
+                upstreamModelId,
                 UpstreamProtocol.Responses,
                 AttemptCollector: collector));
 

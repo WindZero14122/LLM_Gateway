@@ -37,7 +37,8 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             rawJson = CommandCodeRequestPolicy.NormalizeResponsesRequest(rawJson, execution.UpstreamModelId);
         }
 
-        var retryEnabled = commandCode && execution!.AllowRetry && modelMatchesRetryPolicy;
+        var transient400RetryEnabled = commandCode && execution!.AllowRetry && modelMatchesRetryPolicy;
+        var transportRetryEnabled = commandCode && execution is { AllowRetry: true };
         for (var attemptIndex = 1; ; attemptIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -54,7 +55,7 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             catch (Exception exception)
             {
                 stopwatch.Stop();
-                var responseEnded = retryEnabled && CommandCodeRequestPolicy.IsResponseEnded(exception);
+                var responseEnded = transportRetryEnabled && CommandCodeRequestPolicy.IsResponseEnded(exception);
                 var reason = responseEnded ? "ResponseEnded" : exception is OperationCanceledException ? "cancelled" : CommandCodeRequestPolicy.GetTransportFailureReason(exception);
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
                     attemptIndex,
@@ -78,7 +79,7 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
                 return new UpstreamResponse(response);
             }
 
-            if (!retryEnabled)
+            if (!transient400RetryEnabled)
             {
                 stopwatch.Stop();
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));

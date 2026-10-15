@@ -2,7 +2,14 @@
 
 更新时间：2026-10-15
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.55.0**（版本源：Directory.Build.props）
+当前源码版本：**v0.55.1**（版本源：Directory.Build.props）
+
+## 当前交付状态（v0.55.1 CommandCode 免费模型传输重试修复）
+
+- 修复 CommandCode 免费模型响应头前断连（`ResponseEnded`）直接报 502：`OpenAiCompatibleUpstreamClient` 将传输重试从仅 DeepSeek-V4.1-Flash 扩展到全部 CommandCode 模型，单请求最多发送 3 次、退避 1s / 2s；已有 401/429 与瞬态 400 边界不变。
+- 瞬态空 `code` 的 `invalid_request_error` 400 仍只对 `deepseek/deepseek-v4.1-flash` 重试，其他 CommandCode 模型 400 原样返回；无数据库迁移、无配置格式变化。
+- 现场只读核验：`inclusionai/ling-3.1-flash:free` 已被 CommandCode 退役并返回 403；`poolside/laguna-s-2.1-free` 当时返回上游 429；`stealth/glyph-cluster:free` 与 `meta/muse-spark-1.3-contributor` 返回 200。免费模型会动态上下线，不能把历史 ID 当作永久可用。
+- 验证：定向 16/16；沙箱外全量 1301/1301；Release 构建 0 错误。真实 Codex 会话与安装版仍需后续验收。
 
 ## 当前交付状态（v0.55.0 OpenAI 额度保护精细阈值）
 

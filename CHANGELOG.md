@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.55.1（CommandCode 免费模型传输重试修复）
+
+- 修复 CommandCode 免费模型在响应头到达前连接中断（`ResponseEnded`）时直接以 502 失败：`OpenAiCompatibleUpstreamClient` 现对全部 CommandCode 模型使用既有共享发送预算内的最多 2 次有界延迟重试（1 秒、2 秒），不再仅限 `deepseek/deepseek-v4.1-flash`。
+- 保持瞬态空 `code` 的 `invalid_request_error` 400 重试边界不变，仍只对 DeepSeek-V4.1-Flash 生效；非 DeepSeek 模型的真实 400 会原样返回，不进行额外发送。
+- 无数据库迁移、无配置格式变化。新增两个回归：非 DeepSeek CommandCode 模型遇 `ResponseEnded` 可重试成功；非 DeepSeek 模型的 400 不触发瞬态重试。
+- 验证：定向 CommandCode 回归 16/16；沙箱外全量 1301/1301 通过；Release 构建 0 错误。免费模型清单由 CommandCode 动态调整，网关不能用历史 ID 假定其永久可用。
+
 ## 0.55.0（OpenAI 额度保护按 5 小时与周窗口精细化配置）
 
 - 将“连接”页 OpenAI 卡片中的单一额度保护开关改为同一折叠入口：总开关、5 小时剩余额度阈值、周剩余额度阈值。两个阈值分别作用于对应窗口，任一有效窗口低于自己的阈值即拦截，逻辑关系为或；等于阈值时放行，阈值为 `0` 时该窗口不参与保护。
