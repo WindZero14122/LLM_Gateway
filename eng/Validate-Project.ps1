@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [string]$PublishDirectory
+    [string]$PublishDirectory,
+    [ValidateSet('x64', 'arm64')]
+    [string]$Architecture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +45,51 @@ if ($PublishDirectory) {
     }
     if ($files.Name -contains 'LLMGateway.Server.exe') { throw 'Publish output contains embedded server apphost.' }
     if ($files.Name -contains 'LLMGateway.App.exe') { throw 'Publish output contains legacy app entrypoint.' }
+
+    if (-not [string]::IsNullOrWhiteSpace($Architecture)) {
+        $expectedMachine = switch ($Architecture) {
+            'x64' { 0x8664 }
+            'arm64' { 0xAA64 }
+            default { throw "Unsupported architecture: $Architecture" }
+        }
+
+        function Get-PeMachineType {
+            param([Parameter(Mandatory = $true)][string]$Path)
+            $stream = [System.IO.File]::OpenRead($Path)
+            try {
+                $reader = [System.IO.BinaryReader]::new($stream)
+                try {
+                    if ($stream.Length -lt 0x40) { return $null }
+                    $stream.Position = 0x3C
+                    $peOffset = $reader.ReadInt32()
+                    if ($peOffset -lt 0 -or ($peOffset + 6) -gt $stream.Length) { return $null }
+                    $stream.Position = $peOffset
+                    if ($reader.ReadUInt32() -ne 0x00004550) { return $null }
+                    return $reader.ReadUInt16()
+                } finally {
+                    $reader.Dispose()
+                }
+            } finally {
+                $stream.Dispose()
+            }
+        }
+
+        $entryPoint = $files | Where-Object Name -eq 'LLMGateway.exe' | Select-Object -First 1
+        if ($null -eq $entryPoint) { throw 'Publish output does not contain LLMGateway.exe.' }
+        $entryMachine = Get-PeMachineType -Path $entryPoint.FullName
+        if ($entryMachine -ne $expectedMachine) {
+            throw ("Publish entry point architecture is 0x{0:X4}, expected 0x{1:X4} for {2}." -f $entryMachine, $expectedMachine, $Architecture)
+        }
+
+        foreach ($requiredNativeFile in @('coreclr.dll', 'e_sqlite3.dll')) {
+            $nativeFile = $files | Where-Object Name -eq $requiredNativeFile | Select-Object -First 1
+            if ($null -eq $nativeFile) { throw "Publish output is missing native file $requiredNativeFile." }
+            $machine = Get-PeMachineType -Path $nativeFile.FullName
+            if ($machine -ne $expectedMachine) {
+                throw ("{0} architecture is 0x{1:X4}, expected 0x{2:X4} for {3}." -f $requiredNativeFile, $machine, $expectedMachine, $Architecture)
+            }
+        }
+    }
 
     $root = (Resolve-Path $PublishDirectory).Path.TrimEnd('\\') + '\\'
     $nestedGenerated = $files | Where-Object {

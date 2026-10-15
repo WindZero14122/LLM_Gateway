@@ -1,5 +1,7 @@
 [CmdletBinding()]
 param(
+    [ValidateSet('x64', 'arm64')]
+    [string]$Architecture = 'x64',
     [string]$Output,
     [string]$MicrosoftToDoClientId,
     [switch]$SkipRestore,
@@ -22,10 +24,24 @@ if (-not [string]::IsNullOrWhiteSpace($MicrosoftToDoClientId) -and
     throw 'MicrosoftToDoClientId must be a Microsoft Entra application ID (GUID). It is public configuration; do not pass a client secret.'
 }
 
+$runtimeIdentifier = switch ($Architecture) {
+    'x64' { 'win-x64' }
+    'arm64' { 'win-arm64' }
+    default { throw "Unsupported architecture: $Architecture" }
+}
+$installerArchitecture = switch ($Architecture) {
+    'x64' { 'x64compatible' }
+    'arm64' { 'arm64' }
+}
+$msBuildPlatform = switch ($Architecture) {
+    'x64' { 'x64' }
+    'arm64' { 'ARM64' }
+}
+
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
 $artifactsPrefix = $artifactsRoot + '\'
 if ([string]::IsNullOrWhiteSpace($Output)) {
-    $Output = Join-Path $artifactsRoot "LLMGateway-Setup-$version.exe"
+    $Output = Join-Path $artifactsRoot "LLMGateway-Setup-$version-$Architecture.exe"
 }
 $resolvedOutput = if ([System.IO.Path]::IsPathRooted($Output) -and [System.IO.Path]::GetPathRoot($Output) -match "^[a-zA-Z]:\\") {
     [System.IO.Path]::GetFullPath($Output)
@@ -57,7 +73,7 @@ if ([string]::IsNullOrWhiteSpace($compiler) -or -not (Test-Path -LiteralPath $co
 }
 
 $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\')
-$stageName = "LLMGateway-Installer-$version-$([Guid]::NewGuid().ToString('N'))"
+$stageName = "LLMGateway-Installer-$version-$Architecture-$([Guid]::NewGuid().ToString('N'))"
 $stageDirectory = [System.IO.Path]::GetFullPath((Join-Path $tempRoot $stageName))
 $tempPrefix = $tempRoot + '\'
 if (-not $stageDirectory.StartsWith($tempPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
@@ -83,7 +99,7 @@ try {
         $restoreArgs = @(
             'restore', (Join-Path $repo 'LLMGateway.slnx'),
             '--configfile', (Join-Path $repo 'NuGet.Config'),
-            '-r', 'win-x64',
+            '-r', $runtimeIdentifier,
             '-p:EnableMsixTooling=false'
         )
         & dotnet @restoreArgs
@@ -93,8 +109,10 @@ try {
     $publishArgs = @(
         'publish', (Join-Path $repo 'src\LLMGateway.App\LLMGateway.App.csproj'),
         '-c', 'Release',
-        '-r', 'win-x64',
+        '-r', $runtimeIdentifier,
         '--no-restore',
+        "-p:Platform=$msBuildPlatform",
+        "-p:PlatformTarget=$msBuildPlatform",
         '-p:WindowsPackageType=None',
         '-p:WindowsAppSDKSelfContained=true',
         '-p:SelfContained=true',
@@ -108,9 +126,10 @@ try {
     & dotnet @publishArgs
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
 
-    & $validateScript -PublishDirectory $stageDirectory
+    & $validateScript -PublishDirectory $stageDirectory -Architecture $Architecture
 
     $env:LLMGATEWAY_PRODUCT_VERSION = $version
+    $env:LLMGATEWAY_INSTALLER_ARCHITECTURE = $installerArchitecture
     $env:LLMGATEWAY_APP_SOURCE = $stageDirectory
     $env:LLMGATEWAY_OUTPUT_DIR = $outputDirectory
     $env:LLMGATEWAY_OUTPUT_FILENAME = [System.IO.Path]::GetFileNameWithoutExtension($resolvedOutput)
@@ -133,6 +152,7 @@ try {
 
     $hash = (Get-FileHash -LiteralPath $setupFile -Algorithm SHA256).Hash
     Write-Host "Built version-bound LLM Gateway installer: $setupFile"
+    Write-Host "Architecture: $Architecture ($runtimeIdentifier)"
     Write-Host "Version: $version ($expectedFileVersion); size: $([Math]::Round($setupInfo.Length / 1MB, 1)) MiB; SHA-256: $hash"
     Write-Host 'The installer was compiled only; it was not run or installed.'
 } finally {

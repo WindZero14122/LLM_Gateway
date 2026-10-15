@@ -8,6 +8,7 @@
 - 修复 CommandCode 请求规范化中保留 Codex 私有元数据字段的问题：在 CommandCodeRequestPolicy.NormalizeResponsesRequest 中剥离私有字段，避免上游 Responses 解析失败。
 - 修复普通 Responses 调用的尝试记账缺陷：ResponsesEndpoint.ForwardAsync 在异常时确保收集器数据回填至捕获上下文；普通分支统一复用 CodexUsageAttemptMapper.Map 展开多轮尝试状态与耗时，消除了多轮调用被合并为单条假象的缺陷。
 - 验证：全量测试 1280/1280 通过；版本门禁 0.54.2 (0.54.2.0) 通过。
+- 新增 x64 / ARM64 原生安装包构建：`eng/Build-Installer.ps1 -Architecture x64|arm64` 选择对应 RID 与 Inno 架构门，发布门禁校验入口 EXE、CoreCLR 和 SQLite 原生库的 PE 架构。安装器 `artifacts/LLMGateway-Setup-0.54.2-x64.exe`（81,929,286 字节，SHA-256 `31A539941B29F82AE163C60549D821D4EB37A9A7336902F611335CE67AAD2C08`）与 `artifacts/LLMGateway-Setup-0.54.2-arm64.exe`（77,116,775 字节，SHA-256 `BC2A491273BE8A8DA806E84AF447F47E6F6E641539F40DDE6E393C12A2D5B30D`）均已构建，FileVersion 0.54.2.0；未运行或安装，ARM64 真机运行尚未验收。
 
 ## 0.54.1（竞争池调用日志标题与侧边栏状态修正）
 

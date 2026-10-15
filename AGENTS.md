@@ -6,6 +6,7 @@
 - 修复 CommandCode 请求规范化中保留 Codex 私有元数据字段导致上游拒收的问题：在 `CommandCodeRequestPolicy.NormalizeResponsesRequest` 中剥离 `internal_chat_message_metadata_passthrough`。
 - 修复普通 Responses 调用的尝试记账缺陷：`ResponsesEndpoint.ForwardAsync` 无论异常与否均在 `finally` 中回填已收集的尝试；普通分支统一复用 `CodexUsageAttemptMapper.Map` 将各轮耗时、状态和失败原因完整记入 UsageLedger，消除多轮调用被合并为单条假象的缺陷。
 - 验证：全量测试 1280/1280 通过；项目与版本门禁 0.54.2 (0.54.2.0) 通过；无数据库迁移。
+- 新增双架构发布：`eng/Build-Installer.ps1` / `eng/Publish-App.ps1` 支持 `-Architecture x64|arm64`，分别发布 `win-x64` 与 `win-arm64` 自包含应用；`Validate-Project.ps1` 按目标架构校验 `LLMGateway.exe`、`coreclr.dll`、`e_sqlite3.dll` 的 PE Machine，Inno 使用 `x64compatible` 或 `arm64` 架构门。已构建 `artifacts/LLMGateway-Setup-0.54.2-x64.exe`（81,929,286 字节，SHA-256 `31A539941B29F82AE163C60549D821D4EB37A9A7336902F611335CE67AAD2C08`）与 `artifacts/LLMGateway-Setup-0.54.2-arm64.exe`（77,116,775 字节，SHA-256 `BC2A491273BE8A8DA806E84AF447F47E6F6E641539F40DDE6E393C12A2D5B30D`）；仅构建，未运行或安装，ARM64 真机验收待完成。
 ## v0.54.1 发布记录（2026-10-15）
 
 - 用户指定将产品版本提升至 0.54.1；功能行为沿用 0.53.11，包含竞争池调用日志池名/供应商/模型标题与侧边栏合并选择按钮状态修正。

@@ -86,13 +86,14 @@ dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore 
 dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
 ```
 
-可复现的 win-x64 安装包构建（需要安装 Inno Setup，并确保 `ISCC.exe` 可用；本仓库构建脚本也检查 `D:\Inno Setup\ISCC.exe`）：
+可复现的 x64 / ARM64 原生安装包构建（需要安装 Inno Setup，并确保 `ISCC.exe` 可用；本仓库构建脚本也检查 `D:\Inno Setup\ISCC.exe`）：
 
 ```powershell
-pwsh -File eng/Publish-App.ps1
+pwsh -File eng/Publish-App.ps1 -Architecture x64
+pwsh -File eng/Publish-App.ps1 -Architecture arm64
 ```
 
-脚本在系统临时目录发布 self-contained 应用并检查版本、XBF/PRI 和 .NET Runtime 文件，再输出 `artifacts\LLMGateway-Setup-<version>.exe`。安装包按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `artifacts` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
+脚本在系统临时目录发布对应 RID 的 self-contained 应用，检查版本、XBF/PRI、.NET Runtime 和入口/原生 DLL 架构，再输出 `artifacts\LLMGateway-Setup-<version>-x64.exe` 或 `artifacts\LLMGateway-Setup-<version>-arm64.exe`。安装包按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `artifacts` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
 
 ## 数据与安全边界
 

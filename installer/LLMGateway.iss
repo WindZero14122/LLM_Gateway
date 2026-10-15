@@ -2,6 +2,7 @@
 #define AppSource GetEnv("LLMGATEWAY_APP_SOURCE")
 #define OutputDir GetEnv("LLMGATEWAY_OUTPUT_DIR")
 #define OutputBaseFilename GetEnv("LLMGATEWAY_OUTPUT_FILENAME")
+#define InstallerArchitecture GetEnv("LLMGATEWAY_INSTALLER_ARCHITECTURE")
 
 #if ProductVersion == ""
   #error LLMGATEWAY_PRODUCT_VERSION must be set by eng/Build-Installer.ps1.
@@ -14,6 +15,9 @@
 #endif
 #if OutputBaseFilename == ""
   #error LLMGATEWAY_OUTPUT_FILENAME must set the installer filename without an extension.
+#endif
+#if (InstallerArchitecture != "x64compatible") && (InstallerArchitecture != "arm64")
+  #error LLMGATEWAY_INSTALLER_ARCHITECTURE must be x64compatible or arm64.
 #endif
 
 [Setup]
@@ -42,8 +46,8 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 CloseApplications=yes
 RestartApplications=no
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed={#InstallerArchitecture}
+ArchitecturesInstallIn64BitMode={#InstallerArchitecture}
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
