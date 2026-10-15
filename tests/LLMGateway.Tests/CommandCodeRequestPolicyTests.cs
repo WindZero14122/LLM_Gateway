@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -61,6 +61,32 @@ public sealed class CommandCodeRequestPolicyTests
     {
         Assert.False(CommandCodeRequestPolicy.IsRetryableError(status, body, model, out var traceId));
         Assert.Null(traceId);
+    }
+
+    [Fact]
+    public async Task UpstreamClient_RetriesResponseEndedThenReturnsSuccessAndCollectsAttempts()
+    {
+        var count = 0;
+        using var httpClient = new HttpClient(new StubHandler((_, _) =>
+        {
+            count++;
+            if (count == 1)
+            {
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "Response ended prematurely.");
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") });
+        }));
+        var collector = new UpstreamAttemptCollector();
+        var sut = new OpenAiCompatibleUpstreamClient(httpClient);
+
+        using var response = await sut.SendAsync(CreateRequest(collector));
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal(2, count);
+        Assert.Collection(collector.Attempts,
+            attempt => { Assert.Equal(1, attempt.AttemptIndex); Assert.Equal(0, attempt.StatusCode); Assert.Equal("ResponseEnded", attempt.FailureReason); },
+            attempt => { Assert.Equal(2, attempt.AttemptIndex); Assert.Equal(200, attempt.StatusCode); Assert.Null(attempt.FailureReason); });
     }
 
     [Fact]

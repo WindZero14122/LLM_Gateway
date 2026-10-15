@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -53,6 +53,11 @@ public static class CommandCodeRequestPolicy
         {
             foreach (var item in input.OfType<JsonObject>())
             {
+                if (item.Remove("internal_chat_message_metadata_passthrough"))
+                {
+                    changed = true;
+                }
+
                 if (ReadString(item, "role")?.Equals("developer", StringComparison.OrdinalIgnoreCase) == true)
                 {
                     item["role"] = "system";
@@ -165,4 +170,27 @@ public static class CommandCodeRequestPolicy
         value = property.GetString() ?? string.Empty;
         return true;
     }
+
+    public static bool IsResponseEnded(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is HttpRequestException requestException && requestException.HttpRequestError == HttpRequestError.ResponseEnded)
+            {
+                return true;
+            }
+
+            if (current is HttpIOException ioException && ioException.HttpRequestError == HttpRequestError.ResponseEnded)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static string GetTransportFailureReason(Exception exception)
+        => exception is HttpRequestException requestException
+            ? requestException.HttpRequestError.ToString()
+            : exception.GetType().Name;
 }

@@ -1,5 +1,11 @@
-# LLM Gateway — Agent 交接文档（AGENTS.md）
+﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.54.2 实现记录（2026-10-15）
+
+- 修复使用 CommandCode 供应商调用 DeepSeek-V4.1-Flash 时因响应头到达前连接中断（ResponseEnded）导致网关报 502 错误：在 `OpenAiCompatibleUpstreamClient` 中引入结构化 `ResponseEnded` 判定，在共享最多 3 次发送预算内支持最多 2 次有界延迟重试（1s、2s），仅对目标模型生效。
+- 修复 CommandCode 请求规范化中保留 Codex 私有元数据字段导致上游拒收的问题：在 `CommandCodeRequestPolicy.NormalizeResponsesRequest` 中剥离 `internal_chat_message_metadata_passthrough`。
+- 修复普通 Responses 调用的尝试记账缺陷：`ResponsesEndpoint.ForwardAsync` 无论异常与否均在 `finally` 中回填已收集的尝试；普通分支统一复用 `CodexUsageAttemptMapper.Map` 将各轮耗时、状态和失败原因完整记入 UsageLedger，消除多轮调用被合并为单条假象的缺陷。
+- 验证：全量测试 1280/1280 通过；项目与版本门禁 0.54.2 (0.54.2.0) 通过；无数据库迁移。
 ## v0.54.1 发布记录（2026-10-15）
 
 - 用户指定将产品版本提升至 0.54.1；功能行为沿用 0.53.11，包含竞争池调用日志池名/供应商/模型标题与侧边栏合并选择按钮状态修正。

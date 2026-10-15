@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Server.Compatibility;
 
@@ -21,6 +21,23 @@ public sealed class CommandCodeResponsesRequestNormalizerTests
               "tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}]
             }
             """;
+
+        const string jsonWithPrivateMetadata = """
+            {
+              "model":"deepseek/deepseek-v4.1-flash",
+              "input":[
+                {
+                  "type":"message",
+                  "role":"user",
+                  "internal_chat_message_metadata_passthrough":{"client":"codex"},
+                  "content":"hello"
+                }
+              ]
+            }
+            """;
+        var cleaned = CommandCodeResponsesRequestNormalizer.Normalize(jsonWithPrivateMetadata);
+        using var cleanedDoc = JsonDocument.Parse(cleaned);
+        Assert.False(cleanedDoc.RootElement.GetProperty("input")[0].TryGetProperty("internal_chat_message_metadata_passthrough", out _));
 
         var normalized = CommandCodeResponsesRequestNormalizer.Normalize(json);
         using var document = JsonDocument.Parse(normalized);

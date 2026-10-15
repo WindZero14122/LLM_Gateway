@@ -1,4 +1,4 @@
-using System.Net.Http.Headers;
+﻿using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text;
@@ -715,23 +715,19 @@ public static class ResponsesEndpoint
                 }
                 else
                 {
-                    attempts =
-                    [
-                        new UsageAttempt(
-                            selectedProvider.Id,
-                            selectedProviderModel.Id,
-                            selectedProviderModel.ModelId,
-                            statusCode,
-                            statusCode is >= 200 and < 300,
-                            statusCode == StatusCodes.Status499ClientClosedRequest,
-                            usageCapture.Tokens,
-                            null,
-                            stopwatch.ElapsedMilliseconds,
-                            cost?.CalculatedCost,
-                            ToPriceSnapshot(selectedProviderModel.Pricing),
-                            cost?.CostSource,
-                            OAuthAccountScopeKey: usageCapture.OAuthAccountScopeKey)
-                    ];
+                    attempts = CodexUsageAttemptMapper.Map(
+                        selectedProvider.Id,
+                        selectedProviderModel.Id,
+                        selectedProviderModel.ModelId,
+                        statusCode,
+                        statusCode == StatusCodes.Status499ClientClosedRequest,
+                        usageCapture.Tokens,
+                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds,
+                        stopwatch.ElapsedMilliseconds,
+                        selectedProviderModel.Pricing,
+                        usageCapture.Attempts ?? [],
+                        usageCapture.FailureReason,
+                        usageCapture.OAuthAccountScopeKey);
                 }
                 var finalStatus = statusCode == StatusCodes.Status499ClientClosedRequest
                     ? LogicalRequestStatus.Cancelled
@@ -886,34 +882,39 @@ public static class ResponsesEndpoint
 
         var upstreamClient = new OpenAiCompatibleUpstreamClient(httpClient);
         UpstreamResponse? upstreamResponse = null;
-        foreach (var candidate in candidates)
+        try
         {
-            var request = new UpstreamRequest(
-                new Uri(candidate),
-                apiKey,
-                upstreamJson,
-                IsStreaming: true,
-                providerHeaders,
-                UpstreamAuthentication.Bearer,
-                execution);
-
-            upstreamResponse = await upstreamClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            // Only probe the alternate base-path form for the conventional
-            // route-not-found responses. An authentication, quota, or server
-            // error must be returned as-is instead of being masked by a second
-            // request.
-            if (upstreamResponse.IsSuccessStatusCode ||
-                ((int)upstreamResponse.StatusCode is not (StatusCodes.Status404NotFound or StatusCodes.Status405MethodNotAllowed)) ||
-                candidate == candidates[^1])
+            foreach (var candidate in candidates)
             {
-                break;
+                var request = new UpstreamRequest(
+                    new Uri(candidate),
+                    apiKey,
+                    upstreamJson,
+                    IsStreaming: true,
+                    providerHeaders,
+                    UpstreamAuthentication.Bearer,
+                    execution);
+
+                upstreamResponse = await upstreamClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                // Only probe the alternate base-path form for the conventional
+                // route-not-found responses. An authentication, quota, or server
+                // error must be returned as-is instead of being masked by a second
+                // request.
+                if (upstreamResponse.IsSuccessStatusCode ||
+                    ((int)upstreamResponse.StatusCode is not (StatusCodes.Status404NotFound or StatusCodes.Status405MethodNotAllowed)) ||
+                    candidate == candidates[^1])
+                {
+                    break;
+                }
+
+                upstreamResponse.Dispose();
+                upstreamResponse = null;
             }
-
-            upstreamResponse.Dispose();
-            upstreamResponse = null;
         }
-
-        usageCapture.Attempts = attemptCollector.Attempts;
+        finally
+        {
+            usageCapture.Attempts = attemptCollector.Attempts;
+        }
 
         if (upstreamResponse is null)
         {

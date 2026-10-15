@@ -1,6 +1,13 @@
-# Changelog
+﻿# Changelog
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
+
+## 0.54.2（CommandCode DeepSeek 4.1 Responses 调用与记账修复）
+
+- 修复使用 CommandCode 供应商调用 DeepSeek-V4.1-Flash 时因响应头前连接中断报 502 的问题：在 OpenAiCompatibleUpstreamClient 中引入结构化 ResponseEnded 判定，在共享预算内支持最多 2 次有界重试，且仅针对受影响目标模型生效。
+- 修复 CommandCode 请求规范化中保留 Codex 私有元数据字段的问题：在 CommandCodeRequestPolicy.NormalizeResponsesRequest 中剥离私有字段，避免上游 Responses 解析失败。
+- 修复普通 Responses 调用的尝试记账缺陷：ResponsesEndpoint.ForwardAsync 在异常时确保收集器数据回填至捕获上下文；普通分支统一复用 CodexUsageAttemptMapper.Map 展开多轮尝试状态与耗时，消除了多轮调用被合并为单条假象的缺陷。
+- 验证：全量测试 1280/1280 通过；版本门禁 0.54.2 (0.54.2.0) 通过。
 
 ## 0.54.1（竞争池调用日志标题与侧边栏状态修正）
 

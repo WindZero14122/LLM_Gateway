@@ -1,4 +1,4 @@
-using System.Net.Http.Headers;
+﻿using System.Net.Http.Headers;
 using System.Diagnostics;
 using System.Text;
 using LLMGateway.Core;
@@ -54,11 +54,20 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             catch (Exception exception)
             {
                 stopwatch.Stop();
+                var responseEnded = retryEnabled && CommandCodeRequestPolicy.IsResponseEnded(exception);
+                var reason = responseEnded ? "ResponseEnded" : exception is OperationCanceledException ? "cancelled" : CommandCodeRequestPolicy.GetTransportFailureReason(exception);
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
                     attemptIndex,
                     0,
                     stopwatch.ElapsedMilliseconds,
-                    exception is OperationCanceledException ? "cancelled" : exception.GetType().Name));
+                    reason));
+
+                if (responseEnded && attemptIndex <= CommandCodeRequestPolicy.MaxRetries)
+                {
+                    await Task.Delay(CommandCodeRequestPolicy.GetRetryDelay(attemptIndex - 1), cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
                 throw;
             }
 
