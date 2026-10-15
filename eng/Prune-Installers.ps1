@@ -62,28 +62,60 @@ $verifiedCommit = Get-VerifiedRemoteCommit -ExpectedCommit $UploadedCommit -Targ
 
 $installers = @(
     foreach ($file in Get-ChildItem -LiteralPath $artifactRoot -File -Filter 'LLMGateway-Setup-*.exe') {
-        if ($file.Name -notmatch '^LLMGateway-Setup-(\d+\.\d+\.\d+)\.exe$') {
+        if ($file.Name -notmatch '^LLMGateway-Setup-(\d+\.\d+\.\d+)(?:-(x64|arm64))?\.exe$') {
             throw "Unexpected installer filename; refusing to guess its age: $($file.FullName)"
         }
 
+        $versionText = [string]$Matches[1]
+        $architecture = if ([string]::IsNullOrWhiteSpace([string]$Matches[2])) {
+            'legacy'
+        } else {
+            ([string]$Matches[2]).ToLowerInvariant()
+        }
+
         [PSCustomObject]@{
-            Version = [version]$Matches[1]
+            Version = [version]$versionText
+            VersionText = $versionText
+            Architecture = $architecture
             Path    = [System.IO.Path]::GetFullPath($file.FullName)
             Name    = $file.Name
         }
     }
-) | Sort-Object -Property Version -Descending
+)
 
-if ($installers.Count -le 2) {
-    Write-Output "Verified origin/$Branch at $verifiedCommit. There are only $($installers.Count) installer(s); nothing to prune."
+$versionGroups = @(
+    $installers |
+        Group-Object -Property VersionText |
+        ForEach-Object {
+            [PSCustomObject]@{
+                Version = [version]$_.Name
+                VersionText = $_.Name
+                Installers = @($_.Group | Sort-Object -Property Architecture)
+            }
+        } |
+        Sort-Object -Property Version -Descending
+)
+
+foreach ($group in $versionGroups) {
+    $architectures = @($group.Installers | Select-Object -ExpandProperty Architecture -Unique)
+    $hasArchitectureSpecificInstaller = @($architectures | Where-Object { $_ -ne 'legacy' }).Count -gt 0
+    if ($hasArchitectureSpecificInstaller -and
+        (($architectures -notcontains 'x64') -or ($architectures -notcontains 'arm64'))) {
+        throw "Version $($group.VersionText) does not contain both x64 and arm64 installers; refusing to prune an incomplete release."
+    }
+}
+
+if ($versionGroups.Count -le 2) {
+    Write-Output "Verified origin/$Branch at $verifiedCommit. There are only $($versionGroups.Count) installer version(s); nothing to prune."
     return
 }
 
-$keep = @($installers | Select-Object -First 2)
-$remove = @($installers | Select-Object -Skip 2)
+$keepGroups = @($versionGroups | Select-Object -First 2)
+$remove = @($versionGroups | Select-Object -Skip 2 | ForEach-Object { $_.Installers })
 
 Write-Output "Verified origin/$Branch at $verifiedCommit."
-Write-Output "Keeping: $($keep.Name -join ', ')"
+Write-Output "Keeping versions: $($keepGroups.VersionText -join ', ')"
+Write-Output "Keeping: $(@($keepGroups | ForEach-Object { $_.Installers } | Select-Object -ExpandProperty Name) -join ', ')"
 Write-Output 'Older installers to move to the Recycle Bin:'
 $remove | ForEach-Object { Write-Output "  $($_.Path)" }
 
