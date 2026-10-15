@@ -128,6 +128,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         await using var body = new BoundedMemoryStream(MaxBodyBytes);
         var synthetic = CreateRaceContext(context, body);
         await _raceService.ForwardAsync(synthetic, pool, chatJson, requirements).ConfigureAwait(false);
+        PropagateUsageRecorded(synthetic, context);
         context.RequestAborted.ThrowIfCancellationRequested();
         context.Response.StatusCode = synthetic.Response.StatusCode;
 
@@ -209,6 +210,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         try
         {
             await _raceService.ForwardAsync(synthetic, pool, chatJson, requirements).ConfigureAwait(false);
+            PropagateUsageRecorded(synthetic, context);
             context.RequestAborted.ThrowIfCancellationRequested();
             if (bridge.HasForwardedConvertedOutput &&
                 (synthetic.Response.StatusCode < 200 || synthetic.Response.StatusCode >= 300))
@@ -283,6 +285,12 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         }
         synthetic.Response.Body = body;
         return synthetic;
+    }
+
+    private static void PropagateUsageRecorded(HttpContext raceContext, HttpContext downstreamContext)
+    {
+        if (raceContext.Items.ContainsKey(RaceExecutionService.UsageRecordedItemKey))
+            downstreamContext.Items[RaceExecutionService.UsageRecordedItemKey] = true;
     }
 
     private static CapabilityRequirements DetectRequirements(string chatJson)

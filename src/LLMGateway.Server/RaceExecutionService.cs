@@ -27,6 +27,7 @@ public sealed class RaceExecutionService(
     DeepSeekReasoningCache? deepSeekReasoningCache = null,
     RaceCandidateTransport? candidateTransport = null)
 {
+    internal static readonly object UsageRecordedItemKey = new();
     private static readonly object StreamingOutputStartedKey = new();
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly IProviderCredentialResolver _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
@@ -61,6 +62,7 @@ public sealed class RaceExecutionService(
                 (request.RootElement.TryGetProperty("stream", out var streaming) && streaming.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
             {
                 await RecordRejectedAsync(raceModel, isStreaming, startedAt, stopwatch, requestId, StatusCodes.Status400BadRequest).ConfigureAwait(false);
+                context.Items[UsageRecordedItemKey] = true;
                 await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "A non-empty messages array and a boolean stream value are required.", "invalid_request").ConfigureAwait(false);
                 return;
             }
@@ -70,6 +72,7 @@ public sealed class RaceExecutionService(
         if (prepared.Count == 0)
         {
             await RecordRejectedAsync(raceModel, isStreaming, startedAt, stopwatch, requestId, StatusCodes.Status422UnprocessableEntity).ConfigureAwait(false);
+            context.Items[UsageRecordedItemKey] = true;
             await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "No enabled race candidate can satisfy this request.", "no_eligible_race_candidate", "model").ConfigureAwait(false);
             return;
         }
@@ -291,6 +294,7 @@ public sealed class RaceExecutionService(
             }
 
             await RecordUsageAsync(winner, sessions, raceModel, isStreaming, startedAt, stopwatch, requestId, clientCancelled, outputFailed).ConfigureAwait(false);
+            context.Items[UsageRecordedItemKey] = true;
         }
 
         async Task<RaceWinner?> SelectCompletedStageAsync(IEnumerable<PreparedCandidate> candidates, int firstOutputTimeoutSeconds)

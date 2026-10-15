@@ -107,6 +107,24 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Re_recording_same_request_id_with_empty_attempts_replaces_real_attempts()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var now = DateTimeOffset.UtcNow;
+        await ledger.RecordAsync(CreateRecord("request-race", now, "Review",
+            attempts:
+            [
+                new UsageAttempt("provider", "catalog-model", "actual-upstream", 200, true, false,
+                    Tokens(10, 5), 100, 800, PoolStage: "Competition")
+            ]));
+        await ledger.RecordAsync(CreateRecord("request-race", now.AddSeconds(1), "Review", attempts: []));
+
+        var record = Assert.Single(await ledger.GetRecentAsync());
+
+        Assert.Empty(record.Attempts);
+    }
+
+    [Fact]
     public async Task Re_recording_same_request_id_is_idempotent()
     {
         var ledger = await CreateLedgerAsync(_temporaryRoot);

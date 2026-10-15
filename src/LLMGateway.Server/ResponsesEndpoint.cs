@@ -736,15 +736,21 @@ public static class ResponsesEndpoint
                         : selectedProvider is null
                             ? LogicalRequestStatus.Rejected
                             : LogicalRequestStatus.Failed;
-                await usageLedger.RecordAsync(new UsageRecord(
-                    requestId,
-                    startedAt,
-                    publicModelId,
-                    requestWasStreaming,
-                    statusCode,
-                    stopwatch.ElapsedMilliseconds,
-                    attempts,
-                    finalStatus), CancellationToken.None).ConfigureAwait(false);
+                // Race responses are already accounted for by RaceExecutionService.
+                // Its synthetic request shares this TraceIdentifier; writing this
+                // fallback record would erase the real attempts in SQLite.
+                if (!context.Items.ContainsKey(RaceExecutionService.UsageRecordedItemKey))
+                {
+                    await usageLedger.RecordAsync(new UsageRecord(
+                        requestId,
+                        startedAt,
+                        publicModelId,
+                        requestWasStreaming,
+                        statusCode,
+                        stopwatch.ElapsedMilliseconds,
+                        attempts,
+                        finalStatus), CancellationToken.None).ConfigureAwait(false);
+                }
             }
             catch (Exception exception)
             {

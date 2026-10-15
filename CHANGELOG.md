@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.54.3（Responses 竞争池记账覆盖修复）
+
+- 修复 Responses 协议竞争池下游返回成功后，请求日志显示 `(池名)未调用上游`：race relay 已由 `RaceExecutionService` 写入真实候选 attempts，外层 `ResponsesEndpoint` 仍以相同 `TraceIdentifier` 写入空 attempts；SQLite 按 RequestId 覆盖并删除真实记录。
+- `RaceExecutionService` 完成或拒绝记账后标记请求上下文，`RaceResponsesRelay` 将该标记传递到下游上下文，外层据此跳过普通 Responses 记账。普通直连 Responses、Chat Completions race 与 Anthropic Messages race 行为不变；无数据库迁移。
+- 验证：新增 SQLite 记录覆盖回归与 Responses race 端到端 attempts 回归；全量 1282 项中 1281 项通过，唯一 `OAuthFlowTests` 回环监听项为沙箱 HttpListener 权限失败，沙箱外单独复跑通过。
+- x64 / ARM64 自包含安装器均已构建并通过版本、运行时、资源与 PE 架构门禁：`artifacts/LLMGateway-Setup-0.54.3-x64.exe`（SHA-256 `2CF716BB3193C17BCFA07EA3E636CD7D20C3FD3C52B1E0185B1F22847815C10B`）与 `artifacts/LLMGateway-Setup-0.54.3-arm64.exe`（SHA-256 `8D6499831CD3D720F6AB0738D00372BF54D8840786C7D3C71CE3284E0FEAC259`）；仅构建，未运行或安装。
+
 ## 0.54.2（CommandCode DeepSeek 4.1 Responses 调用与记账修复）
 
 - 修复使用 CommandCode 供应商调用 DeepSeek-V4.1-Flash 时因响应头前连接中断报 502 的问题：在 OpenAiCompatibleUpstreamClient 中引入结构化 ResponseEnded 判定，在共享预算内支持最多 2 次有界重试，且仅针对受影响目标模型生效。
