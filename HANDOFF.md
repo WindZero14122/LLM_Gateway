@@ -10,7 +10,7 @@
 - 现场日志 `%TEMP%\LLMGateway-app.log` 在 2026-10-15T14:33–14:35 记录三段相同崩溃栈，均指向 `UpdateRecoveryButton` → `FetchIntoListAsync`。
 - 移除该分支的 `.ConfigureAwait(false)`，续体保持 UI 线程；网络请求仍走共享 `HttpClient` 异步执行，目录协议、导入去重与 OAuth 恢复流程不变。无数据库迁移、无配置格式变化。
 - 审计确认其余 `ConfigureAwait(false)` 仅在数据层或不访问 XAML 的方法中；本路径是唯一在 UI 续体里访问控件的调用点。
-- 验证：Release 构建 0 错误（仅既有 WMC1506 警告）；沙箱外全量 1301/1301 通过。安装版真实点击验收待完成。
+- 验证：Release 构建 0 错误（仅既有 WMC1506 警告）；沙箱外全量 1301/1301 通过。x64 / ARM64 自包含安装器均已构建并通过版本、运行时、资源与 PE 架构门禁：`artifacts/LLMGateway-Setup-0.55.2-x64.exe`（SHA-256 `12481BA5CB55AC0AE116A030B1A2227D9288D565ED009001D3C3678345981510`）与 `artifacts/LLMGateway-Setup-0.55.2-arm64.exe`（SHA-256 `7142FB1F872FEDAAFA279F683DA6059DA7AB9E3014BBF5D302A32FD44FFE65EA`）；仅构建，未安装，安装版真实点击验收待完成。
 
 ## 上一版交付状态（v0.55.1 CommandCode 免费模型传输重试修复）
 

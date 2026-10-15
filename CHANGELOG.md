@@ -7,7 +7,7 @@
 - 修复在供应商详情页点击“获取模型 / 添加模型”后软件闪退：模型导入对话框的 `FetchIntoListAsync` 在 CommandCode 目录分支使用 `.ConfigureAwait(false)`，等待网络返回后续体被调度到线程池，随后继续写 UI（`modelList.Items.Add`、`statusText.Text` 及 `finally` 中的 `recoverButton.Visibility`）触发 `COMException 0x8001010E (RPC_E_WRONG_THREAD)`，导致进程未处理异常退出。
 - 移除该分支的 `.ConfigureAwait(false)`，让续体保持在 UI 线程；供应商目录获取仍通过共享 `HttpClient` 异步执行，不改变网络行为、导入去重或 OAuth 恢复流程。
 - 无数据库迁移、无配置格式变化。其余 `ConfigureAwait(false)` 仅位于不触碰 UI 的数据层辅助方法；本路径是唯一在续体中访问 XAML 控件的调用点。
-- 验证：Release 构建 0 错误（仅既有 WMC1506 警告）；沙箱外全量 1301/1301 通过。已安装版本的真实点击验收仍以安装包为准。
+- 验证：Release 构建 0 错误（首次全量编译仅保留既有 WMC1506 警告）；沙箱外全量 1301/1301 通过；x64 / ARM64 安装器及版本、运行时、资源、PE 架构门禁均通过：`artifacts/LLMGateway-Setup-0.55.2-x64.exe`（SHA-256 `12481BA5CB55AC0AE116A030B1A2227D9288D565ED009001D3C3678345981510`）与 `artifacts/LLMGateway-Setup-0.55.2-arm64.exe`（SHA-256 `7142FB1F872FEDAAFA279F683DA6059DA7AB9E3014BBF5D302A32FD44FFE65EA`）；仅构建，未安装，真实点击验收待安装后进行。
 
 ## 0.55.1（CommandCode 免费模型传输重试修复）
 

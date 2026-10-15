@@ -6,7 +6,7 @@
 - 现场日志 `%TEMP%\LLMGateway-app.log` 在 2026-10-15T14:33–14:35 连续记录三段相同栈：`UpdateRecoveryButton` → `FetchIntoListAsync` → `ShowProviderModelImportDialogAsync`。
 - 移除该分支的 `.ConfigureAwait(false)`，续体保持 UI 线程；网络请求仍是异步共享 `HttpClient`，不改变目录协议、导入去重或 OAuth 恢复流程。无数据库迁移、无配置格式变化。
 - 审计确认其余 `ConfigureAwait(false)` 均位于数据层或不访问 XAML 的方法；本路径是唯一在 UI 续体中访问控件的调用点。
-- 验证：Release 构建 0 错误（首次全量编译仅保留既有 WMC1506 警告）；沙箱外全量 1301/1301 通过；版本门禁 0.55.2 / 0.55.2.0 通过。安装版真实点击验收待完成。
+- 验证：Release 构建 0 错误（首次全量编译仅保留既有 WMC1506 警告）；沙箱外全量 1301/1301 通过；版本门禁 0.55.2 / 0.55.2.0 通过；x64 / ARM64 安装器及版本、运行时、资源、PE 架构门禁均通过。安装版真实点击验收待完成。
 
 ## v0.55.1 实现记录（2026-10-15）
 
