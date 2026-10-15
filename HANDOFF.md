@@ -9,7 +9,7 @@
 - 修复 Responses 协议竞争池成功调用在请求日志显示 `(池名)未调用上游`：`ResponsesEndpoint` 在 race 分支转交 `RaceResponsesRelay` 后，外层 `finally` 仍按同一 `TraceIdentifier` 写入 `Attempts=[]` 的普通记录；SQLite 以 RequestId 为主键，后写空记录删除了 `RaceExecutionService` 已写入的真实 attempts。
 - 现在竞争执行只在自身完成或拒绝记账后标记请求上下文；Relay 将标记传递到下游上下文，`ResponsesEndpoint` 不再重复写入。Chat Completions 与 Anthropic Messages 的 race 入口原本就由 `RaceExecutionService` 独占记账，不改变其行为；无数据库迁移。
 - 新增 SQLite 覆盖语义回归、Responses 竞争池端到端 attempts 回归；全量测试 1282 项中 1281 项通过，唯一 `OAuthFlowTests` 回环监听项为沙箱 HttpListener 权限失败，沙箱外单独复跑通过。
-- x64 / ARM64 自包含安装器均已构建并通过版本、运行时、资源与 PE 架构门禁：`artifacts/LLMGateway-Setup-0.54.3-x64.exe`（SHA-256 `2CF716BB3193C17BCFA07EA3E636CD7D20C3FD3C52B1E0185B1F22847815C10B`）与 `artifacts/LLMGateway-Setup-0.54.3-arm64.exe`（SHA-256 `8D6499831CD3D720F6AB0738D00372BF54D8840786C7D3C71CE3284E0FEAC259`）；仅构建，未运行或安装，真实 WinUI 请求日志页面待安装后验收。
+- x64 / ARM64 自包含安装器均已构建并通过版本、运行时、资源与 PE 架构门禁：`artifacts/LLMGateway-Setup-0.54.3-x64.exe`（SHA-256 `B4EEA845C159684476C6F7A8F662DC0F63766B7B89AF5E80E030D18C39403243`）与 `artifacts/LLMGateway-Setup-0.54.3-arm64.exe`（SHA-256 `75AEA4C248559AB393BFDA4038B36ED8E2D4A8C32AFAEA7E11354EE8444E995C`）；仅构建，未运行或安装，真实 WinUI 请求日志页面待安装后验收。
 
 ## 上一版交付状态（v0.54.1 发布包）
 - 用户指定版本号提升到 0.54.1，四段版本为 0.54.1.0；功能代码沿用 v0.53.11，未改请求日志、竞争池执行或侧边栏行为。
