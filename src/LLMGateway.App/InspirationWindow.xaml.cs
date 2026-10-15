@@ -30,7 +30,7 @@ public sealed partial class InspirationWindow : Window
     private bool _pointerOverProjectMenu;
     private bool _allowClose;
     private bool _costTabSelected;
-    private bool _mergeCancelButtonActive;
+    private long _projectMenuRequestVersion;
     private bool _windowClosed;
 
     public ObservableCollection<ProjectPickerCard> ProjectCards => _projectCards;
@@ -44,11 +44,11 @@ public sealed partial class InspirationWindow : Window
         {
             if (!_costTabSelected) OnPageLevelChanged(level);
         };
-        PageContent.MergeSelectionStateChanged += active =>
+        PageContent.MergeSelectionStateChanged += _ =>
         {
             // The cancel button only applies to the primary inspiration list;
             // nested views (merge result, archive, editor) keep the back arrow.
-            if (!_costTabSelected) UpdateNavigationButtonState(active && PageContent.PageLevel == SidebarPageLevel.Primary);
+            if (!_costTabSelected) UpdateNavigationButtonState();
         };
         OnPageLevelChanged(_navigationPage.PageLevel);
         ExtendsContentIntoTitleBar = true;
@@ -138,7 +138,6 @@ public sealed partial class InspirationWindow : Window
         PageContent.Visibility = selected ? Visibility.Collapsed : Visibility.Visible;
         CostPageContent.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
         _navigationPage = selected ? CostPageContent : PageContent;
-        _mergeCancelButtonActive = !selected && PageContent.IsMergeSelectionActive;
         OnPageLevelChanged(_navigationPage.PageLevel);
         UpdateCostActivation();
         if (!selected) PageContent.Refresh();
@@ -226,14 +225,14 @@ public sealed partial class InspirationWindow : Window
 
     private async void PageNavigationButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_navigationPage.PageLevel == SidebarPageLevel.Secondary)
+        if (HeaderAction == SidebarHeaderAction.Back)
         {
             HideProjectPicker();
             await _navigationPage.NavigateToPrimaryPageAsync();
             return;
         }
 
-        if (_mergeCancelButtonActive && ReferenceEquals(_navigationPage, PageContent))
+        if (HeaderAction == SidebarHeaderAction.CancelSelection)
         {
             HideProjectPicker();
             PageContent.CancelMergeSelection();
@@ -246,17 +245,18 @@ public sealed partial class InspirationWindow : Window
             return;
         }
 
+        var requestVersion = ++_projectMenuRequestVersion;
         if (await RefreshProjectCardsAsync())
         {
             // Entering merge-selection mode while the list loads must not re-open the menu.
-            if (!_mergeCancelButtonActive && _navigationPage.PageLevel == SidebarPageLevel.Primary)
+            if (SidebarHeaderState.CanOpenProjectMenu(HeaderAction, requestVersion, _projectMenuRequestVersion))
                 ShowProjectPicker();
         }
     }
 
     private async void ProjectMenuButton_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
-        if (_navigationPage.PageLevel != SidebarPageLevel.Primary || _mergeCancelButtonActive)
+        if (HeaderAction != SidebarHeaderAction.ProjectMenu)
         {
             _pointerOverProjectMenuButton = false;
             return;
@@ -264,10 +264,11 @@ public sealed partial class InspirationWindow : Window
 
         _pointerOverProjectMenuButton = true;
         _projectPickerCloseTimer?.Stop();
+        var requestVersion = ++_projectMenuRequestVersion;
         if (await RefreshProjectCardsAsync())
         {
             UpdateProjectPickerLayout();
-            if (_pointerOverProjectMenuButton && _navigationPage.PageLevel == SidebarPageLevel.Primary && !_mergeCancelButtonActive)
+            if (_pointerOverProjectMenuButton && SidebarHeaderState.CanOpenProjectMenu(HeaderAction, requestVersion, _projectMenuRequestVersion))
                 ShowProjectPicker();
         }
     }
@@ -300,12 +301,14 @@ public sealed partial class InspirationWindow : Window
 
     private void ShowProjectPicker()
     {
+        if (HeaderAction != SidebarHeaderAction.ProjectMenu) return;
         UpdateProjectPickerLayout();
         ProjectPickerPopup.Visibility = Visibility.Visible;
     }
 
     private void HideProjectPicker()
     {
+        ++_projectMenuRequestVersion;
         _projectPickerCloseTimer?.Stop();
         _pointerOverProjectMenuButton = false;
         _pointerOverProjectMenu = false;
@@ -325,20 +328,22 @@ public sealed partial class InspirationWindow : Window
         var isPrimary = pageLevel == SidebarPageLevel.Primary;
         if (!isPrimary)
             HideProjectPicker();
-        UpdateNavigationButtonState(_mergeCancelButtonActive && isPrimary);
+        UpdateNavigationButtonState();
     }
 
-    private void UpdateNavigationButtonState(bool mergeSelectionActive)
+    private SidebarHeaderAction HeaderAction => SidebarHeaderState.Resolve(
+        _navigationPage.PageLevel, ReferenceEquals(_navigationPage, PageContent), PageContent.IsMergeSelectionActive);
+
+    private void UpdateNavigationButtonState()
     {
-        _mergeCancelButtonActive = mergeSelectionActive;
         if (PageNavigationIcon is null || PageNavigationButton is null) return;
         string label;
-        if (_navigationPage.PageLevel == SidebarPageLevel.Secondary)
+        if (HeaderAction == SidebarHeaderAction.Back)
         {
             label = "返回一级页面";
             PageNavigationIcon.Glyph = "\uE72B";
         }
-        else if (_mergeCancelButtonActive && ReferenceEquals(_navigationPage, PageContent))
+        else if (HeaderAction == SidebarHeaderAction.CancelSelection)
         {
             label = "取消选择状态";
             PageNavigationIcon.Glyph = "\uE711";

@@ -23,31 +23,35 @@ public static class RequestLogModelText
         => IsRaceRequest(record, snapshot) && record.Attempts.Count > 0;
 
     /// <summary>Builds the compact title for a race request from its persisted attempts.</summary>
-    public static string ResolveRaceTitle(UsageRecord record)
+    public static string ResolveRaceTitle(UsageRecord record, StoredGatewaySnapshot? snapshot)
     {
         ArgumentNullException.ThrowIfNull(record);
 
-        var attempts = record.Attempts
-            .Where(static attempt => !string.IsNullOrWhiteSpace(attempt.UpstreamModelId))
-            .ToArray();
-        if (attempts.Length == 0)
+        var poolName = ResolveRacePoolName(record, snapshot);
+        if (record.Attempts.Count == 0)
         {
-            return "无上游尝试";
+            return $"({poolName})未调用上游";
         }
 
-        var winnerId = attempts.FirstOrDefault(static attempt => attempt.IsWinner)?.UpstreamModelId;
-        var orderedIds = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var attempt in attempts)
+        var titles = new List<string>();
+        var seen = new HashSet<RaceTitleIdentity>(RaceTitleIdentityComparer.Instance);
+        foreach (var attempt in record.Attempts)
         {
-            if (seen.Add(attempt.UpstreamModelId))
+            var modelIdentity = string.IsNullOrWhiteSpace(attempt.ProviderModelId)
+                ? attempt.UpstreamModelId
+                : attempt.ProviderModelId;
+            if (!string.IsNullOrWhiteSpace(modelIdentity) &&
+                !seen.Add(new RaceTitleIdentity(attempt.ProviderId, modelIdentity)))
             {
-                orderedIds.Add(attempt.UpstreamModelId);
+                continue;
             }
+
+            var providerName = ResolveProviderName(attempt, snapshot);
+            var modelName = ResolveProviderModelName(attempt, snapshot);
+            titles.Add($"({poolName}){providerName}/{modelName}");
         }
 
-        return string.Join(" · ", orderedIds.Select(id =>
-            string.Equals(id, winnerId, StringComparison.OrdinalIgnoreCase) ? $"{id}（胜出）" : id));
+        return string.Join(" · ", titles);
     }
 
     /// <summary>Builds detailed model and attempt text for a race request tooltip.</summary>
@@ -58,7 +62,7 @@ public static class RequestLogModelText
         var lines = new List<string>();
         if (record.Attempts.Count == 0)
         {
-            lines.Add("无上游尝试");
+            lines.Add("未调用上游");
         }
         else
         {
@@ -90,7 +94,7 @@ public static class RequestLogModelText
 
         if (IsRaceRequest(record, snapshot))
         {
-            return ResolveRaceTitle(record);
+            return ResolveRaceTitle(record, snapshot);
         }
 
         var requestedId = record.PublicModelId;
@@ -165,6 +169,54 @@ public static class RequestLogModelText
         => string.Equals(left.ProviderId, right.ProviderId, StringComparison.OrdinalIgnoreCase)
            && string.Equals(left.UpstreamModelId, right.UpstreamModelId, StringComparison.OrdinalIgnoreCase)
            && string.Equals(left.PoolStage, right.PoolStage, StringComparison.OrdinalIgnoreCase);
+
+    private static string ResolveRacePoolName(UsageRecord record, StoredGatewaySnapshot? snapshot)
+    {
+        if (snapshot is null || FindExposedModel(record.PublicModelId, snapshot) is not { Kind: "Race", RacePoolId: not null } exposed)
+        {
+            return "未知竞争池";
+        }
+
+        var poolName = snapshot.RacePools.FirstOrDefault(pool =>
+            string.Equals(pool.Id, exposed.RacePoolId, StringComparison.OrdinalIgnoreCase))?.Name;
+        return string.IsNullOrWhiteSpace(poolName) ? "未知竞争池" : poolName;
+    }
+
+    private static string ResolveProviderName(UsageAttempt attempt, StoredGatewaySnapshot? snapshot)
+    {
+        var name = snapshot?.Providers.FirstOrDefault(provider =>
+            string.Equals(provider.Id, attempt.ProviderId, StringComparison.OrdinalIgnoreCase))?.Name;
+        return string.IsNullOrWhiteSpace(name) ? "未知供应商" : name;
+    }
+
+    private static string ResolveProviderModelName(UsageAttempt attempt, StoredGatewaySnapshot? snapshot)
+    {
+        var providerModel = snapshot?.ProviderModels.FirstOrDefault(model =>
+            string.Equals(model.Id, attempt.ProviderModelId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(model.ProviderId, attempt.ProviderId, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(providerModel?.DisplayName))
+        {
+            return providerModel.DisplayName;
+        }
+
+        return string.IsNullOrWhiteSpace(attempt.UpstreamModelId) ? "未知模型" : attempt.UpstreamModelId;
+    }
+
+    private readonly record struct RaceTitleIdentity(string ProviderId, string ModelId);
+
+    private sealed class RaceTitleIdentityComparer : IEqualityComparer<RaceTitleIdentity>
+    {
+        public static RaceTitleIdentityComparer Instance { get; } = new();
+
+        public bool Equals(RaceTitleIdentity left, RaceTitleIdentity right)
+            => StringComparer.OrdinalIgnoreCase.Equals(left.ProviderId, right.ProviderId)
+               && StringComparer.OrdinalIgnoreCase.Equals(left.ModelId, right.ModelId);
+
+        public int GetHashCode(RaceTitleIdentity identity)
+            => HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(identity.ProviderId),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(identity.ModelId));
+    }
 
     private static StoredExposedModel? FindExposedModel(string requestedId, StoredGatewaySnapshot snapshot)
     {
