@@ -5,6 +5,20 @@ namespace LLMGateway.Server;
 /// <summary>Codex-native model discovery for Responses API custom providers.</summary>
 public static class CodexModelCatalogEndpoint
 {
+    private static readonly HashSet<string> FirstPartyFastModelIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "gpt-5.5",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-6-sol",
+        "gpt-6.1-sol",
+        "gpt-6-luna",
+        "gpt-6-astra",
+        "gpt-reserve",
+        "codex-auto-review"
+    };
+
     public static IEndpointRouteBuilder MapCodexModelCatalogEndpoint(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet("/v1/models/codex", GetModelsAsync);
@@ -55,7 +69,13 @@ public static class CodexModelCatalogEndpoint
                 apply_patch_tool_type = (string?)null,
                 truncation_policy = new { mode = "bytes", limit = 10_000 },
                 experimental_supported_tools = Array.Empty<string>(),
-                input_modalities = model.InputModalities
+                input_modalities = model.InputModalities,
+                service_tiers = model.SupportsFastTier
+                    ? new object[] { new { id = "priority", name = "Fast", description = "Fast mode" } }
+                    : Array.Empty<object>(),
+                additional_speed_tiers = model.SupportsFastTier
+                    ? new[] { "fast" }
+                    : Array.Empty<string>()
             });
 
         await Results.Json(new { models }).ExecuteAsync(context).ConfigureAwait(false);
@@ -83,7 +103,8 @@ public static class CodexModelCatalogEndpoint
                 members.All(model => ModelCapabilityEditorDefaults.IsEnabled(Capability.ToolCalling, model.Capabilities.GetState(Capability.ToolCalling))),
                 modalities, members.Min(static model => model.ContextWindowTokens),
                 allAntigravity ? CodexInstructionTemplates.AntigravityCompact : string.Empty,
-                exposedModel.StableId);
+                exposedModel.StableId,
+                SupportsFastTier: false);
         }
         if (exposedModel.DirectMapping is not { IsEnabled: true } mapping ||
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||
@@ -150,7 +171,26 @@ public static class CodexModelCatalogEndpoint
             provider.Kind == ProviderKind.AntigravityOAuth
                 ? CodexInstructionTemplates.AntigravityCompact
                 : string.Empty,
-            exposedModel.StableId);
+            exposedModel.StableId,
+            SupportsFastTier: SupportsFastTier(provider.Kind, providerModel));
+    }
+
+    private static bool SupportsFastTier(ProviderKind providerKind, ProviderModel providerModel)
+    {
+        if (providerKind != ProviderKind.CodexOAuth || string.IsNullOrWhiteSpace(providerModel.ModelId))
+        {
+            return false;
+        }
+
+        if (providerModel.UseFastMode)
+        {
+            return true;
+        }
+
+        // This mirrors the Fast-capable rows from Codex's first-party catalog.
+        // Unknown or newly introduced slugs stay off until the bundled catalog
+        // or an explicit gateway fast-mode opt-in confirms the tier.
+        return FirstPartyFastModelIds.Contains(providerModel.ModelId);
     }
 
     private static string ToWireEffort(ReasoningEffort effort) => effort switch
@@ -196,5 +236,6 @@ public static class CodexModelCatalogEndpoint
         IReadOnlyList<string> InputModalities,
         int ContextWindowTokens,
         string BaseInstructions,
-        string? StableId = null);
+        string? StableId = null,
+        bool SupportsFastTier = false);
 }

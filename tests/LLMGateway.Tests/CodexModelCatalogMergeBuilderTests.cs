@@ -192,6 +192,49 @@ public sealed class CodexModelCatalogMergeBuilderTests
     }
 
     [Fact]
+    public void Build_preserves_gateway_declared_fast_tiers_for_routed_models()
+    {
+        const string bundled = """
+            {"models":[{"slug":"gpt-5.5","additional_speed_tiers":["fast"],"service_tiers":[{"id":"priority"}],"model_messages":{"instructions":"BASE"}}]}
+            """;
+        const string gateway = """
+            {"models":[
+              {"slug":"gpt-6.1-sol","display_name":"GPT-6.1 Sol","additional_speed_tiers":["fast"],"service_tiers":[{"id":"priority","name":"Fast","description":"Fast mode"}]},
+              {"slug":"third-party","display_name":"Third Party","additional_speed_tiers":[],"service_tiers":[]}
+            ]}
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!.AsObject();
+        var models = output["models"]!.AsArray();
+        var sol = models.Single(model => model!["slug"]!.GetValue<string>() == "gpt-6.1-sol")!.AsObject();
+        var thirdParty = models.Single(model => model!["slug"]!.GetValue<string>() == "third-party")!.AsObject();
+
+        Assert.Equal(new[] { "fast" }, sol["additional_speed_tiers"]!.AsArray()
+            .Select(static tier => tier!.GetValue<string>()));
+        Assert.Equal("priority", Assert.Single(sol["service_tiers"]!.AsArray())!["id"]!.GetValue<string>());
+        Assert.Equal("Fast", sol["service_tiers"]![0]!["name"]!.GetValue<string>());
+        Assert.Empty(thirdParty["additional_speed_tiers"]!.AsArray());
+        Assert.Empty(thirdParty["service_tiers"]!.AsArray());
+    }
+
+    [Fact]
+    public void Build_does_not_inherit_fast_tiers_from_the_template_when_gateway_omits_them()
+    {
+        const string bundled = """
+            {"models":[{"slug":"gpt-5.5","additional_speed_tiers":["fast"],"service_tiers":[{"id":"priority"}],"model_messages":{"instructions":"BASE"}}]}
+            """;
+        const string gateway = """
+            {"models":[{"slug":"third-party","display_name":"Third Party"}]}
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!.AsObject();
+        var routed = Assert.Single(output["models"]!.AsArray())!.AsObject();
+
+        Assert.Empty(routed["additional_speed_tiers"]!.AsArray());
+        Assert.Empty(routed["service_tiers"]!.AsArray());
+    }
+
+    [Fact]
     public void Build_uses_non_empty_gateway_base_instructions_for_routed_models()
     {
         const string bundled = """

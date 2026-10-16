@@ -203,11 +203,9 @@ public static class CodexModelCatalogMergeBuilder
             result.Remove(field);
         }
 
-        // The gateway catalog has no fast tiers or native-only image/search
-        // guarantees. Keep their schema slots but make those capabilities
-        // explicitly unavailable instead of inheriting template claims.
-        result["additional_speed_tiers"] = new JsonArray();
-        result["service_tiers"] = new JsonArray();
+        // Fast tiers are opt-in gateway declarations. Native-only image/search
+        // guarantees still stay disabled for routed models.
+        ApplyFastTierMetadata(result, gatewayModel);
         result["supports_image_detail_original"] = JsonValue.Create(false);
         result["supports_search_tool"] = JsonValue.Create(false);
         result["use_responses_lite"] = JsonValue.Create(false);
@@ -251,6 +249,61 @@ public static class CodexModelCatalogMergeBuilder
         }
 
         return result;
+    }
+
+    private static void ApplyFastTierMetadata(JsonObject result, JsonObject gatewayModel)
+    {
+        var serviceTiers = NormalizeServiceTiers(gatewayModel["service_tiers"]);
+        var speedTiers = NormalizeStringCollection(gatewayModel["additional_speed_tiers"]);
+        result["service_tiers"] = serviceTiers;
+        result["additional_speed_tiers"] = speedTiers;
+    }
+
+    private static JsonArray NormalizeServiceTiers(JsonNode? node)
+    {
+        var normalized = new JsonArray();
+        if (node is not JsonArray items)
+        {
+            return normalized;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+        {
+            if (item is JsonObject itemObject &&
+                itemObject["id"] is JsonValue idValue &&
+                idValue.TryGetValue<string>(out var id) &&
+                !string.IsNullOrWhiteSpace(id) &&
+                seen.Add(id))
+            {
+                normalized.Add(itemObject.DeepClone());
+            }
+        }
+
+        return normalized;
+    }
+
+    private static JsonArray NormalizeStringCollection(JsonNode? node)
+    {
+        var normalized = new JsonArray();
+        if (node is not JsonArray items)
+        {
+            return normalized;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+        {
+            if (item is JsonValue itemValue &&
+                itemValue.TryGetValue<string>(out var value) &&
+                !string.IsNullOrWhiteSpace(value) &&
+                seen.Add(value))
+            {
+                normalized.Add(JsonValue.Create(value));
+            }
+        }
+
+        return normalized;
     }
 
     private static JsonNode? ResolveAutoCompactTokenLimit(JsonObject gatewayModel)

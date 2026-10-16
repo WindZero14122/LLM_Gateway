@@ -2,7 +2,14 @@
 
 更新时间：2026-10-15
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.55.2**（版本源：Directory.Build.props）
+当前源码版本：**v0.55.3**（版本源：Directory.Build.props）
+
+## 当前交付状态（v0.55.3 Codex 第一方 Fast 入口修复）
+
+- 修复连接 Codex 后 `gpt-6.1-sol` 等第一方模型缺少模型菜单左上角 Fast/加速入口。根因：同步器优先使用 PATH 中旧版 CLI（本机 0.157.1），其 bundled catalog 无 `gpt-6.1-sol`，合并器按网关专属模型克隆并清空 `service_tiers` / `additional_speed_tiers`；桌面实际 CLI 0.162 已内置该 slug 且声明 priority/fast。
+- `/v1/models/codex` 为 Codex OAuth 第一方 Fast 能力模型输出 `priority` / `fast`，显式开启 `UseFastMode` 的模型同样声明，未知及 Daybreak slug 不声明；非第一方模型保持空数组。合并器保留网关声明并去重，未声明时不继承模板。
+- CLI 定位改为 `CODEX_CLI_PATH` → LocalAppData 最新 hashed CLI → PATH → 标准安装路径；不改变 Codex 请求协议、数据库 schema 或模型 Fast 开关默认值。目录声明只提供菜单入口，实际请求 tier 仍由用户选择或 `UseFastMode` 决定。
+- 验证：定向 24/24；沙箱外全量 1307/1307；Release 全解构建 0 错误（仅既有 WMC1506 与测试 CS8602 警告）；版本门禁 0.55.3 / 0.55.3.0 通过。x64 / ARM64 安装器均通过版本、运行时、资源与 PE 架构门禁：`artifacts/LLMGateway-Setup-0.55.3-x64.exe`（SHA-256 `0998B79EE2E9AD52DBA27D321DD1C79308E7A2DBD22BEBBDB7C4B2C806B89853`）与 `artifacts/LLMGateway-Setup-0.55.3-arm64.exe`（SHA-256 `13F5120649C1B21900A566489886E10013574ABA73A44E98D6DCA93EA7E11C3A`）；仅构建，未安装，真实 WinUI 模型菜单需在安装本版并重启 Codex 后验收。
 
 ## 当前交付状态（v0.55.2 供应商详情“获取模型”闪退修复）
 

@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.55.3（Codex 第一方 Fast 入口修复）
+
+- 修复连接 Codex 后 `gpt-6.1-sol` 等部分第一方模型在模型菜单中缺少左上角 Fast/加速入口：`/v1/models/codex` 现在为 Codex OAuth 第一方 Fast 能力模型声明 `service_tiers: [{ id: "priority" }]` 与 `additional_speed_tiers: ["fast"]`，第三方模型继续为空。
+- 修复 `CodexModelCatalogMergeBuilder.CreateRoutedModel` 无条件清空 `service_tiers` / `additional_speed_tiers` 的问题；网关明确声明时保留并去重，未声明时仍保持为空，避免继承模板的误报。
+- `CodexModelCatalogSyncService` 改用新的 `CodexCliLocator`：优先 `CODEX_CLI_PATH`，其次桌面 LocalAppData 下最新的 hashed CLI，再回退 PATH 与标准安装路径，避免 PATH 中的旧版 CLI 缺少新模型行而把第一方模型降级为路由克隆。
+- 目录声明只控制 Codex 菜单是否提供 Fast 入口；是否真正发送 `service_tier = "priority"` 仍由 Codex 菜单选择或网关模型的 `UseFastMode` 开关决定，未静默改变计费与额度行为。
+- 验证：定向 24/24；沙箱外全量 1307/1307；Release 全解构建 0 错误（仅既有 WMC1506 与测试 CS8602 警告）；版本门禁 0.55.3 / 0.55.3.0 通过。x64 / ARM64 安装器均通过版本、运行时、资源与 PE 架构门禁：`artifacts/LLMGateway-Setup-0.55.3-x64.exe`（SHA-256 `0998B79EE2E9AD52DBA27D321DD1C79308E7A2DBD22BEBBDB7C4B2C806B89853`）与 `artifacts/LLMGateway-Setup-0.55.3-arm64.exe`（SHA-256 `13F5120649C1B21900A566489886E10013574ABA73A44E98D6DCA93EA7E11C3A`）；仅构建，未安装，真实模型菜单验收待安装后进行。
+
 ## 0.55.2（供应商详情“获取模型”闪退修复）
 
 - 修复在供应商详情页点击“获取模型 / 添加模型”后软件闪退：模型导入对话框的 `FetchIntoListAsync` 在 CommandCode 目录分支使用 `.ConfigureAwait(false)`，等待网络返回后续体被调度到线程池，随后继续写 UI（`modelList.Items.Add`、`statusText.Text` 及 `finally` 中的 `recoverButton.Visibility`）触发 `COMException 0x8001010E (RPC_E_WRONG_THREAD)`，导致进程未处理异常退出。

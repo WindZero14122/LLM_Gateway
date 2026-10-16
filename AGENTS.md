@@ -1,5 +1,13 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.55.3 实现记录（2026-10-16）
+
+- 修复连接 Codex 后 `gpt-6.1-sol` 在模型菜单缺少左上角 Fast/加速入口。根因有两层：桌面已升级到 CLI 0.162 并内置 `gpt-6.1-sol`，但 `CodexModelCatalogSyncService.FindCodexCli` 按 PATH 优先命中 0.157.1 旧 CLI，该旧 bundled catalog 没有该 slug；合并器随后走 `CreateRoutedModel` 克隆路径并清空 `service_tiers` / `additional_speed_tiers`，Codex 因而不渲染 Fast 按钮。`gpt-6-luna` 命中原生行，所以保留入口，与截图一致。
+- `/v1/models/codex` 为 Codex OAuth 第一方 Fast 能力模型输出 `service_tiers=[{id:"priority",...}]` 与 `additional_speed_tiers=["fast"]`；显式开启 `UseFastMode` 的模型也声明 Fast，未知/Daybreak slug 仍不声明。第三方与 OAuth 非第一方模型保持空数组。
+- `CodexModelCatalogMergeBuilder` 克隆路由模型时改为采用网关声明的 Fast 元数据并去重；网关未声明时仍写空数组，不继承模板声明。`CodexModelCatalogSyncService` 改用 `CodexCliLocator`，优先级为 `CODEX_CLI_PATH` → LocalAppData 最新 hashed CLI → PATH → 标准安装路径，修复旧 PATH 覆盖桌面新 CLI 的问题。
+- 目录元数据只决定 Codex 菜单入口；请求是否实际使用 `service_tier="priority"` 仍取决于 Codex 菜单选择或模型 `UseFastMode`，未静默修改用户计费行为。无数据库迁移、无配置格式变化。
+- 验证：定向 24/24；沙箱外全量 1307/1307；Release 全解构建 0 错误（仅既有 WMC1506 与测试 CS8602 警告）；版本门禁 0.55.3 / 0.55.3.0 通过。x64 / ARM64 安装器均通过版本、运行时、资源与 PE 架构门禁：`artifacts/LLMGateway-Setup-0.55.3-x64.exe`（SHA-256 `0998B79EE2E9AD52DBA27D321DD1C79308E7A2DBD22BEBBDB7C4B2C806B89853`）与 `artifacts/LLMGateway-Setup-0.55.3-arm64.exe`（SHA-256 `13F5120649C1B21900A566489886E10013574ABA73A44E98D6DCA93EA7E11C3A`）；仅构建，未安装，真实模型菜单验收待安装后进行。
+
 ## v0.55.2 实现记录（2026-10-15）
 
 - 修复供应商详情页点击“获取模型 / 添加模型”后闪退：`ShowProviderModelImportDialogAsync` 的 `FetchIntoListAsync` 在 CommandCode 目录分支对 `CommandCodeModelCatalogClient.FetchCatalogAsync` 使用了 `.ConfigureAwait(false)`，网络返回后续体在非 UI 线程继续，随后写 `modelList.Items`、`statusText.Text` 以及 `finally` 里的 `recoverButton.Visibility`，抛 `COMException 0x8001010E (RPC_E_WRONG_THREAD)` 未处理异常退出。

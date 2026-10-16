@@ -202,6 +202,25 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task First_party_oauth_models_advertise_fast_mode_but_third_party_models_do_not()
+    {
+        SetCatalog();
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var models = document.RootElement.GetProperty("models").EnumerateArray().ToArray();
+
+        var luna = models.Single(model => model.GetProperty("slug").GetString() == "gpt-6-luna");
+        Assert.Equal("priority", Assert.Single(luna.GetProperty("service_tiers").EnumerateArray()).GetProperty("id").GetString());
+        Assert.Equal(new[] { "fast" }, luna.GetProperty("additional_speed_tiers").EnumerateArray()
+            .Select(static tier => tier.GetString()));
+
+        var thirdParty = models.Single(model => model.GetProperty("slug").GetString() == CodexModelIdAlias.ToSlug("Friendly/Public ID"));
+        Assert.Empty(thirdParty.GetProperty("service_tiers").EnumerateArray());
+        Assert.Empty(thirdParty.GetProperty("additional_speed_tiers").EnumerateArray());
+    }
+
+    [Fact]
     public async Task Catalog_slugs_resolve_to_direct_and_race_routes_accepted_by_responses()
     {
         SetCatalog();

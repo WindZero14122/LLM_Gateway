@@ -53,7 +53,9 @@ public sealed class CodexModelCatalogSyncService
             throw new ArgumentException("A local Gateway API key is required.", nameof(localApiKey));
         }
 
-        var cliPath = FindCodexCli()
+        var cliPath = CodexCliLocator.Find(
+            Environment.GetEnvironmentVariable,
+            File.Exists)
             ?? throw new FileNotFoundException("The Codex CLI executable was not found in PATH or its standard LocalAppData location.");
         var isolatedHome = _directories.GetFilePath(Path.Combine("CodexIntegration", "cli-home"));
         Directory.CreateDirectory(isolatedHome);
@@ -79,38 +81,6 @@ public sealed class CodexModelCatalogSyncService
         await WriteAtomicallyAsync(catalogPath, normalizedCatalog, cancellationToken).ConfigureAwait(false);
 
         return new CodexModelCatalogSyncResult(catalogPath, modelCount, cliVersion);
-    }
-
-    private static string? FindCodexCli()
-    {
-        var path = Environment.GetEnvironmentVariable("PATH");
-        if (!string.IsNullOrWhiteSpace(path))
-        {
-            foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                try
-                {
-                    var candidate = Path.Combine(directory.Trim('"'), "codex.exe");
-                    if (File.Exists(candidate))
-                    {
-                        return candidate;
-                    }
-                }
-                catch (ArgumentException)
-                {
-                    // Ignore malformed PATH entries and continue with the remaining candidates.
-                }
-            }
-        }
-
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrWhiteSpace(localAppData))
-        {
-            return null;
-        }
-
-        var standardPath = Path.Combine(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe");
-        return File.Exists(standardPath) ? standardPath : null;
     }
 
     private static async Task<string> ReadCliVersionAsync(
