@@ -41,6 +41,8 @@
     <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerSelectionState.cs" Link="RacePools\RacePoolPickerSelectionState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthModelCatalogRecovery.cs" Link="OAuth\OAuthModelCatalogRecovery.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolMutationCoordinator.cs" Link="RacePools\RacePoolMutationCoordinator.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\CardInteractiveRules.cs" Link="UI\CardInteractiveRules.cs" />
   </ItemGroup>
 
 </Project>
+

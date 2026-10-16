@@ -1,5 +1,15 @@
 ﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.55.4 实现记录（2026-10-16）
+
+- 修复“模型选择器”页面中点击“识图模型”卡片的下拉菜单（`VisionModelCombo`）时，若点击位置靠右（如右侧 Padding 或 DropDownGlyph 下拉箭头）会误触发外层卡片的 `Tapped` 事件弹出“MCP 客户端配置”弹窗，从而打断下拉框展开的问题。
+- 根因分析：外层卡片 `Border` 注册了 `Tapped="VisionModelCard_Tapped"`，此前依赖“内部控件不冒泡 Tapped”的假设；而在 WinUI 3 中，`ComboBox` 虽在内部处理了展开交互，但手势系统派发的 `Tapped` 路由事件在未被子元素消费（或右侧图标只读）时会沿可视树冒泡到卡片 `Border`，导致打开 MCP 模态弹窗使下拉菜单失焦关闭。
+- 修复方案：
+  - 在卡片处理函数 `VisionModelCard_Tapped` 中增加 `IsInsideInteractiveControl` 守卫，使用 `VisualTreeHelper` 向上回溯点击源 `e.OriginalSource`；若其祖先链中包含 `ComboBox`、`ToggleSwitch`、`ButtonBase`、`TextBox` 等交互控件，立即退出，不触发卡片动作。
+  - 在 XAML 中为 `VisionModelCombo` 和 `McpEnabledSwitch` 显式添加 `Tapped="InteractiveControl_Tapped"` 并设置 `e.Handled = true`，在控件层阻断正常冒泡。
+  - 提取可复用纯逻辑规则 `CardInteractiveRules`，新增单元测试覆盖常见控件类型判定与可视树祖先链检测。
+- 验证：定向 19/19；沙箱外全量 1326/1326 全部通过；Release 构建 0 错误（仅既有 WMC1506 警告）；版本门禁 0.55.4 / 0.55.4.0 通过。无数据库迁移、无配置格式变化。
+
 ## v0.55.3 实现记录（2026-10-16）
 
 - 修复连接 Codex 后 `gpt-6.1-sol` 在模型菜单缺少左上角 Fast/加速入口。根因有两层：桌面已升级到 CLI 0.162 并内置 `gpt-6.1-sol`，但 `CodexModelCatalogSyncService.FindCodexCli` 按 PATH 优先命中 0.157.1 旧 CLI，该旧 bundled catalog 没有该 slug；合并器随后走 `CreateRoutedModel` 克隆路径并清空 `service_tiers` / `additional_speed_tiers`，Codex 因而不渲染 Fast 按钮。`gpt-6-luna` 命中原生行，所以保留入口，与截图一致。

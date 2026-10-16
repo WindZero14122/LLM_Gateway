@@ -584,12 +584,12 @@
                                     <TextBlock Text="识图模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="8">
                                         <TextBlock Text="MCP Server" VerticalAlignment="Center" Opacity="0.7" />
-                                        <ToggleSwitch x:Name="McpEnabledSwitch" MinWidth="0" VerticalAlignment="Center" Toggled="McpEnabledSwitch_Toggled" />
+                                        <ToggleSwitch x:Name="McpEnabledSwitch" MinWidth="0" VerticalAlignment="Center" Toggled="McpEnabledSwitch_Toggled" Tapped="InteractiveControl_Tapped" />
                                     </StackPanel>
                                 </Grid>
                                 <TextBlock Text="MCP 工具 describe_image 识别图片使用的模型。选择「自动」时使用第一个已启用的 Vision 模型；调用方也可用 image 参数直接指定。" Opacity="0.68" TextWrapping="Wrap" />
                                 <TextBlock Text="点击卡片查看 MCP 配置" Opacity="0.55" FontSize="11" TextWrapping="Wrap" />
-                                <ComboBox x:Name="VisionModelCombo" SelectionChanged="VisionModelCombo_SelectionChanged" HorizontalAlignment="Stretch" MinWidth="0" />
+                                <ComboBox x:Name="VisionModelCombo" SelectionChanged="VisionModelCombo_SelectionChanged" Tapped="InteractiveControl_Tapped" HorizontalAlignment="Stretch" MinWidth="0" />
                                 <TextBlock x:Name="VisionModelHint" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>

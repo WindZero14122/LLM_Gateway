@@ -1,8 +1,8 @@
-# LLM Gateway
+﻿# LLM Gateway
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.55.3**。修复连接 Codex 后部分第一方模型在模型菜单缺少 Fast/加速入口的问题：网关现在为第一方 Fast 能力模型声明 `priority` / `fast`，合并路由目录时不再清空该元数据，并优先同步桌面实际使用的 Codex CLI。补充说明：目录声明只决定菜单入口，是否以 `priority` 请求仍取决于 Codex 菜单选择或模型的 Fast 开关；无数据库迁移。
+当前源码版本：**0.55.4**。修复“识图模型”卡片下拉菜单点击右侧触发卡片点击弹窗的问题：在卡片事件守卫中加入交互控件（ComboBox、ToggleSwitch、Button 等）的可视树祖先检测，并在 ComboBox 与 ToggleSwitch 控件层显式阻止 Tapped 冒泡，确保点击下拉菜单任意位置均能稳定展开下拉框；无数据库迁移。
 
 ## 核心原则
 

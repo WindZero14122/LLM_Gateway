@@ -1073,6 +1073,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private async void VisionModelCard_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
     {
+        if (sender is not DependencyObject root || IsInsideInteractiveControl(e.OriginalSource as DependencyObject, root))
+        {
+            return;
+        }
         // 点击「识图模型」卡片：先选一个 Local API Key，再用它生成 MCP 客户端配置（v0.8.3）。
         // 注意：点击内部控件（开关/下拉）不会冒泡 Tapped 到 Border（控件自身处理事件）。
         var selectedKey = await PickLocalApiKeyAsync();
@@ -6621,8 +6625,29 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private void RacePoolInteractive_Tapped(object sender, TappedRoutedEventArgs e)
+    private void InteractiveControl_Tapped(object sender, TappedRoutedEventArgs e)
         => e.Handled = true;
+
+    private void RacePoolInteractive_Tapped(object sender, TappedRoutedEventArgs e)
+        => InteractiveControl_Tapped(sender, e);
+
+    private static bool IsInsideInteractiveControl(DependencyObject? source, DependencyObject root)
+    {
+        for (var current = source; current is not null && !ReferenceEquals(current, root); current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is ComboBox or ToggleSwitch or ButtonBase or TextBox)
+            {
+                return true;
+            }
+
+            if (CardInteractiveRules.IsInteractiveControlTypeName(current.GetType().Name))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private async Task OpenRacePoolEditorAsync(RacePoolCard card)
     {
