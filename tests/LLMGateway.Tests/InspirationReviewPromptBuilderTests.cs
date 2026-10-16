@@ -53,6 +53,10 @@ public sealed class InspirationReviewPromptBuilderTests
         var prompt = InspirationReviewPromptBuilder.Build("标题", "正文", null);
 
         Assert.Contains("priority 字段必须是 P0、P1、P2、P3 之一，不能省略或返回 null", prompt.SystemPrompt);
+        Assert.Contains("P0 表示核心主干功能、关键基石架构、紧急阻断或严重安全/数据风险", prompt.SystemPrompt);
+        Assert.Contains("P1 表示高影响/高价值且应优先进入近期计划的重要需求", prompt.SystemPrompt);
+        Assert.Contains("P2 表示有明确价值、可按正常计划实施的常规需求", prompt.SystemPrompt);
+        Assert.Contains("P3 表示低紧迫度、体验改善、探索性或可延后的想法", prompt.SystemPrompt);
         Assert.Contains("信息不足时选择有证据支持的最保守优先级", prompt.SystemPrompt);
         Assert.Contains("不要用 HTML、XML、BBCode 或其他标记语言代替 Markdown", prompt.SystemPrompt);
         Assert.Contains("""## 可行性\n...\n## 实施注意\n...\n## 优化提示词""", prompt.SystemPrompt);
