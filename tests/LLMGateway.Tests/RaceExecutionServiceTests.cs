@@ -145,6 +145,56 @@ public sealed class RaceExecutionServiceTests
     }
 
     [Fact]
+    public async Task Streaming_response_completion_followed_by_client_abort_is_recorded_as_succeeded_not_cancelled()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var catalog = new GatewayCatalog();
+            var slowProvider = new Provider("slow", "Slow", "https://slow.example/v1");
+            var fastProvider = new Provider("fast", "Fast", "https://fast.example/v1");
+            catalog.UpsertProvider(slowProvider);
+            catalog.UpsertProvider(fastProvider);
+            catalog.UpsertProviderModel(new ProviderModel("slow-model", "slow", "slow-upstream"));
+            catalog.UpsertProviderModel(new ProviderModel("fast-model", "fast", "fast-upstream"));
+
+            var configuration = new JsonFileDevelopmentConfigurationStore(Path.Combine(root, "gateway.json"), new TestProtector());
+            configuration.SetProviderApiKey("slow", slowProvider.BaseUrl, "slow-secret");
+            configuration.SetProviderApiKey("fast", fastProvider.BaseUrl, "fast-secret");
+
+            var client = new DelayedRaceClient();
+            var ledger = new InMemoryUsageLedger();
+            var service = new RaceExecutionService(catalog, configuration, client, new MeaningfulOutputDetector(), new TestAuditSink(), ledger, new TestConcurrencyGate());
+            var cts = new CancellationTokenSource();
+            var context = new DefaultHttpContext();
+            ConfigureContextServices(context);
+            context.RequestAborted = cts.Token;
+
+            // Use a custom stream that triggers client abortion once [DONE] or all stream bytes have been written
+            var abortingBody = new AbortingOnCompleteStream(new MemoryStream(), () => cts.Cancel());
+            context.Response.Body = abortingBody;
+            var race = ExposedModel.Race("auto-fast", "Auto Fast", new RaceModelConfig(new RaceModelMember("slow-model"), new RaceModelMember("fast-model")));
+
+            await service.ForwardAsync(
+                context,
+                race,
+                "{\"model\":\"auto-fast\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}",
+                new CapabilityRequirements());
+
+            var record = Assert.Single(await ledger.GetRecentAsync());
+            Assert.True(record.IsStreaming);
+            Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
+            Assert.Equal(StatusCodes.Status200OK, record.FinalStatusCode);
+            Assert.Contains(record.Attempts, static attempt => attempt.IsWinner && attempt.ProviderId == "fast");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task All_failed_candidates_record_failed_final_status()
     {
         var root = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
@@ -186,6 +236,39 @@ public sealed class RaceExecutionServiceTests
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class AbortingOnCompleteStream(Stream inner, Action onDoneDetected) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => inner.SetLength(value);
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            inner.Write(buffer, offset, count);
+            var text = Encoding.UTF8.GetString(buffer, offset, count);
+            if (text.Contains("[DONE]")) onDoneDetected();
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await inner.WriteAsync(buffer, cancellationToken);
+            var text = Encoding.UTF8.GetString(buffer.Span);
+            if (text.Contains("[DONE]")) onDoneDetected();
+        }
+
+        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            await inner.WriteAsync(buffer.AsMemory(offset, count), cancellationToken);
+            var text = Encoding.UTF8.GetString(buffer, offset, count);
+            if (text.Contains("[DONE]")) onDoneDetected();
         }
     }
 

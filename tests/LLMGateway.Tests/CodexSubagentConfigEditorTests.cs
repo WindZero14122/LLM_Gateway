@@ -155,7 +155,7 @@ public sealed class CodexSubagentConfigEditorTests
         // Simulate user adding max_concurrency under [agents]
         var userEdited = applied.Replace(
             CodexSubagentConfigEditor.AgentsEnd,
-            CodexSubagentConfigEditor.AgentsEnd + "\nmax_concurrency = 8",
+            CodexSubagentConfigEditor.AgentsEnd + Environment.NewLine + "max_concurrency = 8",
             StringComparison.Ordinal);
 
         var restored = CodexSubagentConfigEditor.Restore(userEdited);
@@ -213,7 +213,7 @@ public sealed class CodexSubagentConfigEditorTests
         // Simulate an external override added outside the managed block
         var overridden = applied.Replace(
             CodexSubagentConfigEditor.AgentsEnd,
-            CodexSubagentConfigEditor.AgentsEnd + "\ndefault_subagent_model = \"override-model\"",
+            CodexSubagentConfigEditor.AgentsEnd + Environment.NewLine + "default_subagent_model = \"override-model\"",
             StringComparison.Ordinal);
 
         var inspection = CodexSubagentConfigEditor.Inspect(overridden);

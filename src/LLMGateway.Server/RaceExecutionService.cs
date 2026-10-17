@@ -84,6 +84,7 @@ public sealed class RaceExecutionService(
         RaceWinner? winner = null;
         var clientCancelled = context.RequestAborted.IsCancellationRequested;
         var outputFailed = false;
+        var outputSucceeded = false;
         try
         {
             winner = await SelectCompletedStageAsync(
@@ -167,6 +168,7 @@ public sealed class RaceExecutionService(
                 }
             }
 
+            outputSucceeded = true;
             _auditSink.Record(new AuditEvent(
                 DateTimeOffset.UtcNow,
                 "chat.completions.race",
@@ -204,7 +206,7 @@ public sealed class RaceExecutionService(
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
-            clientCancelled = true;
+            if (!outputSucceeded) clientCancelled = true;
             // The client chose to close the connection. There is no response
             // left to write, but the independent usage record is still kept.
         }
@@ -228,7 +230,7 @@ public sealed class RaceExecutionService(
         }
         finally
         {
-            clientCancelled |= context.RequestAborted.IsCancellationRequested && !outputFailed;
+            clientCancelled |= context.RequestAborted.IsCancellationRequested && !outputFailed && !outputSucceeded;
             foreach (var session in sessions)
             {
                 if (winner is null || !ReferenceEquals(session.Candidate, winner.Candidate))
@@ -798,7 +800,15 @@ public sealed class RaceExecutionService(
 
             AppendBodyLog(bodyLog, @event);
             context.Items[StreamingOutputStartedKey] = true;
-            await WriteEventAsync(writer, @event, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await WriteEventAsync(writer, @event, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (completed)
+            {
+                // Terminal event was already observed; downstream client may disconnect immediately upon seeing it.
+                break;
+            }
         }
 
         if (!completed) throw new IOException("The selected upstream stream ended without a terminal event.");
