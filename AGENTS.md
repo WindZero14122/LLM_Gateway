@@ -7,7 +7,8 @@
 - 新增 `ProjectFileShellService`：仅对文本、代码、图片、PDF、Office 和压缩文件走 Windows 默认应用，可执行文件、脚本、快捷方式与未知类型只允许复制路径或资源管理器定位。
 - 项目一致性接入 `TrySelectProjectAsync`：项目选择、添加、解绑、删除与启动恢复统一经此入口；灵感页的未保存内容、编辑页和合并生成保护继续生效；设置保存失败只提示、不回滚。文件页状态按项目代次失效，避免旧项目结果覆盖新项目。
 - 验证：新增 27 项定向测试（`ProjectFileAccessPolicyTests`、`LocalProjectFileSourceTests`、`SidebarFilesSessionTests`、`SidebarProjectSelectionTests`）；全量 1354/1354 通过；Debug / Release 编译 0 错误（仅既有 WMC1506 警告）。无数据库迁移、无配置格式变化、无请求路由与计费改动。
-- 未验证：真实桌面窗口点击、320 DIP 窄窗口、多 DPI、大目录与图片解码现场表现、x64 / ARM64 安装器。安装器生成不等于已安装或已验收。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.0-x64.exe`（78.2 MiB，SHA-256 `C9D1C83630EC818D83D3CE7A03445B59E977946EB98D0C75858A4F46995CC5EB`）与 `artifacts/LLMGateway-Setup-0.56.0-arm64.exe`（73.6 MiB，SHA-256 `7ED42EA23E757562A01BB31C6B370591D3CAC8BA0F35536341914540FD632C5F`）；仅构建，未安装。两包通过版本、运行时、资源与 PE 架构门禁。
+- 未验证：真实桌面窗口点击、320 DIP 窄窗口、多 DPI、大目录与图片解码现场表现。安装器生成不等于已安装或已验收。
 
 ## v0.55.6 实现记录（2026-10-17）
 

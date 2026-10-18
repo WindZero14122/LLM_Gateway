@@ -12,6 +12,8 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 单文件预览上限：文本读取 256 KiB、展示 65,536 字符、图片编码 20 MiB；截断时明确提示“复制当前预览”。
 - 外部打开仅覆盖文本、代码、图片、PDF、Office 和压缩文件；可执行文件、脚本、快捷方式与未知类型仅提供复制路径和资源管理器定位。
 
+安装器：`artifacts/LLMGateway-Setup-0.56.0-x64.exe` 与 `artifacts/LLMGateway-Setup-0.56.0-arm64.exe`（构建完成，未安装、未运行；两包通过版本、运行时、资源与 PE 架构门禁）。
+
 ## 核心原则
 
 - **Explicit over Automatic**：Direct 模型只固定绑定一个 ProviderModel；不做隐式轮询、最低延迟路由或自动故障切换。
