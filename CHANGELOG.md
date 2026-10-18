@@ -2,6 +2,19 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.56.2（文件分类图标与文件树右键菜单）
+
+- 文件树图标改为按文件类型区分，不再所有文件共用同一个字形。新增纯逻辑分类器 `ProjectFileVisuals`，定义目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知、链接、不可访问、显示更多共 18 个类别，`ProjectFileNode.Glyph` 改为委托它解析。
+- 字形选择经过实测：18 个码位在 `Segoe Fluent Icons`（Windows 11）与 `Segoe MDL2 Assets`（Windows 10）中均存在且两两不同。`U+E7C3` 与 `U+E8A5` 在两套字体中渲染完全一致，因此 Markdown 使用 `U+E8A1`，纯文本保留 `U+E8A5`；不显式设置 `FontIcon.FontFamily`，避免在最低支持版本 Windows 10 1809 上因缺少 Fluent 字体退化为方框。
+- 新增文件树右键菜单：`FileTree.ContextRequested` 处理器从 `OriginalSource` 沿可视树上溯定位 `TreeViewItem`，经 `NodeFromContainer` 取回节点，再按节点类型动态构建 `MenuFlyout`。菜单为只读操作，不提供删除、改名或移动。
+- 目录节点：展开 / 折叠（按展开状态与是否有子项决定可用性）、在资源管理器中打开、复制完整路径、复制相对路径、刷新此目录。文件节点：打开、预览、在资源管理器中定位、复制完整路径、复制相对路径、文件信息。链接节点仅允许复制相对路径；不可访问节点全部禁用并显示原因；显示更多节点等价于点击加载。
+- 打开、定位、预览等命令在点击时以 `ProjectFileEntry` 不可变快照重新经 `ProjectFileAccessPolicy.ResolveForRead` 校验，不缓存弹出菜单时的路径或节点引用，避免容器回收与文件被移动/删除后的错误操作。被禁用项统一通过 Tooltip 说明原因。
+- 抽出统一助手 `TryResolveFullPath` / `CopyTextToClipboard` / `OpenEntryExternallyAsync` / `RevealEntryAsync`，预览页的“系统打开 / 定位 / 复制路径”按钮改为复用同一实现，修掉 `PreviewCopyPathButton_Click` 此前用 `Path.Combine` 自行拼接、未走访问策略的既有不一致。
+- 可访问性：`AccessibleName` 增补类型文字（如“app.cs，源代码”），已有状态文案的条目保持原样。
+- 验证：全量测试 1400/1400 通过（新增 46 项 `ProjectFileVisualsTests`）；Release 编译 0 错误（仅既有 WMC1506 警告）。独立 WinUI 验证窗口以 26 个真实多类型文件渲染，逐类图标均正确且互不相同；实际右键验证了目录菜单（“折叠”正确禁用）、脚本菜单（“打开”正确禁用）、纯文本菜单（“打开/预览”均可用）、“文件信息”对话框显示类型与大小、以及“展开”命令真实展开 `src`。整个会话无未处理异常。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.2-x64.exe`（82,035,193 字节，SHA-256 `5E0071B727315FA9F267F1C7DA87A4AD13A7F1B9F4D78B9B0BFFB7EB02B23DDB`）与 `artifacts/LLMGateway-Setup-0.56.2-arm64.exe`（77,189,520 字节，SHA-256 `054EEF168D17C7E895E5F55E496109B7C83B643928AB9BD951980BA29BBFA7AD`）；仅构建，未安装、未运行。两包均通过版本、运行时、资源与 PE 架构门禁。
+- 无数据库迁移、无配置格式变化、无请求路由与计费改动。
+
 ## 0.56.1（侧边栏文件页闪退修复）
 
 - 修复安装 v0.56.0 后点击侧边栏“文件”标签立即闪退的问题。根因：`SidebarFilesPage.xaml` 的 `TreeView.ItemTemplate` 把模板数据类型声明为 `local:ProjectFileNode`，而文件树采用 `RootNodes` 模式，WinUI 传给模板的是 `TreeViewNode`；生成的 x:Bind 代码在 `ProcessBindings` 中直接执行 `IInspectable → ProjectFileNode` 强制转换，抛出未处理的 `InvalidCastException`，进程随即退出。现场日志 `%TEMP%\LLMGateway-app.log` 在 2026-10-18T04:50:51 记录到该栈。

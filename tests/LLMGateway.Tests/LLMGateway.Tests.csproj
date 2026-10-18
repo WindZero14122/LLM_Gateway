@@ -45,6 +45,8 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesContracts.cs" Link="SidebarFiles\SidebarFilesContracts.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesSession.cs" Link="SidebarFiles\SidebarFilesSession.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalProjectFileSource.cs" Link="SidebarFiles\LocalProjectFileSource.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ProjectFileVisuals.cs" Link="SidebarFiles\ProjectFileVisuals.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ProjectFileContextMenu.cs" Link="SidebarFiles\ProjectFileContextMenu.cs" />
   </ItemGroup>
 
 </Project>

@@ -34,6 +34,7 @@
                     <TreeView x:Name="FileTree" SelectionMode="Single"
                               Expanding="FileTree_Expanding" Collapsed="FileTree_Collapsed"
                               ItemInvoked="FileTree_ItemInvoked"
+                              ContextRequested="FileTree_ContextRequested"
                               HorizontalContentAlignment="Stretch">
                         <TreeView.ItemTemplate>
                             <!-- RootNodes mode passes TreeViewNode to the template; the file model lives in Content. -->

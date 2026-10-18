@@ -3,9 +3,14 @@ using LLMGateway.App.Markdown;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.Storage.Streams;
 
 namespace LLMGateway.App;
@@ -305,6 +310,118 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             args.Node.HasUnrealizedChildren = true;
     }
 
+    /// <summary>
+    /// Right-click / menu-key entry point for the file tree. The hit test walks up
+    /// from the original source because the pointer can land on the chevron, the
+    /// glyph or row padding; anything that is not inside a TreeViewItem is ignored
+    /// so a blank-area right click cannot throw.
+    /// </summary>
+    private void FileTree_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        var item = FindAncestor<TreeViewItem>(args.OriginalSource as DependencyObject);
+        if (item is null) return;
+        var treeNode = FileTree.NodeFromContainer(item);
+        if (treeNode?.Content is not ProjectFileNode node) return;
+
+        args.TryGetPosition(FileTree, out var position);
+        var context = new ProjectFileMenuContext(
+            CanExpand: !node.IsLoadMore && !treeNode.IsExpanded && node.Entry.Kind == ProjectFileEntryKind.Directory &&
+                        (treeNode.HasUnrealizedChildren || treeNode.Children.Count > 0),
+            CanCollapse: !node.IsLoadMore && treeNode.IsExpanded);
+
+        // Snapshot the immutable entry, not the container: containers are recycled
+        // while the menu is open, so a captured TreeViewNode could point at another row.
+        var captured = node.Entry;
+        var capturedNode = treeNode;
+        ShowContextMenu(ProjectFileContextMenu.Build(captured, context), captured, capturedNode, position);
+        args.Handled = true;
+    }
+
+    /// <summary>Walks up the visual tree; returns null when nothing matches.</summary>
+    private static T? FindAncestor<T>(DependencyObject? source) where T : DependencyObject
+    {
+        for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is T match) return match;
+        }
+
+        return null;
+    }
+
+    private void ShowContextMenu(
+        IReadOnlyList<ProjectFileMenuItem> items,
+        ProjectFileEntry entry,
+        TreeViewNode treeNode,
+        Point position)
+    {
+        var menu = new MenuFlyout();
+        foreach (var item in items)
+        {
+            if (item.IsSeparator)
+            {
+                menu.Items.Add(new MenuFlyoutSeparator());
+                continue;
+            }
+
+            var menuItem = new MenuFlyoutItem
+            {
+                Text = item.Text,
+                IsEnabled = item.IsEnabled,
+                Icon = string.IsNullOrEmpty(item.Glyph) ? null : new FontIcon { Glyph = item.Glyph }
+            };
+            if (item.DisabledReason is not null)
+                ToolTipService.SetToolTip(menuItem, item.DisabledReason);
+            if (item.Command is { } command)
+                menuItem.Click += async (_, _) => await ExecuteMenuCommandAsync(command, entry, treeNode);
+            menu.Items.Add(menuItem);
+        }
+
+        menu.ShowAt(FileTree, new FlyoutShowOptions { Position = position, ShowMode = FlyoutShowMode.Standard });
+    }
+
+    private async Task ExecuteMenuCommandAsync(
+        ProjectFileMenuCommand command,
+        ProjectFileEntry entry,
+        TreeViewNode treeNode)
+    {
+        switch (command)
+        {
+            case ProjectFileMenuCommand.Expand:
+                treeNode.IsExpanded = true;
+                break;
+            case ProjectFileMenuCommand.Collapse:
+                treeNode.IsExpanded = false;
+                break;
+            case ProjectFileMenuCommand.Preview:
+                await ShowPreviewAsync(entry);
+                break;
+            case ProjectFileMenuCommand.Open:
+                await OpenEntryExternallyAsync(entry, openContainingFolder: false);
+                break;
+            case ProjectFileMenuCommand.Reveal:
+                await RevealEntryAsync(entry);
+                break;
+            case ProjectFileMenuCommand.OpenContainingFolder:
+                await OpenEntryExternallyAsync(entry, openContainingFolder: true);
+                break;
+            case ProjectFileMenuCommand.CopyFullPath:
+                CopyFullPath(entry);
+                break;
+            case ProjectFileMenuCommand.CopyRelativePath:
+                CopyRelativePath(entry);
+                break;
+            case ProjectFileMenuCommand.RefreshDirectory:
+                await RefreshDirectoryAsync(entry.RelativePath);
+                break;
+            case ProjectFileMenuCommand.FileInfo:
+                await ShowFileInfoAsync(entry);
+                break;
+            case ProjectFileMenuCommand.LoadMore:
+                await LoadMoreForDirectoryAsync(entry.RelativePath);
+                break;
+        }
+    }
+
     private void RemoveDescendantNodeReferences(TreeViewNode node)
     {
         foreach (var child in node.Children)
@@ -581,49 +698,191 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private async void PreviewOpenButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_project is null || _shell is null) return;
         var entry = CurrentPreviewEntry;
         if (entry is null) return;
-        var resolved = ProjectFileAccessPolicy.ResolveForRead(_project.FolderPath, entry.RelativePath);
-        if (!resolved.Allowed)
-        {
-            ShowStatus(resolved.Message ?? "文件不可打开。", InfoBarSeverity.Warning);
-            return;
-        }
-        var error = await _shell.OpenFileAsync(resolved.FullPath!, entry.Name);
-        if (error is not null) ShowStatus(error, InfoBarSeverity.Warning);
+        await OpenEntryExternallyAsync(entry, openContainingFolder: false);
     }
 
     private async void PreviewRevealButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_project is null || _shell is null) return;
         var entry = CurrentPreviewEntry;
         if (entry is null) return;
-        var resolved = ProjectFileAccessPolicy.ResolveForRead(_project.FolderPath, entry.RelativePath);
-        if (!resolved.Allowed)
-        {
-            ShowStatus(resolved.Message ?? "文件不可定位。", InfoBarSeverity.Warning);
-            return;
-        }
-        var error = await _shell.RevealFileAsync(resolved.FullPath!);
-        if (error is not null) ShowStatus(error, InfoBarSeverity.Warning);
+        await RevealEntryAsync(entry);
     }
 
     private void PreviewCopyPathButton_Click(object sender, RoutedEventArgs e)
     {
         var entry = CurrentPreviewEntry;
         if (entry is null || _project is null) return;
+        CopyFullPath(entry);
+    }
+
+    /// <summary>
+    /// Resolves one entry against the access policy and launches it. Shared by the
+    /// preview toolbar and the file tree context menu so both re-validate the same
+    /// way; the entry is an immutable snapshot, so nothing is cached from open time.
+    /// </summary>
+    private async Task OpenEntryExternallyAsync(ProjectFileEntry entry, bool openContainingFolder)
+    {
+        if (_shell is null) return;
+        var fullPath = TryResolveFullPath(entry);
+        if (fullPath is null) return;
+
+        string? error;
+        if (openContainingFolder)
+        {
+            var directory = Path.GetDirectoryName(fullPath);
+            if (string.IsNullOrEmpty(directory))
+            {
+                ShowStatus("无法确定该条目的上级目录。", InfoBarSeverity.Warning);
+                return;
+            }
+
+            error = await _shell.OpenFolderAsync(directory);
+        }
+        else
+        {
+            error = await _shell.OpenFileAsync(fullPath, entry.Name);
+        }
+
+        if (error is not null) ShowStatus(error, InfoBarSeverity.Warning);
+    }
+
+    private async Task RevealEntryAsync(ProjectFileEntry entry)
+    {
+        if (_shell is null) return;
+        var fullPath = TryResolveFullPath(entry);
+        if (fullPath is null) return;
+        var error = await _shell.RevealFileAsync(fullPath);
+        if (error is not null) ShowStatus(error, InfoBarSeverity.Warning);
+    }
+
+    /// <summary>
+    /// Re-validates an entry against the access policy at click time and returns its
+    /// absolute path, or reports the denial and returns null.
+    /// </summary>
+    private string? TryResolveFullPath(ProjectFileEntry entry)
+    {
+        if (_project is null)
+        {
+            ShowStatus("尚未绑定项目，无法解析路径。", InfoBarSeverity.Warning);
+            return null;
+        }
+
+        var resolved = ProjectFileAccessPolicy.ResolveForRead(_project.FolderPath, entry.RelativePath);
+        if (resolved.Allowed) return resolved.FullPath!;
+        ShowStatus(resolved.Message ?? "该条目不可访问。", InfoBarSeverity.Warning);
+        return null;
+    }
+
+    private void CopyFullPath(ProjectFileEntry entry)
+    {
+        // Resolve through the access policy so the copied string is the same path the
+        // open/reveal commands would use, instead of an independently combined one.
+        var fullPath = TryResolveFullPath(entry);
+        if (fullPath is null) return;
+        CopyTextToClipboard(fullPath, "已复制完整路径。", "复制路径失败：");
+    }
+
+    private void CopyRelativePath(ProjectFileEntry entry)
+    {
+        var relative = entry.RelativePath.Replace('/', Path.DirectorySeparatorChar);
+        CopyTextToClipboard(relative, "已复制相对路径。", "复制相对路径失败：");
+    }
+
+    private void CopyTextToClipboard(string text, string successMessage, string failurePrefix)
+    {
         try
         {
             var package = new DataPackage();
-            package.SetText(Path.Combine(_project.FolderPath, entry.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
+            package.SetText(text);
             Clipboard.SetContent(package);
             Clipboard.Flush();
-            ShowStatus("已复制完整路径。", InfoBarSeverity.Success);
+            ShowStatus(successMessage, InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
-            ShowStatus("复制路径失败：" + exception.Message, InfoBarSeverity.Warning);
+            ShowStatus(failurePrefix + exception.Message, InfoBarSeverity.Warning);
+        }
+    }
+
+    /// <summary>
+    /// Re-reads one directory and rebuilds only that subtree. The root falls back to
+    /// a full root reload so the paging state stays consistent with LoadMoreButton.
+    /// </summary>
+    private async Task RefreshDirectoryAsync(string relativeDirectory)
+    {
+        if (_project is null || _source is null) return;
+        var normalized = ProjectFileAccessPolicy.NormalizeRelativePath(relativeDirectory);
+        if (normalized.Length == 0)
+        {
+            await ReloadRootAsync();
+            return;
+        }
+
+        if (!_directoryNodes.TryGetValue(normalized, out var treeNode)) return;
+        var snapshot = await ReReadDirectoryAsync(normalized);
+        if (snapshot is null) return;
+
+        var displayed = _session.GetDisplayedCount(normalized);
+        var limit = Math.Min(snapshot.Entries.Count, Math.Max(displayed, Math.Min(PageSize, snapshot.Entries.Count)));
+        limit = Math.Min(limit, Math.Max(0, MaxNodes - _session.TotalNodes));
+
+        var released = treeNode.Children
+            .Select(child => child.Content as ProjectFileNode)
+            .Count(child => child is not null && !child.IsLoadMore);
+        treeNode.Children.Clear();
+        _session.UpdateNodeCount(-released);
+        foreach (var child in snapshot.Entries.Take(limit))
+            treeNode.Children.Add(CreateTreeNode(child));
+        _session.SetDisplayedCount(normalized, limit);
+        _session.UpdateNodeCount(limit);
+        if (snapshot.Entries.Count > limit)
+            treeNode.Children.Add(CreateLoadMoreNode(normalized, snapshot.Entries.Count - limit));
+        treeNode.HasUnrealizedChildren = false;
+        if (snapshot.Warning is not null) ShowStatus(snapshot.Warning, InfoBarSeverity.Warning);
+    }
+
+    private async Task ShowFileInfoAsync(ProjectFileEntry entry)
+    {
+        if (_project is null) return;
+        var fullPath = TryResolveFullPath(entry);
+        if (fullPath is null) return;
+
+        var lines = new List<string>
+        {
+            "名称：" + entry.Name,
+            "相对路径：" + entry.RelativePath.Replace('/', Path.DirectorySeparatorChar),
+            "完整路径：" + fullPath,
+            "类型：" + ProjectFileVisuals.ResolveCategoryLabel(entry)
+        };
+
+        if (entry.Length is { } length) lines.Add("大小：" + ProjectFileVisuals.FormatFileSize(length) + $"（{length:N0} 字节）");
+        if (entry.LastWriteTimeUtc is { } modified)
+            lines.Add("修改时间：" + modified.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture));
+        lines.Add("系统打开：" + (ProjectFileAccessPolicy.CanOpenExternally(entry.Name) ? "允许" : "不允许（可复制路径或在资源管理器中定位）"));
+        if (!string.IsNullOrWhiteSpace(entry.Status)) lines.Add("状态：" + entry.Status);
+
+        var dialog = new ContentDialog
+        {
+            Title = "文件信息",
+            Content = new TextBlock
+            {
+                Text = string.Join(Environment.NewLine, lines),
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true
+            },
+            CloseButtonText = "关闭",
+            XamlRoot = XamlRoot
+        };
+
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        catch (Exception exception)
+        {
+            ShowStatus("无法显示文件信息：" + exception.Message, InfoBarSeverity.Warning);
         }
     }
 
@@ -674,16 +933,9 @@ public sealed class ProjectFileNode
 
     public string Name => Entry.Name;
 
-    public string Glyph => Entry.Kind switch
-    {
-        ProjectFileEntryKind.Directory => "\uE8B7",
-        ProjectFileEntryKind.Link => "\uE71B",
-        ProjectFileEntryKind.Unavailable => "\uE7BA",
-        ProjectFileEntryKind.LoadMore => "\uE710",
-        _ => "\uE8A5"
-    };
+    public string Glyph => ProjectFileVisuals.ResolveGlyph(Entry);
 
-    public string AccessibleName => Entry.Status is null ? Entry.Name : Entry.Name + "，" + Entry.Status;
+    public string AccessibleName => ProjectFileVisuals.ResolveAccessibleName(Entry);
 
     public bool IsLoadMore => Entry.Kind == ProjectFileEntryKind.LoadMore;
 }

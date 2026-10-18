@@ -1,5 +1,16 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.56.2 实现记录（2026-10-18）
+
+- 文件树图标改为按文件类型区分：新增纯逻辑分类器 `ProjectFileVisuals`（`ProjectFileCategory` 枚举 + 扩展名规则表 + 字形表），覆盖目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知、链接、不可访问、显示更多共 18 类；`ProjectFileNode.Glyph` 与 `AccessibleName` 改为委托它。分类逻辑必须留在无 WinUI 依赖的文件里，因为测试项目以 `<Compile Include>` 链接 App 源文件且 TargetFramework 为 `net10.0`。
+- 字形经字体 cmap 与像素哈希实测：18 个码位在 `Segoe Fluent Icons`（Win11）与 `Segoe MDL2 Assets`（Win10）中均存在且两两不同。`U+E7C3` 与 `U+E8A5` 同形，Markdown 改用 `U+E8A1`。刻意不显式设置 `FontIcon.FontFamily`：应用最低支持 Windows 10 1809，写死 Fluent 字体在该版本会退化为方框；两套字体都含全部码位是保持默认解析的前提。
+- 新增文件树右键菜单：`FileTree.ContextRequested` 从 `OriginalSource` 沿 `VisualTreeHelper.GetParent` 上溯找 `TreeViewItem`，经 `TreeView.NodeFromContainer` 取节点，再按类型构建 `MenuFlyout` 并用 `ShowAt(target, FlyoutShowOptions{Position})` 定位。菜单只读，不提供删除/改名/移动，维持 0.56.0 的只读浏览契约。
+- 菜单分支：目录为展开/折叠（按 `IsExpanded` 与子项可用性禁用）/在资源管理器中打开/复制完整路径/复制相对路径/刷新此目录；文件为打开（受 `CanOpenExternally` 约束）/预览（受 markdown/text/image 预览能力约束）/定位/复制完整路径/复制相对路径/文件信息；链接仅复制相对路径；不可访问节点全部禁用并显示 `Status` 原文；显示更多等价于点击。被禁用项一律设置 Tooltip 说明原因。
+- 安全边界：命令点击时以 `ProjectFileEntry`（不可变 record）快照重新经 `ProjectFileAccessPolicy.ResolveForRead` 校验，绝不缓存弹出时的路径或 `TreeViewNode` 引用（容器会被虚拟化回收）。抽出的 `TryResolveFullPath` / `CopyTextToClipboard` / `OpenEntryExternallyAsync` / `RevealEntryAsync` 同时被预览页复用，顺带修复 `PreviewCopyPathButton_Click` 此前 `Path.Combine` 自行拼接、未走访问策略的既有不一致。
+- 验证：全量测试 1400/1400（新增 46 项 `ProjectFileVisualsTests`）；Release 编译 0 错误（仅既有 WMC1506 警告）。独立 WinUI 验证窗口（`artifacts/sidebar-files-smoke/`，样本目录 `artifacts/sidebar-files-smoke-samples/`）以 26 个真实多类型文件确认逐类图标正确且互不相同；真实右键验证目录菜单（“折叠”禁用）、脚本菜单（“打开”禁用）、纯文本菜单（“打开/预览”可用）、“文件信息”对话框（显示类型与大小）与“展开”命令（`src` 真实展开）；整个会话无未处理异常。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.2-x64.exe`（82,035,193 字节，SHA-256 `5E0071B727315FA9F267F1C7DA87A4AD13A7F1B9F4D78B9B0BFFB7EB02B23DDB`）与 `artifacts/LLMGateway-Setup-0.56.2-arm64.exe`（77,189,520 字节，SHA-256 `054EEF168D17C7E895E5F55E496109B7C83B643928AB9BD951980BA29BBFA7AD`）；仅构建，未安装。两包通过版本、运行时、资源与 PE 架构门禁。
+- 未验证：真实 0.56.2 安装版桌面点击、320 DIP 窄窗口与多 DPI。无数据库迁移、无配置格式变化、无请求路由与计费改动。
+
 ## v0.56.1 实现记录（2026-10-18）
 
 - 修复安装 v0.56.0 后点击侧边栏“文件”标签立即闪退。根因：`SidebarFilesPage.xaml` 的 `TreeView.ItemTemplate` 把 `x:DataType` 声明为 `local:ProjectFileNode`，但文件树使用 `RootNodes` 模式，WinUI 传给模板的数据是 `TreeViewNode`；生成的 x:Bind 代码在 `ProcessBindings` 中直接执行 `IInspectable → ProjectFileNode` 强转，抛出未处理的 `InvalidCastException` 并终止进程。现场日志 `%TEMP%\LLMGateway-app.log` 在 2026-10-18T04:50:51 记录到该栈。
