@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.56.0 实现记录（2026-10-18）
+
+- 侧边栏新增“文件”标签并被纳入共享导航状态：标签顺序“灵感｜文件｜成本”，文件树为一级页、文件预览为二级页；`SidebarHeaderState` 现有返回按钮继续复用，未为文件页引入新的 HeaderAction。
+- 新增 `LocalProjectFileSource` 与 `ProjectFileAccessPolicy`：目录按展开加载，单目录快照 10,000 项、首批 200 项、树节点 2,000；文本读取 256 KiB、展示 65,536 字符、图片编码 20 MiB；拒绝绝对路径与 `..` 越界，跳过链接和重解析点；编码不支持时回退文件信息页，不猜测 GBK。
+- 新增 `ProjectFileShellService`：仅对文本、代码、图片、PDF、Office 和压缩文件走 Windows 默认应用，可执行文件、脚本、快捷方式与未知类型只允许复制路径或资源管理器定位。
+- 项目一致性接入 `TrySelectProjectAsync`：项目选择、添加、解绑、删除与启动恢复统一经此入口；灵感页的未保存内容、编辑页和合并生成保护继续生效；设置保存失败只提示、不回滚。文件页状态按项目代次失效，避免旧项目结果覆盖新项目。
+- 验证：新增 27 项定向测试（`ProjectFileAccessPolicyTests`、`LocalProjectFileSourceTests`、`SidebarFilesSessionTests`、`SidebarProjectSelectionTests`）；全量 1354/1354 通过；Debug / Release 编译 0 错误（仅既有 WMC1506 警告）。无数据库迁移、无配置格式变化、无请求路由与计费改动。
+- 未验证：真实桌面窗口点击、320 DIP 窄窗口、多 DPI、大目录与图片解码现场表现、x64 / ARM64 安装器。安装器生成不等于已安装或已验收。
+
 ## v0.55.6 实现记录（2026-10-17）
 
 - 修复在 Codex 等客户端使用竞争池模型时，下游已成功接收完整输出但请求日志仍显示为“✓取消”（499）或失败：

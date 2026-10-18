@@ -15,6 +15,9 @@
             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" Margin="4,0,0,0" VerticalAlignment="Center">
                 <ToggleButton x:Name="InspirationTabButton" Content="灵感" IsChecked="True"
                               Click="InspirationTabButton_Click" MinWidth="0" Padding="10,5" />
+                <ToggleButton x:Name="FilesTabButton" Content="文件" IsChecked="False"
+                              Click="FilesTabButton_Click" MinWidth="0" Padding="10,5"
+                              AutomationProperties.Name="文件（当前项目）" />
                 <ToggleButton x:Name="CostTabButton" Content="成本" IsChecked="False"
                               Click="CostTabButton_Click" MinWidth="0" Padding="10,5"
                               AutomationProperties.Name="成本（全网关）" />
@@ -31,6 +34,7 @@
         </Grid>
         <Grid x:Name="ContentHost" Grid.Row="2">
             <local:InspirationPage x:Name="PageContent" />
+            <local:SidebarFilesPage x:Name="FilesPageContent" Visibility="Collapsed" />
             <local:SidebarCostPage x:Name="CostPageContent" Visibility="Collapsed" />
             <Grid x:Name="ProjectPickerPopup" Visibility="Collapsed">
                 <Border x:Name="ProjectPickerBorder" Padding="10" MaxHeight="520"

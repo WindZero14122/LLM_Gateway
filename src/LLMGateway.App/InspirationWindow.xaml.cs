@@ -29,7 +29,9 @@ public sealed partial class InspirationWindow : Window
     private bool _pointerOverProjectMenuButton;
     private bool _pointerOverProjectMenu;
     private bool _allowClose;
-    private bool _costTabSelected;
+    private SidebarTab _selectedTab = SidebarTab.Inspiration;
+    private bool _projectChangeInFlight;
+    private Task _initializationTask = Task.CompletedTask;
     private long _projectMenuRequestVersion;
     private bool _windowClosed;
 
@@ -42,13 +44,21 @@ public sealed partial class InspirationWindow : Window
         _projectScopePage = PageContent;
         PageContent.PageLevelChanged += level =>
         {
-            if (!_costTabSelected) OnPageLevelChanged(level);
+            if (_selectedTab == SidebarTab.Inspiration) OnPageLevelChanged(level);
         };
         PageContent.MergeSelectionStateChanged += _ =>
         {
             // The cancel button only applies to the primary inspiration list;
             // nested views (merge result, archive, editor) keep the back arrow.
-            if (!_costTabSelected) UpdateNavigationButtonState();
+            if (_selectedTab == SidebarTab.Inspiration) UpdateNavigationButtonState();
+        };
+        FilesPageContent.PageLevelChanged += level =>
+        {
+            if (_selectedTab == SidebarTab.Files) OnPageLevelChanged(level);
+        };
+        FilesPageContent.ProjectMenuRequested += () =>
+        {
+            if (HeaderAction == SidebarHeaderAction.ProjectMenu) _ = OpenProjectPickerFromPageAsync();
         };
         OnPageLevelChanged(_navigationPage.PageLevel);
         ExtendsContentIntoTitleBar = true;
@@ -78,15 +88,18 @@ public sealed partial class InspirationWindow : Window
         var inspirationRepository = new SqliteInspirationRepository(directories);
         _projectRepository = new SqliteInspirationProjectRepository(directories);
         PageContent.Initialize(inspirationRepository, _projectRepository, directories);
+        FilesPageContent.Initialize(new LocalProjectFileSource(), new ProjectFileShellService());
         CostPageContent.Initialize(
             new SidebarCostDataSource(directories, static () =>
                 Application.Current is App app ? (app.GatewayRunning, app.GatewayPort) : (false, 8317)));
-        Activated += (_, _) => UpdateCostActivation();
-        AppWindow.Changed += (_, _) => UpdateCostActivation();
+        Activated += (_, _) => UpdatePageActivation();
+        AppWindow.Changed += (_, _) => UpdatePageActivation();
         Closed += (_, _) =>
         {
             _windowClosed = true;
             CostPageContent.Shutdown();
+            FilesPageContent.Shutdown();
+            FilesPageContent.SetActive(false);
         };
         PageContent.AlwaysOnTopChanged += value =>
         {
@@ -94,7 +107,7 @@ public sealed partial class InspirationWindow : Window
                 currentPresenter.IsAlwaysOnTop = value;
             _ = _settingsRepository.SetAppSettingAsync(PinSettingKey, value ? "true" : "false");
         };
-        _ = RestoreWindowSettingsAsync();
+        _initializationTask = RestoreWindowSettingsAsync();
     }
 
     public InspirationPage Page => PageContent;
@@ -105,14 +118,15 @@ public sealed partial class InspirationWindow : Window
         ShowWindow(handle, 5 /* SW_SHOW */);
         ShowWindow(handle, 9 /* SW_RESTORE */);
         Activate();
-        UpdateCostActivation();
-        if (!_costTabSelected) PageContent.Refresh();
+        UpdatePageActivation();
+        if (_selectedTab == SidebarTab.Inspiration) PageContent.Refresh();
     }
 
     public void CloseForApplicationExit()
     {
         _allowClose = true;
         CostPageContent.Shutdown();
+        FilesPageContent.Shutdown();
         _ = PersistWindowSettingsAsync();
         Close();
     }
@@ -120,34 +134,44 @@ public sealed partial class InspirationWindow : Window
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         CostPageContent.SetActive(false);
+        FilesPageContent.SetActive(false);
         if (_allowClose) return;
         args.Cancel = true;
         _ = PersistWindowSettingsAsync();
         ShowWindow(WinRT.Interop.WindowNative.GetWindowHandle(this), 0 /* SW_HIDE */);
     }
 
-    private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => SelectCostTab(false);
-    private void CostTabButton_Click(object sender, RoutedEventArgs e) => SelectCostTab(true);
+    private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Inspiration);
+    private void FilesTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Files);
+    private void CostTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Cost);
 
-    private void SelectCostTab(bool selected)
+    private void SelectTab(SidebarTab tab)
     {
         HideProjectPicker();
-        _costTabSelected = selected;
-        InspirationTabButton.IsChecked = !selected;
-        CostTabButton.IsChecked = selected;
-        PageContent.Visibility = selected ? Visibility.Collapsed : Visibility.Visible;
-        CostPageContent.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
-        _navigationPage = selected ? CostPageContent : PageContent;
+        _selectedTab = tab;
+        InspirationTabButton.IsChecked = tab == SidebarTab.Inspiration;
+        FilesTabButton.IsChecked = tab == SidebarTab.Files;
+        CostTabButton.IsChecked = tab == SidebarTab.Cost;
+        PageContent.Visibility = tab == SidebarTab.Inspiration ? Visibility.Visible : Visibility.Collapsed;
+        FilesPageContent.Visibility = tab == SidebarTab.Files ? Visibility.Visible : Visibility.Collapsed;
+        CostPageContent.Visibility = tab == SidebarTab.Cost ? Visibility.Visible : Visibility.Collapsed;
+        _navigationPage = tab switch
+        {
+            SidebarTab.Files => FilesPageContent,
+            SidebarTab.Cost => CostPageContent,
+            _ => PageContent
+        };
         OnPageLevelChanged(_navigationPage.PageLevel);
-        UpdateCostActivation();
-        if (!selected) PageContent.Refresh();
+        UpdatePageActivation();
+        if (tab == SidebarTab.Inspiration) PageContent.Refresh();
     }
 
-    private void UpdateCostActivation()
+    private void UpdatePageActivation()
     {
         var visible = !_windowClosed && !_allowClose && AppWindow.IsVisible &&
                       !IsIconic(WinRT.Interop.WindowNative.GetWindowHandle(this));
-        CostPageContent.SetActive(_costTabSelected && visible);
+        CostPageContent.SetActive(_selectedTab == SidebarTab.Cost && visible);
+        FilesPageContent.SetActive(_selectedTab == SidebarTab.Files && visible);
     }
 
     private async Task RestoreWindowSettingsAsync()
@@ -160,16 +184,7 @@ public sealed partial class InspirationWindow : Window
             var selectedProjectId = await _settingsRepository.GetAppSettingAsync(SelectedProjectSettingKey);
             var selectedProject = projects.FirstOrDefault(project =>
                 string.Equals(project.Id, selectedProjectId, StringComparison.Ordinal));
-            if (selectedProject is null)
-            {
-                await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.Local);
-                UpdateProjectIdentity(null);
-            }
-            else
-            {
-                await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.ForProject(selectedProject.Id));
-                UpdateSelectedProjectLabel(selectedProject);
-            }
+            await TrySelectProjectAsync(selectedProject, persistSelection: false, waitForInitialization: false);
 
             var saved = await _settingsRepository.GetAppSettingAsync(BoundsSettingKey);
             var pin = await _settingsRepository.GetAppSettingAsync(PinSettingKey);
@@ -249,6 +264,16 @@ public sealed partial class InspirationWindow : Window
         if (await RefreshProjectCardsAsync())
         {
             // Entering merge-selection mode while the list loads must not re-open the menu.
+            if (SidebarHeaderState.CanOpenProjectMenu(HeaderAction, requestVersion, _projectMenuRequestVersion))
+                ShowProjectPicker();
+        }
+    }
+
+    private async Task OpenProjectPickerFromPageAsync()
+    {
+        var requestVersion = ++_projectMenuRequestVersion;
+        if (await RefreshProjectCardsAsync())
+        {
             if (SidebarHeaderState.CanOpenProjectMenu(HeaderAction, requestVersion, _projectMenuRequestVersion))
                 ShowProjectPicker();
         }
@@ -396,7 +421,7 @@ public sealed partial class InspirationWindow : Window
 
             var project = await _projectRepository!.CreateAsync(folder.Name, folder.Path);
             await RefreshProjectCardsAsync();
-            await SelectProjectAsync(project);
+            await TrySelectProjectAsync(project, persistSelection: true);
         }
         catch (Exception exception)
         {
@@ -408,29 +433,85 @@ public sealed partial class InspirationWindow : Window
     {
         if ((sender as FrameworkElement)?.Tag is not InspirationProject project) return;
         HideProjectPicker();
-        await SelectProjectAsync(project);
+        await TrySelectProjectAsync(project, persistSelection: true);
     }
 
     private async void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e)
     {
         HideProjectPicker();
-        if (!await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.Local)) return;
-        await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, InspirationWorkspace.Local);
-        UpdateProjectIdentity(null);
+        await TrySelectProjectAsync(null, persistSelection: true);
     }
 
-    private async Task SelectProjectAsync(InspirationProject project)
+    private async Task<bool> TrySelectProjectAsync(
+        InspirationProject? project,
+        bool persistSelection,
+        bool waitForInitialization = true)
     {
-        var workspaceId = InspirationWorkspace.ForProject(project.Id);
-        if (!await _projectScopePage.SwitchProjectScopeAsync(workspaceId)) return;
-        await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, project.Id);
-        UpdateSelectedProjectLabel(project);
-        HideProjectPicker();
+        if (waitForInitialization)
+        {
+            try
+            {
+                await _initializationTask;
+            }
+            catch
+            {
+                // Initialization failures must not block later explicit project choices.
+            }
+        }
+
+        if (_projectChangeInFlight) return false;
+        _projectChangeInFlight = true;
+        try
+        {
+            var scopeId = project is null ? InspirationWorkspace.Local : InspirationWorkspace.ForProject(project.Id);
+            var switchResult = await PageContent.SwitchProjectScopeTrackedAsync(scopeId);
+            if (!switchResult.Succeeded)
+            {
+                if (switchResult.RevealInspirationPage) SelectTab(SidebarTab.Inspiration);
+                if (!string.IsNullOrWhiteSpace(switchResult.Message))
+                    ShowSidebarMessage(switchResult.Message!, InfoBarSeverity.Warning);
+                return false;
+            }
+
+            FilesPageContent.SetProject(project);
+            UpdateProjectIdentity(project?.Name);
+            HideProjectPicker();
+
+            if (!persistSelection) return true;
+            return await PersistSelectedProjectAsync(project?.Id ?? InspirationWorkspace.Local);
+        }
+        catch (Exception exception)
+        {
+            ShowSidebarMessage("切换项目失败：" + exception.Message, InfoBarSeverity.Error);
+            return false;
+        }
+        finally
+        {
+            _projectChangeInFlight = false;
+        }
     }
 
-    private void UpdateSelectedProjectLabel(InspirationProject project)
+    private async Task<bool> PersistSelectedProjectAsync(string selectionId)
     {
-        UpdateProjectIdentity(project.Name);
+        try
+        {
+            await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, selectionId);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            ShowSidebarMessage("当前项目已切换，上次选择未保存：" + exception.Message, InfoBarSeverity.Warning);
+            return false;
+        }
+    }
+
+    private void ShowSidebarMessage(string message, InfoBarSeverity severity)
+    {
+        // The window owns no separate banner; reuse the visible page status surface
+        // and fall back to the shared project dialog on the other tabs.
+        if (_selectedTab == SidebarTab.Files) FilesPageContent.ShowTransientStatus(message, severity);
+        else if (severity == InfoBarSeverity.Error || severity == InfoBarSeverity.Warning)
+            _ = ShowProjectErrorAsync("项目", message);
     }
 
     private void UpdateProjectIdentity(string? projectName)
@@ -467,13 +548,8 @@ public sealed partial class InspirationWindow : Window
                 workspaceId,
                 StringComparison.Ordinal);
             if (removesCurrentProject &&
-                !await _projectScopePage.SwitchProjectScopeAsync(InspirationWorkspace.Local))
+                !await TrySelectProjectAsync(null, persistSelection: true))
                 return;
-            if (removesCurrentProject)
-            {
-                await _settingsRepository!.SetAppSettingAsync(SelectedProjectSettingKey, InspirationWorkspace.Local);
-                UpdateProjectIdentity(null);
-            }
 
             var deletion = await _projectRepository.DeleteAndArchiveAsync(project.Id);
             if (!deletion.ProjectDeleted)
@@ -487,9 +563,6 @@ public sealed partial class InspirationWindow : Window
                 await PageContent.ShowArchiveForWorkspaceAsync(InspirationWorkspace.Local);
             else
                 PageContent.Refresh();
-
-            if (removesCurrentProject)
-                UpdateProjectIdentity(null);
 
             await RefreshProjectCardsAsync();
         }

@@ -99,6 +99,37 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     public Task<bool> SwitchProjectScopeAsync(string projectScopeId)
         => SwitchWorkspaceAsync(projectScopeId);
 
+    /// <summary>
+    /// Structured variant used by the sidebar window so project-switch refusals can be
+    /// surfaced on whichever tab is currently visible.
+    /// </summary>
+    public async Task<ProjectScopeSwitchResult> SwitchProjectScopeTrackedAsync(string projectScopeId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectScopeId);
+        if (string.Equals(projectScopeId, _currentWorkspaceId, StringComparison.Ordinal))
+            return new ProjectScopeSwitchResult(true);
+        if (_mergeGenerationInFlight)
+            return new ProjectScopeSwitchResult(false,
+                "需求合并尚未完成，请等待生成结束后再切换项目。", RevealInspirationPage: true);
+
+        if (EditView.Visibility == Visibility.Visible)
+            return new ProjectScopeSwitchResult(false,
+                "请先保存或返回灵感列表，再切换项目。", RevealInspirationPage: true);
+
+        if (!string.IsNullOrWhiteSpace(ContentBox.Text) || _pendingCreateImages.Count > 0)
+        {
+            var switched = await SwitchWorkspaceAsync(projectScopeId);
+            return switched
+                ? new ProjectScopeSwitchResult(true)
+                : new ProjectScopeSwitchResult(false,
+                    "有尚未保存的灵感，项目未切换。", RevealInspirationPage: true);
+        }
+
+        return await SwitchWorkspaceAsync(projectScopeId)
+            ? new ProjectScopeSwitchResult(true)
+            : new ProjectScopeSwitchResult(false, "项目未切换。", RevealInspirationPage: true);
+    }
+
     public async Task NavigateToPrimaryPageAsync()
     {
         if (EditView.Visibility == Visibility.Visible)
