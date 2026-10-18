@@ -1,0 +1,179 @@
+using LLMGateway.App;
+
+namespace LLMGateway.Tests;
+
+public sealed class ProjectFileContextMenuTests
+{
+    private static ProjectFileEntry File(string name) =>
+        new(name, name, ProjectFileEntryKind.File, 1, null, null);
+
+    private static ProjectFileEntry Directory(string name) =>
+        new(name, name, ProjectFileEntryKind.Directory, null, null, null);
+
+    private static ProjectFileMenuItem Item(IReadOnlyList<ProjectFileMenuItem> items, ProjectFileMenuCommand command) =>
+        Assert.Single(items, item => item.Command == command);
+
+    [Fact]
+    public void File_menu_offers_read_only_commands_in_a_stable_order()
+    {
+        var items = ProjectFileContextMenu.Build(File("app.cs"), ProjectFileMenuContext.None);
+        var commands = items.Where(item => item.Command is not null).Select(item => item.Command!.Value).ToArray();
+
+        Assert.Equal(new[]
+        {
+            ProjectFileMenuCommand.Open,
+            ProjectFileMenuCommand.Preview,
+            ProjectFileMenuCommand.Reveal,
+            ProjectFileMenuCommand.CopyFullPath,
+            ProjectFileMenuCommand.CopyRelativePath,
+            ProjectFileMenuCommand.FileInfo
+        }, commands);
+        Assert.DoesNotContain(items, item => item.Command is ProjectFileMenuCommand.RefreshDirectory);
+    }
+
+    [Fact]
+    public void Menu_never_offers_mutating_commands()
+    {
+        // The sidebar file browser is read-only by contract: no delete, rename or move.
+        foreach (var entry in new[] { File("a.txt"), Directory("src"), File("link") })
+        {
+            var items = ProjectFileContextMenu.Build(entry, new ProjectFileMenuContext(true, true));
+            foreach (var item in items.Where(item => item.Command is not null))
+                Assert.Contains(item.Command!.Value, Enum.GetValues<ProjectFileMenuCommand>());
+        }
+    }
+
+    [Theory]
+    [InlineData("notes.txt")]
+    [InlineData("README.md")]
+    [InlineData("logo.png")]
+    public void Previewable_files_allow_preview_and_open(string name)
+    {
+        var items = ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None);
+        Assert.True(Item(items, ProjectFileMenuCommand.Preview).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.Open).IsEnabled);
+    }
+
+    [Theory]
+    [InlineData("setup.exe")]
+    [InlineData("core.dll")]
+    [InlineData("release.zip")]
+    public void Non_previewable_files_disable_preview_with_a_reason(string name)
+    {
+        var preview = Item(ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None),
+            ProjectFileMenuCommand.Preview);
+        Assert.False(preview.IsEnabled);
+        Assert.False(string.IsNullOrWhiteSpace(preview.DisabledReason));
+    }
+
+    [Theory]
+    [InlineData("build.ps1")]
+    [InlineData("deploy.bat")]
+    [InlineData("setup.exe")]
+    public void Shell_blocked_types_disable_open_but_keep_reveal_and_copy(string name)
+    {
+        var items = ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None);
+        var open = Item(items, ProjectFileMenuCommand.Open);
+        Assert.False(open.IsEnabled);
+        Assert.False(string.IsNullOrWhiteSpace(open.DisabledReason));
+        Assert.True(Item(items, ProjectFileMenuCommand.Reveal).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.CopyFullPath).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
+    }
+
+    [Fact]
+    public void Script_files_still_offer_preview_even_though_open_is_blocked()
+    {
+        // Preview support and shell-open permission are independent sets.
+        var items = ProjectFileContextMenu.Build(File("build.ps1"), ProjectFileMenuContext.None);
+        Assert.True(Item(items, ProjectFileMenuCommand.Preview).IsEnabled);
+        Assert.False(Item(items, ProjectFileMenuCommand.Open).IsEnabled);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, true, true, true)]
+    public void Directory_menu_availability_follows_expansion_state(
+        bool canExpand, bool canCollapse, bool expandEnabled, bool collapseEnabled)
+    {
+        var items = ProjectFileContextMenu.Build(Directory("src"), new ProjectFileMenuContext(canExpand, canCollapse));
+        var expand = Item(items, ProjectFileMenuCommand.Expand);
+        var collapse = Item(items, ProjectFileMenuCommand.Collapse);
+
+        Assert.Equal(expandEnabled, expand.IsEnabled);
+        Assert.Equal(collapseEnabled, collapse.IsEnabled);
+        if (!expandEnabled) Assert.False(string.IsNullOrWhiteSpace(expand.DisabledReason));
+        if (!collapseEnabled) Assert.False(string.IsNullOrWhiteSpace(collapse.DisabledReason));
+    }
+
+    [Fact]
+    public void Directory_menu_offers_shell_and_refresh_actions()
+    {
+        var items = ProjectFileContextMenu.Build(Directory("src"), new ProjectFileMenuContext(true, false));
+        Assert.True(Item(items, ProjectFileMenuCommand.OpenContainingFolder).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.RefreshDirectory).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.CopyFullPath).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
+    }
+
+    [Fact]
+    public void Directory_menu_does_not_offer_file_only_commands()
+    {
+        var items = ProjectFileContextMenu.Build(Directory("src"), new ProjectFileMenuContext(true, false));
+        Assert.DoesNotContain(items, item => item.Command == ProjectFileMenuCommand.Open);
+        Assert.DoesNotContain(items, item => item.Command == ProjectFileMenuCommand.Preview);
+        Assert.DoesNotContain(items, item => item.Command == ProjectFileMenuCommand.FileInfo);
+    }
+
+    [Fact]
+    public void Link_entries_only_allow_copying_the_relative_path()
+    {
+        var link = new ProjectFileEntry("alias", "alias", ProjectFileEntryKind.Link, null, null, "链接或重解析点");
+        var items = ProjectFileContextMenu.Build(link, ProjectFileMenuContext.None);
+
+        Assert.True(Item(items, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
+        Assert.DoesNotContain(items, item => item.Command == ProjectFileMenuCommand.Open);
+        Assert.DoesNotContain(items, item => item.Command == ProjectFileMenuCommand.Preview);
+        Assert.DoesNotContain(items, item => item.Command == ProjectFileMenuCommand.Reveal);
+        Assert.Contains(items, item => !item.IsEnabled && !string.IsNullOrWhiteSpace(item.DisabledReason));
+    }
+
+    [Fact]
+    public void Unavailable_entries_are_fully_disabled_and_explain_the_status()
+    {
+        var entry = new ProjectFileEntry("gone", "gone", ProjectFileEntryKind.Unavailable, null, null, "条目不可访问：访问被拒绝");
+        var items = ProjectFileContextMenu.Build(entry, ProjectFileMenuContext.None);
+
+        Assert.All(items, item => Assert.False(item.IsEnabled));
+        Assert.DoesNotContain(items, item => item.Command is not null);
+        Assert.Contains(items, item => item.DisabledReason == entry.Status);
+    }
+
+    [Fact]
+    public void Load_more_entries_map_to_the_load_command()
+    {
+        var entry = new ProjectFileEntry("src", "显示更多（还有 5 项）", ProjectFileEntryKind.LoadMore, null, null, null);
+        var items = ProjectFileContextMenu.Build(entry, ProjectFileMenuContext.None);
+
+        var only = Assert.Single(items);
+        Assert.Equal(ProjectFileMenuCommand.LoadMore, only.Command);
+        Assert.True(only.IsEnabled);
+    }
+
+    [Fact]
+    public void Menu_entries_are_never_both_a_separator_and_a_command()
+    {
+        foreach (var entry in new[] { File("a.cs"), Directory("src"),
+                     new ProjectFileEntry("l", "l", ProjectFileEntryKind.Link, null, null, null),
+                     new ProjectFileEntry("u", "u", ProjectFileEntryKind.Unavailable, null, null, null) })
+        {
+            foreach (var item in ProjectFileContextMenu.Build(entry, new ProjectFileMenuContext(true, true)))
+            {
+                if (item.IsSeparator) Assert.Null(item.Command);
+                else Assert.False(string.IsNullOrWhiteSpace(item.Text));
+            }
+        }
+    }
+}

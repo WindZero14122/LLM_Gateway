@@ -11,7 +11,7 @@
 - 新增文件树右键菜单（只读，不含删除/改名/移动）：目录节点为展开/折叠/在资源管理器中打开/复制完整路径/复制相对路径/刷新此目录；文件节点为打开/预览/定位/复制完整路径/复制相对路径/文件信息；链接仅可复制相对路径；不可访问节点禁用并显示原因；显示更多等价于点击。禁用项均配 Tooltip。
 - 命中方式：`FileTree.ContextRequested` 从 `OriginalSource` 沿可视树上溯找到 `TreeViewItem`，经 `NodeFromContainer` 取节点后按类型构建 `MenuFlyout`；找不到节点即静默不弹，避免未处理异常。
 - 安全边界：所有打开/定位/预览命令点击时以 `ProjectFileEntry` 快照重新经 `ProjectFileAccessPolicy.ResolveForRead` 校验，不缓存节点引用或旧路径；抽出统一助手后预览页三个按钮复用同一实现，同时修掉复制路径未走访问策略的既有不一致。
-- 验证：全量测试 1400/1400 通过（新增 46 项 `ProjectFileVisualsTests`）；Release 编译 0 错误（仅既有 WMC1506 警告）。独立 WinUI 验证窗口用 26 个真实多类型文件确认逐类图标正确且互不相同；真实右键验证了目录菜单、脚本菜单禁用态、纯文本菜单可用态、“文件信息”对话框与“展开”命令，全程无未处理异常。
+- 验证：全量测试 1422/1422 通过（新增 68 项：`ProjectFileVisualsTests` 46 项与 `ProjectFileContextMenuTests` 22 项）；Release 编译 0 错误（仅既有 WMC1506 警告）。独立 WinUI 验证窗口用 26 个真实多类型文件确认逐类图标正确且互不相同；真实右键验证了目录菜单、脚本菜单禁用态、纯文本菜单可用态、“文件信息”对话框与“展开”命令，全程无未处理异常。
 - 安装器：`artifacts/LLMGateway-Setup-0.56.2-x64.exe`（82,035,193 字节，SHA-256 `5E0071B727315FA9F267F1C7DA87A4AD13A7F1B9F4D78B9B0BFFB7EB02B23DDB`）与 `artifacts/LLMGateway-Setup-0.56.2-arm64.exe`（77,189,520 字节，SHA-256 `054EEF168D17C7E895E5F55E496109B7C83B643928AB9BD951980BA29BBFA7AD`）；仅构建，未运行或安装。两包均通过版本、运行时、资源与 PE 架构门禁。
 - 未验证：真实安装版 0.56.2 的桌面点击；320 DIP 窄窗口、多 DPI、大目录与图片解码现场表现沿用既有未验证项。安装器生成不代表已安装或已验收。
 
