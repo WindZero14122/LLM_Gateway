@@ -36,12 +36,13 @@
                               ItemInvoked="FileTree_ItemInvoked"
                               HorizontalContentAlignment="Stretch">
                         <TreeView.ItemTemplate>
-                            <DataTemplate x:DataType="local:ProjectFileNode">
+                            <!-- RootNodes mode passes TreeViewNode to the template; the file model lives in Content. -->
+                            <DataTemplate x:DataType="TreeViewNode">
                                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8"
-                                      AutomationProperties.Name="{x:Bind AccessibleName}">
-                                    <FontIcon Grid.Column="0" Glyph="{x:Bind Glyph}" FontSize="13"
+                                      AutomationProperties.Name="{x:Bind ((local:ProjectFileNode)Content).AccessibleName}">
+                                    <FontIcon Grid.Column="0" Glyph="{x:Bind ((local:ProjectFileNode)Content).Glyph}" FontSize="13"
                                               VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1" Text="{x:Bind Name}"
+                                    <TextBlock Grid.Column="1" Text="{x:Bind ((local:ProjectFileNode)Content).Name}"
                                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                 </Grid>
                             </DataTemplate>

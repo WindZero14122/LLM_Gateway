@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.56.1（侧边栏文件页闪退修复）
+
+- 修复安装 v0.56.0 后点击侧边栏“文件”标签立即闪退的问题。根因：`SidebarFilesPage.xaml` 的 `TreeView.ItemTemplate` 把模板数据类型声明为 `local:ProjectFileNode`，而文件树采用 `RootNodes` 模式，WinUI 传给模板的是 `TreeViewNode`；生成的 x:Bind 代码在 `ProcessBindings` 中直接执行 `IInspectable → ProjectFileNode` 强制转换，抛出未处理的 `InvalidCastException`，进程随即退出。现场日志 `%TEMP%\LLMGateway-app.log` 在 2026-10-18T04:50:51 记录到该栈。
+- 修复方式：模板 `x:DataType` 改为 `TreeViewNode`，绑定改为 `((local:ProjectFileNode)Content).AccessibleName / Glyph / Name`；文件模型仍存放在 `TreeViewNode.Content`，节点创建、展开加载与预览逻辑不变，未引入新的控件或状态。
+- 验证：沙箱外全量测试 1354/1354 通过；`LLMGateway.App` Release 编译 0 错误（仅既有 WMC1506 警告）。另用独立 WinUI 验证窗口加载同一 `SidebarFilesPage` 源码与真实项目目录：文件树渲染全部根条目、展开 `eng` 后子节点正常显示、打开 `Build-Installer.ps1` 进入只读预览并返回文件树，全程未再触发未处理异常。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.1-x64.exe`（81,994,810 字节，SHA-256 `C7A8A4F2C3C8D48A788E12FEB21FE01CFBDED8EB421F28727876CBD4F6D782B3`）与 `artifacts/LLMGateway-Setup-0.56.1-arm64.exe`（77,190,360 字节，SHA-256 `BA4AD6291BE29057EDB3A9D68F67C1F6C3BB602FA0DF888E058441F072F39CF1`）；仅构建，未安装、未运行。两包均通过版本、运行时、资源与 PE 架构门禁。
+- 无数据库迁移、无配置格式变化、无请求路由与计费改动。
+
 ## 0.56.0（侧边栏项目文件浏览）
 
 - 侧边栏新增“文件”标签，与“灵感”“成本”并列，绑定当前项目的项目目录：文件树按展开加载，单目录首批 200 项、总节点上限 2,000，到达上限提示并可通过收起目录释放节点。

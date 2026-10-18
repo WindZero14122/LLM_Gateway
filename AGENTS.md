@@ -1,5 +1,13 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.56.1 实现记录（2026-10-18）
+
+- 修复安装 v0.56.0 后点击侧边栏“文件”标签立即闪退。根因：`SidebarFilesPage.xaml` 的 `TreeView.ItemTemplate` 把 `x:DataType` 声明为 `local:ProjectFileNode`，但文件树使用 `RootNodes` 模式，WinUI 传给模板的数据是 `TreeViewNode`；生成的 x:Bind 代码在 `ProcessBindings` 中直接执行 `IInspectable → ProjectFileNode` 强转，抛出未处理的 `InvalidCastException` 并终止进程。现场日志 `%TEMP%\LLMGateway-app.log` 在 2026-10-18T04:50:51 记录到该栈。
+- 修复：模板 `x:DataType` 改为 `TreeViewNode`，三处绑定改为 `((local:ProjectFileNode)Content).AccessibleName / Glyph / Name`。`TreeViewNode.Content = new ProjectFileNode(...)`、展开加载、预览与导航逻辑均未改动，无新增控件或状态，`Content` 类型不匹配时仍按原路径抛出，不静默吞错。
+- 验证：沙箱外全量测试 1354/1354 通过；Release 编译 0 错误（仅既有 WMC1506 警告）。另编译独立 WinUI 验证窗口（`artifacts/sidebar-files-smoke/`，复用真实 `SidebarFilesPage.xaml` + `.cs`），以真实项目目录完成“渲染根条目 → 展开 `eng` → 打开 `Build-Installer.ps1` 只读预览 → 返回文件树”，全程无未处理异常。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.1-x64.exe`（81,994,810 字节，SHA-256 `C7A8A4F2C3C8D48A788E12FEB21FE01CFBDED8EB421F28727876CBD4F6D782B3`）与 `artifacts/LLMGateway-Setup-0.56.1-arm64.exe`（77,190,360 字节，SHA-256 `BA4AD6291BE29057EDB3A9D68F67C1F6C3BB602FA0DF888E058441F072F39CF1`）；仅构建，未安装。两包通过版本、运行时、资源与 PE 架构门禁。
+- 未验证：真实 0.56.1 安装版的桌面点击、320 DIP 窄窗口与多 DPI 现场表现。无数据库迁移、无配置格式变化、无请求路由与计费改动。
+
 ## v0.56.0 实现记录（2026-10-18）
 
 - 侧边栏新增“文件”标签并被纳入共享导航状态：标签顺序“灵感｜文件｜成本”，文件树为一级页、文件预览为二级页；`SidebarHeaderState` 现有返回按钮继续复用，未为文件页引入新的 HeaderAction。
