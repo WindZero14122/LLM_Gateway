@@ -2,9 +2,17 @@
 
 更新时间：2026-10-18
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.56.2**（版本源：Directory.Build.props）
+当前源码版本：**v0.56.3**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.56.2 文件分类图标与文件树右键菜单）
+## 当前交付状态（v0.56.3 内置 Gemini OAuth 命名与灵感底栏文案）
+
+- 内置供应商 `Antigravity OAuth` 的用户可见名称统一改为 `Gemini OAuth`：供应商卡片、详情页地址说明、登录说明、连接测试、模型目录错误提示与侧边栏额度卡片全部使用新名称。
+- 启动初始化会针对数据库 ID `provider-builtin-antigravity-oauth`、`Kind = AntigravityOAuth` 且名称恰为旧名 `Antigravity OAuth` 的记录做原地改名；用户自行改过的名称、其他同类供应商、OAuth 账号、模型和路由都不受影响。`ProviderKind.AntigravityOAuth` 和 `/admin/oauth/antigravity/*` 继续作为稳定的代码与协议标识。
+- 灵感页底栏文案改为“评审”“归档”，开关状态、评审队列、合并与归档行为不变。
+- 验证：定向 `SqliteGatewayConfigurationRepositoryTests` 12/12；沙箱外全量 1424/1424；`LLMGateway.App` Release 编译 0 错误（仅既有 WMC1506 警告）；版本门禁 0.56.3 / 0.56.3.0 通过。安装器 `artifacts/LLMGateway-Setup-0.56.3-x64.exe`（82,019,852 字节，SHA-256 `A694D2C40CD803157885BDD3BA9985A8F7B154967987AB1825948CDE3570DFED`）与 `artifacts/LLMGateway-Setup-0.56.3-arm64.exe`（77,240,963 字节，SHA-256 `278EA464234F498B77E647B95DAA0878F0ABBDE8A7EB38CDAA7EF1D3291B2FBB`）；仅构建，未安装或运行。
+- 无数据库迁移、无配置格式变化、无请求路由与计费改动。真实安装版桌面点击验收待安装后进行。
+
+## 历史交付状态（v0.56.2 文件分类图标与文件树右键菜单）
 
 - 文件树图标按文件类型区分：新增纯逻辑分类器 `ProjectFileVisuals`，覆盖目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知、链接、不可访问、显示更多共 18 类；`ProjectFileNode.Glyph` 改为委托该分类器。
 - 字形经实测选定：18 个码位在 `Segoe Fluent Icons` 与 `Segoe MDL2 Assets` 中均存在且两两不同；`U+E7C3` 与 `U+E8A5` 同形，故 Markdown 用 `U+E8A1`、纯文本用 `U+E8A5`；不显式设置 `FontIcon.FontFamily`，避免 Windows 10 1809 上因缺 Fluent 字体显示为方框。

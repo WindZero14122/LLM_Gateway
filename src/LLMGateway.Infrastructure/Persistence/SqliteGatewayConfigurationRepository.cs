@@ -57,6 +57,9 @@ public interface IStoredGatewayConfigurationRepository
 /// <summary>SQLite-backed configuration store. Provider credentials arrive already DPAPI-protected.</summary>
 public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigurationRepository
 {
+    private const string BuiltInAntigravityOAuthProviderId = "provider-builtin-antigravity-oauth";
+    private const string LegacyAntigravityOAuthProviderName = "Antigravity OAuth";
+    private const string GeminiOAuthProviderName = "Gemini OAuth";
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> MigrationLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly DbContextOptions<GatewayDbContext> _options;
     private readonly string _databasePath;
@@ -89,6 +92,19 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
                 {
                     provider.Kind = ProviderKind.CommandCodeApiKey;
                 }
+            }
+
+            var builtInAntigravityProvider = await db.Providers
+                .FirstOrDefaultAsync(
+                    row => row.Id == BuiltInAntigravityOAuthProviderId &&
+                           row.Kind == ProviderKind.AntigravityOAuth,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (builtInAntigravityProvider is not null &&
+                string.Equals(builtInAntigravityProvider.Name, LegacyAntigravityOAuthProviderName, StringComparison.Ordinal))
+            {
+                builtInAntigravityProvider.Name = GeminiOAuthProviderName;
+                builtInAntigravityProvider.UpdatedAtUtc = DateTime.UtcNow;
             }
 
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);

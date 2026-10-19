@@ -153,6 +153,43 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Initialize_renames_only_the_built_in_antigravity_provider_record()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "provider-builtin-antigravity-oauth", "Antigravity OAuth", string.Empty, string.Empty,
+            true, 0, Kind: ProviderKind.AntigravityOAuth));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "provider-custom-antigravity", "Antigravity OAuth", string.Empty, string.Empty,
+            true, 1, Kind: ProviderKind.AntigravityOAuth));
+
+        await repository.InitializeAsync();
+
+        var renamed = await repository.LoadAsync();
+        Assert.Equal("Gemini OAuth", renamed.Providers.Single(provider => provider.Id == "provider-builtin-antigravity-oauth").Name);
+        Assert.Equal("Antigravity OAuth", renamed.Providers.Single(provider => provider.Id == "provider-custom-antigravity").Name);
+    }
+
+    [Fact]
+    public async Task Initialize_does_not_overwrite_a_user_renamed_built_in_antigravity_provider()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "provider-builtin-antigravity-oauth", "My Gemini", string.Empty, string.Empty,
+            true, 0, Kind: ProviderKind.AntigravityOAuth));
+
+        await repository.InitializeAsync();
+        Assert.Equal("My Gemini", (await repository.LoadAsync()).Providers
+            .Single(provider => provider.Id == "provider-builtin-antigravity-oauth").Name);
+    }
+
+    [Fact]
     public async Task Local_api_key_rejects_values_that_are_not_sha256_hashes()
     {
         var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));

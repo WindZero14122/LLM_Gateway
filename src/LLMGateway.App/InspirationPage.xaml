@@ -118,7 +118,7 @@
                     <ToggleSwitch x:Name="FooterAutoReviewSwitch" OnContent="" OffContent=""
                                   IsOn="False" Toggled="AutoReviewSwitch_Toggled" VerticalAlignment="Center"
                                   Width="42" MinWidth="42" FontSize="12" Margin="0" />
-                    <TextBlock Text="自动评审" FontSize="12" VerticalAlignment="Center" />
+                    <TextBlock Text="评审" FontSize="12" VerticalAlignment="Center" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
                     <ToggleSwitch x:Name="PinSwitch" OnContent="" OffContent=""
@@ -131,7 +131,7 @@
                         Padding="5,3" MinWidth="0" MinHeight="28" FontSize="11"
                         HorizontalAlignment="Right"
                         ToolTipService.ToolTip="选择至少两条灵感，再次点击生成合并提示词；无选择时再次点击退出选择" />
-                <Button x:Name="ArchiveButton" Grid.Column="4" Content="查看归档"
+                <Button x:Name="ArchiveButton" Grid.Column="4" Content="归档"
                         Click="ArchiveButton_Click" VerticalAlignment="Center"
                         Padding="6,3" MinWidth="0" MinHeight="28" FontSize="12"
                         HorizontalAlignment="Right" />

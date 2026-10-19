@@ -87,7 +87,7 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
                 account.State is OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid or OAuthAccountState.Disabled)
                 continue;
             var name = string.IsNullOrWhiteSpace(provider.Name)
-                ? provider.Kind == ProviderKind.CodexOAuth ? "OpenAI" : "Antigravity"
+                ? provider.Kind == ProviderKind.CodexOAuth ? "OpenAI" : "Gemini OAuth"
                 : provider.Name;
             if (provider.Kind == ProviderKind.CodexOAuth)
             {

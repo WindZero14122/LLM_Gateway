@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.56.3（内置 Gemini OAuth 命名与灵感底栏文案）
+
+- 内置供应商 `Antigravity OAuth` 的用户可见名称统一改为 `Gemini OAuth`：供应商卡片、详情页地址说明、登录说明、连接测试、模型目录错误提示与侧边栏额度卡片全部使用新名称。
+- 启动初始化会把数据库 ID 仍为 `provider-builtin-antigravity-oauth`、类型为 `AntigravityOAuth` 且名称恰好仍是旧名 `Antigravity OAuth` 的记录原地改名；用户自行改过的名称、非该 ID 的同类供应商、OAuth 账号、模型、公开 ID 与路由均不受影响。`ProviderKind.AntigravityOAuth` 与 `/admin/oauth/antigravity/*` 路由继续保持，仅作为代码与协议标识。
+- 侧边栏灵感页底栏“自动评审”文案改为“评审”，“查看归档”改为“归档”；开关语义、评审队列与归档逻辑不变。
+- 测试：定向 `SqliteGatewayConfigurationRepositoryTests` 12/12，沙箱外全量 1424/1424；`LLMGateway.App` Release 编译 0 错误（仅既有 WMC1506 警告）。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.3-x64.exe`（82,019,852 字节，SHA-256 `A694D2C40CD803157885BDD3BA9985A8F7B154967987AB1825948CDE3570DFED`）与 `artifacts/LLMGateway-Setup-0.56.3-arm64.exe`（77,240,963 字节，SHA-256 `278EA464234F498B77E647B95DAA0878F0ABBDE8A7EB38CDAA7EF1D3291B2FBB`）；仅构建，未安装、未运行。两包均通过版本、运行时、资源与 PE 架构门禁。
+- 无数据库迁移、无配置格式变化、无请求路由与计费改动。
+
 ## 0.56.2（文件分类图标与文件树右键菜单）
 
 - 文件树图标改为按文件类型区分，不再所有文件共用同一个字形。新增纯逻辑分类器 `ProjectFileVisuals`，定义目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知、链接、不可访问、显示更多共 18 个类别，`ProjectFileNode.Glyph` 改为委托它解析。

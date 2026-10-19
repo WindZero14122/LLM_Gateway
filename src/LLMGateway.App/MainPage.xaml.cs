@@ -1453,7 +1453,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private static string DescribeOAuthModelTestError(string code, Provider provider)
     {
-        var providerName = provider.Kind == ProviderKind.AntigravityOAuth ? "Antigravity OAuth" : "GPT OAuth";
+        var providerName = provider.Kind == ProviderKind.AntigravityOAuth ? "Gemini OAuth" : "GPT OAuth";
         return code switch
         {
             "oauth_account_missing" or "oauth_login_required" => providerName + " 尚未完成登录，请先登录。",
@@ -1852,7 +1852,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 4, null, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
             new("provider-builtin-commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1", protectedPlaceholderKey, false, sortOrder + 3, 4, null, ProviderKind.CommandCodeApiKey),
             new("provider-builtin-codex-oauth", "GPT OAuth", string.Empty, string.Empty, true, sortOrder + 4, 4, null, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
-            new("provider-builtin-antigravity-oauth", "Antigravity OAuth", string.Empty, string.Empty, true, sortOrder + 5, 4, null, ProviderKind.AntigravityOAuth)
+            new("provider-builtin-antigravity-oauth", "Gemini OAuth", string.Empty, string.Empty, true, sortOrder + 5, 4, null, ProviderKind.AntigravityOAuth)
         ];
     }
 
@@ -2178,7 +2178,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     private static string GetOAuthProviderDisplayName(StoredProvider provider)
-        => provider.Kind == ProviderKind.AntigravityOAuth ? "Antigravity OAuth" : "GPT OAuth";
+        => provider.Kind == ProviderKind.AntigravityOAuth ? "Gemini OAuth" : "GPT OAuth";
 
     private async void ProviderOAuthManage_Click(object sender, RoutedEventArgs e)
     {
@@ -2322,7 +2322,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var notice = new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = "Antigravity OAuth 登录说明",
+                Title = "Gemini OAuth 登录说明",
                 Content = new TextBlock
                 {
                     Text = "如果 Google 账号尚未关联 Cloud Code Assist 项目，网关会在授权后按服务端默认档位初始化项目；这可能影响账号可用的 Antigravity 配额。该项目/推理接口来自 CPA 兼容实现，并非稳定公开 API。",
@@ -2977,7 +2977,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         DetailUrlBox.Header = isCodexOAuth
             ? "Codex Responses 地址（可留空，由 OAuth:Codex 配置决定）"
             : provider.Kind == ProviderKind.AntigravityOAuth
-                ? "Antigravity OAuth 地址（由网关管理）"
+                ? "Gemini OAuth 地址（由网关管理）"
             : "OpenAI Compatible Base URL";
         DetailUrlBox.IsEnabled = !isOAuth;
         var isFixedResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey;
@@ -5443,14 +5443,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var models = await FetchOAuthProviderModelsAsync(provider);
             stopwatch.Stop();
             await ShowMessageAsync(
-                "Antigravity OAuth 连接正常",
+                "Gemini OAuth 连接正常",
                 $"网关已通过本机 OAuth 凭据读取模型目录（{models.Length} 个模型）。耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}。此测试不发送模型推理请求。",
                 null);
         }
         catch (Exception exception)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("Antigravity OAuth 连接测试失败", exception.Message, null);
+            await ShowMessageAsync("Gemini OAuth 连接测试失败", exception.Message, null);
         }
     }
 
@@ -8449,7 +8449,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     ? "Antigravity 模型目录暂时无法连接，请检查网络后重试。"
                     : "Codex 模型目录暂时无法连接，请检查网络后重试。",
                 "codex_models_http_401" or "codex_models_http_403" => provider.Kind == ProviderKind.AntigravityOAuth
-                    ? "Antigravity OAuth 凭据未被模型目录接受，请重新登录。"
+                    ? "Gemini OAuth 凭据未被模型目录接受，请重新登录。"
                     : "OpenAI OAuth 凭据未被模型目录接受，请重新登录 GPT OAuth。",
                 "codex_models_http_429" => provider.Kind == ProviderKind.AntigravityOAuth
                     ? "Antigravity 模型目录请求过于频繁，请稍后重试。"
@@ -8911,7 +8911,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public string Name => _source.Kind switch
     {
         ProviderKind.CodexOAuth => "GPT OAuth",
-        ProviderKind.AntigravityOAuth => "Antigravity OAuth",
+        ProviderKind.AntigravityOAuth => "Gemini OAuth",
         _ => _source.Name
     };
     public Brush CardBackground => _source.Enabled

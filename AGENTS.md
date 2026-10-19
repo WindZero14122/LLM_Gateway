@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.56.3 实现记录（2026-10-19）
+
+- 内置供应商 `Antigravity OAuth` 的用户可见名称统一改为 `Gemini OAuth`：供应商卡片（`ProviderCard.Name`）、详情页地址说明、OAuth 登录说明标题、连接测试结果、模型目录错误提示与侧边栏额度卡片均改用新名称。
+- `SqliteGatewayConfigurationRepository.InitializeAsync` 新增幂等原地改名：仅当记录 `Id = provider-builtin-antigravity-oauth`、`Kind = AntigravityOAuth` 且名称仍精确等于旧名 `Antigravity OAuth` 时写入 `Gemini OAuth` 并更新 `UpdatedAtUtc`。用户改过的名称、其他同类供应商、OAuth 账号、ProviderModel、公开 ID 与路由均不变；该检查与既有 CommandCode 旧记录提升共用同一事务，无数据库迁移。
+- 刻意保留 `ProviderKind.AntigravityOAuth`、`/admin/oauth/antigravity/*`、`antigravity_*` 错误码与 `Invalid Antigravity OAuth quota response` 等代码/协议标识，仅替换用户可见文案，避免影响已有 OAuth 凭据与下游兼容。
+- 侧边栏灵感页 `InspirationPage.xaml` 底栏文案由“自动评审”改为“评审”、“查看归档”改为“归档”；`FooterAutoReviewSwitch`、`ArchiveButton`、评审队列与归档状态机不变。
+- 测试：新增 `Initialize_renames_only_the_built_in_antigravity_provider_record` 与 `Initialize_does_not_overwrite_a_user_renamed_built_in_antigravity_provider`（覆盖内置改名、非内置同类不动、用户自定义名不覆盖）；定向 `SqliteGatewayConfigurationRepositoryTests` 12/12；沙箱外全量 1424/1424；`LLMGateway.App` Release 编译 0 错误（仅既有 WMC1506 警告）；版本门禁 0.56.3 / 0.56.3.0 通过。另以真实 `gateway.db` 的工作区副本种子化旧名后运行真实 `InitializeAsync`：旧名改为 `Gemini OAuth`，自定义名 `Custom Gemini` 保持不变。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.3-x64.exe`（82,019,852 字节，SHA-256 `A694D2C40CD803157885BDD3BA9985A8F7B154967987AB1825948CDE3570DFED`）与 `artifacts/LLMGateway-Setup-0.56.3-arm64.exe`（77,240,963 字节，SHA-256 `278EA464234F498B77E647B95DAA0878F0ABBDE8A7EB38CDAA7EF1D3291B2FBB`）；仅构建，未安装或运行。两包均通过版本、运行时、资源与 PE 架构门禁。
+- 无数据库迁移、无配置格式变化、无请求路由与计费改动。真实安装版桌面点击验收待安装后进行。
 ## v0.56.2 实现记录（2026-10-18）
 
 - 文件树图标改为按文件类型区分：新增纯逻辑分类器 `ProjectFileVisuals`（`ProjectFileCategory` 枚举 + 扩展名规则表 + 字形表），覆盖目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知、链接、不可访问、显示更多共 18 类；`ProjectFileNode.Glyph` 与 `AccessibleName` 改为委托它。分类逻辑必须留在无 WinUI 依赖的文件里，因为测试项目以 `<Compile Include>` 链接 App 源文件且 TargetFramework 为 `net10.0`。
