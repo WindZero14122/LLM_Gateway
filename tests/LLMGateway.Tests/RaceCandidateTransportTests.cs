@@ -507,6 +507,76 @@ public sealed class RaceCandidateTransportTests
             })
         }.ToJsonString();
 
+    [Fact]
+    public async Task Streaming_candidate_drains_terminal_event_when_producer_fails_after_terminal()
+    {
+        var fixture = new Fixture(UpstreamProtocol.ChatCompletions);
+        fixture.Upstream.Respond = _ =>
+        {
+            var sse = "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n" +
+                      "data: {\"id\":\"chunk-2\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                      "data: [DONE]\n\n";
+            return Response(new SegmentedStream([
+                (Encoding.UTF8.GetBytes(sse), TimeSpan.Zero)
+            ], throwAtEnd: true), "text/event-stream");
+        };
+
+        await using var response = await fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            ChatRequest(streaming: true),
+            new HeaderDictionary(),
+            "drain-terminal-request",
+            CancellationToken.None);
+
+        var events = new List<string>();
+        await using var stream = await response.Response.Content.ReadAsStreamAsync();
+        using var reader = new StreamReader(stream);
+        while (await reader.ReadLineAsync() is { } line)
+        {
+            if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                events.Add(line);
+            }
+        }
+
+        Assert.Contains(events, e => e.Contains("[DONE]"));
+    }
+
+    [Fact]
+    public async Task Streaming_candidate_handles_compact_data_prefix_without_space()
+    {
+        var fixture = new Fixture(UpstreamProtocol.ChatCompletions);
+        fixture.Upstream.Respond = _ =>
+        {
+            var sse = "data:{\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"compact\"},\"finish_reason\":\"stop\"}]}\n\n" +
+                      "data:[DONE]\n\n";
+            return Response(new MemoryStream(Encoding.UTF8.GetBytes(sse)), "text/event-stream");
+        };
+
+        await using var response = await fixture.Transport.OpenAsync(
+            fixture.Model,
+            "pool-public-id",
+            ChatRequest(streaming: true),
+            new HeaderDictionary(),
+            "compact-data-request",
+            CancellationToken.None);
+
+        var events = new List<string>();
+        await using var stream = await response.Response.Content.ReadAsStreamAsync();
+        using var reader = new StreamReader(stream);
+        while (await reader.ReadLineAsync() is { } line)
+        {
+            if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                events.Add(line);
+            }
+        }
+
+        Assert.Contains(events, e => e.Contains("compact"));
+        Assert.Contains(events, e => e.Contains("[DONE]"));
+    }
+
     private static string ChatChunk(string deltaJson, string? finishReason = null, bool usage = false)
     {
         var root = new JsonObject

@@ -21,10 +21,13 @@ public sealed class ResponsesChatCompletionStreamAdapter
     private bool _started;
     private bool _hasToolCall;
     private bool _finished;
+    private readonly bool _requireTrustedTerminal;
+    private bool _hasTrustedTerminal;
 
-    public ResponsesChatCompletionStreamAdapter(string model)
+    public ResponsesChatCompletionStreamAdapter(string model, bool requireTrustedTerminal = false)
     {
         _model = string.IsNullOrWhiteSpace(model) ? throw new ArgumentException("A model is required.", nameof(model)) : model;
+        _requireTrustedTerminal = requireTrustedTerminal;
     }
 
     public UsageTokens Tokens { get; private set; } = UsageTokens.Unknown;
@@ -96,6 +99,7 @@ public sealed class ResponsesChatCompletionStreamAdapter
                     output.AddRange(ConvertOutputItemDone(root));
                     break;
                 case "response.completed":
+                    _hasTrustedTerminal = true;
                     output.AddRange(Finish(ReadNestedElement(root, "response")));
                     break;
                 case "response.failed":
@@ -116,6 +120,15 @@ public sealed class ResponsesChatCompletionStreamAdapter
     {
         if (_finished)
         {
+            yield break;
+        }
+
+        if (_requireTrustedTerminal && !_hasTrustedTerminal)
+        {
+            foreach (var item in Failure("The upstream Responses stream ended without a terminal completed event."))
+            {
+                yield return item;
+            }
             yield break;
         }
 

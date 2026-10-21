@@ -1,4 +1,4 @@
-using System.IO.Pipelines;
+﻿using System.IO.Pipelines;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -150,10 +150,19 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
         finally
         {
             firstOutputOrComplete.TrySetResult();
-            await writer.CompleteAsync(failure).ConfigureAwait(false);
+            if (failure is not null && responseBody.HasDeliveredTerminal)
+            {
+                // Terminal was already flushed and emitted to the pipe. Complete the writer cleanly
+                // so the downstream consumer can drain the terminal frame before handling producer errors.
+                await writer.CompleteAsync(null).ConfigureAwait(false);
+            }
+            else
+            {
+                await writer.CompleteAsync(failure).ConfigureAwait(false);
+            }
         }
 
-        if (failure is not null)
+        if (failure is not null && !responseBody.HasDeliveredTerminal)
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         }
@@ -221,7 +230,10 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
         private long _totalBytes;
         private bool _completed;
         private bool _terminal;
+        private bool _hasDeliveredTerminal;
         private const int MaxResponseBodyBytes = 20 * 1024 * 1024;
+
+        public bool HasDeliveredTerminal => _hasDeliveredTerminal;
 
         public override bool CanRead => false;
         public override bool CanSeek => false;
@@ -334,6 +346,10 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
                 onOutput();
                 await _stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
                 await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                if (_terminal)
+                {
+                    _hasDeliveredTerminal = true;
+                }
             }
         }
 
@@ -343,12 +359,23 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
             var lines = text.Split('\n');
             for (var i = 0; i < lines.Length; i++)
             {
-                if (!lines[i].StartsWith("data: ", StringComparison.Ordinal))
+                var line = lines[i].TrimEnd('\r');
+                if (line.StartsWith("event:", StringComparison.Ordinal))
                 {
+                    var eventName = line[6..].Trim();
+                    if (eventName is "response.completed" or "response.done" or "response.failed" or "response.incomplete")
+                    {
+                        _terminal = true;
+                    }
                     continue;
                 }
 
-                var data = lines[i][6..].TrimEnd('\r');
+                if (!line.StartsWith("data:", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                var data = line[5..];
+                if (data.StartsWith(" ", StringComparison.Ordinal)) data = data[1..];
                 if (data is "[DONE]" or "[done]")
                 {
                     _terminal = true;
@@ -370,6 +397,12 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
                         {
                             _terminal = true;
                         }
+
+                        var type = root["type"]?.GetValue<string>();
+                        if (type is "response.completed" or "response.done" or "response.failed" or "response.incomplete")
+                        {
+                            _terminal = true;
+                        }
                     }
                 }
                 catch (System.Text.Json.JsonException)
@@ -377,11 +410,6 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
                 }
             }
 
-            if (lines.Any(static line => line.TrimEnd('\r').StartsWith("event: ", StringComparison.Ordinal) &&
-                line.Contains("completed", StringComparison.OrdinalIgnoreCase)))
-            {
-                _terminal = true;
-            }
 
             return Encoding.UTF8.GetBytes(string.Join('\n', lines));
         }

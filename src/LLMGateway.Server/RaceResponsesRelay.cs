@@ -205,15 +205,29 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         PreparedResponsesContext? portableRequest)
     {
         var synthetic = CreateRaceContext(context, Stream.Null);
-        var bridge = new ChatToResponsesStream(context, synthetic, pool.PublicModelId, toolNames, ResponsesChatCompletionsAdapter.RequiresStructuredTextOutput(originalRequest));
+        var stored = false;
+        void OnCompleted(string completedPayload)
+        {
+            if (stored) return;
+            stored = true;
+            StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, streaming: true, routeKey, partition);
+        }
+        var bridge = new ChatToResponsesStream(
+            context,
+            synthetic,
+            pool.PublicModelId,
+            toolNames,
+            ResponsesChatCompletionsAdapter.RequiresStructuredTextOutput(originalRequest),
+            onCompleted: OnCompleted);
         synthetic.Response.Body = bridge;
+        synthetic.Features.Set<IRaceStreamDeliveryFeature>(bridge);
         try
         {
             await _raceService.ForwardAsync(synthetic, pool, chatJson, requirements).ConfigureAwait(false);
-            PropagateUsageRecorded(synthetic, context);
             context.RequestAborted.ThrowIfCancellationRequested();
             if (bridge.HasForwardedConvertedOutput &&
-                (synthetic.Response.StatusCode < 200 || synthetic.Response.StatusCode >= 300))
+                (synthetic.Response.StatusCode < 200 || synthetic.Response.StatusCode >= 300) &&
+                bridge.DeliveredTerminal == RaceStreamTerminalKind.None)
             {
                 context.Abort();
                 throw new IOException("The race Responses stream was truncated after output had already been forwarded.");
@@ -236,11 +250,12 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
             }
             if (synthetic.Response.StatusCode is >= 200 and < 300 && bridge.CompletedCapture is { } completed)
             {
-                StoreCompleted(replayStore, originalRequest, portableRequest, completed, streaming: true, routeKey, partition);
+                OnCompleted(completed);
             }
         }
         finally
         {
+            PropagateUsageRecorded(synthetic, context);
             await bridge.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -369,7 +384,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         }
     }
 
-    internal sealed class ChatToResponsesStream : Stream
+    internal sealed class ChatToResponsesStream : Stream, IRaceStreamDeliveryFeature
     {
         private readonly HttpContext _downstream;
         private readonly HttpContext _raceContext;
@@ -386,18 +401,23 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         private bool _completed;
         private bool _disposed;
         private string? _completedCapture;
+        private readonly Action<string>? _onCompleted;
+        private RaceStreamTerminalKind _deliveredTerminal;
 
-        public ChatToResponsesStream(HttpContext downstream, HttpContext raceContext, string model, ResponsesToolNameMap toolNames, bool failEmptyCompletion = false)
+        public ChatToResponsesStream(HttpContext downstream, HttpContext raceContext, string model, ResponsesToolNameMap toolNames, bool failEmptyCompletion = false, Action<string>? onCompleted = null)
         {
             _downstream = downstream;
             _raceContext = raceContext;
             _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames, failEmptyCompletion);
+            _onCompleted = onCompleted;
         }
 
         public bool IsPassThrough => _passThrough;
         public bool HasForwardedOutput => _hasForwardedOutput;
         public bool HasForwardedConvertedOutput => _hasForwardedConvertedOutput;
         public string? CompletedCapture => _completedCapture;
+        public bool OutputStarted => _hasForwardedOutput;
+        public RaceStreamTerminalKind DeliveredTerminal => _deliveredTerminal;
         public override bool CanRead => false;
         public override bool CanSeek => false;
         public override bool CanWrite => true;
@@ -516,11 +536,27 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
 
         private async Task EmitAsync(ServerSentEvent item, CancellationToken cancellationToken)
         {
-            if (item.Event == "response.completed")
-                _completedCapture = SerializeEvent(item);
-            var data = Encoding.UTF8.GetBytes(SerializeEvent(item));
+            var isComplete = item.Event == "response.completed";
+            var isFailed = item.Event == "response.failed";
+            var isIncomplete = item.Event == "response.incomplete";
+            var serialized = SerializeEvent(item);
+            var data = Encoding.UTF8.GetBytes(serialized);
             await WriteDownstreamAsync(data, cancellationToken).ConfigureAwait(false);
             _hasForwardedConvertedOutput |= data.Length > 0;
+            if (isComplete)
+            {
+                _completedCapture = serialized;
+                _deliveredTerminal = RaceStreamTerminalKind.Completed;
+                _onCompleted?.Invoke(serialized);
+            }
+            else if (isFailed)
+            {
+                _deliveredTerminal = RaceStreamTerminalKind.Failed;
+            }
+            else if (isIncomplete)
+            {
+                _deliveredTerminal = RaceStreamTerminalKind.Incomplete;
+            }
         }
 
         private static string SerializeEvent(ServerSentEvent item)
@@ -570,6 +606,24 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         private static bool IsEventStream(string? contentType)
             => MediaTypeHeaderValue.TryParse(contentType, out var value) &&
                string.Equals(value.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+
+        public async Task FailAsync(string code, string message, CancellationToken cancellationToken)
+        {
+            if (_completed || _deliveredTerminal != RaceStreamTerminalKind.None) return;
+            _completed = true;
+            if (_passThrough || _discardAfterOutput) return;
+            if (!_started)
+            {
+                _started = true;
+                _downstream.Response.StatusCode = _raceContext.Response.StatusCode;
+                _downstream.Response.ContentType = "text/event-stream";
+                _downstream.Response.Headers.CacheControl = "no-cache";
+                foreach (var item in _adapter.Start())
+                    await EmitAsync(item, cancellationToken).ConfigureAwait(false);
+            }
+            foreach (var item in _adapter.Fail(message, code))
+                await EmitAsync(item, cancellationToken).ConfigureAwait(false);
+        }
 
         public async Task CompleteAsync(CancellationToken cancellationToken)
         {

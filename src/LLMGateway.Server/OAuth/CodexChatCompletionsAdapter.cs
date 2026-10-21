@@ -103,7 +103,7 @@ public sealed class CodexChatCompletionsAdapter(
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache";
-        var adapter = new ResponsesChatCompletionStreamAdapter(downstreamModelId);
+        var adapter = new ResponsesChatCompletionStreamAdapter(downstreamModelId, requireTrustedTerminal: true);
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
         var bodyLog = new StringBuilder(32 * 1024);

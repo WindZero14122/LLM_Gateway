@@ -52,4 +52,29 @@ public sealed class ResponsesChatCompletionStreamAdapterTests
         var tool = json.RootElement.GetProperty("choices")[0].GetProperty("delta").GetProperty("tool_calls")[0];
         Assert.Equal("AQIDBA==", tool.GetProperty("extra_content").GetProperty("google").GetProperty("thought_signature").GetString());
     }
+
+    [Fact]
+    public void Require_trusted_terminal_fails_when_completed_event_is_missing()
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter("public-model", requireTrustedTerminal: true);
+        _ = adapter.Start().ToArray();
+        _ = adapter.Convert(new ServerSentEvent("{\"type\":\"response.output_text.delta\",\"delta\":\"partial text\"}")).ToArray();
+
+        var finished = adapter.Complete().ToArray();
+        Assert.True(adapter.HasError);
+        Assert.Contains(finished, e => e.Data.Contains("The upstream Responses stream ended without a terminal completed event"));
+    }
+
+    [Fact]
+    public void Require_trusted_terminal_succeeds_when_completed_event_is_present()
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter("public-model", requireTrustedTerminal: true);
+        _ = adapter.Start().ToArray();
+        _ = adapter.Convert(new ServerSentEvent("{\"type\":\"response.output_text.delta\",\"delta\":\"full text\"}")).ToArray();
+        var completed = adapter.Convert(new ServerSentEvent("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}")).ToArray();
+
+        Assert.False(adapter.HasError);
+        Assert.Equal("[DONE]", completed[^1].Data);
+        Assert.Empty(adapter.Complete().ToArray());
+    }
 }

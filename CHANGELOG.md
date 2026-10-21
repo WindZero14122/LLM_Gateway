@@ -2,6 +2,16 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.56.4（修复 Codex 竞争池流式中断与终结帧交付）
+
+- 修复 Codex 中使用竞争池映射模型时，文字或工具调用看似已完整输出后频繁报错 `stream disconnected before completion: stream closed before response.completed`：
+  1. `RaceCandidateTransport` 终结判定与管道排空：优化 `RewriteSseFrame` 兼容紧凑前缀 `data:` 与标准 `data: `，精准识别 `[DONE]`、`choices[].finish_reason` 以及 Responses 协议的 `response.completed` / `response.done` / `response.failed` / `response.incomplete`（支持 event 行与 data type 属性）。在终结帧已输出并冲刷（`HasDeliveredTerminal`）的前提下，若上游连接在终结帧后断开或关闭抛错，`ProduceAsync` 正常完成 PipeWriter（`CompleteAsync(null)`）并避免向上抛出异常，下游消费者能够完整排空已缓冲的终结帧与响应内容；
+  2. `RaceExecutionService` 流循环即时收尾与状态保护：在 `CopyWinningStreamAsync` 中转发并冲刷终结事件（`@event.IsDone` 或 `response.completed` 等）后即刻安全跳出（`break`），不再盲目阻塞等待上游 EOF 导致超时或捕获套接字关闭异常；标记 `outputSucceeded = true`，防止在流式已成功交付后清理落选/赢家候选通道时的异常将正常响应篡改标记为 502 `incomplete_response`；
+  3. `RaceResponsesRelay` 会话快照即时回放：`ChatToResponsesStream` 监听终结事件，在收到 `response.completed` 时立即触发 `OnCompleted` 持久化快照到 `ResponsesConversationReplayStore`，避免下游紧随其后的下一步工具调用或连续请求因竞争池清理尚未退出而查询不到上下文。
+- 测试：定向竞争池与中继测试 38/38 全部通过（新增 `RaceCandidateTransportTests.Streaming_candidate_drains_terminal_event_when_producer_fails_after_terminal`、`Streaming_candidate_handles_compact_data_prefix_without_space`，以及 `RaceResponsesRelayTests.Streaming_saves_replay_snapshot_immediately_upon_completed_event`，并覆盖 `ResponsesChatCompletionStreamAdapterTests` 信任终结模式）；全量测试 1429/1429 全部通过；`eng/Validate-Project.ps1` 门禁通过；App 与 Server Release 构建 0 错误（仅既有 WMC1506 警告）。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.4-x64.exe`（82,018,085 字节，SHA-256 `B08B821DBD83A6F1F2166BEE177597071D711B5FF9611272EA1115CF30B03856`）与 `artifacts/LLMGateway-Setup-0.56.4-arm64.exe`（77,217,779 字节，SHA-256 `1089084E06B1ABE7EBC6AEBD7034D1B524211D984E1B64E49A2A18635E5C30F4`）；仅构建，未安装、未运行。两包均通过版本、运行时、资源与 PE 架构门禁。
+- 无数据库迁移、无配置格式变化、无请求路由与计费改动。
+
 ## 0.56.3（内置 Gemini OAuth 命名与灵感底栏文案）
 
 - 内置供应商 `Antigravity OAuth` 的用户可见名称统一改为 `Gemini OAuth`：供应商卡片、详情页地址说明、登录说明、连接测试、模型目录错误提示与侧边栏额度卡片全部使用新名称。

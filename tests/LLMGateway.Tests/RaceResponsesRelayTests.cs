@@ -211,6 +211,40 @@ public sealed class RaceResponsesRelayTests
         Assert.Single(upstream.Requests);
     }
 
+    [Fact]
+    public async Task Streaming_saves_replay_snapshot_immediately_upon_completed_event()
+    {
+        var releaseTail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        releaseTail.SetResult();
+        var upstream = new RecordingUpstreamClient((request, _) =>
+        {
+            if (request.IsStreaming)
+            {
+                return Task.FromResult(StreamingResponse(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\r\n\r\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n",
+                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+                    releaseTail));
+            }
+            return Task.FromResult(Success("continuation"));
+        });
+        var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)]);
+        var probe = new SignalingWriteStream();
+        var context = NewContext("Bearer account-a", probe);
+
+        await fixture.Relay.ForwardAsync(context, fixture.Pool, Request("hello", streaming: true));
+
+        Assert.Contains("response.completed", probe.Text);
+        var responseId = ReadCreatedResponseId(probe.Text);
+
+        // Immediate continuation should find the saved response in replay cache
+        var followup = NewContext("Bearer account-a");
+        await fixture.Relay.ForwardAsync(followup, fixture.Pool,
+            $"{{\"model\":\"race\",\"previous_response_id\":\"{responseId}\",\"input\":\"next\"}}");
+
+        Assert.Equal(StatusCodes.Status200OK, followup.Response.StatusCode);
+    }
+
     private static Fixture CreateFixture(RecordingUpstreamClient upstream, IReadOnlyList<RaceModelMember> members)
     {
         var catalog = new GatewayCatalog();

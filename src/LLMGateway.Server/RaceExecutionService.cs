@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -127,6 +127,7 @@ public sealed class RaceExecutionService(
             if (winner.IsStreaming)
             {
                 var responseBody = await CopyWinningStreamAsync(context, winner, context.RequestAborted).ConfigureAwait(false);
+                outputSucceeded = true;
                 winner.Outcome.DurationMilliseconds = winner.Stopwatch.ElapsedMilliseconds;
                 if (_runtimeConfiguration?.DetailedRequestLoggingEnabled == true)
                 {
@@ -221,7 +222,9 @@ public sealed class RaceExecutionService(
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "race.output.failed", winner?.Candidate.Provider.Id,
                 requestId, StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, exception.GetType().Name));
             if (!context.Response.HasStarted && !context.Items.ContainsKey(StreamingOutputStartedKey))
+            {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway, "The selected upstream failed to complete its response.", "race_output_failed").ConfigureAwait(false);
+            }
             else
             {
                 if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status502BadGateway;
@@ -273,7 +276,7 @@ public sealed class RaceExecutionService(
                         try { await session.TransportResponse.DisposeAsync().ConfigureAwait(false); }
                         catch
                         {
-                            if (session.Outcome.StatusCode is >= 200 and < 300)
+                            if (!outputSucceeded && session.Outcome.StatusCode is >= 200 and < 300)
                             {
                                 session.Outcome.StatusCode = StatusCodes.Status502BadGateway;
                                 session.Outcome.FailureReason = "incomplete_response";
@@ -770,10 +773,11 @@ public sealed class RaceExecutionService(
         foreach (var @event in winner.BufferedEvents)
         {
             if (IsErrorEvent(@event)) throw new IOException("The selected upstream returned a stream error.");
-            completed |= IsTerminalEvent(@event);
+            var isTerminal = IsTerminalEvent(@event);
             AppendBodyLog(bodyLog, @event);
             context.Items[StreamingOutputStartedKey] = true;
             await WriteEventAsync(writer, @event, cancellationToken).ConfigureAwait(false);
+            if (IsTerminalEvent(@event)) completed = true;
         }
 
         var enumerator = winner.StreamEnumerator!;
@@ -786,7 +790,7 @@ public sealed class RaceExecutionService(
                     enumerator.Current.Data)
             };
             if (IsErrorEvent(@event)) throw new IOException("The selected upstream returned a stream error.");
-            completed |= IsTerminalEvent(@event);
+            var isTerminal = IsTerminalEvent(@event);
             if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
             {
                 DeepSeekReasoningReader.ReadChunk(@event.Data, winner.ReasoningText, winner.ReasoningToolCallIds);
@@ -800,9 +804,19 @@ public sealed class RaceExecutionService(
 
             AppendBodyLog(bodyLog, @event);
             context.Items[StreamingOutputStartedKey] = true;
+            if (isTerminal)
+            {
+                completed = true;
+            }
+
             try
             {
                 await WriteEventAsync(writer, @event, cancellationToken).ConfigureAwait(false);
+                if (@event.IsDone || @event.Event is "response.completed" or "response.done" or "response.failed" or "response.incomplete")
+                {
+                    // Terminal event was forwarded and flushed; complete the stream without waiting for upstream EOF.
+                    break;
+                }
             }
             catch (OperationCanceledException) when (completed)
             {
@@ -889,9 +903,15 @@ public sealed class RaceExecutionService(
     private static bool IsTerminalEvent(ServerSentEvent item)
     {
         if (item.IsDone) return true;
+        if (item.Event is "response.completed" or "response.done" or "response.failed" or "response.incomplete") return true;
         try
         {
             using var document = JsonDocument.Parse(item.Data);
+            if (document.RootElement.TryGetProperty("type", out var type) &&
+                type.GetString() is "response.completed" or "response.done" or "response.failed" or "response.incomplete")
+            {
+                return true;
+            }
             return document.RootElement.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array &&
                 choices.EnumerateArray().Any(choice => choice.TryGetProperty("finish_reason", out var reason) && reason.ValueKind == JsonValueKind.String);
         }

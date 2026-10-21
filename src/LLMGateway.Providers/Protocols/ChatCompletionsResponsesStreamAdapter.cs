@@ -414,6 +414,12 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         }
     }
 
+    public IReadOnlyList<ServerSentEvent> Fail(string message, string code = "upstream_chat_completions_failed")
+    {
+        if (_finished) return [];
+        return [Failure(message, code)];
+    }
+
     private ServerSentEvent Failure(string message, string code = "upstream_chat_completions_failed")
     {
         _finished = true;
