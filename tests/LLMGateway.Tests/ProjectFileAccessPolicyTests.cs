@@ -55,6 +55,15 @@ public sealed class ProjectFileAccessPolicyTests : IDisposable
     [InlineData("photo.PNG", true)]
     [InlineData("archive.zip", true)]
     [InlineData("script.ps1", false)]
+    [InlineData("script.py", false)]
+    [InlineData("SCRIPT.PYW", false)]
+    [InlineData("script.rb", false)]
+    [InlineData("script.php", false)]
+    [InlineData("script.fsx", false)]
+    [InlineData("script.kts", false)]
+    [InlineData("script.mjs", false)]
+    [InlineData("script.cjs", false)]
+    [InlineData("script.groovy", false)]
     [InlineData("payload.exe", false)]
     [InlineData("shortcut.lnk", false)]
     [InlineData("noextension", false)]
@@ -68,6 +77,28 @@ public sealed class ProjectFileAccessPolicyTests : IDisposable
         Assert.False(ProjectFileAccessPolicy.IsMarkdownFile("a.txt"));
         Assert.True(ProjectFileAccessPolicy.IsTextFile("appsettings.json"));
         Assert.False(ProjectFileAccessPolicy.IsTextFile("photo.png"));
+    }
+
+    [Fact]
+    public void Drive_root_and_its_child_are_resolved_from_the_root_not_the_current_directory()
+    {
+        var driveRoot = Path.GetPathRoot(Path.GetFullPath(_root))!;
+        var root = ProjectFileAccessPolicy.ResolveForEnumeration(driveRoot, string.Empty);
+        Assert.True(root.Allowed);
+        Assert.Equal(driveRoot, root.FullPath);
+
+        var relative = Path.GetRelativePath(driveRoot, _root);
+        var child = ProjectFileAccessPolicy.ResolveForRead(driveRoot, relative);
+        Assert.True(child.Allowed);
+        Assert.Equal(Path.GetFullPath(_root), child.FullPath);
+    }
+
+    [Fact]
+    public void Ordinary_root_with_trailing_separator_resolves_the_same_directory()
+    {
+        var result = ProjectFileAccessPolicy.ResolveForEnumeration(_root + Path.DirectorySeparatorChar, string.Empty);
+        Assert.True(result.Allowed);
+        Assert.Equal(Path.GetFullPath(_root), result.FullPath);
     }
 
     public void Dispose()

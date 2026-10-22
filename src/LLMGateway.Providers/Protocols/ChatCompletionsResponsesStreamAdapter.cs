@@ -11,6 +11,9 @@ public sealed class ChatCompletionsResponsesStreamAdapter
     private readonly ResponsesToolNameMap _toolNames;
     private readonly bool _failEmptyCompletion;
     private readonly bool _requireTrustedFinish;
+    private readonly bool _collectTrailingUsage;
+    private string? _finishReason;
+    private bool _hasUsage;
     private string _responseId = "resp-adapted-" + Guid.NewGuid().ToString("N");
     private readonly List<JsonObject> _output = [];
     private readonly Dictionary<int, JsonObject> _toolCalls = [];
@@ -27,17 +30,21 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         string model,
         ResponsesToolNameMap? toolNames = null,
         bool failEmptyCompletion = false,
-        bool requireTrustedFinish = false)
+        bool requireTrustedFinish = false,
+        bool collectTrailingUsage = false)
     {
         _model = string.IsNullOrWhiteSpace(model) ? throw new ArgumentException("A model is required.", nameof(model)) : model;
         _toolNames = toolNames ?? new ResponsesToolNameMap();
         _failEmptyCompletion = failEmptyCompletion;
         _requireTrustedFinish = requireTrustedFinish;
+        _collectTrailingUsage = collectTrailingUsage;
     }
 
     public UsageTokens Tokens { get; private set; } = UsageTokens.Unknown;
 
     public bool HasError { get; private set; }
+    public bool HasTrustedFinish => _hasTrustedFinish;
+    public bool IsFinished => _finished;
 
     public IReadOnlyList<ServerSentEvent> Start()
     {
@@ -73,6 +80,12 @@ public sealed class ChatCompletionsResponsesStreamAdapter
             }
 
             CaptureUsage(root);
+            _hasUsage |= root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object;
+            if (_hasTrustedFinish)
+            {
+                if (_hasUsage) result.AddRange(Complete());
+                return result;
+            }
             if (ReadString(root, "id") is { } id && id.Length > 0)
             {
                 // Chat chunk IDs are stable for a stream; use it as the public response ID.
@@ -99,7 +112,10 @@ public sealed class ChatCompletionsResponsesStreamAdapter
             if (choice.TryGetProperty("finish_reason", out var finish) && finish.ValueKind == JsonValueKind.String && finish.GetString() is not null)
             {
                 _hasTrustedFinish = true;
-                result.AddRange(Complete(finish.GetString()));
+                _finishReason = finish.GetString();
+                // Usage may follow finish_reason in a separate chunk. Complete
+                // when it arrives, or at DONE/EOF for providers without usage.
+                if (!_collectTrailingUsage || _hasUsage) result.AddRange(Complete());
             }
         }
         catch (JsonException)
@@ -113,6 +129,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
     public IReadOnlyList<ServerSentEvent> Complete(string? finishReason = null)
     {
         if (_finished) return [];
+        finishReason ??= _finishReason;
         if (_requireTrustedFinish && !_hasTrustedFinish)
             return [Failure("The upstream Chat Completions stream ended without a trusted finish reason.", "upstream_stream_incomplete")];
         if (_toolCalls.Count != _toolOutputIndices.Count)

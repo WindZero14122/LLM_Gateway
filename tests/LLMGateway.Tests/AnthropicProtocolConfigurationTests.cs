@@ -160,7 +160,8 @@ public sealed class AnthropicProtocolConfigurationTests
             var tokenOnly = new DefaultHttpContext();
             tokenOnly.Request.Headers.Authorization = "Bearer " + CodexClientTokenFactory.Create();
             tokenOnly.Request.Headers["chatgpt-account-id"] = CodexClientTokenFactory.AccountId;
-            Assert.True((await authenticator.AuthenticateAsync(tokenOnly.Request)).IsAuthenticated);
+            Assert.Equal(GatewayAuthenticationStatus.InvalidKey,
+                (await authenticator.AuthenticateAsync(tokenOnly.Request)).Status);
             Assert.NotEqual(GatewayAuthenticationStatus.Authenticated,
                 (await authenticator.AuthenticateAnthropicMessagesAsync(tokenOnly.Request)).Status);
         }

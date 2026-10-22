@@ -214,7 +214,7 @@ public static class ResponsesEndpoint
                 // A locally installed Codex client presents its own ChatGPT
                 // token when its built-in provider points here, so bill the
                 // account it actually authenticated with.
-                var clientToken = CodexClientToken.TryRead(context.Request);
+                var clientToken = CodexClientToken.GetAuthenticated(context);
                 oauthAccountId = await codexAccountResolver.ResolveAsync(provider, clientToken, context.RequestAborted).ConfigureAwait(false);
                 if (oauthAccountId is null)
                 {
@@ -416,6 +416,7 @@ public static class ResponsesEndpoint
                     upstreamCancellationToken).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
+                if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
                 if (isCompactionTurn)
                 {
                     usageCapture.ResponseStreaming = false;
@@ -437,6 +438,7 @@ public static class ResponsesEndpoint
                     upstreamCancellationToken).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
+                if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
                 if (isCompactionTurn)
                 {
                     usageCapture.ResponseStreaming = false;

@@ -7,6 +7,36 @@ namespace LLMGateway.Tests;
 public sealed class ChatCompletionsResponsesStreamAdapterTests
 {
     [Fact]
+    public void Trailing_usage_is_included_in_the_single_completed_event()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("m", requireTrustedFinish: true, collectTrailingUsage: true);
+        _ = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}"));
+        var finish = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}"));
+        Assert.DoesNotContain(finish, item => item.Event == "response.completed");
+        var events = adapter.Convert(new ServerSentEvent("{\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12,\"prompt_tokens_details\":{\"cached_tokens\":6}}}"));
+        var terminal = Assert.Single(events, item => item.Event == "response.completed");
+        using var json = JsonDocument.Parse(terminal.Data);
+        var usage = json.RootElement.GetProperty("response").GetProperty("usage");
+        Assert.Equal(10, usage.GetProperty("input_tokens").GetInt64());
+        Assert.Equal(6, usage.GetProperty("input_tokens_details").GetProperty("cached_tokens").GetInt64());
+        Assert.Empty(adapter.Convert(new ServerSentEvent("[DONE]")));
+        Assert.Empty(adapter.Complete());
+    }
+
+    [Theory]
+    [InlineData("stop", "response.completed")]
+    [InlineData("length", "response.incomplete")]
+    [InlineData("content_filter", "response.incomplete")]
+    public void Finish_reason_is_preserved_when_no_usage_chunk_arrives(string reason, string expected)
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("m", requireTrustedFinish: true, collectTrailingUsage: true);
+        _ = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"" + reason + "\"}]}"));
+        var terminal = Assert.Single(adapter.Complete(), item => item.Event == expected);
+        if (expected == "response.incomplete") Assert.Contains(reason, terminal.Data, StringComparison.Ordinal);
+        Assert.Empty(adapter.Complete());
+    }
+
+    [Fact]
     public void Chat_text_chunks_become_responses_delta_and_completed_events()
     {
         var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");

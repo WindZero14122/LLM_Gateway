@@ -202,6 +202,7 @@ public static class GatewayHost
             services.GetRequiredService<ISearchUsageStore>(),
             services.GetRequiredService<IStoredGatewayConfigurationRepository>()));
         builder.Services.AddSingleton<GatewayAuthenticator>();
+        builder.Services.AddSingleton<CodexClientTokenValidator>();
         builder.Services.AddSingleton<GatewayCatalog>();
         builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
         builder.Services.AddSingleton<ResponsesReplayStores>();

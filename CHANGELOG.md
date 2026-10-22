@@ -2,6 +2,19 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.56.9（项目审查修复：鉴权、流式协议与文件边界）
+
+- Codex Token 兼容鉴权不再信任自报 JWT claims：保留默认关闭的开关，仅回环请求可使用本机 Codex 当前凭据文件或已登记、启用且可用的 Codex OAuth 当前 access token 精确匹配认证。拒绝过期、越界有效期、未知账号、伪造签名及失效凭据；账号路由只使用认证阶段建立的身份。Local API Key 与 Anthropic 独立鉴权规则保持不变，不修改用户配置或 Token。
+- 本机凭据文件按 `$CODEX_HOME/auth.json`、默认 `%USERPROFILE%\.codex\auth.json` 读取，大小限制 1 MiB，只读且不做网络验证或自动刷新；文件缺失、损坏或仅使用系统凭据库时拒绝这一凭据来源，可改用已登记 OAuth 凭据或 Local API Key。
+- 普通 Chat→Responses 流式路径要求可信 `finish_reason`；正文后直接 EOF 或只有 `[DONE]` 的不完整流输出 `response.failed`，逻辑记账为 502，不再生成成功完成事件。有效完成后的可选用量尾部断连不推翻成功结果。
+- Chat→Responses 适配支持尾随 usage，在 finish 后的用量块、DONE 或可信 EOF 时生成唯一终结事件，保留 length/content_filter 的 incomplete 语义；直连、竞争池与既有 Anthropic/Gemini 桥接均接入。已收到的输入、输出与缓存用量进入下游完成事件及竞争池快照。
+- 文件页禁止 Python、Ruby、PHP、F# script、Kotlin script、Node module script、Groovy 等解释器脚本通过系统关联直接打开，仍保留文本预览、复制和定位；磁盘根路径使用保留根分隔符的规范化，避免 `E:\` 变为驱动器相对路径 `E:`。
+- 验证：新增 35 项回归，全量 1503/1503 通过；覆盖隔离 HTTP 鉴权、凭据轮换、兼容开关、Anthropic 边界、截断流、完成后断连、尾随缓存用量、竞争池回放捕获与磁盘根解析。Release 构建与安装包门禁见交接记录。
+- 无数据库迁移，无配置格式变化。真实已安装桌面、系统文件关联点击与真实上游验收未执行。
+
+- Release 全解决方案构建 0 错误（仅既有 WMC1506；测试编译仍有既有 CS8602）；项目版本门禁与 x64 / ARM64 自包含发布的版本、运行时、XBF/PRI、PE 架构门禁均通过。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.9-x64.exe`（82,046,799 字节，SHA-256 `45AA69243F169CEE8346127018890AA1E6432F487580C3253B81A0647F81E30B`）与 `artifacts/LLMGateway-Setup-0.56.9-arm64.exe`（77,284,464 字节，SHA-256 `4A98D2262B1D8E241FCA89DFE436CF72B4922332BBA8827F17C6AAC663291751`）；FileVersion 均为 0.56.9.0，仅构建、未安装、未运行。
+
 ## 0.56.8（安装包简体中文与默认启动选项）
 
 - x64 / ARM64 安装器固定使用仓库内 Inno Setup 6.5.0+ 简体中文语言文件，不再依赖构建机的系统语言或 Inno Setup 翻译目录。`eng/Build-Installer.ps1` 增加门禁：语言文件与 MIT 许可证必须存在，语言文件必须声明 `简体中文` / `$0804` / 936，安装器只能使用这一种语言定义。

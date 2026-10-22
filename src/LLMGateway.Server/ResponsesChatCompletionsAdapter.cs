@@ -109,7 +109,8 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache";
-        var adapter = new ChatCompletionsResponsesStreamAdapter(downstreamModelId, toolNames, promoteReasoningAsTextFallback);
+        var adapter = new ChatCompletionsResponsesStreamAdapter(downstreamModelId, toolNames, promoteReasoningAsTextFallback,
+            requireTrustedFinish: true, collectTrailingUsage: true);
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
         var bodyLog = new StringBuilder(32 * 1024);
@@ -122,26 +123,36 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
         }
 
-        await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(limitedStream, cancellationToken))
+        try
         {
-            var normalizedEvent = upstreamEvent with
+            await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(limitedStream, cancellationToken))
             {
-                Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(provider, upstreamEvent.Data)
-            };
-            foreach (var @event in adapter.Convert(normalizedEvent))
-            {
-                if (ttft is null && IsMeaningfulEvent(@event.Data))
+                var normalizedEvent = upstreamEvent with
                 {
-                    ttft = stopwatch.ElapsedMilliseconds;
-                }
+                    Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(provider, upstreamEvent.Data)
+                };
+                foreach (var @event in adapter.Convert(normalizedEvent))
+                {
+                    if (ttft is null && IsMeaningfulEvent(@event.Data))
+                    {
+                        ttft = stopwatch.ElapsedMilliseconds;
+                    }
 
-                await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+                    await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+                }
+                if (adapter.IsFinished) break;
             }
+        }
+        catch (Exception exception) when (adapter.HasTrustedFinish && !context.RequestAborted.IsCancellationRequested &&
+            exception is IOException or OperationCanceledException)
+        {
+            // finish_reason proves completion. An optional usage tail may close
+            // or time out; it must not undo the already completed model output.
         }
 
         foreach (var @event in adapter.Complete())
         {
-            await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+            await WriteEventAsync(writer, @event, bodyLog, context.RequestAborted).ConfigureAwait(false);
         }
 
         return new ResponsesChatCompletionsResult(

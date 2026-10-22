@@ -61,7 +61,7 @@ public sealed class ResponsesAnthropicMessagesAdapter(IUpstreamClient upstreamCl
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache";
         var anthropicToChat = new AnthropicMessagesChatCompletionsStreamAdapter(model);
-        var chatToResponses = new ChatCompletionsResponsesStreamAdapter(model, toolNames);
+        var chatToResponses = new ChatCompletionsResponsesStreamAdapter(model, toolNames, collectTrailingUsage: true);
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
         var output = new StringBuilder(16 * 1024);

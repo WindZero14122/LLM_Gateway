@@ -1,5 +1,16 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.56.9 实现记录（2026-10-23）
+
+- 修复审查发现的五项问题：Codex JWT 伪造鉴权、Chat→Responses 截断伪造完成、尾随 usage 丢失、解释器脚本外部打开和磁盘根目录解析。
+- `CodexClientTokenValidator` 只对回环请求认证：未过期 Token 必须精确匹配本机 `$CODEX_HOME/auth.json`（默认 `%USERPROFILE%\.codex\auth.json`）的当前 access token/账号，或已登记、可用且未过期的 Codex OAuth 凭据；文件限 1 MiB，只读、不刷新、不发网络请求。仅解析 JWT 不再授权；`CodexClientToken.GetAuthenticated` 从 HttpContext 获取已认证身份供 Responses / Chat 路由复用。缺失/损坏/仅系统凭据库时该来源拒绝，仍可用已登记 OAuth 凭据或 Local API Key。
+- 普通 Chat→Responses 启用可信 finish 校验；无 finish 的 EOF / DONE 生成失败事件，逻辑记账 502。`collectTrailingUsage` 用于直连、竞争池及 Anthropic/Gemini 桥接，先记住 finish reason，再在 usage / DONE / 可信 EOF 生成唯一终结事件，保留 incomplete 与有效完成后可选尾部断连的兼容性。竞争池快照使用包含 usage 的完成事件。
+- `ProjectFileAccessPolicy` 补齐解释器脚本阻止规则，文本预览不变；`Path.TrimEndingDirectorySeparator` 保留磁盘 / UNC 根路径，避免盘符相对解析。
+- 验证：新增 35 项回归，全量 1503/1503 通过。无数据库迁移，无配置格式变化；真实用户配置与已有安装保持不动，真实上游、安装版 UI 和脚本系统关联点击未验收。
+
+- Release 全解决方案构建 0 错误（仅既有 WMC1506；测试编译仍有既有 CS8602）；项目版本门禁与 x64 / ARM64 自包含发布的版本、运行时、XBF/PRI、PE 架构门禁均通过。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.9-x64.exe`（82,046,799 字节，SHA-256 `45AA69243F169CEE8346127018890AA1E6432F487580C3253B81A0647F81E30B`）与 `artifacts/LLMGateway-Setup-0.56.9-arm64.exe`（77,284,464 字节，SHA-256 `4A98D2262B1D8E241FCA89DFE436CF72B4922332BBA8827F17C6AAC663291751`）；FileVersion 均为 0.56.9.0，仅构建、未安装、未运行。
+
 ## v0.56.8 实现记录（2026-10-23）
 
 - x64 / ARM64 安装包固定使用仓库内 `installer\ChineseSimplified.isl`（Inno Setup 6.5.0+，简体中文 `$0804` / 936）；MIT 许可证与来源固定为 `installer\ChineseSimplified.LICENSE.txt`、`installer\ChineseSimplified.SOURCE.md`。安装器只看仓库语言文件，不读取构建机 `Languages` 目录。

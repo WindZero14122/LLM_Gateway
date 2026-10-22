@@ -42,7 +42,7 @@ public sealed class CodexChatCompletionsAdapter(
         ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
 
         var accountId = await _accountResolver
-            .ResolveAsync(provider, CodexClientToken.TryRead(context.Request), cancellationToken)
+            .ResolveAsync(provider, CodexClientToken.GetAuthenticated(context), cancellationToken)
             .ConfigureAwait(false);
         if (accountId is null)
         {

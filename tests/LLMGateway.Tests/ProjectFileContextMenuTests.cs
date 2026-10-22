@@ -81,6 +81,21 @@ public sealed class ProjectFileContextMenuTests
         Assert.True(Item(items, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
     }
 
+    [Theory]
+    [InlineData("script.py")]
+    [InlineData("script.rb")]
+    [InlineData("script.php")]
+    [InlineData("script.fsx")]
+    [InlineData("script.mjs")]
+    [InlineData("script.groovy")]
+    public void Interpreter_scripts_keep_read_only_preview_but_cannot_be_launched(string name)
+    {
+        var items = ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None);
+        Assert.True(Item(items, ProjectFileMenuCommand.Preview).IsEnabled);
+        Assert.False(Item(items, ProjectFileMenuCommand.Open).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.Reveal).IsEnabled);
+    }
+
     [Fact]
     public void Script_files_still_offer_preview_even_though_open_is_blocked()
     {

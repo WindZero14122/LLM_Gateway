@@ -12,12 +12,12 @@ internal static class CodexClientTokenFactory
         string accountId = AccountId,
         string? subject = "google-oauth2|100990585551408817229",
         string? email = "user@example.com",
-        long expiresAtSeconds = 1790125159)
+        long? expiresAtSeconds = null)
     {
         var payload = new StringBuilder("{");
         payload.Append("\"sub\":\"").Append(subject ?? string.Empty).Append('"');
         if (email is not null) payload.Append(",\"email\":\"").Append(email).Append('"');
-        payload.Append(",\"exp\":").Append(expiresAtSeconds);
+        payload.Append(",\"exp\":").Append(expiresAtSeconds ?? DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
         payload.Append(",\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"").Append(accountId).Append("\"}");
         payload.Append('}');
 
@@ -40,6 +40,16 @@ internal static class CodexClientTokenFactory
 
 public sealed class CodexClientTokenTests
 {
+    [Theory]
+    [InlineData(1L)]
+    [InlineData(long.MaxValue)]
+    [InlineData(long.MinValue)]
+    public void TryRead_rejects_expired_or_out_of_range_expiry_without_throwing(long expiry)
+    {
+        var request = CodexClientTokenFactory.CreateRequest(CodexClientTokenFactory.Create(expiresAtSeconds: expiry), CodexClientTokenFactory.AccountId);
+        Assert.Null(CodexClientToken.TryRead(request));
+    }
+
     [Fact]
     public void TryRead_returns_the_account_claims_of_a_codex_client_token()
     {

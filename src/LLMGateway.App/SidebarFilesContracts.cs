@@ -177,7 +177,8 @@ public static class ProjectFileAccessPolicy
 
     private static readonly HashSet<string> BlockedExtensions = BuildExtensions(
         ".exe", ".com", ".scr", ".msi", ".msix", ".appx", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe",
-        ".js", ".jse", ".wsf", ".wsh", ".hta", ".cpl", ".dll", ".sys", ".lnk", ".url", ".reg", ".pif");
+        ".js", ".jse", ".wsf", ".wsh", ".hta", ".cpl", ".dll", ".sys", ".lnk", ".url", ".reg", ".pif",
+        ".py", ".pyw", ".pyc", ".rb", ".php", ".fsx", ".kts", ".mjs", ".cjs", ".groovy", ".sh", ".bash", ".zsh");
 
     public static ProjectFileAccessResult ResolveProbe(
         string? rootPath,
@@ -192,8 +193,9 @@ public static class ProjectFileAccessPolicy
         string root;
         try
         {
-            root = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (root.Length == 0) root = Path.GetPathRoot(Path.GetFullPath(rootPath)) ?? Path.GetFullPath(rootPath);
+            // TrimEndingDirectorySeparator preserves drive and UNC roots. Trimming
+            // E:\ to E: would resolve against that drive's current working directory.
+            root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
         }
         catch (Exception exception) when (IsPathOrAccessException(exception))
         {

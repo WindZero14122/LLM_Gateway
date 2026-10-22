@@ -840,7 +840,7 @@ public sealed class RaceExecutionService(
 
     private async Task<string> CollectWinningStreamAsync(RaceWinner winner, string publicModelId, CancellationToken cancellationToken)
     {
-        var adapter = new ChatCompletionsResponsesStreamAdapter(publicModelId);
+        var adapter = new ChatCompletionsResponsesStreamAdapter(publicModelId, collectTrailingUsage: true);
         string? completedResponse = null;
         var terminal = false;
         long bytes = 0;
@@ -870,6 +870,15 @@ public sealed class RaceExecutionService(
             var item = winner.StreamEnumerator.Current;
             if (_candidateTransport is null) item = item with { Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(winner.Candidate.Provider, item.Data) };
             Collect(item);
+        }
+        if (terminal)
+        {
+            foreach (var converted in adapter.Complete())
+            {
+                if (converted.Event != "response.completed") continue;
+                using var document = JsonDocument.Parse(converted.Data);
+                completedResponse = document.RootElement.GetProperty("response").GetRawText();
+            }
         }
         if (!terminal || adapter.HasError || completedResponse is null) throw new IOException("The selected upstream response did not complete.");
         var result = JsonNode.Parse(OpenAiProtocolAdapter.ResponsesToChatCompletions(completedResponse, publicModelId))!.AsObject();

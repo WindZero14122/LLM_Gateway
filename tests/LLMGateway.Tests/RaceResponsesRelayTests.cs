@@ -19,6 +19,24 @@ namespace LLMGateway.Tests;
 public sealed class RaceResponsesRelayTests
 {
     [Fact]
+    public async Task Stream_bridge_keeps_trailing_usage_in_the_completed_event_and_replay_capture()
+    {
+        var downstream = NewContext("Bearer account-a");
+        var race = NewContext("Bearer account-a");
+        race.Response.ContentType = "text/event-stream";
+        string? saved = null;
+        await using var bridge = new RaceResponsesRelay.ChatToResponsesStream(
+            downstream, race, "race", new ResponsesToolNameMap(), onCompleted: value => saved = value);
+        await bridge.WriteAsync(Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n"));
+        Assert.Null(saved);
+        await bridge.WriteAsync(Encoding.UTF8.GetBytes("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n"));
+        Assert.NotNull(saved);
+        Assert.Contains("\"input_tokens\":10", saved, StringComparison.Ordinal);
+        await bridge.WriteAsync(Encoding.UTF8.GetBytes("data: [DONE]\n\n"));
+        await bridge.CompleteAsync(CancellationToken.None);
+        Assert.Equal(saved, bridge.CompletedCapture);
+    }
+    [Fact]
     public async Task Stream_bridge_discards_json_error_after_converted_output_has_started()
     {
         var downstreamBody = new MemoryStream();

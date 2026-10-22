@@ -38,8 +38,8 @@ public sealed record CodexClientToken(string AccountId, string? SubjectId, strin
             return null;
         }
 
-        // The header selects the account and the token must agree with it;
-        // otherwise the request is not a genuine Codex client call.
+        // This is claim parsing only. Authentication additionally requires an
+        // exact trusted credential match in CodexClientTokenValidator.
         if (!string.Equals(claims.AccountId, headerValue, StringComparison.OrdinalIgnoreCase))
         {
             return null;
@@ -82,11 +82,9 @@ public sealed record CodexClientToken(string AccountId, string? SubjectId, strin
                 return false;
             }
 
-            DateTimeOffset? expiresAt = null;
-            if (root.TryGetProperty("exp", out var exp) && exp.ValueKind == JsonValueKind.Number && exp.TryGetInt64(out var seconds))
-            {
-                expiresAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
-            }
+            if (!root.TryGetProperty("exp", out var exp) || exp.ValueKind != JsonValueKind.Number || !exp.TryGetInt64(out var seconds)) return false;
+            var expiresAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+            if (expiresAt <= DateTimeOffset.UtcNow) return false;
 
             claims = new CodexClientToken(
                 accountId,
@@ -95,7 +93,7 @@ public sealed record CodexClientToken(string AccountId, string? SubjectId, strin
                 expiresAt);
             return true;
         }
-        catch (JsonException)
+        catch (Exception exception) when (exception is JsonException or ArgumentOutOfRangeException)
         {
             return false;
         }
@@ -129,4 +127,8 @@ public sealed record CodexClientToken(string AccountId, string? SubjectId, strin
 
     /// <summary>Redacted form for diagnostics; never returns token material.</summary>
     public string Describe() => $"account={AccountId} subject={SubjectId ?? "<none>"}";
+
+    /// <summary>Only the identity established by the authenticator may select an OAuth account.</summary>
+    public static CodexClientToken? GetAuthenticated(HttpContext context) =>
+        context.Items.TryGetValue(typeof(CodexClientToken), out var value) ? value as CodexClientToken : null;
 }

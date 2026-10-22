@@ -21,6 +21,8 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     private LocalAppDataDirectoryProvider _directories = null!;
     private WebApplication _app = null!;
     private HttpClient _client = null!;
+    private readonly string _trustedToken = CodexClientTokenFactory.Create();
+    private SqliteOAuthCredentialRepository _oauthRepository = null!;
 
     public async Task InitializeAsync()
     {
@@ -35,6 +37,13 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
             DateTime.UtcNow,
             null));
         await repository.SetAppSettingAsync("Codex.AcceptClientToken", "true");
+        await repository.UpsertProviderAsync(new StoredProvider("auth-provider", "Auth test", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+        _oauthRepository = new SqliteOAuthCredentialRepository(_directories);
+        var expires = DateTimeOffset.UtcNow.AddHours(1);
+        var account = new OAuthAccount(CodexClientTokenFactory.AccountId, "auth-provider", OAuthProviderKind.Codex,
+            "Test", null, null, true, OAuthAccountState.Ready, expires, null, null, null, null, null, "{}");
+        await _oauthRepository.SaveAsync(account, new OAuthCredential(account.Id, new OAuthSecretProtector().Protect(_trustedToken),
+            null, null, "Bearer", expires, null, 1));
 
         _app = GatewayHost.CreateHost("http://127.0.0.1:0", _directories);
         await _app.StartAsync();
@@ -64,7 +73,7 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     {
         // Authentication comes first, so reaching the model lookup proves the
         // token was accepted; an empty catalog then answers 404, not 401.
-        var response = await PostResponsesAsync(CodexClientTokenFactory.Create(), CodexClientTokenFactory.AccountId);
+        var response = await PostResponsesAsync(_trustedToken, CodexClientTokenFactory.AccountId);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         var body = await response.Content.ReadAsStringAsync();
@@ -118,6 +127,83 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         if (accountHeader is not null) request.Headers.Add("chatgpt-account-id", accountHeader);
         return await _client.SendAsync(request);
+    }
+
+    [Fact]
+    public async Task A_forged_signature_with_matching_account_claims_is_unauthorized()
+    {
+        var forged = _trustedToken[..(_trustedToken.LastIndexOf('.') + 1)] + "forged";
+        using var response = await PostResponsesAsync(forged, CodexClientTokenFactory.AccountId);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task An_unknown_account_cannot_self_authorize()
+    {
+        using var response = await PostResponsesAsync(CodexClientTokenFactory.Create(accountId: "unknown-review-account"), "unknown-review-account");
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_disabled_saved_account_cannot_authenticate()
+    {
+        var account = (await _oauthRepository.FindAccountAsync(CodexClientTokenFactory.AccountId))!;
+        var credential = (await _oauthRepository.GetCredentialAsync(account.Id))!;
+        await _oauthRepository.SaveAsync(account with { Enabled = false }, credential);
+        using var response = await PostResponsesAsync(_trustedToken, account.Id);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Trusted_codex_credentials_remain_opt_in_and_are_not_anthropic_api_keys()
+    {
+        var authenticator = _app.Services.GetRequiredService<GatewayAuthenticator>();
+        var request = CodexClientTokenFactory.CreateRequest(_trustedToken, CodexClientTokenFactory.AccountId);
+        request.HttpContext.Connection.RemoteIpAddress = IPAddress.Loopback;
+        Assert.True((await authenticator.AuthenticateAsync(request)).IsAuthenticated);
+        Assert.NotNull(LLMGateway.Server.OAuth.CodexClientToken.GetAuthenticated(request.HttpContext));
+        Assert.False((await authenticator.AuthenticateAnthropicMessagesAsync(request)).IsAuthenticated);
+        Assert.Null(LLMGateway.Server.OAuth.CodexClientToken.GetAuthenticated(request.HttpContext));
+        await new SqliteGatewayConfigurationRepository(_directories).SetAppSettingAsync("Codex.AcceptClientToken", "false");
+        await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+        Assert.False((await authenticator.AuthenticateAsync(request)).IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task An_expired_saved_credential_cannot_authenticate()
+    {
+        var account = (await _oauthRepository.FindAccountAsync(CodexClientTokenFactory.AccountId))!;
+        var credential = (await _oauthRepository.GetCredentialAsync(account.Id))!;
+        await _oauthRepository.SaveAsync(account, credential with { ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(-1) });
+        using var response = await PostResponsesAsync(_trustedToken, account.Id);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Local_profile_tokens_are_bound_to_file_contents_and_rotation()
+    {
+        const string accountId = "profile-only-review";
+        var authPath = Path.Combine(_tempDir, "auth.json");
+        var first = CodexClientTokenFactory.Create(accountId, subject: "first");
+        var second = CodexClientTokenFactory.Create(accountId, subject: "second");
+        async Task WriteProfile(string token) => await File.WriteAllTextAsync(authPath,
+            JsonSerializer.Serialize(new { tokens = new { access_token = token, account_id = accountId } }));
+        var validator = new LLMGateway.Server.OAuth.CodexClientTokenValidator(_oauthRepository, new OAuthSecretProtector(), () => authPath);
+        var request = CodexClientTokenFactory.CreateRequest(first, accountId);
+        request.HttpContext.Connection.RemoteIpAddress = IPAddress.Loopback;
+        await WriteProfile(first);
+        Assert.NotNull(await validator.ValidateAsync(request));
+        await WriteProfile(second);
+        Assert.Null(await validator.ValidateAsync(request));
+        request.Headers.Authorization = "Bearer " + second;
+        Assert.NotNull(await validator.ValidateAsync(request));
+        request.HttpContext.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.1");
+        Assert.Null(await validator.ValidateAsync(request));
+        request.HttpContext.Connection.RemoteIpAddress = IPAddress.Loopback;
+        await File.WriteAllTextAsync(authPath, "{malformed");
+        Assert.Null(await validator.ValidateAsync(request));
+        File.Delete(authPath);
+        Assert.Null(await validator.ValidateAsync(request));
     }
 }
 

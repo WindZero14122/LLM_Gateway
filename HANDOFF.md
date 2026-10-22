@@ -2,9 +2,19 @@
 
 更新时间：2026-10-23
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.56.8**（版本源：Directory.Build.props）
+当前源码版本：**v0.56.9**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.56.8 安装包简体中文与默认启动选项）
+## 当前交付状态（v0.56.9 项目审查五项修复）
+
+- Codex Token 认证改为可信本机凭据 / 已登记 OAuth access token 的精确匹配，仅回环可用并拒绝过期；路由只读取已认证身份。保留原开关和 Local API Key，不修改真实凭据，不自动刷新或联网验证。仅系统凭据库存储且没有本地 auth.json 时，需要已登记 OAuth 凭据或 Local API Key。
+- 普通 Chat→Responses 缺少可信 finish 时输出失败并记账 502；尾随 usage 纳入最终事件，直连、竞争池及 Anthropic/Gemini 桥接接入，保留 incomplete 与完成后尾部断连兼容。竞争池快照包含最终用量。
+- 文件页解释器脚本禁止系统关联直接打开，保留预览；磁盘根路径保留根分隔符，不再按驱动器当前目录解析。
+- 验证：新增 35 项回归，全量 1503/1503 通过；涵盖隔离 HTTP、凭据轮换、开关和 Anthropic 边界、截断与尾随用量、竞争池捕获、脚本菜单和根目录路径。无数据库迁移，无配置格式变化。
+- Release 全解决方案构建 0 错误，仅既有 WMC1506；测试编译保留既有 CS8602。x64 / ARM64 自包含发布及版本、运行时、XBF/PRI、PE 架构门禁通过；项目版本门禁为 0.56.9 / 0.56.9.0。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.9-x64.exe`（82,046,799 字节，SHA-256 `45AA69243F169CEE8346127018890AA1E6432F487580C3253B81A0647F81E30B`）与 `artifacts/LLMGateway-Setup-0.56.9-arm64.exe`（77,284,464 字节，SHA-256 `4A98D2262B1D8E241FCA89DFE436CF72B4922332BBA8827F17C6AAC663291751`）；两包 FileVersion 均为 0.56.9.0，仅构建、未安装、未运行。
+- 真实用户配置与已有安装保持不动；真实上游、安装版 WinUI 点击与脚本关联行为未验收。
+
+## 历史交付状态（v0.56.8 安装包简体中文与默认启动选项）
 
 - x64 / ARM64 Inno Setup 安装器使用仓库内 `installer\ChineseSimplified.isl`（Inno Setup 6.5.0+，简体中文 `$0804` / 936）；MIT 许可证与固定来源分别保存在 `installer\ChineseSimplified.LICENSE.txt`、`installer\ChineseSimplified.SOURCE.md`。后续构建不再依赖 Inno Setup 的 `Languages` 目录。
 - `installer\LLMGateway.iss` 安装完成页增加 `[Run] Filename: "{app}\LLMGateway.exe"; Description: "启动 Gateway"`，默认勾选；`postinstall skipifsilent` 保证静默安装不启动。

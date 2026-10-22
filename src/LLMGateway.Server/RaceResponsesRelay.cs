@@ -414,7 +414,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         {
             _downstream = downstream;
             _raceContext = raceContext;
-            _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames, failEmptyCompletion);
+            _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames, failEmptyCompletion, collectTrailingUsage: true);
             _onCompleted = onCompleted;
         }
 

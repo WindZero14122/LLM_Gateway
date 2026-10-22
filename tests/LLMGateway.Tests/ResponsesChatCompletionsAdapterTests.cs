@@ -12,6 +12,68 @@ namespace LLMGateway.Tests;
 public sealed class ResponsesChatCompletionsAdapterTests
 {
     [Fact]
+    public async Task A_transport_failure_after_trusted_finish_does_not_undo_completion()
+    {
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var result = await new ResponsesChatCompletionsAdapter(new TailFailureClient()).ExecuteAsync(context,
+            new Provider("p", "Test", "https://example.test/v1"), "{\"model\":\"m\",\"input\":\"hi\",\"stream\":true}", "m", "m", "secret", true);
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Contains("response.completed", result.Body!, StringComparison.Ordinal);
+        Assert.DoesNotContain("response.failed", result.Body!, StringComparison.Ordinal);
+    }
+
+    private sealed class TailFailureClient : IUpstreamClient
+    {
+        public Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new TailFailureStream())
+            }));
+    }
+
+    private sealed class TailFailureStream : MemoryStream
+    {
+        public TailFailureStream() : base(Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n")) { }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => Position >= Length ? ValueTask.FromException<int>(new IOException("optional usage tail closed")) : base.ReadAsync(buffer, cancellationToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Streaming_without_a_trusted_finish_fails_instead_of_manufacturing_completion(bool hasDone)
+    {
+        var client = new FakeUpstreamClient("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n" +
+            (hasDone ? "data: [DONE]\n\n" : ""));
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var result = await new ResponsesChatCompletionsAdapter(client).ExecuteAsync(context,
+            new Provider("p", "Test", "https://example.test/v1"), "{\"model\":\"m\",\"input\":\"hi\",\"stream\":true}", "m", "m", "secret", true);
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal(502, result.StatusCode);
+        Assert.Contains("response.failed", result.Body!, StringComparison.Ordinal);
+        Assert.DoesNotContain("response.completed", result.Body!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Streaming_completed_response_contains_usage_after_finish_reason()
+    {
+        var client = new FakeUpstreamClient("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n" +
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n" + "data: [DONE]\n\n");
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var result = await new ResponsesChatCompletionsAdapter(client).ExecuteAsync(context,
+            new Provider("p", "Test", "https://example.test/v1"), "{\"model\":\"m\",\"input\":\"hi\",\"stream\":true}", "m", "m", "secret", true);
+        Assert.True(result.IsSuccessStatusCode);
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(result.Body!));
+        var events = new List<ServerSentEvent>();
+        await foreach (var item in ServerSentEvents.ReadAsync(stream)) events.Add(item);
+        var terminal = Assert.Single(events, item => item.Event == "response.completed");
+        using var json = JsonDocument.Parse(terminal.Data);
+        Assert.Equal(10, json.RootElement.GetProperty("response").GetProperty("usage").GetProperty("input_tokens").GetInt64());
+        Assert.Equal(10, result.Tokens.InputTokens);
+    }
+
+    [Fact]
     public async Task Non_stream_responses_request_is_executed_as_chat_and_converted_back()
     {
         var client = new FakeUpstreamClient("""

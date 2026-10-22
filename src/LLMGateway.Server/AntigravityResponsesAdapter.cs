@@ -127,7 +127,8 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
 
     private sealed class ResponsesStreamBridge(string model, ResponsesToolNameMap toolNames, bool failEmptyCompletion = false) : IAntigravityChatStreamBridge
     {
-        private readonly ChatCompletionsResponsesStreamAdapter _adapter = new(model, toolNames, failEmptyCompletion, requireTrustedFinish: true);
+        private readonly ChatCompletionsResponsesStreamAdapter _adapter = new(model, toolNames, failEmptyCompletion,
+            requireTrustedFinish: true, collectTrailingUsage: true);
         private readonly StringBuilder _bodyLog = new(16 * 1024);
         private StreamWriter? _writer;
 

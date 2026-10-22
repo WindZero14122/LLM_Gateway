@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.56.8**。本版将 x64 / ARM64 安装包界面固定为简体中文，并在安装完成页默认勾选“启动 Gateway”；用户可取消勾选，静默安装不会自动启动。上一版灵感富文本复制附件名污染修复保持不变。无数据库迁移。
+当前源码版本：**0.56.9**。修复 Codex Token 兼容鉴权、Chat 流截断误报成功、尾随用量丢失，以及文件页脚本打开与磁盘根路径解析问题。无数据库迁移。
 
 ## 项目文件页
 
@@ -14,7 +14,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.56.8-x64.exe` 与 `artifacts/LLMGateway-Setup-0.56.8-arm64.exe`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
+安装器：`artifacts/LLMGateway-Setup-0.56.9-x64.exe` 与 `artifacts/LLMGateway-Setup-0.56.9-arm64.exe`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
 
 ## 核心原则
 
@@ -113,6 +113,7 @@ pwsh -File eng/Build-Installer.ps1 -Architecture arm64
 
 - Provider API Key 只以 DPAPI CurrentUser 密文落库，永不保存明文。
 - Local API Key 以 SHA-256 哈希鉴权；可显示/复制的原始 Key 仅保存为当前用户 DPAPI 密文。
+- Codex Token 兼容鉴权默认关闭；开启后仅接受回环请求，Token 必须未过期且与本机 `$CODEX_HOME/auth.json`（默认 `%USERPROFILE%\.codex\auth.json`）的当前账号凭据，或网关中已启用、可用且未过期的 Codex OAuth 凭据精确匹配。JWT 自报账号和签名占位符不能授权。只使用系统凭据库而无本地凭据文件时，需使用已登记 OAuth 凭据或 Local API Key；不自动导出系统凭据库。
 - 详细请求正文日志默认关闭；MCP 识图诊断日志只记录输入类型和元数据，不记录图片 data URL、base64、prompt 或完整路径/URL。
 - 成本、Token 和价格未知时保持未知，不伪造为 0；聚合遵循部分已知可累加、全部未知才返回未知的规则。
 - SQLite 只使用 EF migrations，禁止在生产代码中回退 `EnsureCreated`。

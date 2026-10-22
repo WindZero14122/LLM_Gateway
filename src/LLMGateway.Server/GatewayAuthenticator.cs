@@ -22,6 +22,7 @@ public sealed record GatewayAuthenticationResult(GatewayAuthenticationStatus Sta
 /// </summary>
 public sealed class GatewayAuthenticator(
     GatewayRuntimeConfiguration configuration,
+    OAuth.CodexClientTokenValidator codexClientTokenValidator,
     ILogger<GatewayAuthenticator>? logger = null)
 {
     // 高频请求下每个请求都写 LastUsedAt 会造成 SQLite 写放大；内存节流为每 Key 至多 60s 落库一次。
@@ -52,6 +53,7 @@ public sealed class GatewayAuthenticator(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        request.HttpContext.Items.Remove(typeof(OAuth.CodexClientToken));
         var bearerHeader = request.Headers.Authorization.ToString();
         var bearer = bearerHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
             ? bearerHeader["Bearer ".Length..].Trim()
@@ -92,8 +94,9 @@ public sealed class GatewayAuthenticator(
         }
 
         if (allowCodexClientToken && _configuration.AcceptCodexClientToken &&
-            OAuth.CodexClientToken.TryRead(request) is not null)
+            await codexClientTokenValidator.ValidateAsync(request, cancellationToken).ConfigureAwait(false) is { } clientToken)
         {
+            request.HttpContext.Items[typeof(OAuth.CodexClientToken)] = clientToken;
             return new GatewayAuthenticationResult(GatewayAuthenticationStatus.Authenticated);
         }
 
