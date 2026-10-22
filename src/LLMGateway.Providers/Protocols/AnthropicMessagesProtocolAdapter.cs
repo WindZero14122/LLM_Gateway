@@ -11,13 +11,17 @@ public static class AnthropicMessagesProtocolAdapter
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public static string ChatCompletionsToAnthropicMessages(string rawJson, string upstreamModelId, int defaultMaxTokens = DefaultMaxTokens)
+    public static string ChatCompletionsToAnthropicMessages(string rawJson, string upstreamModelId, int defaultMaxTokens = DefaultMaxTokens, bool enablePromptCaching = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
         if (defaultMaxTokens <= 0) throw new ArgumentOutOfRangeException(nameof(defaultMaxTokens));
         using var doc = ParseObject(rawJson, "The Chat Completions request must be a JSON object.");
         var root = doc.RootElement;
-        ValidateProperties(root, "Chat Completions request", "model", "messages", "max_completion_tokens", "max_tokens", "temperature", "top_p", "stop", "stream", "metadata", "user", "tools", "tool_choice", "parallel_tool_calls", "response_format");
+        ValidateProperties(root, "Chat Completions request", "model", "messages", "max_completion_tokens", "max_tokens", "temperature", "top_p", "stop", "stream", "metadata", "user", "tools", "tool_choice", "parallel_tool_calls", "response_format", "prompt_cache_key", "cache_control");
+        // OpenAI's key is only a routing/accounting hint. It has no Anthropic wire
+        // equivalent; validate it without treating it as a cache enable switch.
+        if (root.TryGetProperty("prompt_cache_key", out var cacheKey) && cacheKey.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+            throw Invalid("prompt_cache_key must be a string or null.", "prompt_cache_key");
         var messages = RequiredArray(root, "messages");
         var system = new List<JsonNode?>();
         var converted = new JsonArray();
@@ -74,9 +78,20 @@ public static class AnthropicMessagesProtocolAdapter
         if (maxTokens is not JsonValue maxValue || !maxValue.TryGetValue<int>(out var tokenCount) || tokenCount <= 0)
             throw Invalid("max_tokens must be a positive integer.", root.TryGetProperty("max_completion_tokens", out _) ? "max_completion_tokens" : "max_tokens");
 
-        if (root.TryGetProperty("response_format", out var format) && format.ValueKind != JsonValueKind.Null)
+        if (root.TryGetProperty("response_format", out var format) && format.ValueKind != JsonValueKind.Null &&
+            !(format.ValueKind == JsonValueKind.Object && ReadString(format, "type") == "text" && format.EnumerateObject().Count() == 1))
             throw Unsupported("Anthropic Messages has no equivalent for response_format; structured output cannot be preserved.", "response_format");
         var output = new JsonObject { ["model"] = upstreamModelId, ["max_tokens"] = tokenCount, ["messages"] = converted };
+        if (root.TryGetProperty("cache_control", out var cacheControl))
+        {
+            ValidateProperties(cacheControl, "Prompt cache control", "type", "ttl");
+            if (ReadString(cacheControl, "type") != "ephemeral" ||
+                (cacheControl.TryGetProperty("ttl", out var ttl) && (ttl.ValueKind != JsonValueKind.String || ttl.GetString() is not ("5m" or "1h"))))
+                throw Invalid("cache_control must specify ephemeral with an optional 5m or 1h ttl.", "cache_control");
+            output["cache_control"] = Clone(cacheControl);
+        }
+        else if (enablePromptCaching)
+            output["cache_control"] = new JsonObject { ["type"] = "ephemeral" };
         if (system.Count == 1) output["system"] = system[0]?.DeepClone();
         else if (system.Count > 1)
             output["system"] = new JsonArray(system.Select(static text => (JsonNode?)new JsonObject

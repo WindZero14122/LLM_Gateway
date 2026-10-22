@@ -1,5 +1,16 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.56.6 实现记录（2026-10-22）
+
+- 修复 Codex 完整 input、store=false、无 previous_response_id 时绕过同路由原生保真的问题。ResponsesConversationReplayStore 将普通回答的 reasoning 一并纳入既有有界原生附件；仅在同 Local API Key 分区、同 provider/model/endpoint/protocol/OAuth 账号路由下回传验证过的 opaque 状态。未知、过期、篡改或其他路由状态继续移除；旧状态淘汰不阻止新状态重新预热。portable 快照不包含 opaque 状态。
+- 支持 session-id / thread-id / client_metadata / prompt_cache_key 的稳定标识提取，并接通直连、Chat 适配、竞争池和候选传输；同一请求的传输 / 鉴权重试复用同一标识。
+- 原生 Responses 上游可在同路由保留已验证状态；无状态 CommandCode / SenseNova 与 Gemini OAuth 不误用原生保真。跨路由重建将本次 instructions 固定在前缀，仍不继承到后续快照。流式完成事件交付后即保存 provenance / replay，不等待上游 EOF；压缩摘要仍只在重写成 Gateway checkpoint 后保存。
+- Responses↔Chat 对称保留缓存 key、retention 与两端共有的 options / 内容断点，明确拒绝无法等义映射的 Responses-only 语义（例如预热和请求级 12h→Chat；内容断点的 12h 可往返），不悄悄改变保留期。原生 Anthropic Responses 适配启用 ephemeral 缓存；服务端 Chat 适配在请求提供可识别的稳定会话标识（包括 cache key 回退）时启用同一默认策略，纯协议转换仍需显式启用。调用方可显式给出 5m / 1h cache_control，OpenAI key 不发送到 Anthropic，也不替代原生缓存参数。
+- 统一读取 Responses input_tokens_details.cached_tokens / cache_write_tokens、output_tokens_details.reasoning_tokens 与 DeepSeek prompt_cache_hit_tokens。汇总命中率按配对已知样本计算；usage API 增加 CacheMeasuredInputTokens / CacheMeasuredReadTokens / CacheMeasuredAttemptCount / CacheMeasurementCoverage，侧边栏、首页和统计页 Tooltip 说明统计覆盖率。无数据库迁移，不回写历史用量。
+- 验证：新增 28 项回归，全量 1467/1467 通过；真实 `codex-cli 0.163.0-alpha.11.1` 在独立 CODEX_HOME 与本地模拟上游完成两个用户轮次，无 previous_response_id 的完整请求中 reasoning 保留 1→1，JSON 语义一致，session / cache key 稳定。Release App 与嵌入式 Server 构建 0 错误（仅既有 WMC1506；测试编译仍有既有 CS8602）。版本门禁通过。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.6-x64.exe`（82033269 字节，SHA-256 `86F15AB3B7E399CC3F93C2DD58C55D1144EFCFF54C6D3E0BE886AC6AE0C7077B`）；`artifacts/LLMGateway-Setup-0.56.6-arm64.exe`（77267419 字节，SHA-256 `5F9C0B1D78DC597369CCB25AA85964653DE5F338B82979B5D2135E57894B5EC7`）；仅构建，未安装或运行；两包通过版本、运行时、资源与 PE 架构门禁。
+- 真实用户配置与已安装网关保持不动；未发送真实上游模型请求，不声明缓存或额度改善百分比。竞争池保留 Chat 中间态，按实际候选分别缓存，不提供跨模型共享原生 opaque 状态。
+
 ## v0.56.5 实现记录（2026-10-22）
 
 - 修复竞争池映射模型作为 Codex 子代理时报 `Unknown model 'Flash'`：目录端点与子代理选择器复用 `CodexModelIdAlias.ToCatalogSlug`，统一使用持久化映射 ID 对应的 `llmgw_id_*`。

@@ -28,7 +28,8 @@ public sealed class ChatCompletionsAnthropicMessagesAdapter(IUpstreamClient upst
         bool streaming,
         CancellationToken cancellationToken = default)
     {
-        var anthropicJson = AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(rawChatJson, upstreamModelId);
+        var anthropicJson = AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(rawChatJson, upstreamModelId,
+            enablePromptCaching: CodexSessionAffinity.Resolve(rawChatJson, name => context.Request.Headers[name].FirstOrDefault()) is not null);
         var endpoint = ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider);
         var headers = ProviderUpstreamRequestFactory.AnthropicHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, preserveDownstreamVersion: true, streaming: streaming)!;

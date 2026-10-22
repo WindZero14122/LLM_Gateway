@@ -68,11 +68,19 @@ public sealed record UsageSummary(
     decimal? EstimatedCost,
     double? AverageTimeToFirstMeaningfulOutputMilliseconds,
     double? AverageDurationMilliseconds,
-    decimal? CacheSavings = null)
+    decimal? CacheSavings = null,
+    long? CacheMeasuredInputTokens = null,
+    long? CacheMeasuredReadTokens = null,
+    long? CacheMeasuredAttemptCount = null)
 {
-    public decimal? CacheHitRate => InputTokens is > 0 && CachedReadTokens is not null
-        ? decimal.Round((decimal)CachedReadTokens.Value / InputTokens.Value, 4)
-        : null;
+    public decimal? CacheHitRate => CacheMeasuredAttemptCount is not null
+        ? CacheMeasuredInputTokens is > 0 && CacheMeasuredReadTokens is not null
+            ? decimal.Round((decimal)CacheMeasuredReadTokens.Value / CacheMeasuredInputTokens.Value, 4) : null
+        : InputTokens is > 0 && CachedReadTokens is not null
+            ? decimal.Round((decimal)CachedReadTokens.Value / InputTokens.Value, 4) : null;
+
+    public decimal? CacheMeasurementCoverage => InputTokens is > 0 && CacheMeasuredAttemptCount is not null
+        ? decimal.Round((decimal)(CacheMeasuredInputTokens ?? 0) / InputTokens.Value, 4) : null;
 
     /// <summary>Currency used by EstimatedCost and CacheSavings in this summary.</summary>
     public string CostCurrency => CurrencyExchangeRates.ReportingCurrency;
@@ -201,6 +209,9 @@ public static class UsageAggregator
         var relevantRequests = selectedRecords;
         var ttft = attempts.Select(static attempt => attempt.TimeToFirstMeaningfulOutputMilliseconds).Where(static value => value is not null).Select(static value => value!.Value).ToArray();
         var durations = attempts.Select(static attempt => attempt.DurationMilliseconds).Where(static duration => duration >= 0).ToArray();
+        var cacheMeasured = attempts.Select(static attempt => attempt.Tokens)
+            .Where(static tokens => tokens.InputTokens is >= 0 && tokens.CachedReadTokens is >= 0 && tokens.CachedReadTokens <= tokens.InputTokens)
+            .ToArray();
         return new UsageSummary(
             relevantRequests.LongCount(),
             relevantRequests.LongCount(static record => record.FinalStatusCode is >= 200 and < 300),
@@ -212,7 +223,10 @@ public static class UsageAggregator
             SumCosts(attempts),
             ttft.Length == 0 ? null : ttft.Average(),
             durations.Length == 0 ? null : durations.Average(),
-            SummarizeCacheSavings(attempts));
+            SummarizeCacheSavings(attempts),
+            SumOrUnknown(cacheMeasured.Select(static tokens => tokens.InputTokens)),
+            SumOrUnknown(cacheMeasured.Select(static tokens => tokens.CachedReadTokens)),
+            cacheMeasured.LongLength);
     }
 
     /// <summary>
@@ -464,6 +478,12 @@ public static class OpenAiUsageParser
             return UsageTokens.Unknown;
         }
 
+        return ParseUsage(usage);
+    }
+
+    public static UsageTokens ParseUsage(JsonElement usage)
+    {
+        if (usage.ValueKind != JsonValueKind.Object) return UsageTokens.Unknown;
         var input = ReadInt64(usage, "prompt_tokens", "input_tokens");
         var output = ReadInt64(usage, "completion_tokens", "output_tokens");
         var total = ReadInt64(usage, "total_tokens");
@@ -474,11 +494,19 @@ public static class OpenAiUsageParser
         {
             cachedRead ??= ReadInt64(promptDetails, "cached_tokens");
         }
+        if (usage.TryGetProperty("input_tokens_details", out var inputDetails) && inputDetails.ValueKind == JsonValueKind.Object)
+        {
+            cachedRead ??= ReadInt64(inputDetails, "cached_tokens");
+            cacheWrite ??= ReadInt64(inputDetails, "cache_write_tokens");
+        }
+        cachedRead ??= ReadInt64(usage, "prompt_cache_hit_tokens");
 
         if (usage.TryGetProperty("completion_tokens_details", out var completionDetails) && completionDetails.ValueKind == JsonValueKind.Object)
         {
             reasoning ??= ReadInt64(completionDetails, "reasoning_tokens");
         }
+        if (usage.TryGetProperty("output_tokens_details", out var outputDetails) && outputDetails.ValueKind == JsonValueKind.Object)
+            reasoning ??= ReadInt64(outputDetails, "reasoning_tokens");
 
         return new UsageTokens(input, cachedRead, cacheWrite, output, reasoning, total);
     }

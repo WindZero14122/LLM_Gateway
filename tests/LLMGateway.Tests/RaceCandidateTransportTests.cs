@@ -23,6 +23,23 @@ namespace LLMGateway.Tests;
 
 public sealed class RaceCandidateTransportTests
 {
+    [Fact]
+    public async Task Responses_candidate_keeps_codex_cache_key_and_reports_cached_tokens_after_round_trip()
+    {
+        var fixture = new Fixture(UpstreamProtocol.Responses);
+        fixture.Upstream.Respond = _ => Response(new MemoryStream(Encoding.UTF8.GetBytes(
+            """{"id":"resp-cache","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010,"input_tokens_details":{"cached_tokens":900}}}""")), "application/json");
+        var source = """{"model":"race","prompt_cache_key":"cli-thread","prompt_cache_retention":"24h","input":"hello"}""";
+        var chat = LLMGateway.Providers.Protocols.OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(source, "pool-public-id");
+        await using var response = await fixture.Transport.OpenAsync(fixture.Model, "pool-public-id", chat,
+            new HeaderDictionary { ["session-id"] = "cli-session" }, "cache-round-trip", CancellationToken.None);
+        await response.Response.Content.ReadAsStringAsync();
+        using var sent = JsonDocument.Parse(Assert.Single(fixture.Upstream.Requests).RawJson);
+        Assert.Equal("cli-thread", sent.RootElement.GetProperty("prompt_cache_key").GetString());
+        Assert.Equal("24h", sent.RootElement.GetProperty("prompt_cache_retention").GetString());
+        Assert.Equal(900, Assert.Single(response.Usage!.Attempts).Tokens.CachedReadTokens);
+    }
+
     [Theory]
     [InlineData(UpstreamProtocol.ChatCompletions, "/v1/chat/completions")]
     [InlineData(UpstreamProtocol.Responses, "/v1/responses")]

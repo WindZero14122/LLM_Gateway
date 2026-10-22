@@ -9,7 +9,7 @@ namespace LLMGateway.Server;
 /// <summary>
 /// Process-local, bounded Responses conversation history used when an upstream
 /// is stateless or a conversation changes upstream. It intentionally stores no
-/// provider-encrypted reasoning items; those are opaque and not portable.
+/// provider-encrypted reasoning in portable history; bounded native attachments stay source-route-only.
 /// </summary>
 public sealed class ResponsesConversationReplayStore
 {
@@ -55,6 +55,49 @@ public sealed class ResponsesConversationReplayStore
     }
 
     private Func<DateTimeOffset> UtcNow { get; }
+
+    private string? PrepareNativeFullInput(string rawJson, JsonElement root, string routeKey, string partitionKey)
+    {
+        if (!root.TryGetProperty("input", out var input) || input.ValueKind == JsonValueKind.String) return rawJson;
+        if (input.ValueKind != JsonValueKind.Array) return null;
+        var partitionPrefix = partitionKey + ":";
+        JsonObject? filtered = null;
+        var inputItems = input.EnumerateArray().ToArray();
+        lock (_gate)
+        {
+            PruneExpired(UtcNow());
+            for (var index = inputItems.Length - 1; index >= 0; index--)
+            {
+                var item = inputItems[index];
+                var type = ReadString(item, "type");
+                if (IsDroppableReplayItem(type)) return null;
+                if (type != "reasoning") continue;
+                var candidate = JsonNode.Parse(item.GetRawText())!.AsObject();
+                var matches = _entries.Values
+                    .Where(entry => entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal))
+                    .Where(entry => entry.NativeReasoning.Any(attachment => SameNativeReasoning(candidate, attachment.Item)))
+                    .ToArray();
+                if (matches.Length == 0 || matches.Any(entry => !string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal)))
+                {
+                    // Let the established tool-round recovery path validate tool reasoning.
+                    if (index + 1 < inputItems.Length && IsToolCallType(ReadString(inputItems[index + 1], "type"))) return null;
+                    filtered ??= JsonNode.Parse(rawJson)!.AsObject();
+                    filtered["input"]!.AsArray().RemoveAt(index);
+                }
+            }
+        }
+        return ResponsesInputPortability.NormalizeRequest(filtered?.ToJsonString() ?? rawJson, preserveNativeCompaction: true);
+    }
+
+    private static bool SameNativeReasoning(JsonObject candidate, JsonObject stored)
+    {
+        // Response-only fields (for example status) may be absent in a CLI replay.
+        // The opaque payload and item identity, when supplied, must still match.
+        if (candidate["encrypted_content"] is JsonValue value && value.TryGetValue<string>(out var encrypted) && !string.IsNullOrEmpty(encrypted))
+            return stored["encrypted_content"]?.ToString() == encrypted &&
+                (candidate["id"] is null || JsonNode.DeepEquals(candidate["id"], stored["id"]));
+        return JsonNode.DeepEquals(candidate, stored);
+    }
 
     private NativeReasoningAttachment? FindNativeReasoning(
         string callId,
@@ -124,6 +167,7 @@ public sealed class ResponsesConversationReplayStore
         }
 
         var expandedInput = new JsonArray();
+        AppendCurrentInstructions(root, expandedInput);
         foreach (var entry in history)
         {
             foreach (var item in entry.SemanticItems)
@@ -132,13 +176,11 @@ public sealed class ResponsesConversationReplayStore
             }
         }
 
-        AppendRequestSemanticInput(root, expandedInput);
+        AppendConversationInput(root, expandedInput);
         _ = ResponsesInputPortability.NormalizeInput(expandedInput, preserveNativeCompaction);
         var request = JsonNode.Parse(portableJson)!.AsObject();
         request.Remove("previous_response_id");
-        // Instructions are placed in their chronological position in input;
-        // keeping the top-level field would move current instructions ahead
-        // of earlier conversation history in the Chat conversion.
+        // Current instructions remain a stable prefix, but are never inherited into snapshots.
         request.Remove("instructions");
         request["input"] = expandedInput;
         InsertCurrentAdditionalTools(root, request, 0);
@@ -185,7 +227,6 @@ public sealed class ResponsesConversationReplayStore
             }
         }
 
-        var historyItemCount = expandedInput.Count;
         AppendConversationInput(root, expandedInput);
         _ = ResponsesInputPortability.NormalizeInput(
             expandedInput,
@@ -202,14 +243,17 @@ public sealed class ResponsesConversationReplayStore
             var nativeUpstreamJson = ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true);
             return new PreparedResponsesContext(portableJson, nativeUpstreamJson);
         }
+        if (preserveNativeIfSameRoute && history.Count == 0 &&
+            PrepareNativeFullInput(rawJson, rawRoot, routeKey, partitionKey) is { } nativeFullInput)
+            return new PreparedResponsesContext(portableJson, nativeFullInput);
 
         // Instructions are request-scoped. Keep them out of the portable snapshot
         // and add them back only to this request's upstream copy.
         var upstreamRequest = JsonNode.Parse(portableJson)!.AsObject();
         var upstreamInput = upstreamRequest["input"]!.AsArray();
         var currentInstructionItems = ReadCurrentInstructionItems(root);
-        InsertInstructionItems(upstreamInput, currentInstructionItems, historyItemCount);
-        InsertCurrentAdditionalTools(root, upstreamRequest, historyItemCount);
+        InsertInstructionItems(upstreamInput, currentInstructionItems, 0);
+        InsertCurrentAdditionalTools(root, upstreamRequest, 0);
         var pendingToolCalls = ReadToolCallOutputIds(upstreamInput);
         if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
         {
@@ -791,12 +835,11 @@ public sealed class ResponsesConversationReplayStore
                 break;
             }
 
-            if (callIds.Count > 0)
-            {
-                attachments.Add(new NativeReasoningAttachment(
-                    callIds,
-                    JsonNode.Parse(items[index].GetRawText())!.AsObject()));
-            }
+            // Ordinary answers also have cacheable native reasoning. Retain provenance
+            // under the same entry size/TTL/partition bounds as tool attachments.
+            attachments.Add(new NativeReasoningAttachment(
+                callIds,
+                JsonNode.Parse(items[index].GetRawText())!.AsObject()));
         }
 
         return attachments;

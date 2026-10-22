@@ -16,7 +16,8 @@ public sealed class ResponsesAnthropicMessagesAdapter(IUpstreamClient upstreamCl
         string apiKey, bool streaming, CancellationToken cancellationToken = default)
     {
         var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId, out var toolNames);
-        var anthropicJson = AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(chatJson, upstreamModelId);
+        var anthropicJson = AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(chatJson, upstreamModelId,
+            enablePromptCaching: true);
         var headers = ProviderUpstreamRequestFactory.AnthropicHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, preserveDownstreamVersion: true, streaming: streaming)!;
         await using var response = await _upstreamClient.SendAsync(new UpstreamRequest(

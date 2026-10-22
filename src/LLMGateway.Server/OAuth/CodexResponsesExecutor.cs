@@ -162,6 +162,8 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
         var preparedJson = CodexFastModeRequest.Apply(rawJson, useFastMode);
         var normalizedJson = CodexResponsesRequestNormalizer.Normalize(preparedJson);
+        // Resolve once so transport/auth retries share the same affinity even for legacy callers.
+        sessionId = !string.IsNullOrWhiteSpace(sessionId) ? sessionId : CodexSessionAffinity.Resolve(rawJson) ?? Guid.NewGuid().ToString("D");
 
         var sendBudget = new CodexSendBudget(MaxSendAttempts);
         var lease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);

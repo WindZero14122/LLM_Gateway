@@ -15,7 +15,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
     private static readonly string[] ForwardedHeaders =
     [
         "x-opencode-client", "x-opencode-project", "x-opencode-session", "x-opencode-request",
-        "x-session-affinity", "x-session-id", "x-conversation-id"
+        "x-session-affinity", "x-session-id", "x-conversation-id", "session-id", "session_id", "thread-id"
     ];
 
     private readonly RaceExecutionService _raceService = raceService ?? throw new ArgumentNullException(nameof(raceService));
@@ -84,6 +84,10 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
 
             var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(
                 preparedJson, pool.PublicModelId, out var toolNames);
+            // client_metadata is intentionally absent on the Chat wire. Retain its identity
+            // separately for the synthetic request and every candidate transport.
+            context.Items[typeof(CodexSessionAffinity)] = CodexSessionAffinity.Resolve(
+                rawResponsesJson, name => context.Request.Headers[name].FirstOrDefault());
             var requirements = DetectRequirements(chatJson);
 
             if (downstreamStreaming && !compactionTurn)
@@ -299,6 +303,8 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
                 synthetic.Request.Headers[header] = value;
         }
         synthetic.Response.Body = body;
+        if (source.Items.TryGetValue(typeof(CodexSessionAffinity), out var identity) && identity is string sessionId)
+            synthetic.Request.Headers["session_id"] = sessionId;
         return synthetic;
     }
 

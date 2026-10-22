@@ -247,6 +247,9 @@ public static class ResponsesEndpoint
             _ => providerModel.ProtocolOverride ?? provider.Protocol
         };
         var upstreamModelId = directMapping.ResolveModelId(providerModel);
+        var preserveNativeState = provider.Kind == ProviderKind.CodexOAuth ||
+            (provider.Kind != ProviderKind.AntigravityOAuth && upstreamProtocol == UpstreamProtocol.Responses &&
+             provider.Kind != ProviderKind.SenseNovaResponsesApiKey && !CommandCodeProviderIdentity.IsCommandCode(provider));
         // A remote compaction turn needs the Gateway's own synthetic item, so it
         // is prepared against a summarizer request and its answer is rewritten.
         var isCompactionTurn = (portableContextEnabled || provider.Kind != ProviderKind.CodexOAuth) && CodexCompaction.IsCompactionTurn(rawJson);
@@ -281,7 +284,7 @@ public static class ResponsesEndpoint
                     rawJson,
                     routeKey,
                     conversationPartition,
-                    includeNativeToolReasoning: provider.Kind == ProviderKind.CodexOAuth, preserveNativeIfSameRoute: provider.Kind == ProviderKind.CodexOAuth);
+                    includeNativeToolReasoning: preserveNativeState, preserveNativeIfSameRoute: preserveNativeState);
                 preparedJson = portableRequest.UpstreamRequestJson;
             }
             else
@@ -305,6 +308,13 @@ public static class ResponsesEndpoint
         }
 
         var upstreamJson = ReplaceModelId(preparedJson, upstreamModelId);
+        usageCapture.StoreCompletedReplay = (payload, streaming) => portableRequest is not null
+            ? replayStore.TryStorePortableCompleted(portableRequest.PortableRequestJson, payload, streaming,
+                routeKey, conversationPartition, captureNativeToolReasoning: preserveNativeState)
+            : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition);
+        // A compaction response must be stored only after the summarizer reply is
+        // rewritten to the Gateway checkpoint, never as ordinary conversation output.
+        if (isCompactionTurn) usageCapture.StoreCompletedReplay = null;
         
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
@@ -490,7 +500,7 @@ public static class ResponsesEndpoint
                 await context.Response.WriteAsync(compactPayload.ResponsePayload, context.RequestAborted).ConfigureAwait(false);
             }
 
-            if (context.Response.StatusCode is >= 200 and < 300 && usageCapture.ResponsePayload is { } responsePayload)
+            if (!usageCapture.ReplayStored && context.Response.StatusCode is >= 200 and < 300 && usageCapture.ResponsePayload is { } responsePayload)
             {
                 if (portableRequest is not null)
                 {
@@ -500,7 +510,7 @@ public static class ResponsesEndpoint
                         requestWasStreaming,
                         routeKey,
                         conversationPartition,
-                        captureNativeToolReasoning: provider.Kind == ProviderKind.CodexOAuth);
+                        captureNativeToolReasoning: preserveNativeState);
                 }
                 else
                 {
@@ -777,44 +787,7 @@ public static class ResponsesEndpoint
                 pricing.Currency);
 
     private static string? ExtractDownstreamSessionId(HttpContext context, string rawJson)
-    {
-        foreach (var headerName in new[] { "session_id", "sessionId", "x-session-id", "x-conversation-id" })
-        {
-            if (context.Request.Headers.TryGetValue(headerName, out var values) && values.Count > 0 && !string.IsNullOrWhiteSpace(values[0]))
-            {
-                return values[0]!.Trim();
-            }
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(rawJson);
-            var root = document.RootElement;
-            foreach (var prop in new[] { "session_id", "sessionId", "conversation_id", "conversationId" })
-            {
-                if (root.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
-                {
-                    return value.GetString()!.Trim();
-                }
-            }
-
-            if (root.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var prop in new[] { "session_id", "sessionId", "conversation_id", "conversationId" })
-                {
-                    if (metadata.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
-                    {
-                        return value.GetString()!.Trim();
-                    }
-                }
-            }
-        }
-        catch (JsonException)
-        {
-        }
-
-        return null;
-    }
+        => CodexSessionAffinity.Resolve(rawJson, name => context.Request.Headers[name].FirstOrDefault());
 
     private static async Task ForwardCodexAsync(
         HttpContext context,
@@ -967,7 +940,12 @@ public static class ResponsesEndpoint
         capture.Delivery = new ResponsesDeliveryTracker(streaming);
         capture.ResponseStreaming = streaming;
         using var mirror = new MemoryStream();
-        await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror, capture.Delivery, streaming);
+        void StoreCompletedReplay()
+        {
+            if (!capture.ReplayStored && capture.Delivery.Completed && !capture.Delivery.Failed)
+                capture.ReplayStored = capture.StoreCompletedReplay?.Invoke(Encoding.UTF8.GetString(mirror.ToArray()), streaming) ?? false;
+        }
+        await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror, capture.Delivery, streaming, StoreCompletedReplay);
         var fullyCopied = false;
         try
         {
@@ -983,13 +961,14 @@ public static class ResponsesEndpoint
         {
             var payload = mirror.ToArray();
             if (fullyCopied) capture.Delivery.Finish(payload);
+            if (fullyCopied) StoreCompletedReplay();
             capture.Tokens = capture.Delivery.Tokens;
             capture.ResponsePayload = Encoding.UTF8.GetString(payload);
         }
     }
 
     private sealed class MirroredWriteStream(Stream inner, MemoryStream mirror, ResponsesDeliveryTracker delivery,
-        bool flushEachWrite) : Stream
+        bool flushEachWrite, Action storeCompletedReplay) : Stream
     {
         private const long MaxMirrorBytes = UpstreamResponseReader.MaxResponseBodyBytes;
 
@@ -1019,24 +998,24 @@ public static class ResponsesEndpoint
         public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
             await inner.WriteAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
+            AppendMirror(buffer, offset, count);
             if (flushEachWrite)
             {
                 await inner.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
-
-            AppendMirror(buffer, offset, count);
         }
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             await inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            var remaining = (int)Math.Min(buffer.Length, Math.Max(0, MaxMirrorBytes - mirror.Length));
+            mirror.Write(buffer.Span[..remaining]);
+            delivery.Append(buffer.Span);
+            storeCompletedReplay();
             if (flushEachWrite)
             {
                 await inner.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
-
-            mirror.Write(buffer.Span);
-            delivery.Append(buffer.Span);
         }
 
         private void AppendMirror(byte[] buffer, int offset, int count)
@@ -1049,16 +1028,12 @@ public static class ResponsesEndpoint
             var remaining = (int)Math.Min(count, MaxMirrorBytes - mirror.Length);
             mirror.Write(buffer, offset, remaining);
             delivery.Append(buffer.AsSpan(offset, count));
+            storeCompletedReplay();
         }
     }
 
     internal static UsageTokens? ParseResponsesUsage(JsonElement element)
     {
-        static long? GetInt64(JsonElement parent, string name)
-            => parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var parsed)
-                ? parsed
-                : null;
-
         if (element.ValueKind != JsonValueKind.Object)
         {
             return null;
@@ -1079,21 +1054,8 @@ public static class ResponsesEndpoint
             return null;
         }
 
-        var input = GetInt64(usage, "input_tokens");
-        var output = GetInt64(usage, "output_tokens");
-        var total = GetInt64(usage, "total_tokens");
-        long? cached = null;
-        if (usage.TryGetProperty("input_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object)
-        {
-            cached = GetInt64(details, "cached_tokens");
-        }
-
-        if (input is null && output is null && total is null && cached is null)
-        {
-            return null;
-        }
-
-        return new UsageTokens(input, cached, null, output, null, total);
+        var tokens = OpenAiUsageParser.ParseUsage(usage);
+        return tokens == UsageTokens.Unknown ? null : tokens;
     }
 
     private static bool ShouldForwardHeader(HttpResponseMessage response, string headerName)
@@ -1160,6 +1122,8 @@ public static class ResponsesEndpoint
     internal sealed class UsageCapture
     {
         internal ResponsesDeliveryTracker? Delivery { get; set; }
+        internal Func<string, bool, bool>? StoreCompletedReplay { get; set; }
+        internal bool ReplayStored { get; set; }
         internal IReadOnlyList<UpstreamTransportAttempt>? Attempts { get; set; }
         internal int? TransportFailureCode { get; set; }
         internal bool? ResponseStreaming { get; set; }

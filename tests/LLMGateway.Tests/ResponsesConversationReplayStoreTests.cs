@@ -515,9 +515,9 @@ public sealed class ResponsesConversationReplayStoreTests
         Assert.False(portable.RootElement.TryGetProperty("instructions", out _));
         Assert.DoesNotContain("Follow the follow-up rules.", prepared.PortableRequestJson, StringComparison.Ordinal);
         var upstreamInput = upstream.RootElement.GetProperty("input");
-        Assert.Equal("question", upstreamInput[0].GetProperty("content")[0].GetProperty("text").GetString());
-        Assert.Equal("developer", upstreamInput[2].GetProperty("role").GetString());
-        Assert.Equal("Follow the follow-up rules.", upstreamInput[2].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("question", upstreamInput[1].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("developer", upstreamInput[0].GetProperty("role").GetString());
+        Assert.Equal("Follow the follow-up rules.", upstreamInput[0].GetProperty("content")[0].GetProperty("text").GetString());
         Assert.Equal("follow-up", upstreamInput[3].GetProperty("content")[0].GetProperty("text").GetString());
 
         Assert.True(store.TryStorePortableCompleted(

@@ -46,6 +46,10 @@ public static class UsageEndpoints
             summary.CostCurrency,
             summary.CacheSavings,
             summary.CacheHitRate,
+            summary.CacheMeasuredInputTokens,
+            summary.CacheMeasuredReadTokens,
+            summary.CacheMeasuredAttemptCount,
+            summary.CacheMeasurementCoverage,
             summary.AverageTimeToFirstMeaningfulOutputMilliseconds,
             summary.AverageDurationMilliseconds
         }).ExecuteAsync(context).ConfigureAwait(false);
@@ -138,6 +142,10 @@ public static class UsageEndpoints
             costCurrency = group.Summary.CostCurrency,
             cacheSavings = group.Summary.CacheSavings,
             cacheHitRate = group.Summary.CacheHitRate,
+            cacheMeasuredInputTokens = group.Summary.CacheMeasuredInputTokens,
+            cacheMeasuredReadTokens = group.Summary.CacheMeasuredReadTokens,
+            cacheMeasuredAttemptCount = group.Summary.CacheMeasuredAttemptCount,
+            cacheMeasurementCoverage = group.Summary.CacheMeasurementCoverage,
             averageTimeToFirstMeaningfulOutputMilliseconds = group.Summary.AverageTimeToFirstMeaningfulOutputMilliseconds,
             averageDurationMilliseconds = group.Summary.AverageDurationMilliseconds
         };

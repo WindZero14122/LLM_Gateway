@@ -58,6 +58,7 @@ public sealed class CodexChatCompletionsAdapter(
             useFastMode,
             allowTransportRetry,
             executionCapture: null,
+            sessionId: CodexSessionAffinity.Resolve(rawJson, name => context.Request.Headers[name].FirstOrDefault()),
             cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)

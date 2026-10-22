@@ -228,9 +228,11 @@ public sealed class CodexResponsesExecutorTests
     public async Task Retries_HttpRequestException_ResponseEnded_before_headers_and_records_attempts()
     {
         var calls = 0;
+        var sessions = new List<string>();
         var capture = new CodexExecutionCapture();
-        var handler = new Handler(_ =>
+        var handler = new Handler(request =>
         {
+            sessions.Add(request.Headers.GetValues("session_id").Single());
             calls++;
             if (calls == 1)
             {
@@ -259,6 +261,7 @@ public sealed class CodexResponsesExecutorTests
 
         Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
         Assert.Equal(2, calls);
+        Assert.Single(sessions.Distinct());
         Assert.Equal(1, tokens.AcquireCount);
         Assert.Collection(capture.Attempts.Attempts,
             first => { Assert.Equal(0, first.StatusCode); Assert.Equal("ResponseEnded", first.FailureReason); },

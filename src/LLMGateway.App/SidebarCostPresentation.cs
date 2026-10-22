@@ -26,7 +26,8 @@ internal static class SidebarCostPresentation
             new(Tokens(total), "总量", "输入 + 输出；输入已包含缓存，不重复相加。"),
             new(empty ? "¥0.00" : DisplayFormatters.FormatCost(summary.EstimatedCost, 2, "—"), "成本", PartialCostExplanation),
             new(Tokens(empty ? 0 : summary.CachedReadTokens), "缓存", "上游上报的缓存读取 Token。"),
-            new(empty || summary.CacheHitRate is not { } hit ? "—" : hit.ToString("P1", CultureInfo.CurrentCulture), "命中率", "缓存读取 Token / 输入 Token。"),
+            new(empty || summary.CacheHitRate is not { } hit ? "—" : hit.ToString("P1", CultureInfo.CurrentCulture), "命中率",
+                CacheRateExplanation(summary)),
             new(Tokens(empty ? 0 : summary.InputTokens), "输入", "包含缓存的输入 Token。"),
             new(Tokens(empty ? 0 : summary.OutputTokens), "输出"),
             new(!empty && speed is >= 0 && double.IsFinite(speed.Value)
@@ -35,6 +36,10 @@ internal static class SidebarCostPresentation
                 "成功率", "成功逻辑请求 / 逻辑请求总数。")
         ];
     }
+
+    internal static string CacheRateExplanation(UsageSummary summary)
+        => "仅计算输入与缓存读取均已知的调用：缓存读取 Token / 输入 Token。" +
+            (summary.CacheMeasurementCoverage is { } coverage ? $" 已知样本覆盖输入量的 {coverage.ToString("P1", CultureInfo.CurrentCulture)}。" : "");
 
     internal static SidebarPricingPresentation FormatPricing(DeepSeekPricingPeriod period, DateTimeOffset now)
     {

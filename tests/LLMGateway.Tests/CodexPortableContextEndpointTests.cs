@@ -47,7 +47,8 @@ public sealed class CodexPortableContextEndpointTests
             var modelId = catalog.GetEnabledModels().Single().PublicModelId;
             var executor = new RecordingCodexExecutor(
                 """{"id":"resp-first-tool","object":"response","status":"completed","output":[{"type":"reasoning","id":"r1","encrypted_content":"source-route-state"},{"type":"function_call","id":"fc1","call_id":"call-weather","name":"weather","arguments":"{}"}]}""",
-                """{"id":"resp-tool-result","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The forecast is clear."}]}]}""",
+                """{"id":"resp-tool-result","object":"response","status":"completed","output":[{"type":"reasoning","id":"r2","encrypted_content":"ordinary-answer-state"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The forecast is clear."}]}]}""",
+                """{"id":"resp-full-history","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Still clear."}]}]}""",
                 """
                 event: response.output_text.delta
                 data: {"type":"response.output_text.delta","delta":"The forecast remains clear."}
@@ -92,6 +93,14 @@ public sealed class CodexPortableContextEndpointTests
             Assert.DoesNotContain("encrypted_content", thirdParty.UpstreamRequestJson, StringComparison.Ordinal);
             Assert.Contains("The forecast is clear.", thirdParty.UpstreamRequestJson, StringComparison.Ordinal);
 
+            const string fullInput = """[{"type":"message","role":"user","content":[{"type":"input_text","text":"Check the weather."}]},{"type":"reasoning","id":"r1","encrypted_content":"source-route-state"},{"type":"function_call","id":"fc1","call_id":"call-weather","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"call-weather","output":"sunny"},{"type":"reasoning","id":"r2","encrypted_content":"ordinary-answer-state"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The forecast is clear."}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"Continue"}]}]""";
+            var fullHistory = await SendAsync($$"""{"store":false,"prompt_cache_key":"thread-one","client_metadata":{"session_id":"cli-session-one"},"input":{{fullInput}}}""",
+                modelId, services, runtime, catalog, ledger, executor);
+            Assert.Equal(StatusCodes.Status200OK, fullHistory.StatusCode);
+            using var fullUpstream = JsonDocument.Parse(executor.Requests[2]);
+            Assert.Equal(fullInput, fullUpstream.RootElement.GetProperty("input").GetRawText());
+            Assert.Equal("cli-session-one", executor.Sessions[2]);
+
             var compacted = await SendAsync(
                 $$"""{"previous_response_id":"{{secondResponseId}}","input":[{"type":"compaction_trigger"}]}""",
                 modelId,
@@ -101,8 +110,8 @@ public sealed class CodexPortableContextEndpointTests
                 ledger,
                 executor);
             Assert.Equal(StatusCodes.Status200OK, compacted.StatusCode);
-            Assert.True(executor.StreamingRequests[2]);
-            using var compactRequest = JsonDocument.Parse(executor.Requests[2]);
+            Assert.True(executor.StreamingRequests[3]);
+            using var compactRequest = JsonDocument.Parse(executor.Requests[3]);
             Assert.True(compactRequest.RootElement.GetProperty("stream").GetBoolean());
             using var compactResponse = JsonDocument.Parse(compacted.Body);
             var compactResponseId = compactResponse.RootElement.GetProperty("id").GetString();
@@ -113,7 +122,7 @@ public sealed class CodexPortableContextEndpointTests
                 "Bearer sk-portable-test",
                 includeNativeToolReasoning: false);
             Assert.Contains("The forecast remains clear.", afterCompaction.UpstreamRequestJson, StringComparison.Ordinal);
-            Assert.Equal(3, (await ledger.GetRecentAsync()).Count);
+            Assert.Equal(4, (await ledger.GetRecentAsync()).Count);
         }
         finally
         {
@@ -174,6 +183,15 @@ public sealed class CodexPortableContextEndpointTests
         private readonly Queue<string> _responses = new(responses);
         public List<string> Requests { get; } = [];
         public List<bool> StreamingRequests { get; } = [];
+        public List<string?> Sessions { get; } = [];
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
+            CancellationToken cancellationToken = default)
+        {
+            Sessions.Add(sessionId);
+            return ExecuteAsync(provider, accountId, rawJson, streaming, cancellationToken);
+        }
 
         public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming, CancellationToken cancellationToken = default)
         {

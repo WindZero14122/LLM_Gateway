@@ -1513,6 +1513,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             TodayOutputTokenText.Text = DisplayFormatters.FormatTokens(summary.OutputTokens, 1, unit: "");
             TodayCostText.Text = DisplayFormatters.FormatCost(summary.EstimatedCost, 1);
             TodayCacheHitRateText.Text = summary.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
+            ToolTipService.SetToolTip(TodayCacheHitRateText, SidebarCostPresentation.CacheRateExplanation(summary));
             TodaySuccessRateText.Text = summary.RequestCount > 0 ? $"{(double)summary.SuccessfulRequestCount / summary.RequestCount:P1}" : "未知";
             TodayAverageTtftText.Text = DisplayFormatters.FormatDurationMilliseconds(performance.Overall?.AverageTimeToFirstTokenMilliseconds, 1);
             TodayAverageOutputSpeedText.Text = performance.Overall?.AverageOutputTokensPerSecond is { } speed
@@ -1572,6 +1573,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var cacheHit = summary.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
             var savings = DisplayFormatters.FormatCost(summary.CacheSavings, 1);
             UsageCacheText.Text = $"{cacheHit} / 节省 {savings}";
+            ToolTipService.SetToolTip(UsageCacheText, SidebarCostPresentation.CacheRateExplanation(summary));
             var duration = DisplayFormatters.FormatDurationMilliseconds(summary.AverageDurationMilliseconds, 1);
             var ttft = DisplayFormatters.FormatDurationMilliseconds(summary.AverageTimeToFirstMeaningfulOutputMilliseconds, 1);
             UsageDurationText.Text = $"{ttft} / {duration}";

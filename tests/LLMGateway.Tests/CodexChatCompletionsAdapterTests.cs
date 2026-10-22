@@ -24,6 +24,7 @@ public sealed class CodexChatCompletionsAdapterTests
             """);
         var adapter = CreateAdapter(executor);
         var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        context.Request.Headers["session-id"] = "stable-cli-session";
         var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
 
         var result = await adapter.ExecuteAsync(
@@ -43,6 +44,7 @@ public sealed class CodexChatCompletionsAdapterTests
         Assert.Equal("gpt-upstream", upstream.RootElement.GetProperty("model").GetString());
         Assert.False(upstream.RootElement.TryGetProperty("messages", out _));
         Assert.Equal(4, result.Tokens.TotalTokens);
+        Assert.Equal("stable-cli-session", executor.LastSessionId);
     }
 
     [Fact]
@@ -98,6 +100,15 @@ public sealed class CodexChatCompletionsAdapterTests
     private sealed class FakeExecutor(Func<string, string> responseFactory) : ICodexResponsesExecutor
     {
         public List<string> Payloads { get; } = [];
+        public string? LastSessionId { get; private set; }
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
+            CancellationToken cancellationToken = default)
+        {
+            LastSessionId = sessionId;
+            return ((ICodexResponsesExecutor)this).ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, cancellationToken);
+        }
 
         public Task<UpstreamResponse> ExecuteAsync(
             Provider provider,

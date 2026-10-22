@@ -11,6 +11,19 @@ namespace LLMGateway.Tests;
 public sealed class SidebarCostPresentationTests
 {
     [Fact]
+    public void Cache_rate_reports_paired_samples_and_their_input_coverage()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var record = new UsageRecord("r", now.AddMinutes(-1), "m", true, 200, 1000,
+            [new("p", "m", "u", 200, true, false, new(1000, 900, null, 10, null, 1010), null, 1),
+             new("p", "m", "u", 200, true, false, new(1000, null, null, 10, null, 1010), null, 1)]);
+        var metric = SidebarCostPresentation.Format(SidebarCostAggregator.Aggregate([record], now)).Single(m => m.Label == "命中率");
+        Assert.Contains("90", metric.Value);
+        Assert.Contains("50", metric.Tooltip);
+        Assert.Contains("均已知", metric.Tooltip);
+    }
+
+    [Fact]
     public void Empty_window_uses_requested_card_order_and_does_not_invent_rates()
     {
         var metrics = SidebarCostPresentation.Format(SidebarCostAggregator.Aggregate([], DateTimeOffset.UtcNow));

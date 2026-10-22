@@ -172,7 +172,7 @@ internal static class ProviderUpstreamRequestFactory
         // preserve those as the stable OpenCode session key when using Zen or Go.
         var sessionId = SafeHeaderValue(sessionIdOverride)
             ?? FirstHeader(incomingHeaders, "x-opencode-session", "x-session-affinity", "x-session-id", "x-conversation-id")
-            ?? ReadSessionId(rawJson);
+            ?? (rawJson is null ? null : CodexSessionAffinity.Resolve(rawJson, name => incomingHeaders?[name].FirstOrDefault()));
         if (sessionId is not null)
         {
             headers["x-opencode-session"] = sessionId;

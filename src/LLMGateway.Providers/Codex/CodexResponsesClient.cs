@@ -48,7 +48,7 @@ public sealed class CodexResponsesClient
         request.Headers.TryAddWithoutValidation("OpenAI-Beta", CodexOAuthDefaults.ResponsesBeta);
         var effectiveSessionId = !string.IsNullOrWhiteSpace(sessionId)
             ? sessionId.Trim()
-            : Guid.NewGuid().ToString("D");
+            : CodexSessionAffinity.Resolve(rawJson) ?? Guid.NewGuid().ToString("D");
         request.Headers.TryAddWithoutValidation("session_id", effectiveSessionId);
         if (!string.IsNullOrWhiteSpace(chatGptAccountId))
         {

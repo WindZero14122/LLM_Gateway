@@ -2,9 +2,19 @@
 
 更新时间：2026-10-22
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.56.5**（版本源：Directory.Build.props）
+当前源码版本：**v0.56.6**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.56.5 Codex 子代理竞争池模型解析修复）
+## 当前交付状态（v0.56.6 Codex 缓存保真与统计修复）
+
+- 完整历史的第一方 / 原生 Responses 请求保留同授权分区、同实际路由验证过的 reasoning；portable 快照仍不含原生 opaque 状态。旧状态过期 / 淘汰时只移除无法验证的部分，不阻止新轮次重新预热。流式终结时即时保存来源信息，压缩保存重写后的 checkpoint。
+- CodexSessionAffinity 统一读取当前 CLI 的 session-id、thread-id、client_metadata 和 cache key，贯通直连、适配、竞争池与重试。不要重新引入每轮随机 session 或按 request-id 作为会话标识。
+- 缓存参数在 Responses↔Chat 中按共有语义往返；Responses-only 预热 / 请求级 12h→Chat 等无等义映射仍拒绝，内容断点可保留 12h。原生 Anthropic Responses 适配启用 ephemeral 缓存；服务端 Chat 适配在可识别稳定会话（含 cache key 回退）时启用同一默认策略，纯协议转换仍为显式启用。显式 5m / 1h 由原生 cache_control 指定，OpenAI key 不发送到 Anthropic。
+- usage API 新增配对样本 / 输入覆盖率字段；旧汇总 Token 总量不变，命中率按配对样本计算。无数据库迁移，无历史记录回写；不要把未知缓存填 0。
+- 验证：新增 28 项回归，全量 1467/1467；真实 CLI 0.163.0-alpha.11.1 的两个用户轮次已在独立 CODEX_HOME / 本地模拟端点通过，reasoning 保留 1→1、语义一致、session/key 稳定。Release App 与嵌入式 Server 0 错误、版本门禁通过；完整审查与合成证据位于 artifacts/cache-audit-20261022（Git 忽略）。没有发送真实上游模型请求，没有更新已安装网关，实际缓存 / 额度 A/B 与桌面现场验收仍待进行。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.6-x64.exe`（82033269 字节，SHA-256 `86F15AB3B7E399CC3F93C2DD58C55D1144EFCFF54C6D3E0BE886AC6AE0C7077B`）；`artifacts/LLMGateway-Setup-0.56.6-arm64.exe`（77267419 字节，SHA-256 `5F9C0B1D78DC597369CCB25AA85964653DE5F338B82979B5D2135E57894B5EC7`）；仅构建，两包均通过版本、运行时、资源与 PE 架构门禁；未运行、未安装。
+- 竞争池继续采用 Chat 中间态，分别在实际候选上缓存；不承诺跨模型共享 KV 缓存或等同于第一方原生 Responses 的全部状态能力。不同提供商无法等义映射的协议参数仍明确拒绝。
+
+## 历史交付状态（v0.56.5 Codex 子代理竞争池模型解析修复）
 
 - 修复竞争池映射模型作为 Codex 子代理时报 `Unknown model 'Flash'`：目录端点与子代理选择器复用 `CodexModelIdAlias.ToCatalogSlug`，统一使用持久化映射 ID 对应的 `llmgw_id_*`。
 - 连接和同步目录时，将完整且由网关管理的旧子代理公开名称 / 编码别名迁移为目录中的实际 slug；精确 slug 优先、歧义或缺失映射不猜测，跟随主代理、手动编辑和未接管设置保持不动。保留推理档位、原值与恢复锚点。

@@ -16,7 +16,7 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
     private static readonly string[] ForwardedHeaders =
     [
         "x-opencode-client", "x-opencode-project", "x-opencode-session", "x-opencode-request",
-        "x-session-affinity", "x-session-id", "x-conversation-id", "x-cmd-zdr"
+        "x-session-affinity", "x-session-id", "x-conversation-id", "x-cmd-zdr", "session-id", "session_id", "thread-id"
     ];
 
     private readonly IServiceProvider _services = services ?? throw new ArgumentNullException(nameof(services));

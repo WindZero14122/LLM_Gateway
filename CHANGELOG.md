@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.56.6（Codex 上下文兼容缓存保真与统计修复）
+
+- 第一方完整历史请求保留来源可验证的普通 / 工具 reasoning；有界、限时、按授权分区和实际路由隔离，跨模型 / 账号不混用。流式完成后立即保存原生状态，压缩仍保存重写后的 checkpoint。
+- 识别当前 CLI 的 session-id / thread-id / client_metadata，并贯通竞争池与重试；稳定指令保持前缀位置且不继承到下一轮快照。
+- 修复 Responses↔Chat 缓存 key、retention、共有 options 和内容断点的往返；无法等义映射的选项仍明确报错。原生 Anthropic Responses 路径启用默认 ephemeral 缓存，可在 Chat 适配中显式指定 5m / 1h。
+- 修复 Responses 与 DeepSeek 缓存用量漏读；命中率按配对已知输入计算，新增覆盖率 API 字段及显示说明。无数据库迁移，不修改历史记录或价格配置；Anthropic 缓存写入费用由上游按其缓存规则结算。
+- 验证：新增 28 项回归，全量 1467/1467；真实 CLI 0.163.0-alpha.11.1 + 隔离本地模拟上游的两个用户轮次通过，完整 input 的原生 reasoning 保留 1→1、JSON 语义一致、session / key 稳定。Release App / Server 0 错误与版本门禁通过（仅既有警告）。真实上游命中率 / 额度 A/B 与已安装桌面验收尚未进行。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.6-x64.exe`（82033269 字节，SHA-256 `86F15AB3B7E399CC3F93C2DD58C55D1144EFCFF54C6D3E0BE886AC6AE0C7077B`）与 `artifacts/LLMGateway-Setup-0.56.6-arm64.exe`（77267419 字节，SHA-256 `5F9C0B1D78DC597369CCB25AA85964653DE5F338B82979B5D2135E57894B5EC7`）；两包通过版本、运行时、资源与 PE 架构门禁，仅构建，未安装、未运行。
+
 ## 0.56.5（Codex 子代理竞争池模型解析修复）
 
 - 修复竞争池映射模型作为 Codex 子代理时报 `Unknown model 'Flash'`：目录端点与子代理选择器复用 `CodexModelIdAlias.ToCatalogSlug`，统一使用持久化映射 ID 对应的 `llmgw_id_*`。

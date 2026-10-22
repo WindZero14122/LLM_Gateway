@@ -102,6 +102,7 @@ public static class OpenAiProtocolAdapter
         }
 
         ValidateUnsupportedFields(root);
+        OpenAiPromptCachePolicy.Copy(root, output, toChat: false);
         return output.ToJsonString(JsonOptions);
     }
 
@@ -273,17 +274,7 @@ public static class OpenAiProtocolAdapter
             }
         }
 
-        // Same meaning on both wires, so a caller-supplied cache hint survives
-        // the protocol change instead of being dropped with the other extras.
-        if (root.TryGetProperty("prompt_cache_key", out var promptCacheKey))
-        {
-            if (promptCacheKey.ValueKind != JsonValueKind.String)
-            {
-                throw Unsupported("prompt_cache_key must be a string.", "prompt_cache_key");
-            }
-
-            output["prompt_cache_key"] = Clone(promptCacheKey);
-        }
+        OpenAiPromptCachePolicy.Copy(root, output, toChat: true);
 
         ValidateResponsesRequestUnsupported(root);
         return output.ToJsonString(JsonOptions);
@@ -711,6 +702,7 @@ public static class OpenAiProtocolAdapter
                 default:
                     throw Unsupported("Only text and image input content can be adapted.", "input.content.type");
             }
+            OpenAiPromptCachePolicy.CopyBreakpoint(part, result[^1]!.AsObject());
         }
 
         return result;
@@ -981,7 +973,7 @@ public static class OpenAiProtocolAdapter
 
             // prompt_cache_key has the same meaning upstream and is carried
             // through below, so it must not be treated as unsupported here.
-            if (property.Name == "prompt_cache_key")
+            if (property.Name is "prompt_cache_key" or "prompt_cache_retention" or "prompt_cache_options")
             {
                 continue;
             }
@@ -1148,6 +1140,7 @@ public static class OpenAiProtocolAdapter
                 default:
                     throw Unsupported($"Content part '{type}' is not supported by the first protocol adapter.", "messages.content.type");
             }
+            OpenAiPromptCachePolicy.CopyBreakpoint(part, result[^1]!.AsObject());
         }
 
         return result;
@@ -1437,7 +1430,8 @@ public static class OpenAiProtocolAdapter
         {
             if (property.Name is "model" or "messages" or "stream" or "max_completion_tokens" or "max_tokens" or
                 "temperature" or "top_p" or "parallel_tool_calls" or "service_tier" or "metadata" or "user" or
-                "reasoning_effort" or "response_format" or "tools" or "tool_choice" or "stream_options" or "store")
+                "reasoning_effort" or "response_format" or "tools" or "tool_choice" or "stream_options" or "store" or
+                "prompt_cache_key" or "prompt_cache_retention" or "prompt_cache_options")
             {
                 continue;
             }
