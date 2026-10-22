@@ -135,11 +135,12 @@ public sealed class InspirationContentTests
             ]);
 
         Assert.Contains("标题<br>正文 &lt;&amp;&gt;", html);
-        Assert.Contains("alt=\"\" src=\"data:image/png;base64,AAEC/w==\"", html);
-        Assert.Contains("alt=\"\" src=\"data:image/png;base64,AwQF\"", html);
+        Assert.Contains("data-image-src=\"data:image/png;base64,AAEC/w==\"", html);
+        Assert.Contains("data-image-src=\"data:image/png;base64,AwQF\"", html);
         Assert.DoesNotContain("screen &amp; one.png", html);
         Assert.DoesNotContain("second.png", html);
-        Assert.Equal(2, html.Split("<img ", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("<img", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, html.Split("data-image-src=", StringSplitOptions.None).Length - 1);
     }
 
     [Fact]
@@ -150,7 +151,8 @@ public sealed class InspirationContentTests
             [new InspirationClipboardImage("灵感图片.png", "image/png", new byte[] { 1, 2, 3 })]);
 
         Assert.DoesNotContain("灵感图片.png", html);
-        Assert.Contains("alt=\"\" src=\"data:image/png;base64,AQID\"", html);
+        Assert.DoesNotContain(">image<", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("data-image-src=\"data:image/png;base64,AQID\"", html);
     }
 
     [Fact]

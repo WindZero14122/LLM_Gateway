@@ -18,14 +18,15 @@ public static class InspirationClipboardHtml
             .Append(WebUtility.HtmlEncode(normalizedContent).Replace("\n", "<br>", StringComparison.Ordinal))
             .Append("</div>");
 
+        // Keep images in the rich payload without text-bearing HTML elements. Some
+        // paste targets flatten an empty-alt image into the literal word "image".
         foreach (var image in images)
         {
-            // Empty alt text keeps attachment filenames out of flattened clipboard text.
-            html.Append("<p><img alt=\"\" src=\"data:")
+            html.Append("<span data-image-src=\"data:")
                 .Append(WebUtility.HtmlEncode(image.MediaType))
                 .Append(";base64,")
                 .Append(Convert.ToBase64String(image.Bytes.Span))
-                .Append("\"></p>");
+                .Append("\"></span>");
         }
 
         return html.Append("</body></html>").ToString();

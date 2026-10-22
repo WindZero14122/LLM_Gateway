@@ -4,8 +4,9 @@
 
 - 修复复制带附图的灵感后，部分粘贴目标把 HTML 图片 `alt` 文件名拼入正文而出现多余“灵感图片.png”：`InspirationClipboardHtml.CreateDocument` 改为输出空 `alt`，不再把附件文件名放入可提取文本；HTML 的 Base64 内嵌图片、纯文本、RTF 内容与复制后的在审状态均保持不变。
 - 新增现场文件名回归：`Clipboard_html_omits_generated_attachment_name_from_text_payload`，同时断言图片仍以 `alt=""` 内嵌；原 HTML 图片测试同步改为拒绝文件名，覆盖多附件与转义字符场景。
+- 现场跟进发现空 `alt` 仍可能被扁平化为 `image`；HTML 富文本改为无 `<img>` 的备用 `data-image-src` 标记，不产生可见或可提取的图片占位词。RTF 仍承载真实内嵌图片，纯文本保持不变。
 - 验证：定向 `InspirationContentTests` 37/37；全量 1468/1468；Release App / 嵌入式 Server 构建 0 错误（仅既有 WMC1506）；版本与环境门禁通过。无数据库迁移、无配置格式变化、无请求路由与计费改动。实际粘贴目标与已安装桌面验收待完成。
-- 安装器：`artifacts/LLMGateway-Setup-0.56.7-x64.exe`（82,079,836 字节，SHA-256 `2D24D3A15E7CB516B456AAFE489461D791F4BB126D8CC0C07F26D93C1428CB84`）与 `artifacts/LLMGateway-Setup-0.56.7-arm64.exe`（77,239,943 字节，SHA-256 `066E8CD39786730F0225B690F70F52DAFB3218300B168C8E56F0C9854C99BF88`）；仅构建，未安装、未运行。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.7-x64.exe`（82,027,606 字节，SHA-256 `884382E4B376FC4B7B6B3F1E9D20303E97F4546328A8C55CC078617BC5131259`）与 `artifacts/LLMGateway-Setup-0.56.7-arm64.exe`（77,224,142 字节，SHA-256 `1A23BD9A3828891EA13BAFCC12CD9F1E60462A54660FF84D55BDD6A1AC25E614`）；仅构建，未安装、未运行。
 
 ## v0.56.6 实现记录（2026-10-22）
 

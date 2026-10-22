@@ -14,7 +14,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.56.7-x64.exe`（82,079,836 字节，SHA-256 `2D24D3A15E7CB516B456AAFE489461D791F4BB126D8CC0C07F26D93C1428CB84`）与 `artifacts/LLMGateway-Setup-0.56.7-arm64.exe`（77,239,943 字节，SHA-256 `066E8CD39786730F0225B690F70F52DAFB3218300B168C8E56F0C9854C99BF88`）；两包均通过版本、运行时、资源与 PE 架构门禁，仅构建，未安装、未运行。前版缓存修复实现详见 [缓存修复说明](docs/research/codex-prompt-cache-fix-2026-10-22.md)。
+安装器：`artifacts/LLMGateway-Setup-0.56.7-x64.exe`（82,027,606 字节，SHA-256 `884382E4B376FC4B7B6B3F1E9D20303E97F4546328A8C55CC078617BC5131259`）与 `artifacts/LLMGateway-Setup-0.56.7-arm64.exe`（77,224,142 字节，SHA-256 `1A23BD9A3828891EA13BAFCC12CD9F1E60462A54660FF84D55BDD6A1AC25E614`）；两包均通过版本、运行时、资源与 PE 架构门禁，仅构建，未安装、未运行。前版缓存修复实现详见 [缓存修复说明](docs/research/codex-prompt-cache-fix-2026-10-22.md)。
 
 ## 核心原则
 
