@@ -135,9 +135,22 @@ public sealed class InspirationContentTests
             ]);
 
         Assert.Contains("标题<br>正文 &lt;&amp;&gt;", html);
-        Assert.Contains("alt=\"screen &amp; one.png\" src=\"data:image/png;base64,AAEC/w==\"", html);
-        Assert.Contains("alt=\"second.png\" src=\"data:image/png;base64,AwQF\"", html);
+        Assert.Contains("alt=\"\" src=\"data:image/png;base64,AAEC/w==\"", html);
+        Assert.Contains("alt=\"\" src=\"data:image/png;base64,AwQF\"", html);
+        Assert.DoesNotContain("screen &amp; one.png", html);
+        Assert.DoesNotContain("second.png", html);
         Assert.Equal(2, html.Split("<img ", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public void Clipboard_html_omits_generated_attachment_name_from_text_payload()
+    {
+        var html = InspirationClipboardHtml.CreateDocument(
+            "标题\n正文",
+            [new InspirationClipboardImage("灵感图片.png", "image/png", new byte[] { 1, 2, 3 })]);
+
+        Assert.DoesNotContain("灵感图片.png", html);
+        Assert.Contains("alt=\"\" src=\"data:image/png;base64,AQID\"", html);
     }
 
     [Fact]

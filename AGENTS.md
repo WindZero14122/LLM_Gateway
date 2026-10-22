@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.56.7 实现记录（2026-10-22）
+
+- 修复复制带附图的灵感后，部分粘贴目标把 HTML 图片 `alt` 文件名拼入正文而出现多余“灵感图片.png”：`InspirationClipboardHtml.CreateDocument` 改为输出空 `alt`，不再把附件文件名放入可提取文本；HTML 的 Base64 内嵌图片、纯文本、RTF 内容与复制后的在审状态均保持不变。
+- 新增现场文件名回归：`Clipboard_html_omits_generated_attachment_name_from_text_payload`，同时断言图片仍以 `alt=""` 内嵌；原 HTML 图片测试同步改为拒绝文件名，覆盖多附件与转义字符场景。
+- 验证：定向 `InspirationContentTests` 37/37；全量 1468/1468；Release App / 嵌入式 Server 构建 0 错误（仅既有 WMC1506）；版本与环境门禁通过。无数据库迁移、无配置格式变化、无请求路由与计费改动。实际粘贴目标与已安装桌面验收待完成。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.7-x64.exe`（82,079,836 字节，SHA-256 `2D24D3A15E7CB516B456AAFE489461D791F4BB126D8CC0C07F26D93C1428CB84`）与 `artifacts/LLMGateway-Setup-0.56.7-arm64.exe`（77,239,943 字节，SHA-256 `066E8CD39786730F0225B690F70F52DAFB3218300B168C8E56F0C9854C99BF88`）；仅构建，未安装、未运行。
+
 ## v0.56.6 实现记录（2026-10-22）
 
 - 修复 Codex 完整 input、store=false、无 previous_response_id 时绕过同路由原生保真的问题。ResponsesConversationReplayStore 将普通回答的 reasoning 一并纳入既有有界原生附件；仅在同 Local API Key 分区、同 provider/model/endpoint/protocol/OAuth 账号路由下回传验证过的 opaque 状态。未知、过期、篡改或其他路由状态继续移除；旧状态淘汰不阻止新状态重新预热。portable 快照不包含 opaque 状态。

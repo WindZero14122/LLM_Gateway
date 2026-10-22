@@ -20,9 +20,8 @@ public static class InspirationClipboardHtml
 
         foreach (var image in images)
         {
-            html.Append("<p><img alt=\"")
-                .Append(WebUtility.HtmlEncode(image.FileName))
-                .Append("\" src=\"data:")
+            // Empty alt text keeps attachment filenames out of flattened clipboard text.
+            html.Append("<p><img alt=\"\" src=\"data:")
                 .Append(WebUtility.HtmlEncode(image.MediaType))
                 .Append(";base64,")
                 .Append(Convert.ToBase64String(image.Bytes.Span))

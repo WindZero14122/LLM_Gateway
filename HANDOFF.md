@@ -2,7 +2,14 @@
 
 更新时间：2026-10-22
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.56.6**（版本源：Directory.Build.props）
+当前源码版本：**v0.56.7**（版本源：Directory.Build.props）
+
+## 当前交付状态（v0.56.7 灵感富文本复制附件名污染修复）
+
+- 修复复制带附图的灵感时，部分粘贴目标把 HTML 图片的 `alt` 文件名拼入正文，出现多余“灵感图片.png”。`InspirationClipboardHtml.CreateDocument` 使用空 `alt`，附件名不再进入可提取正文；Base64 内嵌图片、纯文本、RTF 与复制后在审状态保持不变。
+- 新增 `Clipboard_html_omits_generated_attachment_name_from_text_payload`，并加强多附件 HTML 回归，明确验证 `灵感图片.png` 等文件名不进入剪贴板 HTML。无数据库迁移、无配置格式变化、无请求路由与计费改动。
+- 验证：定向 `InspirationContentTests` 37/37；全量 1468/1468；Release App / 嵌入式 Server 构建 0 错误（仅既有 WMC1506）；版本与环境门禁通过。真实粘贴目标与已安装桌面验收待完成。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.7-x64.exe`（82,079,836 字节，SHA-256 `2D24D3A15E7CB516B456AAFE489461D791F4BB126D8CC0C07F26D93C1428CB84`）与 `artifacts/LLMGateway-Setup-0.56.7-arm64.exe`（77,239,943 字节，SHA-256 `066E8CD39786730F0225B690F70F52DAFB3218300B168C8E56F0C9854C99BF88`）；两包均通过版本、运行时、资源与 PE 架构门禁，仅构建，未安装、未运行。
 
 ## 当前交付状态（v0.56.6 Codex 缓存保真与统计修复）
 
