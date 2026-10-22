@@ -1,5 +1,15 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.56.5 实现记录（2026-10-22）
+
+- 修复竞争池映射模型作为 Codex 子代理时报 `Unknown model 'Flash'`：目录端点与子代理选择器复用 `CodexModelIdAlias.ToCatalogSlug`，统一使用持久化映射 ID 对应的 `llmgw_id_*`。
+- 连接和同步目录时，将完整且由网关管理的旧子代理公开名称 / 编码别名迁移为目录中的实际 slug；精确 slug 优先、歧义或缺失映射不猜测，跟随主代理、手动编辑和未接管设置保持不动。保留推理档位、原值与恢复锚点。
+- 应用指定子代理模型前校验网关已连接且模型存在于本地目录，避免断开连接或目录过期时写入无法解析的模型；跟随主代理仍可独立应用。
+- 验证：新增 10 项回归，全量 1439/1439 通过；Release App 与嵌入式 Server 构建 0 错误（仅既有 WMC1506 警告）。覆盖真实集成管理器的临时配置写入、刷新迁移、缺失模型拒写与精确恢复，以及 HTTP 目录与网关路由一致性。
+- CLI 验证：真实 `codex-cli 0.163.0-alpha.11.1` 在独立 `CODEX_HOME` 中成功加载合并目录，迁移后的子代理 ID 与 CLI 解析出的 slug 精确一致；未调用真实上游。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.5-x64.exe`（82021352 字节，SHA-256 `B7B02F6410650D997424730B3CC6505134DF1FE4D03D4B0465D6F88631544543`）；`artifacts/LLMGateway-Setup-0.56.5-arm64.exe`（77242017 字节，SHA-256 `2074DF530D81EF3A9AD12AB6DCFB31D59DF79B5BE7430B679509FC03C34876D3`）；仅构建，未安装、未运行；两包均通过版本、运行时、资源与 PE 架构门禁。
+- 无数据库迁移、无请求路由与计费变化。现场旧设置与目录缺失已只读确认；真实用户配置未修改，安装后需连接 / 同步并重启 Codex 验收子代理启动。
+
 ## v0.56.4 实现记录（2026-10-22）
 
 - 修复 Codex 中使用竞争池映射模型时，文字或工具调用看似已完整输出后频繁报错 `stream disconnected before completion: stream closed before response.completed`：

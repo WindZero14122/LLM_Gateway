@@ -42,7 +42,7 @@ public static class CodexModelCatalogEndpoint
             .DistinctBy(static model => model!.PublicModelId, StringComparer.OrdinalIgnoreCase)
             .Select((model, priority) => new
             {
-                slug = !string.IsNullOrWhiteSpace(model!.StableId) ? CodexModelIdAlias.ToStableSlug(model!.StableId) : CodexModelIdAlias.ToSlug(model!.PublicModelId),
+                slug = CodexModelIdAlias.ToCatalogSlug(model!.PublicModelId, model.StableId),
                 // Codex renders display_name verbatim. Third-party Gateway IDs
                 // carry the provider namespace, so keeping the full public ID
                 // preserves the readable provider/model name. The slug is

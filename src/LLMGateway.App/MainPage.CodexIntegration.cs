@@ -490,7 +490,7 @@ public sealed partial class MainPage
 
             foreach (var exposed in exposedModels.Where(static m => m.Enabled))
             {
-                var slug = CodexModelIdAlias.ToSlug(exposed.PublicModelId);
+                var slug = CodexModelIdAlias.ToCatalogSlug(exposed.PublicModelId, exposed.Id);
                 IReadOnlyList<ReasoningEffort>? supportedEfforts = null;
 
                 if (exposed.Kind == "Direct" && exposed.DirectProviderModelId is { } directId &&
@@ -532,6 +532,7 @@ public sealed partial class MainPage
                 {
                     if (!status.Inspection.IsFollowingMain &&
                         (string.Equals(slug, preferredSlug, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(CodexModelIdAlias.ToSlug(exposed.PublicModelId), preferredSlug, StringComparison.Ordinal) ||
                          string.Equals(exposed.PublicModelId, savedPublicId, StringComparison.OrdinalIgnoreCase)))
                     {
                         selectedItem ??= item;
@@ -723,6 +724,12 @@ public sealed partial class MainPage
         }
         else
         {
+            var integration = _codexIntegrationManager.GetStatus();
+            if (!integration.IsApplied || !integration.SupportFilesPresent)
+            {
+                await ShowMessageAsync("请先连接 Codex", "请先使用“连接 Codex / 同步模型目录”，再应用指定的子代理模型。Codex 需要加载网关模型目录才能解析该模型。", null);
+                return;
+            }
             if (string.IsNullOrWhiteSpace(selectedModelItem.Slug))
             {
                 await ShowMessageAsync("未能应用设置", "所选模型没有有效的目录 slug，无法配置。", null);

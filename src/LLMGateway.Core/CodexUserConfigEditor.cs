@@ -161,7 +161,8 @@ public static class CodexUserConfigEditor
         rootInsertIndex = Math.Clamp(rootInsertIndex, 0, FirstTableIndex(lines));
         lines.InsertRange(rootInsertIndex, rootLines);
 
-        return Join(lines, newline, finalNewline);
+        var updated = Join(lines, newline, finalNewline);
+        return gatewayCatalogJson is null ? updated : CodexSubagentConfigEditor.ReconcileCatalog(updated, gatewayCatalogJson);
     }
 
     public static string Restore(string configText)
@@ -487,28 +488,12 @@ public static class CodexUserConfigEditor
     {
         try
         {
-            using var document = JsonDocument.Parse(catalogJson);
-            if (!document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
-                return null;
-            foreach (var model in models.EnumerateArray())
-            {
-                if (model.ValueKind != JsonValueKind.Object ||
-                    !model.TryGetProperty("slug", out var slug) || slug.ValueKind != JsonValueKind.String ||
-                    !model.TryGetProperty("display_name", out var displayName) || displayName.ValueKind != JsonValueKind.String)
-                    continue;
-                var display = displayName.GetString();
-                var modelSlug = slug.GetString();
-                if (display is not null && modelSlug is not null &&
-                    string.Equals(display, selectedModel, StringComparison.Ordinal) &&
-                    string.Equals(modelSlug, CodexModelIdAlias.ToSlug(display), StringComparison.Ordinal))
-                    return modelSlug;
-            }
+            return CodexModelIdAlias.ResolveCatalogSlug(selectedModel, catalogJson);
         }
         catch (JsonException)
         {
             return null;
         }
-        return null;
     }
 
     private static void ValidateRootSlots(IReadOnlyList<string> lines, Block rootBlock, Dictionary<string, string?> previous)

@@ -334,6 +334,30 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             .Select(item => item.GetProperty("effort").GetString()));
     }
 
+    [Fact]
+    public async Task Persisted_race_pool_subagent_slug_matches_discovery_and_gateway_route()
+    {
+        var provider = new Provider("race-provider", "Provider", "http://127.0.0.1:1/v1");
+        var member = new ProviderModel("race-member", provider.Id, "upstream-model");
+        var exposed = ExposedModel.Race("Flash", "Flash pool",
+            new RaceModelConfig(new RaceModelMember(member.Id)), stableId: "flash-id");
+        _catalog.ReplaceAll([provider], [member], [exposed]);
+        using var response = await SendCodexCatalogRequestAsync();
+        var catalog = await response.Content.ReadAsStringAsync();
+        using var json = JsonDocument.Parse(catalog);
+        var row = json.RootElement.GetProperty("models")[0];
+        var slug = row.GetProperty("slug").GetString();
+
+        Assert.Equal(CodexModelIdAlias.ToCatalogSlug("Flash", "flash-id"), slug);
+        Assert.Equal("llmgw_id_flash-id", slug);
+        Assert.Equal("Flash", row.GetProperty("display_name").GetString());
+        Assert.Same(exposed, _catalog.FindEnabledByPublicModelId(slug!));
+
+        var legacy = CodexSubagentConfigEditor.Apply("", new CodexSubagentTarget(false, "Flash"));
+        var connected = CodexUserConfigEditor.Apply(legacy, "catalog.json", 8317, "auth.ps1", catalog);
+        Assert.Equal(slug, CodexSubagentConfigEditor.Inspect(connected).ManagedModelSlug);
+    }
+
     private void SetCatalog()
     {
         var providers = new[]

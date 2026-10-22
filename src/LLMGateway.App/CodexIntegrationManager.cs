@@ -241,6 +241,14 @@ catch {
             throw new InvalidOperationException("Codex subagent integration settings were changed or are ambiguous; no changes were applied.");
         }
 
+        if (!target.FollowMainAgent)
+        {
+            if (CodexUserConfigEditor.Inspect(current) != CodexUserConfigStatus.Applied || !File.Exists(paths.CatalogPath))
+                throw new InvalidOperationException("Connect Codex and synchronize its Gateway model catalog before selecting a subagent model.");
+            var slug = CodexModelIdAlias.ResolveCatalogSlug(target.ModelSlug!, File.ReadAllText(paths.CatalogPath, Encoding.UTF8))
+                ?? throw new InvalidOperationException("The subagent model is absent from the Codex catalog; synchronize the model catalog and try again.");
+            target = target with { ModelSlug = slug };
+        }
         var updated = CodexSubagentConfigEditor.Apply(current, target);
         if (inspection.Status == CodexSubagentConfigStatus.NotApplied && configExisted)
         {

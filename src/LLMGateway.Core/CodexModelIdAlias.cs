@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace LLMGateway.Core;
 
@@ -10,6 +11,36 @@ public static class CodexModelIdAlias
     private const string HashMarker = "sha256_";
     private const int MaximumRoutingHintModelLength = 256;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>The same identity must be used by discovery and subagent configuration.</summary>
+    public static string ToCatalogSlug(string publicModelId, string? stableId) =>
+        string.IsNullOrWhiteSpace(stableId) ? ToSlug(publicModelId) : ToStableSlug(stableId);
+
+    /// <summary>Resolves a current slug or an unambiguous legacy public ID against the actual catalog.</summary>
+    public static string? ResolveCatalogSlug(string selectedModel, string catalogJson)
+    {
+        using var document = JsonDocument.Parse(catalogJson);
+        if (!document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+            return null;
+
+        var aliases = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var model in models.EnumerateArray())
+        {
+            if (model.ValueKind != JsonValueKind.Object ||
+                !model.TryGetProperty("slug", out var slugNode) || slugNode.ValueKind != JsonValueKind.String ||
+                slugNode.GetString() is not { Length: > 0 } slug)
+                continue;
+            // A real slug always takes precedence over another row's display name.
+            if (string.Equals(slug, selectedModel, StringComparison.Ordinal))
+                return slug;
+            if (model.TryGetProperty("display_name", out var displayNode) && displayNode.ValueKind == JsonValueKind.String &&
+                displayNode.GetString() is { } display && !string.IsNullOrWhiteSpace(display) &&
+                (string.Equals(display, selectedModel, StringComparison.Ordinal) ||
+                 string.Equals(ToSlug(display), selectedModel, StringComparison.Ordinal)))
+                aliases.Add(slug);
+        }
+        return aliases.Count == 1 ? aliases.Single() : null;
+    }
 
     /// <summary>
     /// Keeps already-safe public IDs unchanged. IDs that cannot be represented

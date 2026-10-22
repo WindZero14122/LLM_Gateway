@@ -56,6 +56,19 @@ public static class CodexSubagentConfigEditor
         @"^\s*(?<key>default_subagent_model|default_subagent_reasoning_effort|""default_subagent_model""|""default_subagent_reasoning_effort""|'default_subagent_model'|'default_subagent_reasoning_effort')\s*=",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    /// <summary>Repairs only intact Gateway-managed selections, preserving restore metadata and effort.</summary>
+    public static string ReconcileCatalog(string configText, string catalogJson)
+    {
+        var inspection = Inspect(configText);
+        if (inspection.Status != CodexSubagentConfigStatus.Applied || inspection.IsFollowingMain ||
+            inspection.ManagedModelSlug is not { } current)
+            return configText;
+        var slug = CodexModelIdAlias.ResolveCatalogSlug(current, catalogJson);
+        return slug is null || string.Equals(slug, current, StringComparison.Ordinal)
+            ? configText
+            : Apply(configText, new CodexSubagentTarget(false, slug, inspection.ManagedReasoningEffort));
+    }
+
     public static string Apply(string? configText, CodexSubagentTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);

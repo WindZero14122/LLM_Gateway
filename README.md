@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.56.4**。本版修复 Codex 中使用竞争池映射模型时频繁报错 `stream disconnected before completion: stream closed before response.completed` 的问题：优化 SSE 终结帧与紧凑前缀判定、上游断开时安全排空已缓冲终结帧、赢家流循环在终结帧输出后即刻安全跳出防止上游 EOF 阻塞，并在流式交付完成后保护状态不被清理异常篡改；同时将会话快照持久化时机提前至终结帧到达时刻。无数据库迁移。
+当前源码版本：**0.56.5**。本版修复竞争池模型作为 Codex 子代理时报 `Unknown model 'Flash'`：子代理与模型目录统一使用稳定 ID，连接或同步时自动迁移网关管理的旧模型名称，保留推理档位及原配置恢复能力。应用指定模型前检查网关连接与目录成员，缺失时提示先连接或同步。无数据库迁移。
 
 ## 项目文件页
 
@@ -14,7 +14,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.56.4-x64.exe` 与 `artifacts/LLMGateway-Setup-0.56.4-arm64.exe`（构建完成，未安装、未运行；两包通过版本、运行时、资源与 PE 架构门禁）。
+安装器：`artifacts/LLMGateway-Setup-0.56.5-x64.exe` 与 `artifacts/LLMGateway-Setup-0.56.5-arm64.exe`（构建完成，未安装、未运行；两包通过版本、运行时、资源与 PE 架构门禁）。
 
 ## 核心原则
 
