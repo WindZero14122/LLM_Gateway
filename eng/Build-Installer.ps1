@@ -56,9 +56,32 @@ if ([System.IO.Path]::GetExtension($resolvedOutput) -ne '.exe') {
 }
 
 $installerScript = Join-Path $repo 'installer\LLMGateway.iss'
+$installerLanguageFile = Join-Path $repo 'installer\ChineseSimplified.isl'
+$installerLanguageLicense = Join-Path $repo 'installer\ChineseSimplified.LICENSE.txt'
 $validateScript = Join-Path $PSScriptRoot 'Validate-Project.ps1'
 if (-not (Test-Path -LiteralPath $installerScript -PathType Leaf)) {
     throw "Inno Setup script is missing: $installerScript"
+}
+if (-not (Test-Path -LiteralPath $installerLanguageFile -PathType Leaf)) {
+    throw "Inno Setup Simplified Chinese language file is missing: $installerLanguageFile"
+}
+if (-not (Test-Path -LiteralPath $installerLanguageLicense -PathType Leaf)) {
+    throw "Inno Setup Simplified Chinese translation license is missing: $installerLanguageLicense"
+}
+
+$installerDefinition = Get-Content -LiteralPath $installerScript -Raw
+$languageEntries = [regex]::Matches($installerDefinition, '(?m)^Name:\s*"[^"]+";\s*MessagesFile:[^\r\n]*')
+if ($languageEntries.Count -ne 1 -or $languageEntries[0].Value -notmatch '^Name:\s*"chinesesimplified";\s*MessagesFile:\s*"ChineseSimplified\.isl"\s*$') {
+    throw 'Installer must use exactly the repository Simplified Chinese language definition.'
+}
+$languageDefinition = Get-Content -LiteralPath $installerLanguageFile -Raw
+if ($languageDefinition -notmatch '(?m)^LanguageName=简体中文\s*$' -or
+    $languageDefinition -notmatch '(?m)^LanguageID=\$0804\s*$' -or
+    $languageDefinition -notmatch '(?m)^LanguageCodePage=936\s*$') {
+    throw 'Installer language file is not the expected Simplified Chinese definition.'
+}
+if ($installerDefinition -notmatch '(?m)^Filename:\s*"\{app\}\\LLMGateway\.exe";\s*Description:\s*"启动 Gateway";\s*Flags:\s*nowait postinstall skipifsilent\s*$') {
+    throw 'Installer must offer the default-checked, silent-safe Launch Gateway run entry.'
 }
 
 $compiler = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1

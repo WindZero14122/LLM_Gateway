@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.56.7**。本版修复复制带附图的灵感时，部分粘贴目标会把 HTML 图片的 `alt` 文件名拼进正文，产生多余“灵感图片.png”的问题；图片仍随富文本内嵌复制，纯文本内容不变。前版 Codex 上下文兼容缓存保真、会话标识与缓存用量统计能力保持不变。无数据库迁移。
+当前源码版本：**0.56.8**。本版将 x64 / ARM64 安装包界面固定为简体中文，并在安装完成页默认勾选“启动 Gateway”；用户可取消勾选，静默安装不会自动启动。上一版灵感富文本复制附件名污染修复保持不变。无数据库迁移。
 
 ## 项目文件页
 
@@ -14,7 +14,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.56.7-x64.exe`（82,027,606 字节，SHA-256 `884382E4B376FC4B7B6B3F1E9D20303E97F4546328A8C55CC078617BC5131259`）与 `artifacts/LLMGateway-Setup-0.56.7-arm64.exe`（77,224,142 字节，SHA-256 `1A23BD9A3828891EA13BAFCC12CD9F1E60462A54660FF84D55BDD6A1AC25E614`）；两包均通过版本、运行时、资源与 PE 架构门禁，仅构建，未安装、未运行。前版缓存修复实现详见 [缓存修复说明](docs/research/codex-prompt-cache-fix-2026-10-22.md)。
+安装器：`artifacts/LLMGateway-Setup-0.56.8-x64.exe` 与 `artifacts/LLMGateway-Setup-0.56.8-arm64.exe`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
 
 ## 核心原则
 
@@ -98,14 +98,16 @@ dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore 
 dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
 ```
 
-可复现的 x64 / ARM64 原生安装包构建（需要安装 Inno Setup，并确保 `ISCC.exe` 可用；本仓库构建脚本也检查 `D:\Inno Setup\ISCC.exe`）：
+可复现的 x64 / ARM64 原生安装包构建（需要 Inno Setup 6.5.0+，并确保 `ISCC.exe` 可用；本仓库构建脚本也检查 `D:\Inno Setup\ISCC.exe`）：
 
 ```powershell
-pwsh -File eng/Publish-App.ps1 -Architecture x64
-pwsh -File eng/Publish-App.ps1 -Architecture arm64
+pwsh -File eng/Build-Installer.ps1 -Architecture x64
+pwsh -File eng/Build-Installer.ps1 -Architecture arm64
 ```
 
-脚本在系统临时目录发布对应 RID 的 self-contained 应用，检查版本、XBF/PRI、.NET Runtime 和入口/原生 DLL 架构，再输出 `artifacts\LLMGateway-Setup-<version>-x64.exe` 或 `artifacts\LLMGateway-Setup-<version>-arm64.exe`。安装包按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `artifacts` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
+脚本在系统临时目录发布对应 RID 的 self-contained 应用，检查版本、XBF/PRI、.NET Runtime 和入口/原生 DLL 架构，再输出 `artifacts\LLMGateway-Setup-<version>-x64.exe` 或 `artifacts\LLMGateway-Setup-<version>-arm64.exe`。安装包默认按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。安装完成页的“启动 Gateway”默认勾选，用户可取消；静默安装不自动启动。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `artifacts` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
+
+简体中文安装界面使用仓库内 `installer\ChineseSimplified.isl`（Inno Setup 6.5.0+ 翻译，MIT）；更新该文件时同步保留 `installer\ChineseSimplified.LICENSE.txt` 的来源与许可证说明。
 
 ## 数据与安全边界
 

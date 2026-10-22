@@ -1,10 +1,19 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-10-22
+更新时间：2026-10-23
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.56.7**（版本源：Directory.Build.props）
+当前源码版本：**v0.56.8**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.56.7 灵感富文本复制附件名污染修复）
+## 当前交付状态（v0.56.8 安装包简体中文与默认启动选项）
+
+- x64 / ARM64 Inno Setup 安装器使用仓库内 `installer\ChineseSimplified.isl`（Inno Setup 6.5.0+，简体中文 `$0804` / 936）；MIT 许可证与固定来源分别保存在 `installer\ChineseSimplified.LICENSE.txt`、`installer\ChineseSimplified.SOURCE.md`。后续构建不再依赖 Inno Setup 的 `Languages` 目录。
+- `installer\LLMGateway.iss` 安装完成页增加 `[Run] Filename: "{app}\LLMGateway.exe"; Description: "启动 Gateway"`，默认勾选；`postinstall skipifsilent` 保证静默安装不启动。
+- `eng\Build-Installer.ps1` 强制检查语言文件、许可证、唯一简体中文语言定义和启动项 `[Run]`；额外英文语言会阻断安装包构建。
+- 验证：全量测试 1468/1468；x64 / ARM64 自包含发布与版本、XBF/PRI、运行时、PE 架构门禁通过；最小 Inno 编译通过；独立 AppId 临时包静默安装成功且未启动；反例门禁通过。真实安装向导中文截图与完成页默认勾选点击未验收（当前会话 Computer Use 不可用）。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.8-x64.exe`（82,032,958 字节，SHA-256 `63350C1FD57B94035A1F42CDF2B99EC55855075EF4441F3CBAB651BE4339070D`）与 `artifacts/LLMGateway-Setup-0.56.8-arm64.exe`（77,231,787 字节，SHA-256 `945A67180A9C4722A5A23AF8A89A9626946B5B5EF1B88B5CB036BFECF58E7EFF`）；FileVersion 均为 `0.56.8.0`，仅构建，未安装到真实目录、未运行。
+- 无数据库迁移、无配置格式变化、无请求路由与计费改动。安装包默认安装目录保持原 `{localappdata}\Programs\LLMGateway`；现有 `D:\LLM Gateway\LLMGateway` 0.56.7 安装未替换。
+
+## 历史交付状态（v0.56.7 灵感富文本复制附件名污染修复）
 
 - 修复复制带附图的灵感时，部分粘贴目标把 HTML 图片的 `alt` 文件名拼入正文，出现多余“灵感图片.png”。`InspirationClipboardHtml.CreateDocument` 使用空 `alt`，附件名不再进入可提取正文；Base64 内嵌图片、纯文本、RTF 与复制后在审状态保持不变。
 - 新增 `Clipboard_html_omits_generated_attachment_name_from_text_payload`，并加强多附件 HTML 回归，明确验证 `灵感图片.png` 等文件名不进入剪贴板 HTML。无数据库迁移、无配置格式变化、无请求路由与计费改动。

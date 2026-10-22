@@ -1,5 +1,13 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.56.8 实现记录（2026-10-23）
+
+- x64 / ARM64 安装包固定使用仓库内 `installer\ChineseSimplified.isl`（Inno Setup 6.5.0+，简体中文 `$0804` / 936）；MIT 许可证与来源固定为 `installer\ChineseSimplified.LICENSE.txt`、`installer\ChineseSimplified.SOURCE.md`。安装器只看仓库语言文件，不读取构建机 `Languages` 目录。
+- `installer\LLMGateway.iss` 的完成页新增 `[Run] Filename: "{app}\LLMGateway.exe"; Description: "启动 Gateway"; Flags: nowait postinstall skipifsilent`，默认勾选，用户可取消；静默安装不自动启动。安装页任务文案改为中文。默认安装目录保持 `{localappdata}\Programs\LLMGateway`，未改用户现场目录。
+- `eng\Build-Installer.ps1` 增加安装器契约门禁：语言文件及许可证必须存在、安装器只能声明一个简体中文语言定义、语言元数据必须为 `简体中文` / `$0804` / 936，且启动项必须保留 `nowait postinstall skipifsilent`。
+- 验证：全量测试 1468/1468；x64 / ARM64 自包含发布、版本、XBF/PRI、运行时、资源与 PE 架构门禁通过；最小 Inno 编译验证语言和 [Run] 段落；独立 AppId 临时包静默安装成功且未启动；加入英文语言的反例被门禁拒绝。当前 Computer Use 不可用，真实安装向导中文截图和完成页默认勾选点击未验收；失败尝试曾因 `/DIR` 参数解析误落到现有安装目录，在 `clrjit.dll` 被占用时自动回滚，现有运行中的 0.56.7 文件与进程未改变。
+- 安装器：`artifacts/LLMGateway-Setup-0.56.8-x64.exe`（82,032,958 字节，SHA-256 `63350C1FD57B94035A1F42CDF2B99EC55855075EF4441F3CBAB651BE4339070D`）与 `artifacts/LLMGateway-Setup-0.56.8-arm64.exe`（77,231,787 字节，SHA-256 `945A67180A9C4722A5A23AF8A89A9626946B5B5EF1B88B5CB036BFECF58E7EFF`）；FileVersion `0.56.8.0`，仅构建、未安装到真实目录、未运行。无数据库迁移、无请求路由与计费改动。
+
 ## v0.56.7 实现记录（2026-10-22）
 
 - 修复复制带附图的灵感后，部分粘贴目标把 HTML 图片 `alt` 文件名拼入正文而出现多余“灵感图片.png”：`InspirationClipboardHtml.CreateDocument` 改为输出空 `alt`，不再把附件文件名放入可提取文本；HTML 的 Base64 内嵌图片、纯文本、RTF 内容与复制后的在审状态均保持不变。

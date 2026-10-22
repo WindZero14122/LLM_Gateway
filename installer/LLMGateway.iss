@@ -20,6 +20,9 @@
   #error LLMGATEWAY_INSTALLER_ARCHITECTURE must be x64compatible or arm64.
 #endif
 
+[Languages]
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
+
 [Setup]
 AppId={{A4DD2E28-7463-4C51-9C6B-2B4171495BC2}
 AppName=LLM Gateway
@@ -50,7 +53,7 @@ ArchitecturesAllowed={#InstallerArchitecture}
 ArchitecturesInstallIn64BitMode={#InstallerArchitecture}
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加快捷方式："; Flags: unchecked
 
 [Files]
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -58,3 +61,6 @@ Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 [Icons]
 Name: "{autoprograms}\LLM Gateway"; Filename: "{app}\LLMGateway.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\LLM Gateway"; Filename: "{app}\LLMGateway.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\LLMGateway.exe"; Description: "启动 Gateway"; Flags: nowait postinstall skipifsilent
