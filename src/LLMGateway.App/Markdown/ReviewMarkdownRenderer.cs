@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.UI;
 using Windows.UI.Text;
 using FontWeights = Microsoft.UI.Text.FontWeights;
 
@@ -15,12 +16,16 @@ public static class ReviewMarkdownRenderer
         RichTextBlock target,
         string? markdown,
         string copyOriginalText = "复制原文",
-        string emptyText = "")
+        string emptyText = "",
+        bool subduedSeparators = false,
+        string? copySourceText = null)
         => RenderDocument(
             target,
             ReviewMarkdownDocument.Parse(markdown),
             copyOriginalText,
-            emptyText ?? string.Empty);
+            emptyText ?? string.Empty,
+            subduedSeparators,
+            copySourceText);
 
     public static void RenderPlainText(
         RichTextBlock target,
@@ -40,7 +45,9 @@ public static class ReviewMarkdownRenderer
         RichTextBlock target,
         ReviewMarkdownDocument document,
         string copyOriginalText,
-        string emptyText)
+        string emptyText,
+        bool subduedSeparators,
+        string? copySourceText)
     {
         target.Blocks.Clear();
         if (document.Paragraphs.Count == 0 && emptyText.Length > 0)
@@ -76,7 +83,16 @@ public static class ReviewMarkdownRenderer
             }
             else if (source.Kind == ReviewMarkdownParagraphKind.Separator)
             {
-                paragraph.Inlines.Add(new Run { Text = "────────────────", FontWeight = FontWeights.Light });
+                if (subduedSeparators) paragraph.Margin = new Thickness(0, 2, 0, 10);
+                var separator = new Run
+                {
+                    Text = new string('─', subduedSeparators ? 96 : 16),
+                    FontWeight = FontWeights.Light,
+                    FontSize = subduedSeparators ? 12 : 14
+                };
+                if (subduedSeparators)
+                    separator.Foreground = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
+                paragraph.Inlines.Add(separator);
                 target.Blocks.Add(paragraph);
                 continue;
             }
@@ -113,7 +129,7 @@ public static class ReviewMarkdownRenderer
             }
             target.Blocks.Add(paragraph);
         }
-        ConfigureCopyMenu(target, document.Source, copyOriginalText);
+        ConfigureCopyMenu(target, copySourceText ?? document.Source, copyOriginalText);
     }
 
     private static void ConfigureCopyMenu(RichTextBlock target, string source, string copyOriginalText)

@@ -18,6 +18,7 @@
     <ProjectReference Include="../../src/LLMGateway.Core/LLMGateway.Core.csproj" />
     <Page Include="../../src/LLMGateway.App/SkillsPage.xaml" Link="SkillsPage.xaml" />
     <Compile Include="../../src/LLMGateway.App/SkillsPage.xaml.cs" Link="SkillsPage.xaml.cs" />
+    <Compile Include="../../src/LLMGateway.App/SkillMarkdownPresentation.cs" Link="SkillMarkdownPresentation.cs" />
     <Compile Include="../../src/LLMGateway.App/LocalSkillStore.cs" Link="LocalSkillStore.cs" />
     <Compile Include="../../src/LLMGateway.App/CodexSkillConfigFileStore.cs" Link="CodexSkillConfigFileStore.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectFileShellService.cs" Link="ProjectFileShellService.cs" />

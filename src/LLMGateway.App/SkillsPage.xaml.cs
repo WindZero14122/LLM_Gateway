@@ -3,6 +3,7 @@ using LLMGateway.App.Markdown;
 using LLMGateway.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Storage.Pickers;
 using Windows.System;
 
@@ -51,7 +52,6 @@ public sealed partial class SkillsPage : Page
             _configSnapshot = await _configStore.ReadAsync();
             _allSkills = await _skillStore.ListAsync(_configSnapshot.Text);
             SkillRootText.Text = _skillStore.SkillRootPath;
-            ShowStatus($"已读取 {_allSkills.Count} 个技能目录。", InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
@@ -68,6 +68,7 @@ public sealed partial class SkillsPage : Page
             ShowStatus("读取技能或 Codex 配置失败：" + exception.Message, InfoBarSeverity.Error);
         }
 
+        SkillCountText.Text = _allSkills.Count.ToString();
         ApplySearchFilter();
         var next = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, priorPath, StringComparison.OrdinalIgnoreCase)) ??
                    _allSkills.FirstOrDefault();
@@ -86,6 +87,30 @@ public sealed partial class SkillsPage : Page
                                        item.DirectoryName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
                                        (item.Description?.Contains(query, StringComparison.CurrentCultureIgnoreCase) ?? false)).ToArray();
         SkillsList.ItemsSource = FilterSkills(matches, FilterCombo.SelectedIndex);
+        UpdateSkillSelectionVisuals();
+    }
+
+    private void UpdateSkillSelectionVisuals()
+    {
+        foreach (var item in SkillsList.Items)
+        {
+            if (SkillsList.ContainerFromItem(item) is not ListViewItem container) continue;
+            var marker = FindNamedVisualChild<Border>(container, "SelectionIndicator");
+            if (marker is not null)
+                marker.Visibility = container.IsSelected ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private static T? FindNamedVisualChild<T>(DependencyObject parent, string name) where T : FrameworkElement
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T element && string.Equals(element.Name, name, StringComparison.Ordinal)) return element;
+            var nested = FindNamedVisualChild<T>(child, name);
+            if (nested is not null) return nested;
+        }
+        return null;
     }
 
     private static IReadOnlyList<SkillListItem> FilterSkills(IEnumerable<SkillListItem> items, int filter) => filter switch
@@ -102,6 +127,7 @@ public sealed partial class SkillsPage : Page
 
     private async void SkillsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        UpdateSkillSelectionVisuals();
         if (_updatingSelection || _restoringSelection) return;
         var candidate = SkillsList.SelectedItem as SkillListItem;
         if (_editing && !await ConfirmLeaveEditorAsync())
@@ -121,15 +147,17 @@ public sealed partial class SkillsPage : Page
     {
         var version = ++_selectionVersion;
         _selectedSkill = skill;
+        DetailsCard.Visibility = skill is null ? Visibility.Collapsed : Visibility.Visible;
         DetailsPanel.Visibility = skill is null ? Visibility.Collapsed : Visibility.Visible;
         if (skill is null)
         {
-            ResourcesList.ItemsSource = null;
+            ResourceSelector.ItemsSource = null;
             OpenResourceButton.Visibility = Visibility.Collapsed;
             return;
         }
 
         SkillTitleText.Text = skill.Title;
+        SkillDescriptionText.Text = skill.Description ?? string.Empty;
         SkillPathText.Text = skill.DirectoryPath;
         EditButton.IsEnabled = skill.IsValid;
         _updatingSelection = true;
@@ -153,30 +181,44 @@ public sealed partial class SkillsPage : Page
             var manifest = await _skillStore.ReadManifestAsync(skill);
             if (version != _selectionVersion) return;
             _originalManifest = manifest;
+            var presentation = SkillMarkdownPresentation.Parse(skill.DirectoryName, manifest);
+            SkillTitleText.Text = presentation.Name ?? skill.Name ?? skill.Title;
+            SkillDescriptionText.Text = presentation.Description ?? skill.Description ?? string.Empty;
+            SkillDescriptionText.Visibility = string.IsNullOrWhiteSpace(SkillDescriptionText.Text) ? Visibility.Collapsed : Visibility.Visible;
+            if (string.IsNullOrWhiteSpace(presentation.Version))
+            {
+                SkillVersionText.Text = string.Empty;
+                SkillVersionBadge.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                SkillVersionText.Text = presentation.Version.StartsWith('v') ? presentation.Version : "v" + presentation.Version;
+                SkillVersionBadge.Visibility = Visibility.Visible;
+            }
             PreviewTitle.Text = skill.IsValid ? "SKILL.md" : skill.Error ?? "SKILL.md 无效";
             PreviewTextBox.Visibility = Visibility.Collapsed;
             PreviewMarkdownBlock.Visibility = Visibility.Visible;
-            ReviewMarkdownRenderer.Render(PreviewMarkdownBlock, manifest);
+            ReviewMarkdownRenderer.Render(PreviewMarkdownBlock, presentation.Body, subduedSeparators: true, copySourceText: manifest);
             var files = await _skillStore.ListFilesAsync(skill);
             if (version != _selectionVersion) return;
-            ResourcesList.ItemsSource = files;
-            var manifestEntry = ((IEnumerable<SkillFileEntry>)ResourcesList.ItemsSource)
+            ResourceSelector.ItemsSource = files;
+            var manifestEntry = files
                 .FirstOrDefault(static entry => string.Equals(entry.RelativePath, "SKILL.md", StringComparison.OrdinalIgnoreCase));
-            ResourcesList.SelectedItem = manifestEntry;
+            ResourceSelector.SelectedItem = manifestEntry;
         }
         catch (Exception exception)
         {
             PreviewTitle.Text = skill.Error ?? exception.Message;
             PreviewMarkdownBlock.Blocks.Clear();
             PreviewTextBox.Text = string.Empty;
-            ResourcesList.ItemsSource = null;
+            ResourceSelector.ItemsSource = null;
         }
     }
 
     private async void ResourcesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         OpenResourceButton.Visibility = Visibility.Collapsed;
-        if (ResourcesList.SelectedItem is not SkillFileEntry entry || _selectedSkill is null) return;
+        if (ResourceSelector.SelectedItem is not SkillFileEntry entry || _selectedSkill is null) return;
         var resourceVersion = ++_resourceVersion;
         var skill = _selectedSkill;
         if (string.Equals(entry.RelativePath, "SKILL.md", StringComparison.OrdinalIgnoreCase))
@@ -184,7 +226,8 @@ public sealed partial class SkillsPage : Page
             PreviewTitle.Text = "SKILL.md";
             PreviewTextBox.Visibility = Visibility.Collapsed;
             PreviewMarkdownBlock.Visibility = Visibility.Visible;
-            ReviewMarkdownRenderer.Render(PreviewMarkdownBlock, _originalManifest);
+            var presentation = SkillMarkdownPresentation.Parse(_selectedSkill.DirectoryName, _originalManifest);
+            ReviewMarkdownRenderer.Render(PreviewMarkdownBlock, presentation.Body, subduedSeparators: true, copySourceText: _originalManifest);
             return;
         }
         if (entry.IsDirectory) return;
@@ -216,7 +259,7 @@ public sealed partial class SkillsPage : Page
 
     private async void OpenResourceButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedSkill is null || ResourcesList.SelectedItem is not SkillFileEntry { IsDirectory: false } entry) return;
+        if (_selectedSkill is null || ResourceSelector.SelectedItem is not SkillFileEntry { IsDirectory: false } entry) return;
         try
         {
             var path = await _skillStore.ResolveExternalResourcePathAsync(_selectedSkill, entry.RelativePath);
@@ -322,6 +365,7 @@ public sealed partial class SkillsPage : Page
     {
         _editing = editing;
         EditorTextBox.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        PreviewSurface.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
         PreviewScroll.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
         EditButton.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
         SaveButton.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;

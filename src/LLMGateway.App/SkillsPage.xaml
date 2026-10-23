@@ -5,63 +5,134 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:LLMGateway.App"
     Loaded="Page_Loaded">
-    <Grid RowSpacing="12">
+    <Page.Resources>
+        <SolidColorBrush x:Key="SkillDangerBrush" Color="#FFE06C75" />
+        <Style x:Key="SkillIconButtonStyle" TargetType="Button">
+            <Setter Property="Padding" Value="8" />
+            <Setter Property="MinWidth" Value="36" />
+            <Setter Property="MinHeight" Value="36" />
+        </Style>
+    </Page.Resources>
+    <Grid Margin="12" RowSpacing="10">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <StackPanel Spacing="5">
-            <TextBlock Text="技能" Style="{ThemeResource TitleTextBlockStyle}" />
-            <TextBlock x:Name="SkillRootText" TextWrapping="Wrap" Opacity="0.72" />
-            <TextBlock Text="管理当前 Windows 用户的 .agents\skills。更改 Codex 启用状态后，需要重启 Codex 生效。" TextWrapping="Wrap" Opacity="0.72" />
-        </StackPanel>
+        <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="5" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="技能" Style="{ThemeResource TitleTextBlockStyle}" />
+                    <Border Padding="8,3" CornerRadius="10" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                        <TextBlock x:Name="SkillCountText" Text="0" FontSize="12" Opacity="0.82" />
+                    </Border>
+                </StackPanel>
+                <TextBlock Text="用户级技能目录 · 启停修改后需重启 Codex 生效。" FontSize="12" Opacity="0.68" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Border MaxWidth="440" Padding="10,6" CornerRadius="7"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                    <TextBlock x:Name="SkillRootText" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" AutomationProperties.Name="用户级技能目录" />
+                </Border>
+                <Button x:Name="OpenRootButton" Style="{StaticResource SkillIconButtonStyle}" Click="OpenRootButton_Click"
+                        ToolTipService.ToolTip="打开技能目录" AutomationProperties.Name="打开技能目录">
+                    <SymbolIcon Symbol="OpenFile" />
+                </Button>
+            </StackPanel>
+        </Grid>
 
         <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True" />
 
-        <Grid Grid.Row="2" ColumnSpacing="16">
+        <Grid Grid.Row="2" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="300" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
+            <Border Padding="10" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
             <Grid RowSpacing="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <StackPanel Grid.Row="0" Spacing="6">
+                <Grid ColumnSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="132" />
+                    </Grid.ColumnDefinitions>
                     <TextBox x:Name="SearchBox" PlaceholderText="搜索技能名称或说明" />
-                    <ComboBox x:Name="FilterCombo" SelectedIndex="0" HorizontalAlignment="Stretch">
+                    <ComboBox x:Name="FilterCombo" Grid.Column="1" SelectedIndex="0" HorizontalAlignment="Stretch">
                         <ComboBoxItem Content="全部技能" />
                         <ComboBoxItem Content="Codex 已启用" />
                         <ComboBoxItem Content="Codex 已禁用" />
                         <ComboBoxItem Content="存在问题" />
                     </ComboBox>
-                </StackPanel>
+                </Grid>
                 <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6">
-                    <Button Content="新建" Click="NewButton_Click" />
+                    <Button Click="NewButton_Click" Style="{ThemeResource AccentButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <SymbolIcon Symbol="Add" />
+                            <TextBlock Text="新建" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                     <Button Content="导入" Click="ImportButton_Click" />
-                    <Button Content="打开目录" Click="OpenRootButton_Click" />
-                    <Button Content="刷新" Click="RefreshButton_Click" />
+                    <Button Style="{StaticResource SkillIconButtonStyle}" Click="RefreshButton_Click"
+                            ToolTipService.ToolTip="刷新技能列表" AutomationProperties.Name="刷新技能列表">
+                        <SymbolIcon Symbol="Refresh" />
+                    </Button>
                 </StackPanel>
                 <ListView x:Name="SkillsList" Grid.Row="2" SelectionChanged="SkillsList_SelectionChanged" SelectionMode="Single">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0,0,0,6" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="local:SkillListItem">
-                            <StackPanel Spacing="3" Padding="4,8">
-                                <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{x:Bind Description}" Opacity="0.7" TextWrapping="Wrap" MaxLines="3" />
-                                <TextBlock Text="{x:Bind StatusSummary}" FontSize="11" Opacity="0.62" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{x:Bind DirectoryName}" FontSize="11" Opacity="0.55" TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
+                            <Border x:Name="SkillItemRoot" Padding="8,7">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="3" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border x:Name="SelectionIndicator" CornerRadius="2" Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                            Visibility="Collapsed" />
+                                    <StackPanel Grid.Column="1" Spacing="4">
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <Border Grid.Column="1" Padding="6,2" CornerRadius="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                                                <TextBlock Text="{x:Bind StatusSummary}" FontSize="10" Opacity="0.78" TextTrimming="CharacterEllipsis" MaxWidth="104" />
+                                            </Border>
+                                        </Grid>
+                                        <TextBlock Text="{x:Bind Description}" Opacity="0.72" TextWrapping="Wrap" MaxLines="2" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
             </Grid>
+            </Border>
 
-            <Grid x:Name="DetailsPanel" Grid.Column="1" RowSpacing="10" Visibility="Collapsed">
+            <Border x:Name="DetailsCard" Grid.Column="1" Padding="14" CornerRadius="8"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Visibility="Collapsed">
+            <Grid x:Name="DetailsPanel" RowSpacing="10">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -73,54 +144,80 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="SkillTitleText" Style="{ThemeResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock x:Name="SkillPathText" Opacity="0.62" TextWrapping="Wrap" />
+                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="SkillTitleText" Style="{ThemeResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                            <Border x:Name="SkillVersionBadge" Grid.Column="1" Padding="7,2" CornerRadius="8" Background="{ThemeResource LayerFillColorDefaultBrush}" Visibility="Collapsed">
+                                <TextBlock x:Name="SkillVersionText" FontSize="11" Opacity="0.86" />
+                            </Border>
+                        </Grid>
+                        <TextBlock x:Name="SkillDescriptionText" MaxLines="2" TextWrapping="Wrap" Opacity="0.78" />
+                        <TextBlock x:Name="SkillPathText" FontFamily="Consolas" FontSize="11" Opacity="0.58" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                        <Button x:Name="EditButton" Content="编辑 SKILL.md" Click="EditButton_Click" />
+                        <Button x:Name="EditButton" Content="编辑 SKILL.md" Click="EditButton_Click" Style="{ThemeResource AccentButtonStyle}" />
                         <Button Content="导出" Click="ExportButton_Click" />
-                        <Button Content="移至回收站" Click="DeleteButton_Click" />
+                        <Button Click="DeleteButton_Click" Foreground="{StaticResource SkillDangerBrush}"
+                                ToolTipService.ToolTip="将技能移至 Windows 回收站">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <SymbolIcon Symbol="Delete" />
+                                <TextBlock Text="移至回收站" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                 </Grid>
 
-                <Grid Grid.Row="1" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <ToggleSwitch x:Name="CodexEnablementSwitch" Header="在 Codex 中启用" Toggled="CodexEnablementSwitch_Toggled" />
-                    <TextBlock x:Name="CodexStatusText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap" Opacity="0.72" />
-                </Grid>
+                <Border Grid.Row="1" Padding="12,8" CornerRadius="7" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="在 Codex 中启用" FontWeight="SemiBold" />
+                            <TextBlock x:Name="CodexStatusText" TextWrapping="Wrap" Opacity="0.68" FontSize="12" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="CodexEnablementSwitch" Grid.Column="1" VerticalAlignment="Center" Toggled="CodexEnablementSwitch_Toggled" />
+                    </Grid>
+                </Border>
 
-                <Grid Grid.Row="2" ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="260" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <ListView x:Name="ResourcesList" SelectionChanged="ResourcesList_SelectionChanged" SelectionMode="Single">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="local:SkillFileEntry">
-                                <TextBlock Text="{x:Bind RelativePath}" Padding="4,6" TextTrimming="CharacterEllipsis" />
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                    <Grid Grid.Column="1">
-                        <ScrollViewer x:Name="PreviewScroll" Visibility="Visible" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-                            <StackPanel Spacing="8">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="PreviewTitle" Text="选择 SKILL.md 或一个资源文件以预览。" Opacity="0.65" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                    <Button x:Name="OpenResourceButton" Grid.Column="1" Content="使用默认应用打开" Visibility="Collapsed" Click="OpenResourceButton_Click" />
-                                </Grid>
-                                <TextBox x:Name="PreviewTextBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" MinHeight="300" />
-                                <RichTextBlock x:Name="PreviewMarkdownBlock" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </ScrollViewer>
-                        <TextBox x:Name="EditorTextBox" Visibility="Collapsed" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" MinHeight="420" VerticalAlignment="Stretch" />
+                <Grid Grid.Row="2" RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="ResourceSelector" PlaceholderText="选择技能文件" SelectionChanged="ResourcesList_SelectionChanged">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="local:SkillFileEntry">
+                                    <TextBlock Text="{x:Bind RelativePath}" TextTrimming="CharacterEllipsis" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <Button x:Name="OpenResourceButton" Grid.Column="1" Content="使用默认应用打开" Visibility="Collapsed" Click="OpenResourceButton_Click" />
+                    </Grid>
+                    <Grid Grid.Row="1">
+                        <Border x:Name="PreviewSurface" CornerRadius="7" Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <ScrollViewer x:Name="PreviewScroll" Padding="20,14" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Spacing="8">
+                                    <TextBlock x:Name="PreviewTitle" Opacity="0.65" TextWrapping="Wrap" />
+                                    <TextBox x:Name="PreviewTextBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                                             Padding="10" FontFamily="Consolas" MinHeight="300" />
+                                    <RichTextBlock x:Name="PreviewMarkdownBlock" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                        <TextBox x:Name="EditorTextBox" Visibility="Collapsed" AcceptsReturn="True" TextWrapping="NoWrap"
+                                 FontFamily="Consolas" MinHeight="420" VerticalAlignment="Stretch" />
                     </Grid>
                 </Grid>
 
@@ -129,6 +226,7 @@
                     <Button x:Name="SaveButton" Content="保存 SKILL.md" Visibility="Collapsed" Style="{ThemeResource AccentButtonStyle}" Click="SaveButton_Click" />
                 </StackPanel>
             </Grid>
+            </Border>
         </Grid>
     </Grid>
 </Page>

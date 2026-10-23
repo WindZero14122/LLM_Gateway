@@ -10,4 +10,4 @@ This standalone executable compiles the production `SkillsPage.xaml` and code be
 
 The host creates a unique fixture below its ignored `bin` folder and overrides `USERPROFILE` and `CODEX_HOME` only in its own process. It never opens the user's Gateway database. JSON reports are written under `artifacts`; a failure or a 45-second timeout fails the script.
 
-For manual interaction with the same fixtures, launch the built `LLMGateway.SkillsSmoke.exe` with `--interactive`. Close that window before rebuilding the test host. The production app's installed entry point must still be accepted separately.
+For manual interaction with the same fixtures, launch the built `LLMGateway.SkillsSmoke.exe` directly (without `--report`); it opens the production page in a 1120 × 760 window and keeps the isolated fixture alive. Close that window before rebuilding the test host. The production app's installed entry point must still be accepted separately.

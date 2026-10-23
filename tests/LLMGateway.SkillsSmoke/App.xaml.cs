@@ -27,14 +27,17 @@ public partial class App : Application
         _report = reportIndex >= 0 && reportIndex + 1 < arguments.Length
             ? Path.GetFullPath(arguments[reportIndex + 1])
             : Path.Combine(AppContext.BaseDirectory, "last-result.json");
+        var interactive = arguments.Contains("--interactive", StringComparer.Ordinal) || reportIndex < 0;
         try
         {
             CreateFixture();
             var frame = new Frame();
             _window = new Window { Title = "LLM Gateway skills UI acceptance (isolated profile)", Content = frame };
-            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1500, 960));
+            _window.AppWindow.Resize(interactive
+                ? new Windows.Graphics.SizeInt32(1120, 760)
+                : new Windows.Graphics.SizeInt32(1500, 960));
             _window.Activate();
-            if (arguments.Contains("--interactive", StringComparer.Ordinal))
+            if (interactive)
             {
                 frame.Navigate(typeof(SkillsPage));
                 return;
@@ -42,10 +45,12 @@ public partial class App : Application
 
             for (var round = 0; round < 3; round++)
             {
+                ResetAlphaManifest();
                 frame.Navigate(typeof(SkillsPage));
                 var page = (SkillsPage)frame.Content;
                 var list = Control<ListView>(page, "SkillsList");
                 await UntilAsync(() => list.Items.Count == 3, "技能列表加载");
+                Check(Control<TextBlock>(page, "SkillCountText").Text == "3", "标题数量徽章");
                 var search = Control<TextBox>(page, "SearchBox");
                 var filter = Control<ComboBox>(page, "FilterCombo");
                 search.Text = "Alpha";
@@ -63,8 +68,17 @@ public partial class App : Application
                 Check(list.Items.Count == 3, "刷新列表");
                 var alpha = list.Items.Cast<SkillListItem>().Single(item => item.Name == "alpha");
                 list.SelectedItem = alpha;
-                await UntilAsync(() => Control<ListView>(page, "ResourcesList").Items.Count == 4, "资源列表");
-                var resources = Control<ListView>(page, "ResourcesList");
+                var resources = Control<ComboBox>(page, "ResourceSelector");
+                await UntilAsync(() => resources.Items.Count == 4, "详情顶部文件选择器");
+                Check(Control<Border>(page, "DetailsCard").Visibility == Visibility.Visible, "详情卡片显示");
+                Check(Control<TextBlock>(page, "SkillTitleText").Text == "alpha" &&
+                    Control<TextBlock>(page, "SkillDescriptionText").Text == "Alpha test skill." &&
+                    Control<TextBlock>(page, "SkillVersionText").Text == "v1.2.3",
+                    $"Front matter 标题、说明与版本徽章 (title={Control<TextBlock>(page, "SkillTitleText").Text}, description={Control<TextBlock>(page, "SkillDescriptionText").Text}, version={Control<TextBlock>(page, "SkillVersionText").Text})");
+                var presentation = SkillMarkdownPresentation.Parse("alpha", File.ReadAllText(Path.Combine(_root, "profile", ".agents", "skills", "alpha", "SKILL.md")));
+                Check(!presentation.Body.Contains("name: alpha", StringComparison.Ordinal) &&
+                    !presentation.Body.Contains("version: 1.2.3", StringComparison.Ordinal) &&
+                    presentation.Body.Contains("# Alpha fixture", StringComparison.Ordinal), "预览正文剥离 YAML front matter");
                 resources.SelectedItem = resources.Items.Cast<SkillFileEntry>().Single(item => item.Name == "guide.txt");
                 await UntilAsync(() => Control<TextBox>(page, "PreviewTextBox").Text == "Fixture resource", "文本预览");
                 resources.SelectedItem = resources.Items.Cast<SkillFileEntry>().Single(item => item.Name == "sample.pdf");
@@ -75,7 +89,7 @@ public partial class App : Application
                 Control<TextBox>(page, "EditorTextBox").Text = "---\nname: alpha\ndescription: Alpha saved fixture.\n---\n# Saved through real page\n";
                 Check(await page.SaveCurrentManifestAsync(), "页面保存");
                 Check(list.SelectedItem is SkillListItem { Name: "alpha" } &&
-                    Control<Grid>(page, "DetailsPanel").Visibility == Visibility.Visible, "保存保留选择与详情");
+                    Control<Border>(page, "DetailsCard").Visibility == Visibility.Visible, "保存保留选择与详情");
                 var beta = list.Items.Cast<SkillListItem>().Single(item => item.Name == "beta");
                 list.SelectedItem = beta;
                 await UntilAsync(() => Control<TextBlock>(page, "SkillTitleText").Text == "beta", "切换待启用技能");
@@ -102,7 +116,7 @@ public partial class App : Application
         var skills = Path.Combine(profile, ".agents", "skills");
         Directory.CreateDirectory(codexHome);
         foreach (var name in new[] { "alpha", "beta", "broken" }) Directory.CreateDirectory(Path.Combine(skills, name));
-        File.WriteAllText(Path.Combine(skills, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: Alpha test skill.\n---\n# Alpha fixture\n");
+        File.WriteAllText(Path.Combine(skills, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: Alpha test skill.\nversion: 1.2.3\n---\n# Alpha fixture\n");
         File.WriteAllText(Path.Combine(skills, "alpha", "guide.txt"), "Fixture resource");
         File.WriteAllText(Path.Combine(skills, "alpha", "script.ps1"), "Write-Output 'fixture'");
         File.WriteAllText(Path.Combine(skills, "alpha", "sample.pdf"), "PDF fixture placeholder");
@@ -112,6 +126,10 @@ public partial class App : Application
         Environment.SetEnvironmentVariable("USERPROFILE", profile);
         Environment.SetEnvironmentVariable("CODEX_HOME", codexHome);
     }
+
+    private void ResetAlphaManifest() => File.WriteAllText(
+        Path.Combine(_root, "profile", ".agents", "skills", "alpha", "SKILL.md"),
+        "---\nname: alpha\ndescription: Alpha test skill.\nversion: 1.2.3\n---\n# Alpha fixture\n");
 
     private static T Control<T>(FrameworkElement page, string name) where T : class =>
         page.FindName(name) as T ?? throw new InvalidOperationException($"Missing control: {name}");
