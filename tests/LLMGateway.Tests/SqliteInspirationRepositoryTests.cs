@@ -89,6 +89,84 @@ public sealed class SqliteInspirationRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Priority_stage_saves_partial_body_conditionally_and_persists_decision_metadata()
+    {
+        var repository = new SqliteInspirationRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));
+        await repository.InitializeAsync();
+        var created = await repository.CreateAsync(InspirationWorkspace.Local, "标题", "原始内容", InspirationPriority.P3);
+        const string metadata = "{\"engine\":\"openai_decisions\",\"confidence\":0.42}";
+
+        var partial = await repository.SetReviewForUnmodifiedItemAsync(
+            InspirationWorkspace.Local,
+            created.Id,
+            created.UpdatedAtUtc,
+            new InspirationReview(InspirationReviewState.PriorityReviewing, "已生成正文", null,
+                "review-model", null, null));
+
+        Assert.NotNull(partial);
+        Assert.Equal(InspirationReviewState.PriorityReviewing, partial.Review.State);
+        Assert.Equal("已生成正文", partial.Review.Text);
+        Assert.Equal(InspirationPriority.P3, partial.Priority);
+
+        var completed = await repository.CompleteReviewAsync(
+            InspirationWorkspace.Local,
+            created.Id,
+            created.UpdatedAtUtc,
+            new InspirationReview(InspirationReviewState.PriorityNeedsConfirmation, "已生成正文",
+                InspirationPriority.P2, "review-model", DateTime.UtcNow, null, metadata),
+            priority: null);
+
+        Assert.NotNull(completed);
+        Assert.Equal(InspirationPriority.P3, completed.Priority);
+        Assert.Equal(InspirationPriority.P2, completed.Review.SuggestedPriority);
+        Assert.Equal(InspirationReviewState.PriorityNeedsConfirmation, completed.Review.State);
+        Assert.Equal(metadata, completed.Review.PriorityDecisionMetadataJson);
+    }
+
+    [Fact]
+    public async Task Conditional_partial_review_write_rejects_an_item_changed_after_body_request_started()
+    {
+        var repository = new SqliteInspirationRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));
+        await repository.InitializeAsync();
+        var created = await repository.CreateAsync(InspirationWorkspace.Local, "标题", "原始内容", InspirationPriority.P1);
+        await repository.UpdateAsync(InspirationWorkspace.Local, created.Id, created.Title, "新正文", InspirationPriority.P0, false);
+
+        var partial = await repository.SetReviewForUnmodifiedItemAsync(
+            InspirationWorkspace.Local,
+            created.Id,
+            created.UpdatedAtUtc,
+            new InspirationReview(InspirationReviewState.PriorityReviewing, "旧正文评审", null,
+                "review-model", null, null));
+
+        Assert.Null(partial);
+        var latest = await repository.GetAsync(InspirationWorkspace.Local, created.Id);
+        Assert.Equal("新正文", latest!.Body);
+        Assert.Equal(InspirationReviewState.None, latest.Review.State);
+        Assert.Equal(string.Empty, latest.Review.Text);
+    }
+
+    [Fact]
+    public async Task Adding_or_removing_an_attachment_invalidates_an_inflight_review_snapshot()
+    {
+        var repository = new SqliteInspirationRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));
+        await repository.InitializeAsync();
+        var created = await repository.CreateAsync(InspirationWorkspace.Local, "标题", "含图片的想法");
+        var attachment = await repository.AddAttachmentAsync(
+            InspirationWorkspace.Local, created.Id, "idea.png", $"inspirations/{created.Id}/idea.png", "image/png", 4);
+
+        Assert.NotNull(attachment);
+        var afterAdd = await repository.GetAsync(InspirationWorkspace.Local, created.Id);
+        Assert.True(afterAdd!.UpdatedAtUtc > created.UpdatedAtUtc);
+        Assert.Null(await repository.SetReviewForUnmodifiedItemAsync(
+            InspirationWorkspace.Local, created.Id, created.UpdatedAtUtc,
+            new InspirationReview(InspirationReviewState.PriorityReviewing, "旧正文", null, "model", null, null)));
+
+        Assert.True(await repository.RemoveAttachmentAsync(InspirationWorkspace.Local, created.Id, attachment.Id));
+        var afterRemove = await repository.GetAsync(InspirationWorkspace.Local, created.Id);
+        Assert.True(afterRemove!.UpdatedAtUtc > afterAdd.UpdatedAtUtc);
+    }
+
+    [Fact]
     public async Task Completing_review_rejects_a_stale_result_without_overwriting_a_user_priority_change()
     {
         var repository = new SqliteInspirationRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));
@@ -110,6 +188,33 @@ public sealed class SqliteInspirationRepositoryTests : IDisposable
         Assert.Equal(edited!.UpdatedAtUtc, latest.UpdatedAtUtc);
         Assert.Equal(InspirationReviewState.None, latest.Review.State);
         Assert.Equal(string.Empty, latest.Review.Text);
+    }
+
+    [Fact]
+    public async Task Applying_a_suggested_priority_uses_compare_and_set_without_rewriting_item_content()
+    {
+        var repository = new SqliteInspirationRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));
+        await repository.InitializeAsync();
+        var created = await repository.CreateAsync(InspirationWorkspace.Local, "标题", "旧正文", InspirationPriority.P1);
+        var withReview = await repository.SetReviewAsync(InspirationWorkspace.Local, created.Id,
+            new InspirationReview(InspirationReviewState.PrioritySuggestionReady, "评审正文", InspirationPriority.P2,
+                "decision-model", DateTime.UtcNow, null));
+        var changed = await repository.UpdateAsync(InspirationWorkspace.Local, created.Id,
+            "新标题", "新正文", InspirationPriority.P0, isReviewing: false);
+
+        var staleApply = await repository.SetPriorityForUnmodifiedItemAsync(
+            InspirationWorkspace.Local, created.Id, withReview!.UpdatedAtUtc, InspirationPriority.P2);
+        var applied = await repository.SetPriorityForUnmodifiedItemAsync(
+            InspirationWorkspace.Local, created.Id, changed!.UpdatedAtUtc, InspirationPriority.P3);
+
+        Assert.Null(staleApply);
+        Assert.NotNull(applied);
+        Assert.Equal("新标题", applied.Title);
+        Assert.Equal("新正文", applied.Body);
+        Assert.Equal(InspirationPriority.P3, applied.Priority);
+        Assert.True(applied.UpdatedAtUtc > changed.UpdatedAtUtc);
+        Assert.Equal(InspirationReviewState.PrioritySuggestionReady, applied.Review.State);
+        Assert.Equal(InspirationPriority.P2, applied.Review.SuggestedPriority);
     }
 
     [Fact]

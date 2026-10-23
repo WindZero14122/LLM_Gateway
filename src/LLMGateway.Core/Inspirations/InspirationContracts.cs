@@ -52,7 +52,11 @@ public enum InspirationReviewState
     Queued = 1,
     Reviewing = 2,
     Reviewed = 3,
-    Failed = 4
+    Failed = 4,
+    PriorityReviewing = 5,
+    PriorityFailed = 6,
+    PriorityNeedsConfirmation = 7,
+    PrioritySuggestionReady = 8
 }
 
 public sealed record InspirationAttachment(
@@ -69,7 +73,8 @@ public sealed record InspirationReview(
     InspirationPriority? SuggestedPriority,
     string? ModelId,
     DateTime? ReviewedAtUtc,
-    string? LastError);
+    string? LastError,
+    string? PriorityDecisionMetadataJson = null);
 
 public sealed record InspirationItem(
     string Id,
@@ -96,12 +101,19 @@ public sealed record InspirationItem(
         InspirationReviewState.Reviewing => "正在评审",
         InspirationReviewState.Reviewed => "已完成评审",
         InspirationReviewState.Failed => "评审失败，可重试",
+        InspirationReviewState.PriorityReviewing => "正在评审优先级",
+        InspirationReviewState.PriorityFailed => "正文已完成，优先级评审失败，可重试",
+        InspirationReviewState.PriorityNeedsConfirmation => "正文已完成，优先级建议待确认",
+        InspirationReviewState.PrioritySuggestionReady => "已完成正文和优先级建议",
         _ => "评审状态未知"
     };
     public string ReviewResultText => Review.State switch
     {
         InspirationReviewState.Reviewed => Review.Text ?? string.Empty,
         InspirationReviewState.Failed => Review.LastError ?? string.Empty,
+        InspirationReviewState.PriorityFailed => Review.Text ?? string.Empty,
+        InspirationReviewState.PriorityNeedsConfirmation => Review.Text ?? string.Empty,
+        InspirationReviewState.PrioritySuggestionReady => Review.Text ?? string.Empty,
         _ => string.Empty
     };
 
@@ -153,9 +165,23 @@ public interface IInspirationRepository
         bool isReviewing,
         CancellationToken cancellationToken = default);
 
+    Task<InspirationItem?> SetPriorityForUnmodifiedItemAsync(
+        string workspaceId,
+        string id,
+        DateTime expectedUpdatedAtUtc,
+        InspirationPriority priority,
+        CancellationToken cancellationToken = default);
+
     Task<InspirationItem?> SetReviewAsync(
         string workspaceId,
         string id,
+        InspirationReview review,
+        CancellationToken cancellationToken = default);
+
+    Task<InspirationItem?> SetReviewForUnmodifiedItemAsync(
+        string workspaceId,
+        string id,
+        DateTime expectedUpdatedAtUtc,
         InspirationReview review,
         CancellationToken cancellationToken = default);
 

@@ -141,7 +141,8 @@ public sealed class SqliteInspirationProjectRepository : IInspirationProjectRepo
             await db.InspirationReviews
                 .Where(review => itemIds.Contains(review.ItemId) &&
                                  (review.State == InspirationReviewState.Queued ||
-                                  review.State == InspirationReviewState.Reviewing))
+                                  review.State == InspirationReviewState.Reviewing ||
+                                  review.State == InspirationReviewState.PriorityReviewing))
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(review => review.State, InspirationReviewState.None)
                     .SetProperty(review => review.LastError, (string?)null),

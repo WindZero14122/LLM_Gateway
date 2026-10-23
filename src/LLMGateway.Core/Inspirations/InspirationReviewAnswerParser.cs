@@ -11,6 +11,11 @@ public readonly record struct InspirationReviewValidation(
     InspirationReviewAnswer Answer,
     string? Error);
 
+public readonly record struct InspirationPriorityValidation(
+    bool IsValid,
+    InspirationPriority? Priority,
+    string? Error);
+
 public static class InspirationReviewAnswerParser
 {
     private static readonly Regex HtmlTag = new(
@@ -25,6 +30,33 @@ public static class InspirationReviewAnswerParser
     private static readonly Regex MarkdownHeading = new(
         @"(?m)^##\s+(可行性|实施注意|优化提示词)\s*$",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    public static InspirationPriorityValidation ParsePriorityStrict(string answer)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        if (string.IsNullOrWhiteSpace(answer))
+            return new(false, null, "优先级结果为空。");
+
+        try
+        {
+            using var document = JsonDocument.Parse(answer);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 1 ||
+                !root.TryGetProperty("priority", out var value) || value.ValueKind != JsonValueKind.String)
+                return new(false, null, "优先级结果必须是仅包含 priority 字段的 JSON 对象。");
+
+            var text = value.GetString();
+            if (text is not ("P0" or "P1" or "P2" or "P3") ||
+                !Enum.TryParse<InspirationPriority>(text, ignoreCase: false, out var priority))
+                return new(false, null, "priority 必须是 P0、P1、P2 或 P3。");
+
+            return new(true, priority, null);
+        }
+        catch (JsonException)
+        {
+            return new(false, null, "优先级结果不是可解析的 JSON 对象。");
+        }
+    }
 
     public static InspirationReviewAnswer Parse(string answer)
     {

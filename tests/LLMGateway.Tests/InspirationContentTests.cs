@@ -123,6 +123,36 @@ public sealed class InspirationContentTests
         Assert.True(parsed.IsValid, parsed.Error);
     }
 
+    [Theory]
+    [InlineData("{\"priority\":\"P0\"}", InspirationPriority.P0)]
+    [InlineData("{\"priority\":\"P1\"}", InspirationPriority.P1)]
+    [InlineData("{\"priority\":\"P2\"}", InspirationPriority.P2)]
+    [InlineData("{\"priority\":\"P3\"}", InspirationPriority.P3)]
+    public void Strict_priority_parser_accepts_only_the_four_priority_values(string answer, InspirationPriority expected)
+    {
+        var parsed = InspirationReviewAnswerParser.ParsePriorityStrict(answer);
+
+        Assert.True(parsed.IsValid, parsed.Error);
+        Assert.Equal(expected, parsed.Priority);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("P1")]
+    [InlineData("```json\n{\"priority\":\"P1\"}\n```")]
+    [InlineData("{\"priority\":\"p1\"}")]
+    [InlineData("{\"priority\":\"P4\"}")]
+    [InlineData("{\"priority\":\"P1\",\"review\":\"extra field\"}")]
+    [InlineData("{\"suggested_priority\":\"P1\"}")]
+    public void Strict_priority_parser_rejects_noncanonical_or_extra_output(string answer)
+    {
+        var parsed = InspirationReviewAnswerParser.ParsePriorityStrict(answer);
+
+        Assert.False(parsed.IsValid);
+        Assert.Null(parsed.Priority);
+        Assert.NotNull(parsed.Error);
+    }
+
     [Fact]
     public void Clipboard_html_keeps_text_and_all_images_in_one_rich_text_payload()
     {

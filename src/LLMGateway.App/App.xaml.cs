@@ -54,6 +54,27 @@ public partial class App : Application
             .ExecuteAsync(rawJson, requestId, cancellationToken);
     }
 
+    public Task<LLMGateway.Core.Inspirations.InspirationPriorityDecisionSettings> GetInspirationPriorityDecisionSettingsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var services = _gateway?.Services
+            ?? throw new InvalidOperationException("The embedded gateway is not running.");
+        return services.GetRequiredService<LLMGateway.Server.IInspirationPriorityDecisionService>()
+            .GetSettingsAsync(cancellationToken);
+    }
+
+    public Task<LLMGateway.Core.Inspirations.InspirationPriorityDecisionResult> ExecuteInspirationPriorityDecisionAsync(
+        LLMGateway.Core.Inspirations.InspirationPriorityDecisionSettings settings,
+        LLMGateway.Core.Inspirations.InspirationPriorityDecisionInput input,
+        string requestId,
+        CancellationToken cancellationToken = default)
+    {
+        var services = _gateway?.Services
+            ?? throw new InvalidOperationException("The embedded gateway is not running.");
+        return services.GetRequiredService<LLMGateway.Server.IInspirationPriorityDecisionService>()
+            .ExecuteAsync(settings, input, requestId, cancellationToken);
+    }
+
     /// <summary>设置或更新内嵌网关监听端口。端口变更会在下次启动时生效。</summary>
     public void SetGatewayPort(int port)
     {

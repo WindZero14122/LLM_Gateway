@@ -2,6 +2,19 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.58.0（灵感评审双阶段与决策模型接入）
+
+- 灵感评审改为两次独立请求：第一次只生成正文，不要求 JSON、固定标题或正文格式校验；第二次只评审 P0-P3 优先级，网关内部模型路径仅严格接受 `{"priority":"P0"}` 这类单字段 JSON。
+- 优先级引擎可选网关内部模型、OpenAI Decisions 或 TypeSafe System One / Jev。两种原生路径均使用有限选项 Choice 分类，不从连续分数四舍五入；记录模型、置信度、概率分布和 usage，置信度不视作正确率。
+- 原生决策默认只保存建议；开启自动应用后，仍低于可配置置信度下限的建议要求人工确认。正文在第二阶段失败时保留并显示；正文或附件在评审中改变时，旧结果由更新时间条件写入拒绝。
+- 正文保存后立即刷新编辑器；决策设置在正文请求前固定快照。原生 API 的 30 秒截止时间覆盖响应头和完整响应体，非法答案仍记录服务报告的 token 用量；建议应用只对未变更条目执行优先级条件更新，不重写正文。
+- 新增优先级决策设置页，API Key 使用当前 Windows 用户 DPAPI 保护；OpenAI Decisions 使用官方固定 HTTPS 地址。TypeSafe System One 的附图能力仍处于实验阶段，选择该引擎评审带图灵感时会明确失败并保留正文。
+- 损坏的优先级设置可显式恢复：只有重新输入或明确清除两种 API Key 后才允许覆盖，避免静默丢失未知的旧密钥。
+- 新增 `inspiration_reviews.PriorityDecisionMetadataJson` nullable SQLite 列；无灵感正文、附件、现有优先级或评审正文迁移。
+- 验证：全量 Release 单元测试 1568/1568；Release 全解决方案构建 0 错误；`eng/Validate-Project.ps1` 版本门禁通过（0.58.0 / 0.58.0.0）。仅有既存 WMC1506 与测试 CS8602 警告；RID 恢复时 NuGet 漏洞索引不可达另有 NU1900 提示。
+- x64 / ARM64 自包含发布均通过运行时、XBF/PRI、资源、版本与 PE 架构门禁。安装器仅构建、未安装或运行：`artifacts/LLMGateway-Setup-0.58.0-x64.exe`（82,461,382 字节，SHA-256 `4F63E948455374E7185645439E54FA7DAB84A6CFDE280D842D4DBF0A6346BD9C`）与 `artifacts/LLMGateway-Setup-0.58.0-arm64.exe`（77,599,889 字节，SHA-256 `CD6D058F8F741130A72BDFB146EEA6DC7AD45BD1A3E5D228CC59CFF174C54734`）；FileVersion 均为 0.58.0.0。
+- 测试使用模拟 API 响应，未调用真实 OpenAI / TypeSafe API；未进行真实安装版 UI 验收。
+
 ## 0.57.2（技能页布局与预览重构）
 
 - 技能管理页改为左右两张卡片，文件选择移到详情顶部下拉框，Markdown 预览获得完整主栏宽度与内边距；预览会解析并隐藏合法 YAML front matter，将名称、说明和版本显示在详情标题区。

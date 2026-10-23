@@ -194,6 +194,20 @@ public static class GatewayHost
                 AllowAutoRedirect = false,
                 UseProxy = false
             });
+        builder.Services.AddHttpClient("InspirationPriorityDecisionClient", static client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                AutomaticDecompression = System.Net.DecompressionMethods.All
+            });
+        builder.Services.AddSingleton<LLMGateway.Server.IInspirationPriorityDecisionService>(services =>
+            new LLMGateway.Server.InspirationPriorityDecisionService(
+                services.GetRequiredService<IHttpClientFactory>().CreateClient("InspirationPriorityDecisionClient"),
+                services.GetRequiredService<IStoredGatewayConfigurationRepository>(),
+                services.GetRequiredService<IReversibleSecretProtector>(),
+                services.GetRequiredService<IUsageLedger>(),
+                TimeSpan.FromSeconds(30)));
         builder.Services.AddSingleton<SearchQuotaManager>();
         builder.Services.AddSingleton<SearchExecutionService>(services => new SearchExecutionService(
             services.GetRequiredService<SearchQuotaManager>(),

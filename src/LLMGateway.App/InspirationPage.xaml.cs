@@ -1089,14 +1089,45 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private void RefreshEditorReview(InspirationItem item)
     {
         UpdateEditorReviewButtonState();
-        EditReviewPriorityText.Text = item.Review.SuggestedPriority is { } priority
-            ? $"评审模型建议：{priority}"
+        var priorityLabel = item.Review.SuggestedPriority is { } priority
+            ? $"优先级建议：{priority}"
             : string.Empty;
-        if (item.Review.State is InspirationReviewState.Reviewed &&
+        if (!string.IsNullOrWhiteSpace(item.Review.PriorityDecisionMetadataJson))
+        {
+            try
+            {
+                var metadata = JsonSerializer.Deserialize<InspirationPriorityDecisionMetadata>(
+                    item.Review.PriorityDecisionMetadataJson);
+                if (metadata?.Confidence is { } confidence)
+                    priorityLabel += $"（置信度 {confidence:P0}）";
+            }
+            catch (JsonException)
+            {
+                // Older or invalid metadata must not hide the suggested priority.
+            }
+        }
+        EditReviewPriorityText.Text = priorityLabel;
+        EditApplySuggestedPriorityButton.Visibility = item.Review.State is
+            InspirationReviewState.PriorityNeedsConfirmation or InspirationReviewState.PrioritySuggestionReady
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        if ((item.Review.State is InspirationReviewState.Reviewed or
+                InspirationReviewState.PriorityReviewing or
+                InspirationReviewState.PriorityFailed or
+                InspirationReviewState.PriorityNeedsConfirmation or
+                InspirationReviewState.PrioritySuggestionReady) &&
             !string.IsNullOrWhiteSpace(item.Review.Text))
         {
             EditReviewResultText.IsMarkdownEnabled = true;
-            EditReviewResultText.Markdown = item.Review.Text;
+            var body = item.Review.Text!;
+            if (item.Review.State == InspirationReviewState.PriorityFailed)
+                body += $"\n\n---\n\n> 优先级评审失败：{item.Review.LastError ?? "未知错误"}。评审正文已保留；重新评审会再次获取优先级。";
+            else if (item.Review.State == InspirationReviewState.PriorityNeedsConfirmation)
+                body += "\n\n---\n\n> 优先级模型置信度低于设定阈值。请结合灵感内容确认上方建议；当前条目优先级未自动更改。";
+            else if (item.Review.State == InspirationReviewState.PrioritySuggestionReady)
+                body += "\n\n---\n\n> 当前设置仅保存优先级建议，没有自动更改条目优先级。";
+            EditReviewResultText.Markdown = body;
             EditReviewResultText.Opacity = 1;
         }
         else if (item.Review.State is InspirationReviewState.Failed)
@@ -1331,6 +1362,44 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         await ReviewItemAsync(_editingItem.WorkspaceId, _editingItem.Id, autoTriggered: false);
     }
 
+    private async void EditApplySuggestedPriorityButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_repository is null || _editingItem is null || _editingId is null ||
+            _editingItem.Review.SuggestedPriority is not { } suggestedPriority)
+            return;
+        var originalContent = _editingOriginalContent ?? InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
+        if (!InspirationContent.IsEquivalent(EditContentBox.Text, originalContent))
+        {
+            EditStatusText.Text = "请先保存或放弃尚未保存的正文修改，再采用优先级建议。";
+            return;
+        }
+
+        try
+        {
+            var updated = await _repository.SetPriorityForUnmodifiedItemAsync(
+                _editingItem.WorkspaceId,
+                _editingItem.Id,
+                _editingItem.UpdatedAtUtc,
+                suggestedPriority);
+            if (updated is null)
+            {
+                await LoadItemsAsync();
+                EditStatusText.Text = "灵感已在其他位置更新；旧建议未应用，请确认当前内容后重新评审。";
+                return;
+            }
+
+            _editingItem = updated;
+            _editingPriority = suggestedPriority;
+            RefreshEditorReview(updated);
+            await LoadItemsAsync();
+            EditStatusText.Text = $"已将条目优先级设置为 {suggestedPriority}。";
+        }
+        catch (Exception exception)
+        {
+            EditStatusText.Text = "采用优先级建议失败：" + exception.Message;
+        }
+    }
+
     private void ResumeRequestedAutoReviewQueue(IReadOnlyCollection<InspirationItem> items)
     {
         if (!FooterAutoReviewSwitch.IsOn || _showArchived || !_reviewReady ||
@@ -1350,6 +1419,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         UpdateEditorReviewButtonState();
         await _reviewConcurrency.WaitAsync();
         InspirationItem? original = null;
+        string? completedBody = null;
+        string? reviewModelId = null;
         var keepAutoReviewRequest = false;
         try
         {
@@ -1366,10 +1437,24 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     ShowStatus("灵感已保存，等待网关启动并选择可用评审模型。", InfoBarSeverity.Warning);
                 return;
             }
+            reviewModelId = modelId;
 
-            await repository.SetReviewAsync(workspaceId, id,
+            InspirationPriorityDecisionSettings? prioritySettingsSnapshot = null;
+            Exception? prioritySettingsError = null;
+            try
+            {
+                prioritySettingsSnapshot = await app.GetInspirationPriorityDecisionSettingsAsync();
+            }
+            catch (Exception exception)
+            {
+                // Still generate and persist the review body before reporting a priority-settings failure.
+                prioritySettingsError = exception;
+            }
+
+            var started = await repository.SetReviewForUnmodifiedItemAsync(workspaceId, id, original.UpdatedAtUtc,
                 new InspirationReview(InspirationReviewState.Reviewing, original.Review.Text,
                     original.Review.SuggestedPriority, modelId, original.Review.ReviewedAtUtc, null));
+            if (started is null) return;
             await LoadItemsAsync();
 
             ProjectInspirationContextResult? projectContext = null;
@@ -1460,7 +1545,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     attachment.MediaType, bytes, attachmentIndex + 1));
             }
 
-            var requestBody = InspirationReviewRequestBuilder.BuildJson(
+            var requestBody = InspirationReviewRequestBuilder.BuildReviewJson(
                 modelId, reviewPrompt.SystemPrompt, reviewPrompt.UserPrompt, reviewImages);
             var execution = await app.ExecuteInternalModelAsync(requestBody, $"inspiration-review-{id}-{Guid.NewGuid():N}");
             var responseBody = execution.Body;
@@ -1472,37 +1557,69 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 throw new HttpRequestException($"{visionHint}网关返回 HTTP {execution.StatusCode}: {Truncate(responseBody, 700)}");
             }
 
-            var answer = ReadChatAnswer(responseBody);
-            var validation = InspirationReviewAnswerParser.ParseStrict(answer);
-            if (!validation.IsValid)
-                throw new InvalidDataException("评审输出格式不符合要求：" + validation.Error);
-            var reviewAnswer = validation.Answer;
-            var reviewText = reviewAnswer.Text;
-            var suggestedPriority = reviewAnswer.Priority;
+            var reviewText = ReadChatAnswer(responseBody).Trim();
             if (string.IsNullOrWhiteSpace(reviewText))
                 throw new InvalidDataException("评审模型返回了空内容。");
+            if (reviewText.Length > SqliteInspirationRepository.MaximumReviewLength)
+                throw new InvalidDataException($"评审正文超过 {SqliteInspirationRepository.MaximumReviewLength} 个字符的存储上限。");
 
-            var latest = await repository.GetAsync(workspaceId, id);
-            if (latest is null || latest.ArchivedAtUtc is not null) return;
-            if (latest.UpdatedAtUtc != original.UpdatedAtUtc)
+            var partial = await repository.SetReviewForUnmodifiedItemAsync(workspaceId, id, original.UpdatedAtUtc,
+                new InspirationReview(InspirationReviewState.PriorityReviewing, reviewText,
+                    original.Review.SuggestedPriority, modelId, null, null));
+            if (partial is null)
             {
                 keepAutoReviewRequest = autoTriggered && FooterAutoReviewSwitch.IsOn &&
                                        _autoReviewRequestedIds.ContainsKey(id);
                 if (keepAutoReviewRequest)
                     _deferredAutoReviewIds.TryAdd(id, 0);
-                var nextState = keepAutoReviewRequest ? InspirationReviewState.Queued : InspirationReviewState.None;
-                await repository.SetReviewAsync(workspaceId, id,
-                    new InspirationReview(nextState, latest.Review.Text, latest.Review.SuggestedPriority,
-                        latest.Review.ModelId, latest.Review.ReviewedAtUtc, null));
+                await ResetStaleReviewForCurrentItemAsync(repository, workspaceId, id, keepAutoReviewRequest);
                 ShowStatus("评审期间灵感已被修改；旧评审结果已丢弃，将按当前内容重新评审。", InfoBarSeverity.Informational);
                 return;
             }
+            completedBody = reviewText;
+            await LoadItemsAsync();
+            if (prioritySettingsError is not null)
+                throw new InvalidOperationException("无法读取优先级决策设置。评审正文已保留。", prioritySettingsError);
+            var prioritySettings = prioritySettingsSnapshot!;
+
+            InspirationPriorityDecisionResult decision;
+            if (prioritySettings.Engine == InspirationPriorityDecisionEngine.InternalModel)
+            {
+                var priorityPrompt = InspirationReviewPromptBuilder.BuildPriority(
+                    original.Title, original.Body, projectContext?.ContextText);
+                var priorityRequestBody = InspirationReviewRequestBuilder.BuildPriorityJson(
+                    modelId, priorityPrompt.SystemPrompt, priorityPrompt.UserPrompt, reviewImages);
+                var priorityExecution = await app.ExecuteInternalModelAsync(
+                    priorityRequestBody, $"inspiration-priority-{id}-{Guid.NewGuid():N}");
+                if (!priorityExecution.IsSuccessStatusCode)
+                    throw new HttpRequestException($"优先级评审返回 HTTP {priorityExecution.StatusCode}: {Truncate(priorityExecution.Body, 700)}");
+
+                var priorityValidation = InspirationReviewAnswerParser.ParsePriorityStrict(ReadChatAnswer(priorityExecution.Body));
+                if (!priorityValidation.IsValid || priorityValidation.Priority is not { } internalPriority)
+                    throw new InvalidDataException("优先级评审输出格式不符合要求：" + priorityValidation.Error);
+                decision = new InspirationPriorityDecisionResult(
+                    internalPriority, "internal_model", modelId, null, null, null, null);
+            }
+            else
+            {
+                decision = await app.ExecuteInspirationPriorityDecisionAsync(
+                    prioritySettings,
+                    new InspirationPriorityDecisionInput(original.Title, original.Body,
+                        projectContext?.ContextText, reviewImages),
+                    $"inspiration-priority-{id}-{Guid.NewGuid():N}");
+            }
+
+            var application = InspirationPriorityDecisionPolicy.Evaluate(decision, prioritySettings);
+            var decisionMetadata = JsonSerializer.Serialize(new InspirationPriorityDecisionMetadata(
+                decision.Engine, decision.Model, decision.Confidence, decision.Probabilities,
+                decision.InputTokens, decision.OutputTokens, application.AutoApplied,
+                decision.Confidence is null ? null : prioritySettings.MinimumConfidence));
 
             var completed = await repository.CompleteReviewAsync(workspaceId, id,
                 original.UpdatedAtUtc,
-                new InspirationReview(InspirationReviewState.Reviewed, reviewText, suggestedPriority,
-                    modelId, DateTime.UtcNow, null),
-                suggestedPriority);
+                new InspirationReview(application.ReviewState, reviewText, decision.Priority,
+                    modelId, DateTime.UtcNow, null, decisionMetadata),
+                application.PriorityToApply);
             if (completed is null)
             {
                 var changed = await repository.GetAsync(workspaceId, id);
@@ -1512,14 +1629,16 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                                            _autoReviewRequestedIds.ContainsKey(id);
                     if (keepAutoReviewRequest)
                         _deferredAutoReviewIds.TryAdd(id, 0);
-                    var nextState = keepAutoReviewRequest ? InspirationReviewState.Queued : InspirationReviewState.None;
-                    await repository.SetReviewAsync(workspaceId, id,
-                        new InspirationReview(nextState, changed.Review.Text, changed.Review.SuggestedPriority,
-                            changed.Review.ModelId, changed.Review.ReviewedAtUtc, null));
+                    await ResetStaleReviewForCurrentItemAsync(repository, workspaceId, id, keepAutoReviewRequest);
                     ShowStatus("评审期间灵感已被修改；旧评审结果已丢弃，将按当前内容重新评审。", InfoBarSeverity.Informational);
                 }
                 return;
             }
+
+            if (application.ReviewState == InspirationReviewState.PriorityNeedsConfirmation)
+                ShowStatus($"正文评审已完成；建议优先级 {decision.Priority} 的置信度低于设置阈值，请人工确认。", InfoBarSeverity.Warning);
+            else if (application.ReviewState == InspirationReviewState.PrioritySuggestionReady)
+                ShowStatus($"正文评审已完成；建议优先级为 {decision.Priority}，当前设置仅保存建议。", InfoBarSeverity.Informational);
 
             if (_editingId == id && _currentWorkspaceId == workspaceId)
                 EditStatusText.Text = string.Empty;
@@ -1529,7 +1648,19 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             if (original is not null)
             {
                 var safeError = Truncate(exception.Message, 1000);
-                await SaveReviewStateAsync(workspaceId, original, InspirationReviewState.Failed, safeError);
+                var failureState = completedBody is null
+                    ? InspirationReviewState.Failed
+                    : InspirationReviewState.PriorityFailed;
+                var failedReview = new InspirationReview(
+                    failureState,
+                    completedBody ?? original.Review.Text,
+                    original.Review.SuggestedPriority,
+                    reviewModelId ?? original.Review.ModelId,
+                    completedBody is null ? original.Review.ReviewedAtUtc : DateTime.UtcNow,
+                    safeError,
+                    completedBody is null ? original.Review.PriorityDecisionMetadataJson : null);
+                await repository.SetReviewForUnmodifiedItemAsync(
+                    workspaceId, original.Id, original.UpdatedAtUtc, failedReview);
             }
             ShowStatus("AI 评审失败；原始灵感仍已保存。" + Environment.NewLine + exception.Message, InfoBarSeverity.Warning);
         }
@@ -1550,6 +1681,21 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             if (autoReviewPersistenceWarning is not null)
                 ShowStatus("自动评审结果已更新，但待评审队列状态同步失败。", InfoBarSeverity.Warning);
         }
+    }
+
+    private static async Task ResetStaleReviewForCurrentItemAsync(
+        IInspirationRepository repository,
+        string workspaceId,
+        string id,
+        bool queueForRetry)
+    {
+        var current = await repository.GetAsync(workspaceId, id);
+        if (current is null || current.ArchivedAtUtc is not null) return;
+        var state = queueForRetry ? InspirationReviewState.Queued : InspirationReviewState.None;
+        await repository.SetReviewForUnmodifiedItemAsync(workspaceId, id, current.UpdatedAtUtc,
+            new InspirationReview(state, current.Review.Text, current.Review.SuggestedPriority,
+                current.Review.ModelId, current.Review.ReviewedAtUtc, null,
+                current.Review.PriorityDecisionMetadataJson));
     }
 
     private async Task SaveReviewStateAsync(string workspaceId, InspirationItem item, InspirationReviewState state, string? error)
@@ -2282,7 +2428,7 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
     public string AttachmentCountDisplay => $"{Item.Attachments.Count} 张";
     public BitmapImage? ThumbnailSource => _thumbnailSource;
     public string PriorityDisplay => Item.Priority?.ToString() ?? "P–";
-    public SolidColorBrush CardBorderBrush => Item.IsReviewing || Item.Review.State is InspirationReviewState.Reviewing
+    public SolidColorBrush CardBorderBrush => Item.IsReviewing || Item.Review.State is InspirationReviewState.Reviewing or InspirationReviewState.PriorityReviewing
             ? ReviewingBorder
             : Item.Review.State is InspirationReviewState.Reviewed
                 ? ReviewedBorder

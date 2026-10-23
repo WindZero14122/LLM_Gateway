@@ -16,7 +16,8 @@ public static class InspirationAutoReviewPolicy
             .Where(item => requestedIds.Contains(item.Id) &&
                            item.ArchivedAtUtc is null &&
                            item.Review.State is InspirationReviewState.None or
-                               InspirationReviewState.Queued or InspirationReviewState.Reviewing)
+                               InspirationReviewState.Queued or InspirationReviewState.Reviewing or
+                               InspirationReviewState.PriorityReviewing)
             .Take(maximumCount)
             .ToArray();
     }

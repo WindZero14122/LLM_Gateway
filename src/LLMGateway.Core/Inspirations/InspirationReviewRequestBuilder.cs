@@ -17,32 +17,46 @@ public static class InspirationReviewRequestBuilder
         "image/png", "image/jpeg", "image/webp", "image/gif"
     };
 
-    private static readonly object StrictReviewResponseFormat = new
+    private static readonly object StrictPriorityResponseFormat = new
     {
         type = "json_schema",
         json_schema = new
         {
-            name = "inspiration_review",
+            name = "inspiration_priority",
             strict = true,
             schema = new
             {
                 type = "object",
                 properties = new
                 {
-                    review = new { type = "string" },
                     priority = new { type = "string", @enum = new[] { "P0", "P1", "P2", "P3" } }
                 },
-                required = new[] { "review", "priority" },
+                required = new[] { "priority" },
                 additionalProperties = false
             }
         }
     };
 
-    public static string BuildJson(
+    public static string BuildReviewJson(
         string model,
         string systemPrompt,
         string userPrompt,
         IReadOnlyList<InspirationReviewImage> images)
+        => BuildJson(model, systemPrompt, userPrompt, images, responseFormat: null);
+
+    public static string BuildPriorityJson(
+        string model,
+        string systemPrompt,
+        string userPrompt,
+        IReadOnlyList<InspirationReviewImage> images)
+        => BuildJson(model, systemPrompt, userPrompt, images, StrictPriorityResponseFormat);
+
+    private static string BuildJson(
+        string model,
+        string systemPrompt,
+        string userPrompt,
+        IReadOnlyList<InspirationReviewImage> images,
+        object? responseFormat)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
         ArgumentNullException.ThrowIfNull(systemPrompt);
@@ -58,6 +72,7 @@ public static class InspirationReviewRequestBuilder
                 throw new ArgumentException($"Unsupported review image media type: {image.MediaType}", nameof(images));
             if (image.AttachmentNumber <= 0)
                 throw new ArgumentOutOfRangeException(nameof(images), "Attachment numbers must be positive.");
+
             if (image.Bytes.LongLength is 0 or > MaximumSingleImageBytes)
                 throw new ArgumentException("Each review image must be between 1 byte and 8 MiB.", nameof(images));
 
@@ -77,7 +92,7 @@ public static class InspirationReviewRequestBuilder
             model,
             false,
             [new ReviewMessage("system", trustedSystemPrompt), new ReviewMessage("user", userContent)],
-            StrictReviewResponseFormat));
+            responseFormat));
         if (Encoding.UTF8.GetByteCount(json) > MaximumRequestBytes)
             throw new InvalidDataException("评审请求超过网关 20 MiB 请求体限制；请移除部分附图后重试。");
 
@@ -107,7 +122,7 @@ public static class InspirationReviewRequestBuilder
         [property: JsonPropertyName("model")] string Model,
         [property: JsonPropertyName("stream")] bool Stream,
         [property: JsonPropertyName("messages")] IReadOnlyList<ReviewMessage> Messages,
-        [property: JsonPropertyName("response_format")] object ResponseFormat);
+        [property: JsonPropertyName("response_format"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? ResponseFormat);
 
     private sealed record ReviewMessage(
         [property: JsonPropertyName("role")] string Role,

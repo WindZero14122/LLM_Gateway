@@ -12,6 +12,7 @@ using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Quota;
 using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
+using LLMGateway.Core.Inspirations;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ToDo;
@@ -981,6 +982,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             await RefreshVisionModelComboAsync();
             await RefreshInspirationReviewModelComboAsync();
+            await LoadInspirationPrioritySettingsAsync();
             await RefreshCodexOAuthStatusAsync();
         }
         catch (Exception exception)
@@ -1340,6 +1342,136 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             _updatingInspirationReviewModel = false;
             _inspirationReviewModelLoadLock.Release();
+        }
+    }
+
+    private async Task LoadInspirationPrioritySettingsAsync()
+    {
+        try
+        {
+            var json = await _repository.GetAppSettingAsync(InspirationPriorityDecisionSettings.SettingKey);
+            InspirationPriorityDecisionSettings settings;
+            try
+            {
+                settings = string.IsNullOrWhiteSpace(json)
+                    ? InspirationPriorityDecisionSettings.Default
+                    : JsonSerializer.Deserialize<InspirationPriorityDecisionSettings>(json)
+                      ?? InspirationPriorityDecisionSettings.Default;
+            }
+            catch (JsonException exception)
+            {
+                throw new InvalidDataException("保存的优先级设置 JSON 已损坏。", exception);
+            }
+            if (!Enum.IsDefined(settings.Engine))
+                throw new InvalidDataException("保存的优先级引擎无效。");
+            settings = settings.Normalize();
+
+            InspirationPriorityEngineCombo.SelectedItem = InspirationPriorityEngineCombo.Items
+                .OfType<ComboBoxItem>()
+                .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), settings.Engine.ToString(), StringComparison.Ordinal));
+            OpenAiDecisionModelTextBox.Text = settings.OpenAiModel;
+            TypeSafeDecisionModelTextBox.Text = settings.TypeSafeModel;
+            OpenAiDecisionKeyBox.Password = string.Empty;
+            TypeSafeDecisionKeyBox.Password = string.Empty;
+            ClearOpenAiDecisionKeySwitch.IsOn = false;
+            ClearTypeSafeDecisionKeySwitch.IsOn = false;
+            InspirationPriorityAutoApplySwitch.IsOn = settings.AutoApply;
+            InspirationPriorityConfidenceThresholdNumberBox.Value = settings.MinimumConfidence;
+            InspirationPrioritySettingsHint.Text = settings.Engine == InspirationPriorityDecisionEngine.InternalModel
+                ? "优先级将由上方评审模型单独判断。"
+                : "已保存决策引擎设置；密钥不会回显到页面。";
+        }
+        catch (Exception exception)
+        {
+            InspirationPriorityEngineCombo.SelectedIndex = 0;
+            OpenAiDecisionModelTextBox.Text = InspirationPriorityDecisionSettings.DefaultOpenAiModel;
+            TypeSafeDecisionModelTextBox.Text = InspirationPriorityDecisionSettings.DefaultTypeSafeModel;
+            OpenAiDecisionKeyBox.Password = string.Empty;
+            TypeSafeDecisionKeyBox.Password = string.Empty;
+            ClearOpenAiDecisionKeySwitch.IsOn = false;
+            ClearTypeSafeDecisionKeySwitch.IsOn = false;
+            InspirationPriorityAutoApplySwitch.IsOn = false;
+            InspirationPriorityConfidenceThresholdNumberBox.Value = InspirationPriorityDecisionSettings.Default.MinimumConfidence;
+            InspirationPrioritySettingsHint.Text = exception is InvalidDataException { InnerException: JsonException }
+                ? "已保存的优先级设置 JSON 损坏。为避免丢失旧密钥，修复时请重新输入 OpenAI 与 TypeSafe 密钥，或分别勾选明确清除；其他设置可照常调整。"
+                : "无法读取已保存的优先级设置；请检查本机数据库后重试。";
+            Debug.WriteLine($"读取灵感优先级设置失败：{exception}");
+        }
+    }
+
+    private async void SaveInspirationPrioritySettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (InspirationPriorityEngineCombo.SelectedItem is not ComboBoxItem { Tag: string engineName } ||
+            !Enum.TryParse<InspirationPriorityDecisionEngine>(engineName, ignoreCase: false, out var engine) ||
+            !Enum.IsDefined(engine))
+        {
+            InspirationPrioritySettingsHint.Text = "请选择有效的优先级引擎。";
+            return;
+        }
+
+        try
+        {
+            var existingJson = await _repository.GetAppSettingAsync(InspirationPriorityDecisionSettings.SettingKey);
+            InspirationPriorityDecisionSettings existing;
+            if (string.IsNullOrWhiteSpace(existingJson))
+            {
+                existing = InspirationPriorityDecisionSettings.Default;
+            }
+            else
+            {
+                try
+                {
+                    existing = JsonSerializer.Deserialize<InspirationPriorityDecisionSettings>(existingJson)
+                               ?? InspirationPriorityDecisionSettings.Default;
+                }
+                catch (JsonException)
+                {
+                    if (!InspirationPriorityDecisionSettingsRecoveryPolicy.CanReplaceMalformedSettings(
+                            OpenAiDecisionKeyBox.Password,
+                            ClearOpenAiDecisionKeySwitch.IsOn,
+                            TypeSafeDecisionKeyBox.Password,
+                            ClearTypeSafeDecisionKeySwitch.IsOn))
+                    {
+                        InspirationPrioritySettingsHint.Text =
+                            "保存内容损坏。为避免静默丢失旧密钥，请重新输入 OpenAI 和 TypeSafe 密钥，或分别勾选明确清除后再保存。";
+                        return;
+                    }
+                    existing = InspirationPriorityDecisionSettings.Default;
+                }
+            }
+            var openAiKey = ClearOpenAiDecisionKeySwitch.IsOn
+                ? null
+                : string.IsNullOrWhiteSpace(OpenAiDecisionKeyBox.Password)
+                    ? existing.OpenAiApiKeyProtected
+                    : _secretProtector.Protect(OpenAiDecisionKeyBox.Password.Trim());
+            var typeSafeKey = ClearTypeSafeDecisionKeySwitch.IsOn
+                ? null
+                : string.IsNullOrWhiteSpace(TypeSafeDecisionKeyBox.Password)
+                    ? existing.TypeSafeApiKeyProtected
+                    : _secretProtector.Protect(TypeSafeDecisionKeyBox.Password.Trim());
+            var settings = new InspirationPriorityDecisionSettings(
+                engine,
+                openAiKey,
+                OpenAiDecisionModelTextBox.Text,
+                typeSafeKey,
+                TypeSafeDecisionModelTextBox.Text,
+                InspirationPriorityAutoApplySwitch.IsOn,
+                InspirationPriorityConfidenceThresholdNumberBox.Value).Normalize();
+            await _repository.SetAppSettingAsync(
+                InspirationPriorityDecisionSettings.SettingKey,
+                JsonSerializer.Serialize(settings));
+
+            OpenAiDecisionKeyBox.Password = string.Empty;
+            TypeSafeDecisionKeyBox.Password = string.Empty;
+            ClearOpenAiDecisionKeySwitch.IsOn = false;
+            ClearTypeSafeDecisionKeySwitch.IsOn = false;
+            InspirationPrioritySettingsHint.Text = engine == InspirationPriorityDecisionEngine.InternalModel
+                ? "已保存。优先级将由网关内部模型判断。"
+                : "已保存。API 密钥已使用 Windows DPAPI 加密；当前配置仅保存优先级建议，除非启用自动应用。";
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存设置", "灵感优先级设置未保存，请检查模型名称和输入后重试。", exception);
         }
     }
 

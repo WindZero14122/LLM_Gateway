@@ -178,6 +178,33 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
         return await GetAsync(workspaceId, id, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<InspirationItem?> SetPriorityForUnmodifiedItemAsync(
+        string workspaceId,
+        string id,
+        DateTime expectedUpdatedAtUtc,
+        InspirationPriority priority,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateWorkspace(workspaceId);
+        if (!Enum.IsDefined(priority))
+            throw new ArgumentOutOfRangeException(nameof(priority));
+
+        await using var db = new GatewayDbContext(_options);
+        var updatedAtUtc = DateTime.UtcNow;
+        if (updatedAtUtc <= expectedUpdatedAtUtc)
+            updatedAtUtc = expectedUpdatedAtUtc.AddTicks(1);
+        var updated = await db.InspirationItems
+            .Where(item => item.WorkspaceId == workspaceId && item.Id == id &&
+                           item.ArchivedAtUtc == null && item.UpdatedAtUtc == expectedUpdatedAtUtc)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(item => item.Priority, priority)
+                .SetProperty(item => item.UpdatedAtUtc, updatedAtUtc), cancellationToken)
+            .ConfigureAwait(false);
+        return updated == 0
+            ? null
+            : await GetAsync(workspaceId, id, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<InspirationItem?> SetReviewAsync(
         string workspaceId,
         string id,
@@ -199,8 +226,38 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
         row.ModelId = review.ModelId;
         row.ReviewedAtUtc = review.ReviewedAtUtc;
         row.LastError = review.LastError;
+        row.PriorityDecisionMetadataJson = review.PriorityDecisionMetadataJson;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return await GetAsync(workspaceId, id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<InspirationItem?> SetReviewForUnmodifiedItemAsync(
+        string workspaceId,
+        string id,
+        DateTime expectedUpdatedAtUtc,
+        InspirationReview review,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateWorkspace(workspaceId);
+        ValidateReview(review);
+
+        await using var db = new GatewayDbContext(_options);
+        var updated = await db.InspirationReviews
+            .Where(row => row.ItemId == id && db.InspirationItems.Any(item =>
+                item.WorkspaceId == workspaceId && item.Id == id && item.ArchivedAtUtc == null &&
+                item.UpdatedAtUtc == expectedUpdatedAtUtc))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(row => row.State, review.State)
+                .SetProperty(row => row.Text, review.Text ?? string.Empty)
+                .SetProperty(row => row.SuggestedPriority, review.SuggestedPriority)
+                .SetProperty(row => row.ModelId, review.ModelId)
+                .SetProperty(row => row.ReviewedAtUtc, review.ReviewedAtUtc)
+                .SetProperty(row => row.LastError, review.LastError)
+                .SetProperty(row => row.PriorityDecisionMetadataJson, review.PriorityDecisionMetadataJson),
+                cancellationToken).ConfigureAwait(false);
+        return updated == 0
+            ? null
+            : await GetAsync(workspaceId, id, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<InspirationItem?> CompleteReviewAsync(
@@ -303,6 +360,7 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
             CreatedAtUtc = DateTime.UtcNow
         };
         db.InspirationAttachments.Add(rowAttachment);
+        item.UpdatedAtUtc = NextUpdateTimestamp(item.UpdatedAtUtc);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return ToAttachment(rowAttachment);
     }
@@ -321,6 +379,10 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
             cancellationToken).ConfigureAwait(false);
         if (row is null) return false;
         db.InspirationAttachments.Remove(row);
+        var item = await db.InspirationItems.SingleOrDefaultAsync(
+            candidate => candidate.Id == id && candidate.WorkspaceId == workspaceId,
+            cancellationToken).ConfigureAwait(false);
+        if (item is not null) item.UpdatedAtUtc = NextUpdateTimestamp(item.UpdatedAtUtc);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -382,7 +444,8 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
     }
 
     private static InspirationReview ToReview(InspirationReviewRow row)
-        => new(row.State, row.Text, row.SuggestedPriority, row.ModelId, row.ReviewedAtUtc, row.LastError);
+        => new(row.State, row.Text, row.SuggestedPriority, row.ModelId, row.ReviewedAtUtc, row.LastError,
+            row.PriorityDecisionMetadataJson);
 
     private static void ValidateReview(InspirationReview review)
     {
@@ -391,7 +454,7 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
             throw new ArgumentOutOfRangeException(nameof(review));
         if (review.Text?.Length > MaximumReviewLength)
             throw new ArgumentException($"Review text cannot exceed {MaximumReviewLength} characters.", nameof(review));
-        if (review.ModelId?.Length > 256 || review.LastError?.Length > 1024)
+        if (review.ModelId?.Length > 256 || review.LastError?.Length > 1024 || review.PriorityDecisionMetadataJson?.Length > 4096)
             throw new ArgumentException("Review metadata exceeds the supported length.", nameof(review));
     }
 
@@ -403,6 +466,7 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
         row.ModelId = review.ModelId;
         row.ReviewedAtUtc = review.ReviewedAtUtc;
         row.LastError = review.LastError;
+        row.PriorityDecisionMetadataJson = review.PriorityDecisionMetadataJson;
     }
 
     private static InspirationAttachment ToAttachment(InspirationAttachmentRow row)
@@ -425,4 +489,10 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
 
     private static string? NormalizeTitle(string? title)
         => string.IsNullOrWhiteSpace(title) ? null : title.Trim();
+
+    private static DateTime NextUpdateTimestamp(DateTime current)
+    {
+        var now = DateTime.UtcNow;
+        return now > current ? now : current.AddTicks(1);
+    }
 }

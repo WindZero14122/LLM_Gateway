@@ -276,6 +276,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.SuggestedPriority).HasConversion<int?>();
             entity.Property(row => row.ModelId).HasMaxLength(256);
             entity.Property(row => row.LastError).HasMaxLength(1024);
+            entity.Property(row => row.PriorityDecisionMetadataJson).HasMaxLength(4096);
             entity.HasOne<InspirationItemRow>().WithOne().HasForeignKey<InspirationReviewRow>(row => row.ItemId).OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -519,6 +520,7 @@ public sealed class InspirationReviewRow
     public string? ModelId { get; set; }
     public DateTime? ReviewedAtUtc { get; set; }
     public string? LastError { get; set; }
+    public string? PriorityDecisionMetadataJson { get; set; }
 }
 
 public sealed class InspirationAttachmentRow
