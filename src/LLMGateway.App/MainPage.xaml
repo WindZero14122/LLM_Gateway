@@ -32,6 +32,7 @@
                     <SymbolIcon Symbol="Link" />
                 </NavigationViewItem.Icon>
             </NavigationViewItem>
+            <NavigationViewItem x:Name="NavItemSkills" Content="技能" Icon="Document" Tag="skills" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemSettings" Content="设置" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
 <NavigationViewItem x:Name="NavItemAbout" Content="关于" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
         </NavigationView.MenuItems>
@@ -1126,6 +1127,11 @@
                                 </Expander>
                             </StackPanel>
                         </Border>
+                    </StackPanel>
+
+                    <!-- ============ Skills ============ -->
+                    <StackPanel x:Name="SkillsSection" Spacing="12" Visibility="Collapsed">
+                        <Frame x:Name="SkillsFrame" Height="780" HorizontalAlignment="Stretch" />
                     </StackPanel>
 
                     <!-- ============ 设置 ============ -->

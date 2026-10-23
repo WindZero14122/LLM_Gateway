@@ -2,7 +2,13 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.56.9**。修复 Codex Token 兼容鉴权、Chat 流截断误报成功、尾随用量丢失，以及文件页脚本打开与磁盘根路径解析问题。无数据库迁移。
+当前源码版本：**0.57.0**。新增用户级 Agent Skills 管理页，支持浏览、校验、预览、编辑、新建、本地导入导出、回收站删除及 Codex 启停配置；无数据库迁移。
+
+## 用户级技能管理
+
+- 主窗口“技能”页读取 `%USERPROFILE%\.agents\skills`，展示技能名称、描述、目录校验与 Codex 启用状态；支持搜索和状态筛选。技能格式为带 YAML front matter 的 `SKILL.md`，`agents/openai.yaml` 是可选项。
+- 可以创建最小技能、编辑 `SKILL.md`、预览说明和资源、本地导入完整目录、导出完整目录，或确认后送入 Windows 回收站。导入不覆盖已有技能；文件预览限制 256 KiB，技能目录总大小限制 256 MiB；链接与重解析点不跟随。
+- “在 Codex 中启用”只更新当前技能在 `%CODEX_HOME%\config.toml` 中的 `skills.config` 条目；未设置 `CODEX_HOME` 时写 `%USERPROFILE%\.codex\config.toml`。保留其他设置和文件编码，检测外部修改；重启 Codex 后生效。网关不会执行技能内脚本。
 
 ## 项目文件页
 
@@ -14,7 +20,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.56.9-x64.exe` 与 `artifacts/LLMGateway-Setup-0.56.9-arm64.exe`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
+安装器：`artifacts/LLMGateway-Setup-0.57.0-x64.exe` 与 `artifacts/LLMGateway-Setup-0.57.0-arm64.exe`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
 
 ## 核心原则
 

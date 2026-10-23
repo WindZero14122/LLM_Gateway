@@ -624,6 +624,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 RefreshDshIntegrationStatus();
                 _ = RefreshCodexOAuthStatusAsync();
             }
+            else if (tag == "skills")
+            {
+                if (SkillsFrame.Content is not SkillsPage)
+                    SkillsFrame.Navigate(typeof(SkillsPage));
+                else
+                    _ = ((SkillsPage)SkillsFrame.Content).RefreshAsync();
+            }
         }
     }
 
@@ -641,6 +648,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         KeysSection.Visibility = selectedTag == "keys" ? Visibility.Visible : Visibility.Collapsed;
         SearchSection.Visibility = selectedTag == "search" ? Visibility.Visible : Visibility.Collapsed;
         ConnectionsSection.Visibility = selectedTag == "connections" ? Visibility.Visible : Visibility.Collapsed;
+        SkillsSection.Visibility = selectedTag == "skills" ? Visibility.Visible : Visibility.Collapsed;
         SettingsSection.Visibility = selectedTag == "settings" ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = selectedTag == "about" ? Visibility.Visible : Visibility.Collapsed;
     }

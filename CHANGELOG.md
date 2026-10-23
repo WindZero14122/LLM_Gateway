@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.57.0（用户级 Agent Skills 管理）
+
+- 主窗口新增“技能”页面，管理 `%USERPROFILE%\.agents\skills` 下的用户级 Agent Skills，支持搜索、状态筛选、损坏条目提示、Markdown 说明预览、资源安全预览；非文本资源需明确点击按钮才交由系统默认应用打开。支持新建、编辑 `SKILL.md`、本地导入导出，以及确认后移入 Windows 回收站。
+- 使用 YamlDotNet 解析规范的 YAML front matter 与可选 `agents/openai.yaml` 显示元数据，保留用户原始文本与未知字段。导入限制 2,000 个文件 / 256 MiB；文件预览限制 256 KiB；链接与重解析点不跟随；技能脚本不会被网关执行。导入目标已存在时拒绝覆盖，导出同样不覆盖既有文件。
+- 新增 Codex `skills.config` 专用编辑器和配置文件存储：仅更新选定 `SKILL.md` 路径的 `enabled` 字段，兼容目录和 `SKILL.md` 两种既有配置路径，保留 BOM、换行、注释和无关配置；重复 / 无效条目与外部并发编辑会拒绝写入。`CODEX_HOME` 优先定位 `config.toml`，缺省回退到 `%USERPROFILE%\.codex\config.toml`；Codex 重启后生效。无数据库迁移。
+- 新增 YAML 解析、配置保持、写入竞态、文件夹导入导出、资源边界与路径遍历回归；YamlDotNet MIT 许可证纳入应用产物。
+- 验证：新增 24 项回归，全量测试 1527/1527 通过；App Release 构建 0 错误（仅既有 WMC1506，测试编译有既有 CS8602）；项目版本 / 资源 / 自包含运行时 / XBF-PRI / PE 架构门禁均通过。只读解析当前用户目录 46 个 skill，46 个有效、0 个无效；没有修改用户 skill、Codex 配置或现有安装。真实安装版 UI 点击、Codex 重启后状态及技能系统调用未验收。
+
 ## 0.56.9（项目审查修复：鉴权、流式协议与文件边界）
 
 - Codex Token 兼容鉴权不再信任自报 JWT claims：保留默认关闭的开关，仅回环请求可使用本机 Codex 当前凭据文件或已登记、启用且可用的 Codex OAuth 当前 access token 精确匹配认证。拒绝过期、越界有效期、未知账号、伪造签名及失效凭据；账号路由只使用认证阶段建立的身份。Local API Key 与 Anthropic 独立鉴权规则保持不变，不修改用户配置或 Token。

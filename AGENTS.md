@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.57.0 实现记录（2026-10-23）
+
+- 新增主窗口“技能”页，管理当前 Windows 用户 `%USERPROFILE%\.agents\skills` 中的用户级技能；支持搜索 / 状态筛选、元数据校验、Markdown 说明和资源预览（非文本资源需明确点击按钮打开）、`SKILL.md` 编辑 / 新建、本地目录导入导出、回收站删除与 Codex 启停。
+- YAML front matter 使用 YamlDotNet 18.1.0；仅读取 `name`、`description` 和可选 `agents/openai.yaml` 显示元数据，保存仍保留原有 front matter、正文与未知字段。导入目录限制 2,000 个条目 / 256 MiB；扫描最多 500 个技能目录；资源预览限 256 KiB；不执行技能脚本、不跟随重解析点。导入和导出不覆盖已有目录。
+- Codex 开关只修改当前技能对应的 `[[skills.config]]`，优先读 `CODEX_HOME\config.toml`，回退 `%USERPROFILE%\.codex\config.toml`。仅当前同一配置路径串行化；文件外部变化先比对 SHA-256；保留 UTF-8 BOM 和换行；已有重复或无效条目不自动修复。
+- YamlDotNet 的 MIT 许可证随应用发布：`src\LLMGateway.App\ThirdPartyNotices\YamlDotNet-LICENSE.txt`。无数据库迁移。
+- 验证：新增 24 项回归，全量 1527/1527 通过；App Release 构建 0 错误（仅既有 WMC1506；测试编译有既有 CS8602）；版本、资源、运行时、XBF/PRI 与 PE 架构门禁均通过。当前用户目录只读检查 46 个 skill：46 个有效、0 个无效；真实用户配置与已安装版本未修改。真实安装版 UI、Codex 重启生效与系统关联执行未验收。
+- 安装器：`artifacts/LLMGateway-Setup-0.57.0-x64.exe`（82,425,738 字节，SHA-256 `D2B6C532AFDCA3D9D9BC4A0C456B5C2908DAD763D1494F36810676C6DDEEB1A7`）与 `artifacts/LLMGateway-Setup-0.57.0-arm64.exe`（77,588,506 字节，SHA-256 `A56B2BE8427FF06D6263C8624617AEF48E737DACD4B7AE5D7D50E165AA0FA95D`）；FileVersion 均为 0.57.0.0，仅构建，未安装、未运行。
+
 ## v0.56.9 实现记录（2026-10-23）
 
 - 修复审查发现的五项问题：Codex JWT 伪造鉴权、Chat→Responses 截断伪造完成、尾随 usage 丢失、解释器脚本外部打开和磁盘根目录解析。
