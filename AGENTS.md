@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.57.1 实现记录（2026-10-23）
+
+- 修复点击主窗口“技能”后闪退：现场安装版 0.57.0.0 的日志记录 `SkillsPage.ApplySearchFilter` 空引用。XAML 设置 `FilterCombo.SelectedIndex=0` 时，后面的 `SkillsList` 尚未创建；搜索 / 筛选事件改为在 `InitializeComponent` 完成后订阅，不吞掉异常。
+- 修复保存 SKILL.md 后详情消失：列表重新绑定会触发清空选择，保存路径现在使用技能快照并在内部刷新时抑制选择事件，恢复保存后的当前项和详情。
+- 新增 `tests/LLMGateway.SkillsSmoke`，链接真实 SkillsPage XAML / code-behind、文件存储与渲染器；`eng/Validate-SkillsUi.ps1` 在独立进程的临时 USERPROFILE / CODEX_HOME 中执行 3 次 Frame 导航、54 项页面检查。旧代码先复现同一崩溃，修复后覆盖搜索、筛选、损坏条目、资源预览、保存选择保持、启停写入与无关配置保留。测试不打开真实 gateway.db。
+- 验证：Release 全量 1527/1527；真实 WinUI 回归 54/54（3 次 Frame 导航）；x64 / ARM64 自包含发布、版本、运行时、XBF/PRI、资源与 PE 架构门禁通过。仅既有 WMC1506 与测试 CS8602 警告。
+- 现场 x64 已通过安装器覆盖升级至 `D:\LLM Gateway\LLMGateway`，FileVersion 0.57.1.0；主 DLL SHA-256 与 x64 发布的 ReadyToRun 产物一致。实际主窗口技能入口打开、读取 46 个目录、搜索并预览真实技能、首页返回后再次进入均正常，升级后未出现新的未处理异常；8317 网关重新启动。托盘常驻开关恢复原来的开启状态。用户技能清单与 Codex 配置共 52 个已核对文件哈希无变化。技能编辑 / 启停写操作采用隔离测试目录验收；真实 Codex 重启后的技能采用行为未验收。
+- 安装器：`artifacts/LLMGateway-Setup-0.57.1-x64.exe`（82,396,361 字节，SHA-256 `3C20DDF587CB346834A41C42D7E38E35E69A3DCCEE2269D03A54396406B4A533`）与 `artifacts/LLMGateway-Setup-0.57.1-arm64.exe`（77,569,987 字节，SHA-256 `D60CC226A698D0940C374B8DEC6FE1B54A97E6B2EEEA11E8FCACD138DC911F47`）；ARM64 仅构建，未运行。无数据库迁移、无配置格式变化。
+
 ## v0.57.0 实现记录（2026-10-23）
 
 - 新增主窗口“技能”页，管理当前 Windows 用户 `%USERPROFILE%\.agents\skills` 中的用户级技能；支持搜索 / 状态筛选、元数据校验、Markdown 说明和资源预览（非文本资源需明确点击按钮打开）、`SKILL.md` 编辑 / 新建、本地目录导入导出、回收站删除与 Codex 启停。

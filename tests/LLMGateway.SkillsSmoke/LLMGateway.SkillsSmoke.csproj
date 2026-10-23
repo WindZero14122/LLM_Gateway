@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <EnableMsixTooling>false</EnableMsixTooling>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.3.1" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
+    <PackageReference Include="Markdig" Version="1.4.0" />
+    <ProjectReference Include="../../src/LLMGateway.Core/LLMGateway.Core.csproj" />
+    <Page Include="../../src/LLMGateway.App/SkillsPage.xaml" Link="SkillsPage.xaml" />
+    <Compile Include="../../src/LLMGateway.App/SkillsPage.xaml.cs" Link="SkillsPage.xaml.cs" />
+    <Compile Include="../../src/LLMGateway.App/LocalSkillStore.cs" Link="LocalSkillStore.cs" />
+    <Compile Include="../../src/LLMGateway.App/CodexSkillConfigFileStore.cs" Link="CodexSkillConfigFileStore.cs" />
+    <Compile Include="../../src/LLMGateway.App/ProjectFileShellService.cs" Link="ProjectFileShellService.cs" />
+    <Compile Include="../../src/LLMGateway.App/SidebarFilesContracts.cs" Link="SidebarFilesContracts.cs" />
+    <Compile Include="../../src/LLMGateway.App/SidebarPageContracts.cs" Link="SidebarPageContracts.cs" />
+    <Compile Include="../../src/LLMGateway.App/Markdown/ReviewMarkdownRenderer.cs" Link="Markdown/ReviewMarkdownRenderer.cs" />
+    <Compile Include="../../src/LLMGateway.App/Markdown/ReviewMarkdownDocument.cs" Link="Markdown/ReviewMarkdownDocument.cs" />
+  </ItemGroup>
+</Project>

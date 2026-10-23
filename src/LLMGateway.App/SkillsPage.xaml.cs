@@ -27,6 +27,10 @@ public sealed partial class SkillsPage : Page
     public SkillsPage()
     {
         InitializeComponent();
+        // XAML applies SelectedIndex before later named controls exist.
+        // Subscribe after construction so filtering can safely access the list.
+        SearchBox.TextChanged += SearchBox_TextChanged;
+        FilterCombo.SelectionChanged += FilterCombo_SelectionChanged;
         SkillRootText.Text = _skillStore.SkillRootPath;
     }
 
@@ -260,19 +264,25 @@ public sealed partial class SkillsPage : Page
         SaveButton.IsEnabled = true;
     }
 
-    private async Task<bool> SaveCurrentManifestAsync()
+    internal async Task<bool> SaveCurrentManifestAsync()
     {
-        if (_selectedSkill is null || !_selectedSkill.IsValid) return false;
+        var skill = _selectedSkill;
+        if (skill is null || !skill.IsValid) return false;
         try
         {
-            var updated = await _skillStore.SaveManifestAsync(_selectedSkill, EditorTextBox.Text, _selectedSkill.ManifestHash);
+            var updated = await _skillStore.SaveManifestAsync(skill, EditorTextBox.Text, skill.ManifestHash);
             _originalManifest = await _skillStore.ReadManifestAsync(updated);
-            _selectedSkill = updated with { CodexStatus = _selectedSkill.CodexStatus, CodexEnabled = _selectedSkill.CodexEnabled };
-            _allSkills = _allSkills.Select(item => item.DirectoryPath == updated.DirectoryPath ? _selectedSkill : item).ToArray();
-            ApplySearchFilter();
-            SkillsList.SelectedItem = _selectedSkill;
+            var selected = updated with { CodexStatus = skill.CodexStatus, CodexEnabled = skill.CodexEnabled };
+            _allSkills = _allSkills.Select(item => item.DirectoryPath == updated.DirectoryPath ? selected : item).ToArray();
+            _updatingSelection = true;
+            try
+            {
+                ApplySearchFilter();
+                SkillsList.SelectedItem = selected;
+            }
+            finally { _updatingSelection = false; }
             SetEditing(false);
-            await SelectSkillAsync(_selectedSkill);
+            await SelectSkillAsync(selected);
             ShowStatus("SKILL.md 已保存。Codex 会重新读取已保存的技能文件。", InfoBarSeverity.Success);
             return true;
         }

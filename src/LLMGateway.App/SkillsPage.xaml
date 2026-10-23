@@ -33,8 +33,8 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <StackPanel Grid.Row="0" Spacing="6">
-                    <TextBox x:Name="SearchBox" PlaceholderText="搜索技能名称或说明" TextChanged="SearchBox_TextChanged" />
-                    <ComboBox x:Name="FilterCombo" SelectedIndex="0" SelectionChanged="FilterCombo_SelectionChanged" HorizontalAlignment="Stretch">
+                    <TextBox x:Name="SearchBox" PlaceholderText="搜索技能名称或说明" />
+                    <ComboBox x:Name="FilterCombo" SelectedIndex="0" HorizontalAlignment="Stretch">
                         <ComboBoxItem Content="全部技能" />
                         <ComboBoxItem Content="Codex 已启用" />
                         <ComboBoxItem Content="Codex 已禁用" />
