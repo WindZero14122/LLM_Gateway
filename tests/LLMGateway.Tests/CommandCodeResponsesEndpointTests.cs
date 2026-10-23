@@ -184,6 +184,39 @@ public sealed class CommandCodeResponsesEndpointTests
         Assert.All(await ledger.GetRecentAsync(), static record => Assert.Equal(StatusCodes.Status200OK, record.FinalStatusCode));
     }
 
+    [Fact]
+    public async Task Command_code_strips_codex_tool_search_history_and_reasoning_summary_before_upstream()
+    {
+        await using var fixture = await TestFixture.CreateAsync(
+            commandCodeUpstreamModelId: "deepseek/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler(
+            ["""{"id":"resp-tools","object":"response","status":"completed","output":[]}"""]);
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), """
+            {
+              "model":"commandcode-public",
+              "reasoning":{"effort":"high","summary":"auto"},
+              "input":[
+                {"type":"tool_search_call","call_id":"search-1","arguments":{"query":"mcp"}},
+                {"type":"tool_search_output","call_id":"search-1","tools":[]},
+                {"type":"message","role":"user","content":"continue"}
+              ]
+            }
+            """);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        using var upstream = JsonDocument.Parse(Assert.Single(handler.RequestBodies));
+        var root = upstream.RootElement;
+        Assert.Equal("high", root.GetProperty("reasoning").GetProperty("effort").GetString());
+        Assert.False(root.GetProperty("reasoning").TryGetProperty("summary", out _));
+        Assert.DoesNotContain(root.GetProperty("input").EnumerateArray(),
+            static item => item.TryGetProperty("type", out var type) &&
+                           type.GetString() is "tool_search_call" or "tool_search_output");
+        Assert.Equal("continue", Assert.Single(root.GetProperty("input").EnumerateArray())
+            .GetProperty("content").GetString());
+    }
+
     private static string CompletedResponse(string id, string output)
         => $$"""{"id":"{{id}}","object":"response","status":"completed","error":null,"output":{{output}}}""";
 
@@ -208,7 +241,8 @@ public sealed class CommandCodeResponsesEndpointTests
         private GatewayCatalog Catalog { get; }
         private IServiceProvider Services => _app.Services;
 
-        public static async Task<TestFixture> CreateAsync()
+        public static async Task<TestFixture> CreateAsync(
+            string commandCodeUpstreamModelId = "commandcode-upstream")
         {
             var root = Path.Combine(Path.GetTempPath(), "llmgateway-commandcode-responses-" + Guid.NewGuid().ToString("N"));
             var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
@@ -227,7 +261,7 @@ public sealed class CommandCodeResponsesEndpointTests
                 otherProviderId, "Other Responses provider", "https://responses.other.invalid/provider/v1",
                 secretProtector.Protect("other-test-key"), true, 1, TimeoutSeconds: 30, Protocol: UpstreamProtocol.Responses));
             await repository.UpsertProviderModelAsync(new StoredProviderModel(
-                "commandcode-model", commandCodeProviderId, "commandcode-upstream", "CommandCode test model", "{}", true, 0,
+                "commandcode-model", commandCodeProviderId, commandCodeUpstreamModelId, "CommandCode test model", "{}", true, 0,
                 PublicModelId: "commandcode-public"));
             await repository.UpsertProviderModelAsync(new StoredProviderModel(
                 "other-model", otherProviderId, "other-upstream", "Other Responses test model", "{}", true, 0,

@@ -649,7 +649,9 @@ public static class OpenAiProtocolAdapter
         type is not null &&
         (type.Equals("reasoning", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("item_reference", StringComparison.OrdinalIgnoreCase) ||
-         type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase));
+         type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase) ||
+         type.Equals("tool_search_call", StringComparison.OrdinalIgnoreCase) ||
+         type.Equals("tool_search_output", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsCompactionItemType(string? type) => CodexCompactionText.IsCompactionItemType(type);
 

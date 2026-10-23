@@ -9,6 +9,18 @@ namespace LLMGateway.Tests;
 public sealed class CommandCodeRequestPolicyTests
 {
     [Fact]
+    public void Retry_delays_cover_the_configured_retry_budget()
+    {
+        for (var retryIndex = 0; retryIndex < CommandCodeRequestPolicy.MaxRetries; retryIndex++)
+        {
+            Assert.True(CommandCodeRequestPolicy.GetRetryDelay(retryIndex) > TimeSpan.Zero);
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CommandCodeRequestPolicy.GetRetryDelay(CommandCodeRequestPolicy.MaxRetries));
+    }
+
+    [Fact]
     public void NormalizeResponsesRequest_RemovesStoreAndAdaptsDeepSeekInput()
     {
         const string json = """
@@ -41,9 +53,66 @@ public sealed class CommandCodeRequestPolicyTests
         Assert.Equal("auto", normalized.RootElement.GetProperty("tool_choice").GetString());
     }
 
+    [Fact]
+    public void NormalizeResponsesRequest_RemovesCodexToolSearchHistoryForDeepSeek()
+    {
+        const string json = """
+            {
+              "reasoning":{"effort":"high","summary":"auto"},
+              "input":[
+                {"type":"message","role":"user","content":"find tools"},
+                {"type":"tool_search_call","call_id":"search-1","arguments":{"query":"mcp"}},
+                {"type":"tool_search_output","call_id":"search-1","tools":[]},
+                {"type":"message","role":"assistant","content":"found"}
+              ]
+            }
+            """;
+
+        using var normalized = JsonDocument.Parse(CommandCodeRequestPolicy.NormalizeResponsesRequest(
+            json, "deepseek/deepseek-v4.1-flash"));
+        var root = normalized.RootElement;
+        Assert.Equal("high", root.GetProperty("reasoning").GetProperty("effort").GetString());
+        Assert.False(root.GetProperty("reasoning").TryGetProperty("summary", out _));
+        Assert.DoesNotContain(root.GetProperty("input").EnumerateArray(),
+            static item => item.TryGetProperty("type", out var type) &&
+                           type.GetString() is "tool_search_call" or "tool_search_output");
+        Assert.Equal(2, root.GetProperty("input").GetArrayLength());
+    }
+
+    [Fact]
+    public void NormalizeResponsesRequest_LeavesReasoningSummaryForOtherModels()
+    {
+        const string json = """{"reasoning":{"effort":"high","summary":"auto"},"input":[]}""";
+
+        Assert.Equal(json, CommandCodeRequestPolicy.NormalizeResponsesRequest(json, "other/model"));
+    }
+
+    [Theory]
+    [InlineData("deepseek/deepseek-v4.1-flash")]
+    [InlineData("DeepSeek/DeepSeek-V4.1-Flash")]
+    [InlineData("deepseek-v4.1-flash")]
+    public void NormalizeResponsesRequest_RemovesReasoningSummaryForDeepSeekAliases(string modelId)
+    {
+        const string json = """{"reasoning":{"effort":"high","summary":"auto"}}""";
+
+        using var normalized = JsonDocument.Parse(
+            CommandCodeRequestPolicy.NormalizeResponsesRequest(json, modelId));
+        Assert.False(normalized.RootElement.GetProperty("reasoning").TryGetProperty("summary", out _));
+    }
+
+    [Fact]
+    public void NormalizeResponsesRequest_LeavesReasoningSummaryForLookalikeProvider()
+    {
+        const string json = """{"reasoning":{"effort":"high","summary":"auto"}}""";
+
+        Assert.Equal(json, CommandCodeRequestPolicy.NormalizeResponsesRequest(
+            json, "another/deepseek-v4.1-flash"));
+    }
+
     [Theory]
     [InlineData("{\"type\":\"invalid_request_error\",\"code\":\"\",\"message\":\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a6\"}")]
     [InlineData("{\"error\":{\"type\":\"invalid_request_error\",\"code\":null,\"message\":\"invalid request error trace_id: 6550DEA8E1455E262210F5BD6F6F53A6\"}}")]
+    [InlineData("{\"type\":\"invalid_request_error\",\"message\":\"{\\\"type\\\":\\\"invalid_request_error\\\",\\\"code\\\":\\\"\\\",\\\"message\\\":\\\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a6\\\"}\\n\"}")]
     public void IsRetryableError_RecognizesExactTransientEnvelope(string body)
     {
         Assert.True(CommandCodeRequestPolicy.IsRetryableError(400, body, "deepseek/deepseek-v4.1-flash", out var traceId));
@@ -57,6 +126,8 @@ public sealed class CommandCodeRequestPolicyTests
     [InlineData(400, "deepseek/deepseek-v4.1-flash", "{\"type\":\"invalid_request_error\",\"message\":\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a6\"}")]
     [InlineData(400, "deepseek/deepseek-v4.1-flash", "{\"type\":\"invalid_request_error\",\"code\":\"\",\"message\":\"Invalid input field 'tools' trace_id: 6550dea8e1455e262210f5bd6f6f53a6\"}")]
     [InlineData(400, "deepseek/deepseek-v4.1-flash", "{\"type\":\"invalid_request_error\",\"code\":\"\",\"message\":\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a\"}")]
+    [InlineData(400, "deepseek/deepseek-v4.1-flash", "{\"type\":\"invalid_request_error\",\"message\":\"{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Invalid input field 'tools' trace_id: 6550dea8e1455e262210f5bd6f6f53a6\\\"}\\n\"}")]
+    [InlineData(400, "deepseek/deepseek-v4.1-flash", "{\"type\":\"invalid_request_error\",\"message\":\"{\\\"type\\\":\\\"invalid_request_error\\\",\\\"code\\\":\\\"\\\",\\\"message\\\":\\\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a6\\\"}\",\"error\":{\"type\":\"server_error\",\"message\":\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a6\"}}")]
     public void IsRetryableError_RejectsOtherErrors(int status, string model, string body)
     {
         Assert.False(CommandCodeRequestPolicy.IsRetryableError(status, body, model, out var traceId));
@@ -110,6 +181,27 @@ public sealed class CommandCodeRequestPolicyTests
         Assert.Collection(collector.Attempts,
             attempt => { Assert.Equal(1, attempt.AttemptIndex); Assert.Equal(400, attempt.StatusCode); Assert.NotNull(attempt.TraceId); },
             attempt => { Assert.Equal(2, attempt.AttemptIndex); Assert.Equal(200, attempt.StatusCode); Assert.Null(attempt.TraceId); });
+    }
+
+    [Fact]
+    public async Task UpstreamClient_RetriesWrappedTransient400ThenReturnsSuccess()
+    {
+        var count = 0;
+        using var httpClient = new HttpClient(new StubHandler((_, _) =>
+        {
+            count++;
+            return Task.FromResult(count == 1
+                ? WrappedErrorResponse()
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") });
+        }));
+        var collector = new UpstreamAttemptCollector();
+        var sut = new OpenAiCompatibleUpstreamClient(httpClient);
+
+        using var response = await sut.SendAsync(CreateRequest(collector));
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal(2, count);
+        Assert.Equal("invalid_request_error_transient", collector.Attempts[0].FailureReason);
     }
 
     [Fact]
@@ -172,10 +264,10 @@ public sealed class CommandCodeRequestPolicyTests
         var body = await response.Content.ReadAsStringAsync();
 
         Assert.Equal(400, response.StatusCode);
-        Assert.Equal(3, count);
+        Assert.Equal(5, count);
         Assert.Contains("last response remains readable", body, StringComparison.Ordinal);
-        Assert.Equal(3, collector.Attempts.Count);
-        Assert.Equal(3, collector.Attempts[^1].AttemptIndex);
+        Assert.Equal(5, collector.Attempts.Count);
+        Assert.Equal(5, collector.Attempts[^1].AttemptIndex);
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
     }
 
@@ -200,7 +292,7 @@ public sealed class CommandCodeRequestPolicyTests
             using var response = await new OpenAiCompatibleUpstreamClient(httpClient)
                 .SendAsync(new UpstreamRequest(new Uri("https://api.commandcode.ai/provider/v1/responses"), "key", "{}", false, ExecutionContext: context));
 
-            Assert.Equal(oversized ? 1 : 3, count);
+            Assert.Equal(oversized ? 1 : 5, count);
         }
     }
 
@@ -223,6 +315,15 @@ public sealed class CommandCodeRequestPolicyTests
             Content = new StringContent(
                 "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"\",\"message\":\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a6\"}" +
                 (suffix.Length == 0 ? "}" : "," + suffix + "}"),
+                Encoding.UTF8,
+                "application/json")
+        };
+
+    private static HttpResponseMessage WrappedErrorResponse()
+        => new(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent(
+                "{\"type\":\"invalid_request_error\",\"message\":\"{\\\"type\\\":\\\"invalid_request_error\\\",\\\"code\\\":\\\"\\\",\\\"message\\\":\\\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a6\\\"}\\n\"}",
                 Encoding.UTF8,
                 "application/json")
         };
