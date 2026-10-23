@@ -729,17 +729,7 @@ public sealed class ModelTestService(
                 .GetProperty("content")
                 .GetString() ?? string.Empty;
             var normalized = answer.Trim();
-            if (normalized.Contains("VIDEO_FRAME_READ", StringComparison.OrdinalIgnoreCase))
-            {
-                return ModelTestResult.Passed(
-                    TestCapabilityKeys.Video,
-                    "模型接受 video_url 并确认读取到了视频帧。",
-                    TestSource.AutoTest,
-                    stopwatch.ElapsedMilliseconds,
-                    $"{{\"statusCode\":{statusCode},\"assetBytes\":{VideoTestAsset.ByteLength},\"judge\":\"frame_read\"}}");
-            }
-
-            if (normalized.Contains("VIDEO_UNREADABLE", StringComparison.OrdinalIgnoreCase))
+            if (normalized.Equals("VIDEO_UNREADABLE", StringComparison.OrdinalIgnoreCase))
             {
                 return ModelTestResult.Inconclusive(
                     TestCapabilityKeys.Video,
@@ -751,10 +741,10 @@ public sealed class ModelTestService(
 
             return ModelTestResult.Inconclusive(
                 TestCapabilityKeys.Video,
-                "请求被接受，但返回内容无法确认模型是否读取了视频帧。",
+                "视频请求已被上游接受；此探针仅验证传输接受，模型自述不能证明读取了画面或音轨。",
                 TestSource.AutoTest,
                 stopwatch.ElapsedMilliseconds,
-                $"{{\"statusCode\":{statusCode},\"assetBytes\":{VideoTestAsset.ByteLength},\"judge\":\"ambiguous\"}}");
+                $"{{\"statusCode\":{statusCode},\"assetBytes\":{VideoTestAsset.ByteLength},\"judge\":\"transport_accepted_visual_unverified\"}}");
         }
         catch (OperationCanceledException)
         {

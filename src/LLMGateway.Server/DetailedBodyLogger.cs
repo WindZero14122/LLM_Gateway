@@ -1,5 +1,5 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using System.Text;
 using LLMGateway.Infrastructure;
 
 namespace LLMGateway.Server;
@@ -14,9 +14,6 @@ internal static class DetailedBodyLogger
 {
     private const long MaxLoggedBodyBytes = 1_000_000;
     private const long MaxLogFileBytes = 32 * 1024 * 1024;
-    private static readonly Regex VideoDataUrl = new(
-        "(?i)(\\\"url\\\"\\s*:\\s*\\\")data:(?:video/[^;\\\"]+)?;base64,[A-Za-z0-9+/=]*\\\"",
-        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public static async Task WriteAsync(
         string publicModelId,
@@ -74,5 +71,77 @@ internal static class DetailedBodyLogger
         => value.Length <= MaxLoggedBodyBytes ? value : value[..(int)MaxLoggedBodyBytes] + "\n…[truncated]";
 
     internal static string RedactVideoDataUrls(string value)
-        => VideoDataUrl.Replace(value, "$1[redacted video data URL]\"");
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(value);
+            using var output = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(output))
+            {
+                WriteRedacted(writer, document.RootElement);
+            }
+            return Encoding.UTF8.GetString(output.ToArray());
+        }
+        catch (JsonException)
+        {
+            // A partial or malformed payload cannot be reliably inspected. Never
+            // fall back to logging its raw bytes, which may contain media or keys.
+            return "[body omitted: invalid JSON]";
+        }
+    }
+
+    private static void WriteRedacted(Utf8JsonWriter writer, JsonElement element, bool videoContext = false, bool inlineData = false)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            videoContext |= element.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String &&
+                type.GetString() is "video_url" or "input_video";
+            writer.WriteStartObject();
+            foreach (var property in element.EnumerateObject())
+            {
+                writer.WritePropertyName(property.Name);
+                if (inlineData && property.Name == "data")
+                {
+                    writer.WriteStringValue("[redacted inline media]");
+                }
+                else
+                {
+                    WriteRedacted(writer, property.Value,
+                        videoContext || property.Name is "video_url" or "input_video",
+                        property.Name is "inlineData" or "inline_data");
+                }
+            }
+            writer.WriteEndObject();
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            writer.WriteStartArray();
+            foreach (var item in element.EnumerateArray()) WriteRedacted(writer, item, videoContext, inlineData);
+            writer.WriteEndArray();
+        }
+        else if (element.ValueKind == JsonValueKind.String)
+        {
+            var text = element.GetString()!;
+            if (text.StartsWith("data:video/", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("data:;base64,", StringComparison.OrdinalIgnoreCase) ||
+                (videoContext && text.StartsWith("data:", StringComparison.OrdinalIgnoreCase)))
+            {
+                writer.WriteStringValue("[redacted video data URL]");
+            }
+            else if (Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" &&
+                (!string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Fragment)))
+            {
+                var safeUri = new UriBuilder(uri) { UserName = "", Password = "", Query = "", Fragment = "" }.Uri;
+                writer.WriteStringValue(safeUri.AbsoluteUri + "[redacted URL credentials/query/fragment]");
+            }
+            else
+            {
+                writer.WriteStringValue(text);
+            }
+        }
+        else
+        {
+            element.WriteTo(writer);
+        }
+    }
 }

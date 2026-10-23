@@ -266,6 +266,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<RaceResponsesRelay>();
         builder.Services.AddSingleton<AnthropicRaceMessagesRelay>();
         builder.Services.AddSingleton<InternalModelExecutionService>();
+        builder.Services.AddSingleton<IVideoSourceLoader, VideoSourceLoader>();
         builder.Services.AddSingleton<VideoAnalysisService>();
         builder.Services.AddSingleton<ChatCompletionProxy>();
         builder.Services.AddSingleton<AnthropicMessagesProxy>();

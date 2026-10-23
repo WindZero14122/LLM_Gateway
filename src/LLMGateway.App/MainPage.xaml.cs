@@ -13,6 +13,7 @@ using LLMGateway.Core.Quota;
 using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
 using LLMGateway.Core.Inspirations;
+using LLMGateway.Core.Video;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ToDo;
@@ -1042,6 +1043,33 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             _updatingVisionModel = false;
         }
+    }
+
+    private async void VideoAnalysisSettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var originalValues = await _repository.GetAppSettingsAsync(VideoAnalysisSettings.SettingKeys);
+            VideoAnalysisSettings settings;
+            try { settings = VideoAnalysisSettings.Parse(originalValues); }
+            catch (ArgumentException)
+            {
+                await ShowMessageAsync("视频配置损坏", "视频设置包含无效值或损坏的 JSON。请修复 Video.* 设置后重试；本次不会覆盖原配置。", null);
+                return;
+            }
+            if (_snapshot is null) return;
+            var catalog = BuildInternalModelCatalog(_snapshot);
+            var editor = new VideoAnalysisSettingsDialog(settings, catalog, XamlRoot);
+            var updated = await editor.ShowAsync();
+            if (updated is null) return;
+            if (!await _repository.TrySetAppSettingsAsync(originalValues, updated.ToAppSettings()))
+            {
+                await ShowMessageAsync("视频设置已变化", "其他操作已更改视频设置，请重新打开对话框后再保存。", null);
+                return;
+            }
+            await AfterSaveAsync();
+        }
+        catch (Exception exception) { await ShowMessageAsync("未能保存视频设置", "请检查参数后重试。", exception); }
     }
 
     private async void VisionModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)

@@ -548,6 +548,15 @@
                             <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" Text="竞争池（Auto Fast Model）与各模态能力默认模型" Opacity="0.68" />
                         </Grid>
 
+                        <!-- 视频分析设置 -->
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="视频分析" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <TextBlock Text="配置视频分析的直连模型、传输格式与资源限制。音轨能力需真实验证后单独确认。" Opacity="0.68" TextWrapping="Wrap" />
+                                <Button Content="视频分析设置" Click="VideoAnalysisSettingsButton_Click" />
+                            </StackPanel>
+                        </Border>
+
                         <!-- 卡片 1：竞争池（原 RacePoolSection 内容） -->
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="12">

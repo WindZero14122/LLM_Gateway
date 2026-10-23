@@ -271,24 +271,14 @@ public sealed class AntigravityOAuthModelTestService(
             }
 
             var answer = ExtractMessageText(response.Body) ?? string.Empty;
-            if (answer.Contains("VIDEO_FRAME_READ", StringComparison.OrdinalIgnoreCase))
-            {
-                return ModelTestResult.Passed(
-                    TestCapabilityKeys.Video,
-                    "Gemini 请求接受 video_url 并确认读取到了画面帧；此探针不验证音轨。",
-                    TestSource.AutoTest,
-                    stopwatch.ElapsedMilliseconds,
-                    $"{{\"statusCode\":{response.StatusCode},\"assetBytes\":{VideoTestAsset.ByteLength},\"judge\":\"frame_read\"}}");
-            }
-
             return ModelTestResult.Inconclusive(
                 TestCapabilityKeys.Video,
-                answer.Contains("VIDEO_UNREADABLE", StringComparison.OrdinalIgnoreCase)
-                    ? "请求接受了视频，但 Gemini 无法读取画面帧。"
-                    : "请求成功，但回答无法确认模型是否读取了视频画面帧。",
+                answer.Trim().Equals("VIDEO_UNREADABLE", StringComparison.OrdinalIgnoreCase)
+                    ? "请求接受了视频，但 Gemini 报告无法读取画面帧；未验证视频理解能力。"
+                    : "视频请求已被上游接受；此探针仅验证传输接受，模型自述不能证明读取了画面或音轨。",
                 TestSource.AutoTest,
                 stopwatch.ElapsedMilliseconds,
-                $"{{\"statusCode\":{response.StatusCode},\"assetBytes\":{VideoTestAsset.ByteLength},\"judge\":\"unreadable_or_ambiguous\"}}");
+                $"{{\"statusCode\":{response.StatusCode},\"assetBytes\":{VideoTestAsset.ByteLength},\"judge\":\"transport_accepted_visual_unverified\"}}");
         }
         catch (OAuthTokenException)
         {

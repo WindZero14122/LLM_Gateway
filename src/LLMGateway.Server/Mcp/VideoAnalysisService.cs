@@ -2,15 +2,18 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using LLMGateway.Core;
 using LLMGateway.Core.Antigravity;
+using LLMGateway.Core.Video;
 
 namespace LLMGateway.Server.Mcp;
 
 /// <summary>Input to the reusable in-process video analysis path.</summary>
 public sealed record VideoAnalysisRequest(
-    string ModelPublicId,
+    string? ModelPublicId,
     string Video,
     string? MimeType = null,
-    string? Instruction = null);
+    string? Instruction = null,
+    bool RequireAudio = false,
+    string? SourceId = null);
 
 /// <summary>A time-bounded description suitable for downstream clip planning.</summary>
 public sealed record VideoAnalysisSegment(
@@ -28,7 +31,14 @@ public sealed record VideoAnalysisResult(
     [property: JsonPropertyName("model_public_id")] string ModelPublicId,
     [property: JsonPropertyName("summary")] string Summary,
     [property: JsonPropertyName("segments")] IReadOnlyList<VideoAnalysisSegment> Segments,
-    [property: JsonPropertyName("warnings")] IReadOnlyList<string> Warnings);
+    [property: JsonPropertyName("warnings")] IReadOnlyList<string> Warnings,
+    [property: JsonPropertyName("source_id")] string? SourceId = null,
+    [property: JsonPropertyName("input_mode")] string InputMode = "native_video",
+    [property: JsonPropertyName("time_basis")] string TimeBasis = "source",
+    [property: JsonPropertyName("duration_ms")] long? DurationMilliseconds = null,
+    [property: JsonPropertyName("audio_track_present")] bool AudioTrackPresent = false,
+    [property: JsonPropertyName("audio_support_verified")] bool AudioSupportVerified = false,
+    [property: JsonPropertyName("audio_evidence_present")] bool AudioEvidencePresent = false);
 
 /// <summary>
 /// Runs non-streaming video understanding through the gateway's normal public-model
@@ -36,19 +46,28 @@ public sealed record VideoAnalysisResult(
 /// </summary>
 public sealed class VideoAnalysisService(
     InternalModelExecutionService internalModelExecutionService,
-    GatewayCatalog catalog)
+    GatewayCatalog catalog,
+    GatewayRuntimeConfiguration runtime,
+    IVideoSourceLoader sourceLoader)
 {
     private const int MaximumInstructionLength = 4_000;
     private readonly InternalModelExecutionService _internalModelExecutionService = internalModelExecutionService
         ?? throw new ArgumentNullException(nameof(internalModelExecutionService));
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+    private readonly GatewayRuntimeConfiguration _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
+    private readonly IVideoSourceLoader _sourceLoader = sourceLoader ?? throw new ArgumentNullException(nameof(sourceLoader));
+    private int _activeRequests;
 
     public async Task<VideoAnalysisResult> AnalyzeAsync(
         VideoAnalysisRequest request,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.ModelPublicId);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_runtime.VideoAnalysisSettingsError is not null) throw new InvalidOperationException("invalid_video_analysis_settings");
+        var settings = _runtime.VideoAnalysisSettings;
+        var modelPublicId = string.IsNullOrWhiteSpace(request.ModelPublicId) ? settings.ModelPublicId : request.ModelPublicId.Trim();
+        if (string.IsNullOrWhiteSpace(modelPublicId)) throw new InvalidOperationException("video_analysis_model_not_configured");
 
         var instruction = request.Instruction?.Trim();
         if (instruction?.Length > MaximumInstructionLength)
@@ -56,39 +75,59 @@ public sealed class VideoAnalysisService(
             throw new ArgumentException("video_instruction_too_long", nameof(request));
         }
 
-        var exposed = _catalog.FindEnabledByPublicModelId(request.ModelPublicId);
+        var exposed = _catalog.FindEnabledByPublicModelId(modelPublicId);
         if (exposed is null || !_catalog.GetInternalModels().Any(model =>
                 string.Equals(model.PublicModelId, exposed.PublicModelId, StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidOperationException("internal_model_not_found");
         }
-
-        var media = VideoMediaInput.Parse(request.Video, request.MimeType);
-        var profile = VideoAnalysisRequestBuilder.ResolveProfile(exposed, _catalog);
-        var payload = VideoAnalysisRequestBuilder.Build(request.ModelPublicId, media, instruction, profile);
-        var result = await _internalModelExecutionService.ExecuteAsync(
-            payload,
-            "mcp-video-" + Guid.NewGuid().ToString("N"),
-            cancellationToken).ConfigureAwait(false);
-
-        if (!result.IsSuccessStatusCode)
+        if (!exposed.IsDirect) throw new InvalidOperationException("video_analysis_requires_direct_model");
+        if (exposed.DirectMapping is not { IsEnabled: true } mapping ||
+            _catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } model ||
+            _catalog.FindProviderById(model.ProviderId) is not { IsEnabled: true } provider)
+            throw new InvalidOperationException("internal_model_not_found");
+        if (model.Capabilities.GetState(Capability.Video) == CapabilityState.Unsupported)
+            throw new InvalidOperationException("provider_model_capability_mismatch");
+        var profile = VideoAnalysisRequestBuilder.ResolveProfile(exposed, _catalog, settings);
+        if (!VideoModelEligibility.Supports(provider, model, mapping.ResolveModelId(model)))
+            throw new InvalidOperationException("unsupported_video_analysis_protocol");
+        var audioVerified = settings.AudioVerifiedModelIds.Contains(model.Id, StringComparer.OrdinalIgnoreCase);
+        if (request.RequireAudio && !audioVerified) throw new InvalidOperationException("video_audio_support_not_verified");
+        // A global in-flight cap also covers download and parsing, not only the upstream call.
+        if (Interlocked.Increment(ref _activeRequests) > settings.MaxConcurrentRequests)
         {
-            throw new VideoAnalysisException(result.StatusCode, "upstream_http_error");
+            Interlocked.Decrement(ref _activeRequests);
+            throw new VideoAnalysisException(429, "video_analysis_busy");
         }
-
-        var analysis = VideoAnalysisResponseParser.Parse(result.Body, request.ModelPublicId);
-        if (media.InlineBytes is null)
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
+        try
         {
-            analysis = analysis with
-            {
-                Warnings = analysis.Warnings
-                    .Append("remote_source_size_not_verified")
-                    .Append("remote_source_fetched_by_provider")
-                    .Distinct(StringComparer.Ordinal)
-                    .ToArray()
-            };
+            var media = VideoMediaInput.Parse(request.Video, request.MimeType);
+            var source = await _sourceLoader.LoadAsync(media, settings.MaxInlineBytes, timeout.Token).ConfigureAwait(false);
+            if (request.SourceId is not null && !string.Equals(request.SourceId, source.SourceId, StringComparison.Ordinal))
+                throw new ArgumentException("video_source_id_mismatch");
+            if (request.RequireAudio && !source.HasAudio) throw new InvalidOperationException("video_audio_track_missing");
+            var payload = VideoAnalysisRequestBuilder.Build(exposed.PublicModelId, source.Media, instruction, profile);
+            var result = await _internalModelExecutionService.ExecuteAsync(payload, "mcp-video-" + Guid.NewGuid().ToString("N"), timeout.Token).ConfigureAwait(false);
+            if (!result.IsSuccessStatusCode) throw new VideoAnalysisException(result.StatusCode, "upstream_http_error");
+            var analysis = VideoAnalysisResponseParser.Parse(result.Body, exposed.PublicModelId, source.DurationMilliseconds);
+            var evidence = analysis.Segments.Any(segment => !string.IsNullOrWhiteSpace(segment.AudioDescription) || !string.IsNullOrWhiteSpace(segment.Transcript));
+            if (request.RequireAudio && !evidence) throw new InvalidOperationException("video_audio_evidence_missing");
+            var warnings = analysis.Warnings.ToList();
+            warnings.Add("timestamps_are_model_estimates");
+            warnings.Add("container_metadata_not_decoder_validation");
+            if (source.HasAudio && !audioVerified) warnings.Add("audio_support_not_verified");
+            if (!source.HasAudio && evidence) throw new InvalidOperationException("video_audio_evidence_without_track");
+            return analysis with { SourceId = source.SourceId, DurationMilliseconds = source.DurationMilliseconds,
+                AudioTrackPresent = source.HasAudio, AudioSupportVerified = audioVerified,
+                AudioEvidencePresent = evidence, Warnings = warnings.Distinct(StringComparer.Ordinal).ToArray() };
         }
-        return analysis;
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            throw new VideoAnalysisException(504, "video_analysis_timeout");
+        }
+        finally { Interlocked.Decrement(ref _activeRequests); }
     }
 }
 
@@ -106,21 +145,34 @@ internal static class VideoAnalysisRequestBuilder
         Return one JSON object with schema_version=1, a concise summary, and a chronological segments array. Each segment must contain integer start_ms and end_ms relative to the beginning of the video, visual_description, audio_description (string or null), transcript (string or null), on_screen_text (array of strings), and clip_reason. Use only timestamps you can infer from the video, keep each interval positive and within the first 2 hours, and do not invent speech or visible text. Keep segments focused on meaningful scene changes or useful editable moments. Use empty arrays or null when content is absent. Include a warnings array for uncertainty.
         """;
 
-    internal static VideoAnalysisProtocolProfile ResolveProfile(ExposedModel exposed, GatewayCatalog catalog)
+    internal static VideoAnalysisProtocolProfile ResolveProfile(ExposedModel exposed, GatewayCatalog catalog, VideoAnalysisSettings? settings = null)
     {
+        if (!exposed.IsDirect) throw new InvalidOperationException("video_analysis_requires_direct_model");
         if (!exposed.IsDirect || exposed.DirectMapping is not { IsEnabled: true } mapping ||
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } model ||
             catalog.FindProviderById(model.ProviderId) is not { IsEnabled: true } provider)
         {
-            return VideoAnalysisProtocolProfile.Generic;
+            throw new InvalidOperationException("internal_model_not_found");
         }
 
         var upstreamModelId = mapping.ResolveModelId(model);
+        var requestedProfile = settings?.ModelProfiles.GetValueOrDefault(model.Id) ?? VideoTransportProfile.Automatic;
+        var protocol = model.ProtocolOverride ?? provider.Protocol;
+        if (provider.Kind != ProviderKind.AntigravityOAuth &&
+            (provider.Kind != ProviderKind.OpenAiCompatibleApiKey || protocol != UpstreamProtocol.ChatCompletions))
+            throw new InvalidOperationException("unsupported_video_analysis_protocol");
         if (provider.Kind == ProviderKind.AntigravityOAuth &&
             AntigravityModelFamily.FromModelId(upstreamModelId) == AntigravityModelFamily.Gemini)
         {
+            if (requestedProfile is not (VideoTransportProfile.Automatic or VideoTransportProfile.GeminiInline))
+                throw new InvalidOperationException("video_profile_provider_mismatch");
             return VideoAnalysisProtocolProfile.Gemini;
         }
+        if (provider.Kind == ProviderKind.AntigravityOAuth || requestedProfile == VideoTransportProfile.GeminiInline)
+            throw new InvalidOperationException("video_profile_provider_mismatch");
+
+        if (requestedProfile == VideoTransportProfile.Generic) return VideoAnalysisProtocolProfile.Generic;
+        if (requestedProfile == VideoTransportProfile.QwenOmni) return VideoAnalysisProtocolProfile.QwenOmni;
 
         if (provider.Kind == ProviderKind.OpenAiCompatibleApiKey && IsAlibabaModelStudioEndpoint(provider) &&
             string.Equals(upstreamModelId, "qwen3.8-omni-flash", StringComparison.OrdinalIgnoreCase))
@@ -176,6 +228,7 @@ internal static class VideoAnalysisRequestBuilder
         }
         else if (profile == VideoAnalysisProtocolProfile.QwenOmni)
         {
+            payload["response_format"] = new { type = "json_object" };
             payload["modalities"] = new[] { "text" };
             payload["reasoning_effort"] = "none";
         }
@@ -204,7 +257,7 @@ internal static class VideoAnalysisResponseParser
     private const int MaximumSegments = 128;
     private const int MaximumStringLength = 16_000;
 
-    internal static VideoAnalysisResult Parse(string responseBody, string modelPublicId)
+    internal static VideoAnalysisResult Parse(string responseBody, string modelPublicId, long? sourceDurationMilliseconds = null)
     {
         if (string.IsNullOrWhiteSpace(responseBody))
         {
@@ -220,12 +273,21 @@ internal static class VideoAnalysisResponseParser
                 throw new InvalidOperationException("invalid_video_analysis_response");
             }
 
-            var content = choices[0].GetProperty("message").GetProperty("content");
+            var choice = choices[0];
+            if (!choice.TryGetProperty("finish_reason", out var finish) || finish.ValueKind != JsonValueKind.String || finish.GetString() != "stop")
+                throw new InvalidOperationException("incomplete_video_analysis_response");
+            var message = choice.GetProperty("message");
+            if (message.TryGetProperty("refusal", out var refusal) && refusal.ValueKind != JsonValueKind.Null &&
+                (refusal.ValueKind != JsonValueKind.String || !string.IsNullOrWhiteSpace(refusal.GetString())))
+                throw new InvalidOperationException("video_analysis_refused");
+            var content = message.GetProperty("content");
             var text = ReadText(content);
             var json = RemoveJsonFence(text);
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("schema_version", out var version) || !version.TryGetInt32(out var schemaVersion) || schemaVersion != 1 ||
+                !root.TryGetProperty("warnings", out var warningValues) || warningValues.ValueKind != JsonValueKind.Array ||
                 !root.TryGetProperty("summary", out var summaryElement) || summaryElement.ValueKind != JsonValueKind.String ||
                 !root.TryGetProperty("segments", out var segmentsElement) || segmentsElement.ValueKind != JsonValueKind.Array ||
                 segmentsElement.GetArrayLength() > MaximumSegments)
@@ -247,7 +309,7 @@ internal static class VideoAnalysisResponseParser
                 }
 
                 var visual = BoundString(visualElement.GetString(), MaximumStringLength, allowEmpty: false);
-                if (start < 0 || end <= start || end > MaximumDurationMilliseconds || start < priorStart)
+                if (start < 0 || end <= start || end > (sourceDurationMilliseconds ?? MaximumDurationMilliseconds) || start < priorStart)
                 {
                     throw new InvalidOperationException("invalid_video_analysis_timeline");
                 }
@@ -255,13 +317,17 @@ internal static class VideoAnalysisResponseParser
 
                 var audio = OptionalString(segment, "audio_description");
                 var transcript = OptionalString(segment, "transcript");
-                var clipReason = OptionalString(segment, "clip_reason") ?? string.Empty;
+                if (!segment.TryGetProperty("audio_description", out _) || !segment.TryGetProperty("transcript", out _) ||
+                    !segment.TryGetProperty("clip_reason", out var reason) || reason.ValueKind != JsonValueKind.String ||
+                    !segment.TryGetProperty("on_screen_text", out var screenText) || screenText.ValueKind != JsonValueKind.Array)
+                    throw new InvalidOperationException("invalid_video_analysis_response");
+                var clipReason = BoundString(reason.GetString(), MaximumStringLength, allowEmpty: false);
                 var onScreenText = ReadStringArray(segment, "on_screen_text", 128);
                 segments.Add(new VideoAnalysisSegment(start, end, visual, audio, transcript, onScreenText, clipReason));
             }
 
             var warnings = ReadStringArray(root, "warnings", 64).ToList();
-            if (!warnings.Contains("source_duration_not_verified", StringComparer.Ordinal))
+            if (sourceDurationMilliseconds is null && !warnings.Contains("source_duration_not_verified", StringComparer.Ordinal))
             {
                 warnings.Add("source_duration_not_verified");
             }
@@ -277,7 +343,7 @@ internal static class VideoAnalysisResponseParser
             throw new InvalidOperationException("invalid_video_analysis_response");
         }
         catch (InvalidOperationException exception) when (
-            exception.Message is not ("invalid_video_analysis_response" or "invalid_video_analysis_timeline"))
+            exception.Message is not ("invalid_video_analysis_response" or "invalid_video_analysis_timeline" or "incomplete_video_analysis_response" or "video_analysis_refused"))
         {
             throw new InvalidOperationException("invalid_video_analysis_response");
         }
@@ -295,12 +361,12 @@ internal static class VideoAnalysisResponseParser
             var parts = new List<string>();
             foreach (var part in content.EnumerateArray())
             {
-                if (part.ValueKind == JsonValueKind.Object &&
-                    part.TryGetProperty("type", out var type) && type.GetString() == "text" &&
-                    part.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
-                {
-                    parts.Add(text.GetString() ?? string.Empty);
-                }
+                if (part.ValueKind != JsonValueKind.Object || !part.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
+                    throw new InvalidOperationException("invalid_video_analysis_response");
+                if (type.GetString() == "refusal") throw new InvalidOperationException("video_analysis_refused");
+                if (type.GetString() != "text" || !part.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.String)
+                    throw new InvalidOperationException("invalid_video_analysis_response");
+                parts.Add(text.GetString() ?? string.Empty);
             }
             return string.Join("\n", parts);
         }
@@ -314,7 +380,8 @@ internal static class VideoAnalysisResponseParser
         if (!text.StartsWith("```", StringComparison.Ordinal)) return text;
         var firstNewline = text.IndexOf('\n');
         var lastFence = text.LastIndexOf("```", StringComparison.Ordinal);
-        return firstNewline >= 0 && lastFence > firstNewline
+        return firstNewline >= 0 && lastFence > firstNewline && lastFence == text.Length - 3 &&
+            (text[..firstNewline].Trim() is "```" or "```json")
             ? text[(firstNewline + 1)..lastFence].Trim()
             : text;
     }

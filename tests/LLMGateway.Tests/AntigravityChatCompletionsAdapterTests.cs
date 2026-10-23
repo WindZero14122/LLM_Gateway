@@ -799,9 +799,73 @@ public sealed class AntigravityChatCompletionsAdapterTests
 
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Text].Status);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
-        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Video].Status);
+        Assert.Equal(TestStatus.Inconclusive, results[TestCapabilityKeys.Video].Status);
+        Assert.Contains("仅验证传输接受", results[TestCapabilityKeys.Video].Detail, StringComparison.Ordinal);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
         Assert.Equal(4, call);
+    }
+
+    [Theory]
+    [InlineData("VIDEO_FRAME_READ")]
+    [InlineData("VIDEO_UNREADABLE")]
+    [InlineData("无法读取视频，因此不能回复 VIDEO_FRAME_READ")]
+    [InlineData("VIDEO_UNREADABLE (not VIDEO_FRAME_READ)")]
+    [InlineData("VIDEO_FRAME_READ VIDEO_UNREADABLE")]
+    public async Task ModelTestService_VideoSelfReportsNeverProveVisualUnderstanding(string answer)
+    {
+        var handler = new Handler(_ => JsonResponse(JsonSerializer.Serialize(new
+        {
+            candidates = new[] { new { content = new { parts = new[] { new { text = answer } } }, finishReason = "STOP" } }
+        })));
+        var service = new AntigravityOAuthModelTestService(
+            CreateAdapter(handler, new FakeTokenCoordinator()), new LLMGateway.Server.Testing.TestConcurrencyGate());
+        var provider = CreateProvider();
+
+        var results = await service.RunAsync(provider, new ProviderModel("model", provider.Id, "gemini-3.8-flash"),
+            [TestCapabilityKeys.Video]);
+
+        Assert.Equal(TestStatus.Inconclusive, results[TestCapabilityKeys.Video].Status);
+        Assert.Contains("transport_accepted_visual_unverified", results[TestCapabilityKeys.Video].MetricJson!, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("data:video/mp4;base64,AQID", "inlineData")]
+    [InlineData("https://example.test/opaque", "fileData")]
+    public async Task ExecuteAsync_PreservesVideoAndJsonMimeInFinalCloudCodeEnvelope(string url, string partKind)
+    {
+        string? sent = null;
+        var handler = new Handler(request =>
+        {
+            sent = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return JsonResponse("""{"candidates":[{"content":{"parts":[{"text":"{}"}]},"finishReason":"STOP"}]}""");
+        });
+        var adapter = CreateAdapter(handler, new FakeTokenCoordinator());
+        var body = JsonSerializer.Serialize(new
+        {
+            model = "public-video-alias",
+            response_format = new { type = "json_object" },
+            messages = new[] { new { role = "user", content = new[] { new { type = "video_url", video_url = new { url, mime_type = "video/mp4" } } } } }
+        });
+
+        var response = await adapter.ExecuteAsync(CreateContext(), CreateProvider(), body, "gemini-3.8-flash", streaming: false);
+
+        Assert.True(response.IsSuccessStatusCode);
+        using var envelope = JsonDocument.Parse(sent!);
+        Assert.Equal("gemini-3.8-flash", envelope.RootElement.GetProperty("model").GetString());
+        var request = envelope.RootElement.GetProperty("request");
+        Assert.Equal("application/json", request.GetProperty("generationConfig").GetProperty("responseMimeType").GetString());
+        var part = request.GetProperty("contents")[0].GetProperty("parts")[0];
+        Assert.Equal("video/mp4", part.GetProperty(partKind).GetProperty("mimeType").GetString());
+        if (partKind == "inlineData")
+        {
+            Assert.Equal("AQID", part.GetProperty(partKind).GetProperty("data").GetString());
+            Assert.False(part.TryGetProperty("fileData", out _));
+        }
+        else
+        {
+            Assert.Equal(url, part.GetProperty(partKind).GetProperty("fileUri").GetString());
+            Assert.False(part.TryGetProperty("inlineData", out _));
+        }
     }
 
     [Fact]

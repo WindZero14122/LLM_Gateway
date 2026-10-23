@@ -2,6 +2,18 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.59.1（视频接口验收修复与分析设置）
+
+- 修复视频 Data URL 经 JSON 转义后绕过详细日志脱敏：改为解析 JSON 后递归重写日志副本，覆盖内联媒体、视频 Data URL 和 URL 用户凭据 / query / fragment；无法解析的正文省略，不回退记录原文。
+- 视频烟雾探针不再根据成功标记自述判为 Passed；正常接受、否定及混合标记均为 Inconclusive，明确未证明画面或音轨理解。Gemini 增加最终 HTTP envelope 的视频及 JSON MIME 回归。
+- Responses 在历史展开后对实际发送的 input 执行 Video 门禁；禁止 previous_response_id 带回的视频绕过 Unsupported 模型检查。新增实际 Host + stub 上游测试，覆盖 portable / legacy、Chat / Responses、错误历史和鉴权优先路径。
+- 分析入口回到第一阶段直连范围，拒绝竞争池和不支持的协议；Qwen 启用 JSON Object、文本输出和关闭思考。结果必须具有可信 stop、无拒绝、schema_version=1、完整字段和合法源时间区间，不静默忽略拒绝或未知内容块；无效分析保留模型调用用量，不自动重传。
+- 补齐默认分析模型、按 providerModelId 的传输 profile、音轨实测声明、字节 / 并发 / 总超时设置及模型选择器中的视频设置界面。配置采用完整快照读取及事务内比较保存；损坏配置保留原文并拒绝执行，模型改名同步默认模型引用。
+- HTTPS 素材受控下载后内联，检查每跳、公网 DNS、固定实际连接 IP、响应大小和取消；首期分析服务仅支持可检查 MP4/MOV 元数据的源。由实际字节计算素材 SHA-256，读取容器时长及音轨声明，返回 source_id / native_video / source 时间基准和分离的音频证据标志；这些检查不代表媒体解码验证，时间点仍是模型估计。
+- 验证：Release 全量 1790/1790；全解决方案 Release 构建 0 错误（既有 WMC1506 / 测试 CS8602）；版本门禁通过。独立 WinUI fixture 链接真实设置对话框，24 项检查通过，并通过 Computer Use 核对模型 / profile 选择和取消行为，未操作真实用户配置。
+- 真实 Gemini Cloud Code Assist / Qwen 音画内容、事件顺序与时间定位仍未实测；没有自动声明任何模型音轨已验证。FFmpeg / 剪辑 MCP 继续留待后续阶段。安装包仅构建，不覆盖运行中的安装版。
+- x64 / ARM64 安装器仅构建，未安装或运行：`artifacts/LLMGateway-Setup-0.59.1-x64.exe`（82,555,078 字节，SHA-256 `909AA9E9A2683E090A4180555D53392C6C9D78943DBAC2EA96B5875828924732`）与 `artifacts/LLMGateway-Setup-0.59.1-arm64.exe`（77,719,983 字节，SHA-256 `CCB151623E35A1849FFD43B93BA894DFCD8FCBD8F14E23B14CA1EFB3E779FE30`）；FileVersion 均为 0.59.1.0。
+
 ## 0.59.0（视频理解协议与剪辑 MCP 前置）
 
 - Chat Completions 与 Responses 的视频内容独立要求 `Capability.Video`，图片继续使用 `Capability.Vision`；Responses 直连、普通 Chat 与竞争池均覆盖能力判定和 URL 协议转换。无损映射仅接受支持的 `input_video` / `video_url` URL 形状；fps、视频元数据和其他无法等义转换的字段明确拒绝。

@@ -1,5 +1,15 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.59.1 实现记录（2026-10-23）
+
+- 视频日志使用 JSON 递归脱敏，覆盖 Unicode 转义、Data URL、inlineData 及签名 URL 敏感部分；损坏正文省略。视频烟雾探针统一保守返回 Inconclusive，不再把提示中成功标记的自述当画面读取证据。
+- Responses 的视频门禁移到历史准备后，检查实际 preparedJson；新 Host+stub 测试覆盖重放、协议、能力拒绝及鉴权 / 失效历史顺序。视频分析服务仅直连，使用正常 InternalModelExecutionService 与记账路径。
+- 新 VideoAnalysisSettings / VideoModelEligibility 统一设置页和服务支持范围。六项 Video.* 设置采用单次查询读取、事务内 CAS 保存；坏配置保留旧有效快照并置 Error，服务拒绝执行。公开模型改名更新 Video.AnalysisModel，profile 和音轨声明仍绑定稳定 providerModelId。
+- 新受控素材加载器：公网 HTTPS、最多三跳、DNS 校验并固定实际连接 IP、完整读取限额、总超时及取消；源统一下载为内联。第一阶段分析服务仅接受 MP4/MOV，读取 ISO BMFF 容器时长和轨道声明，生成 sha256 source_id；不执行 FFmpeg，不宣称解码或音轨真实性验证。结果按源时长校验，要求 stop / 无拒绝 / v1 / 完整字段，拒绝未知内容块。RequireAudio 需音轨声明、用户实测配置和本次声音证据全部成立。
+- 主窗口模型选择器增加视频分析设置，真实 dialog 提取为无用户目录依赖的组件；tests/LLMGateway.VideoSettingsSmoke 与 eng/Validate-VideoSettingsUi.ps1 在独立 SQLite fixture 中验收，不启动真实 App。24 项原生 WinUI 检查通过，并通过 Computer Use 检查选择 / profile 与取消交互。
+- 验证：Release 全量 1790/1790，全解决方案 Release 构建 0 错误，0.59.1 / 0.59.1.0 门禁通过；仅既有 WMC1506 与测试 CS8602。未调用真实上游、未修改实际用户设置、未覆盖安装版；第一阶段真实音画与定位验收仍待完成，不能由本地回归替代。
+- x64 / ARM64 自包含安装器均仅构建，未安装或运行，并通过版本、运行时、XBF/PRI、资源及 PE 架构门禁：`artifacts/LLMGateway-Setup-0.59.1-x64.exe`（82,555,078 字节，SHA-256 `909AA9E9A2683E090A4180555D53392C6C9D78943DBAC2EA96B5875828924732`）与 `artifacts/LLMGateway-Setup-0.59.1-arm64.exe`（77,719,983 字节，SHA-256 `CCB151623E35A1849FFD43B93BA894DFCD8FCBD8F14E23B14CA1EFB3E779FE30`）；FileVersion 均为 0.59.1.0。
+
 ## v0.59.0 实现记录（2026-10-23）
 
 - Chat Completions 与 Responses 视频内容独立要求 `Capability.Video`；图片仍要求 `Capability.Vision`。Responses 直连与竞争池均进行视频能力判定，协议转换支持 `input_video` 与 `video_url` 的 URL 往返，拒绝无法等义映射的元数据字段。

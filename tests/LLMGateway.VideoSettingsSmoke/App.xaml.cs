@@ -1,0 +1,177 @@
+using System.Text.Json;
+using LLMGateway.App.Controls;
+using LLMGateway.Core;
+using LLMGateway.Core.Video;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+
+namespace LLMGateway.VideoSettingsSmoke;
+
+public partial class App : Application
+{
+    private readonly List<string> _checks = [];
+    private readonly string _root = Path.Combine(AppContext.BaseDirectory, "fixtures", Guid.NewGuid().ToString("N"));
+    private Window? _window;
+    private string _report = string.Empty;
+
+    public App()
+    {
+        InitializeComponent();
+        UnhandledException += (_, args) => Finish(args.Exception);
+    }
+
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        var arguments = Environment.GetCommandLineArgs();
+        var reportIndex = Array.IndexOf(arguments, "--report");
+        _report = reportIndex >= 0 && reportIndex + 1 < arguments.Length
+            ? Path.GetFullPath(arguments[reportIndex + 1]) : Path.Combine(AppContext.BaseDirectory, "last-result.json");
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("data", _root);
+            var repository = new SqliteGatewayConfigurationRepository(directories);
+            await repository.InitializeAsync();
+            var initial = new VideoAnalysisSettings();
+            await repository.SetAppSettingsAsync(initial.ToAppSettings());
+            var root = new Grid();
+            _window = new Window { Title = "LLM Gateway video settings acceptance (isolated)", Content = root };
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 650));
+            _window.Activate();
+            await UntilAsync(() => root.XamlRoot is not null, "窗口载入");
+            var catalog = CreateCatalog();
+            if (reportIndex < 0 || arguments.Contains("--interactive", StringComparer.Ordinal))
+            {
+                var preview = new VideoAnalysisSettingsDialog(initial, catalog, root.XamlRoot);
+                _ = await preview.ShowAsync();
+                return;
+            }
+
+            var editor = new VideoAnalysisSettingsDialog(initial, catalog, root.XamlRoot);
+            var showing = editor.ShowAsync();
+            await ReadyAsync(editor);
+            Check(editor.AudioVerified.IsChecked != true, "音轨默认关闭");
+            var listed = editor.ModelCombo.Items.Cast<ComboBoxItem>().Select(item => (string)item.Tag).ToArray();
+            Check(listed.Contains("qwen") && listed.Contains("gemini"), "列出可执行直连模型");
+            Check(!listed.Contains("codex") && !listed.Contains("responses") && !listed.Contains("claude") && !listed.Contains("unsupported") && !listed.Contains("pool"), "过滤非支持模型和竞争池");
+            SelectModel(editor, "qwen");
+            Check(Profiles(editor).Contains(VideoTransportProfile.QwenOmni) && !Profiles(editor).Contains(VideoTransportProfile.GeminiInline), "Qwen传输选项");
+            SelectProfile(editor, VideoTransportProfile.QwenOmni);
+            editor.AudioVerified.IsChecked = true;
+            SelectModel(editor, "gemini");
+            Check(Profiles(editor).SequenceEqual(new[] { VideoTransportProfile.Automatic, VideoTransportProfile.GeminiInline }), "Gemini传输选项");
+            Check(editor.AudioVerified.IsChecked != true, "切换模型不继承音轨声明");
+            SelectProfile(editor, VideoTransportProfile.GeminiInline);
+            SelectModel(editor, "qwen");
+            Check((VideoTransportProfile)((ComboBoxItem)editor.ProfileCombo.SelectedItem).Tag == VideoTransportProfile.QwenOmni && editor.AudioVerified.IsChecked == true, "模型设置切换保持");
+            editor.InlineBox.Value = 3; editor.ConcurrencyBox.Value = 2; editor.TimeoutBox.Value = 180;
+            var scroll = (ScrollViewer)editor.Dialog.Content;
+            Check(scroll.ActualHeight > 0 && scroll.ActualHeight <= 560 && scroll.ViewportHeight > 0, "滚动容器布局有界");
+            InvokeButton(editor, "PrimaryButton");
+            var draft = await showing ?? throw new InvalidOperationException("保存没有返回draft");
+            Check(draft.ModelPublicId == "qwen" && draft.MaxInlineBytes == 3 * 1024 * 1024 && draft.MaxConcurrentRequests == 2 && draft.TimeoutSeconds == 180, "保存返回真实编辑值");
+            Check(draft.AudioVerifiedModelIds.SequenceEqual(new[] { "qwen-model" }) && draft.ModelProfiles["gemini-model"] == VideoTransportProfile.GeminiInline, "音轨及profile按providerModelId返回");
+            Check(await repository.GetAppSettingAsync("Video.AnalysisModel") == string.Empty, "对话框只编辑draft不写库");
+            await repository.SetAppSettingsAsync(draft.ToAppSettings());
+            await using (var host = GatewayHost.CreateHost("http://127.0.0.1:0", directories))
+            {
+                var runtime = host.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+                await runtime.ReloadAsync();
+                Check(runtime.VideoAnalysisSettingsError is null && runtime.VideoAnalysisSettings.ModelPublicId == "qwen" && runtime.VideoAnalysisSettings.TimeoutSeconds == 180, "临时库持久化及runtime重载");
+            }
+            var canceled = new VideoAnalysisSettingsDialog(draft, catalog, root.XamlRoot);
+            var cancelShowing = canceled.ShowAsync();
+            await ReadyAsync(canceled);
+            canceled.TimeoutBox.Value = 300;
+            InvokeButton(canceled, "CloseButton");
+            Check(await cancelShowing is null && await repository.GetAppSettingAsync("Video.TimeoutSeconds") == "180", "取消不返回draft且不写库");
+
+            var invalidSettings = draft with { ModelPublicId = "gemini", ModelProfiles = new Dictionary<string, VideoTransportProfile> { ["gemini-model"] = VideoTransportProfile.QwenOmni } };
+            var invalid = new VideoAnalysisSettingsDialog(invalidSettings, catalog, root.XamlRoot);
+            var invalidShowing = invalid.ShowAsync();
+            await ReadyAsync(invalid);
+            Check(((ComboBoxItem)invalid.ProfileCombo.SelectedItem).Content.ToString()!.Contains("不兼容", StringComparison.Ordinal), "非法profile保留并标明");
+            InvokeButton(invalid, "PrimaryButton");
+            await UntilAsync(() => invalid.ErrorText.Text.Length > 0, "非法profile保存被拒绝");
+            Check(!invalidShowing.IsCompleted && invalid.Draft is null, "拒绝后对话框仍可修复");
+            SelectProfile(invalid, VideoTransportProfile.GeminiInline);
+            InvokeButton(invalid, "PrimaryButton");
+            Check((await invalidShowing)!.ModelProfiles["gemini-model"] == VideoTransportProfile.GeminiInline, "修复profile后可保存");
+
+            var invalidNumber = new VideoAnalysisSettingsDialog(initial, catalog, root.XamlRoot);
+            var invalidNumberShowing = invalidNumber.ShowAsync();
+            await ReadyAsync(invalidNumber);
+            invalidNumber.ConcurrencyBox.Value = 1.5;
+            InvokeButton(invalidNumber, "PrimaryButton");
+            await UntilAsync(() => invalidNumber.ErrorText.Text.Length > 0, "非整数并发拒绝");
+            InvokeButton(invalidNumber, "CloseButton");
+            Check(await invalidNumberShowing is null, "校验失败后可取消");
+            Finish(null);
+        }
+        catch (Exception exception) { Finish(exception); }
+    }
+
+    private static GatewayCatalog CreateCatalog()
+    {
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll(
+            [new Provider("api", "API", "https://example.invalid/v1"), new Provider("gemini", "Gemini", "", ProviderKind.AntigravityOAuth), new Provider("codex", "Codex", "", ProviderKind.CodexOAuth)],
+            [new ProviderModel("qwen-model", "api", "qwen3.8-omni-flash"), new ProviderModel("gemini-model", "gemini", "gemini-3.8-flash"),
+             new ProviderModel("claude-model", "gemini", "claude-sonnet-4-6"), new ProviderModel("codex-model", "codex", "gpt-model"),
+             new ProviderModel("responses-model", "api", "video-responses", protocolOverride: UpstreamProtocol.Responses),
+             new ProviderModel("unsupported-model", "api", "video-unsupported", new CapabilityProfile(new Dictionary<Capability, CapabilityState> { [Capability.Video] = CapabilityState.Unsupported }))],
+            [ExposedModel.Direct("qwen", "Qwen", new DirectModelMapping("qwen-model")), ExposedModel.Direct("gemini", "Gemini", new DirectModelMapping("gemini-model")),
+             ExposedModel.Direct("claude", "Claude", new DirectModelMapping("claude-model")), ExposedModel.Direct("codex", "Codex", new DirectModelMapping("codex-model")),
+             ExposedModel.Direct("responses", "Responses", new DirectModelMapping("responses-model")), ExposedModel.Direct("unsupported", "Unsupported", new DirectModelMapping("unsupported-model")),
+             ExposedModel.Race("pool", "Pool", new RaceModelConfig([new RaceModelMember("qwen-model")], enableInternalReuse: true))]);
+        return catalog;
+    }
+
+    private static void SelectModel(VideoAnalysisSettingsDialog editor, string id)
+        => editor.ModelCombo.SelectedItem = editor.ModelCombo.Items.Cast<ComboBoxItem>().Single(item => Equals(item.Tag, id));
+    private static void SelectProfile(VideoAnalysisSettingsDialog editor, VideoTransportProfile profile)
+        => editor.ProfileCombo.SelectedItem = editor.ProfileCombo.Items.Cast<ComboBoxItem>().Single(item => Equals(item.Tag, profile));
+    private static VideoTransportProfile[] Profiles(VideoAnalysisSettingsDialog editor)
+        => editor.ProfileCombo.Items.Cast<ComboBoxItem>().Select(item => (VideoTransportProfile)item.Tag).ToArray();
+    private static T? Find<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        if (root is T element && element.Name == name) return element;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+            if (Find<T>(VisualTreeHelper.GetChild(root, index), name) is { } child) return child;
+        return null;
+    }
+    private static void InvokeButton(VideoAnalysisSettingsDialog editor, string name)
+    {
+        var button = Find<Button>(editor.Dialog, name) ?? throw new InvalidOperationException("Missing real dialog button: " + name);
+        var peer = new ButtonAutomationPeer(button);
+        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+    }
+    private async Task ReadyAsync(VideoAnalysisSettingsDialog editor)
+        => await UntilAsync(() => editor.Dialog.IsLoaded && Find<Button>(editor.Dialog, "PrimaryButton") is not null, "真实ContentDialog载入");
+    private void Check(bool condition, string name)
+    {
+        if (!condition) throw new InvalidOperationException(name + "失败");
+        _checks.Add(name);
+    }
+    private async Task UntilAsync(Func<bool> condition, string name)
+    {
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            if (condition()) { _checks.Add(name); return; }
+            await Task.Delay(50);
+        }
+        throw new TimeoutException(name + "超时");
+    }
+    private void Finish(Exception? error)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_report)!);
+        File.WriteAllText(_report, JsonSerializer.Serialize(new { Passed = error is null, Checks = _checks, Error = error?.ToString(), FixtureRoot = _root }, new JsonSerializerOptions { WriteIndented = true }));
+        Environment.Exit(error is null ? 0 : 1);
+    }
+}

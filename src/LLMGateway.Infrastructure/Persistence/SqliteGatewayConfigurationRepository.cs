@@ -51,6 +51,12 @@ public interface IStoredGatewayConfigurationRepository
     Task DeleteSearchProviderAsync(string providerId, CancellationToken cancellationToken = default);
     Task UpdateSearchQuotaAsync(StoredSearchQuota quota, CancellationToken cancellationToken = default);
     Task<string?> GetAppSettingAsync(string key, CancellationToken cancellationToken = default);
+    async Task<IReadOnlyDictionary<string, string?>> GetAppSettingsAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+    {
+        var values = new Dictionary<string, string?>();
+        foreach (var key in keys) values[key] = await GetAppSettingAsync(key, cancellationToken).ConfigureAwait(false);
+        return values;
+    }
     Task SetAppSettingAsync(string key, string value, CancellationToken cancellationToken = default);
 }
 
@@ -373,7 +379,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
 
         if (oldPublicModelId is not null && !string.Equals(oldPublicModelId, publicModelId, StringComparison.Ordinal))
         {
-            var settingKeys = new[] { "Inspiration.ReviewModel", "Mcp.VisionModel" };
+            var settingKeys = new[] { "Inspiration.ReviewModel", "Mcp.VisionModel", "Video.AnalysisModel" };
             var matchingSettings = await db.AppSettings
                 .Where(row => settingKeys.Contains(row.Key))
                 .ToListAsync(cancellationToken)
@@ -503,6 +509,42 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             .ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyDictionary<string, string?>> GetAppSettingsAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        await using var db = new GatewayDbContext(_options);
+        var rows = await db.AppSettings.AsNoTracking().Where(row => keys.Contains(row.Key)).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var values = keys.ToDictionary(key => key, _ => (string?)null, StringComparer.Ordinal);
+        foreach (var row in rows) values[row.Key] = row.Value;
+        return values;
+    }
+
+    /// <summary>Checks and replaces one settings snapshot in a single SQLite transaction.</summary>
+    public async Task<bool> TrySetAppSettingsAsync(IReadOnlyDictionary<string, string?> expected,
+        IReadOnlyDictionary<string, string> updated, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(updated);
+        if (expected.Count != updated.Count || expected.Keys.Any(key => !updated.ContainsKey(key)))
+            throw new ArgumentException("settings_snapshot_keys_mismatch");
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var keys = expected.Keys.ToArray();
+        var rows = await db.AppSettings.Where(row => keys.Contains(row.Key)).ToListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var key in keys)
+            if (!string.Equals(rows.FirstOrDefault(row => row.Key == key)?.Value, expected[key], StringComparison.Ordinal))
+                return false;
+        foreach (var pair in updated)
+        {
+            var row = rows.FirstOrDefault(row => row.Key == pair.Key);
+            if (row is null) { row = new AppSettingRow { Key = pair.Key }; db.AppSettings.Add(row); }
+            row.Value = pair.Value; row.UpdatedAtUtc = DateTime.UtcNow;
+        }
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
     public async Task SetAppSettingAsync(string key, string value, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -545,19 +587,43 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     private async Task UpsertAsync(StoredProviderModel source, CancellationToken cancellationToken)
     {
         await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.ProviderModels.FindAsync([source.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderModelRow { Id = source.Id, CreatedAtUtc = DateTime.UtcNow };
+        var oldPublicModelId = row.PublicModelId;
         row.ProviderId = Required(source.ProviderId); row.UpstreamModelId = Required(source.UpstreamModelId); row.DisplayName = Required(source.DisplayName); row.PublicModelId = source.PublicModelId; row.CapabilitiesJson = Required(source.CapabilitiesJson); row.PricingJson = source.PricingJson; row.TestResultsJson = source.TestResultsJson; row.ReasoningEffortsJson = source.ReasoningEffortsJson; row.ReasoningHandlingJson = source.ReasoningHandlingJson; row.Protocol = source.Protocol; row.UseFastMode = source.UseFastMode; row.ContextWindowTokens = source.ContextWindowTokens; row.Enabled = source.Enabled; row.SortOrder = source.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.ProviderModels.Add(row);
+        if (!string.IsNullOrWhiteSpace(oldPublicModelId) && !string.Equals(oldPublicModelId, row.PublicModelId, StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(row.PublicModelId))
+        {
+            var setting = await db.AppSettings.FindAsync(["Video.AnalysisModel"], cancellationToken).ConfigureAwait(false);
+            if (setting is not null && string.Equals(setting.Value, oldPublicModelId, StringComparison.OrdinalIgnoreCase))
+            {
+                setting.Value = row.PublicModelId;
+                setting.UpdatedAtUtc = DateTime.UtcNow;
+            }
+        }
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task UpsertAsync(StoredExposedModel source, CancellationToken cancellationToken)
     {
         await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.ExposedModels.FindAsync([source.Id], cancellationToken).ConfigureAwait(false) ?? new ExposedModelRow { Id = source.Id, CreatedAtUtc = DateTime.UtcNow };
+        var oldPublicModelId = row.PublicModelId;
         row.PublicModelId = Required(source.PublicModelId); row.DisplayName = Required(source.DisplayName); row.Kind = Required(source.Kind); row.DirectProviderModelId = source.DirectProviderModelId; row.RaceConfigJson = source.RaceConfigJson; row.RacePoolId = source.RacePoolId; row.Enabled = source.Enabled; row.SortOrder = source.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.ExposedModels.Add(row);
+        if (!string.IsNullOrWhiteSpace(oldPublicModelId) && !string.Equals(oldPublicModelId, row.PublicModelId, StringComparison.Ordinal))
+        {
+            var setting = await db.AppSettings.FindAsync(["Video.AnalysisModel"], cancellationToken).ConfigureAwait(false);
+            if (setting is not null && string.Equals(setting.Value, oldPublicModelId, StringComparison.OrdinalIgnoreCase))
+            {
+                setting.Value = row.PublicModelId;
+                setting.UpdatedAtUtc = DateTime.UtcNow;
+            }
+        }
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static string Required(string value) => string.IsNullOrWhiteSpace(value) ? throw new ArgumentException("A required persisted value is empty.") : value.Trim();

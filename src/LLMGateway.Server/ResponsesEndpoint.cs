@@ -94,7 +94,6 @@ public static class ResponsesEndpoint
         var portableContextEnabled = runtime.PortableContextEnabled;
         var publicModelId = "unknown_model";
         var requestWasStreaming = false;
-        var requestsVideo = false;
         var upstreamResponseTooLarge = false;
         var logger = loggerFactory.CreateLogger("LLMGateway.Server.Responses");
         Provider? selectedProvider = null;
@@ -150,7 +149,6 @@ public static class ResponsesEndpoint
             publicModelId = modelId;
             requestWasStreaming = document.RootElement.TryGetProperty("stream", out var streamElement) &&
                                   streamElement.ValueKind == JsonValueKind.True;
-            requestsVideo = ContainsResponsesVideoInput(document.RootElement);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
@@ -196,14 +194,6 @@ public static class ResponsesEndpoint
         if (providerModel is null || !providerModel.IsEnabled)
         {
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider model is unavailable.", "provider_model_unavailable").ConfigureAwait(false);
-            return;
-        }
-
-        if (requestsVideo && providerModel.Capabilities.GetState(Capability.Video) == CapabilityState.Unsupported)
-        {
-            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
-                "The mapped provider model does not support this request's required capabilities: Video.",
-                "provider_model_capability_mismatch").ConfigureAwait(false);
             return;
         }
 
@@ -315,6 +305,20 @@ public static class ResponsesEndpoint
             await WriteErrorAsync(context, StatusCodes.Status409Conflict,
                 exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
             return;
+        }
+
+        // Replay can add video from previous_response_id even when the new turn is text-only.
+        // Inspect the prepared upstream input after validating history and credentials.
+        using (var preparedDocument = JsonDocument.Parse(preparedJson))
+        {
+            if (ContainsResponsesVideoInput(preparedDocument.RootElement) &&
+                providerModel.Capabilities.GetState(Capability.Video) == CapabilityState.Unsupported)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                    "The mapped provider model does not support this request's required capabilities: Video.",
+                    "provider_model_capability_mismatch").ConfigureAwait(false);
+                return;
+            }
         }
 
         var upstreamJson = ReplaceModelId(preparedJson, upstreamModelId);

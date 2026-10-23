@@ -76,7 +76,7 @@ public sealed class VideoAnalysisServiceTests
     [Theory]
     [InlineData((int)VideoAnalysisProtocolProfile.Generic, false, false)]
     [InlineData((int)VideoAnalysisProtocolProfile.Gemini, true, false)]
-    [InlineData((int)VideoAnalysisProtocolProfile.QwenOmni, false, true)]
+    [InlineData((int)VideoAnalysisProtocolProfile.QwenOmni, true, true)]
     public void RequestBuilder_UsesOnlySelectedProtocolProfileFields(
         int profileValue,
         bool hasJsonFormat,
@@ -127,9 +127,9 @@ public sealed class VideoAnalysisServiceTests
             VideoAnalysisRequestBuilder.ResolveProfile(catalog.FindEnabledByPublicModelId("qwen-public")!, catalog));
         Assert.Equal(VideoAnalysisProtocolProfile.Generic,
             VideoAnalysisRequestBuilder.ResolveProfile(catalog.FindEnabledByPublicModelId("other-public")!, catalog));
-        Assert.Equal(VideoAnalysisProtocolProfile.Generic,
+        Assert.Throws<InvalidOperationException>(() =>
             VideoAnalysisRequestBuilder.ResolveProfile(catalog.FindEnabledByPublicModelId("claude-public")!, catalog));
-        Assert.Equal(VideoAnalysisProtocolProfile.Generic,
+        Assert.Throws<InvalidOperationException>(() =>
             VideoAnalysisRequestBuilder.ResolveProfile(catalog.FindEnabledByPublicModelId("race")!, catalog));
     }
 
@@ -146,7 +146,7 @@ public sealed class VideoAnalysisServiceTests
         Assert.Equal("data:;base64,AQID", videoUrl);
         Assert.Equal("none", root.GetProperty("reasoning_effort").GetString());
         Assert.Equal("text", root.GetProperty("modalities")[0].GetString());
-        Assert.False(root.TryGetProperty("response_format", out _));
+        Assert.Equal("json_object", root.GetProperty("response_format").GetProperty("type").GetString());
     }
 
     [Fact]
@@ -184,6 +184,7 @@ public sealed class VideoAnalysisServiceTests
     {
         var analysis = JsonSerializer.Serialize(new
         {
+            schema_version = 1,
             summary = "A short clip",
             segments = new[]
             {
@@ -201,7 +202,7 @@ public sealed class VideoAnalysisServiceTests
             warnings = Array.Empty<string>()
         });
         var content = "```json\n" + analysis + "\n```";
-        var body = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } });
+        var body = JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content } } } });
 
         var result = VideoAnalysisResponseParser.Parse(body, "gemini-public");
 
@@ -212,12 +213,12 @@ public sealed class VideoAnalysisServiceTests
     }
 
     [Theory]
-    [InlineData("{\"summary\":\"missing segments\"}", "invalid_video_analysis_response")]
-    [InlineData("{\"summary\":\"x\",\"segments\":[{\"start_ms\":1000,\"end_ms\":900,\"visual_description\":\"x\"}]}", "invalid_video_analysis_timeline")]
-    [InlineData("{\"summary\":\"x\",\"segments\":[{\"start_ms\":0,\"end_ms\":7200001,\"visual_description\":\"x\"}]}", "invalid_video_analysis_timeline")]
+    [InlineData("{\"schema_version\":1,\"summary\":\"missing segments\"}", "invalid_video_analysis_response")]
+    [InlineData("{\"schema_version\":1,\"summary\":\"x\",\"warnings\":[],\"segments\":[{\"start_ms\":1000,\"end_ms\":900,\"visual_description\":\"x\"}]}", "invalid_video_analysis_timeline")]
+    [InlineData("{\"schema_version\":1,\"summary\":\"x\",\"warnings\":[],\"segments\":[{\"start_ms\":0,\"end_ms\":7200001,\"visual_description\":\"x\"}]}", "invalid_video_analysis_timeline")]
     public void ResponseParser_RejectsMalformedOrOutOfRangeTimelines(string analysis, string errorCode)
     {
-        var body = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = analysis } } } });
+        var body = JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content = analysis } } } });
 
         var exception = Assert.Throws<InvalidOperationException>(() => VideoAnalysisResponseParser.Parse(body, "model"));
         Assert.Equal(errorCode, exception.Message);
@@ -232,8 +233,8 @@ public sealed class VideoAnalysisServiceTests
             end_ms = (long)index * 100 + 50,
             visual_description = "frame"
         });
-        var analysis = JsonSerializer.Serialize(new { summary = "many", segments });
-        var body = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = analysis } } } });
+        var analysis = JsonSerializer.Serialize(new { schema_version = 1, summary = "many", segments, warnings = Array.Empty<string>() });
+        var body = JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content = analysis } } } });
 
         var exception = Assert.Throws<InvalidOperationException>(() => VideoAnalysisResponseParser.Parse(body, "model"));
         Assert.Equal("invalid_video_analysis_response", exception.Message);
@@ -248,5 +249,38 @@ public sealed class VideoAnalysisServiceTests
         using var document = JsonDocument.Parse(json);
 
         Assert.Equal(expected, ResponsesEndpoint.ContainsResponsesVideoInput(document.RootElement));
+    }
+
+    [Theory]
+    [InlineData("length", null, 1, "incomplete_video_analysis_response")]
+    [InlineData("content_filter", null, 1, "incomplete_video_analysis_response")]
+    [InlineData(null, null, 1, "incomplete_video_analysis_response")]
+    [InlineData("stop", "refused", 1, "video_analysis_refused")]
+    [InlineData("stop", null, 99, "invalid_video_analysis_response")]
+    public void Parser_rejects_untrusted_completion_refusal_and_wrong_schema(string? finish, string? refusal, int version, string code)
+    {
+        var content = JsonSerializer.Serialize(new { schema_version = version, summary = "x", segments = Array.Empty<object>() });
+        var body = JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = finish, message = new { content, refusal } } } });
+        var exception = Assert.Throws<InvalidOperationException>(() => VideoAnalysisResponseParser.Parse(body, "model"));
+        Assert.Equal(code, exception.Message);
+    }
+
+    [Fact]
+    public void Parser_requires_schema_version_instead_of_inventing_one()
+    {
+        var content = "{\"summary\":\"x\",\"segments\":[]}";
+        var body = JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content } } } });
+        Assert.Throws<InvalidOperationException>(() => VideoAnalysisResponseParser.Parse(body, "model"));
+    }
+
+    [Fact]
+    public void Parser_does_not_discard_refusal_content_blocks()
+    {
+        var body = JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content = new object[] {
+            new { type = "refusal", refusal = "denied" },
+            new { type = "text", text = "{\"schema_version\":1,\"summary\":\"x\",\"segments\":[],\"warnings\":[]}" }
+        } } } } });
+        var exception = Assert.Throws<InvalidOperationException>(() => VideoAnalysisResponseParser.Parse(body, "model"));
+        Assert.Equal("video_analysis_refused", exception.Message);
     }
 }

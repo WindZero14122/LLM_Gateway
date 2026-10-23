@@ -19,8 +19,8 @@ public sealed record VideoMediaInput(string Url, string? MimeType, long? InlineB
     };
 
     /// <summary>
-    /// Accept one bounded video data URL or an HTTPS URL. Remote URLs are passed
-    /// through to the selected provider; the gateway does not download them.
+    /// Parse one bounded video data URL or an HTTPS reference. The analysis
+    /// service downloads and inspects remote sources before contacting a model.
     /// </summary>
     public static VideoMediaInput Parse(string input, string? mimeType = null)
     {

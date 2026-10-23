@@ -1,5 +1,6 @@
 ﻿using LLMGateway.Core;
 using LLMGateway.Core.Search;
+using LLMGateway.Core.Video;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers.Codex;
@@ -43,6 +44,10 @@ public sealed class GatewayRuntimeConfiguration(
     private bool _detailedRequestLoggingEnabled;
     private bool _mcpEnabled = true;
     private string? _mcpVisionModelPublicId;
+    private VideoAnalysisSettings _videoAnalysisSettings = new();
+    private string? _videoAnalysisSettingsError;
+    public VideoAnalysisSettings VideoAnalysisSettings { get { lock (_sync) return _videoAnalysisSettings; } }
+    public string? VideoAnalysisSettingsError { get { lock (_sync) return _videoAnalysisSettingsError; } }
     private bool _searchEnabled = true;
     private SearchRoutingStrategy _searchStrategy = SearchRoutingStrategy.PriorityFailover;
     private IReadOnlyList<string> _thinkingReplayHosts = Array.Empty<string>();
@@ -193,6 +198,15 @@ public sealed class GatewayRuntimeConfiguration(
         var detailedLogging = await _repository.GetAppSettingAsync("DetailedRequestLogging", cancellationToken).ConfigureAwait(false);
         var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled", cancellationToken).ConfigureAwait(false);
         var mcpVisionModel = await _repository.GetAppSettingAsync("Mcp.VisionModel", cancellationToken).ConfigureAwait(false);
+        var videoValues = await _repository.GetAppSettingsAsync(VideoAnalysisSettings.SettingKeys, cancellationToken).ConfigureAwait(false);
+        VideoAnalysisSettings? videoSettings = null;
+        string? videoSettingsError = null;
+        try { videoSettings = VideoAnalysisSettings.Parse(videoValues); }
+        catch (ArgumentException)
+        {
+            videoSettingsError = "invalid_video_analysis_settings";
+            _logger.LogWarning("Video analysis settings are invalid; video analysis requires settings repair.");
+        }
         var searchEnabledSetting = await _repository.GetAppSettingAsync("Search.Enabled", cancellationToken).ConfigureAwait(false);
         var searchStrategySetting = await _repository.GetAppSettingAsync("Search.Strategy", cancellationToken).ConfigureAwait(false);
         // 额外的「需要 reasoning_content 回传」上游主机（逗号分隔）；默认只认 DeepSeek 官方 api.deepseek.com。
@@ -289,6 +303,8 @@ public sealed class GatewayRuntimeConfiguration(
             // MCP 默认启用；显式 "false" 才关闭。
             _mcpEnabled = !string.Equals(mcpEnabled, "false", StringComparison.OrdinalIgnoreCase);
             _mcpVisionModelPublicId = string.IsNullOrWhiteSpace(mcpVisionModel) ? null : mcpVisionModel.Trim();
+            if (videoSettings is not null) _videoAnalysisSettings = videoSettings;
+            _videoAnalysisSettingsError = videoSettingsError;
             _searchEnabled = !string.Equals(searchEnabledSetting, "false", StringComparison.OrdinalIgnoreCase);
             _searchStrategy = searchStrategy;
             _thinkingReplayHosts = ParseHosts(thinkingReplayHostsSetting);
