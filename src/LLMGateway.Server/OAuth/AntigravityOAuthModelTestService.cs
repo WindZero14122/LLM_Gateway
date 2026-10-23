@@ -1,5 +1,6 @@
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.Antigravity;
 using LLMGateway.Server.Testing;
 using Microsoft.AspNetCore.Http;
 
@@ -64,6 +65,7 @@ public sealed class AntigravityOAuthModelTestService(
             TestCapabilityKeys.Streaming => RunTextAsync(provider, model, stream: true, cancellationToken),
             TestCapabilityKeys.ToolCalling => RunToolCallingAsync(provider, model, cancellationToken),
             TestCapabilityKeys.Vision => RunVisionAsync(provider, model, cancellationToken),
+            TestCapabilityKeys.Video => RunVideoAsync(provider, model, cancellationToken),
             _ => Task.FromResult(ModelTestResult.Inconclusive(
                 key,
                 "Antigravity 的此测试项尚无可比对的安全探针；未判定，不代表模型不支持。",
@@ -216,6 +218,89 @@ public sealed class AntigravityOAuthModelTestService(
         catch (Exception exception)
         {
             return ModelTestResult.Failed(TestCapabilityKeys.Vision, "视觉测试异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+        }
+    }
+
+    private async Task<ModelTestResult> RunVideoAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
+    {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        if (AntigravityModelFamily.FromModelId(model.ModelId) != AntigravityModelFamily.Gemini)
+        {
+            return ModelTestResult.Inconclusive(
+                TestCapabilityKeys.Video,
+                "Antigravity 的视频探针目前仅用于 Gemini 模型；未判定不代表模型不支持。",
+                TestSource.AutoTest);
+        }
+
+        try
+        {
+            var body = JsonSerializer.Serialize(new
+            {
+                model = model.UpstreamModelId,
+                messages = new[]
+                {
+                    new
+                    {
+                        role = "user",
+                        content = new object[]
+                        {
+                            new
+                            {
+                                type = "text",
+                                text = "请读取附带视频中的画面。若确实读到至少一帧画面，只回复 VIDEO_FRAME_READ；若无法读取视频，只回复 VIDEO_UNREADABLE。不要根据提示文本猜测。"
+                            },
+                            new
+                            {
+                                type = "video_url",
+                                video_url = new { url = VideoTestAsset.DataUrl }
+                            }
+                        }
+                    }
+                },
+                stream = false
+            });
+            var response = await ExecuteAsync(provider, model, body, streaming: false, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return ModelTestResult.Inconclusive(
+                    TestCapabilityKeys.Video,
+                    DescribeUpstreamFailure("Gemini 视频视觉探针未完成", response),
+                    TestSource.AutoTest,
+                    stopwatch.ElapsedMilliseconds,
+                    $"{{\"statusCode\":{response.StatusCode},\"assetBytes\":{VideoTestAsset.ByteLength}}}");
+            }
+
+            var answer = ExtractMessageText(response.Body) ?? string.Empty;
+            if (answer.Contains("VIDEO_FRAME_READ", StringComparison.OrdinalIgnoreCase))
+            {
+                return ModelTestResult.Passed(
+                    TestCapabilityKeys.Video,
+                    "Gemini 请求接受 video_url 并确认读取到了画面帧；此探针不验证音轨。",
+                    TestSource.AutoTest,
+                    stopwatch.ElapsedMilliseconds,
+                    $"{{\"statusCode\":{response.StatusCode},\"assetBytes\":{VideoTestAsset.ByteLength},\"judge\":\"frame_read\"}}");
+            }
+
+            return ModelTestResult.Inconclusive(
+                TestCapabilityKeys.Video,
+                answer.Contains("VIDEO_UNREADABLE", StringComparison.OrdinalIgnoreCase)
+                    ? "请求接受了视频，但 Gemini 无法读取画面帧。"
+                    : "请求成功，但回答无法确认模型是否读取了视频画面帧。",
+                TestSource.AutoTest,
+                stopwatch.ElapsedMilliseconds,
+                $"{{\"statusCode\":{response.StatusCode},\"assetBytes\":{VideoTestAsset.ByteLength},\"judge\":\"unreadable_or_ambiguous\"}}");
+        }
+        catch (OAuthTokenException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return ModelTestResult.Inconclusive(TestCapabilityKeys.Video, "视频探针超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+        }
+        catch (Exception exception)
+        {
+            return ModelTestResult.Failed(TestCapabilityKeys.Video, "Gemini 视频探针异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
         }
     }
 

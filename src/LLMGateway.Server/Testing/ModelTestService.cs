@@ -8,6 +8,7 @@ using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server;
 using LLMGateway.Server.Compatibility;
+using LLMGateway.Server.Mcp;
 
 namespace LLMGateway.Server.Testing;
 
@@ -710,32 +711,7 @@ public sealed class ModelTestService(
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            var payload = JsonSerializer.Serialize(new
-            {
-                model = model.UpstreamModelId,
-                messages = new object[]
-                {
-                    new
-                    {
-                        role = "user",
-                        content = new object[]
-                        {
-                            new
-                            {
-                                type = "text",
-                                text = "请读取这段视频。若能读取到至少一帧画面，请回复 VIDEO_FRAME_READ；若无法读取视频，请回复 VIDEO_UNREADABLE。不要只根据这段文字猜测。"
-                            },
-                            new
-                            {
-                                type = "video_url",
-                                video_url = new { url = VideoTestAsset.DataUrl }
-                            }
-                        }
-                    }
-                },
-                stream = false
-            });
-
+            var payload = BuildVideoTestRequest(provider, model);
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
@@ -796,6 +772,51 @@ public sealed class ModelTestService(
                 TestSource.AutoTest,
                 stopwatch.ElapsedMilliseconds);
         }
+    }
+
+    internal static string BuildVideoTestRequest(Provider provider, ProviderModel model)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentNullException.ThrowIfNull(model);
+
+        var isQwenOmni = provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
+            VideoAnalysisRequestBuilder.IsAlibabaModelStudioEndpoint(provider) &&
+            string.Equals(model.ModelId, "qwen3.8-omni-flash", StringComparison.OrdinalIgnoreCase);
+        var videoUrl = isQwenOmni
+            ? VideoAnalysisRequestBuilder.ToQwenVideoUrl(VideoTestAsset.DataUrl)
+            : VideoTestAsset.DataUrl;
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["model"] = model.UpstreamModelId,
+            ["messages"] = new object[]
+            {
+                new
+                {
+                    role = "user",
+                    content = new object[]
+                    {
+                        new
+                        {
+                            type = "text",
+                            text = "请读取这段视频。若能读取到至少一帧画面，请回复 VIDEO_FRAME_READ；若无法读取视频，请回复 VIDEO_UNREADABLE。不要只根据这段文字猜测。"
+                        },
+                        new
+                        {
+                            type = "video_url",
+                            video_url = new { url = videoUrl }
+                        }
+                    }
+                }
+            },
+            ["stream"] = false
+        };
+        if (isQwenOmni)
+        {
+            payload["modalities"] = new[] { "text" };
+            payload["reasoning_effort"] = "none";
+        }
+
+        return JsonSerializer.Serialize(payload);
     }
 
     private async Task<ModelTestResult> TestContextLimitAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)

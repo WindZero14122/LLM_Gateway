@@ -20,6 +20,7 @@ public static class AntigravityRequestAdapter
         using var document = ParseObject(rawJson, "The Chat Completions request must be a JSON object.");
         var root = document.RootElement;
         var model = RequiredString(root, "model");
+        var isGeminiModel = AntigravityModelFamily.FromModelId(model) == AntigravityModelFamily.Gemini;
         if (!root.TryGetProperty("messages", out var messages) || messages.ValueKind != JsonValueKind.Array)
         {
             throw InvalidRequest("messages must be an array.", "messages");
@@ -36,7 +37,7 @@ public static class AntigravityRequestAdapter
             }
 
             var role = RequiredString(message, "role");
-            var parts = role == "tool" ? new JsonArray() : ConvertContent(message);
+            var parts = role == "tool" ? new JsonArray() : ConvertContent(message, isGeminiModel);
             if (role is "system" or "developer")
             {
                 foreach (var part in parts)
@@ -89,6 +90,13 @@ public static class AntigravityRequestAdapter
         var generationConfig = new JsonObject();
         Copy(root, generationConfig, "temperature", "temperature");
         Copy(root, generationConfig, "top_p", "topP");
+        if (root.TryGetProperty("response_format", out var responseFormat) &&
+            responseFormat.ValueKind == JsonValueKind.Object &&
+            ReadString(responseFormat, "type") == "json_object" &&
+            AntigravityModelFamily.FromModelId(model) == AntigravityModelFamily.Gemini)
+        {
+            generationConfig["responseMimeType"] = "application/json";
+        }
         if (root.TryGetProperty("max_completion_tokens", out var completionTokens))
         {
             generationConfig["maxOutputTokens"] = JsonNode.Parse(completionTokens.GetRawText());
@@ -229,7 +237,7 @@ public static class AntigravityRequestAdapter
         return "-" + Random.Shared.NextInt64(1, long.MaxValue).ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static JsonArray ConvertContent(JsonElement message)
+    private static JsonArray ConvertContent(JsonElement message, bool isGeminiModel)
     {
         var result = new JsonArray();
         if (message.TryGetProperty("content", out var content) && content.ValueKind != JsonValueKind.Null)
@@ -256,9 +264,17 @@ public static class AntigravityRequestAdapter
                     {
                         result.Add(ConvertImage(part));
                     }
+                    else if (type == "video_url")
+                    {
+                        if (!isGeminiModel)
+                        {
+                            throw InvalidRequest("Video input is only enabled for Gemini models.", "messages.content.type");
+                        }
+                        result.Add(ConvertVideo(part));
+                    }
                     else
                     {
-                        throw InvalidRequest("Only text and image_url content parts are supported.", "messages.content.type");
+                        throw InvalidRequest("Only text, image_url, and video_url content parts are supported.", "messages.content.type");
                     }
                 }
             }
@@ -328,6 +344,104 @@ public static class AntigravityRequestAdapter
 
         return signature.GetString();
     }
+
+    private static JsonObject ConvertVideo(JsonElement part)
+    {
+        const string parameter = "messages.content.video_url";
+        foreach (var property in part.EnumerateObject())
+        {
+            if (property.Name is not ("type" or "video_url"))
+            {
+                throw InvalidRequest("Unsupported video content field.", parameter);
+            }
+        }
+
+        if (!part.TryGetProperty("video_url", out var video) ||
+            video.ValueKind is not (JsonValueKind.String or JsonValueKind.Object))
+        {
+            throw InvalidRequest("video_url must be a URL string or an object containing url.", parameter);
+        }
+
+        string? declaredMime = null;
+        if (video.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in video.EnumerateObject())
+            {
+                if (property.Name is not ("url" or "mime_type"))
+                {
+                    throw InvalidRequest("Unsupported video_url field.", parameter);
+                }
+            }
+            if (video.TryGetProperty("mime_type", out var mime))
+            {
+                declaredMime = mime.ValueKind == JsonValueKind.String ? mime.GetString() : null;
+                if (!IsVideoMimeType(declaredMime))
+                {
+                    throw InvalidRequest("mime_type must be a video MIME type.", parameter + ".mime_type");
+                }
+            }
+        }
+
+        var url = video.ValueKind == JsonValueKind.String ? video.GetString() : ReadString(video, "url");
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            throw InvalidRequest("video_url.url must be a non-empty string.", parameter + ".url");
+        }
+
+        if (url.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            var comma = url.IndexOf(',');
+            var semicolon = url.IndexOf(';');
+            if (semicolon < 0 || comma <= semicolon ||
+                !url.AsSpan(semicolon, comma - semicolon).Equals(";base64", StringComparison.OrdinalIgnoreCase))
+            {
+                throw InvalidRequest("Only base64-encoded video data URLs are supported.", parameter + ".url");
+            }
+
+            var mimeType = url[5..semicolon];
+            var data = url.AsSpan(comma + 1);
+            if (!IsVideoMimeType(mimeType) || data.IsEmpty ||
+                !System.Buffers.Text.Base64.IsValid(data) ||
+                (declaredMime is not null && !declaredMime.Equals(mimeType, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw InvalidRequest("The video data URL must contain a matching video MIME type and valid base64 data.", parameter + ".url");
+            }
+
+            return new JsonObject
+            {
+                ["inlineData"] = new JsonObject { ["mimeType"] = mimeType, ["data"] = data.ToString() }
+            };
+        }
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+            !string.IsNullOrEmpty(uri.UserInfo) || string.IsNullOrEmpty(uri.Host))
+        {
+            throw InvalidRequest("video_url must be an HTTP(S) URL or base64 video data URL.", parameter + ".url");
+        }
+
+        // Extension inference is limited to known formats. An opaque URL needs an
+        // explicit MIME type; silently assuming MP4 can misrepresent its contents.
+        var resolvedMime = declaredMime ?? Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() switch
+        {
+            ".mp4" or ".m4v" => "video/mp4",
+            ".webm" => "video/webm",
+            ".mov" => "video/quicktime",
+            ".mpeg" or ".mpg" => "video/mpeg",
+            ".avi" => "video/x-msvideo",
+            ".wmv" => "video/x-ms-wmv",
+            ".flv" => "video/x-flv",
+            ".3gp" or ".3gpp" => "video/3gpp",
+            _ => throw InvalidRequest("Video URLs without a recognized extension require mime_type.", parameter + ".mime_type")
+        };
+        return new JsonObject
+        {
+            ["fileData"] = new JsonObject { ["mimeType"] = resolvedMime, ["fileUri"] = uri.AbsoluteUri }
+        };
+    }
+
+    private static bool IsVideoMimeType(string? value) =>
+        value is { Length: > 6 } && value.StartsWith("video/", StringComparison.OrdinalIgnoreCase) &&
+        value.AsSpan(6).IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$&^_.+-".AsSpan()) < 0;
 
     private static JsonObject ConvertImage(JsonElement part)
     {

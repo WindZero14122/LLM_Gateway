@@ -1,5 +1,15 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.59.0 实现记录（2026-10-23）
+
+- Chat Completions 与 Responses 视频内容独立要求 `Capability.Video`；图片仍要求 `Capability.Vision`。Responses 直连与竞争池均进行视频能力判定，协议转换支持 `input_video` 与 `video_url` 的 URL 往返，拒绝无法等义映射的元数据字段。
+- Antigravity OAuth 只对 Gemini 型号映射视频：公网 URL → `fileData`，内联 Base64 → `inlineData`；非 Gemini Antigravity 型号拒绝视频。Gemini JSON Object 映射 `responseMimeType=application/json`，OAuth 视频探针只确认画面帧读取，不验证音轨。
+- 新增 `Mcp.VideoAnalysisService` 供后续 MCP 使用，通过 `InternalModelExecutionService` 以公开模型 ID 执行，沿用正常路由、OAuth 与用量记录；direct 模型和已启用内部复用的 race 可走同一入口。内联源上限 6 MiB；远程源仅 HTTPS，不由网关下载，不支持本地路径。输出摘要、时间段、画面 / 音频描述、转录、屏幕文字与剪辑理由，严格校验 JSON、最多 128 段、时间顺序以及 2 小时上限。远程源大小及输入时长通过 warnings 标出未验证。
+- Qwen3.8-Omni-Flash profile 仅在 `OpenAiCompatibleApiKey`、阿里云百炼域名和精确上游模型 ID 全匹配时启用；设置 `modalities=["text"]`、`reasoning_effort="none"`，并把 Data URL 改成 `data:;base64,...`。不发送 `response_format`，模型输出 JSON 由本地 parser 校验；详细请求日志遮蔽视频 Data URL。
+- 无数据库或 app setting 迁移。此阶段没有新增 MCP tool、FFmpeg 或剪辑执行；未调用真实 Gemini / Qwen API，所以 Antigravity Cloud Code Assist 私有端点是否接受视频仍未验证。
+- 验证：Release 全量测试 1639/1639；视频协议 / 路由 / 分析定向回归 180/180；全解决方案 Release 构建 0 错误（仅既有 WMC1506 与测试 CS8602 警告）；`eng/Validate-Project.ps1` 通过 0.59.0 / 0.59.0.0 门禁。
+- x64 / ARM64 自包含安装器均仅构建，未安装或运行；通过版本、运行时、XBF/PRI、资源和 PE 架构门禁：`artifacts/LLMGateway-Setup-0.59.0-x64.exe`（82,485,044 字节，SHA-256 `1A4F8B372CD8BAA7F80FA857B790EA37613D4EF6F3FCB05ACB12FF5E05AA5774`）与 `artifacts/LLMGateway-Setup-0.59.0-arm64.exe`（77,642,608 字节，SHA-256 `A26677F7FC1200A41AE3B031DDCABD29D8EB6F39FA2DE167A06CA60CAD83C7C1`）；FileVersion 均为 0.59.0.0。
+
 ## v0.58.0 实现记录（2026-10-23）
 
 - 灵感评审拆为两次请求：正文请求直接保存非空文本，不要求固定标题、JSON 或正文格式；优先级请求只输出 P0-P3，网关内部模型路径严格解析单字段 `priority` JSON。正文先以更新时间条件写入 `PriorityReviewing`，立即刷新编辑器供用户查看；第二阶段失败时正文保留。评审启动前固定决策设置快照，正文或附件变更时条件写拒绝旧结果。

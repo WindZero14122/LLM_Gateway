@@ -6,6 +6,46 @@ namespace LLMGateway.Tests;
 
 public sealed class OpenAiProtocolAdapterTests
 {
+    [Theory]
+    [InlineData("https://example.com/video.mp4")]
+    [InlineData("data:video/mp4;base64,AAAA")]
+    public void Video_url_round_trips_between_chat_and_responses(string url)
+    {
+        var request = JsonSerializer.Serialize(new
+        {
+            model = "public", messages = new[] { new { role = "user", content = new[] { new { type = "video_url", video_url = new { url } } } } }
+        });
+        var responses = OpenAiProtocolAdapter.ChatCompletionsToResponses(request, "upstream");
+        using var responseDocument = JsonDocument.Parse(responses);
+        var responsePart = responseDocument.RootElement.GetProperty("input")[0].GetProperty("content")[0];
+        Assert.Equal("input_video", responsePart.GetProperty("type").GetString());
+        Assert.Equal(url, responsePart.GetProperty("video_url").GetString());
+        using var chatDocument = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(responses, "upstream"));
+        var chatPart = chatDocument.RootElement.GetProperty("messages")[0].GetProperty("content")[0];
+        Assert.Equal("video_url", chatPart.GetProperty("type").GetString());
+        Assert.Equal(url, chatPart.GetProperty("video_url").GetProperty("url").GetString());
+    }
+
+    [Theory]
+    [InlineData("{\"type\":\"input_video\",\"video_url\":\"https://example.com/v.mp4\",\"video_metadata\":{\"fps\":1}}")]
+    [InlineData("{\"type\":\"input_video\",\"video_url\":{\"url\":\"https://example.com/v.mp4\"}}")]
+    [InlineData("{\"type\":\"input_video\",\"video_url\":\"\"}")]
+    public void Responses_video_rejects_unrepresentable_parameters(string part)
+    {
+        var request = "{\"model\":\"public\",\"input\":[{\"role\":\"user\",\"content\":[" + part + "]}]}";
+        Assert.Throws<ProtocolAdapterException>(() => OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "upstream"));
+    }
+
+    [Theory]
+    [InlineData("user", "{\"url\":\"https://example.com/v.mp4\",\"fps\":1}")]
+    [InlineData("user", "\"https://example.com/v.mp4\"")]
+    [InlineData("assistant", "{\"url\":\"https://example.com/v.mp4\"}")]
+    public void Chat_video_rejects_unrepresentable_parameters(string role, string video)
+    {
+        var request = "{\"model\":\"public\",\"messages\":[{\"role\":\"" + role + "\",\"content\":[{\"type\":\"video_url\",\"video_url\":" + video + "}]}]}";
+        Assert.Throws<ProtocolAdapterException>(() => OpenAiProtocolAdapter.ChatCompletionsToResponses(request, "upstream"));
+    }
+
     [Fact]
     public void Chat_request_maps_messages_parameters_and_model()
     {

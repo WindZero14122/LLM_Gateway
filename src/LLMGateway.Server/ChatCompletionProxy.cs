@@ -676,15 +676,19 @@ public sealed class ChatCompletionProxy(
             required.Add(Capability.StructuredOutput);
         }
 
-        if (root.TryGetProperty("messages", out var messages) && ContainsVisualContent(messages))
+        if (root.TryGetProperty("messages", out var messages) && ContainsMediaContent(messages, "image_url", "input_image"))
         {
             required.Add(Capability.Vision);
+        }
+        if (root.TryGetProperty("messages", out messages) && ContainsMediaContent(messages, "video_url", "input_video"))
+        {
+            required.Add(Capability.Video);
         }
 
         return new CapabilityRequirements(required);
     }
 
-    private static bool ContainsVisualContent(JsonElement messages)
+    private static bool ContainsMediaContent(JsonElement messages, string chatType, string responsesType)
     {
         if (messages.ValueKind != JsonValueKind.Array)
         {
@@ -701,7 +705,8 @@ public sealed class ChatCompletionProxy(
             foreach (var part in content.EnumerateArray())
             {
                 if (part.ValueKind == JsonValueKind.Object && part.TryGetProperty("type", out var type) &&
-                    type.GetString() is "image_url" or "input_image" or "video_url" or "input_video")
+                    type.ValueKind == JsonValueKind.String &&
+                    (type.GetString() == chatType || type.GetString() == responsesType))
                 {
                     return true;
                 }

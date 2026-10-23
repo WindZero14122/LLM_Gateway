@@ -2,6 +2,16 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.59.0（视频理解协议与剪辑 MCP 前置）
+
+- Chat Completions 与 Responses 的视频内容独立要求 `Capability.Video`，图片继续使用 `Capability.Vision`；Responses 直连、普通 Chat 与竞争池均覆盖能力判定和 URL 协议转换。无损映射仅接受支持的 `input_video` / `video_url` URL 形状；fps、视频元数据和其他无法等义转换的字段明确拒绝。
+- Antigravity OAuth 仅对 Gemini 模型把视频 URL 映射为 Google `fileData`，内联视频映射为 `inlineData`；Claude/GPT 模型拒绝 Gemini 视频载荷。Gemini JSON Object 请求映射为 `responseMimeType=application/json`，并新增视频帧读取能力探针。
+- 新增可供后续 MCP 工具复用的 `VideoAnalysisService`：通过内部模型执行服务按公开模型 ID 路由，覆盖 direct 与启用内部复用的 race；输入仅支持 6 MiB 内联视频或 HTTPS 视频 URL，不下载远程源、不接受本地路径。返回结构化摘要与时间轴，校验段数、时间顺序、2 小时时间界、字段长度，并报告无法由本阶段验证的远程文件大小和源时长。
+- Qwen3.8-Omni-Flash 专用字段只在阿里云百炼兼容端点和精确模型 ID 同时匹配时启用：`modalities=["text"]` 与 `reasoning_effort="none"`；内联 Base64 URI 转成官方示例格式。鉴于官方模型页与通用结构化输出页对 JSON 模式支持情况表述不一致，网关不发送 `response_format`，并在本地严格解析 JSON。
+- 详细请求日志会遮蔽带视频的内联 Data URL。无 SQLite / app setting 迁移；没有加入 FFmpeg、视频编辑工具或新的 MCP tool 注册，留待后续阶段。没有调用真实 Gemini OAuth 或阿里云模型 API，Cloud Code Assist 私有端点的视频接受行为仍未验证。
+- 验证：Release 全量测试 1639/1639；全解决方案 Release 构建 0 错误（1 项既有 WMC1506，测试仍有既有 CS8602）；`eng/Validate-Project.ps1` 通过 `0.59.0 / 0.59.0.0`。视频协议、能力门禁、模型请求和时间轴解析定向回归 180/180。
+- x64 / ARM64 自包含发布与安装器均通过版本、运行时、XBF/PRI、资源和 PE 架构门禁；安装器仅构建，未运行或安装：x64（82,485,044 字节，SHA-256 `1A4F8B372CD8BAA7F80FA857B790EA37613D4EF6F3FCB05ACB12FF5E05AA5774`）和 ARM64（77,642,608 字节，SHA-256 `A26677F7FC1200A41AE3B031DDCABD29D8EB6F39FA2DE167A06CA60CAD83C7C1`）；FileVersion 均为 0.59.0.0。
+
 ## 0.58.0（灵感评审双阶段与决策模型接入）
 
 - 灵感评审改为两次独立请求：第一次只生成正文，不要求 JSON、固定标题或正文格式校验；第二次只评审 P0-P3 优先级，网关内部模型路径仅严格接受 `{"priority":"P0"}` 这类单字段 JSON。

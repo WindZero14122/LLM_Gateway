@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LLMGateway.Infrastructure;
 
 namespace LLMGateway.Server;
@@ -13,6 +14,9 @@ internal static class DetailedBodyLogger
 {
     private const long MaxLoggedBodyBytes = 1_000_000;
     private const long MaxLogFileBytes = 32 * 1024 * 1024;
+    private static readonly Regex VideoDataUrl = new(
+        "(?i)(\\\"url\\\"\\s*:\\s*\\\")data:(?:video/[^;\\\"]+)?;base64,[A-Za-z0-9+/=]*\\\"",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public static async Task WriteAsync(
         string publicModelId,
@@ -37,8 +41,8 @@ internal static class DetailedBodyLogger
                 upstreamModelId,
                 statusCode,
                 isStreaming,
-                request = Truncate(requestJson),
-                response = string.IsNullOrWhiteSpace(responseBody) ? null : Truncate(responseBody)
+                request = Truncate(RedactVideoDataUrls(requestJson)),
+                response = string.IsNullOrWhiteSpace(responseBody) ? null : Truncate(RedactVideoDataUrls(responseBody))
             });
             await File.AppendAllTextAsync(path, line + Environment.NewLine, cancellationToken).ConfigureAwait(false);
         }
@@ -68,4 +72,7 @@ internal static class DetailedBodyLogger
 
     private static string Truncate(string value)
         => value.Length <= MaxLoggedBodyBytes ? value : value[..(int)MaxLoggedBodyBytes] + "\n…[truncated]";
+
+    internal static string RedactVideoDataUrls(string value)
+        => VideoDataUrl.Replace(value, "$1[redacted video data URL]\"");
 }

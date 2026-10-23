@@ -7,6 +7,108 @@ namespace LLMGateway.Tests;
 
 public sealed class AntigravityProtocolAdapterTests
 {
+    [Theory]
+    [InlineData("{\"url\":\"https://example.com/clip.mp4?token=sample\"}", "video/mp4")]
+    [InlineData("\"http://example.com/clip.WEBM\"", "video/webm")]
+    [InlineData("{\"url\":\"https://example.com/opaque\",\"mime_type\":\"video/quicktime\"}", "video/quicktime")]
+    public void Chat_video_urls_map_to_file_data_without_fetching(string video, string mimeType)
+    {
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(
+            VideoRequest(video), "project"));
+        var part = document.RootElement.GetProperty("request").GetProperty("contents")[0].GetProperty("parts")[0];
+        Assert.Equal(mimeType, part.GetProperty("fileData").GetProperty("mimeType").GetString());
+        using var source = JsonDocument.Parse(video);
+        var url = source.RootElement.ValueKind == JsonValueKind.String
+            ? source.RootElement.GetString()!
+            : source.RootElement.GetProperty("url").GetString()!;
+        Assert.Equal(new Uri(url).AbsoluteUri, part.GetProperty("fileData").GetProperty("fileUri").GetString());
+        Assert.False(part.TryGetProperty("inlineData", out _));
+    }
+
+    [Theory]
+    [InlineData("{\"url\":\"data:video/mp4;base64,AQID\"}")]
+    [InlineData("{\"url\":\"data:video/mp4;base64,AQID\",\"mime_type\":\"video/mp4\"}")]
+    public void Chat_inline_video_preserves_mime_and_base64(string video)
+    {
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(
+            VideoRequest(video), "project"));
+        var data = document.RootElement.GetProperty("request").GetProperty("contents")[0].GetProperty("parts")[0].GetProperty("inlineData");
+        Assert.Equal("video/mp4", data.GetProperty("mimeType").GetString());
+        Assert.Equal("AQID", data.GetProperty("data").GetString());
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("{\"url\":1}")]
+    [InlineData("{\"url\":\"file:///C:/clip.mp4\"}")]
+    [InlineData("{\"url\":\"gs://bucket/clip.mp4\"}")]
+    [InlineData("{\"url\":\"https://user:secret@example.com/clip.mp4\"}")]
+    [InlineData("{\"url\":\"https://example.com/no-extension\"}")]
+    [InlineData("{\"url\":\"https://example.com/image.png\"}")]
+    [InlineData("{\"url\":\"https://example.com/clip.mp4\",\"mime_type\":\"image/png\"}")]
+    [InlineData("{\"url\":\"https://example.com/clip.mp4\",\"mime_type\":null}")]
+    [InlineData("{\"url\":\"https://example.com/clip.mp4\",\"mime_type\":\"video/mp4; charset=utf8\"}")]
+    [InlineData("{\"url\":\"https://example.com/clip.mp4\",\"videoMetadata\":{\"fps\":1}}")]
+    [InlineData("{\"url\":\"data:image/png;base64,AQID\"}")]
+    [InlineData("{\"url\":\"data:video/mp4;base64,\"}")]
+    [InlineData("{\"url\":\"data:video/mp4;base64,not-base64!\"}")]
+    [InlineData("{\"url\":\"data:video/mp4;base64,A\"}")]
+    [InlineData("{\"url\":\"data:video/mp4;notbase64,AQID\"}")]
+    [InlineData("{\"url\":\"data:video/mp4;charset=utf8;base64,AQID\"}")]
+    [InlineData("{\"url\":\"data:video/mp4;base64,AQID\",\"mime_type\":\"video/webm\"}")]
+    public void Invalid_video_fields_throw_sanitized_protocol_errors(string video)
+    {
+        var error = Assert.Throws<AntigravityProtocolException>(() =>
+            AntigravityRequestAdapter.ChatCompletionsToAntigravity(VideoRequest(video), "project"));
+        Assert.Equal("invalid_request_error", error.Code);
+        Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Video_metadata_at_content_part_level_is_rejected()
+    {
+        var request = VideoRequest("\"https://example.com/clip.mp4\"")
+            .Replace("\"type\":\"video_url\"", "\"videoMetadata\":{\"fps\":1},\"type\":\"video_url\"", StringComparison.Ordinal);
+        Assert.Throws<AntigravityProtocolException>(() =>
+            AntigravityRequestAdapter.ChatCompletionsToAntigravity(request, "project"));
+    }
+
+    [Fact]
+    public void Claude_models_reject_video_content_instead_of_using_gemini_payload()
+    {
+        var request = VideoRequest("\"https://example.com/clip.mp4\"")
+            .Replace("gemini-3-pro", "claude-sonnet-4-5", StringComparison.Ordinal);
+
+        var error = Assert.Throws<AntigravityProtocolException>(() =>
+            AntigravityRequestAdapter.ChatCompletionsToAntigravity(request, "project"));
+
+        Assert.Equal("invalid_request_error", error.Code);
+        Assert.Contains("only enabled for Gemini", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("gemini-3-pro", true)]
+    [InlineData("claude-sonnet-4-5", false)]
+    public void Json_object_response_format_maps_only_for_gemini(string model, bool expected)
+    {
+        var request = JsonSerializer.Serialize(new { model, messages = new[] { new { role = "user", content = "Return JSON" } }, response_format = new { type = "json_object" } });
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(request, "project"));
+        var root = document.RootElement.GetProperty("request");
+        if (expected)
+        {
+            Assert.Equal("application/json", root.GetProperty("generationConfig").GetProperty("responseMimeType").GetString());
+        }
+        else
+        {
+            Assert.False(root.TryGetProperty("generationConfig", out _));
+        }
+    }
+
+    private static string VideoRequest(string video) =>
+        "{\"model\":\"gemini-3-pro\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"video_url\",\"video_url\":" + video + "}]}]}";
+
     [Fact]
     public void Chat_request_maps_roles_text_image_and_generation_without_transport_stream_field()
     {

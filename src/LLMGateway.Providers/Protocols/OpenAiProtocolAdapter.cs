@@ -699,8 +699,16 @@ public static class OpenAiProtocolAdapter
 
                     result.Add(image);
                     break;
+                case "input_video":
+                    ValidateVideoFields(part, "input.content", "type", "video_url", "cache_control");
+                    result.Add(new JsonObject
+                    {
+                        ["type"] = "video_url",
+                        ["video_url"] = new JsonObject { ["url"] = RequiredString(part, "video_url") }
+                    });
+                    break;
                 default:
-                    throw Unsupported("Only text and image input content can be adapted.", "input.content.type");
+                    throw Unsupported("Only text, image and URL video input content can be adapted.", "input.content.type");
             }
             OpenAiPromptCachePolicy.CopyBreakpoint(part, result[^1]!.AsObject());
         }
@@ -1134,6 +1142,19 @@ public static class OpenAiProtocolAdapter
 
                     result.Add(imageInput);
                     break;
+                case "video_url":
+                    if (isAssistant)
+                    {
+                        throw Unsupported("Assistant history cannot contain video input content.", "messages.content.type");
+                    }
+                    ValidateVideoFields(part, "messages.content", "type", "video_url", "cache_control");
+                    if (!part.TryGetProperty("video_url", out var video) || video.ValueKind != JsonValueKind.Object)
+                    {
+                        throw Unsupported("video_url must be an object with a url field.", "messages.content.video_url");
+                    }
+                    ValidateVideoFields(video, "messages.content.video_url", "url");
+                    result.Add(new JsonObject { ["type"] = "input_video", ["video_url"] = RequiredString(video, "url") });
+                    break;
                 case "input_image":
                     result.Add(Clone(part));
                     break;
@@ -1144,6 +1165,17 @@ public static class OpenAiProtocolAdapter
         }
 
         return result;
+    }
+
+    private static void ValidateVideoFields(JsonElement value, string parameter, params string[] allowed)
+    {
+        foreach (var property in value.EnumerateObject())
+        {
+            if (!allowed.Contains(property.Name, StringComparer.Ordinal))
+            {
+                throw Unsupported($"Video parameter '{property.Name}' has no safe protocol mapping.", $"{parameter}.{property.Name}");
+            }
+        }
     }
 
     private static string ConvertToolOutput(JsonElement content)

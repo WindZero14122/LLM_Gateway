@@ -61,6 +61,19 @@ public sealed class ChatCompletionCapabilityGateTests : IAsyncLifetime
                 })),
             true, 1));
 
+        foreach (var videoSupported in new[] { true, false })
+        {
+            await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                "stub-video-" + videoSupported, "stub-provider", "stub-video", "Video " + videoSupported,
+                GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                    new Dictionary<Capability, CapabilityState>
+                    {
+                        [Capability.TextGeneration] = CapabilityState.Supported,
+                        [Capability.Vision] = videoSupported ? CapabilityState.Unsupported : CapabilityState.Supported,
+                        [Capability.Video] = videoSupported ? CapabilityState.Supported : CapabilityState.Unsupported
+                    })), true, 2));
+        }
+
         _app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
         await _app.StartAsync();
         _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
@@ -125,6 +138,31 @@ public sealed class ChatCompletionCapabilityGateTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains(UpstreamAnswer, body, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true, HttpStatusCode.OK)]
+    [InlineData(false, HttpStatusCode.UnprocessableEntity)]
+    public async Task Video_requires_video_capability_independently_of_vision(bool videoSupported, HttpStatusCode expected)
+    {
+        var payload = "{\"model\":\"Stub Source/Video " + videoSupported + "\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"video_url\",\"video_url\":{\"url\":\"https://example.com/v.mp4\"}}]}]}";
+        var (status, body) = await PostAsync(payload);
+        Assert.Equal(expected, status);
+        if (videoSupported)
+            Assert.Contains("video_url", Assert.Single(_upstreamBodies), StringComparison.Ordinal);
+        else
+        {
+            Assert.Contains("Video", body, StringComparison.Ordinal);
+            Assert.Empty(_upstreamBodies);
+        }
+    }
+
+    [Fact]
+    public async Task Image_requires_vision_without_requiring_video()
+    {
+        var (status, _) = await PostAsync(ImageRequestBody("Stub Source/Video False"));
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Single(_upstreamBodies);
     }
 
     private static string ImageRequestBody(string model) =>

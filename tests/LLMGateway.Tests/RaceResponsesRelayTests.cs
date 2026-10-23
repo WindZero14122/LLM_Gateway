@@ -263,7 +263,31 @@ public sealed class RaceResponsesRelayTests
         Assert.Equal(StatusCodes.Status200OK, followup.Response.StatusCode);
     }
 
-    private static Fixture CreateFixture(RecordingUpstreamClient upstream, IReadOnlyList<RaceModelMember> members)
+    [Theory]
+    [InlineData(true, true, StatusCodes.Status200OK)]
+    [InlineData(true, false, StatusCodes.Status422UnprocessableEntity)]
+    [InlineData(false, true, StatusCodes.Status422UnprocessableEntity)]
+    [InlineData(false, false, StatusCodes.Status200OK)]
+    public async Task Media_requires_its_own_capability(bool isVideo, bool videoSupported, int expectedStatus)
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("media")));
+        var capabilities = CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+        {
+            [Capability.TextGeneration] = CapabilityState.Supported,
+            [Capability.Video] = videoSupported ? CapabilityState.Supported : CapabilityState.Unsupported,
+            [Capability.Vision] = videoSupported ? CapabilityState.Unsupported : CapabilityState.Supported
+        });
+        var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)], capabilities);
+        var context = NewContext("Bearer account-a");
+        var part = isVideo
+            ? "{\"type\":\"input_video\",\"video_url\":\"https://example.com/v.mp4\"}"
+            : "{\"type\":\"input_image\",\"image_url\":\"https://example.com/i.png\"}";
+        await fixture.Relay.ForwardAsync(context, fixture.Pool,
+            "{\"model\":\"race\",\"input\":[{\"role\":\"user\",\"content\":[" + part + "]}]}" );
+        Assert.Equal(expectedStatus, context.Response.StatusCode);
+    }
+
+    private static Fixture CreateFixture(RecordingUpstreamClient upstream, IReadOnlyList<RaceModelMember> members, CapabilityProfile? capabilities = null)
     {
         var catalog = new GatewayCatalog();
         var ids = members.Select(member => member.ProviderModelId).Distinct(StringComparer.Ordinal).ToArray();
@@ -271,7 +295,7 @@ public sealed class RaceResponsesRelayTests
         {
             catalog.UpsertProvider(new Provider(id, id, $"https://{id}.example/v1"));
             catalog.UpsertProviderModel(new ProviderModel(id, id, id,
-                CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.ToolCalling, Capability.Vision)));
+                capabilities ?? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.ToolCalling, Capability.Vision)));
         }
 
         var ledger = new InMemoryUsageLedger();

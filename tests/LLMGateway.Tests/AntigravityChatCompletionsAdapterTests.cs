@@ -774,7 +774,7 @@ public sealed class AntigravityChatCompletionsAdapterTests
     }
 
     [Fact]
-    public async Task ModelTestService_RunsTextToolAndImageProbesThroughAntigravityAdapter()
+    public async Task ModelTestService_RunsTextToolImageAndVideoProbesThroughAntigravityAdapter()
     {
         var call = 0;
         var handler = new Handler(_ =>
@@ -784,6 +784,7 @@ public sealed class AntigravityChatCompletionsAdapterTests
             {
                 1 => """{"candidates":[{"content":{"parts":[{"text":"2"}]},"finishReason":"STOP"}]}""",
                 2 => """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup_test_value","args":{"code":"42"}}}]},"finishReason":"STOP"}]}""",
+                3 => """{"candidates":[{"content":{"parts":[{"text":"VIDEO_FRAME_READ"}]},"finishReason":"STOP"}]}""",
                 _ => """{"candidates":[{"content":{"parts":[{"text":"BLUE_CIRCLE_RED_TRIANGLE"}]},"finishReason":"STOP"}]}"""
             };
             return JsonResponse(body);
@@ -791,15 +792,16 @@ public sealed class AntigravityChatCompletionsAdapterTests
         var adapter = CreateAdapter(handler, new FakeTokenCoordinator());
         var service = new AntigravityOAuthModelTestService(adapter, new LLMGateway.Server.Testing.TestConcurrencyGate());
         var provider = CreateProvider();
-        var model = new ProviderModel("model", provider.Id, "upstream-model");
+        var model = new ProviderModel("model", provider.Id, "gemini-3.8-flash");
 
         var results = await service.RunAsync(provider, model,
-            [TestCapabilityKeys.Text, TestCapabilityKeys.ToolCalling, TestCapabilityKeys.Vision]);
+            [TestCapabilityKeys.Text, TestCapabilityKeys.ToolCalling, TestCapabilityKeys.Video, TestCapabilityKeys.Vision]);
 
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Text].Status);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Video].Status);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
-        Assert.Equal(3, call);
+        Assert.Equal(4, call);
     }
 
     [Fact]

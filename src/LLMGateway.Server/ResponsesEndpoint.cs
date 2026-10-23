@@ -94,6 +94,7 @@ public static class ResponsesEndpoint
         var portableContextEnabled = runtime.PortableContextEnabled;
         var publicModelId = "unknown_model";
         var requestWasStreaming = false;
+        var requestsVideo = false;
         var upstreamResponseTooLarge = false;
         var logger = loggerFactory.CreateLogger("LLMGateway.Server.Responses");
         Provider? selectedProvider = null;
@@ -149,6 +150,7 @@ public static class ResponsesEndpoint
             publicModelId = modelId;
             requestWasStreaming = document.RootElement.TryGetProperty("stream", out var streamElement) &&
                                   streamElement.ValueKind == JsonValueKind.True;
+            requestsVideo = ContainsResponsesVideoInput(document.RootElement);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
@@ -194,6 +196,14 @@ public static class ResponsesEndpoint
         if (providerModel is null || !providerModel.IsEnabled)
         {
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider model is unavailable.", "provider_model_unavailable").ConfigureAwait(false);
+            return;
+        }
+
+        if (requestsVideo && providerModel.Capabilities.GetState(Capability.Video) == CapabilityState.Unsupported)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                "The mapped provider model does not support this request's required capabilities: Video.",
+                "provider_model_capability_mismatch").ConfigureAwait(false);
             return;
         }
 
@@ -1110,6 +1120,49 @@ public static class ResponsesEndpoint
         }
 
         return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    internal static bool ContainsResponsesVideoInput(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("input", out var input))
+        {
+            return false;
+        }
+
+        static bool IsVideoPart(JsonElement value)
+            => value.ValueKind == JsonValueKind.Object &&
+               value.TryGetProperty("type", out var type) &&
+               type.ValueKind == JsonValueKind.String &&
+               string.Equals(type.GetString(), "input_video", StringComparison.Ordinal);
+
+        static bool ContentContainsVideo(JsonElement content)
+        {
+            if (content.ValueKind == JsonValueKind.Array)
+            {
+                return content.EnumerateArray().Any(IsVideoPart);
+            }
+            return IsVideoPart(content);
+        }
+
+        if (input.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in input.EnumerateArray())
+            {
+                if (IsVideoPart(item) ||
+                    (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("content", out var content) &&
+                     ContentContainsVideo(content)))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (input.ValueKind == JsonValueKind.Object && input.TryGetProperty("content", out var content))
+        {
+            return ContentContainsVideo(content);
+        }
+
+        return false;
     }
 
     private static async Task WriteErrorAsync(HttpContext context, int statusCode, string message, string code, string? parameter = null)

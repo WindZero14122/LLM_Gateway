@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.58.0**。灵感评审拆为正文和优先级两次请求；优先级可使用网关内部模型、OpenAI Decisions 或 TypeSafe System One。正文直接保留，无固定格式校验；优先级单独严格校验。原生决策默认只保存建议，密钥使用当前 Windows 用户 DPAPI 加密；新增决策元数据数据库迁移。
+当前源码版本：**0.59.0**。新增 Gemini OAuth 与阿里云 Qwen3.8-Omni-Flash 的视频理解请求路径，视频能力与图片视觉能力独立路由，并提供后续视频剪辑 MCP 可复用的时间轴分析服务；本阶段没有加入 FFmpeg 处理或剪辑工具。分析服务将内联视频限制为 6 MiB，仅接受 HTTPS 远程 URL，并由模型服务读取远程源。灵感评审拆为正文和优先级两次请求；优先级可使用网关内部模型、OpenAI Decisions 或 TypeSafe System One。
 
 ## 用户级技能管理
 
@@ -20,7 +20,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.58.0-x64.exe` 与 `artifacts/LLMGateway-Setup-0.58.0-arm64.exe`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
+安装器：`artifacts/LLMGateway-Setup-0.59.0-x64.exe` 与 `artifacts/LLMGateway-Setup-0.59.0-arm64.exe`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
 
 ## 核心原则
 
