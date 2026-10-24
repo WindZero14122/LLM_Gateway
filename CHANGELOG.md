@@ -2,6 +2,17 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.61.0（第一方原生续聊与可移植快照分离）
+
+- 修复开启跨模型上下文兼容时，Shell、Apply Patch、Computer、MCP、文件搜索、代码解释器及图像生成等已识别原生 item 被 portable 白名单提前拒绝的问题。第一方请求保留原生工具项与工具搜索加载的定义；仅明确可移植的语义进入可重放快照。
+- PreparedResponsesContext 与有界 replay entry 独立保存不可移植标记；原生成功输出及 SSE output_item.done 中的标记会继承到后续续聊，跨 route 明确返回 native_item_not_portable，不把残缺历史冒充完整历史。原生 item 身份散列按认证分区及实际 route 校验；未知 reasoning 不因新增工具类型被静默删除。
+- 未知 input 返回具体类型与清洗前的 input 下标，损坏原生项返回 400。新增 prepare/store 结构诊断，仅含类型、位置、开关、route 散列和构建标识，不记录正文、工具参数、结果、响应 ID、凭据或 opaque 内容。
+- 工具搜索类型判断由 Core 共享，CommandCode 与 Responses→Chat 的既有发送清洗保持；无数据库迁移、配置格式或 UI 变化。
+- 0.59.4 基线上新增 Shell / Apply Patch 回归复现原 409，修复后通过。真实失败会话的 item 类型尚未从旧日志取得；本地协议与端点回归不能替代升级后原会话验收，也不证明真实上游缓存命中率。
+
+- 验证：功能代码全量串行 1839/1839；最终 0.61.0 定向 36/36；全解决方案 Release 构建 0 错误，仅既有 WMC1506 / 测试 CS8602；版本与双架构资源、运行时、XBF/PRI、PE 架构门禁通过。并行复核曾出现已有 SQLite 全局连接池清理干扰，串行复核通过。
+- 双架构安装器仅构建未安装：x64 82,570,128 字节（SHA-256 BC0AB5CC9E6F47528AFA74D0E3E8A02277C3E9B2AAFA7E074C0BC27E06B21966）；ARM64 77,718,477 字节（SHA-256 BD72FB4B0E6F5B6F4634A5224C2141E4C2527AD2351E3ED7DF237113AA404464）。执行期间现场被另一组未提交修改升级为 0.60.0+25cad13，本分支改用 0.61.0，保留现有安装，待安全整合后部署及验收原会话。
+
 ## 0.59.4（第一方 Responses replay 工具搜索兼容修复）
 
 - 修复 Codex 使用第一方模型续聊时返回 `409 Conflict: A Responses input item cannot be safely replayed across upstreams.`：portable replay 现在把 Codex 本地的 `tool_search_call` / `tool_search_output` 视为不可跨上游复用的工具发现状态并从语义历史中省略，不再在 routing 前拒绝整轮请求。

@@ -7,6 +7,7 @@ using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Protocols;
 using LLMGateway.Server;
 using LLMGateway.Server.OAuth;
 using Microsoft.AspNetCore.Http;
@@ -99,10 +100,10 @@ public sealed class CodexPortableContextEndpointTests
             Assert.Equal(StatusCodes.Status200OK, fullHistory.StatusCode);
             using var fullUpstream = JsonDocument.Parse(executor.Requests[2]);
             var fullUpstreamInput = fullUpstream.RootElement.GetProperty("input");
-            Assert.Equal(7, fullUpstreamInput.GetArrayLength());
-            Assert.DoesNotContain(fullUpstreamInput.EnumerateArray(), item =>
+            Assert.Equal(9, fullUpstreamInput.GetArrayLength());
+            Assert.Contains(fullUpstreamInput.EnumerateArray(), item =>
                 item.TryGetProperty("type", out var type) &&
-                type.GetString() is "tool_search_call" or "tool_search_output");
+                type.GetString() == "tool_search_output");
             Assert.Contains(fullUpstreamInput.EnumerateArray(), item =>
                 item.GetProperty("type").GetString() == "reasoning" &&
                 item.GetProperty("encrypted_content").GetString() == "source-route-state");
@@ -139,6 +140,69 @@ public sealed class CodexPortableContextEndpointTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Native_shell_round_continues_on_source_and_rejects_incomplete_cross_route_history(bool streaming)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-native-endpoint-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey("local", "Fixture", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider("codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            const string nativeItem = """{"type":"shell_call","id":"shell1","call_id":"call1","action":{"commands":["echo fixture"]},"status":"completed"}""";
+            var firstResponse = $$"""{"id":"resp-native-shell","object":"response","status":"completed","output":[{{nativeItem}}]}""";
+            const string secondResponse = """{"id":"resp-native-answer","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture complete"}]}]}""";
+            string Wire(string response) => streaming ? "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + response + "}\n\n" : response;
+            var executor = new RecordingCodexExecutor(Wire(firstResponse), Wire(secondResponse), Wire(secondResponse));
+            var ledger = new InMemoryUsageLedger();
+            var first = await SendAsync($$"""{"stream":{{streaming.ToString().ToLowerInvariant()}},"input":"run fixture"}""", modelId, services, runtime, catalog, ledger, executor);
+            Assert.Equal(StatusCodes.Status200OK, first.StatusCode);
+            var nextRequest = $$$"""{"stream":{{{streaming.ToString().ToLowerInvariant()}}},"previous_response_id":"resp-native-shell","input":[{"type":"shell_call_output","call_id":"call1","output":[{"stdout":"fixture","stderr":"","outcome":{"type":"exit","exit_code":0}}]}]}""";
+            var next = await SendAsync(nextRequest, modelId, services, runtime, catalog, ledger, executor);
+            Assert.Equal(StatusCodes.Status200OK, next.StatusCode);
+            Assert.Equal(2, executor.Requests.Count);
+            using var sent = JsonDocument.Parse(executor.Requests[1]);
+            Assert.Equal("resp-native-shell", sent.RootElement.GetProperty("previous_response_id").GetString());
+            Assert.Equal("shell_call_output", sent.RootElement.GetProperty("input")[0].GetProperty("type").GetString());
+            Assert.Equal("native_item_not_portable", Assert.Throws<ProtocolAdapterException>(() =>
+                services.GetRequiredService<ResponsesReplayStores>().Portable.PreparePortableRequest(
+                    """{"model":"vendor","previous_response_id":"resp-native-answer","input":"switch"}""", "vendor/model", "Bearer sk-portable-test", false)).Code);
+            var rejected = await SendAsync("""{"input":[{"role":"user","content":"private body"},{"type":"future_native_item"}]}""", modelId, services, runtime, catalog, ledger, executor);
+            Assert.Equal(StatusCodes.Status409Conflict, rejected.StatusCode);
+            using var error = JsonDocument.Parse(rejected.Body);
+            Assert.Equal("input[1].type", error.RootElement.GetProperty("error").GetProperty("param").GetString());
+            Assert.Contains("future_native_item", error.RootElement.GetProperty("error").GetProperty("message").GetString());
+            Assert.DoesNotContain("private body", rejected.Body);
+            Assert.Equal(2, executor.Requests.Count);
+            var malformed = await SendAsync("""{"input":[{"type":"shell_call","call_id":"c","action":{}}]}""", modelId, services, runtime, catalog, ledger, executor);
+            Assert.Equal(StatusCodes.Status400BadRequest, malformed.StatusCode);
+            Assert.Equal(2, executor.Requests.Count);
+            await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "false");
+            await runtime.ReloadAsync();
+            var disabled = await SendAsync($$"""{"stream":{{streaming.ToString().ToLowerInvariant()}},"input":[{{nativeItem}}]}""", modelId, services, runtime, catalog, ledger, executor);
+            Assert.Equal(StatusCodes.Status200OK, disabled.StatusCode);
+            Assert.Equal(3, executor.Requests.Count);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
     private static async Task<(int StatusCode, string Body)> SendAsync(
         string requestBody,
         string modelId,
@@ -160,7 +224,8 @@ public sealed class CodexPortableContextEndpointTests
         context.Request.ContentType = "application/json";
         context.Request.Headers.Authorization = "Bearer sk-portable-test";
         context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(input));
-        context.Response.Body = new MemoryStream();
+        using var responseBody = new MemoryStream();
+        context.Response.Body = responseBody;
 
         await ResponsesEndpoint.HandleAsync(
             context,
@@ -175,7 +240,7 @@ public sealed class CodexPortableContextEndpointTests
             new CodexAccountResolver(new FakeAccounts()),
             services.GetRequiredService<AntigravityResponsesAdapter>());
 
-        return (context.Response.StatusCode, Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray()));
+        return (context.Response.StatusCode, Encoding.UTF8.GetString(responseBody.ToArray()));
     }
 
     private static string AddModel(string requestBody, string modelId)

@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.61.0 实现记录（2026-10-25）
+
+- 第一方原生请求与可移植快照独立判定：已识别 Shell / Apply Patch / Computer / MCP 等原生工具项保持在实际上游请求内；工具搜索结果中的已加载定义不再从第一方完整 input 中删除。来源 reasoning 校验不放宽。
+- PreparedResponsesContext.PortabilityBlocker / IsPortable 与 replay entry 标记共同维护跨轮不可移植状态；生产端点必须使用接收 PreparedResponsesContext 的 TryStorePortableCompleted 重载，不能仅传 PortableRequestJson 丢失标记。SSE 完成事件与普通 JSON 均保存标记；跨 route 明确拒绝，Gateway 可移植压缩摘要可替换旧状态。标记及 native item 身份散列纳入现有容量 / TTL / 认证分区。
+- 未知输入错误附带清洗前的原始 input 下标和受限类型名；prepare/store 日志只记录结构。第一方本轮 fallback 也必须启用原生输出捕获，避免下一轮 previous_response_id 失效。无数据库、配置格式或 UI 变化。
+- 本地新增回归已在 0.59.4 复现同一 409。用户确认实际运行 0.59.4、兼容开启且始终第一方仍失败，但旧日志没有被拒绝 item 的请求形状；不得把新增协议用例当作原会话已修复的证据。安装版原会话及真实上游缓存仍需验收。
+- 验证：最终功能代码全量串行 1839/1839；最终 0.61.0 定向 36/36；全解决方案 Release 构建 0 错误，仅既有 WMC1506 / 测试 CS8602；0.61.0 / 0.61.0.0 门禁及 x64 / ARM64 自包含发布资源、运行时、PE 架构门禁通过。并行复核曾出现一项已有 SQLite 连接池清理干扰，串行复核通过，不修改无关业务。
+- 安装器仅构建、未安装：x64 82,570,128 字节，SHA-256 `BC0AB5CC9E6F47528AFA74D0E3E8A02277C3E9B2AAFA7E074C0BC27E06B21966`；ARM64 77,718,477 字节，SHA-256 `BD72FB4B0E6F5B6F4634A5224C2141E4C2527AD2351E3ED7DF237113AA404464`。执行期间现场已由另一组主目录修改升级为 0.60.0+25cad13，故本分支由计划中的 0.60.0 改为 0.61.0，未覆盖现场及未提交的标题 / 连接 UI 等改动。
+
 ## v0.59.4 实现记录（2026-10-24）
 
 - 修复 Codex 使用第一方模型续聊时因本地 `tool_search_call` / `tool_search_output` 返回 409 `A Responses input item cannot be safely replayed across upstreams.` 的问题。portable replay 精确识别这两类 item 并从可移植历史中省略。

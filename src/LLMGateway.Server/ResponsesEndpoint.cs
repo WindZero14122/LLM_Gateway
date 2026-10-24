@@ -284,7 +284,8 @@ public static class ResponsesEndpoint
                     rawJson,
                     routeKey,
                     conversationPartition,
-                    includeNativeToolReasoning: preserveNativeState, preserveNativeIfSameRoute: preserveNativeState);
+                    includeNativeToolReasoning: preserveNativeState, preserveNativeIfSameRoute: preserveNativeState,
+                    allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
                 preparedJson = portableRequest.UpstreamRequestJson;
             }
             else
@@ -302,7 +303,9 @@ public static class ResponsesEndpoint
         }
         catch (ProtocolAdapterException exception)
         {
-            await WriteErrorAsync(context, StatusCodes.Status409Conflict,
+            ResponsesReplayDiagnostics.LogRejected(logger, rawJson, exception, requestId,
+                provider.Kind == ProviderKind.CodexOAuth, portableContextEnabled, routeKey);
+            await WriteErrorAsync(context, exception.Code == "invalid_native_input_item" ? StatusCodes.Status400BadRequest : StatusCodes.Status409Conflict,
                 exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
             return;
         }
@@ -322,9 +325,13 @@ public static class ResponsesEndpoint
         }
 
         var upstreamJson = ReplaceModelId(preparedJson, upstreamModelId);
+        bool StorePortableReplay(string payload, bool streaming) => replayStore.TryStorePortableCompleted(
+            portableRequest!, payload, streaming, routeKey, conversationPartition, captureNativeToolReasoning: preserveNativeState,
+            onRejected: (code, parameter) => logger.LogWarning(
+                "Responses snapshot omitted request={RequestId} stage=store code={Code} parameter={Parameter} route={Route}",
+                requestId, code, parameter, routeKey));
         usageCapture.StoreCompletedReplay = (payload, streaming) => portableRequest is not null
-            ? replayStore.TryStorePortableCompleted(portableRequest.PortableRequestJson, payload, streaming,
-                routeKey, conversationPartition, captureNativeToolReasoning: preserveNativeState)
+            ? StorePortableReplay(payload, streaming)
             : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition);
         // A compaction response must be stored only after the summarizer reply is
         // rewritten to the Gateway checkpoint, never as ordinary conversation output.
@@ -520,13 +527,7 @@ public static class ResponsesEndpoint
             {
                 if (portableRequest is not null)
                 {
-                    _ = replayStore.TryStorePortableCompleted(
-                        portableRequest.PortableRequestJson,
-                        responsePayload,
-                        requestWasStreaming,
-                        routeKey,
-                        conversationPartition,
-                        captureNativeToolReasoning: preserveNativeState);
+                    _ = StorePortableReplay(responsePayload, requestWasStreaming);
                 }
                 else
                 {
