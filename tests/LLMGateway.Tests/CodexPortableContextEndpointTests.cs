@@ -93,12 +93,19 @@ public sealed class CodexPortableContextEndpointTests
             Assert.DoesNotContain("encrypted_content", thirdParty.UpstreamRequestJson, StringComparison.Ordinal);
             Assert.Contains("The forecast is clear.", thirdParty.UpstreamRequestJson, StringComparison.Ordinal);
 
-            const string fullInput = """[{"type":"message","role":"user","content":[{"type":"input_text","text":"Check the weather."}]},{"type":"reasoning","id":"r1","encrypted_content":"source-route-state"},{"type":"function_call","id":"fc1","call_id":"call-weather","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"call-weather","output":"sunny"},{"type":"reasoning","id":"r2","encrypted_content":"ordinary-answer-state"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The forecast is clear."}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"Continue"}]}]""";
+            const string fullInput = """[{"type":"message","role":"user","content":[{"type":"input_text","text":"Check the weather."}]},{"type":"tool_search_call","call_id":"search-weather","arguments":{"query":"weather"}},{"type":"tool_search_output","call_id":"search-weather","tools":[]},{"type":"reasoning","id":"r1","encrypted_content":"source-route-state"},{"type":"function_call","id":"fc1","call_id":"call-weather","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"call-weather","output":"sunny"},{"type":"reasoning","id":"r2","encrypted_content":"ordinary-answer-state"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The forecast is clear."}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"Continue"}]}]""";
             var fullHistory = await SendAsync($$"""{"store":false,"prompt_cache_key":"thread-one","client_metadata":{"session_id":"cli-session-one"},"input":{{fullInput}}}""",
                 modelId, services, runtime, catalog, ledger, executor);
             Assert.Equal(StatusCodes.Status200OK, fullHistory.StatusCode);
             using var fullUpstream = JsonDocument.Parse(executor.Requests[2]);
-            Assert.Equal(fullInput, fullUpstream.RootElement.GetProperty("input").GetRawText());
+            var fullUpstreamInput = fullUpstream.RootElement.GetProperty("input");
+            Assert.Equal(7, fullUpstreamInput.GetArrayLength());
+            Assert.DoesNotContain(fullUpstreamInput.EnumerateArray(), item =>
+                item.TryGetProperty("type", out var type) &&
+                type.GetString() is "tool_search_call" or "tool_search_output");
+            Assert.Contains(fullUpstreamInput.EnumerateArray(), item =>
+                item.GetProperty("type").GetString() == "reasoning" &&
+                item.GetProperty("encrypted_content").GetString() == "source-route-state");
             Assert.Equal("cli-session-one", executor.Sessions[2]);
 
             var compacted = await SendAsync(

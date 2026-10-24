@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.59.4 实现记录（2026-10-24）
+
+- 修复 Codex 使用第一方模型续聊时因本地 `tool_search_call` / `tool_search_output` 返回 409 `A Responses input item cannot be safely replayed across upstreams.` 的问题。portable replay 精确识别这两类 item 并从可移植历史中省略。
+- 第一方完整 input 保持 native route 路径，仅移除工具搜索状态；已验证 reasoning、函数调用和工具结果不被 portable 重建。其他未知 item 及跨 route opaque state 的拒绝边界不变。
+- 无数据库迁移和配置格式变化。端点级 Host/stub 回归收到 200 并检查实际上游 input；真实 Codex 安装版与上游验收需部署后确认。
+- 验证：定向 replay 35/35、端点回归 1/1、全量 1804/1804；Release 全解决方案构建 0 错误（既有 WMC1506、NU1900、测试 CS8602）；版本门禁通过。x64 / ARM64 安装器仅构建、未安装：x64（82,553,269 字节，SHA-256 `138AE38652325F9B677524DF9E7ED7C26A103E554F5C4578D9DFE42226C073C2`）与 ARM64（77,688,003 字节，SHA-256 `9C63F53759BEF07A9396AC069C3ED10BC74290332FC1ACEB49C355D4C02671F1`），FileVersion 均为 0.59.4.0。
+
 ## v0.59.1 实现记录（2026-10-23）
 
 - 视频日志使用 JSON 递归脱敏，覆盖 Unicode 转义、Data URL、inlineData 及签名 URL 敏感部分；损坏正文省略。视频烟雾探针统一保守返回 Inconclusive，不再把提示中成功标记的自述当画面读取证据。

@@ -70,6 +70,12 @@ public sealed class ResponsesConversationReplayStore
             {
                 var item = inputItems[index];
                 var type = ReadString(item, "type");
+                if (IsToolSearchReplayItem(type))
+                {
+                    filtered ??= JsonNode.Parse(rawJson)!.AsObject();
+                    filtered["input"]!.AsArray().RemoveAt(index);
+                    continue;
+                }
                 if (IsDroppableReplayItem(type)) return null;
                 if (type != "reasoning") continue;
                 var candidate = JsonNode.Parse(item.GetRawText())!.AsObject();
@@ -878,11 +884,17 @@ public sealed class ResponsesConversationReplayStore
     }
 
     private static bool IsDroppableReplayItem(string? type) =>
+        IsToolSearchReplayItem(type) ||
         type is not null &&
         (type.Equals("item_reference", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("local_shell_call", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("local_shell_call_output", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsToolSearchReplayItem(string? type) =>
+        type is not null &&
+        (type.Equals("tool_search_call", StringComparison.OrdinalIgnoreCase) ||
+         type.Equals("tool_search_output", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsToolCallFor(JsonNode? item, string callId)
     {

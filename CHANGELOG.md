@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.59.4（第一方 Responses replay 工具搜索兼容修复）
+
+- 修复 Codex 使用第一方模型续聊时返回 `409 Conflict: A Responses input item cannot be safely replayed across upstreams.`：portable replay 现在把 Codex 本地的 `tool_search_call` / `tool_search_output` 视为不可跨上游复用的工具发现状态并从语义历史中省略，不再在 routing 前拒绝整轮请求。
+- 第一方原生完整 input 走单独的清洗分支：只移除上述两类工具搜索项，保留已在本 route / 认证分区验证过的 reasoning、函数调用、工具结果与可见消息，避免修复 409 时退化为 portable 重建并丢失原生上下文。
+- 未放宽通用 replay 边界：其他未知 item、跨 route opaque reasoning、不可移植压缩摘要与缺失工具上下文仍按原规则显式拒绝。
+- 验证：新增第一方 / 跨 route portable 回归、原生 reasoning 保留回归及 `ResponsesEndpoint` + Host/stub 端点回归。定向 replay 35/35 通过；全量测试 1804/1804、Release 全解决方案构建 0 错误和版本门禁均通过。
+- x64 / ARM64 自包含安装器仅构建，未安装或运行：`artifacts/LLMGateway-Setup-0.59.4-x64.exe`（82,553,269 字节，SHA-256 `138AE38652325F9B677524DF9E7ED7C26A103E554F5C4578D9DFE42226C073C2`）与 `artifacts/LLMGateway-Setup-0.59.4-arm64.exe`（77,688,003 字节，SHA-256 `9C63F53759BEF07A9396AC069C3ED10BC74290332FC1ACEB49C355D4C02671F1`）；FileVersion 均为 0.59.4.0。
+
 ## 0.59.1（视频接口验收修复与分析设置）
 
 - 修复视频 Data URL 经 JSON 转义后绕过详细日志脱敏：改为解析 JSON 后递归重写日志副本，覆盖内联媒体、视频 Data URL 和 URL 用户凭据 / query / fragment；无法解析的正文省略，不回退记录原文。
