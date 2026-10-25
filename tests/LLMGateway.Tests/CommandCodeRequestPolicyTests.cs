@@ -110,6 +110,60 @@ public sealed class CommandCodeRequestPolicyTests
     }
 
     [Theory]
+    [InlineData("function_call_output")]
+    [InlineData("custom_tool_call_output")]
+    public void RequiresPostToolContinuation_RecognizesFinalToolOutputForExactModel(string type)
+    {
+        var json = $$"""{"input":[{"type":"function_call","call_id":"call-1"},{"type":"{{type}}","call_id":"call-1","output":"done"}]}""";
+
+        Assert.True(CommandCodeRequestPolicy.RequiresPostToolContinuation(
+            json, "deepseek/deepseek-v4.1-flash"));
+    }
+
+    [Fact]
+    public void RequiresPostToolContinuation_IgnoresTrailingItemsThatCommandCodeRemoves()
+    {
+        const string json = """
+            {"input":[
+              {"type":"function_call","call_id":"call-1"},
+              {"type":"function_call_output","call_id":"call-1","output":"done"},
+              {"type":"tool_search_output","call_id":"search-1","tools":[]}
+            ]}
+            """;
+
+        Assert.True(CommandCodeRequestPolicy.RequiresPostToolContinuation(
+            json, "deepseek/deepseek-v4.1-flash"));
+    }
+
+    [Theory]
+    [InlineData("another/deepseek-v4.1-flash")]
+    [InlineData("other/model")]
+    public void RequiresPostToolContinuation_LeavesLookalikeModelsUntouched(string model)
+    {
+        const string json = """{"input":[{"type":"function_call_output","call_id":"call-1","output":"done"}]}""";
+
+        Assert.False(CommandCodeRequestPolicy.RequiresPostToolContinuation(json, model));
+    }
+
+    [Theory]
+    [InlineData("""{"input":[{"type":"function_call_output","call_id":"call-1","output":"done"},{"type":"message","role":"user","content":"new task"}]}""")]
+    [InlineData("""{"input":"continue"}""")]
+    [InlineData("""{"input":[]}""")]
+    [InlineData("""{"input":[null,{"type":"message","role":"user","content":"new task"}]}""")]
+    public void RequiresPostToolContinuation_RequiresLastVisibleInputItemToBeToolOutput(string json)
+    {
+        Assert.False(CommandCodeRequestPolicy.RequiresPostToolContinuation(
+            json, "DeepSeek/DeepSeek-V4.1-Flash"));
+    }
+
+    [Fact]
+    public void RequiresPostToolContinuation_FailsOpenForMalformedJson()
+    {
+        Assert.False(CommandCodeRequestPolicy.RequiresPostToolContinuation(
+            """{"input":""", "deepseek-v4.1-flash"));
+    }
+
+    [Theory]
     [InlineData("{\"type\":\"invalid_request_error\",\"code\":\"\",\"message\":\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a6\"}")]
     [InlineData("{\"error\":{\"type\":\"invalid_request_error\",\"code\":null,\"message\":\"invalid request error trace_id: 6550DEA8E1455E262210F5BD6F6F53A6\"}}")]
     [InlineData("{\"type\":\"invalid_request_error\",\"message\":\"{\\\"type\\\":\\\"invalid_request_error\\\",\\\"code\\\":\\\"\\\",\\\"message\\\":\\\"invalid request error trace_id: 6550dea8e1455e262210f5bd6f6f53a6\\\"}\\n\"}")]

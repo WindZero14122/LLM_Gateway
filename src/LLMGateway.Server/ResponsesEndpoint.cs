@@ -949,6 +949,7 @@ public static class ResponsesEndpoint
         UsageCapture usageCapture,
         string? upstreamModelId = null)
     {
+        var requiresPostToolContinuation = false;
         if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
         {
             upstreamJson = LLMGateway.Server.Compatibility.SenseNovaResponsesRequestNormalizer.Normalize(upstreamJson);
@@ -956,6 +957,8 @@ public static class ResponsesEndpoint
         else if (CommandCodeProviderIdentity.IsCommandCode(provider))
         {
             upstreamJson = CommandCodeRequestPolicy.NormalizeResponsesRequest(upstreamJson, upstreamModelId);
+            requiresPostToolContinuation = CommandCodeRequestPolicy.RequiresPostToolContinuation(
+                upstreamJson, upstreamModelId);
         }
         var baseUrl = provider.BaseUrl.TrimEnd('/');
         var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
@@ -1039,7 +1042,15 @@ public static class ResponsesEndpoint
             if (upstreamResponse.IsSuccessStatusCode)
             {
                 var streaming = string.Equals(upstreamResponse.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
-                await CopyResponsesBodyAsync(context, upstreamResponse.Content, streaming, cancellationToken, usageCapture).ConfigureAwait(false);
+                if (requiresPostToolContinuation)
+                {
+                    await CopyResponsesBodyWithContinuationAsync(
+                        context, upstreamResponse.Content, streaming, cancellationToken, usageCapture).ConfigureAwait(false);
+                }
+                else
+                {
+                    await CopyResponsesBodyAsync(context, upstreamResponse.Content, streaming, cancellationToken, usageCapture).ConfigureAwait(false);
+                }
             }
             else
             {
@@ -1070,6 +1081,86 @@ public static class ResponsesEndpoint
                 await mirroredBody.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            fullyCopied = true;
+        }
+        finally
+        {
+            var payload = mirror.ToArray();
+            if (fullyCopied) capture.Delivery.Finish(payload);
+            if (fullyCopied) StoreCompletedReplay();
+            capture.Tokens = capture.Delivery.Tokens;
+            capture.ResponsePayload = Encoding.UTF8.GetString(payload);
+        }
+    }
+
+    private static async Task CopyResponsesBodyWithContinuationAsync(
+        HttpContext context,
+        HttpContent content,
+        bool streaming,
+        CancellationToken cancellationToken,
+        UsageCapture capture)
+    {
+        capture.Delivery = new ResponsesDeliveryTracker(streaming);
+        capture.ResponseStreaming = streaming;
+        using var mirror = new MemoryStream();
+        void StoreCompletedReplay()
+        {
+            if (!capture.ReplayStored && capture.Delivery.Completed && !capture.Delivery.Failed)
+            {
+                capture.ReplayStored = capture.StoreCompletedReplay?.Invoke(
+                    Encoding.UTF8.GetString(mirror.ToArray()), streaming) ?? false;
+            }
+        }
+
+        await using var mirroredBody = new MirroredWriteStream(
+            context.Response.Body, mirror, capture.Delivery, streaming, StoreCompletedReplay);
+        var fullyCopied = false;
+        try
+        {
+            if (!streaming)
+            {
+                var original = await UpstreamResponseReader.ReadUtf8StringAsync(content, cancellationToken).ConfigureAwait(false);
+                var payload = CommandCodeResponsePolicy.TryRequireContinuation(original, streaming: false, out var rewritten)
+                    ? rewritten
+                    : original;
+                await mirroredBody.WriteAsync(Encoding.UTF8.GetBytes(payload), cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await using var upstream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                await using var limited = UpstreamResponseReader.Limit(upstream);
+                await using var writer = new StreamWriter(
+                    mirroredBody,
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+                    bufferSize: 16 * 1024,
+                    leaveOpen: true);
+                await foreach (var item in ServerSentEvents.ReadAsync(limited, cancellationToken).ConfigureAwait(false))
+                {
+                    var frame = item;
+                    if (!item.IsDone &&
+                        CommandCodeResponsePolicy.TryRequireContinuation(item.Data, streaming: true, out var rewritten))
+                    {
+                        frame = item with { Data = rewritten };
+                    }
+
+                    if (!string.IsNullOrEmpty(frame.Event))
+                    {
+                        await writer.WriteLineAsync($"event: {frame.Event}".AsMemory(), cancellationToken).ConfigureAwait(false);
+                    }
+                    if (!string.IsNullOrEmpty(frame.Id))
+                    {
+                        await writer.WriteLineAsync($"id: {frame.Id}".AsMemory(), cancellationToken).ConfigureAwait(false);
+                    }
+                    foreach (var line in frame.Data.Split('\n'))
+                    {
+                        await writer.WriteLineAsync($"data: {line}".AsMemory(), cancellationToken).ConfigureAwait(false);
+                    }
+                    await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);
+                    await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            await mirroredBody.FlushAsync(cancellationToken).ConfigureAwait(false);
             fullyCopied = true;
         }
         finally

@@ -109,6 +109,54 @@ public static class CommandCodeRequestPolicy
         return changed ? request.ToJsonString() : rawJson;
     }
 
+    public static bool RequiresPostToolContinuation(string rawJson, string? upstreamModelId)
+    {
+        if (!IsDeepSeekV41Flash(upstreamModelId) || string.IsNullOrWhiteSpace(rawJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(rawJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("input", out var input) ||
+                input.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
+
+            JsonElement? lastUpstreamItem = null;
+            foreach (var item in input.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object &&
+                    item.TryGetProperty("type", out var type) &&
+                    type.ValueKind == JsonValueKind.String &&
+                    IsCommandCodeUnsupportedInputType(type.GetString()))
+                {
+                    continue;
+                }
+
+                lastUpstreamItem = item;
+            }
+
+            if (lastUpstreamItem is not { ValueKind: JsonValueKind.Object } finalItem ||
+                !finalItem.TryGetProperty("type", out var finalType) ||
+                finalType.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            var typeName = finalType.GetString();
+            return string.Equals(typeName, "function_call_output", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(typeName, "custom_tool_call_output", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     public static bool IsRetryableError(
         int statusCode,
         string? responseBody,

@@ -2,6 +2,12 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.61.2（CommandCode 工具结果后的强制续轮）
+
+- 修复 Codex 经 CommandCode 使用 DeepSeek-V4.1-Flash 时，工具结果已返回、模型输出一段过程总结后被 Codex 判作正常完成的问题。仅在请求归一化后最后可见上游项为 function_call_output 或 custom_tool_call_output 时，将成功 Responses 终结事件的 end_turn 改为 false，强制 Codex 再发起一轮；下一轮形状不再匹配，因此限制为单轮补偿。
+- 流式与非流式 JSON 共用终结改写；response.failed、response.incomplete、畸形 JSON 和非布尔 end_turn 原样放行，正文与 usage 不变。仅作用于 CommandCode 的精确 DeepSeek-V4.1-Flash 别名，其他供应商与形似模型不受影响。无数据库迁移、配置格式或 UI 变化。
+- 验证：最终源码定向 60/60、全量 Release 1921/1921；完整解决方案 Release 构建 0 错误，仅既有 WMC1506 / 测试 CS8602；版本门禁通过。x64 / ARM64 安装器仅构建、未安装：x64 82,608,370 字节（SHA-256 DAB83E714EDBDA55C36F75A6B9235732C75924EA7719590E1EF81B5794069756）；ARM64 77,743,992 字节（SHA-256 92AA7F4A335BACF7165C3E85EFEEB29EA31DFEE69E4CC7CA9D46629826644414），FileVersion 均为 0.61.2.0。真实 CommandCode 上游和安装版 Codex 续轮未验收。
+
 ## 0.61.1（恢复遗漏的 Codex 会话标题标记）
 
 - 修复 0.61.0 发布分支未包含此前标题标记和连接页改动的问题；在保留第一方原生续聊与不可移植历史边界的基础上，整合“会话标题标记”、连接页和统一上下文长度设置。没有回退 0.61.0 的协议修复。

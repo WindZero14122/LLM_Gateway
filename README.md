@@ -2,7 +2,13 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.61.1**。开启跨模型上下文兼容后，合法的第一方 Shell、Apply Patch、Computer、MCP 等原生工具项可在源 route 续聊，不再因缺少跨供应商映射而提前返回笼统 409。第一方工具搜索记录及已加载工具定义保留在本次原生请求中；无法等义重放的历史携带明确的不可移植标记，切换 route 时拒绝，避免静默丢历史。未知或损坏 item 返回具体类型与原始 input 位置；诊断仅记录结构，不记录正文或凭据。原生 reasoning 的来源验证、TTL、容量和认证分区继续保留。
+当前源码版本：**0.61.2**。开启跨模型上下文兼容后，合法的第一方 Shell、Apply Patch、Computer、MCP 等原生工具项可在源 route 续聊，不再因缺少跨供应商映射而提前返回笼统 409。第一方工具搜索记录及已加载工具定义保留在本次原生请求中；无法等义重放的历史携带明确的不可移植标记，切换 route 时拒绝，避免静默丢历史。未知或损坏 item 返回具体类型与原始 input 位置；诊断仅记录结构，不记录正文或凭据。原生 reasoning 的来源验证、TTL、容量和认证分区继续保留。
+
+## CommandCode 工具结果后的强制续轮
+
+0.61.2 修复 Codex 经 CommandCode 使用 DeepSeek-V4.1-Flash 时，工具结果返回后模型写出过程总结、实际任务尚未完成却被判作正常结束的问题。网关在请求归一化后确认最后一个上游可见项是 function_call_output 或 custom_tool_call_output，再为成功 Responses 终结事件添加 end_turn=false。下一轮不再满足该条件，因此只补一轮，不会形成无限续轮。
+
+流式与非流式 JSON 使用同一判定；失败、未完成、畸形事件和非布尔 end_turn 保持原样，正文与 usage 不变。仅限 CommandCode 的精确 DeepSeek-V4.1-Flash 别名，不改变其他模型或供应商。无数据库迁移、配置格式或 UI 变化。
 
 ## Codex 兼容会话标题标记
 
@@ -26,7 +32,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.61.1-x64.exe` 与 `artifacts/LLMGateway-Setup-0.61.1-arm64.exe`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
+安装器：`artifacts/LLMGateway-Setup-0.61.2-x64.exe` 与 `artifacts/LLMGateway-Setup-0.61.2-arm64.exe`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
 
 ## 核心原则
 

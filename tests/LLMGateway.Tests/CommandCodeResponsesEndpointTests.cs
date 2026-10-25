@@ -217,8 +217,178 @@ public sealed class CommandCodeResponsesEndpointTests
             .GetProperty("content").GetString());
     }
 
+    [Fact]
+    public async Task Command_code_streaming_tool_result_forces_one_bounded_continuation()
+    {
+        const string completed = """
+            event: response.output_text.delta
+            data: {"type":"response.output_text.delta","sequence_number":1,"delta":"I will continue with the next step."}
+
+            event: response.completed
+            data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp-commandcode-tool-result","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I will continue with the next step."}]}],"usage":{"input_tokens":12,"output_tokens":7,"total_tokens":19}}}
+
+            """;
+        await using var fixture = await TestFixture.CreateAsync(
+            commandCodeUpstreamModelId: "deepseek/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler([completed], mediaType: "text/event-stream");
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+
+        var result = await fixture.SendAsync(httpClientFactory, ledger, """
+            {
+              "model":"commandcode-public",
+              "stream":true,
+              "input":[
+                {"type":"function_call","call_id":"call-1","name":"exec_command","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call-1","output":"command result"}
+              ]
+            }
+            """);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        Assert.Contains("I will continue with the next step.", result.Body, StringComparison.Ordinal);
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(result.Body));
+        var events = new List<ServerSentEvent>();
+        await foreach (var item in ServerSentEvents.ReadAsync(stream))
+        {
+            events.Add(item);
+        }
+
+        var delta = Assert.Single(events, static item => item.Event == "response.output_text.delta");
+        Assert.DoesNotContain("end_turn", delta.Data, StringComparison.Ordinal);
+        var terminalEvent = Assert.Single(events, static item => item.Event == "response.completed");
+        using var terminal = JsonDocument.Parse(terminalEvent.Data);
+        var response = terminal.RootElement.GetProperty("response");
+        Assert.False(response.GetProperty("end_turn").GetBoolean());
+        Assert.Equal(19, response.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+        Assert.Single(handler.RequestBodies);
+        Assert.Equal(StatusCodes.Status200OK, Assert.Single(await ledger.GetRecentAsync()).FinalStatusCode);
+    }
+
+    [Fact]
+    public async Task Command_code_streaming_request_without_final_tool_output_keeps_upstream_completion()
+    {
+        const string completed = """
+            event: response.completed
+            data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp-commandcode-final","object":"response","status":"completed","output":[]}}
+
+            """;
+        await using var fixture = await TestFixture.CreateAsync(
+            commandCodeUpstreamModelId: "deepseek/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler([completed], mediaType: "text/event-stream");
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), """
+            {
+              "model":"commandcode-public",
+              "stream":true,
+              "input":[
+                {"type":"function_call","call_id":"call-1","name":"exec_command","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call-1","output":"command result"},
+                {"type":"message","role":"user","content":"Now answer without another tool."}
+              ]
+            }
+            """);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        using var terminal = JsonDocument.Parse(CompletedEventData(result.Body));
+        Assert.False(terminal.RootElement.GetProperty("response").TryGetProperty("end_turn", out _));
+    }
+
+    [Fact]
+    public async Task Command_code_streaming_tool_result_for_lookalike_model_keeps_upstream_completion()
+    {
+        const string completed = """
+            event: response.completed
+            data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp-commandcode-lookalike","object":"response","status":"completed","output":[]}}
+
+            """;
+        await using var fixture = await TestFixture.CreateAsync(
+            commandCodeUpstreamModelId: "another/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler([completed], mediaType: "text/event-stream");
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), """
+            {
+              "model":"commandcode-public",
+              "stream":true,
+              "input":[{"type":"function_call_output","call_id":"call-1","output":"command result"}]
+            }
+            """);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        using var terminal = JsonDocument.Parse(CompletedEventData(result.Body));
+        Assert.False(terminal.RootElement.GetProperty("response").TryGetProperty("end_turn", out _));
+    }
+
+    [Fact]
+    public async Task Command_code_streaming_tool_result_survives_instruction_normalization()
+    {
+        const string completed = """
+            event: response.completed
+            data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp-commandcode-normalized","object":"response","status":"completed","output":[]}}
+
+            """;
+        await using var fixture = await TestFixture.CreateAsync(
+            commandCodeUpstreamModelId: "deepseek/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler([completed], mediaType: "text/event-stream");
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), """
+            {
+              "model":"commandcode-public",
+              "stream":true,
+              "input":[
+                {"type":"function_call","call_id":"call-1","name":"exec_command","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call-1","output":"command result"},
+                {"type":"message","role":"developer","content":"Continue the task."}
+              ]
+            }
+            """);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        using (var upstream = JsonDocument.Parse(Assert.Single(handler.RequestBodies)))
+        {
+            var last = upstream.RootElement.GetProperty("input").EnumerateArray().Last();
+            Assert.Equal("function_call_output", last.GetProperty("type").GetString());
+        }
+
+        using var terminal = JsonDocument.Parse(CompletedEventData(result.Body));
+        Assert.False(terminal.RootElement.GetProperty("response").GetProperty("end_turn").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Command_code_non_streaming_tool_result_forces_one_bounded_continuation()
+    {
+        const string completed = """
+            {"id":"resp-commandcode-nonstreaming","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I will continue."}]}],"usage":{"input_tokens":9,"output_tokens":3,"total_tokens":12}}
+            """;
+        await using var fixture = await TestFixture.CreateAsync(
+            commandCodeUpstreamModelId: "deepseek/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler([completed]);
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), """
+            {
+              "model":"commandcode-public",
+              "stream":false,
+              "input":[{"type":"function_call_output","call_id":"call-1","output":"command result"}]
+            }
+            """);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        using var terminal = JsonDocument.Parse(result.Body);
+        Assert.False(terminal.RootElement.GetProperty("end_turn").GetBoolean());
+        Assert.Equal(12, terminal.RootElement.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+    }
+
     private static string CompletedResponse(string id, string output)
         => $$"""{"id":"{{id}}","object":"response","status":"completed","error":null,"output":{{output}}}""";
+
+    private static string CompletedEventData(string body)
+        => Assert.Single(body.Split("\n\n", StringSplitOptions.RemoveEmptyEntries),
+                static block => block.Contains("event: response.completed", StringComparison.Ordinal))
+            .Split('\n').Single(static line => line.StartsWith("data:", StringComparison.Ordinal))["data:".Length..].Trim();
 
     private static bool IsSystemMessage(JsonElement item)
         => item.TryGetProperty("type", out var type) && type.GetString() == "message" &&
@@ -340,11 +510,16 @@ public sealed class CommandCodeResponsesEndpointTests
     {
         private readonly Queue<string> _responses;
         private readonly Queue<HttpStatusCode> _statuses;
+        private readonly string _mediaType;
 
-        public CapturingHandler(IEnumerable<string> responses, IEnumerable<HttpStatusCode>? statuses = null)
+        public CapturingHandler(
+            IEnumerable<string> responses,
+            IEnumerable<HttpStatusCode>? statuses = null,
+            string mediaType = "application/json")
         {
             _responses = new Queue<string>(responses);
             _statuses = new Queue<HttpStatusCode>(statuses ?? Enumerable.Repeat(HttpStatusCode.OK, _responses.Count));
+            _mediaType = mediaType;
         }
 
         public List<string> RequestBodies { get; } = [];
@@ -354,7 +529,7 @@ public sealed class CommandCodeResponsesEndpointTests
             RequestBodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
             return new HttpResponseMessage(_statuses.Dequeue())
             {
-                Content = new StringContent(_responses.Dequeue(), Encoding.UTF8, "application/json")
+                Content = new StringContent(_responses.Dequeue(), Encoding.UTF8, _mediaType)
             };
         }
     }

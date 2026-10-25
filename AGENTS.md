@@ -1,5 +1,11 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.61.2 实现记录（2026-10-25）
+
+- 修复 Codex 经 CommandCode / DeepSeek-V4.1-Flash 完成一次工具调用后，以过程总结正文结束、任务尚未完成却被判作正常完成的问题。先在请求归一化后确认最后一个上游可见 input 项是 function_call_output 或 custom_tool_call_output，再把后续成功 Responses 终结事件改写为 end_turn=false；下一轮不再满足工具结果尾部条件，因此补偿只发生一次。
+- 新增 CommandCodeResponsePolicy，流式 response.completed / response.done 与非流式 response JSON 都只改终结字段，保留正文、usage、事件名与多行 data；failed、incomplete、畸形 JSON、非布尔 end_turn 和其他模型 / 供应商均 fail-open。ResponsesEndpoint 的镜像、usage、replay 和请求日志读取实际交付的改写后响应。无数据库迁移、配置格式或 UI 变化。
+- 验证：定向 60/60、全量 Release 1921/1921；完整解决方案 Release 构建 0 错误，仅既有 WMC1506 / 测试 CS8602；0.61.2 / 0.61.2.0 版本门禁通过。x64 / ARM64 安装器仅构建、未安装：x64 82,608,370 字节（SHA-256 DAB83E714EDBDA55C36F75A6B9235732C75924EA7719590E1EF81B5794069756）；ARM64 77,743,992 字节（SHA-256 92AA7F4A335BACF7165C3E85EFEEB29EA31DFEE69E4CC7CA9D46629826644414），FileVersion 均为 0.61.2.0。真实 CommandCode 上游和安装版 Codex 续轮未验收；当前现场网关仍为 0.61.1.0。
+
 ## v0.61.1 实现记录（2026-10-25）
 
 - 以 7454b61 / 0.61.0 为基线，整合原主目录未提交的标题标记、Codex 连接面板和统一上下文长度相关改动；原主目录工作区及索引保持不动。0.61.0 的第一方原生续聊、source-route 隔离、不可移植标记及诊断边界继续保留。

@@ -2,9 +2,17 @@
 
 更新时间：2026-10-25
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.61.1**（版本源：Directory.Build.props）
+当前源码版本：**v0.61.2**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.61.1 恢复兼容会话标题标记）
+## 当前交付状态（v0.61.2 CommandCode 工具结果后的强制续轮）
+
+- 独立分支 codex/commandcode-turn-completion，基线 6ddaadb / 0.61.1。修复实际会话“修复第一方模型 Responses 回放冲突”中，CommandCode / DeepSeek-V4.1-Flash 完成一次工具调用并输出过程总结后，Codex 将任务判作完成的问题。
+- 请求归一化后，只有最后一个上游可见 input 项为 function_call_output 或 custom_tool_call_output 时才启用补偿；随后把成功 Responses 终结事件的 end_turn 强制改为 false。下一轮不再匹配工具结果尾部形状，因此补偿有界且只发生一次。
+- CommandCodeResponsePolicy 支持流式 response.completed / response.done 与非流式 response JSON；只改终结字段，保留正文、usage、事件结构。failed、incomplete、畸形 JSON、非布尔 end_turn、非精确模型和非 CommandCode 供应商全部原样放行。镜像响应、usage、replay 与请求日志使用实际交付内容。
+- 验证：定向 60/60、全量 Release 1921/1921；完整解决方案 Release 构建 0 错误（仅既有 WMC1506 / 测试 CS8602）；版本门禁通过。x64 / ARM64 安装器仅构建、未安装：x64 82,608,370 字节（SHA-256 DAB83E714EDBDA55C36F75A6B9235732C75924EA7719590E1EF81B5794069756）；ARM64 77,743,992 字节（SHA-256 92AA7F4A335BACF7165C3E85EFEEB29EA31DFEE69E4CC7CA9D46629826644414），FileVersion 均为 0.61.2.0。
+- 真实 CommandCode 上游未调用，安装版 Codex 未升级；因此本地回归证明协议和续轮状态流，failing session 的实际续轮及完整任务完成仍需部署后验收。当前现场 D:\LLM Gateway\LLMGateway 保持 0.61.1.0。
+
+## 历史交付状态（v0.61.1 恢复兼容会话标题标记）
 
 - 修复基线为 7454b61 / 0.61.0，独立分支 codex/title-marker-release。整合遗漏的标题开关、连接面板及统一上下文长度，原主目录与暂存区保持不动；0.61.0 原生续聊修复仍在本版本中。
 - 连接 Codex 并开启上下文兼容后可编辑标题标记开关；已保存 true 偏好在断开或关闭兼容时保留。新自动标题经网关添加 G:，手动重命名与已有标题不追溯。标题设置真实 partial 已接入隔离 WinUI fixture。
