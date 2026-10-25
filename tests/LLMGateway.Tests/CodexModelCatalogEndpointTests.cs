@@ -467,6 +467,38 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Internal_reviewer_is_advertised_only_with_usable_first_party_credentials()
+    {
+        var provider = new Provider("review-account", "OpenAI", "", ProviderKind.CodexOAuth);
+        var model = new ProviderModel("review-parent", provider.Id, "gpt-test");
+        _catalog.ReplaceAll([provider], [model], []);
+        using (var unavailable = await SendCodexCatalogRequestAsync())
+        using (var body = JsonDocument.Parse(await unavailable.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("AccountUnavailable", body.RootElement.GetProperty("approval").GetProperty("route_status").GetString());
+            Assert.DoesNotContain(body.RootElement.GetProperty("models").EnumerateArray(), row => row.GetProperty("slug").GetString() == "codex-auto-review");
+        }
+        var repository = _app.Services.GetRequiredService<SqliteGatewayConfigurationRepository>();
+        await repository.UpsertProviderAsync(new StoredProvider(provider.Id, "OpenAI", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+        var credentials = _app.Services.GetRequiredService<IOAuthCredentialRepository>();
+        var account = new OAuthAccount(provider.Id, provider.Id, OAuthProviderKind.Codex, "Fixture", null, "subject", true,
+            OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}");
+        await credentials.SaveAsync(account, new OAuthCredential(account.Id, "fixture-protected-token", null, null, "Bearer", DateTimeOffset.UtcNow.AddHours(1), null, 1));
+        using (var available = await SendCodexCatalogRequestAsync())
+        using (var body = JsonDocument.Parse(await available.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("Available", body.RootElement.GetProperty("approval").GetProperty("route_status").GetString());
+            var hidden = Assert.Single(body.RootElement.GetProperty("models").EnumerateArray(), row => row.GetProperty("slug").GetString() == "codex-auto-review");
+            Assert.Equal("hide", hidden.GetProperty("visibility").GetString());
+            Assert.False(hidden.TryGetProperty("base_instructions", out _));
+            Assert.False(hidden.TryGetProperty("context_window", out _));
+        }
+        using var ordinaryRequest = CreateAuthorizedGet("/v1/models");
+        using var ordinary = await _client.SendAsync(ordinaryRequest);
+        Assert.DoesNotContain("codex-auto-review", await ordinary.Content.ReadAsStringAsync());
+    }
+
     private void SetCatalog()
     {
         var providers = new[]

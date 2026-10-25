@@ -21,6 +21,89 @@ public sealed class CodexPortableContextEndpointTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Hidden_auto_review_uses_the_first_party_codex_oauth_executor_for_json_and_sse(bool streaming)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-auto-review-route-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Reviewer route tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var message = new JsonObject
+            {
+                ["type"] = "message",
+                ["role"] = "assistant",
+                ["content"] = new JsonArray(new JsonObject { ["type"] = "output_text", ["text"] = "approved" })
+            };
+            var response = new JsonObject
+            {
+                ["id"] = "resp-review",
+                ["object"] = "response",
+                ["status"] = "completed",
+                ["output"] = new JsonArray(message.DeepClone())
+            };
+            var responseBody = streaming
+                ? "event: response.output_item.done\ndata: " + new JsonObject
+                    { ["type"] = "response.output_item.done", ["item"] = message.DeepClone() }.ToJsonString() +
+                  "\n\nevent: response.completed\ndata: " + new JsonObject
+                    { ["type"] = "response.completed", ["response"] = response }.ToJsonString() + "\n\n"
+                : response.ToJsonString();
+            var executor = new RecordingCodexExecutor(responseBody);
+            var requestBody = JsonSerializer.Serialize(new { model = "codex-auto-review", stream = streaming, input = "review this approval request" });
+
+            var ledger = services.GetRequiredService<IUsageLedger>();
+            var result = await SendAsync(requestBody, "codex-auto-review", services, runtime, catalog,
+                ledger, executor, new CodexInternalModelRouteResolver(new FakeAccounts()));
+
+            Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+            Assert.Single(executor.Requests);
+            using var upstream = JsonDocument.Parse(executor.Requests[0]);
+            Assert.Equal("codex-auto-review", upstream.RootElement.GetProperty("model").GetString());
+            Assert.Equal("codex-oauth", Assert.Single(executor.Providers).Id);
+            Assert.Equal("account", Assert.Single(executor.AccountIds));
+            Assert.Equal(streaming, Assert.Single(executor.StreamingRequests));
+            Assert.Contains("approved", result.Body, StringComparison.Ordinal);
+            var recorded = Assert.Single(await ledger.GetRecentAsync());
+            Assert.Equal("codex-auto-review", recorded.PublicModelId);
+            Assert.Equal("codex-auto-review", Assert.Single(recorded.Attempts).UpstreamModelId);
+
+            var failed = await SendAsync(requestBody, "codex-auto-review", services, runtime, catalog,
+                new InMemoryUsageLedger(), new FailingCodexExecutor(HttpStatusCode.Forbidden, "{\"error\":{\"message\":\"review unavailable\"}}"),
+                new CodexInternalModelRouteResolver(new FakeAccounts()));
+            Assert.Equal(StatusCodes.Status403Forbidden, failed.StatusCode);
+            Assert.DoesNotContain("approved", failed.Body);
+
+            var vendor = new Provider("vendor", "Vendor", "https://example.invalid/v1");
+            catalog.ReplaceAll([vendor], [new ProviderModel("vendor-model", vendor.Id, "chat")], []);
+            var unexpected = new RecordingCodexExecutor();
+            var unavailable = await SendAsync(requestBody, "codex-auto-review", services, runtime, catalog,
+                new InMemoryUsageLedger(), unexpected, new CodexInternalModelRouteResolver(new FakeAccounts()));
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, unavailable.StatusCode);
+            Assert.Empty(unexpected.Requests);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Thread_title_marker_requires_both_compatible_context_and_the_title_prefix_setting(bool streaming)
     {
         var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-prefix-endpoint-" + Guid.NewGuid().ToString("N"));
@@ -327,7 +410,8 @@ public sealed class CodexPortableContextEndpointTests
         GatewayRuntimeConfiguration runtime,
         GatewayCatalog catalog,
         IUsageLedger ledger,
-        ICodexResponsesExecutor executor)
+        ICodexResponsesExecutor executor,
+        CodexInternalModelRouteResolver? internalResolver = null)
     {
         using var parsed = JsonDocument.Parse(requestBody);
         var input = parsed.RootElement.TryGetProperty("model", out _) ? requestBody : AddModel(requestBody, modelId);
@@ -355,7 +439,7 @@ public sealed class CodexPortableContextEndpointTests
             services.GetRequiredService<ResponsesChatCompletionsAdapter>(),
             executor,
             new CodexAccountResolver(new FakeAccounts()),
-            services.GetRequiredService<AntigravityResponsesAdapter>());
+            services.GetRequiredService<AntigravityResponsesAdapter>(), internalRouteResolver: internalResolver);
 
         return (context.Response.StatusCode, Encoding.UTF8.GetString(responseBody.ToArray()));
     }
@@ -391,6 +475,8 @@ public sealed class CodexPortableContextEndpointTests
         public List<string> Requests { get; } = [];
         public List<bool> StreamingRequests { get; } = [];
         public List<string?> Sessions { get; } = [];
+        public List<Provider> Providers { get; } = [];
+        public List<string> AccountIds { get; } = [];
 
         public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
             bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
@@ -402,6 +488,8 @@ public sealed class CodexPortableContextEndpointTests
 
         public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming, CancellationToken cancellationToken = default)
         {
+            Providers.Add(provider);
+            AccountIds.Add(accountId);
             Requests.Add(rawJson);
             StreamingRequests.Add(streaming);
             var response = _responses.Dequeue();
@@ -432,7 +520,8 @@ public sealed class CodexPortableContextEndpointTests
         public Task<OAuthAccount?> FindAccountAsync(string id, CancellationToken cancellationToken = default)
             => Task.FromResult<OAuthAccount?>(new OAuthAccount("account", "codex-oauth", OAuthProviderKind.Codex,
                 "Test", null, null, true, OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}"));
-        public Task<OAuthCredential?> GetCredentialAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<OAuthCredential?> GetCredentialAsync(string id, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthCredential?>(new OAuthCredential(id, "protected", null, null, "Bearer", DateTimeOffset.UtcNow.AddHours(1), null, 1));
         public Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpdateAccountStateAsync(string id, OAuthAccountState state, string? errorCode = null, DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();

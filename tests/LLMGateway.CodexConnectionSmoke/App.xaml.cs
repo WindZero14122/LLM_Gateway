@@ -39,6 +39,10 @@ public partial class App : Application
         try
         {
             var panel = new CodexConnectionPanel();
+            panel.CodexApprovalStatusText.Text = CodexApprovalDiagnostics.Describe(
+                CodexApprovalConfigurationInspector.Inspect("approvals_reviewer = 'auto_review'\n"), true, "Available", true);
+            Check(panel.CodexApprovalStatusText.Text.Contains("实际审批尚未验证"), "审批诊断不冒充运行时验收");
+            Check(AutomationProperties.GetAutomationId(panel.CodexApprovalStatusText) == "CodexApprovalStatusText", "审批诊断可由辅助功能定位");
             // MainPage owns persistence and the visibility event. This fixture only supplies
             // local sample choices and the matching visibility, never integration handlers.
             panel.CodexSubagentModelComboBox.Items.Add("跟随主代理");
@@ -88,6 +92,8 @@ public partial class App : Application
                 {
                     await ResizeAsync(root, panel, width);
                     var narrow = width < 560;
+                    Check(panel.CodexApprovalStatusText.ActualWidth <= panel.ActualWidth &&
+                        panel.CodexApprovalStatusText.ActualHeight > 24, $"{theme}/{width}审批诊断有界且换行");
                     var model = panel.CodexSubagentModelComboBox;
                     var effort = panel.CodexSubagentReasoningEffortComboBox;
                     var modelPoint = model.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());

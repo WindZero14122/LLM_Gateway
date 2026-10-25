@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Server;
 
@@ -29,7 +30,8 @@ public static class CodexModelCatalogEndpoint
         HttpContext context,
         GatewayAuthenticator authenticator,
         GatewayCatalog catalog,
-        GatewayRuntimeConfiguration runtimeConfiguration)
+        GatewayRuntimeConfiguration runtimeConfiguration,
+        CodexInternalModelRouteResolver internalRouteResolver)
     {
         if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
         {
@@ -38,12 +40,13 @@ public static class CodexModelCatalogEndpoint
 
         var contextWindowSettings = runtimeConfiguration.CodexContextWindowSettings;
         var models = catalog.GetEnabledModels()
+            .Where(static model => !CodexInternalModels.IsInternalModel(model.PublicModelId))
             .Where(static model => model.IsRace || model.DirectMapping is { IsEnabled: true })
             .Select(model => CreateModelInfo(model, catalog))
             .Where(static model => model is not null)
             .Select(model => model! with { ContextWindowTokens = contextWindowSettings.Resolve(model.ContextWindowTokens) })
             .DistinctBy(static model => model!.PublicModelId, StringComparer.OrdinalIgnoreCase)
-            .Select((model, priority) => new
+            .Select((model, priority) => (object)new
             {
                 slug = CodexModelIdAlias.ToCatalogSlug(model!.PublicModelId, model.StableId),
                 // Codex renders display_name verbatim. Third-party Gateway IDs
@@ -79,9 +82,16 @@ public static class CodexModelCatalogEndpoint
                 additional_speed_tiers = model.SupportsFastTier
                     ? new[] { "fast" }
                     : Array.Empty<string>()
-            });
+            }).ToList();
 
-        await Results.Json(new { models }).ExecuteAsync(context).ConfigureAwait(false);
+        var internalRoute = await internalRouteResolver.ResolveAutoReviewAsync(
+            catalog, CodexClientToken.GetAuthenticated(context), context.RequestAborted).ConfigureAwait(false);
+        if (internalRoute.Status == CodexInternalRouteStatus.Available)
+        {
+            models.Add(new { slug = CodexInternalModels.AutoReview, visibility = "hide", supported_in_api = true });
+        }
+
+        await Results.Json(new { models, approval = new { route_status = internalRoute.Status.ToString() } }).ExecuteAsync(context).ConfigureAwait(false);
     }
 
     private static CodexCatalogModel? CreateModelInfo(ExposedModel exposedModel, GatewayCatalog catalog)

@@ -229,6 +229,7 @@ public sealed partial class MainPage
             _ => "尚未连接 Codex。连接会在 Codex 配置中新增受校验的管理区，并先备份原配置。"
         };
         RefreshCodexSessionTitlePrefixAvailability();
+        RefreshCodexApprovalDiagnostics(status);
     }
 
     private async void CodexIntegrationApplyButton_Click(object sender, RoutedEventArgs e)
@@ -397,6 +398,8 @@ public sealed partial class MainPage
                 _codexIntegrationManager.Refresh(protectedEnvelope, catalogJson);
                 CodexIntegrationStatusText.Text = $"已刷新 {result.ModelCount} 个模型（Codex CLI {result.CliVersion}）。请重启 Codex 更新模型选择器；在进行中的会话中切换模型不会更改 provider。";
             }
+            _lastCodexApprovalSync = result;
+            RefreshCodexApprovalDiagnostics(_codexIntegrationManager.GetStatus());
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -507,7 +510,7 @@ public sealed partial class MainPage
         {
             var providerModelsById = _snapshot.ProviderModels.ToDictionary(static m => m.Id, static m => m, StringComparer.OrdinalIgnoreCase);
 
-            foreach (var exposed in exposedModels.Where(static m => m.Enabled))
+            foreach (var exposed in exposedModels.Where(static m => m.Enabled && !CodexInternalModels.IsInternalModel(m.PublicModelId)))
             {
                 var slug = CodexModelIdAlias.ToCatalogSlug(exposed.PublicModelId, exposed.Id);
                 IReadOnlyList<ReasoningEffort>? supportedEfforts = null;

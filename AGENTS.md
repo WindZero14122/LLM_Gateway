@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.61.4 审批内部模型兼容（2026-10-25）
+
+- 在独立 `codex/codex-approval-routing` 分支、0.61.3 发布基线上实现，主目录与旧 `approval-context-fix` 工作树保持不动；没有继续上下文问题调查或合入旧工作树的上下文改动。
+- 精确 `codex-auto-review` 使用单独第一方 OAuth 路由；客户端工作区/subject 匹配、无身份 Local API Key 多账号拒绝、过期凭据可刷新与失败透传均有回归。隐藏审批条目必须来自 Codex 原生目录，不进入普通/子代理选择，也不能成为其他模型的指令模板。
+- 连接页只报告本地配置和上次同步准备状态，不修改沙箱/审批开关、不把目录存在或 HTTP 200 视为真实提权验收。
+- 全量 Release 1981/1981、完整解决方案构建 0 错误、隔离 WinUI 检查 83 项通过；8 张截图无采集告警并抽查明暗/宽窄布局。没有更改真实用户配置或现场安装、没有真实上游请求，部署后仍需验证真实提权与失败手动处理。
+
+- x64 / ARM64 自包含安装器均仅构建、未安装，通过版本、运行时、XBF/PRI、PE 架构及既有标题/重放功能门禁；FileVersion 均为 0.61.4.0。LLMGateway-Setup-0.61.4-x64.exe：82650177 字节，SHA-256 `719F0C36F1C7F1DAF95E8D4EC71D9E40C89E0BA46D41EC5031439B803C8E0CA9`；LLMGateway-Setup-0.61.4-arm64.exe：77747153 字节，SHA-256 `F734652CECC65F063F8189F911A7CB09282F46B217E9F573DBF7C604883F8055`。ARM64 未运行。
+
 ## v0.61.3 整合修复（2026-10-25）
 
 - 现场 D:\LLM Gateway\LLMGateway 为 0.61.2.0，Server SHA-256 为 5813BFA46AA7F1AE8AA9D8C9D15AAEFA01CB7747699AFBD17AD1295459A4C4E3；静态检查确认有 CopyResponsesBodyWithContinuationAsync，却没有 ResponsesAgentMessagePortability。两个兄弟分支重用了 0.61.2，后安装的 CommandCode 包缺少代理消息修复。

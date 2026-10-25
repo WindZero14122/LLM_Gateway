@@ -80,7 +80,17 @@ public sealed class CodexModelCatalogSyncService
         var catalogPath = _directories.GetFilePath(Path.Combine("CodexIntegration", "models.json"));
         await WriteAtomicallyAsync(catalogPath, normalizedCatalog, cancellationToken).ConfigureAwait(false);
 
-        return new CodexModelCatalogSyncResult(catalogPath, modelCount, cliVersion);
+        using var gatewayDocument = JsonDocument.Parse(gatewayCatalog);
+        string? approvalRouteStatus = null;
+        if (gatewayDocument.RootElement.TryGetProperty("approval", out var approval) &&
+            approval.ValueKind == JsonValueKind.Object &&
+            approval.TryGetProperty("route_status", out var routeStatus) && routeStatus.ValueKind == JsonValueKind.String)
+            approvalRouteStatus = routeStatus.GetString();
+        using var mergedDocument = JsonDocument.Parse(normalizedCatalog);
+        var approvalModelPresent = mergedDocument.RootElement.GetProperty("models").EnumerateArray().Any(model =>
+            model.GetProperty("slug").GetString() == CodexInternalModels.AutoReview &&
+            model.TryGetProperty("visibility", out var visibility) && visibility.ValueKind == JsonValueKind.String && visibility.GetString() == "hide");
+        return new CodexModelCatalogSyncResult(catalogPath, modelCount, cliVersion, approvalRouteStatus, approvalModelPresent);
     }
 
     private static async Task<string> ReadCliVersionAsync(
@@ -353,4 +363,5 @@ public sealed class CodexModelCatalogSyncService
     private sealed record ProcessOutput(int ExitCode, string StandardOutput);
 }
 
-public sealed record CodexModelCatalogSyncResult(string CatalogPath, int ModelCount, string CliVersion);
+public sealed record CodexModelCatalogSyncResult(string CatalogPath, int ModelCount, string CliVersion,
+    string? ApprovalRouteStatus = null, bool ApprovalModelPresent = false);

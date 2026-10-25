@@ -58,6 +58,20 @@ catch {
         _profileDirectoryProvider = profileDirectoryProvider ?? throw new ArgumentNullException(nameof(profileDirectoryProvider));
     }
 
+    public CodexApprovalConfigurationDiagnostic InspectApprovalConfiguration()
+    {
+        try
+        {
+            var paths = GetPaths();
+            return CodexApprovalConfigurationInspector.Inspect(
+                File.Exists(paths.ConfigPath) ? ReadConfig(paths.ConfigPath).Text : null);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new(null, null, null, false, false, false);
+        }
+    }
+
     public CodexIntegrationStatus GetStatus()
     {
         var paths = GetPaths();

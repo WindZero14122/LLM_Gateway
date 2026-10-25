@@ -14,6 +14,7 @@
                 <Button x:Name="CodexIntegrationRestoreButton" x:FieldModifier="public" Content="恢复原配置" IsEnabled="False" AutomationProperties.AutomationId="CodexIntegrationRestoreButton" />
             </StackPanel>
             <TextBlock x:Name="CodexIntegrationStatusText" x:FieldModifier="public" Text="连接后会自动同步模型声明；更新目录后需重启 Codex。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+            <TextBlock x:Name="CodexApprovalStatusText" x:FieldModifier="public" Text="同步模型目录后可检查审批准备状态。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.AutomationId="CodexApprovalStatusText" AutomationProperties.LiveSetting="Polite" />
         </StackPanel>
 
         <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />

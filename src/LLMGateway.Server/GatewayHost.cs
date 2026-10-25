@@ -160,6 +160,7 @@ public static class GatewayHost
             services.GetRequiredService<GatewayRuntimeConfiguration>()));
         builder.Services.AddSingleton<ICodexResponsesExecutor>(static services => services.GetRequiredService<CodexResponsesExecutor>());
         builder.Services.AddSingleton<CodexAccountResolver>();
+        builder.Services.AddSingleton<CodexInternalModelRouteResolver>();
         builder.Services.AddSingleton<CodexChatCompletionsAdapter>();
         builder.Services.AddSingleton<ResponsesChatCompletionsAdapter>();
         builder.Services.AddSingleton<ChatCompletionsResponsesAdapter>();

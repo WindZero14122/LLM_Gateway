@@ -91,21 +91,27 @@ public static class CodexModelCatalogMergeBuilder
             }
         }
 
-        var needsTemplate = gatewayModels.Any(model => !bundledBySlug.ContainsKey(
-            ReadRequiredString(model, "slug", nameof(gatewayCatalogJson))));
+        var needsTemplate = gatewayModels.Any(model =>
+        {
+            var slug = ReadRequiredString(model, "slug", nameof(gatewayCatalogJson));
+            return !CodexInternalModels.IsInternalModel(slug) && !bundledBySlug.ContainsKey(slug);
+        });
         var template = needsTemplate ? SelectSafeTemplate(bundledModels) : null;
         var merged = new JsonArray();
         var emitted = new HashSet<string>(StringComparer.Ordinal);
 
         // Keep the native catalog's ordering and full entries, changing only
-        // membership: an unexposed native model must not be selectable.
+        // membership: ordinary rows require public routes; reviewer rows require
+        // an explicit internal route and keep native hidden metadata intact.
         foreach (var native in bundledModels)
         {
             var slug = ReadRequiredString(native, "slug", nameof(bundledCatalogJson));
-            if (exposedBySlug.ContainsKey(slug))
+            if (exposedBySlug.ContainsKey(slug) &&
+                (!CodexInternalModels.IsInternalModel(slug) || ReadString(native, "visibility") == "hide"))
             {
                 var retained = (JsonObject)native.DeepClone();
-                AdoptGatewayModelCapabilities(retained, exposedBySlug[slug]);
+                if (!CodexInternalModels.IsInternalModel(slug))
+                    AdoptGatewayModelCapabilities(retained, exposedBySlug[slug]);
                 merged.Add(retained);
                 emitted.Add(slug);
             }
@@ -122,6 +128,8 @@ public static class CodexModelCatalogMergeBuilder
                 continue;
             }
 
+            // Internal reviewers require Codex-owned metadata and instructions.
+            if (CodexInternalModels.IsInternalModel(slug)) continue;
             merged.Add(CreateRoutedModel(template!, gatewayModel));
             emitted.Add(slug);
         }
@@ -346,7 +354,9 @@ public static class CodexModelCatalogMergeBuilder
         // and tool-mode metadata. Fall back deterministically to another row
         // that has no advanced delegation contract.
         var safeModels = bundledModels
-            .Where(static model => !HasNonNull(model, "tool_mode") &&
+            .Where(static model => !CodexInternalModels.IsInternalModel(ReadString(model, "slug")) &&
+                                   ReadString(model, "visibility") != "hide" &&
+                                   !HasNonNull(model, "tool_mode") &&
                                    !HasNonNull(model, "multi_agent_version") &&
                                    !HasNonNull(model, "multi_agent_reasoning_effort"))
             .OrderBy(static model => ReadString(model, "slug") == "gpt-5.5" ? 0 : 1)

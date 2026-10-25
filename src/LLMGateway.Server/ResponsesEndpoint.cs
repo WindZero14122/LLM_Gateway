@@ -86,7 +86,8 @@ public static class ResponsesEndpoint
         ICodexResponsesExecutor codexResponsesExecutor,
         CodexAccountResolver codexAccountResolver,
         AntigravityResponsesAdapter antigravityResponsesAdapter,
-        ResponsesAnthropicMessagesAdapter? responsesAnthropicMessagesAdapter = null)
+        ResponsesAnthropicMessagesAdapter? responsesAnthropicMessagesAdapter = null,
+        CodexInternalModelRouteResolver? internalRouteResolver = null)
     {
         var stopwatch = Stopwatch.StartNew();
         var startedAt = DateTimeOffset.UtcNow;
@@ -169,11 +170,36 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var exposedModel = catalog.FindEnabledByPublicModelId(modelId);
-        if (exposedModel is null)
+        CodexInternalModelRoute? internalRoute = null;
+        ExposedModel? exposedModel;
+        if (CodexInternalModels.IsInternalModel(modelId))
         {
-            await WriteErrorAsync(context, StatusCodes.Status404NotFound, $"No enabled exposed model exists for '{modelId}'.", "model_not_found", "model").ConfigureAwait(false);
-            return;
+            var routeResolver = internalRouteResolver ?? context.RequestServices.GetRequiredService<CodexInternalModelRouteResolver>();
+            var resolution = await routeResolver.ResolveAutoReviewAsync(
+                catalog, CodexClientToken.GetAuthenticated(context), context.RequestAborted).ConfigureAwait(false);
+            if (resolution.Status != CodexInternalRouteStatus.Available || resolution.Route is null)
+            {
+                var (statusCode, errorCode, message) = resolution.Status switch
+                {
+                    CodexInternalRouteStatus.Ambiguous => (StatusCodes.Status409Conflict, "internal_model_route_ambiguous", "The Codex internal reviewer route is ambiguous."),
+                    CodexInternalRouteStatus.ClientIdentityMismatch => (StatusCodes.Status403Forbidden, "oauth_account_mismatch", "The authenticated Codex account does not match the reviewer route."),
+                    CodexInternalRouteStatus.AccountUnavailable => (StatusCodes.Status503ServiceUnavailable, "oauth_account_unavailable", "The Codex OAuth account for the reviewer route is unavailable."),
+                    _ => (StatusCodes.Status503ServiceUnavailable, "internal_model_route_unavailable", "No usable Codex OAuth reviewer route is configured.")
+                };
+                await WriteErrorAsync(context, statusCode, message, errorCode).ConfigureAwait(false);
+                return;
+            }
+            internalRoute = resolution.Route;
+            exposedModel = internalRoute.ExposedModel;
+        }
+        else
+        {
+            exposedModel = catalog.FindEnabledByPublicModelId(modelId);
+            if (exposedModel is null || CodexInternalModels.IsInternalModel(exposedModel.PublicModelId))
+            {
+                await WriteErrorAsync(context, StatusCodes.Status404NotFound, $"No enabled exposed model exists for '{modelId}'.", "model_not_found", "model").ConfigureAwait(false);
+                return;
+            }
         }
 
         // Codex may send an ASCII-safe alias for the configured public ID.
@@ -224,7 +250,7 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var providerModel = catalog.FindById(directMapping.ProviderModelId);
+        var providerModel = internalRoute?.ProviderModel ?? catalog.FindById(directMapping.ProviderModelId);
         selectedProviderModel = providerModel;
         if (providerModel is null || !providerModel.IsEnabled)
         {
@@ -232,7 +258,7 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var provider = catalog.FindProviderById(providerModel.ProviderId);
+        var provider = internalRoute?.Provider ?? catalog.FindProviderById(providerModel.ProviderId);
         selectedProvider = provider;
         if (provider is null || !provider.IsEnabled)
         {
@@ -250,7 +276,7 @@ public static class ResponsesEndpoint
                 // token when its built-in provider points here, so bill the
                 // account it actually authenticated with.
                 var clientToken = CodexClientToken.GetAuthenticated(context);
-                oauthAccountId = await codexAccountResolver.ResolveAsync(provider, clientToken, context.RequestAborted).ConfigureAwait(false);
+                oauthAccountId = internalRoute?.AccountId ?? await codexAccountResolver.ResolveAsync(provider, clientToken, context.RequestAborted).ConfigureAwait(false);
                 if (oauthAccountId is null)
                 {
                     await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The Codex OAuth account is not configured.", "oauth_account_missing").ConfigureAwait(false);

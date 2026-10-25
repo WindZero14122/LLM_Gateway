@@ -30,6 +30,9 @@ public static class CodexModelIdAlias
                 !model.TryGetProperty("slug", out var slugNode) || slugNode.ValueKind != JsonValueKind.String ||
                 slugNode.GetString() is not { Length: > 0 } slug)
                 continue;
+            if (CodexInternalModels.IsInternalModel(slug) ||
+                model.TryGetProperty("visibility", out var visibility) && visibility.ValueKind == JsonValueKind.String && visibility.GetString() == "hide")
+                continue;
             // A real slug always takes precedence over another row's display name.
             if (string.Equals(slug, selectedModel, StringComparison.Ordinal))
                 return slug;
