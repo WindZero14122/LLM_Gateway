@@ -5,6 +5,33 @@ public static class CodexSubagentSettingKeys
     public const string ConfigurationKey = "Codex.SubagentConfiguration";
 }
 
+/// <summary>Desired Codex subagent mode for a Gateway integration synchronization.</summary>
+public enum CodexSubagentSelectionKind
+{
+    /// <summary>Keep the current managed or native subagent settings unchanged.</summary>
+    Preserve,
+
+    /// <summary>Remove Gateway management and restore Codex's prior native settings.</summary>
+    Native,
+
+    /// <summary>Let Codex use the same model and reasoning settings as the main agent.</summary>
+    FollowMain,
+
+    /// <summary>Use a Gateway catalog model and optional reasoning effort.</summary>
+    Model,
+}
+
+/// <summary>A user-selected subagent policy applied together with the main Codex integration.</summary>
+public sealed record CodexSubagentSelection(
+    CodexSubagentSelectionKind Kind,
+    string? ModelSlug = null,
+    string? ReasoningEffort = null)
+{
+    public static CodexSubagentSelection Preserve { get; } = new(CodexSubagentSelectionKind.Preserve);
+    public static CodexSubagentSelection Native { get; } = new(CodexSubagentSelectionKind.Native);
+    public static CodexSubagentSelection FollowMain { get; } = new(CodexSubagentSelectionKind.FollowMain);
+}
+
 /// <summary>
 /// High-level lifecycle state for Gateway-managed Codex subagent integration.
 /// </summary>

@@ -2,6 +2,40 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.60.0（Codex 连接设置重构与统一上下文长度）
+
+- Codex 连接设置重排为连接与同步、会话与上下文、子代理默认配置、保护与说明。状态置顶，减少全宽主操作；说明和低频配置折叠，窄窗口中的子代理字段与操作自动改为单列。
+- 新增默认关闭的“统一上下文长度”，默认选择 400k；复用模型上下文编辑器 128k、200k、256k、273k、372k、400k、512k、1024k 档位。开启后所有 Codex 模型目录项声明 `min(真实上下文, 所选上限)`，包括直连、Codex OAuth 和竞争池；较小模型不扩容。
+- 新增两项 App setting：`Codex.UnifiedContextWindowEnabled` / `Codex.UnifiedContextWindowTokens`。两键一次读取、事务保存，运行时使用不可变快照；关闭保留所选档位，损坏值回退 400k。无数据库迁移，不修改模型实际元数据或其他 API 目录。
+- 保存后沿用 Gateway 热重载与 Codex 目录同步路径；未连接时保留偏好，连接时应用；目录更新需重启 Codex。保存失败恢复已保存值，保存成功但同步失败保留设置并提示手动同步。
+- 独立 CodexConnectionPanel 供主页面与隔离 WinUI 验收共用；原有标题标记、子代理默认值和额度保护沿用现有处理器，事件在 XAML 完整构造后订阅。
+
+- 验证：全量 Release 回归 1854/1854、定向设置/目录 46/46；全解决方案 Release 构建 0 错误（既有 WMC1506，测试项目编译有既有 CS8602）；0.60.0 / 0.60.0.0 版本门禁通过。
+- 隔离 WinUI 验收 60 项通过，覆盖共享真实控件和链接的真实 Load/Save 方法；保存方法的 repository、重载、目录同步和消息端口为测试替身。Light/Dark × 920/480 宽度的 8 张原生渲染截图通过独立视觉审查（disposition: ship）。尚未覆盖生产完整 MainPage、真实 Codex 配置写入、菜单展开/屏幕阅读器/High Contrast 或实际安装后的 Codex 重启读取；不把此验收当真实安装版端到端。
+- 开工前已有重叠的 0.59.2/0.59.3 与子代理等已暂存/未提交改动，原任务曾保留索引并将自身增量保存为 `artifacts/codex-connection-0.60.0.patch`。2026-10-25 用户明确授权在 `codex/sidebar-files` 整合主目录现有修改，提交前重新执行测试、构建与版本检查；独立审批/诊断工作树的未完成修改不纳入。
+- 提交前统一 CommandCode 重试入口与策略的精确 DeepSeek-V4.1-Flash 别名判定，补测无前缀和大小写别名的实际重试，以及前后缀相似模型不重试。此次源码整合不安装程序、不重建安装器；下列安装包是此前构建记录。
+- 主目录整合复验：全量 Release 测试 1861/1861，新增别名接线回归 7/7；最终完整解决方案 Release 构建 0 错误；共享真实控件的隔离 WinUI Smoke 60 项通过、8 张截图无采集告警；0.60.0 / 0.60.0.0 版本门禁通过。真实安装版审批及上下文生效诊断的新方案未在此提交中实施。
+
+- x64 / ARM64 自包含安装器均仅构建、未安装或运行，通过版本、运行时、XBF/PRI、资源与原生 PE 架构门禁：`artifacts/LLMGateway-Setup-0.60.0-x64.exe`（82572180 字节，SHA-256 `302D99814E2C9D5FA28AD10E0D78E7BEF823AAD5CDA25414694614D902E19614`）；`artifacts/LLMGateway-Setup-0.60.0-arm64.exe`（77724858 字节，SHA-256 `47329BC4CFBB050ED51586A2CD1DB8941E9D163E1F007CBA79B4DC8A2A110327`）；FileVersion 均为 0.60.0.0。
+
+## 0.59.3（Codex 兼容会话标题标记）
+
+- OpenAI 连接页新增“会话标题标记”子开关，位于“跨模型上下文兼容”下方。只有 Codex 已连接、集成支持文件有效且跨模型上下文兼容开启时才能修改；关闭兼容或断开 Codex 时保留已保存偏好。
+- Gateway 只在识别到 Codex 自动标题请求 `client_metadata.x-codex-turn-metadata.thread_source = thread_title` 时处理响应；普通对话、手动重命名、既有会话和其他调用方不受影响。开关默认关闭，并仅接受持久化值精确为 `true`。
+- 标题重写仅作用于最终 assistant `output_text` 中的 JSON `title` 字段，兼容 JSON 与 SSE。流式响应以最终 `response.output_item.done` 与 `response.completed` 的一致文本为准，同时重写标题 delta、done 文本和终结快照；歧义、缺失终结项或无法解析时原样放行。
+- 标题按 Codex 的 36 个 Unicode scalar 上限重新截断并为 `G:` 保留两个位置，不重复已有前缀。标题请求的完整下游响应会在转发期间受控缓冲；成功时统一改写，所有早期错误、竞争池异常和上游失败路径都恢复原响应流。
+- 验证：新增标题识别、JSON / SSE 改写、Unicode 截断、重复前缀、角色与歧义拒绝及端点开关回归；全量测试 1817/1817，全解决方案 Release 构建 0 错误（既有 WMC1506 / NU1900 / 测试 CS8602）；版本门禁通过。
+- x64 / ARM64 自包含安装器仅构建，未安装或运行：x64（82,556,721 字节，SHA-256 8F2B4588FEA084FC22C26987A08984AB4ABBE904C764CD0F9AB167E811AB0806）与 ARM64（77,694,877 字节，SHA-256 B9946FC24239D4461960A94726750FFC796F4F60FCBEBB74FE028EF965DDC789）；FileVersion 均为 0.59.3.0。
+- 围绕标题功能的独立提交快照通过 Release 构建 0 错误与 1802/1802 测试；完整工作区（含 0.59.2 既有改动）通过 1817/1817 与全解决方案 Release 构建。安装版桌面仍为 0.59.2，未以旧窗口冒充新 UI；隔离包受 Windows App Runtime 调试身份问题阻断，真实 Codex 新建会话标题和安装版 UI 需部署后验收。
+
+## 0.59.2（CommandCode DeepSeek-V4.1-Flash 兼容修复）
+
+- CommandCode Responses 请求在发送前移除 Codex 本地的 `tool_search_call` / `tool_search_output` 历史项；它们只描述客户端工具发现过程，上游明确拒收，且一旦进入会话历史会导致后续回合持续 400。
+- 仅对 `deepseek/deepseek-v4.1-flash`、`deepseek-v4.1-flash` 与 `DeepSeek/DeepSeek-V4.1-Flash` 别名移除上游不接受的 `reasoning.summary`，保留 `reasoning.effort`。
+- 精确识别 CommandCode 将原始 transient 错误包装进 `message` 字符串的返回形状；其他描述性 400、非目标模型和 HTTP 422 仍不进入这组重试。精确 trace 400 的最多重试从 2 次提高到 4 次，退避为 1 / 2 / 4 / 8 秒。
+- Chat 回退路径同步丢弃 Codex 工具搜索历史；无数据库迁移，无模型目录、路由配置或计费字段变化。真实 CommandCode 新上游行为仍需部署后验收。
+- 验证：隔离分支全量测试 1802/1802；全解决方案 Release 构建 0 错误（仅既有 WMC1506）；版本门禁通过。x64 / ARM64 安装器仅构建，未安装或运行：x64（82,557,057 字节，SHA-256 `B0D9794AEAE874637CFCE51FDC802304B0ADB6A9893D984612197C16879D8322`）与 ARM64（77,696,196 字节，SHA-256 `D2D15A4BF5AA1066803E80D8867723CF9721FEB6C6BF1FC66EACE44099B5991C`）；FileVersion 均为 0.59.2.0。
+
 ## 0.59.1（视频接口验收修复与分析设置）
 
 - 修复视频 Data URL 经 JSON 转义后绕过详细日志脱敏：改为解析 JSON 后递归重写日志副本，覆盖内联媒体、视频 Data URL 和 URL 用户凭据 / query / fragment；无法解析的正文省略，不回退记录原文。

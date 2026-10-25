@@ -699,6 +699,8 @@ public sealed class OpenAiProtocolAdapterTests
                 {"type":"compaction","id":"cmp_1","encrypted_content":"lgw1:VGVzdA=="},
                 {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAAAABopaque"},
                 {"type":"item_reference","id":"ref_1"},
+                {"type":"tool_search_call","call_id":"search_1","arguments":{"query":"mcp"}},
+                {"type":"tool_search_output","call_id":"search_1","tools":[]},
                 {"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]},
                 {"type":"custom_tool_call","call_id":"call_1","name":"exec","input":"const r = await tools.exec_command({cmd:\"ls\"});"},
                 {"type":"custom_tool_call_output","call_id":"call_1","output":[{"type":"input_text","text":"file.txt"}]},

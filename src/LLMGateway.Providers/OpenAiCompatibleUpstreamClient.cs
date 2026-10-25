@@ -29,8 +29,7 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
         var execution = request.ExecutionContext;
         var commandCode = execution is not null &&
                           (execution.Kind == ProviderKind.CommandCodeApiKey || IsCommandCodeBaseUrl(execution.BaseUrl));
-        var modelMatchesRetryPolicy = execution?.UpstreamModelId?.Contains(
-            "deepseek/deepseek-v4.1-flash", StringComparison.OrdinalIgnoreCase) == true;
+        var modelMatchesRetryPolicy = CommandCodeRequestPolicy.IsDeepSeekV41Flash(execution?.UpstreamModelId);
         var rawJson = request.RawJson ?? throw new ArgumentNullException(nameof(request.RawJson));
         if (commandCode && execution!.Protocol == UpstreamProtocol.Responses)
         {

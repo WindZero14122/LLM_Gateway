@@ -22,14 +22,19 @@ public sealed class CodexPortableContextRuntimeTests
             await repository.InitializeAsync();
             await runtime.ReloadAsync();
             Assert.False(runtime.PortableContextEnabled);
+            Assert.False(runtime.SessionTitlePrefixEnabled);
 
             await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+            await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
             await runtime.ReloadAsync();
             Assert.True(runtime.PortableContextEnabled);
+            Assert.True(runtime.SessionTitlePrefixEnabled);
 
             await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "True");
+            await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "True");
             await runtime.ReloadAsync();
             Assert.False(runtime.PortableContextEnabled);
+            Assert.False(runtime.SessionTitlePrefixEnabled);
         }
         finally
         {

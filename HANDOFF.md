@@ -1,10 +1,18 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-10-23
+更新时间：2026-10-25
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.56.9**（版本源：Directory.Build.props）
+当前源码版本：**v0.60.0**（版本源：Directory.Build.props）
 
-## 当前交付状态（v0.56.9 项目审查五项修复）
+## 当前提交范围（v0.60.0 主目录既有修改整合）
+
+- 按用户明确要求，整合 `codex/sidebar-files` 主目录中已经完成的暂存与未暂存修改：CommandCode / DeepSeek 请求兼容、Codex 会话标题标记、连接设置面板与统一上下文声明、子代理默认值状态修复及相关回归。
+- 提交前复核修正 CommandCode 重试入口的别名判定：与请求策略复用同一精确模型匹配，支持无前缀别名，拒绝前后缀相似模型；补充实际发送重试回归。
+- 本次只提交和推送源码，不安装或覆盖现场程序，不重建安装器。下方旧安装器哈希是此前构建记录，不代表包含本次提交前的小修正。
+- 审批内部模型路由和目录生效诊断的新方案仍保留在独立 `codex/approval-context-fix` 工作树，尚未完成、验证或提交，不属于本次整合。
+- 当前分支的源码版本保持既有 `0.60.0`；其他分支及现场较新版本不回退。本次验证结果见 CHANGELOG 的主目录整合记录。
+
+## 历史交付状态（v0.56.9 项目审查五项修复）
 
 - Codex Token 认证改为可信本机凭据 / 已登记 OAuth access token 的精确匹配，仅回环可用并拒绝过期；路由只读取已认证身份。保留原开关和 Local API Key，不修改真实凭据，不自动刷新或联网验证。仅系统凭据库存储且没有本地 auth.json 时，需要已登记 OAuth 凭据或 Local API Key。
 - 普通 Chat→Responses 缺少可信 finish 时输出失败并记账 502；尾随 usage 纳入最终事件，直连、竞争池及 Anthropic/Gemini 桥接接入，保留 incomplete 与完成后尾部断连兼容。竞争池快照包含最终用量。
@@ -1685,3 +1693,13 @@ CalculatedCost / Currency / CostSource
 - ✅ v0.10.0：使用统计页新增「搜索请求」独立区块（请求数、成功率、平均耗时、结果数；按日期/搜索供应商分组）；`/v1/search`、`/v1/search/messages`、MCP `web_search` 统一写入 `search_requests` 元数据账本。按隐私约定不保存 query 正文；失败和空结果也计入；搜索统计写入故障为旁路故障，不影响搜索请求本身。
 
 
+
+## v0.60.0 Codex 连接设置与上下文声明（2026-10-25）
+
+- 新增共享原生 `Controls/CodexConnectionPanel.xaml`，主页面通过 `MainPage.CodexConnectionControls.cs` 接回既有连接、标题、子代理、额度保护处理器；订阅在完整 XAML 初始化后执行。连接状态与操作置顶，配置分区，低频说明折叠；窄窗口的操作和子代理字段自动改为单列。
+- “统一上下文长度”默认关闭、默认档位 400k，选项引用 `ModelContextWindowTiers.Options` 的 128k–1024k 子集。`CodexContextWindowSettings` 两键一次读取、事务保存、runtime 锁内替换不可变快照。只在 Codex 目录生成时按 `min(实际长度, 上限)` 统一 context/max/90% compact，直连、OAuth、竞争池一致，原始模型元数据不变。
+- `MainPage.CodexContextWindow.cs` 沿用既有热重载与自动目录同步。首读完成前禁止编辑；保存与手动同步/恢复互斥；revision 丢弃晚到的旧读取。写失败恢复原值；写成功后同步失败保留设置并提示重试。关闭开关保留已选档位。
+- 回归与交付证据记录在 `CHANGELOG.md` 0.60.0；`eng/Validate-CodexConnectionUi.ps1` 使用共享真实控件及链接的真实保存方法，依赖端口由测试宿主替身提供。它不加载生产 MainPage、不读取实际用户数据库或 Codex 配置，不作为完整安装版/Codex端到端验收证据。
+- 开工基线为 `codex/sidebar-files@25cad13`，工作区已有 0.59.2/0.59.3 与子代理等未提交/已暂存改动。本轮保留原索引及既有改动，不把其混入本任务提交。任务自身增量将独立留存为 `artifacts/codex-connection-0.60.0.patch`；提交/推送需先由原任务完成提交或明确授权整合这些重叠改动。未安装或覆盖现场版本，未调用真实上游。
+- 最终验证：1854/1854 全量、46/46 定向、60 项 WinUI；全解决方案 Release 0 错误，独立截图复核 ship。
+- x64 / ARM64 自包含安装器均仅构建、未安装或运行，通过版本、运行时、XBF/PRI、资源与原生 PE 架构门禁：`artifacts/LLMGateway-Setup-0.60.0-x64.exe`（82572180 字节，SHA-256 `302D99814E2C9D5FA28AD10E0D78E7BEF823AAD5CDA25414694614D902E19614`）；`artifacts/LLMGateway-Setup-0.60.0-arm64.exe`（77724858 字节，SHA-256 `47329BC4CFBB050ED51586A2CD1DB8941E9D163E1F007CBA79B4DC8A2A110327`）；FileVersion 均为 0.60.0.0。

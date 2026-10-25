@@ -17,6 +17,7 @@ public static class ModelContextWindowTiers
         new(200_000, "200k"),
         new(256_000, "256k"),
         new(273_000, "273k"),
+        new(372_000, "372k"),
         new(400_000, "400k"),
         new(512_000, "512k"),
         new(1_024_000, "1024k")

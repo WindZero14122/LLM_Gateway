@@ -22,6 +22,8 @@ public sealed partial class MainPage
     private bool _codexIntegrationBusy;
     private bool _updatingCodexPortableContext;
     private bool _savingCodexPortableContext;
+    private bool _updatingCodexSessionTitlePrefix;
+    private bool _savingCodexSessionTitlePrefix;
     private bool _updatingCodexQuotaProtection;
     private bool _savingCodexQuotaProtection;
     private bool _codexQuotaProtectionSavePending;
@@ -34,6 +36,8 @@ public sealed partial class MainPage
         {
             var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey).ConfigureAwait(true);
             CodexPortableContextSwitch.IsOn = string.Equals(value, "true", StringComparison.Ordinal);
+            await LoadCodexSessionTitlePrefixSettingAsync().ConfigureAwait(true);
+            await LoadCodexUnifiedContextSettingAsync().ConfigureAwait(true);
         }
         finally
         {
@@ -57,6 +61,7 @@ public sealed partial class MainPage
             await _repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, requested ? "true" : "false")
                 .ConfigureAwait(true);
             await AfterSaveAsync();
+            RefreshCodexSessionTitlePrefixAvailability();
         }
         catch (Exception exception)
         {
@@ -76,7 +81,85 @@ public sealed partial class MainPage
         {
             _savingCodexPortableContext = false;
             toggle.IsEnabled = true;
+            RefreshCodexSessionTitlePrefixAvailability();
         }
+    }
+
+    private async Task LoadCodexSessionTitlePrefixSettingAsync()
+    {
+        _updatingCodexSessionTitlePrefix = true;
+        try
+        {
+            var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey).ConfigureAwait(true);
+            CodexSessionTitlePrefixSwitch.IsOn = string.Equals(value, "true", StringComparison.Ordinal);
+            RefreshCodexSessionTitlePrefixAvailability();
+        }
+        finally
+        {
+            _updatingCodexSessionTitlePrefix = false;
+        }
+    }
+
+    private async void CodexSessionTitlePrefixSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingCodexSessionTitlePrefix || _savingCodexSessionTitlePrefix || sender is not ToggleSwitch toggle)
+        {
+            return;
+        }
+
+        var requested = toggle.IsOn;
+        _savingCodexSessionTitlePrefix = true;
+        toggle.IsEnabled = false;
+        try
+        {
+            await _repository.SetAppSettingAsync(
+                GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey,
+                requested ? "true" : "false").ConfigureAwait(true);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            _updatingCodexSessionTitlePrefix = true;
+            try
+            {
+                toggle.IsOn = !requested;
+            }
+            finally
+            {
+                _updatingCodexSessionTitlePrefix = false;
+            }
+
+            await ShowMessageAsync("未能保存设置", "会话标题标记设置未保存，请重试。", exception);
+        }
+        finally
+        {
+            _savingCodexSessionTitlePrefix = false;
+            RefreshCodexSessionTitlePrefixAvailability();
+        }
+    }
+
+    private void RefreshCodexSessionTitlePrefixAvailability()
+    {
+        if (CodexSessionTitlePrefixSwitch is null || CodexSessionTitlePrefixDescriptionText is null)
+        {
+            return;
+        }
+
+        var integration = _codexIntegrationManager.GetStatus();
+        var portableContextEnabled = CodexPortableContextSwitch.IsOn;
+        var canConfigure = integration.IsApplied && integration.SupportFilesPresent &&
+                           integration.ConfigStatus != CodexUserConfigStatus.Invalid &&
+                           portableContextEnabled && !_savingCodexSessionTitlePrefix;
+        CodexSessionTitlePrefixSwitch.IsEnabled = canConfigure;
+        CodexSessionTitlePrefixDescriptionText.Text = integration.ConfigStatus == CodexUserConfigStatus.Invalid
+            ? "Codex 配置存在冲突，修复配置后才能启用标题标记。"
+            : !integration.IsApplied
+                ? "连接 Codex 后可用；当前设置会保留。"
+                : !integration.SupportFilesPresent
+                    ? "Codex 集成文件不完整，重新同步模型目录后才能启用标题标记。"
+                    : portableContextEnabled
+                        ? "为之后自动生成的兼容会话标题添加 “G:” 前缀；手动重命名和已有会话不会追溯。"
+                        : "开启“跨模型上下文兼容”后可用；当前设置会保留。";
     }
 
     private async Task LoadCodexQuotaProtectionSettingAsync()
@@ -203,26 +286,28 @@ public sealed partial class MainPage
     private void RefreshCodexIntegrationStatus()
     {
         var status = _codexIntegrationManager.GetStatus();
-        CodexIntegrationRestoreButton.IsEnabled = status.IsApplied && !_codexIntegrationBusy;
+        RefreshCodexConnectionBadge();
+        CodexIntegrationRestoreButton.IsEnabled = status.IsApplied && !_codexIntegrationBusy && !_savingCodexUnifiedContext;
 
         if (status.IsApplied)
         {
             CodexIntegrationApplyButton.Content = "同步模型目录";
-            CodexIntegrationApplyButton.IsEnabled = status.SupportFilesPresent && !_codexIntegrationBusy;
+            CodexIntegrationApplyButton.IsEnabled = status.SupportFilesPresent && !_codexIntegrationBusy && !_savingCodexUnifiedContext;
         }
         else
         {
             CodexIntegrationApplyButton.Content = "连接 Codex 并同步模型";
-            CodexIntegrationApplyButton.IsEnabled = status.ConfigStatus != CodexUserConfigStatus.Invalid && !_codexIntegrationBusy;
+            CodexIntegrationApplyButton.IsEnabled = status.ConfigStatus != CodexUserConfigStatus.Invalid && !_codexIntegrationBusy && !_savingCodexUnifiedContext;
         }
 
         CodexIntegrationStatusText.Text = status.ConfigStatus switch
         {
             CodexUserConfigStatus.Invalid => "检测到网关管理区外的配置修改或冲突。为保护现有内容，连接/恢复操作已禁用；请先人工校准 config.toml。",
-            CodexUserConfigStatus.Applied when status.SupportFilesPresent => "已连接 Codex。编辑模型并保存后会自动同步上下文、思考挡位和图片声明；运行中的 Codex 需重启以读取新目录。Local API Key 变更后请手动刷新模型目录。",
+            CodexUserConfigStatus.Applied when status.SupportFilesPresent => "模型声明保存后会自动同步。重启 Codex 读取新目录；更换 Local API Key 后请手动同步。",
             CodexUserConfigStatus.Applied => "config.toml 中仍存在网关集成，但目录、脚本或加密密钥文件缺失/已改变。为避免覆盖人工修改，当前不会刷新配置。",
             _ => "尚未连接 Codex。连接会在 Codex 配置中新增受校验的管理区，并先备份原配置。"
         };
+        RefreshCodexSessionTitlePrefixAvailability();
     }
 
     private async void CodexIntegrationApplyButton_Click(object sender, RoutedEventArgs e)
@@ -409,16 +494,29 @@ public sealed partial class MainPage
     private void SetCodexIntegrationBusy(bool busy)
     {
         _codexIntegrationBusy = busy;
+        CodexUnifiedContextSwitch.IsEnabled = _codexUnifiedContextLoaded && !busy && !_savingCodexUnifiedContext;
+        CodexUnifiedContextComboBox.IsEnabled = _codexUnifiedContextLoaded && !busy && !_savingCodexUnifiedContext && CodexUnifiedContextSwitch.IsOn;
         var status = _codexIntegrationManager.GetStatus();
-        CodexIntegrationRestoreButton.IsEnabled = !busy && status.IsApplied;
+        RefreshCodexConnectionBadge();
+        CodexIntegrationRestoreButton.IsEnabled = !busy && !_savingCodexUnifiedContext && status.IsApplied;
         if (status.IsApplied)
         {
-            CodexIntegrationApplyButton.IsEnabled = !busy && status.SupportFilesPresent;
+            CodexIntegrationApplyButton.Content = "同步模型目录";
+            CodexIntegrationApplyButton.IsEnabled = !busy && !_savingCodexUnifiedContext && status.SupportFilesPresent;
         }
         else
         {
-            CodexIntegrationApplyButton.IsEnabled = !busy && status.ConfigStatus != CodexUserConfigStatus.Invalid;
+            CodexIntegrationApplyButton.Content = "连接 Codex 并同步模型";
+            CodexIntegrationApplyButton.IsEnabled = !busy && !_savingCodexUnifiedContext && status.ConfigStatus != CodexUserConfigStatus.Invalid;
         }
+    }
+
+    private void RefreshCodexConnectionBadge()
+    {
+        var status = _codexIntegrationManager.GetStatus();
+        CodexConnectionView.ConnectionStateText.Text = status.ConfigStatus == CodexUserConfigStatus.Invalid
+            ? "配置冲突"
+            : status.IsApplied ? (status.SupportFilesPresent ? "已连接" : "需要修复") : "未连接";
     }
 
     private bool _codexSubagentBusy;

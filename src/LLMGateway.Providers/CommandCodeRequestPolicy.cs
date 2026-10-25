@@ -6,9 +6,10 @@ namespace LLMGateway.Providers;
 
 public static class CommandCodeRequestPolicy
 {
-    public const int MaxRetries = 2;
+    public const int MaxRetries = 4;
     public const int MaxErrorInspectBytes = 64 * 1024;
-    private static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)];
+    private static readonly TimeSpan[] RetryDelays =
+        [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8)];
     private static readonly Regex TransientMessage = new(
         @"^invalid request error trace_id: ([0-9a-f]{32})$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
@@ -43,6 +44,13 @@ public static class CommandCodeRequestPolicy
         }
 
         var changed = request.Remove("store");
+        if (IsDeepSeekV41Flash(upstreamModelId) &&
+            request["reasoning"] is JsonObject reasoning &&
+            reasoning.Remove("summary"))
+        {
+            changed = true;
+        }
+
         if (request["tool_choice"] is JsonObject || IsRequired(request["tool_choice"]))
         {
             request["tool_choice"] = "auto";
@@ -51,8 +59,20 @@ public static class CommandCodeRequestPolicy
 
         if (request["input"] is JsonArray input)
         {
-            foreach (var item in input.OfType<JsonObject>())
+            for (var index = input.Count - 1; index >= 0; index--)
             {
+                if (input[index] is not JsonObject item)
+                {
+                    continue;
+                }
+
+                if (IsCommandCodeUnsupportedInputType(ReadString(item, "type")))
+                {
+                    input.RemoveAt(index);
+                    changed = true;
+                    continue;
+                }
+
                 if (item.Remove("internal_chat_message_metadata_passthrough"))
                 {
                     changed = true;
@@ -96,7 +116,7 @@ public static class CommandCodeRequestPolicy
     {
         traceId = null;
         if (statusCode != 400 ||
-            upstreamModelId?.Contains("deepseek/deepseek-v4.1-flash", StringComparison.OrdinalIgnoreCase) != true ||
+            !IsDeepSeekV41Flash(upstreamModelId) ||
             string.IsNullOrEmpty(responseBody) || EncodingSizeExceedsLimit(responseBody))
         {
             return false;
@@ -117,19 +137,8 @@ public static class CommandCodeRequestPolicy
             }
 
             if (!TryReadString(root, "type", out var type) ||
-                !string.Equals(type, "invalid_request_error", StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            if (!root.TryGetProperty("code", out var code) ||
-                code.ValueKind is not (JsonValueKind.Null or JsonValueKind.String) ||
-                code.ValueKind == JsonValueKind.String && code.GetString() is { Length: > 0 })
-            {
-                return false;
-            }
-
-            if (!TryReadString(root, "message", out var message))
+                !string.Equals(type, "invalid_request_error", StringComparison.Ordinal) ||
+                !TryReadTransientTrace(root, out var message))
             {
                 return false;
             }
@@ -156,6 +165,23 @@ public static class CommandCodeRequestPolicy
         => node is JsonValue value && value.TryGetValue<string>(out var text) &&
            string.Equals(text, "required", StringComparison.OrdinalIgnoreCase);
 
+    internal static bool IsDeepSeekV41Flash(string? upstreamModelId)
+    {
+        if (string.IsNullOrWhiteSpace(upstreamModelId))
+        {
+            return false;
+        }
+
+        var modelId = upstreamModelId.Trim();
+        return modelId.Equals("deepseek/deepseek-v4.1-flash", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Equals("deepseek-v4.1-flash", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Equals("DeepSeek/DeepSeek-V4.1-Flash", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsCommandCodeUnsupportedInputType(string? type)
+        => string.Equals(type, "tool_search_call", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(type, "tool_search_output", StringComparison.OrdinalIgnoreCase);
+
     private static string? ReadString(JsonObject item, string propertyName)
         => item[propertyName] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
@@ -169,6 +195,57 @@ public static class CommandCodeRequestPolicy
 
         value = property.GetString() ?? string.Empty;
         return true;
+    }
+
+    private static bool TryReadTransientTrace(JsonElement element, out string message)
+    {
+        message = string.Empty;
+        if (!TryReadString(element, "message", out var candidate))
+        {
+            return false;
+        }
+
+        if (TransientMessage.IsMatch(candidate))
+        {
+            if (!element.TryGetProperty("code", out var code) ||
+                code.ValueKind is not (JsonValueKind.Null or JsonValueKind.String) ||
+                code.ValueKind == JsonValueKind.String && code.GetString() is { Length: > 0 })
+            {
+                return false;
+            }
+
+            message = candidate;
+            return true;
+        }
+
+        if (!candidate.TrimStart().StartsWith('{'))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var nested = JsonDocument.Parse(candidate);
+            var inner = nested.RootElement;
+            if (inner.ValueKind != JsonValueKind.Object ||
+                !TryReadString(inner, "type", out var innerType) ||
+                !string.Equals(innerType, "invalid_request_error", StringComparison.Ordinal) ||
+                !inner.TryGetProperty("code", out var innerCode) ||
+                innerCode.ValueKind is not (JsonValueKind.Null or JsonValueKind.String) ||
+                innerCode.ValueKind == JsonValueKind.String && innerCode.GetString() is { Length: > 0 } ||
+                !TryReadString(inner, "message", out var innerMessage) ||
+                !TransientMessage.IsMatch(innerMessage))
+            {
+                return false;
+            }
+
+            message = innerMessage;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     public static bool IsResponseEnded(Exception exception)

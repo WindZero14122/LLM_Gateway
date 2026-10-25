@@ -1,5 +1,45 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.60.0 主目录整合提交（2026-10-25）
+
+- 用户明确授权检查并提交 `codex/sidebar-files` 主目录现有修改，包含既有 0.59.2 / 0.59.3 兼容修复、标题标记、0.60.0 连接面板、统一上下文声明和子代理配置状态修复。主目录版本保持 `0.60.0` / `0.60.0.0`，不改其他分支和现场安装。
+- 提交前修正 CommandCode 重试入口的模型别名判断，复用请求策略的精确匹配；新增 7 项上游发送回归，覆盖三种别名和四种相似/非目标模型。最终全量 Release 测试 1861/1861，完整解决方案 Release 构建 0 错误；隔离连接页 Smoke 60 项通过、8 张截图无采集告警，抽查明暗/宽窄四张布局正常；版本门禁通过。
+- 本次只整合源码，不重建安装器、不安装、不调用真实模型上游。已有安装器信息属于历史构建证据，不代表含提交前的别名修正。
+- 审批内部模型路由和目录生效诊断在独立 `codex/approval-context-fix` 工作树中仍是未完成、未验证的本地修改，未纳入本次提交。后续如继续该方案，先处理该工作树的编译与测试，不把它当已交付版本。
+
+## v0.59.3 实现记录（2026-10-24）
+
+- OpenAI 连接页新增“会话标题标记”子开关，仅在 Codex 已连接、集成支持文件有效且“跨模型上下文兼容”开启时可用；关闭兼容或断开 Codex 只禁用编辑，不清除已保存偏好。开关默认关闭。
+- Responses 只处理 Codex 自动标题请求的 `thread_source=thread_title` 元数据；普通会话、手动重命名、既有会话和其他调用方不改写。标题 JSON / SSE 改写仅替换 assistant `output_text` 内的 `title` 字段，统一 reflow 标题 delta、done 与终结快照，并按 36 个 Unicode scalar 限制为 `G:` 预留位置；歧义或无法解析时 fail-open。
+- 标题响应缓冲限定在 race 转发或已解析 provider/model 后执行；成功路径统一改写，early error、race exception 与上游失败均恢复原始响应流。设置键 `Codex.SessionTitlePrefixEnabled` 只有精确 `true` 生效，且运行时仍要求 `Codex.PortableContextEnabled=true`。
+- 验证：全量测试 1817/1817；全解决方案 Release 构建 0 错误（既有 WMC1506、NU1900 与测试 CS8602）；定向标题测试 10/10；版本门禁通过。XBF 编译产物包含 `CodexSessionTitlePrefixSwitch`。现场运行实例仍为 `D:\LLM Gateway\LLMGateway\LLMGateway.exe` 0.59.2，未安装本版本，UIA 树不存在新控件；隔离包受 Windows App Runtime 调试身份问题阻断，不能视为真实桌面验收通过。
+- x64 / ARM64 自包含安装器仅构建，未安装或运行：`artifacts/LLMGateway-Setup-0.59.3-x64.exe`（82,556,721 字节，SHA-256 `8F2B4588FEA084FC22C26987A08984AB4ABBE904C764CD0F9AB167E811AB0806`）与 `artifacts/LLMGateway-Setup-0.59.3-arm64.exe`（77,694,877 字节，SHA-256 `B9946FC24239D4461960A94726750FFC796F4F60FCBEBB74FE028EF965DDC789`）；FileVersion 均为 0.59.3.0。
+- 围绕标题功能的独立提交快照通过 Release 构建 0 错误与 1802/1802 测试；完整工作区（含 0.59.2 既有改动）通过 1817/1817 与全解决方案 Release 构建。
+- 剩余验收：安装 0.59.3 后检查连接页在已连接 / 兼容关闭 / 未连接三种状态下的启用逻辑，并由真实 Codex 新建会话确认标题出现 `G:`；手动重命名和无兼容开关不应出现前缀。以上不能由端点假上游测试或 XBF 编译结果替代。
+
+## v0.59.2 实现记录（2026-10-24）
+
+- 修复 Codex 经 CommandCode 使用 DeepSeek-V4.1-Flash 时频繁收到空 code 的 `invalid_request_error trace_id`。Responses 发送前移除 Codex 本地的 `tool_search_call` / `tool_search_output` 历史项，避免一次 MCP/插件工具搜索永久污染后续会话；Chat 回退转换同步丢弃这两类历史项。
+- 仅对精确的 DeepSeek-V4.1-Flash 别名移除上游不接受的 `reasoning.summary`，保留 `reasoning.effort`。目标别名限定为 `deepseek/deepseek-v4.1-flash`、`deepseek-v4.1-flash`、`DeepSeek/DeepSeek-V4.1-Flash`，lookalike provider 不受影响。
+- CommandCode 精确 trace 错误现在同时识别裸错误和 `message` 内嵌转义 JSON；只有空 code、精确 32 位 trace 格式和目标模型才重试。重试预算由 2 次提高到 4 次，延迟 1 / 2 / 4 / 8 秒；描述性 400、HTTP 422 和非目标模型保持原样。
+- 验证：隔离分支全量测试 1802/1802；全解决方案 Release 构建 0 错误（仅既有 WMC1506）；0.59.2 / 0.59.2.0 门禁通过。未调用真实 CommandCode 上游；真实安装版 Codex 会话仍需部署后验收。
+- x64 / ARM64 自包含安装器均仅构建，未安装或运行：`artifacts/LLMGateway-Setup-0.59.2-x64.exe`（82,557,057 字节，SHA-256 `B0D9794AEAE874637CFCE51FDC802304B0ADB6A9893D984612197C16879D8322`）与 `artifacts/LLMGateway-Setup-0.59.2-arm64.exe`（77,696,196 字节，SHA-256 `D2D15A4BF5AA1066803E80D8867723CF9721FEB6C6BF1FC66EACE44099B5991C`）；FileVersion 均为 0.59.2.0。
+
+## 多供应商会话切换设计指标（2026-10-24）
+
+- 适用范围：开启“跨模型上下文兼容”后，同一 Codex 会话可在第一方 Codex OAuth 直连、第三方 Responses / Chat Completions / Anthropic / Antigravity 直连及竞争池公开模型之间往返。能力不支持、协议无法等义转换、原生压缩摘要不可移植、replay 快照过期或超限属于明确、稳定、可诊断的拒绝边界，不能以随机 409 / 422 或静默丢历史代替。
+- 会话连续性：对同一认证分区内受支持的历史，切换供应商或模型不得要求新建会话；跨 route 必须移除仅对来源 route 有效的前缀 `previous_response_id`，以消息、函数调用/结果和可移植压缩摘要重建可见历史，并用 `previous_response_id` 链接后续 replay 链。
+- 状态隔离：第一方 opaque reasoning、`encrypted_content` 和原生压缩摘要只允许恢复到同一来源 route；第三方 route 只接收语义历史。任何 route 都不得读取其他 route 的 native sidecar，也不得因 switch 覆盖或删除已有语义历史。
+- 历史稳定：同一会话的语义历史必须 append-only；切换模型、竞争池 winner 或协议时不得重排、重写或重新摘要既有可移植项。当前请求的 instructions 和 request-scoped tools 只能作用于本次上游请求，不能进入可继承快照并改变后续前缀。
+- 工具搜索历史：Codex 本地 `tool_search_call` / `tool_search_output` 不得导致 CommandCode、Responses -> Chat 或 portable replay 失败；发送层与 replay 层必须采用同一可丢弃语义。丢弃仅改变当前上游可见历史，不应把已清洗结果反写到第一方请求或无关供应商。
+- 竞争池一致性：公开竞争池模型是稳定的逻辑会话 route；候选模型及 winner 变化不得改变下游历史。只有已交付给客户端的 winner 响应可以写入会话快照，落选候选的内容、usage 和 opaque state 不得污染下一轮；每个实际候选仍使用自己的 native 状态和缓存分区。
+- 缓存控制：跨 route 不承诺共享上游 cache key。`prompt_cache_key`、retention、options 和显式 breakpoint 必须在协议等义时保留；允许模型确实不支持的参数被明确拒绝，禁止无提示地改值、删除或串用。
+- 缓存冷启动：每次切换到目标 route / 模型后的首次调用允许不命中，尤其跨供应商、首次预热、已超过上游缓存有效期或发生了合法压缩时。
+- 缓存恢复：在上述首次调用成功且仍处于目标上游缓存有效期后，同 route、同模型、相同工具集合与缓存配置的连续两次续聊必须恢复该 route 的正常水平。以同会话不切换模型时同规模续聊为基线，标准化缓存读取比例的中位数不得低于基线的 90%，且不得低于基线超过 5 个百分点；若上游提供官方 `cache_hit` / diagnostics，则可作为等价或更强证据。缓存 usage 或诊断缺失时只能判 Inconclusive，不能判通过。
+- 缓存前缀：切换后的 request 1 可以写入新缓存；request 2、3 必须复用 request 1 的稳定前缀并追加新 turn。不得出现每次续聊都 miss、cache key 无故变化、工具定义顺序漂移或历史被重写。若只能命中较短前缀，应记录命中 token 数及首个变化项，而不是仅以“有 cached_tokens”宣告达标。
+- 必测矩阵：至少覆盖第一方 -> CommandCode/DeepSeek -> 第一方、第一方 -> Chat 第三方 -> 第一方、第一方 -> Anthropic/Antigravity -> 第一方、第一方/第三方直连 -> 竞争池 -> 直连，以及同一竞争池内 winner A -> winner B -> winner A；每组同时验证 context compatibility 开/关、streaming/非 streaming、tool round 和缓存配置保留。
+- 验收证据：单元/端点测试必须证明跨 route 的历史重建和 source-route 隔离、`tool_search_*` 的 prepare/store 行为、胜负候选快照隔离、cache 字段往返及 request 1/2/3 前缀稳定；真实上游测试必须分别建立 no-switch 基线并采集 `cached_tokens`（或 DeepSeek `prompt_cache_hit_tokens` / Anthropic cache usage）。本地 stub 只能证明协议和数据流，不能替代真实缓存命中率验收。
+
 ## v0.59.1 实现记录（2026-10-23）
 
 - 视频日志使用 JSON 递归脱敏，覆盖 Unicode 转义、Data URL、inlineData 及签名 URL 敏感部分；损坏正文省略。视频烟雾探针统一保守返回 Inconclusive，不再把提示中成功标记的自述当画面读取证据。
@@ -1060,3 +1100,13 @@ pwsh -File eng/Publish-App.ps1
 
 
 
+
+## v0.60.0 Codex 连接设置与上下文声明（2026-10-25）
+
+- 新增共享原生 `Controls/CodexConnectionPanel.xaml`，主页面通过 `MainPage.CodexConnectionControls.cs` 接回既有连接、标题、子代理、额度保护处理器；订阅在完整 XAML 初始化后执行。连接状态与操作置顶，配置分区，低频说明折叠；窄窗口的操作和子代理字段自动改为单列。
+- “统一上下文长度”默认关闭、默认档位 400k，选项引用 `ModelContextWindowTiers.Options` 的 128k–1024k 子集。`CodexContextWindowSettings` 两键一次读取、事务保存、runtime 锁内替换不可变快照。只在 Codex 目录生成时按 `min(实际长度, 上限)` 统一 context/max/90% compact，直连、OAuth、竞争池一致，原始模型元数据不变。
+- `MainPage.CodexContextWindow.cs` 沿用既有热重载与自动目录同步。首读完成前禁止编辑；保存与手动同步/恢复互斥；revision 丢弃晚到的旧读取。写失败恢复原值；写成功后同步失败保留设置并提示重试。关闭开关保留已选档位。
+- 回归与交付证据记录在 `CHANGELOG.md` 0.60.0；`eng/Validate-CodexConnectionUi.ps1` 使用共享真实控件及链接的真实保存方法，依赖端口由测试宿主替身提供。它不加载生产 MainPage、不读取实际用户数据库或 Codex 配置，不作为完整安装版/Codex端到端验收证据。
+- 开工基线为 `codex/sidebar-files@25cad13`，工作区已有 0.59.2/0.59.3 与子代理等未提交/已暂存改动。本轮保留原索引及既有改动，不把其混入本任务提交。任务自身增量将独立留存为 `artifacts/codex-connection-0.60.0.patch`；提交/推送需先由原任务完成提交或明确授权整合这些重叠改动。未安装或覆盖现场版本，未调用真实上游。
+- 最终验证：1854/1854 全量、46/46 定向、60 项 WinUI；全解决方案 Release 0 错误，独立截图复核 ship。
+- x64 / ARM64 自包含安装器均仅构建、未安装或运行，通过版本、运行时、XBF/PRI、资源与原生 PE 架构门禁：`artifacts/LLMGateway-Setup-0.60.0-x64.exe`（82572180 字节，SHA-256 `302D99814E2C9D5FA28AD10E0D78E7BEF823AAD5CDA25414694614D902E19614`）；`artifacts/LLMGateway-Setup-0.60.0-arm64.exe`（77724858 字节，SHA-256 `47329BC4CFBB050ED51586A2CD1DB8941E9D163E1F007CBA79B4DC8A2A110327`）；FileVersion 均为 0.60.0.0。

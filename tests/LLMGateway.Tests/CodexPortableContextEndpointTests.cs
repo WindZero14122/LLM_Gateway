@@ -18,6 +18,105 @@ namespace LLMGateway.Tests;
 public sealed class CodexPortableContextEndpointTests
 {
     [Fact]
+    public async Task Thread_title_marker_requires_both_compatible_context_and_the_title_prefix_setting()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-prefix-endpoint-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Title prefix tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            var ledger = new InMemoryUsageLedger();
+            const string titleText = "{\"title\":\"修复登录超时\"}";
+            var titleResponse = $$"""
+                {"id":"resp-title","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":{{JsonSerializer.Serialize(titleText)}}}]}]}
+                """;
+            const string titleRequest = """
+                {"stream":false,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}
+                """;
+
+            var unmarked = await SendAsync(titleRequest, modelId, services, runtime, catalog, ledger,
+                new RecordingCodexExecutor(titleResponse));
+            Assert.Equal(StatusCodes.Status200OK, unmarked.StatusCode);
+            Assert.Equal(titleText, ReadAssistantText(unmarked.Body));
+
+            await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
+            await runtime.ReloadAsync();
+            var marked = await SendAsync(titleRequest, modelId, services, runtime, catalog, ledger,
+                new RecordingCodexExecutor(titleResponse));
+            Assert.Equal(StatusCodes.Status200OK, marked.StatusCode);
+            Assert.Equal("{\"title\":\"G:修复登录超时\"}", ReadAssistantText(marked.Body));
+
+            const string ordinaryRequest = """
+                {"stream":false,"input":"ordinary","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"user\"}"}}
+                """;
+            var ordinary = await SendAsync(ordinaryRequest, modelId, services, runtime, catalog, ledger,
+                new RecordingCodexExecutor(titleResponse));
+            Assert.Equal(titleText, ReadAssistantText(ordinary.Body));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Thread_title_marker_restores_the_client_response_stream_for_upstream_errors()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-error-endpoint-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Title error tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            const string errorBody = """{"error":{"message":"title rejected","code":"bad_request"}}""";
+            const string titleRequest = """
+                {"stream":false,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}
+                """;
+
+            var response = await SendAsync(titleRequest, modelId, services, runtime, catalog, new InMemoryUsageLedger(),
+                new FailingCodexExecutor(HttpStatusCode.BadRequest, errorBody));
+
+            Assert.Equal(StatusCodes.Status400BadRequest, response.StatusCode);
+            Assert.Equal(errorBody, response.Body);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+    [Fact]
     public async Task First_party_tool_continuation_uses_portable_history_and_keeps_verified_native_reasoning_route_bound()
     {
         var root = Path.Combine(Path.GetTempPath(), "llmgateway-portable-endpoint-" + Guid.NewGuid().ToString("N"));
@@ -171,6 +270,11 @@ public sealed class CodexPortableContextEndpointTests
         return (context.Response.StatusCode, Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray()));
     }
 
+    private static string ReadAssistantText(string responseBody)
+    {
+        using var document = JsonDocument.Parse(responseBody);
+        return document.RootElement.GetProperty("output")[0].GetProperty("content")[0].GetProperty("text").GetString()!;
+    }
     private static string AddModel(string requestBody, string modelId)
     {
         var request = JsonNode.Parse(requestBody)!.AsObject();
@@ -204,6 +308,22 @@ public sealed class CodexPortableContextEndpointTests
         }
     }
 
+    private sealed class FailingCodexExecutor(HttpStatusCode statusCode, string responseBody) : ICodexResponsesExecutor
+    {
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming, CancellationToken cancellationToken = default)
+            => Task.FromResult(CreateResponse());
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(CreateResponse());
+
+        private UpstreamResponse CreateResponse()
+            => new(new HttpResponseMessage(statusCode)
+            {
+                Content = new StringContent(responseBody, Encoding.UTF8, "application/json")
+            });
+    }
     private sealed class FakeAccounts : IOAuthCredentialRepository
     {
         public Task<OAuthAccount?> FindAccountAsync(string id, CancellationToken cancellationToken = default)

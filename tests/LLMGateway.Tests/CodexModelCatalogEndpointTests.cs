@@ -358,6 +358,115 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(slug, CodexSubagentConfigEditor.Inspect(connected).ManagedModelSlug);
     }
 
+    [Fact]
+    public async Task Runtime_reload_replaces_the_context_snapshot_and_keeps_the_saved_selection_when_disabled()
+    {
+        var repository = _app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var runtime = _app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        var original = runtime.CodexContextWindowSettings;
+        Assert.Equal(new CodexContextWindowSettings(), original);
+
+        await repository.SetAppSettingAsync(CodexContextWindowSettings.EnabledSettingKey, "true");
+        await repository.SetAppSettingAsync(CodexContextWindowSettings.TokenCountSettingKey, "273000");
+        Assert.Same(original, runtime.CodexContextWindowSettings);
+        await runtime.ReloadAsync();
+        var enabled = runtime.CodexContextWindowSettings;
+        Assert.Equal(new CodexContextWindowSettings(true, 273_000), enabled);
+        Assert.Equal(new CodexContextWindowSettings(), original);
+
+        await repository.SetAppSettingAsync(CodexContextWindowSettings.EnabledSettingKey, "false");
+        await runtime.ReloadAsync();
+        Assert.Equal(new CodexContextWindowSettings(false, 273_000), runtime.CodexContextWindowSettings);
+        Assert.Equal(new CodexContextWindowSettings(true, 273_000), enabled);
+
+        await repository.SetAppSettingAsync(CodexContextWindowSettings.EnabledSettingKey, "True");
+        await repository.SetAppSettingAsync(CodexContextWindowSettings.TokenCountSettingKey, "99999999999999");
+        await runtime.ReloadAsync();
+        Assert.Equal(new CodexContextWindowSettings(), runtime.CodexContextWindowSettings);
+    }
+
+    [Theory]
+    [InlineData(false, 400_000)]
+    [InlineData(true, 128_000)]
+    [InlineData(true, 273_000)]
+    [InlineData(true, 400_000)]
+    [InlineData(true, 1_024_000)]
+    public async Task Unified_context_declarations_cover_direct_race_and_oauth_without_mutating_model_metadata(bool enabled, int selected)
+    {
+        var repository = _app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        await repository.SetAppSettingAsync(CodexContextWindowSettings.EnabledSettingKey, enabled ? "true" : "false");
+        await repository.SetAppSettingAsync(CodexContextWindowSettings.TokenCountSettingKey,
+            selected.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+
+        var direct = new Provider("context-direct", "Direct", "http://127.0.0.1:1/v1");
+        var oauth = new Provider("context-oauth", "OAuth", string.Empty, ProviderKind.CodexOAuth);
+        var antigravity = new Provider("context-antigravity", "Antigravity", string.Empty, ProviderKind.AntigravityOAuth);
+        var small = new ProviderModel("context-small", direct.Id, "small", contextWindowTokens: 32_000);
+        var large = new ProviderModel("context-large", direct.Id, "large", contextWindowTokens: 1_024_000);
+        var secondary = new ProviderModel("context-secondary", direct.Id, "secondary", contextWindowTokens: 512_000);
+        var native = new ProviderModel("context-native", oauth.Id, "gpt-6-luna", contextWindowTokens: 1_024_000);
+        var gemini = new ProviderModel("context-gemini", antigravity.Id, "gemini-3-pro", contextWindowTokens: 512_000);
+        var providerModels = new[] { small, large, secondary, native, gemini };
+        _catalog.ReplaceAll([direct, oauth, antigravity], providerModels,
+        [
+            ExposedModel.Direct("small-route", "Small", new DirectModelMapping(small.Id)),
+            ExposedModel.Direct("large-route", "Large", new DirectModelMapping(large.Id)),
+            ExposedModel.Direct("gpt-6-luna", "Native", new DirectModelMapping(native.Id)),
+            ExposedModel.Direct("gemini-route", "Gemini", new DirectModelMapping(gemini.Id)),
+            ExposedModel.Race("context-pool", "Pool", new RaceModelConfig(
+                [new RaceModelMember(large.Id), new RaceModelMember(secondary.Id, stage: RaceMemberStage.Fallback)]))
+        ]);
+        var actualBySlug = new Dictionary<string, int>
+        {
+            ["small-route"] = 32_000,
+            ["large-route"] = 1_024_000,
+            ["Direct/small"] = 32_000,
+            ["Direct/large"] = 1_024_000,
+            ["Direct/secondary"] = 512_000,
+            ["gpt-6-luna"] = 1_024_000,
+            ["gemini-route"] = 512_000,
+            ["Antigravity/gemini-3-pro"] = 512_000,
+            ["context-pool"] = 512_000
+        }.ToDictionary(pair => CodexModelIdAlias.ToSlug(pair.Key), static pair => pair.Value);
+
+        using var response = await SendCodexCatalogRequestAsync();
+        var gatewayJson = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(gatewayJson);
+        AssertDeclarations(document.RootElement);
+
+        const string bundled = """
+            {"models":[{"slug":"gpt-6-luna","context_window":1024000,"max_context_window":1024000,"auto_compact_token_limit":900000}]}
+            """;
+        using var merged = JsonDocument.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gatewayJson));
+        AssertDeclarations(merged.RootElement);
+        Assert.All(providerModels, model =>
+        {
+            Assert.Same(model, _catalog.FindById(model.Id));
+            Assert.Equal(model.ContextWindowTokens, _catalog.FindById(model.Id)!.ContextWindowTokens);
+        });
+        Assert.Equal(32_000, small.ContextWindowTokens);
+        Assert.Equal(1_024_000, large.ContextWindowTokens);
+        Assert.Equal(512_000, secondary.ContextWindowTokens);
+        Assert.Equal(1_024_000, native.ContextWindowTokens);
+        Assert.Equal(512_000, gemini.ContextWindowTokens);
+
+        void AssertDeclarations(JsonElement root)
+        {
+            var rows = root.GetProperty("models").EnumerateArray().ToArray();
+            Assert.Equal(actualBySlug.Count, rows.Length);
+            Assert.All(rows, row =>
+            {
+                var actual = actualBySlug[row.GetProperty("slug").GetString()!];
+                var expected = enabled ? Math.Min(actual, selected) : actual;
+                Assert.Equal(expected, row.GetProperty("context_window").GetInt32());
+                Assert.Equal(expected, row.GetProperty("max_context_window").GetInt32());
+                Assert.Equal(expected * 9 / 10, row.GetProperty("auto_compact_token_limit").GetInt32());
+                Assert.Equal(95, row.GetProperty("effective_context_window_percent").GetInt32());
+            });
+        }
+    }
+
     private void SetCatalog()
     {
         var providers = new[]
