@@ -2,7 +2,17 @@
 
 更新时间：2026-10-25
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.61.1**（版本源：Directory.Build.props）
+当前源码版本：**v0.61.2**（版本源：Directory.Build.props）
+
+## 当前修复（v0.61.2 Codex 多代理消息重放）
+
+- 从现场发布提交 6ddaadb / 0.61.1 创建 codex/agent-message-replay，避免混入原主目录未提交改动。ResponsesAgentMessagePortability 与 ResponsesNativeItemPolicy 共同处理 agent_message：明文可移植，第一方原生保真，加密正文保留既有 source-route blocker。
+- 第一方/第三方、上下文兼容开/关均接入；加密历史不可跨 route，明确返回 opaque_agent_message_not_portable。禁止丢弃加密正文后用消息头冒充完整任务，或只存 PortableRequestJson 丢失 PreparedResponsesContext.PortabilityBlocker。
+- 本次没有数据库迁移、真实上游调用或用户配置修改；部署与真实 Codex 原会话验收需与本地 stub 验证分别记录。
+
+- 验证：最终 Release 全量 1914/1914（新增 21 项重放/端点回归），完整解决方案 Release 构建 0 错误（既有 WMC1506、测试 CS8602）；0.61.2 / 0.61.2.0 版本门禁通过。覆盖兼容开/关、流式/非流式、input[57]、三轮前缀稳定与加密消息来源/认证分区隔离。未调用真实上游，安装版原会话仍待部署后验收。
+
+- x64 / ARM64 自包含安装器均仅构建、未安装或运行，通过版本、运行时、XBF/PRI、PE 架构及标题功能门禁：x64 82,591,337 字节（SHA-256 `138B1938611FE60E6FFAA4B514C54D86EE9873401BEABA1BF555E64E88090ACC`）；ARM64 77752410 字节（SHA-256 `1E7D05383281BB94E7AE8DB14282F9FCB14953691BEB9586CD745470ADBF1AC2`）。FileVersion 均为 0.61.2.0；现场安装版仍为 0.61.1，真实 Codex 原会话与真实上游未验收。
 
 ## 当前交付状态（v0.61.1 恢复兼容会话标题标记）
 

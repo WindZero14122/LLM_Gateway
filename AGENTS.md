@@ -1,5 +1,15 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.61.2 实现记录（2026-10-25）
+
+- 修复 Codex `agent_message` 导致第一方/第三方 Responses prepare 409。ResponsesAgentMessagePortability 校验 author、recipient 和 input_text/encrypted_content 内容块；明文转换为保留正文顺序与身份的 user/input_text。第一方原生 full input / previous_response_id 保留原文，第三方 Responses 快速路径也必须转换。
+- 加密消息复用 ResponsesReplayBlocker / PreparedResponsesContext 存储链，不将密文放入 semantic history；只向原第一方 route 转发。跨 route 返回 opaque_agent_message_not_portable；只有消息头的 input_text 不足以替代加密正文。来源身份使用 item ID 和密文散列，沿用认证分区、TTL 和容量限制。
+- 执行基线为现场 0.61.1 / 6ddaadb，隔离分支 codex/agent-message-replay；原主目录的既有修改和索引均保持不动。无数据库、设置格式和 UI 变更。
+
+- 验证：最终 Release 全量 1914/1914（新增 21 项重放/端点回归），完整解决方案 Release 构建 0 错误（既有 WMC1506、测试 CS8602）；0.61.2 / 0.61.2.0 版本门禁通过。覆盖兼容开/关、流式/非流式、input[57]、三轮前缀稳定与加密消息来源/认证分区隔离。未调用真实上游，安装版原会话仍待部署后验收。
+
+- x64 / ARM64 自包含安装器均仅构建、未安装或运行，通过版本、运行时、XBF/PRI、PE 架构及标题功能门禁：x64 82,591,337 字节（SHA-256 `138B1938611FE60E6FFAA4B514C54D86EE9873401BEABA1BF555E64E88090ACC`）；ARM64 77752410 字节（SHA-256 `1E7D05383281BB94E7AE8DB14282F9FCB14953691BEB9586CD745470ADBF1AC2`）。FileVersion 均为 0.61.2.0；现场安装版仍为 0.61.1，真实 Codex 原会话与真实上游未验收。
+
 ## v0.61.1 实现记录（2026-10-25）
 
 - 以 7454b61 / 0.61.0 为基线，整合原主目录未提交的标题标记、Codex 连接面板和统一上下文长度相关改动；原主目录工作区及索引保持不动。0.61.0 的第一方原生续聊、source-route 隔离、不可移植标记及诊断边界继续保留。
