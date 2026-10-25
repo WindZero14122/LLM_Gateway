@@ -92,6 +92,7 @@ public static class ResponsesEndpoint
         var startedAt = DateTimeOffset.UtcNow;
         var requestId = context.TraceIdentifier;
         var portableContextEnabled = runtime.PortableContextEnabled;
+        var sessionTitlePrefixPreference = runtime.SessionTitlePrefixEnabled;
         var publicModelId = "unknown_model";
         var requestWasStreaming = false;
         var upstreamResponseTooLarge = false;
@@ -135,6 +136,7 @@ public static class ResponsesEndpoint
         }
 
         string modelId;
+        var markThreadTitle = false;
         try
         {
             using var document = JsonDocument.Parse(rawJson);
@@ -149,6 +151,10 @@ public static class ResponsesEndpoint
             publicModelId = modelId;
             requestWasStreaming = document.RootElement.TryGetProperty("stream", out var streamElement) &&
                                   streamElement.ValueKind == JsonValueKind.True;
+            markThreadTitle = portableContextEnabled &&
+                              sessionTitlePrefixPreference &&
+                              !CodexCompaction.IsCompactionTurn(rawJson) &&
+                              CodexThreadTitleMarker.IsThreadTitleRequest(rawJson);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
@@ -175,10 +181,39 @@ public static class ResponsesEndpoint
         // persisting the canonical exposed ID in the usage ledger.
         publicModelId = exposedModel.PublicModelId;
 
+        Stream? titleOriginalResponseBody = null;
+        MemoryStream? titleResponseBuffer = null;
+
         if (exposedModel.IsRace)
         {
-            await context.RequestServices.GetRequiredService<RaceResponsesRelay>()
-                .ForwardAsync(context, exposedModel, rawJson, portableContextEnabled).ConfigureAwait(false);
+            if (markThreadTitle)
+            {
+                titleOriginalResponseBody = context.Response.Body;
+                titleResponseBuffer = new MemoryStream();
+                context.Response.Body = titleResponseBuffer;
+            }
+
+            try
+            {
+                await context.RequestServices.GetRequiredService<RaceResponsesRelay>()
+                    .ForwardAsync(context, exposedModel, rawJson, portableContextEnabled).ConfigureAwait(false);
+                if (titleResponseBuffer is not null && titleOriginalResponseBody is not null)
+                {
+                    await TryWriteMarkedThreadTitleAsync(context, titleOriginalResponseBody, titleResponseBuffer).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                if (titleOriginalResponseBody is not null)
+                {
+                    context.Response.Body = titleOriginalResponseBody;
+                }
+
+                titleResponseBuffer?.Dispose();
+                titleOriginalResponseBody = null;
+                titleResponseBuffer = null;
+            }
+
             return;
         }
 
@@ -383,17 +418,30 @@ public static class ResponsesEndpoint
             upstreamCancellationToken = providerTimeout.Token;
         }
 
-        void RestoreCompactionBuffer()
+        var titleResponseWritten = false;
+        if (markThreadTitle)
+        {
+            titleOriginalResponseBody = context.Response.Body;
+            titleResponseBuffer = new MemoryStream();
+            context.Response.Body = titleResponseBuffer;
+        }
+
+        void RestoreResponseBuffers()
         {
             // A compaction turn buffers the summarizer answer; every error path
             // has to put the real response stream back before writing anything.
-            if (originalResponseBody is null)
+            if (originalResponseBody is not null)
             {
-                return;
+                context.Response.Body = originalResponseBody;
+                originalResponseBody = null;
             }
 
-            context.Response.Body = originalResponseBody;
-            originalResponseBody = null;
+            // A title request may also buffer its complete response for the
+            // narrow marker rewrite. Error paths must target the real client.
+            if (!titleResponseWritten && titleOriginalResponseBody is not null)
+            {
+                context.Response.Body = titleOriginalResponseBody;
+            }
         }
 
         try
@@ -470,6 +518,12 @@ public static class ResponsesEndpoint
                 await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture, upstreamModelId).ConfigureAwait(false);
             }
 
+            if (titleResponseBuffer is not null && titleOriginalResponseBody is not null)
+            {
+                await TryWriteMarkedThreadTitleAsync(context, titleOriginalResponseBody, titleResponseBuffer, usageCapture).ConfigureAwait(false);
+                titleResponseWritten = true;
+            }
+
             if (isCompactionTurn && compactionBuffer is not null && originalResponseBody is not null)
             {
                 // The client never sees the summarizer answer itself, only the
@@ -542,7 +596,7 @@ public static class ResponsesEndpoint
         catch (OperationCanceledException) when (providerTimeout?.IsCancellationRequested == true)
         {
             usageCapture.TransportFailureCode = StatusCodes.Status504GatewayTimeout;
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout,
@@ -556,7 +610,7 @@ public static class ResponsesEndpoint
             logger.LogWarning(exception,
                 "Codex Responses upstream send failed request={RequestId} attempts={Attempts} code={Code}",
                 requestId, exception.SendAttempts, exception.Code);
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -570,7 +624,7 @@ public static class ResponsesEndpoint
             logger.LogWarning(exception,
                 "Antigravity Responses upstream send failed request={RequestId} attempts={Attempts} code={Code}",
                 requestId, exception.SendAttempts, exception.Code);
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -581,7 +635,7 @@ public static class ResponsesEndpoint
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             logger.LogWarning(exception, "Responses upstream transport failed request={RequestId}", requestId);
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -591,7 +645,7 @@ public static class ResponsesEndpoint
         catch (TaskCanceledException) when (!context.RequestAborted.IsCancellationRequested)
         {
             usageCapture.TransportFailureCode = StatusCodes.Status504GatewayTimeout;
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout,
@@ -601,7 +655,7 @@ public static class ResponsesEndpoint
         catch (UpstreamResponseTooLargeException)
         {
             upstreamResponseTooLarge = true;
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -610,7 +664,7 @@ public static class ResponsesEndpoint
         }
         catch (OAuthTokenException exception)
         {
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
@@ -624,7 +678,7 @@ public static class ResponsesEndpoint
                 Console.WriteLine($"[compaction-probe] adapter rejected: code={exception.Code} param={exception.Parameter} message={exception.Message}");
             }
 
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
@@ -633,7 +687,7 @@ public static class ResponsesEndpoint
         }
         catch (AntigravityProtocolException exception)
         {
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
                 var isClientError = exception.Code == "invalid_request_error";
@@ -646,7 +700,7 @@ public static class ResponsesEndpoint
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             logger.LogError(exception, "Responses request failed unexpectedly request={RequestId}", requestId);
-            RestoreCompactionBuffer();
+            RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 // Normalize transport/client implementation failures to the
@@ -658,6 +712,12 @@ public static class ResponsesEndpoint
         finally
         {
             providerTimeout?.Dispose();
+            if (!titleResponseWritten && titleOriginalResponseBody is not null)
+            {
+                context.Response.Body = titleOriginalResponseBody;
+            }
+
+            titleResponseBuffer?.Dispose();
             // A failed or cancelled compaction turn must not leave the buffering
             // stream installed as the response body.
             if (originalResponseBody is not null)
@@ -805,6 +865,44 @@ public static class ResponsesEndpoint
 
     private static string? ExtractDownstreamSessionId(HttpContext context, string rawJson)
         => CodexSessionAffinity.Resolve(rawJson, name => context.Request.Headers[name].FirstOrDefault());
+
+    private static async Task TryWriteMarkedThreadTitleAsync(
+        HttpContext context,
+        Stream originalResponseBody,
+        MemoryStream responseBuffer,
+        UsageCapture? usageCapture = null)
+    {
+        responseBuffer.Position = 0;
+        var originalPayload = await ReadBufferTextAsync(responseBuffer, context.RequestAborted).ConfigureAwait(false);
+        var payload = originalPayload;
+
+        if (context.Response.StatusCode is >= 200 and < 300)
+        {
+            var contentType = context.Response.ContentType ?? string.Empty;
+            var streamed = contentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase);
+            var rewritten = streamed
+                ? CodexThreadTitleMarker.TryMarkStream(originalPayload, out payload)
+                : CodexThreadTitleMarker.TryMarkJson(originalPayload, out payload);
+            if (!rewritten)
+            {
+                payload = originalPayload;
+            }
+        }
+
+        if (usageCapture is not null)
+        {
+            usageCapture.ResponsePayload = payload;
+        }
+
+        context.Response.Body = originalResponseBody;
+        await context.Response.WriteAsync(payload, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static async Task<string> ReadBufferTextAsync(MemoryStream buffer, CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+        return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     private static async Task ForwardCodexAsync(
         HttpContext context,

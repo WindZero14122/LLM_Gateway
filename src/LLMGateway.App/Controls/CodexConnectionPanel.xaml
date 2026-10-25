@@ -1,0 +1,96 @@
+<UserControl
+    x:Class="LLMGateway.App.Controls.CodexConnectionPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel Spacing="24">
+        <StackPanel Spacing="12">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Text="Codex 连接" Style="{StaticResource SubtitleTextBlockStyle}" />
+                <TextBlock x:Name="ConnectionStateText" x:FieldModifier="public" Grid.Column="1" Text="未连接" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
+            </Grid>
+            <TextBlock Text="通过 Gateway 在同一 Codex 会话中使用官方与第三方模型。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <StackPanel x:Name="ConnectionActions" Orientation="Horizontal" Spacing="8">
+                <Button x:Name="CodexIntegrationApplyButton" x:FieldModifier="public" Content="连接 Codex 并同步模型" Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="CodexIntegrationApplyButton" />
+                <Button x:Name="CodexIntegrationRestoreButton" x:FieldModifier="public" Content="恢复原配置" IsEnabled="False" AutomationProperties.AutomationId="CodexIntegrationRestoreButton" />
+            </StackPanel>
+            <TextBlock x:Name="CodexIntegrationStatusText" x:FieldModifier="public" Text="连接后会自动同步模型声明；更新目录后需重启 Codex。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+        </StackPanel>
+
+        <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+        <StackPanel Spacing="16">
+            <TextBlock Text="会话与上下文" Style="{StaticResource BodyStrongTextBlockStyle}" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="跨模型上下文兼容" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock Text="切换模型时沿用可移植的会话历史。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                </StackPanel>
+                <ToggleSwitch x:Name="CodexPortableContextSwitch" x:FieldModifier="public" Grid.Column="1" MinWidth="0" OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="跨模型上下文兼容" AutomationProperties.AutomationId="CodexPortableContextSwitch" />
+            </Grid>
+            <Grid Margin="16,0,0,0" ColumnDefinitions="*,Auto" ColumnSpacing="24">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="会话标题标记" TextWrapping="Wrap" />
+                    <TextBlock x:Name="CodexSessionTitlePrefixDescriptionText" x:FieldModifier="public" Text="开启上下文兼容后，为新会话的自动标题添加 G: 前缀。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                </StackPanel>
+                <ToggleSwitch x:Name="CodexSessionTitlePrefixSwitch" x:FieldModifier="public" Grid.Column="1" MinWidth="0" IsEnabled="False" OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="会话标题标记" AutomationProperties.AutomationId="CodexSessionTitlePrefixSwitch" />
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="统一上下文长度" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock Text="为 Codex 设置统一声明上限；模型实际长度更小时，仍声明实际值。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                </StackPanel>
+                <ToggleSwitch x:Name="CodexUnifiedContextSwitch" x:FieldModifier="public" Grid.Column="1" MinWidth="0" OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="统一上下文长度" AutomationProperties.AutomationId="CodexUnifiedContextSwitch" />
+            </Grid>
+            <Grid Margin="16,0,0,0" ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                <StackPanel Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Text="声明上限" />
+                    <TextBlock Text="默认 400k · 保存后自动同步目录，重启 Codex 生效" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                </StackPanel>
+                <ComboBox x:Name="CodexUnifiedContextComboBox" x:FieldModifier="public" Grid.Column="1" MinWidth="112" IsEnabled="False" VerticalAlignment="Center" AutomationProperties.Name="统一上下文声明上限" AutomationProperties.AutomationId="CodexUnifiedContextComboBox" />
+            </Grid>
+            <TextBlock x:Name="CodexUnifiedContextStatusText" x:FieldModifier="public" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+
+        <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+        <StackPanel Spacing="12">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="子代理默认配置" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock Text="指定 Codex 新建子代理时使用的模型和思考强度。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                </StackPanel>
+                <ToggleSwitch x:Name="CodexSubagentManagementSwitch" x:FieldModifier="public" Grid.Column="1" MinWidth="0" OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="网关管理子代理默认值" AutomationProperties.AutomationId="CodexSubagentManagementSwitch" />
+            </Grid>
+            <StackPanel x:Name="CodexSubagentControlsPanel" x:FieldModifier="public" Spacing="12" Visibility="Collapsed">
+                <Grid x:Name="SubagentFields" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="16" RowSpacing="12">
+                    <ComboBox x:Name="CodexSubagentModelComboBox" x:FieldModifier="public" Header="默认模型" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexSubagentModelComboBox" />
+                    <ComboBox x:Name="CodexSubagentReasoningEffortComboBox" x:FieldModifier="public" Grid.Column="1" Header="思考强度" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexSubagentReasoningEffortComboBox" />
+                </Grid>
+                <TextBlock x:Name="CodexSubagentStatusText" x:FieldModifier="public" Text="未接管" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                <StackPanel x:Name="SubagentActions" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="CodexSubagentApplyButton" x:FieldModifier="public" Content="应用配置" AutomationProperties.AutomationId="CodexSubagentApplyButton" />
+                    <Button x:Name="CodexSubagentRestoreButton" x:FieldModifier="public" Content="恢复子代理原配置" AutomationProperties.AutomationId="CodexSubagentRestoreButton" />
+                </StackPanel>
+                <TextBlock Text="仅管理子代理默认值。项目或自定义代理显式指定的模型优先。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
+        </StackPanel>
+
+        <StackPanel Spacing="8">
+            <Expander Header="OpenAI 额度保护" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionExpander">
+                <StackPanel Spacing="12" Margin="0,8,0,0">
+                    <ToggleSwitch x:Name="CodexQuotaProtectionSwitch" x:FieldModifier="public" Header="启用额度保护" MinWidth="0" OnContent="" OffContent="" AutomationProperties.AutomationId="CodexQuotaProtectionSwitch" />
+                    <NumberBox x:Name="CodexQuotaProtectionFiveHourThresholdBox" x:FieldModifier="public" Header="5 小时剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionFiveHourThresholdBox" />
+                    <NumberBox x:Name="CodexQuotaProtectionWeeklyThresholdBox" x:FieldModifier="public" Header="周剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionWeeklyThresholdBox" />
+                    <TextBlock Text="任一窗口剩余额度低于阈值时拦截请求；等于阈值不拦截。设为 0 可关闭该窗口的保护。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                </StackPanel>
+            </Expander>
+            <Expander Header="接入与凭据安全说明" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexIntegrationHelpExpander">
+                <StackPanel Spacing="8" Margin="0,8,0,0">
+                    <TextBlock Text="Local API Key 使用当前 Windows 用户的 DPAPI 加密保存，由辅助脚本按需解密，不写入 Codex 配置或环境变量。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="恢复原配置会移除网关管理区并还原原来的提供方与目录设置；辅助文件和备份会保留。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="保存模型后自动同步上下文、思考档位与图片声明。更换 Local API Key 后，请手动同步目录；目录更新后需重启 Codex。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </StackPanel>
+</UserControl>

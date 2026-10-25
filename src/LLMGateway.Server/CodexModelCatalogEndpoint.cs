@@ -28,17 +28,20 @@ public static class CodexModelCatalogEndpoint
     private static async Task GetModelsAsync(
         HttpContext context,
         GatewayAuthenticator authenticator,
-        GatewayCatalog catalog)
+        GatewayCatalog catalog,
+        GatewayRuntimeConfiguration runtimeConfiguration)
     {
         if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
         {
             return;
         }
 
+        var contextWindowSettings = runtimeConfiguration.CodexContextWindowSettings;
         var models = catalog.GetEnabledModels()
             .Where(static model => model.IsRace || model.DirectMapping is { IsEnabled: true })
             .Select(model => CreateModelInfo(model, catalog))
             .Where(static model => model is not null)
+            .Select(model => model! with { ContextWindowTokens = contextWindowSettings.Resolve(model.ContextWindowTokens) })
             .DistinctBy(static model => model!.PublicModelId, StringComparer.OrdinalIgnoreCase)
             .Select((model, priority) => new
             {

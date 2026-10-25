@@ -40,6 +40,75 @@ public sealed class CodexIntegrationManagerTests : IDisposable
     }
 
     [Fact]
+    public void Apply_with_subagent_selection_writes_both_policies_in_one_config_revision()
+    {
+        var manager = new CodexIntegrationManager(() => _profile);
+        manager.Apply(
+            "dpapi:v1:AQ==",
+            Catalog,
+            8317,
+            new CodexSubagentSelection(CodexSubagentSelectionKind.Model, "Flash", "high"));
+
+        var config = File.ReadAllText(manager.GetStatus().ConfigPath);
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(config));
+        var subagent = CodexSubagentConfigEditor.Inspect(config);
+        Assert.Equal(CodexSubagentConfigStatus.Applied, subagent.Status);
+        Assert.Equal("llmgw_id_flash-id", subagent.ManagedModelSlug);
+        Assert.Equal("high", subagent.ManagedReasoningEffort);
+    }
+
+    [Fact]
+    public void Apply_with_native_subagent_selection_restores_prior_agents_values()
+    {
+        Directory.CreateDirectory(_profile);
+        var path = Path.Combine(_profile, "config.toml");
+        const string original = "model = \"gpt-6-luna\"\n[agents]\ndefault_subagent_model = \"native-model\"\ndefault_subagent_reasoning_effort = \"medium\"\n";
+        File.WriteAllText(path, original);
+        var manager = new CodexIntegrationManager(() => _profile);
+
+        manager.Apply("dpapi:v1:AQ==", Catalog, 8317, new CodexSubagentSelection(CodexSubagentSelectionKind.Model, "Flash", "high"));
+        manager.Refresh("dpapi:v1:AQ==", Catalog, CodexSubagentSelection.Native);
+
+        var config = File.ReadAllText(path);
+        Assert.Contains("default_subagent_model = \"native-model\"", config);
+        Assert.Equal(CodexSubagentConfigStatus.NotApplied, CodexSubagentConfigEditor.Inspect(config).Status);
+        manager.Restore();
+        Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Restore_removes_managed_subagent_settings_but_keeps_unmanaged_agents_values()
+    {
+        Directory.CreateDirectory(_profile);
+        var path = Path.Combine(_profile, "config.toml");
+        const string original = "model = \"gpt-6-luna\"\n[agents]\nmax_concurrency = 4\n";
+        File.WriteAllText(path, original);
+        var manager = new CodexIntegrationManager(() => _profile);
+        manager.Apply("dpapi:v1:AQ==", Catalog, 8317, CodexSubagentSelection.FollowMain);
+
+        manager.Restore();
+
+        var restored = File.ReadAllText(path);
+        Assert.Contains("max_concurrency = 4", restored);
+        Assert.DoesNotContain("LLM Gateway Codex subagent", restored);
+    }
+
+    [Fact]
+    public void Restore_preserves_an_existing_model_context_window_override()
+    {
+        Directory.CreateDirectory(_profile);
+        var path = Path.Combine(_profile, "config.toml");
+        const string original = "model = \"gpt-6-luna\"\nmodel_context_window = 372000\n";
+        File.WriteAllText(path, original);
+        var manager = new CodexIntegrationManager(() => _profile);
+
+        manager.Apply("dpapi:v1:AQ==", Catalog, 8317, CodexSubagentSelection.Native);
+        manager.Restore();
+
+        Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    [Fact]
     public void Refresh_repairs_existing_managed_subagent_on_disk_and_restores_original()
     {
         Directory.CreateDirectory(_profile);

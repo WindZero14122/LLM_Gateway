@@ -96,7 +96,11 @@ catch {
     }
 
     /// <summary>Installs or updates the managed settings after an explicit UI action.</summary>
-    public void Apply(string protectedApiKeyEnvelope, string catalogJson, int gatewayPort)
+    public void Apply(
+        string protectedApiKeyEnvelope,
+        string catalogJson,
+        int gatewayPort,
+        CodexSubagentSelection? subagentSelection = null)
     {
         if (!WindowsDpapiSecretProtector.IsProtectedEnvelope(protectedApiKeyEnvelope))
             throw new ArgumentException("A valid DPAPI-protected Gateway API key is required.", nameof(protectedApiKeyEnvelope));
@@ -114,17 +118,42 @@ catch {
             throw new InvalidOperationException("Codex integration settings were changed or are ambiguous; no changes were applied.");
 
         var updated = CodexUserConfigEditor.Apply(current, paths.CatalogPath, gatewayPort, paths.AuthScriptPath, catalogJson);
+        updated = ApplySubagentSelection(updated, subagentSelection, catalogJson);
         if (configState == CodexUserConfigStatus.NotApplied && File.Exists(paths.ConfigPath))
             CreateOriginalBackup(paths.ConfigPath, paths.BackupPath);
 
-        AtomicWrite(paths.ProtectedKeyPath, protectedApiKeyEnvelope.Trim() + Environment.NewLine, new UTF8Encoding(false));
-        AtomicWrite(paths.AuthScriptPath, AuthScriptContents, new UTF8Encoding(false));
-        AtomicWrite(paths.CatalogPath, FormatCatalog(catalogJson), new UTF8Encoding(false));
-        AtomicWriteConfig(paths.ConfigPath, updated, configEncoding, configExisted, current);
+        var previousEnvelope = File.Exists(paths.ProtectedKeyPath) ? File.ReadAllText(paths.ProtectedKeyPath, Encoding.UTF8) : null;
+        var previousAuthScript = File.Exists(paths.AuthScriptPath) ? File.ReadAllText(paths.AuthScriptPath, Encoding.UTF8) : null;
+        var previousCatalog = File.Exists(paths.CatalogPath) ? File.ReadAllText(paths.CatalogPath, Encoding.UTF8) : null;
+        try
+        {
+            AtomicWrite(paths.ProtectedKeyPath, protectedApiKeyEnvelope.Trim() + Environment.NewLine, new UTF8Encoding(false));
+            AtomicWrite(paths.AuthScriptPath, AuthScriptContents, new UTF8Encoding(false));
+            AtomicWrite(paths.CatalogPath, FormatCatalog(catalogJson), new UTF8Encoding(false));
+            AtomicWriteConfig(paths.ConfigPath, updated, configEncoding, configExisted, current);
+        }
+        catch
+        {
+            try
+            {
+                RestoreOptionalFile(paths.ProtectedKeyPath, previousEnvelope);
+                RestoreOptionalFile(paths.AuthScriptPath, previousAuthScript);
+                RestoreOptionalFile(paths.CatalogPath, previousCatalog);
+            }
+            catch
+            {
+                throw new InvalidOperationException("The Codex integration update and rollback both failed; check integration status before use.");
+            }
+
+            throw;
+        }
     }
 
     /// <summary>Refreshes the generated model catalog without switching Codex providers.</summary>
-    public void Refresh(string protectedApiKeyEnvelope, string catalogJson)
+    public void Refresh(
+        string protectedApiKeyEnvelope,
+        string catalogJson,
+        CodexSubagentSelection? subagentSelection = null)
     {
         if (!WindowsDpapiSecretProtector.IsProtectedEnvelope(protectedApiKeyEnvelope))
             throw new ArgumentException("A valid DPAPI-protected Gateway API key is required.", nameof(protectedApiKeyEnvelope));
@@ -149,6 +178,7 @@ catch {
             CodexUserConfigEditor.ReadManagedGatewayPort(currentConfig),
             paths.AuthScriptPath,
             catalogJson);
+        updatedConfig = ApplySubagentSelection(updatedConfig, subagentSelection, catalogJson);
         var configWritten = false;
         try
         {
@@ -192,7 +222,13 @@ catch {
         if (!File.Exists(paths.ConfigPath))
             throw new InvalidOperationException("The Codex config file is missing; there is nothing safe to restore.");
         var (current, configEncoding) = ReadConfig(paths.ConfigPath);
-        var restored = CodexUserConfigEditor.Restore(current);
+        var subagentInspection = CodexSubagentConfigEditor.Inspect(current);
+        if (subagentInspection.Status == CodexSubagentConfigStatus.Invalid)
+            throw new InvalidOperationException("The managed Codex subagent settings were changed or are ambiguous; no configuration was restored.");
+        var withoutManagedSubagent = subagentInspection.Status == CodexSubagentConfigStatus.Applied
+            ? CodexSubagentConfigEditor.Restore(current)
+            : current;
+        var restored = CodexUserConfigEditor.Restore(withoutManagedSubagent);
         AtomicWriteConfig(paths.ConfigPath, restored, configEncoding, expectedExists: true, expectedText: current);
         // Integration sidecars remain local and DPAPI-protected for explicit re-apply.
         // The original config and its recoverable .bak are never removed.
@@ -373,6 +409,49 @@ catch {
         {
             throw new ArgumentException("The Codex model catalog is not valid JSON.", nameof(catalogJson));
         }
+    }
+
+    private static string ApplySubagentSelection(
+        string configText,
+        CodexSubagentSelection? selection,
+        string catalogJson)
+    {
+        if (selection is null || selection.Kind == CodexSubagentSelectionKind.Preserve)
+            return configText;
+
+        var inspection = CodexSubagentConfigEditor.Inspect(configText);
+        if (inspection.Status == CodexSubagentConfigStatus.Invalid)
+            throw new InvalidOperationException("Codex subagent settings were changed or are ambiguous; no changes were applied.");
+
+        if (selection.Kind == CodexSubagentSelectionKind.Native)
+        {
+            return inspection.Status == CodexSubagentConfigStatus.Applied
+                ? CodexSubagentConfigEditor.Restore(configText)
+                : configText;
+        }
+
+        if (selection.Kind == CodexSubagentSelectionKind.FollowMain)
+            return CodexSubagentConfigEditor.Apply(configText, new CodexSubagentTarget(FollowMainAgent: true));
+
+        if (selection.Kind != CodexSubagentSelectionKind.Model || string.IsNullOrWhiteSpace(selection.ModelSlug))
+            throw new ArgumentException("A Gateway model slug is required for the selected subagent policy.", nameof(selection));
+
+        var slug = CodexModelIdAlias.ResolveCatalogSlug(selection.ModelSlug, catalogJson)
+            ?? throw new InvalidOperationException("The selected subagent model is absent from the synchronized Codex catalog.");
+        return CodexSubagentConfigEditor.Apply(
+            configText,
+            new CodexSubagentTarget(FollowMainAgent: false, ModelSlug: slug, ReasoningEffort: selection.ReasoningEffort));
+    }
+
+    private static void RestoreOptionalFile(string path, string? previousContents)
+    {
+        if (previousContents is null)
+        {
+            if (File.Exists(path)) File.Delete(path);
+            return;
+        }
+
+        AtomicWrite(path, previousContents, new UTF8Encoding(false));
     }
 
     private static string FormatCatalog(string catalogJson)

@@ -46,6 +46,8 @@ if ($PublishDirectory) {
     if ($files.Name -contains 'LLMGateway.Server.exe') { throw 'Publish output contains embedded server apphost.' }
     if ($files.Name -contains 'LLMGateway.App.exe') { throw 'Publish output contains legacy app entrypoint.' }
 
+    & (Join-Path $PSScriptRoot 'Validate-CodexTitleFeature.ps1') -PublishDirectory $PublishDirectory
+
     if (-not [string]::IsNullOrWhiteSpace($Architecture)) {
         $expectedMachine = switch ($Architecture) {
             'x64' { 0x8664 }

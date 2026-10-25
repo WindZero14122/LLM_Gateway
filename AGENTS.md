@@ -1,5 +1,13 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.61.1 实现记录（2026-10-25）
+
+- 以 7454b61 / 0.61.0 为基线，整合原主目录未提交的标题标记、Codex 连接面板和统一上下文长度相关改动；原主目录工作区及索引保持不动。0.61.0 的第一方原生续聊、source-route 隔离、不可移植标记及诊断边界继续保留。
+- `Codex.SessionTitlePrefixEnabled` 默认关闭、仅精确 true 生效，运行时还要求 portable context 开启；UI 仅在连接与支持文件有效时允许编辑。无效状态保留偏好；自动标题只修改 thread_title 请求的 assistant JSON title。普通请求、手动重命名和既有标题不追溯。
+- `MainPage.CodexSessionTitles.cs` 保存真实标题设置逻辑，生产页与隔离 Smoke 链接同一实现；SSE 对 content_part.done 的文本也同步改写。`eng/Validate-CodexTitleFeature.ps1` 从发布目录检查 App 和 Server 必需标记，由 Validate-Project / Build-Installer 自动执行，不加载目标程序集。
+- 验证：1893/1893 Release 全量测试、完整解决方案 Release 构建 0 错误；隔离 WinUI 77 项及 8 张明暗/宽窄截图通过；真实 Codex 0.164.0-alpha.11.1 经隔离 Gateway 与本地模拟上游 4 组请求均完成，两个开关同时开启才返回 G: 标题。安装版 0.61.0 的负向产物门禁明确失败。无真实上游请求、无数据库迁移。
+- 双架构自包含安装器通过所有发布门禁：x64 82,584,273 字节（SHA-256 `269E04AC6E95681DB4A3E0160E648799999382A358C8177EAE895E1EAB150E4F`）；ARM64 77,737,845 字节（SHA-256 `C365C0FFBDFA9FA2088D728364B76B8029125ED336E88E5C83EFA69DD20FD9FE`）。现场 D:\LLM Gateway\LLMGateway 已升级 x64 0.61.1.0、App / Server 哈希与发布产物相同、8317 正常；UIA 和截图确认标题开关存在并读取原有 true，在未连接时禁用。Codex 配置哈希未变。ARM64 未运行，真实已连接桌面新会话标题未验收。
+
 ## v0.61.0 实现记录（2026-10-25）
 
 - 第一方原生请求与可移植快照独立判定：已识别 Shell / Apply Patch / Computer / MCP 等原生工具项保持在实际上游请求内；工具搜索结果中的已加载定义不再从第一方完整 input 中删除。来源 reasoning 校验不放宽。

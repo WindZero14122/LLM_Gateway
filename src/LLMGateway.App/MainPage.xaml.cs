@@ -166,6 +166,7 @@ public MainPage()
         _oauthQuotaHistoryStore = new SqliteCodexOAuthQuotaHistoryStore(_dataDirectories);
         _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
+        InitializeCodexConnectionControls();
         RacePoolViewControl.EditRequested += RacePoolView_EditRequested;
         RacePoolViewControl.AddMembersRequested += RacePoolView_AddMembersRequested;
         RacePoolViewControl.RemoveMemberRequested += RacePoolView_RemoveMemberRequested;
