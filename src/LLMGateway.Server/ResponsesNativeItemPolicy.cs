@@ -10,7 +10,7 @@ internal static class ResponsesNativeItemPolicy
 {
     internal static bool IsNativeTool(string? type)
         => ResponsesReplayItemPolicy.IsToolSearchItem(type) || type is
-            "shell_call" or "shell_call_output" or "apply_patch_call" or "apply_patch_call_output" or
+            "agent_message" or "shell_call" or "shell_call_output" or "apply_patch_call" or "apply_patch_call_output" or
             "computer_call" or "computer_call_output" or "mcp_call" or "mcp_list_tools" or
             "mcp_approval_request" or "mcp_approval_response" or "file_search_call" or
             "code_interpreter_call" or "image_generation_call" or "web_search_call" or
@@ -19,6 +19,7 @@ internal static class ResponsesNativeItemPolicy
     internal static bool RequiresNativeReplay(JsonElement item)
     {
         var type = ReadString(item, "type");
+        if (type == "agent_message") return ResponsesAgentMessagePortability.HasEncryptedContent(item);
         if (ResponsesReplayItemPolicy.IsToolSearchItem(type))
             return type!.Equals("tool_search_output", StringComparison.OrdinalIgnoreCase) &&
                    item.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0;
@@ -30,6 +31,11 @@ internal static class ResponsesNativeItemPolicy
     internal static void Validate(JsonElement item, string parameter)
     {
         var type = ReadString(item, "type");
+        if (type == "agent_message")
+        {
+            _ = ResponsesAgentMessagePortability.TryCreatePortable(item, parameter);
+            return;
+        }
         bool Has(string name, JsonValueKind kind) => item.TryGetProperty(name, out var value) && value.ValueKind == kind;
         bool Text(string name) => !string.IsNullOrWhiteSpace(ReadString(item, name));
         var valid = type switch
@@ -79,6 +85,12 @@ internal static class ResponsesNativeItemPolicy
         type = type!.ToLowerInvariant();
         if (ReadString(item, "id") is { Length: > 0 } id)
             yield return Hash("item:" + type + ":" + id);
+        if (type == "agent_message" && item.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var block in content.EnumerateArray())
+                if (block.ValueKind == JsonValueKind.Object && ReadString(block, "encrypted_content") is { Length: > 0 } encrypted)
+                    yield return Hash("agent:" + ReadString(item, "author") + ":" + ReadString(item, "recipient") + ":" + encrypted);
+        }
         if (ReadString(item, "call_id") is { Length: > 0 } callId)
             yield return Hash("call:" + (ResponsesReplayItemPolicy.IsToolSearchItem(type)
                 ? "tool_search" : type.Replace("_output", "", StringComparison.Ordinal)) + ":" + callId);
@@ -98,6 +110,8 @@ internal static class ResponsesNativeItemPolicy
 
 public sealed record ResponsesReplayBlocker(string ItemType, string Parameter)
 {
-    internal ProtocolAdapterException ToException() => new("native_item_not_portable",
+    internal ProtocolAdapterException ToException() => ItemType == "agent_message"
+        ? ResponsesAgentMessagePortability.OpaqueMessageNotPortable(Parameter)
+        : new("native_item_not_portable",
         $"Responses item '{ItemType}' at {Parameter} requires its source route and cannot be replayed on the selected route. Continue on the source model.", Parameter);
 }

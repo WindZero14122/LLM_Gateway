@@ -74,6 +74,134 @@ public sealed class CommandCodeResponsesEndpointTests
         Assert.StartsWith("lgw1:", compactionItem.GetProperty("encrypted_content").GetString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(45, false, false)]
+    [InlineData(45, false, true)]
+    [InlineData(45, true, false)]
+    [InlineData(45, true, true)]
+    [InlineData(46, false, false)]
+    [InlineData(46, false, true)]
+    [InlineData(46, true, false)]
+    [InlineData(46, true, true)]
+    public async Task Command_code_compaction_converts_agent_messages_at_late_input_indexes(
+        int agentMessageIndex,
+        bool portableContext,
+        bool streaming)
+    {
+        await using var fixture = await TestFixture.CreateAsync(portableContextEnabled: portableContext);
+        using var handler = new CapturingHandler(
+        [
+            """{"id":"resp-agent-summary","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Compacted agent task summary."}]}]}"""
+        ]);
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+
+        var input = Enumerable.Range(0, agentMessageIndex)
+            .Select(index => $$"""{"type":"message","role":"user","content":[{"type":"input_text","text":"history-{{index:D2}}"}]}""")
+            .ToList();
+        input.Add("""{"type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"input_text","text":"Message Type: MESSAGE\nSender: agent:planner\nPayload:\nInspect the repository."}]}""");
+        input.Add("""{"type":"compaction_trigger"}""");
+        using var agentInput = JsonDocument.Parse(input[agentMessageIndex]);
+        Assert.Equal("agent_message", agentInput.RootElement.GetProperty("type").GetString());
+
+        var requestJson = $$$"""
+            {
+              "model":"commandcode-public",
+              "input":[{{{string.Join(",", input)}}}],
+              "tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}],
+              "tool_choice":"auto",
+              "stream":{{{streaming.ToString().ToLowerInvariant()}}},
+              "client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"compaction\"}"}
+            }
+            """;
+
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), requestJson);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        using (var upstream = JsonDocument.Parse(Assert.Single(handler.RequestBodies)))
+        {
+            var upstreamRequest = upstream.RootElement;
+            Assert.False(upstreamRequest.GetProperty("stream").GetBoolean());
+            Assert.False(upstreamRequest.TryGetProperty("tools", out _));
+            Assert.False(upstreamRequest.TryGetProperty("tool_choice", out _));
+            Assert.False(upstreamRequest.TryGetProperty("client_metadata", out _));
+            var sentInput = upstreamRequest.GetProperty("input").EnumerateArray().ToArray();
+            Assert.Equal(agentMessageIndex + 2, sentInput.Length); // History, converted agent message, compaction prompt.
+            for (var index = 0; index < agentMessageIndex; index++)
+            {
+                Assert.Equal($"history-{index:D2}", sentInput[index].GetProperty("content")[0].GetProperty("text").GetString());
+            }
+
+            var converted = sentInput[agentMessageIndex];
+            Assert.Equal("message", converted.GetProperty("type").GetString());
+            Assert.Equal("user", converted.GetProperty("role").GetString());
+            var convertedText = converted.GetProperty("content")[0].GetProperty("text").GetString();
+            Assert.Contains("agent:planner", convertedText, StringComparison.Ordinal);
+            Assert.Contains("agent:executor", convertedText, StringComparison.Ordinal);
+            Assert.Contains("Inspect the repository.", convertedText, StringComparison.Ordinal);
+            Assert.DoesNotContain("agent_message", upstreamRequest.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain("compaction_trigger", upstreamRequest.GetRawText(), StringComparison.Ordinal);
+            Assert.Contains("Compaction", sentInput[^1].GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        JsonElement output;
+        if (streaming)
+        {
+            var completedData = Assert.Single(result.Body.Split("\n\n", StringSplitOptions.RemoveEmptyEntries),
+                static block => block.Contains("event: response.completed", StringComparison.Ordinal));
+            var dataLine = completedData.Split('\n').Single(static line => line.StartsWith("data:", StringComparison.Ordinal));
+            using var completed = JsonDocument.Parse(dataLine["data:".Length..].Trim());
+            output = completed.RootElement.GetProperty("response").GetProperty("output").Clone();
+        }
+        else
+        {
+            using var completed = JsonDocument.Parse(result.Body);
+            Assert.Equal("completed", completed.RootElement.GetProperty("status").GetString());
+            output = completed.RootElement.GetProperty("output").Clone();
+        }
+
+        var compactionItem = Assert.Single(output.EnumerateArray());
+        Assert.Equal("compaction", compactionItem.GetProperty("type").GetString());
+        Assert.StartsWith("lgw1:", compactionItem.GetProperty("encrypted_content").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Command_code_agent_message_before_final_function_output_still_requests_continuation()
+    {
+        await using var fixture = await TestFixture.CreateAsync(
+            commandCodeUpstreamModelId: "deepseek/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler(
+        [
+            """{"id":"resp-agent-tool-result","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Continuing after the tool result."}]}]}"""
+        ]);
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), """
+            {
+              "model":"commandcode-public",
+              "input":[
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"run a tool"}]},
+                {"type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"input_text","text":"Inspect the output."}]},
+                {"type":"function_call_output","call_id":"call-1","output":"command result"}
+              ]
+            }
+            """);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        using (var upstream = JsonDocument.Parse(Assert.Single(handler.RequestBodies)))
+        {
+            var input = upstream.RootElement.GetProperty("input").EnumerateArray().ToArray();
+            Assert.Equal("run a tool", input[0].GetProperty("content")[0].GetProperty("text").GetString());
+            Assert.Equal("message", input[1].GetProperty("type").GetString());
+            Assert.Contains("agent:planner", input[1].GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+            Assert.Contains("agent:executor", input[1].GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+            Assert.Equal("function_call_output", input[^1].GetProperty("type").GetString());
+            Assert.DoesNotContain("agent_message", upstream.RootElement.GetRawText(), StringComparison.Ordinal);
+        }
+
+        using var response = JsonDocument.Parse(result.Body);
+        Assert.False(response.RootElement.GetProperty("end_turn").GetBoolean());
+    }
+
     [Fact]
     public async Task Command_code_compaction_upstream_error_does_not_become_a_successful_compaction()
     {
@@ -412,12 +540,16 @@ public sealed class CommandCodeResponsesEndpointTests
         private IServiceProvider Services => _app.Services;
 
         public static async Task<TestFixture> CreateAsync(
-            string commandCodeUpstreamModelId = "commandcode-upstream")
+            string commandCodeUpstreamModelId = "commandcode-upstream",
+            bool portableContextEnabled = false)
         {
             var root = Path.Combine(Path.GetTempPath(), "llmgateway-commandcode-responses-" + Guid.NewGuid().ToString("N"));
             var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
             var repository = new SqliteGatewayConfigurationRepository(directories);
             await repository.InitializeAsync();
+            await repository.SetAppSettingAsync(
+                GatewayRuntimeConfiguration.PortableContextSettingKey,
+                portableContextEnabled ? "true" : "false");
             var secretProtector = new WindowsDpapiSecretProtector();
             var commandCodeProviderId = "commandcode-provider-" + Guid.NewGuid().ToString("N");
             var otherProviderId = "other-provider-" + Guid.NewGuid().ToString("N");

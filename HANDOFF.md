@@ -2,7 +2,18 @@
 
 更新时间：2026-10-25
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.61.2**（版本源：Directory.Build.props）
+当前源码版本：**v0.61.3**（版本源：Directory.Build.props）
+
+## 当前修复（v0.61.3 整合代理消息重放与 CommandCode 续轮）
+
+- 分支 codex/agent-message-release，以现场 CommandCode 修复的 8a46129 为基线，整合 bef9ae1 的 agent_message 处理与回归；保留两边行为，不用同号旧安装器相互覆盖。
+- 现场 0.61.2.0 的 Server 具有工具后续轮方法，却不包含 ResponsesAgentMessagePortability。这能解释截图的原始 agent_message prepare 409。第三方明文转换、第一方原生保真和加密消息 source-route 隔离均须保留。
+- 新发布门禁要求代理消息与 CommandCode 续轮两项实现同时存在。当前主目录与其他修复工作树不纳入此次提交，现场安装和真实原会话需要单独验收。
+
+- 验证：代理消息与 CommandCode 定向回归 90/90；全量 Release 1951/1951；完整解决方案 Release 构建 0 错误（仅既有 WMC1506 / 测试 CS8602）；0.61.3 / 0.61.3.0 版本门禁通过。新增截图回归覆盖 input[45]/[46] × 兼容开关 × 流式开关共 8 例，另覆盖 agent_message 与末尾工具结果共存时 end_turn=false。
+- 发布门禁正向通过整合程序集，负向分别拒绝现场 CommandCode-only 0.61.2 和 agent-message-only 0.61.2。未调用真实模型上游，未安装 0.61.3，原 Codex 会话仍需部署后验收。
+
+- x64 / ARM64 自包含安装器均已构建，通过版本、运行时、XBF/PRI、PE 架构、标题功能及整合重放门禁，FileVersion 均为 0.61.3.0。LLMGateway-Setup-0.61.3-arm64.exe：77741576 字节，SHA-256 FF9AE5EC8E8910D063B77198E54ED185B4AA8A4068CB3CF633AB1258096C0CC0；LLMGateway-Setup-0.61.3-x64.exe：82604871 字节，SHA-256 6AE1E0A981FB7C87FCD8E06646D4D6DB7560BE6DE310BD565DF3711F9AFE0D43。安装器未运行，现场安装版仍为 0.61.2.0；ARM64 未运行。
 
 ## 当前交付状态（v0.61.2 CommandCode 工具结果后的强制续轮）
 

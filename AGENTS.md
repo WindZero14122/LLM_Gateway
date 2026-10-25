@@ -1,5 +1,17 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.61.3 整合修复（2026-10-25）
+
+- 现场 D:\LLM Gateway\LLMGateway 为 0.61.2.0，Server SHA-256 为 5813BFA46AA7F1AE8AA9D8C9D15AAEFA01CB7747699AFBD17AD1295459A4C4E3；静态检查确认有 CopyResponsesBodyWithContinuationAsync，却没有 ResponsesAgentMessagePortability。两个兄弟分支重用了 0.61.2，后安装的 CommandCode 包缺少代理消息修复。
+- 新工作树 codex/agent-message-release 以 8a46129 为基线，仅移植 bef9ae1 的代理消息实现和测试，保留 CommandCode 请求/响应策略及续轮流。主目录 codex/sidebar-files 与其他工作树保持不动。
+- 第三方 Responses/Chat 转换明文 agent_message，第一方原生保真；密文不进入 portable 历史，仍受认证分区、source route、TTL、容量与 blocker 限制。兼容开关开/关的 prepare/store 均接入。
+- eng/Validate-CodexReplayFeature.ps1 接入 Validate-Project 的发布目录校验，不执行目标程序集；同时检查代理消息支持、密文拒绝和 CommandCode 工具后续轮标记。静态门禁不能替代端点行为测试或真实上游验收。
+
+- 验证：代理消息与 CommandCode 定向回归 90/90；全量 Release 1951/1951；完整解决方案 Release 构建 0 错误（仅既有 WMC1506 / 测试 CS8602）；0.61.3 / 0.61.3.0 版本门禁通过。新增截图回归覆盖 input[45]/[46] × 兼容开关 × 流式开关共 8 例，另覆盖 agent_message 与末尾工具结果共存时 end_turn=false。
+- 发布门禁正向通过整合程序集，负向分别拒绝现场 CommandCode-only 0.61.2 和 agent-message-only 0.61.2。未调用真实模型上游，未安装 0.61.3，原 Codex 会话仍需部署后验收。
+
+- x64 / ARM64 自包含安装器均已构建，通过版本、运行时、XBF/PRI、PE 架构、标题功能及整合重放门禁，FileVersion 均为 0.61.3.0。LLMGateway-Setup-0.61.3-arm64.exe：77741576 字节，SHA-256 FF9AE5EC8E8910D063B77198E54ED185B4AA8A4068CB3CF633AB1258096C0CC0；LLMGateway-Setup-0.61.3-x64.exe：82604871 字节，SHA-256 6AE1E0A981FB7C87FCD8E06646D4D6DB7560BE6DE310BD565DF3711F9AFE0D43。安装器未运行，现场安装版仍为 0.61.2.0；ARM64 未运行。
+
 ## v0.61.2 实现记录（2026-10-25）
 
 - 修复 Codex 经 CommandCode / DeepSeek-V4.1-Flash 完成一次工具调用后，以过程总结正文结束、任务尚未完成却被判作正常完成的问题。先在请求归一化后确认最后一个上游可见 input 项是 function_call_output 或 custom_tool_call_output，再把后续成功 Responses 终结事件改写为 end_turn=false；下一轮不再满足工具结果尾部条件，因此补偿只发生一次。

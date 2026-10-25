@@ -100,6 +100,7 @@ public sealed class ResponsesConversationReplayStore
                 if (matches.Length == 0 || matches.Any(entry => !string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal)))
                 {
                     if (allowNativeOnlyItems && index + 1 < inputItems.Length &&
+                        ReadString(inputItems[index + 1], "type") != "agent_message" &&
                         ResponsesNativeItemPolicy.RequiresNativeReplay(inputItems[index + 1]))
                         throw NativeToolContextUnavailable();
                     // Let the established tool-round recovery path validate tool reasoning.
@@ -109,7 +110,9 @@ public sealed class ResponsesConversationReplayStore
                 }
             }
         }
-        return ResponsesInputPortability.NormalizeRequest(filtered?.ToJsonString() ?? rawJson, preserveNativeCompaction: true);
+        return ResponsesAgentMessagePortability.NormalizeRequest(
+            ResponsesInputPortability.NormalizeRequest(filtered?.ToJsonString() ?? rawJson, preserveNativeCompaction: true),
+            preserveNativeAgentMessages: allowNativeOnlyItems);
     }
 
     private static bool SameNativeReasoning(JsonObject candidate, JsonObject stored)
@@ -169,12 +172,14 @@ public sealed class ResponsesConversationReplayStore
         string routeKey,
         bool statelessUpstream,
         string? conversationPartition = null,
-        bool preserveNativeCompaction = false)
+        bool preserveNativeCompaction = false,
+        bool preserveNativeAgentMessages = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
 
-        var portableJson = ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction);
+        var portableJson = ResponsesInputPortability.NormalizeRequest(
+            ResponsesAgentMessagePortability.NormalizeRequest(rawJson, preserveNativeAgentMessages), preserveNativeCompaction);
         using var document = ParseRequest(portableJson);
         var root = document.RootElement;
         var previousId = ReadString(root, "previous_response_id");
@@ -286,7 +291,9 @@ public sealed class ResponsesConversationReplayStore
 
         if (preserveNativeIfSameRoute && history.Count > 0 && string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
         {
-            var nativeUpstreamJson = ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true);
+            var nativeUpstreamJson = ResponsesAgentMessagePortability.NormalizeRequest(
+                ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true),
+                preserveNativeAgentMessages: allowNativeOnlyItems);
             if (allowNativeOnlyItems) ValidateNativeInput(rawRoot, routeKey, partitionKey);
             return NativeContext(nativeUpstreamJson);
         }
@@ -381,9 +388,11 @@ public sealed class ResponsesConversationReplayStore
         string responsePayload,
         bool streaming,
         string routeKey,
-        string? conversationPartition = null)
+        string? conversationPartition = null,
+        bool allowNativeOnlyItems = false)
     {
-        return TryStoreCompletedCore(requestJson, responsePayload, streaming, routeKey, conversationPartition, captureNativeReasoning: false);
+        return TryStoreCompletedCore(requestJson, responsePayload, streaming, routeKey, conversationPartition,
+            captureNativeReasoning: false, allowNativeOnlyItems: allowNativeOnlyItems);
     }
 
     /// <summary>Stores a portable snapshot and a bounded source-route-only tool reasoning sidecar.</summary>
@@ -618,6 +627,11 @@ public sealed class ResponsesConversationReplayStore
                 var blocker = new ResponsesReplayBlocker(ResponsesNativeItemPolicy.DescribeType(type), $"input[{sourceIndex}].type");
                 if (nativeBlockers is null) throw blocker.ToException();
                 nativeBlockers.Add(blocker);
+                continue;
+            }
+            if (type == "agent_message")
+            {
+                target.Add(ResponsesAgentMessagePortability.TryCreatePortable(item, $"input[{sourceIndex}]")!);
                 continue;
             }
             // Trailing control items are request-scoped markers, not conversation

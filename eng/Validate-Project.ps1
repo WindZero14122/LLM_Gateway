@@ -47,6 +47,7 @@ if ($PublishDirectory) {
     if ($files.Name -contains 'LLMGateway.App.exe') { throw 'Publish output contains legacy app entrypoint.' }
 
     & (Join-Path $PSScriptRoot 'Validate-CodexTitleFeature.ps1') -PublishDirectory $PublishDirectory
+    & (Join-Path $PSScriptRoot 'Validate-CodexReplayFeature.ps1') -PublishDirectory $PublishDirectory
 
     if (-not [string]::IsNullOrWhiteSpace($Architecture)) {
         $expectedMachine = switch ($Architecture) {

@@ -333,14 +333,15 @@ public static class ResponsesEndpoint
                         upstreamProtocol == UpstreamProtocol.AnthropicMessages ||
                         (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
                     conversationPartition,
-                    preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth);
+                    preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth,
+                    preserveNativeAgentMessages: provider.Kind == ProviderKind.CodexOAuth);
             }
         }
         catch (ProtocolAdapterException exception)
         {
             ResponsesReplayDiagnostics.LogRejected(logger, rawJson, exception, requestId,
                 provider.Kind == ProviderKind.CodexOAuth, portableContextEnabled, routeKey);
-            await WriteErrorAsync(context, exception.Code == "invalid_native_input_item" ? StatusCodes.Status400BadRequest : StatusCodes.Status409Conflict,
+            await WriteErrorAsync(context, exception.Code is "invalid_native_input_item" or "invalid_protocol_payload" ? StatusCodes.Status400BadRequest : StatusCodes.Status409Conflict,
                 exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
             return;
         }
@@ -367,7 +368,8 @@ public static class ResponsesEndpoint
                 requestId, code, parameter, routeKey));
         usageCapture.StoreCompletedReplay = (payload, streaming) => portableRequest is not null
             ? StorePortableReplay(payload, streaming)
-            : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition);
+            : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition,
+                allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
         // A compaction response must be stored only after the summarizer reply is
         // rewritten to the Gateway checkpoint, never as ordinary conversation output.
         if (isCompactionTurn) usageCapture.StoreCompletedReplay = null;

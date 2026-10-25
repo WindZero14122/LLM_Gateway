@@ -2,6 +2,17 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.61.3（整合代理消息重放与 CommandCode 续轮）
+
+- 修复现场 0.61.2 缺少另一同号分支的 agent_message 支持，导致远程压缩或普通续聊在 input[45/46] 返回 409 的问题。以 CommandCode 续轮分支为基线整合代理消息处理，同时保留此前的标题、连接页与原生重放修复。
+- 明文代理消息以保留 author、recipient 和全部正文顺序的 user/input_text 发送到第三方 Responses 或 Chat；第一方原生请求保留原 item。加密消息继续仅在来源 route 使用，跨 route 返回 opaque_agent_message_not_portable，不以消息头冒充密文正文。
+- 新增 Server 发布产物检查，要求同时存在代理消息重放和 CommandCode 工具后续轮实现，两个旧 0.61.2 分支的缺项包均应被拒绝。无数据库迁移、配置格式或 UI 变化。
+
+- 验证：代理消息与 CommandCode 定向回归 90/90；全量 Release 1951/1951；完整解决方案 Release 构建 0 错误（仅既有 WMC1506 / 测试 CS8602）；0.61.3 / 0.61.3.0 版本门禁通过。新增截图回归覆盖 input[45]/[46] × 兼容开关 × 流式开关共 8 例，另覆盖 agent_message 与末尾工具结果共存时 end_turn=false。
+- 发布门禁正向通过整合程序集，负向分别拒绝现场 CommandCode-only 0.61.2 和 agent-message-only 0.61.2。未调用真实模型上游，未安装 0.61.3，原 Codex 会话仍需部署后验收。
+
+- x64 / ARM64 自包含安装器均已构建，通过版本、运行时、XBF/PRI、PE 架构、标题功能及整合重放门禁，FileVersion 均为 0.61.3.0。LLMGateway-Setup-0.61.3-arm64.exe：77741576 字节，SHA-256 FF9AE5EC8E8910D063B77198E54ED185B4AA8A4068CB3CF633AB1258096C0CC0；LLMGateway-Setup-0.61.3-x64.exe：82604871 字节，SHA-256 6AE1E0A981FB7C87FCD8E06646D4D6DB7560BE6DE310BD565DF3711F9AFE0D43。安装器未运行，现场安装版仍为 0.61.2.0；ARM64 未运行。
+
 ## 0.61.2（CommandCode 工具结果后的强制续轮）
 
 - 修复 Codex 经 CommandCode 使用 DeepSeek-V4.1-Flash 时，工具结果已返回、模型输出一段过程总结后被 Codex 判作正常完成的问题。仅在请求归一化后最后可见上游项为 function_call_output 或 custom_tool_call_output 时，将成功 Responses 终结事件的 end_turn 改为 false，强制 Codex 再发起一轮；下一轮形状不再匹配，因此限制为单轮补偿。
