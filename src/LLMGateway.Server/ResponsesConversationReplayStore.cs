@@ -56,7 +56,7 @@ public sealed class ResponsesConversationReplayStore
 
     private Func<DateTimeOffset> UtcNow { get; }
 
-    private string? PrepareNativeFullInput(string rawJson, JsonElement root, string routeKey, string partitionKey)
+    private string? PrepareNativeFullInput(string rawJson, JsonElement root, string routeKey, string partitionKey, bool allowNativeOnlyItems)
     {
         if (!root.TryGetProperty("input", out var input) || input.ValueKind == JsonValueKind.String) return rawJson;
         if (input.ValueKind != JsonValueKind.Array) return null;
@@ -70,6 +70,26 @@ public sealed class ResponsesConversationReplayStore
             {
                 var item = inputItems[index];
                 var type = ReadString(item, "type");
+                if (allowNativeOnlyItems && ResponsesNativeItemPolicy.IsNativeTool(type))
+                {
+                    ResponsesNativeItemPolicy.Validate(item, $"input[{index}]");
+                    var identities = ResponsesNativeItemPolicy.IdentityHashes(item).ToArray();
+                    if (_entries.Values.Any(entry => entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal) &&
+                            !string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal) &&
+                            entry.NativeItemIdentities.Intersect(identities, StringComparer.Ordinal).Any()))
+                    {
+                        if (!ResponsesNativeItemPolicy.RequiresNativeReplay(item)) return null;
+                        throw new ProtocolAdapterException("native_item_source_mismatch",
+                            $"The native Responses item '{ResponsesNativeItemPolicy.DescribeType(type)}' at input[{index}] belongs to a different route.", $"input[{index}]");
+                    }
+                    continue;
+                }
+                if (IsToolSearchReplayItem(type))
+                {
+                    filtered ??= JsonNode.Parse(rawJson)!.AsObject();
+                    filtered["input"]!.AsArray().RemoveAt(index);
+                    continue;
+                }
                 if (IsDroppableReplayItem(type)) return null;
                 if (type != "reasoning") continue;
                 var candidate = JsonNode.Parse(item.GetRawText())!.AsObject();
@@ -79,6 +99,10 @@ public sealed class ResponsesConversationReplayStore
                     .ToArray();
                 if (matches.Length == 0 || matches.Any(entry => !string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal)))
                 {
+                    if (allowNativeOnlyItems && index + 1 < inputItems.Length &&
+                        ReadString(inputItems[index + 1], "type") != "agent_message" &&
+                        ResponsesNativeItemPolicy.RequiresNativeReplay(inputItems[index + 1]))
+                        throw NativeToolContextUnavailable();
                     // Let the established tool-round recovery path validate tool reasoning.
                     if (index + 1 < inputItems.Length && IsToolCallType(ReadString(inputItems[index + 1], "type"))) return null;
                     filtered ??= JsonNode.Parse(rawJson)!.AsObject();
@@ -86,7 +110,9 @@ public sealed class ResponsesConversationReplayStore
                 }
             }
         }
-        return ResponsesInputPortability.NormalizeRequest(filtered?.ToJsonString() ?? rawJson, preserveNativeCompaction: true);
+        return ResponsesAgentMessagePortability.NormalizeRequest(
+            ResponsesInputPortability.NormalizeRequest(filtered?.ToJsonString() ?? rawJson, preserveNativeCompaction: true),
+            preserveNativeAgentMessages: allowNativeOnlyItems);
     }
 
     private static bool SameNativeReasoning(JsonObject candidate, JsonObject stored)
@@ -146,12 +172,14 @@ public sealed class ResponsesConversationReplayStore
         string routeKey,
         bool statelessUpstream,
         string? conversationPartition = null,
-        bool preserveNativeCompaction = false)
+        bool preserveNativeCompaction = false,
+        bool preserveNativeAgentMessages = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
 
-        var portableJson = ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction);
+        var portableJson = ResponsesInputPortability.NormalizeRequest(
+            ResponsesAgentMessagePortability.NormalizeRequest(rawJson, preserveNativeAgentMessages), preserveNativeCompaction);
         using var document = ParseRequest(portableJson);
         var root = document.RootElement;
         var previousId = ReadString(root, "previous_response_id");
@@ -170,6 +198,7 @@ public sealed class ResponsesConversationReplayStore
         AppendCurrentInstructions(root, expandedInput);
         foreach (var entry in history)
         {
+            if (entry.PortabilityBlocker is { } blocker) throw blocker.ToException();
             foreach (var item in entry.SemanticItems)
             {
                 expandedInput.Add(item?.DeepClone() ?? throw PreviousResponseUnavailable());
@@ -201,7 +230,8 @@ public sealed class ResponsesConversationReplayStore
         string routeKey,
         string? conversationPartition,
         bool includeNativeToolReasoning,
-        bool preserveNativeIfSameRoute)
+        bool preserveNativeIfSameRoute,
+        bool allowNativeOnlyItems = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
@@ -218,16 +248,29 @@ public sealed class ResponsesConversationReplayStore
         var history = ReadString(root, "previous_response_id") is { Length: > 0 } previousId
             ? ReadHistory(previousId, partitionKey)
             : [];
+        var nativeRouteEligible = preserveNativeIfSameRoute &&
+            (history.Count == 0 || string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal));
+        var blockers = allowNativeOnlyItems && nativeRouteEligible ? new List<ResponsesReplayBlocker>() : null;
         var expandedInput = new JsonArray();
         foreach (var entry in history)
         {
+            if (entry.PortabilityBlocker is { } blocker)
+            {
+                if (blockers is null) throw blocker.ToException();
+                blockers.Add(blocker);
+            }
             foreach (var item in entry.SemanticItems)
             {
                 expandedInput.Add(item?.DeepClone() ?? throw PreviousResponseUnavailable());
             }
         }
 
-        AppendConversationInput(root, expandedInput);
+        var sourceInputIndices = rawRoot.TryGetProperty("input", out var rawInput) && rawInput.ValueKind == JsonValueKind.Array
+            ? rawInput.EnumerateArray().Select((item, index) => (item, index))
+                .Where(value => !string.Equals(ReadString(value.item, "type"), "reasoning", StringComparison.OrdinalIgnoreCase))
+                .Select(value => value.index).ToArray()
+            : null;
+        AppendConversationInput(root, expandedInput, blockers, sourceInputIndices);
         _ = ResponsesInputPortability.NormalizeInput(
             expandedInput,
             preserveNativeCompaction: false,
@@ -238,14 +281,28 @@ public sealed class ResponsesConversationReplayStore
         portableRequest["input"] = expandedInput;
         var portableJson = portableRequest.ToJsonString();
 
+        PreparedResponsesContext NativeContext(string upstreamJson) => new(portableJson, upstreamJson)
+        {
+            PortabilityBlocker = blockers?.FirstOrDefault(),
+            AllowNativeOnlyItems = allowNativeOnlyItems,
+            NativeItemIdentities = history.SelectMany(entry => entry.NativeItemIdentities)
+                .Concat(ExtractNativeItemIdentities(rawRoot, "input")).Distinct(StringComparer.Ordinal).ToArray()
+        };
+
         if (preserveNativeIfSameRoute && history.Count > 0 && string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
         {
-            var nativeUpstreamJson = ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true);
-            return new PreparedResponsesContext(portableJson, nativeUpstreamJson);
+            var nativeUpstreamJson = ResponsesAgentMessagePortability.NormalizeRequest(
+                ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true),
+                preserveNativeAgentMessages: allowNativeOnlyItems);
+            if (allowNativeOnlyItems) ValidateNativeInput(rawRoot, routeKey, partitionKey);
+            return NativeContext(nativeUpstreamJson);
         }
         if (preserveNativeIfSameRoute && history.Count == 0 &&
-            PrepareNativeFullInput(rawJson, rawRoot, routeKey, partitionKey) is { } nativeFullInput)
-            return new PreparedResponsesContext(portableJson, nativeFullInput);
+            PrepareNativeFullInput(rawJson, rawRoot, routeKey, partitionKey, allowNativeOnlyItems) is { } nativeFullInput)
+            return NativeContext(nativeFullInput);
+
+        // A partial semantic transcript must never masquerade as a complete portable request.
+        if (blockers?.FirstOrDefault() is { } nativeBlocker) throw nativeBlocker.ToException();
 
         // Instructions are request-scoped. Keep them out of the portable snapshot
         // and add them back only to this request's upstream copy.
@@ -257,7 +314,7 @@ public sealed class ResponsesConversationReplayStore
         var pendingToolCalls = ReadToolCallOutputIds(upstreamInput);
         if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
         {
-            return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString());
+            return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString()) { AllowNativeOnlyItems = allowNativeOnlyItems };
         }
 
         var rawReasoningAnchors = ReadReasoningAnchors(rawRoot);
@@ -318,7 +375,7 @@ public sealed class ResponsesConversationReplayStore
             upstreamInput.Insert(callIndex, attachment.Item.DeepClone());
         }
 
-        return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString());
+        return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString()) { AllowNativeOnlyItems = allowNativeOnlyItems };
     }
 
     /// <summary>
@@ -331,9 +388,11 @@ public sealed class ResponsesConversationReplayStore
         string responsePayload,
         bool streaming,
         string routeKey,
-        string? conversationPartition = null)
+        string? conversationPartition = null,
+        bool allowNativeOnlyItems = false)
     {
-        return TryStoreCompletedCore(requestJson, responsePayload, streaming, routeKey, conversationPartition, captureNativeReasoning: false);
+        return TryStoreCompletedCore(requestJson, responsePayload, streaming, routeKey, conversationPartition,
+            captureNativeReasoning: false, allowNativeOnlyItems: allowNativeOnlyItems);
     }
 
     /// <summary>Stores a portable snapshot and a bounded source-route-only tool reasoning sidecar.</summary>
@@ -354,13 +413,30 @@ public sealed class ResponsesConversationReplayStore
             captureNativeToolReasoning);
     }
 
+    /// <summary>Preserves an explicit portability barrier alongside a native response's bounded snapshot.</summary>
+    public bool TryStorePortableCompleted(
+        PreparedResponsesContext preparedContext,
+        string responsePayload,
+        bool streaming,
+        string routeKey,
+        string? conversationPartition = null,
+        bool captureNativeToolReasoning = false,
+        Action<string, string?>? onRejected = null)
+        => TryStoreCompletedCore(preparedContext.PortableRequestJson, responsePayload, streaming, routeKey,
+            conversationPartition, captureNativeToolReasoning, preparedContext.AllowNativeOnlyItems,
+            preparedContext.PortabilityBlocker, preparedContext.NativeItemIdentities, onRejected);
+
     private bool TryStoreCompletedCore(
         string requestJson,
         string responsePayload,
         bool streaming,
         string routeKey,
         string? conversationPartition,
-        bool captureNativeReasoning)
+        bool captureNativeReasoning,
+        bool allowNativeOnlyItems = false,
+        ResponsesReplayBlocker? inheritedBlocker = null,
+        IReadOnlyList<string>? nativeInputIdentities = null,
+        Action<string, string?>? onRejected = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(responsePayload);
@@ -373,6 +449,7 @@ public sealed class ResponsesConversationReplayStore
             var response = ParseCompletedResponse(responsePayload, streaming);
             if (response is null || ReadString(response.Value, "id") is not { Length: > 0 } responseId)
             {
+                onRejected?.Invoke("response_not_completed", "output");
                 return false;
             }
 
@@ -381,23 +458,33 @@ public sealed class ResponsesConversationReplayStore
                 ? ExtractNativeReasoningAttachments(response.Value)
                 : Array.Empty<NativeReasoningAttachment>();
             var isCompactionReset = IsCompactionResetResponse(response.Value);
+            var blockers = allowNativeOnlyItems ? new List<ResponsesReplayBlocker>() : null;
+            if (!isCompactionReset && inheritedBlocker is not null) blockers?.Add(inheritedBlocker);
             if (isCompactionReset)
             {
-                AppendResponseSemanticOutput(response.Value, semanticItems);
+                AppendResponseSemanticOutput(response.Value, semanticItems, blockers);
             }
             else
             {
-                AppendConversationInput(requestRoot, semanticItems);
-                AppendResponseSemanticOutput(response.Value, semanticItems);
+                AppendConversationInput(requestRoot, semanticItems, blockers);
+                AppendResponseSemanticOutput(response.Value, semanticItems, blockers);
             }
+            var portabilityBlocker = blockers?.FirstOrDefault();
+            var nativeItemIdentities = allowNativeOnlyItems && !isCompactionReset
+                ? (nativeInputIdentities ?? ExtractNativeItemIdentities(requestRoot, "input"))
+                    .Concat(ExtractNativeItemIdentities(response.Value, "output")).Distinct(StringComparer.Ordinal).ToArray()
+                : [];
             var serialized = JsonSerializer.Serialize(new
             {
                 SemanticItems = semanticItems,
-                NativeReasoning = nativeReasoning
+                NativeReasoning = nativeReasoning,
+                PortabilityBlocker = portabilityBlocker,
+                NativeItemIdentities = nativeItemIdentities
             });
             var entryBytes = Encoding.UTF8.GetByteCount(serialized);
             if (entryBytes <= 0 || entryBytes > _maxEntryBytes)
             {
+                onRejected?.Invoke("replay_limits_exceeded", "output");
                 return false;
             }
 
@@ -410,6 +497,7 @@ public sealed class ResponsesConversationReplayStore
                 PruneExpired(UtcNow());
                 if (parentKey is not null && !_entries.ContainsKey(parentKey))
                 {
+                    onRejected?.Invoke("previous_response_unavailable", "previous_response_id");
                     return false;
                 }
 
@@ -419,7 +507,8 @@ public sealed class ResponsesConversationReplayStore
                     CompactInsertionOrder();
                 }
 
-                var entry = new Entry(responseKey, parentKey, routeKey, semanticItems, nativeReasoning, entryBytes, UtcNow());
+                var entry = new Entry(responseKey, parentKey, routeKey, semanticItems, nativeReasoning,
+                    portabilityBlocker, nativeItemIdentities, entryBytes, UtcNow());
                 _entries[responseKey] = entry;
                 _insertionOrder.Enqueue(responseKey);
                 _currentBytes += entryBytes;
@@ -429,6 +518,8 @@ public sealed class ResponsesConversationReplayStore
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or ProtocolAdapterException or FormatException)
         {
+            onRejected?.Invoke(exception is ProtocolAdapterException protocol ? protocol.Code : "invalid_response_snapshot",
+                exception is ProtocolAdapterException detailed ? detailed.Parameter : "output");
             return false;
         }
     }
@@ -497,7 +588,8 @@ public sealed class ResponsesConversationReplayStore
         }
     }
 
-    private static void AppendConversationInput(JsonElement root, JsonArray target)
+    private static void AppendConversationInput(JsonElement root, JsonArray target,
+        List<ResponsesReplayBlocker>? nativeBlockers = null, IReadOnlyList<int>? sourceInputIndices = null)
     {
         if (!root.TryGetProperty("input", out var input))
         {
@@ -520,9 +612,28 @@ public sealed class ResponsesConversationReplayStore
             throw new ProtocolAdapterException("unsupported_conversation_replay", "Responses input cannot be safely replayed.", "input");
         }
 
+        var inputIndex = -1;
         foreach (var item in input.EnumerateArray())
         {
+            inputIndex++;
+            var sourceIndex = sourceInputIndices?[inputIndex] ?? inputIndex;
+            if (item.ValueKind != JsonValueKind.Object)
+                throw UnsupportedInputItem(null, sourceIndex);
             var type = ReadString(item, "type") ?? (item.TryGetProperty("role", out _) ? "message" : null);
+            if (ResponsesNativeItemPolicy.IsNativeTool(type))
+                ResponsesNativeItemPolicy.Validate(item, $"input[{sourceIndex}]");
+            if (ResponsesNativeItemPolicy.RequiresNativeReplay(item))
+            {
+                var blocker = new ResponsesReplayBlocker(ResponsesNativeItemPolicy.DescribeType(type), $"input[{sourceIndex}].type");
+                if (nativeBlockers is null) throw blocker.ToException();
+                nativeBlockers.Add(blocker);
+                continue;
+            }
+            if (type == "agent_message")
+            {
+                target.Add(ResponsesAgentMessagePortability.TryCreatePortable(item, $"input[{sourceIndex}]")!);
+                continue;
+            }
             // Trailing control items are request-scoped markers, not conversation
             // content: a compaction trigger asks the backend to summarize, and
             // additional_tools only widens this request's tool set. Neither
@@ -552,7 +663,7 @@ public sealed class ResponsesConversationReplayStore
 
             if (type is not ("message" or "function_call" or "function_call_output" or "custom_tool_call" or "custom_tool_call_output"))
             {
-                throw new ProtocolAdapterException("unsupported_conversation_replay", "A Responses input item cannot be safely replayed across upstreams.", "input");
+                throw UnsupportedInputItem(type, sourceIndex);
             }
 
             target.Add(JsonNode.Parse(item.GetRawText()));
@@ -613,16 +724,27 @@ public sealed class ResponsesConversationReplayStore
         }
     }
 
-    private static void AppendResponseSemanticOutput(JsonElement response, JsonArray target)
+    private static void AppendResponseSemanticOutput(JsonElement response, JsonArray target, List<ResponsesReplayBlocker>? nativeBlockers = null)
     {
         if (!response.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.Array)
         {
             throw new ProtocolAdapterException("unsupported_conversation_replay", "The completed Responses payload has no replayable output array.", "output");
         }
 
+        var outputIndex = -1;
         foreach (var item in output.EnumerateArray())
         {
+            outputIndex++;
             var type = ReadString(item, "type");
+            if (ResponsesNativeItemPolicy.IsNativeTool(type))
+                ResponsesNativeItemPolicy.Validate(item, $"output[{outputIndex}]");
+            if (ResponsesNativeItemPolicy.RequiresNativeReplay(item))
+            {
+                var blocker = new ResponsesReplayBlocker(ResponsesNativeItemPolicy.DescribeType(type), $"output[{outputIndex}].type");
+                if (nativeBlockers is null) throw blocker.ToException();
+                nativeBlockers.Add(blocker);
+                continue;
+            }
             if (CodexCompactionText.IsCompactionItemType(type))
             {
                 // Gateway envelopes become text on the next route preparation;
@@ -688,7 +810,9 @@ public sealed class ResponsesConversationReplayStore
                 continue;
             }
 
-            throw new ProtocolAdapterException("unsupported_conversation_replay", "A Responses output item cannot be safely replayed across upstreams.", "output");
+            throw new ProtocolAdapterException("unsupported_conversation_replay",
+                $"Responses output item '{ResponsesNativeItemPolicy.DescribeType(type)}' at output[{outputIndex}] cannot be safely replayed on the selected route.",
+                $"output[{outputIndex}].type");
         }
     }
 
@@ -878,11 +1002,15 @@ public sealed class ResponsesConversationReplayStore
     }
 
     private static bool IsDroppableReplayItem(string? type) =>
+        IsToolSearchReplayItem(type) ||
         type is not null &&
         (type.Equals("item_reference", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("local_shell_call", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("local_shell_call_output", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsToolSearchReplayItem(string? type) =>
+        ResponsesReplayItemPolicy.IsToolSearchItem(type);
 
     private static bool IsToolCallFor(JsonNode? item, string callId)
     {
@@ -1100,6 +1228,40 @@ public sealed class ResponsesConversationReplayStore
     private static ProtocolAdapterException NativeToolContextUnavailable()
         => new("native_tool_context_unavailable", "The original first-party reasoning state for this tool call is unavailable on the selected route. Retry from its source model or start a new conversation.", "input");
 
+    private static ProtocolAdapterException UnsupportedInputItem(string? type, int index)
+        => new("unsupported_conversation_replay",
+            $"Responses input item '{ResponsesNativeItemPolicy.DescribeType(type)}' at input[{index}] cannot be safely replayed on the selected route.",
+            $"input[{index}].type");
+
+    private void ValidateNativeInput(JsonElement root, string routeKey, string partitionKey)
+    {
+        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array) return;
+        var index = 0;
+        foreach (var item in input.EnumerateArray())
+        {
+            if (ResponsesNativeItemPolicy.IsNativeTool(ReadString(item, "type")))
+            {
+                ResponsesNativeItemPolicy.Validate(item, $"input[{index}]");
+                var identities = ResponsesNativeItemPolicy.IdentityHashes(item).ToArray();
+                lock (_gate)
+                {
+                    PruneExpired(UtcNow());
+                    if (_entries.Values.Any(entry => entry.CacheKey.StartsWith(partitionKey + ":", StringComparison.Ordinal) &&
+                            !string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal) &&
+                            entry.NativeItemIdentities.Intersect(identities, StringComparer.Ordinal).Any()))
+                        throw new ProtocolAdapterException("native_item_source_mismatch",
+                            $"The native Responses item '{ResponsesNativeItemPolicy.DescribeType(ReadString(item, "type"))}' at input[{index}] belongs to a different route.", $"input[{index}]");
+                }
+            }
+            index++;
+        }
+    }
+
+    private static IReadOnlyList<string> ExtractNativeItemIdentities(JsonElement root, string property)
+        => root.TryGetProperty(property, out var items) && items.ValueKind == JsonValueKind.Array
+            ? items.EnumerateArray().SelectMany(ResponsesNativeItemPolicy.IdentityHashes).Distinct(StringComparer.Ordinal).ToArray()
+            : [];
+
     private static string CreatePartitionKey(string? partition)
     {
         var bytes = Encoding.UTF8.GetBytes(partition ?? "default");
@@ -1127,13 +1289,21 @@ public sealed class ResponsesConversationReplayStore
         string RouteKey,
         JsonArray SemanticItems,
         IReadOnlyList<NativeReasoningAttachment> NativeReasoning,
+        ResponsesReplayBlocker? PortabilityBlocker,
+        IReadOnlyList<string> NativeItemIdentities,
         int Bytes,
         DateTimeOffset CreatedAt);
 
     private sealed record NativeReasoningAttachment(IReadOnlyList<string> CallIds, JsonObject Item);
 }
 
-public sealed record PreparedResponsesContext(string PortableRequestJson, string UpstreamRequestJson);
+public sealed record PreparedResponsesContext(string PortableRequestJson, string UpstreamRequestJson)
+{
+    public ResponsesReplayBlocker? PortabilityBlocker { get; internal init; }
+    public bool IsPortable => PortabilityBlocker is null;
+    internal bool AllowNativeOnlyItems { get; init; }
+    internal IReadOnlyList<string> NativeItemIdentities { get; init; } = [];
+}
 
 
 

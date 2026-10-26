@@ -325,7 +325,8 @@ public static class ResponsesEndpoint
                     rawJson,
                     routeKey,
                     conversationPartition,
-                    includeNativeToolReasoning: preserveNativeState, preserveNativeIfSameRoute: preserveNativeState);
+                    includeNativeToolReasoning: preserveNativeState, preserveNativeIfSameRoute: preserveNativeState,
+                    allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
                 preparedJson = portableRequest.UpstreamRequestJson;
             }
             else
@@ -338,12 +339,17 @@ public static class ResponsesEndpoint
                         upstreamProtocol == UpstreamProtocol.AnthropicMessages ||
                         (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
                     conversationPartition,
-                    preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth);
+                    preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth,
+                    preserveNativeAgentMessages: provider.Kind == ProviderKind.CodexOAuth);
             }
         }
         catch (ProtocolAdapterException exception)
         {
-            await WriteErrorAsync(context, StatusCodes.Status409Conflict,
+            ResponsesReplayDiagnostics.LogRejected(logger, rawJson, exception, requestId,
+                provider.Kind == ProviderKind.CodexOAuth, portableContextEnabled, routeKey);
+            Diagnostics.DiagnosticSession.Current?.CaptureReplayRejected(rawJson, exception);
+            await WriteErrorAsync(context, exception.Code is "invalid_native_input_item" or "invalid_protocol_payload"
+                ? StatusCodes.Status400BadRequest : StatusCodes.Status409Conflict,
                 exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
             return;
         }
@@ -364,10 +370,20 @@ public static class ResponsesEndpoint
         }
 
         var upstreamJson = ReplaceModelId(preparedJson, upstreamModelId);
+        void SnapshotRejected(string code, string? parameter)
+        {
+            logger.LogWarning("Responses snapshot omitted request={RequestId} stage=store code={Code} parameter={Parameter} route={Route}",
+                requestId, code, parameter, routeKey);
+            Diagnostics.DiagnosticSession.Current?.Set("replay.snapshot_rejected_code", code);
+            Diagnostics.DiagnosticSession.Current?.Set("replay.snapshot_rejected_parameter", parameter);
+        }
+        bool StorePortableReplay(string payload, bool streaming) => replayStore.TryStorePortableCompleted(
+            portableRequest!, payload, streaming, routeKey, conversationPartition,
+            captureNativeToolReasoning: preserveNativeState, onRejected: SnapshotRejected);
         usageCapture.StoreCompletedReplay = (payload, streaming) => portableRequest is not null
-            ? replayStore.TryStorePortableCompleted(portableRequest.PortableRequestJson, payload, streaming,
-                routeKey, conversationPartition, captureNativeToolReasoning: preserveNativeState)
-            : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition);
+            ? StorePortableReplay(payload, streaming)
+            : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition,
+                allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
         // A compaction response must be stored only after the summarizer reply is
         // rewritten to the Gateway checkpoint, never as ordinary conversation output.
         if (isCompactionTurn) usageCapture.StoreCompletedReplay = null;
@@ -581,17 +597,12 @@ public static class ResponsesEndpoint
             {
                 if (portableRequest is not null)
                 {
-                    _ = replayStore.TryStorePortableCompleted(
-                        portableRequest.PortableRequestJson,
-                        responsePayload,
-                        requestWasStreaming,
-                        routeKey,
-                        conversationPartition,
-                        captureNativeToolReasoning: preserveNativeState);
+                    _ = StorePortableReplay(responsePayload, requestWasStreaming);
                 }
                 else
                 {
-                    _ = replayStore.TryStoreCompleted(rawJson, responsePayload, requestWasStreaming, routeKey, conversationPartition);
+                    _ = replayStore.TryStoreCompleted(rawJson, responsePayload, requestWasStreaming, routeKey, conversationPartition,
+                        allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
                 }
             }
         }

@@ -128,6 +128,41 @@ public sealed class DiagnosticEndpointTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("unknown", 409, "unsupported_conversation_replay")]
+    [InlineData("encrypted", 409, "opaque_agent_message_not_portable")]
+    [InlineData("malformed", 400, "invalid_protocol_payload")]
+    public async Task Replay_rejections_keep_original_index_and_trace_without_contacting_upstream(string itemKind, int status, string errorCode)
+    {
+        await _repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        await Enabled();
+        _upstreamEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var item = itemKind switch
+        {
+            "encrypted" => """{"type":"agent_message","author":"PRIVATE_AUTHOR","recipient":"PRIVATE_RECIPIENT","content":[{"type":"input_text","text":"PRIVATE_HEADER"},{"type":"encrypted_content","encrypted_content":"PRIVATE_CIPHER"}]}""",
+            "malformed" => """{"type":"agent_message","author":"PRIVATE_AUTHOR","recipient":"PRIVATE_RECIPIENT","content":[]}""",
+            _ => """{"type":"PRIVATE_UNKNOWN_TYPE","text":"PRIVATE_BODY"}"""
+        };
+        using var response = await Send($$"""{"model":"diag-public","input":[{"type":"reasoning","encrypted_content":"PRIVATE_REASONING"},{{item}}]}""");
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Equal((HttpStatusCode)status, response.StatusCode);
+        var traceId = Assert.Single(response.Headers.GetValues(DiagnosticMiddleware.HeaderName));
+        using var error = JsonDocument.Parse(body);
+        Assert.Equal(errorCode, error.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.StartsWith("input[1]", error.RootElement.GetProperty("error").GetProperty("param").GetString());
+        Assert.Contains(traceId, body);
+        Assert.DoesNotContain("PRIVATE_", body);
+        Assert.False(_upstreamEntered.Task.IsCompleted);
+        var record = await _store.FindAsync(traceId);
+        Assert.NotNull(record);
+        Assert.Equal(status, record.StatusCode);
+        Assert.Equal(errorCode, record.ErrorCode);
+        Assert.Equal("replay_prepare", record.FailureStage);
+        Assert.Equal("input[1].type", record.Configuration["replay.reject.parameter"]);
+        Assert.Equal("False", record.Configuration["replay.reject.upstream_sent"]);
+        Assert.DoesNotContain("PRIVATE_", JsonSerializer.Serialize(record));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_successful_http_status_with_a_stream_error_still_records_failure(bool compressed)

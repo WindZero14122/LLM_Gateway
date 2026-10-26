@@ -780,6 +780,89 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
+    public void Portable_context_drops_tool_search_history_for_first_party_and_cross_route_requests()
+    {
+        var store = CreateStore();
+        const string request = """
+            {
+              "model": "gpt-6.1-sol",
+              "input": [
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"Find MCP tools."}]},
+                {"type":"tool_search_call","call_id":"search-1","arguments":{"query":"mcp"}},
+                {"type":"tool_search_output","call_id":"search-1","tools":[]},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"Continue."}]}
+              ]
+            }
+            """;
+
+        var firstParty = store.PreparePortableRequest(
+            request,
+            "codex-oauth/gpt-6.1-sol",
+            "Bearer local-key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true);
+        var crossRoute = store.PreparePortableRequest(
+            request,
+            "vendor/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: false,
+            preserveNativeIfSameRoute: true);
+
+        foreach (var prepared in new[] { firstParty, crossRoute })
+        {
+            using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+            var input = upstream.RootElement.GetProperty("input");
+            Assert.Equal(2, input.GetArrayLength());
+            Assert.DoesNotContain("tool_search_call", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("tool_search_output", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.Contains("Find MCP tools.", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.Contains("Continue.", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Native_full_input_drops_only_tool_search_state_and_keeps_verified_reasoning()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"find it"}""",
+            """{"id":"resp_tool_search","object":"response","status":"completed","output":[{"type":"reasoning","id":"r1","encrypted_content":"verified-state"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}""",
+            streaming: false,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        const string request = """
+            {
+              "model": "gpt-6.1-sol",
+              "input": [
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"Find MCP tools."}]},
+                {"type":"reasoning","id":"r1","encrypted_content":"verified-state"},
+                {"type":"tool_search_call","call_id":"search-1","arguments":{"query":"mcp"}},
+                {"type":"tool_search_output","call_id":"search-1","tools":[]},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+              ]
+            }
+            """;
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal(3, input.GetArrayLength());
+        Assert.Contains(input.EnumerateArray(), item =>
+            item.GetProperty("type").GetString() == "reasoning" &&
+            item.GetProperty("encrypted_content").GetString() == "verified-state");
+        Assert.DoesNotContain("tool_search_call", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("tool_search_output", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Portable_context_stores_hosted_search_turn_and_replays_visible_message()
     {
         var store = CreateStore();

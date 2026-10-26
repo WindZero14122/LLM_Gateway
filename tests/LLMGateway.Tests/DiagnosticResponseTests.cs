@@ -107,6 +107,68 @@ public sealed class DiagnosticResponseTests
     }
 
     [Fact]
+    public async Task Replay_rejection_captures_safe_type_and_agent_content_counts_without_values()
+    {
+        var (_, store, session, _) = Fixture("/v1/responses", 409, "application/json");
+        const string request = """{"input":[{"type":"message","content":"PRIVATE_USER_TEXT"},{"type":"agent_message","author":"PRIVATE_AUTHOR","recipient":"PRIVATE_RECIPIENT","content":[{"type":"input_text","text":"PRIVATE_AGENT_TEXT"},{"type":"encrypted_content","encrypted_content":"PRIVATE_CIPHERTEXT"}]},{"type":"vendor_unknown_PRIVATE_TYPE","payload":"PRIVATE_UNKNOWN_PAYLOAD"}]}""";
+        session.CaptureRequest(request, "downstream");
+        session.CaptureReplayRejected(request, new LLMGateway.Providers.Protocols.ProtocolAdapterException(
+            "unsupported_conversation_replay", "PRIVATE_EXCEPTION_TEXT", "input[1].type"));
+        await session.SaveAsync();
+
+        var record = Assert.Single(store.Records);
+        Assert.Equal("replay_prepare", record.FailureStage);
+        Assert.Equal("input[1].type", record.Configuration["replay.reject.parameter"]);
+        Assert.Equal("agent_message", record.Configuration["replay.reject.input_type"]);
+        Assert.Equal("False", record.Configuration["replay.reject.upstream_sent"]);
+        Assert.Equal("1", record.Configuration["replay.agent_message.input_text_blocks"]);
+        Assert.Equal("1", record.Configuration["replay.agent_message.encrypted_content_blocks"]);
+        Assert.Equal("1", record.Configuration["downstream.agent_message.count"]);
+        Assert.Equal("1", record.Configuration["downstream.agent_message.encrypted_content_blocks"]);
+        Assert.Contains("other:1", record.Configuration["downstream.input.types"]);
+        var serialized = JsonSerializer.Serialize(record);
+        Assert.DoesNotContain("PRIVATE_", serialized);
+    }
+
+    [Fact]
+    public async Task Replay_rejection_does_not_echo_untrusted_parameter_or_item_type()
+    {
+        var (_, store, session, _) = Fixture("/v1/responses", 409, "application/json");
+        const string request = """{"input":[{"type":"message"},{"type":"attacker-secret-type"}]}""";
+        session.CaptureRequest(request, "downstream");
+        session.CaptureReplayRejected(request, new LLMGateway.Providers.Protocols.ProtocolAdapterException(
+            "bad code from caller", "private message", "input[1].type[secret]"));
+        await session.SaveAsync();
+
+        var record = Assert.Single(store.Records);
+        Assert.Equal("unknown", record.Configuration["replay.reject.parameter"]);
+        Assert.Equal("not_available", record.Configuration["replay.reject.input_type"]);
+        var serialized = JsonSerializer.Serialize(record);
+        Assert.DoesNotContain("attacker-secret-type", serialized);
+        Assert.DoesNotContain("private message", serialized);
+        Assert.DoesNotContain("secret", serialized);
+    }
+
+    [Theory]
+    [InlineData("invalid_protocol_payload", 400)]
+    [InlineData("invalid_native_input_item", 400)]
+    [InlineData("opaque_agent_message_not_portable", 409)]
+    public async Task Replay_rejection_preserves_status_and_counts_all_agent_messages(string code, int status)
+    {
+        var (_, store, session, _) = Fixture("/v1/responses", status, "application/json");
+        const string request = """{"input":[{"type":"agent_message","content":[{"type":"input_text","text":"PRIVATE_TASK"}]},{"type":"agent_message","content":[{"type":"input_text","text":"PRIVATE_HEADER"},{"type":"encrypted_content","encrypted_content":"PRIVATE_CIPHER"}]},{"type":"PRIVATE_TYPE"}]}""";
+        session.CaptureReplayRejected(request, new LLMGateway.Providers.Protocols.ProtocolAdapterException(code, "PRIVATE_ERROR", "input[2].type"));
+        await session.SaveAsync();
+        var record = Assert.Single(store.Records);
+        Assert.Equal(status, record.StatusCode);
+        Assert.Equal("other", record.Configuration["replay.reject.input_type"]);
+        Assert.Equal("2", record.Configuration["replay.agent_message.count"]);
+        Assert.Equal("2", record.Configuration["replay.agent_message.input_text_blocks"]);
+        Assert.Equal("1", record.Configuration["replay.agent_message.encrypted_content_blocks"]);
+        Assert.DoesNotContain("PRIVATE_", JsonSerializer.Serialize(record));
+    }
+
+    [Fact]
     public async Task Error_after_a_large_success_frame_is_still_annotated()
     {
         var (ctx, store, session, output) = Fixture("/v1/responses", 200, "text/event-stream");

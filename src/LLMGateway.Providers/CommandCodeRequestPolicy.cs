@@ -1,5 +1,6 @@
 ﻿using System.Text.Json;
 using System.Text.Json.Nodes;
+using LLMGateway.Core;
 using System.Text.RegularExpressions;
 
 namespace LLMGateway.Providers;
@@ -179,8 +180,7 @@ public static class CommandCodeRequestPolicy
     }
 
     private static bool IsCommandCodeUnsupportedInputType(string? type)
-        => string.Equals(type, "tool_search_call", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(type, "tool_search_output", StringComparison.OrdinalIgnoreCase);
+        => ResponsesReplayItemPolicy.IsToolSearchItem(type);
 
     private static string? ReadString(JsonObject item, string propertyName)
         => item[propertyName] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;

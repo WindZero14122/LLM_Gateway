@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using LLMGateway.Core;
 using LLMGateway.Core.Diagnostics;
 using LLMGateway.Core.Usage;
+using LLMGateway.Providers.Protocols;
 
 namespace LLMGateway.Server.Diagnostics;
 
@@ -33,6 +34,8 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
     private static partial Regex SecretPattern();
     [GeneratedRegex("\\A[a-zA-Z0-9_.-]{1,96}\\z")]
     private static partial Regex CodePattern();
+    [GeneratedRegex("\\Ainput\\[(?<index>[0-9]{1,9})\\](?:\\.type)?\\z")]
+    private static partial Regex InputParameterPattern();
     public static string Safe(string? value)
     {
         if (value is null) return "unknown";
@@ -74,6 +77,80 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
         }
     }
 
+    /// <summary>Capture bounded replay failure metadata without persisting item values or exception text.</summary>
+    public void CaptureReplayRejected(string requestJson, ProtocolAdapterException exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        var match = exception.Parameter is null ? Match.Empty : InputParameterPattern().Match(exception.Parameter);
+        var index = match.Success && int.TryParse(match.Groups["index"].Value, NumberStyles.None,
+            CultureInfo.InvariantCulture, out var parsedIndex) ? parsedIndex : (int?)null;
+        var projection = ProjectReplayInput(requestJson, index);
+        lock (_sync)
+        {
+            _failureStage = "replay_prepare";
+            Failed = true;
+            _failedAt ??= DateTimeOffset.UtcNow;
+            _status = exception.Code is "invalid_native_input_item" or "invalid_protocol_payload" ? 400 : 409;
+            _errorCode = CodePattern().IsMatch(exception.Code) ? exception.Code : "unsupported_conversation_replay";
+            Set("replay.reject.parameter", index is { } safeIndex ? $"input[{safeIndex}].type" : "unknown");
+            Set("replay.reject.input_type", projection.FailureItemType ?? "not_available");
+            Set("replay.reject.upstream_sent", false);
+            if (projection.AgentMessageFound)
+            {
+                Set("replay.agent_message.count", projection.AgentMessageCount);
+                Set("replay.agent_message.input_text_blocks", projection.AgentTextBlocks);
+                Set("replay.agent_message.encrypted_content_blocks", projection.AgentEncryptedBlocks);
+            }
+        }
+    }
+
+    private static (string? FailureItemType, bool AgentMessageFound, int AgentMessageCount, int AgentTextBlocks, int AgentEncryptedBlocks)
+        ProjectReplayInput(string json, int? failureIndex)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return ProjectReplayInput(document.RootElement, failureIndex);
+        }
+        catch (JsonException) { return (null, false, 0, 0, 0); }
+    }
+
+    private static (string? FailureItemType, bool AgentMessageFound, int AgentMessageCount, int AgentTextBlocks, int AgentEncryptedBlocks)
+        ProjectReplayInput(JsonElement root, int? failureIndex)
+    {
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
+                return (null, false, 0, 0, 0);
+            string? failureType = null;
+            var foundAgentMessage = false;
+            var agentMessageCount = 0;
+            var textBlocks = 0;
+            var encryptedBlocks = 0;
+            var index = -1;
+            foreach (var item in input.EnumerateArray())
+            {
+                index++;
+                if (failureIndex == index)
+                {
+                    failureType = item.ValueKind == JsonValueKind.Object && item.TryGetProperty("type", out var itemType)
+                        ? SafeInputType(itemType)
+                        : item.ValueKind == JsonValueKind.Object ? "message" : "non_object";
+                }
+                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("type", out var type) ||
+                    type.ValueKind != JsonValueKind.String || type.GetString() != "agent_message") continue;
+                foundAgentMessage = true;
+                agentMessageCount++;
+                if (!item.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array) continue;
+                foreach (var block in content.EnumerateArray())
+                {
+                    if (block.ValueKind != JsonValueKind.Object || !block.TryGetProperty("type", out var blockType) ||
+                        blockType.ValueKind != JsonValueKind.String) continue;
+                    if (blockType.GetString() == "input_text") textBlocks++;
+                    if (blockType.GetString() == "encrypted_content") encryptedBlocks++;
+                }
+            }
+            return (failureType, foundAgentMessage, agentMessageCount, textBlocks, encryptedBlocks);
+    }
+
     internal static Dictionary<string, string> ProjectRequest(string json)
     {
         var result = new Dictionary<string, string>();
@@ -102,15 +179,38 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
                     else
                     {
                         var types = value.EnumerateArray().GroupBy(v => v.ValueKind == JsonValueKind.Object && v.TryGetProperty("type", out var t)
-                            ? t.ToString() is "message" or "reasoning" or "function_call" or "function_call_output" or "tool_search_call" or "tool_search_output" or "compaction" or "agent_message" ? t.ToString() : "other" : "message");
+                            ? SafeInputType(t) : "message");
                         result[name + ".types"] = string.Join(",", types.Take(32).Select(g => g.Key + ":" + g.Count()));
                     }
                 }
+            var agentMetrics = ProjectReplayInput(root, null);
+            if (agentMetrics.AgentMessageFound)
+            {
+                result["agent_message.count"] = agentMetrics.AgentMessageCount.ToString(CultureInfo.InvariantCulture);
+                result["agent_message.input_text_blocks"] = agentMetrics.AgentTextBlocks.ToString(CultureInfo.InvariantCulture);
+                result["agent_message.encrypted_content_blocks"] = agentMetrics.AgentEncryptedBlocks.ToString(CultureInfo.InvariantCulture);
+            }
             if (root.TryGetProperty("tool_choice", out var choice))
                 result["tool_choice"] = choice.ValueKind == JsonValueKind.String ? Safe(choice.GetString()) : "structured";
         }
         catch (JsonException) { result["parse"] = "invalid_json"; }
         return result;
+    }
+
+    private static string SafeInputType(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.String) return "other";
+        return value.GetString() switch
+        {
+            "message" or "reasoning" or "function_call" or "function_call_output" or "custom_tool_call" or
+            "custom_tool_call_output" or "tool_search_call" or "tool_search_output" or "compaction" or
+            "compaction_summary" or "agent_message" or "shell_call" or "shell_call_output" or "apply_patch_call" or
+            "apply_patch_call_output" or "computer_call" or "computer_call_output" or "mcp_call" or "mcp_list_tools" or
+            "mcp_approval_request" or "mcp_approval_response" or "file_search_call" or "code_interpreter_call" or
+            "image_generation_call" or "web_search_call" or "local_shell_call" or "local_shell_call_output" or
+            "item_reference" or "compaction_trigger" or "additional_tools" => value.GetString()!,
+            _ => "other"
+        };
     }
 
     public void Route(Provider provider, ProviderModel model, string upstreamModel, string? protocol = null)
