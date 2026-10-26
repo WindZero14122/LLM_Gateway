@@ -25,6 +25,10 @@ public sealed class GatewayRuntimeConfiguration(
     SearchQuotaManager searchQuotaManager,
     CodexOAuthRuntimeConfiguration codexOAuthConfiguration) : IProviderCredentialResolver
 {
+    public const string DiagnosticsSettingKey = "Diagnostics.Enabled";
+    private bool _diagnosticsEnabled;
+    public bool DiagnosticsEnabled { get { lock (_sync) return _diagnosticsEnabled; } }
+
     public const string PortableContextSettingKey = "Codex.PortableContextEnabled";
     public const string SessionTitlePrefixSettingKey = "Codex.SessionTitlePrefixEnabled";
     public const string QuotaProtectionSettingKey = "Codex.QuotaProtectionEnabled";
@@ -198,6 +202,7 @@ public sealed class GatewayRuntimeConfiguration(
                 static provider => provider.Id,
                 static provider => provider.ProtectedApiKey,
                 StringComparer.OrdinalIgnoreCase);
+        var diagnosticsEnabled = await _repository.GetAppSettingAsync(DiagnosticsSettingKey, cancellationToken).ConfigureAwait(false);
         var detailedLogging = await _repository.GetAppSettingAsync("DetailedRequestLogging", cancellationToken).ConfigureAwait(false);
         var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled", cancellationToken).ConfigureAwait(false);
         var mcpVisionModel = await _repository.GetAppSettingAsync("Mcp.VisionModel", cancellationToken).ConfigureAwait(false);
@@ -305,6 +310,7 @@ public sealed class GatewayRuntimeConfiguration(
             _catalog.ReplaceAll(providers, providerModels, exposedModels);
             _protectedProviderKeys = protectedKeys;
             _localApiKeys = snapshot.LocalApiKeys.ToArray();
+            _diagnosticsEnabled = string.Equals(diagnosticsEnabled, "true", StringComparison.Ordinal);
             _detailedRequestLoggingEnabled = string.Equals(detailedLogging, "true", StringComparison.OrdinalIgnoreCase);
             // MCP 默认启用；显式 "false" 才关闭。
             _mcpEnabled = !string.Equals(mcpEnabled, "false", StringComparison.OrdinalIgnoreCase);

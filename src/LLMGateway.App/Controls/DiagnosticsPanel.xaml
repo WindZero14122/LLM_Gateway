@@ -1,0 +1,34 @@
+<UserControl
+    x:Class="LLMGateway.App.Controls.DiagnosticsPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Padding="16" CornerRadius="{ThemeResource ControlCornerRadius}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <StackPanel Spacing="12">
+            <StackPanel x:Name="SettingsArea" Spacing="8" Visibility="Collapsed">
+                <TextBlock Text="诊断模式" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                <ToggleSwitch x:Name="EnabledSwitch" Header="为错误添加网关追溯码（默认关闭）"
+                              AutomationProperties.AutomationId="DiagnosticsEnabled" />
+                <TextBlock Text="保存脱敏后的有效配置、路由与执行记录，不保存正文或凭据。总量最多 1 GB，最长保留 7 天；达到任一限制时自动清理。关闭开关后，已有记录继续按期清理。程序退出期间无法清理，重启时立即执行。"
+                           TextWrapping="Wrap" Opacity="0.72" />
+                <TextBlock x:Name="StorageStatus" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="RefreshButton" Content="刷新状态" AutomationProperties.AutomationId="DiagnosticsRefresh" />
+                    <Button x:Name="ClearButton" Content="清空诊断记录" AutomationProperties.AutomationId="DiagnosticsClear" />
+                </StackPanel>
+            </StackPanel>
+            <StackPanel x:Name="LookupArea" Spacing="8" Visibility="Collapsed">
+                <TextBlock Text="按追溯码诊断" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                <TextBox x:Name="TraceInput" Header="网关追溯码" PlaceholderText="GW- 后接 32 位字符"
+                         MaxLength="35" AutomationProperties.AutomationId="DiagnosticsTraceInput" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="LookupButton" Content="查询" AutomationProperties.AutomationId="DiagnosticsLookup" />
+                    <Button x:Name="CopyButton" Content="复制诊断报告" IsEnabled="False" AutomationProperties.AutomationId="DiagnosticsCopy" />
+                </StackPanel>
+                <TextBlock x:Name="LookupStatus" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                <TextBox x:Name="ReportText" Header="故障时配置与执行记录" IsReadOnly="True" AcceptsReturn="True"
+                         TextWrapping="Wrap" MaxHeight="440" Visibility="Collapsed"
+                         AutomationProperties.AutomationId="DiagnosticsReport" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

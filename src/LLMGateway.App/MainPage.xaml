@@ -826,6 +826,7 @@
                             <TextBlock Text="请求日志" Style="{ThemeResource SubtitleTextBlockStyle}" />
                         </Grid>
                         <TextBlock Text="用于查看 API 状态和排查异常。默认不保存 Prompt / Response 正文。" Opacity="0.68" TextWrapping="Wrap" />
+                        <controls:DiagnosticsPanel x:Name="DiagnosticsLookupPanel" />
                         <InfoBar x:Name="LogsEmptyHint" IsOpen="True" IsClosable="False" Severity="Informational"
                                  Title="暂无请求日志"
                                  Message="尚未有任何请求通过网关，或还没有刷新。" />
@@ -1125,6 +1126,7 @@
                     <!-- ============ 设置 ============ -->
                     <StackPanel x:Name="SettingsSection" Spacing="12" Visibility="Collapsed">
                         <TextBlock Text="设置" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <controls:DiagnosticsPanel x:Name="DiagnosticsSettingsPanel" />
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="窗口与启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />

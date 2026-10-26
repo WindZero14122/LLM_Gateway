@@ -59,7 +59,20 @@ public sealed class CodexResponsesClient
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         }
 
-        var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        return new UpstreamResponse(response);
+        var observer = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current?.BeginAttempt(
+            "CodexOAuth", profile.ResponsesEndpoint.ToString(), null, "Responses", rawJson);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            observer?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null,
+                response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : null);
+            return new UpstreamResponse(response);
+        }
+        catch (Exception exception)
+        {
+            observer?.Invoke(0, stopwatch.ElapsedMilliseconds, exception.GetType().Name, null);
+            throw;
+        }
     }
 }

@@ -35,6 +35,7 @@ public sealed class AnthropicMessagesProxy(
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(publicModelId);
+        Diagnostics.DiagnosticSession.Current?.CaptureRequest(rawJson, "downstream");
         var exposed = _catalog.FindEnabledByPublicModelId(publicModelId);
         if (exposed is null)
         {
@@ -64,6 +65,7 @@ public sealed class AnthropicMessagesProxy(
         }
 
         var upstreamModel = route.Target.Mapping.ResolveModelId(providerModel);
+        Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModel);
         var protocol = providerModel.ProtocolOverride ?? provider.Protocol;
         if (protocol == UpstreamProtocol.AnthropicMessages)
         {

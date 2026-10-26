@@ -897,6 +897,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 _updatingDetailedLogging = false;
             }
+            await LoadDiagnosticsAsync();
 
             // 便携上下文策略默认关闭；仅接受精确的 "true" 配置值。
             await LoadCodexPortableContextSettingAsync();

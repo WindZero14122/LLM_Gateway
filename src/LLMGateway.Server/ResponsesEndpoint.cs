@@ -135,6 +135,7 @@ public static class ResponsesEndpoint
             return;
         }
 
+        Diagnostics.DiagnosticSession.Current?.CaptureRequest(rawJson, "downstream");
         string modelId;
         var markThreadTitle = false;
         try
@@ -240,6 +241,9 @@ public static class ResponsesEndpoint
             return;
         }
 
+        Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, directMapping.ResolveModelId(providerModel));
+        Diagnostics.DiagnosticSession.Current?.Set("gateway.portable_context_enabled", portableContextEnabled);
+        Diagnostics.DiagnosticSession.Current?.Set("gateway.session_title_prefix_enabled", sessionTitlePrefixPreference);
         string apiKey = string.Empty;
         string? oauthAccountId = null;
         try
@@ -251,6 +255,7 @@ public static class ResponsesEndpoint
                 // account it actually authenticated with.
                 var clientToken = CodexClientToken.GetAuthenticated(context);
                 oauthAccountId = await codexAccountResolver.ResolveAsync(provider, clientToken, context.RequestAborted).ConfigureAwait(false);
+                if (oauthAccountId is not null) Diagnostics.DiagnosticSession.Current?.Set("auth.upstream_account.sha256", Diagnostics.DiagnosticSession.Fingerprint(oauthAccountId));
                 if (oauthAccountId is null)
                 {
                     await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The Codex OAuth account is not configured.", "oauth_account_missing").ConfigureAwait(false);
@@ -303,6 +308,7 @@ public static class ResponsesEndpoint
             Protocol = upstreamProtocol,
             OAuthAccountId = oauthAccountId
         });
+        Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModelId, upstreamProtocol.ToString());
         var routeKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(routeDescriptor)));
         var replayStores = context.RequestServices.GetRequiredService<ResponsesReplayStores>();
         var replayStore = portableContextEnabled ? replayStores.Portable : replayStores.DirectLegacy;
@@ -342,6 +348,7 @@ public static class ResponsesEndpoint
             return;
         }
 
+        Diagnostics.DiagnosticSession.Current?.CaptureRequest(preparedJson, "replay_prepared");
         // Replay can add video from previous_response_id even when the new turn is text-only.
         // Inspect the prepared upstream input after validating history and credentials.
         using (var preparedDocument = JsonDocument.Parse(preparedJson))
@@ -827,6 +834,7 @@ public static class ResponsesEndpoint
                 // fallback record would erase the real attempts in SQLite.
                 if (!context.Items.ContainsKey(RaceExecutionService.UsageRecordedItemKey))
                 {
+                    Diagnostics.DiagnosticSession.Current?.CaptureUsage(attempts);
                     await usageLedger.RecordAsync(new UsageRecord(
                         requestId,
                         startedAt,

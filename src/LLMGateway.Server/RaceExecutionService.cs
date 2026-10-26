@@ -67,7 +67,15 @@ public sealed class RaceExecutionService(
                 return;
             }
         }
+        Diagnostics.DiagnosticSession.Current?.Set("race.public_model", raceModel.PublicModelId);
+        Diagnostics.DiagnosticSession.Current?.Set("race.fallback_mode", raceModel.RaceConfig.FallbackMode);
+        Diagnostics.DiagnosticSession.Current?.Set("race.competition_timeout_seconds", raceModel.RaceConfig.CompetitionFirstOutputTimeoutSeconds);
+        Diagnostics.DiagnosticSession.Current?.Set("race.fallback_timeout_seconds", raceModel.RaceConfig.FallbackFirstOutputTimeoutSeconds);
         var selection = new RaceCandidateSelector().Select(raceModel.RaceConfig, requirements, _catalog);
+        foreach (var candidate in selection.Candidates.Take(128))
+            Diagnostics.DiagnosticSession.Current?.Set("race.member." + candidate.ProviderModelId, candidate.Member.Stage);
+        foreach (var rejected in selection.Rejected.Take(128))
+            Diagnostics.DiagnosticSession.Current?.Set("race.rejected." + rejected.Member.ProviderModelId, rejected.Reason);
         var prepared = PrepareCandidates(selection.Candidates, rawJson, context.Request.Headers, requestId);
         if (prepared.Count == 0)
         {
@@ -437,6 +445,7 @@ public sealed class RaceExecutionService(
             }
         }
 
+        Diagnostics.DiagnosticSession.Current?.CaptureUsage(attempts);
         try
         {
             await _usageLedger.RecordAsync(new UsageRecord(

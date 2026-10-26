@@ -75,6 +75,8 @@ public sealed class GatewayAuthenticator(
         var matchedKey = _configuration.VerifyLocalApiKey(apiKey);
         if (matchedKey is not null)
         {
+            Diagnostics.DiagnosticSession.Current?.Set("auth.kind", "local_api_key");
+            Diagnostics.DiagnosticSession.Current?.Set("auth.partition.sha256", Diagnostics.DiagnosticSession.Fingerprint(matchedKey.Id));
             if (ShouldFlushUsage(matchedKey.Id))
             {
                 try
@@ -96,6 +98,7 @@ public sealed class GatewayAuthenticator(
         if (allowCodexClientToken && _configuration.AcceptCodexClientToken &&
             await codexClientTokenValidator.ValidateAsync(request, cancellationToken).ConfigureAwait(false) is { } clientToken)
         {
+            Diagnostics.DiagnosticSession.Current?.Set("auth.kind", "codex_client_token");
             request.HttpContext.Items[typeof(OAuth.CodexClientToken)] = clientToken;
             return new GatewayAuthenticationResult(GatewayAuthenticationStatus.Authenticated);
         }

@@ -218,6 +218,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<GatewayAuthenticator>();
         builder.Services.AddSingleton<CodexClientTokenValidator>();
         builder.Services.AddSingleton<GatewayCatalog>();
+        builder.Services.AddTransient<Diagnostics.DiagnosticDecompressionHandler>();
         builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
         builder.Services.AddSingleton<ResponsesReplayStores>();
         // DeepSeek 思考模式 reasoning_content 回传兼容层：直连与竞投路径共用同一份推理缓存。
@@ -229,6 +230,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<IProviderModelRegistry>(static services => services.GetRequiredService<GatewayCatalog>());
         builder.Services.AddSingleton<IModelRouter, FixedModelRouter>();
         builder.Services.AddHttpClient<IUpstreamClient, OpenAiCompatibleUpstreamClient>(static client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .AddHttpMessageHandler<Diagnostics.DiagnosticDecompressionHandler>()
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
@@ -245,6 +247,7 @@ public static class GatewayHost
         // ResponsesEndpoint owns the provider deadline, including an explicit
         // unlimited timeout. A second header timeout would truncate thinking.
         builder.Services.AddHttpClient("ResponsesProxy", static client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .AddHttpMessageHandler<Diagnostics.DiagnosticDecompressionHandler>()
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
@@ -279,7 +282,10 @@ public static class GatewayHost
             .WithTools<LLMGateway.Server.Mcp.SearchTools>()
             .WithTools<LLMGateway.Server.Mcp.InspirationTools>();
 
+        builder.Services.AddSingleton<LLMGateway.Core.Diagnostics.IDiagnosticStore>(services => new LLMGateway.Infrastructure.Diagnostics.FileDiagnosticStore(services.GetRequiredService<IDataDirectoryProvider>()));
+        builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.DiagnosticCleanupService>();
         var app = builder.Build();
+        app.UseMiddleware<LLMGateway.Server.Diagnostics.DiagnosticMiddleware>();
         // 请求级异常写文件，便于在 WinUI 进程内定位 500 根因。
         app.Use(async (context, next) =>
         {

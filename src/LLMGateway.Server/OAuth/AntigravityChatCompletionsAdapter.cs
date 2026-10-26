@@ -106,6 +106,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         }
 
         var accountScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(lease.AccountSubjectId);
+        if (accountScopeKey is not null) Diagnostics.DiagnosticSession.Current?.Set("auth.upstream_account.sha256", Diagnostics.DiagnosticSession.Fingerprint(accountScopeKey));
         if (executionCapture is not null)
         {
             executionCapture.OAuthAccountScopeKey = accountScopeKey;
@@ -259,6 +260,8 @@ public sealed class AntigravityChatCompletionsAdapter(
             }
 
             var stopwatch = Stopwatch.StartNew();
+            var observe = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current?.BeginAttempt(
+                "AntigravityOAuth", request.RequestUri!.AbsoluteUri, upstreamModelId, "Antigravity", requestJson);
             HttpResponseMessage response;
             try
             {
@@ -266,6 +269,7 @@ public sealed class AntigravityChatCompletionsAdapter(
             }
             catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {
+                observe?.Invoke(0, stopwatch.ElapsedMilliseconds, exception.GetType().Name, null);
                 var responseEnded = IsResponseEnded(exception);
                 executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
                     attemptIndex, 0, stopwatch.ElapsedMilliseconds,
@@ -290,6 +294,8 @@ public sealed class AntigravityChatCompletionsAdapter(
                     executionCapture?.Attempts.Attempts);
             }
 
+            observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null,
+                response.Headers.TryGetValues("x-request-id", out var traceIds) ? traceIds.FirstOrDefault() : null);
             executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
                 attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
             executionCapture?.FailureReason = response.IsSuccessStatusCode ? null : "upstream_http_error";

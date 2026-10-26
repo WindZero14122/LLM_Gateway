@@ -121,6 +121,7 @@ public sealed class ChatCompletionProxy(
             }
 
             var rawJson = await ReadRequestBodyAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
+            Diagnostics.DiagnosticSession.Current?.CaptureRequest(rawJson, "downstream");
             publicModelId = poolPublicModelId ?? OpenAiRequestJson.GetRequiredModelId(rawJson);
             var requirements = DetectCapabilityRequirements(rawJson);
             ProviderModel? providerModel;
@@ -197,6 +198,7 @@ public sealed class ChatCompletionProxy(
             providerModelId = providerModel.Id;
             routedProviderModel = providerModel;
             upstreamModelId = directUpstreamModelId!;
+            Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModelId);
             var isStreaming = OpenAiRequestJson.IsStreamingRequest(rawJson);
             requestWasStreaming = isStreaming;
             // DeepSeek 思考模式的工具循环要求每条 assistant(tool_calls) 都回传 reasoning_content；
@@ -645,6 +647,7 @@ public sealed class ChatCompletionProxy(
             return;
         }
 
+        Diagnostics.DiagnosticSession.Current?.CaptureUsage(record.Attempts);
         await _usageLedger.RecordAsync(record, cancellationToken).ConfigureAwait(false);
     }
 

@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.61.0 诊断模式（2026-10-26）
+
+- 新增 `Diagnostics.Enabled`（默认关闭，exact true），`DiagnosticMiddleware` 为 `/v1`/`/mcp` 请求分配独立 GW 追溯码并标记 JSON/SSE 错误；成功正文保持不变。`DiagnosticSession` 仅采集实际执行时的白名单配置/尝试，`DiagnosticExecution` 的 AsyncLocal 关联适配器、合成 HttpContext、竞争池候选和重试。
+- `FileDiagnosticStore` 使用独立数据根目录下 `diagnostics`，固定总预算 1,000,000,000 字节、单条 256 KiB、最长 168 小时；写前预留临时文件与分配空间、按最旧淘汰、跨实例/进程锁与原子改名。`DiagnosticCleanupService` 不依赖开关，启动/到期/定期/查询清理。不能安全写入或删除时保守失败，原业务错误不被诊断错误覆盖。
+- 不保存正文、工具参数/结果、媒体、opaque state、凭据或原始上游错误文本。URL 未知路径段/账号/缓存标识用指纹。UI 为设置开关/容量/清空与日志页按码查询/复制报告；无诊断远程管理接口、无用量 schema 迁移。
+- Release 全量 1901/1901，完整解决方案 Release 构建 0 错误，版本门禁 0.61.0 / 0.61.0.0；真实链接控件隔离 Smoke 21 项和明暗/宽窄四图通过。未使用真实模型上游、未安装现场或新建安装器。退出期间无法执行物理清理，重启先清理。详见 `docs/diagnostics.md`。
+
 ## v0.60.0 主目录整合提交（2026-10-25）
 
 - 用户明确授权检查并提交 `codex/sidebar-files` 主目录现有修改，包含既有 0.59.2 / 0.59.3 兼容修复、标题标记、0.60.0 连接面板、统一上下文声明和子代理配置状态修复。主目录版本保持 `0.60.0` / `0.60.0.0`，不改其他分支和现场安装。

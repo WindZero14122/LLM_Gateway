@@ -43,6 +43,7 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             cancellationToken.ThrowIfCancellationRequested();
             using var message = CreateRequestMessage(request, rawJson);
             var stopwatch = Stopwatch.StartNew();
+            var observe = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current?.BeginAttempt(execution?.Kind.ToString() ?? "ApiKey", request.Endpoint.AbsoluteUri, execution?.UpstreamModelId, execution?.Protocol?.ToString(), rawJson);
             HttpResponseMessage response;
             try
             {
@@ -54,6 +55,7 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             catch (Exception exception)
             {
                 stopwatch.Stop();
+                observe?.Invoke(0, stopwatch.ElapsedMilliseconds, exception.GetType().Name, null);
                 var responseEnded = transportRetryEnabled && CommandCodeRequestPolicy.IsResponseEnded(exception);
                 var reason = responseEnded ? "ResponseEnded" : exception is OperationCanceledException ? "cancelled" : CommandCodeRequestPolicy.GetTransportFailureReason(exception);
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
@@ -74,6 +76,7 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             if (response.IsSuccessStatusCode)
             {
                 stopwatch.Stop();
+                observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
                 return new UpstreamResponse(response);
             }
@@ -81,6 +84,7 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             if (!transient400RetryEnabled)
             {
                 stopwatch.Stop();
+                observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
                 return new UpstreamResponse(response);
             }
@@ -96,6 +100,7 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
                 execution!.UpstreamModelId,
                 out traceId);
             stopwatch.Stop();
+            observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, retryable ? "transient_error" : null, traceId ?? ReadTrace(response));
             var shouldRetry = retryable && attemptIndex <= CommandCodeRequestPolicy.MaxRetries;
             execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
                 attemptIndex,
@@ -114,6 +119,9 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             await Task.Delay(CommandCodeRequestPolicy.GetRetryDelay(attemptIndex - 1), cancellationToken).ConfigureAwait(false);
         }
     }
+
+    private static string? ReadTrace(HttpResponseMessage response)
+        => response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : response.Headers.TryGetValues("request-id", out var other) ? other.FirstOrDefault() : null;
 
     private static HttpRequestMessage CreateRequestMessage(UpstreamRequest request, string rawJson)
     {
