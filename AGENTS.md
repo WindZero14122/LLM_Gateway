@@ -5,8 +5,9 @@
 - 基于 `main@6569bf1` 在 `codex/responses-replay-0621` 隔离工作树移植 Responses 重放修复与必要依赖，未整合旧发布分支、UI、标题或 CommandCode 工具后续轮次功能。
 - 第三方将明文 `agent_message` 转换为带 author / recipient 归属的普通消息；第一方 Codex 保留原生续聊。加密代理任务只允许来源路由，快照继承有界不可移植标记和身份指纹，跨路由返回 `opaque_agent_message_not_portable`。原生工具和工具搜索历史沿共享分类及来源 / 认证分区规则处理。
 - 拒绝定位到原始 `input[index]`，未知类型不回显。诊断保存 `replay_prepare`、安全类型 / 位置、代理消息明文与加密块数量、尚未发送上游；格式损坏 400，不可移植 409。无数据库迁移或新配置。
-- 本次未生成安装器、未安装或重启现场网关、未调用真实模型；旧 0.62.0 包不含修复。原事故会话仍待部署后验收。
+- 后续按用户要求从修复提交 `a883c8782acf02dcdbeb88afcb3deae7a3eeded0` 生成 x64 / ARM64 自包含安装器，均仅构建、未安装或运行，未重启现场网关或调用真实模型。原事故会话仍待部署后验收。
 - 验证：定向 113/113、完整 Release 1968/1968；完整解决方案 Release 构建 0 错误（仅既有 WMC1506；测试编译保留 CS8602）；0.62.1 / 0.62.1.0 门禁通过。HTTP 端点回归证明拒绝不触达上游并保存原始项位置与正确状态。
+- 双架构发布均通过版本、运行时、XBF/PRI 和 PE 架构门禁，PRI 的 `DiagnosticsPanel.xbf` / `CodexConnectionPanel.xbf` 均为 EmbeddedData，App / Server FileVersion 均为 0.62.1.0。x64 82726953 字节，SHA-256 `6C41059FF36D9A5F805CA71E2325C884090EE56CFDB52F67883B49599CA02953`；ARM64 77813123 字节，SHA-256 `9BA4CF4BFE0CB06FD219C9894FB80833F3D3BCC83E5052FB79081AB20657CC7F`。哈希清单为该工作树 `artifacts/LLMGateway-Setup-0.62.1-SHA256SUMS.txt`。
 
 ## v0.62.0 主分支合并与安装器（2026-10-26）
 
