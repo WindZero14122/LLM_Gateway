@@ -6,6 +6,42 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexInternalModelRouteResolverTests
 {
+    [Theory]
+    [InlineData(null, null, CodexInternalRouteStatus.Available)]
+    [InlineData("chatgpt-1", "subject-1", CodexInternalRouteStatus.Available)]
+    [InlineData("another-account", "subject-1", CodexInternalRouteStatus.ClientIdentityMismatch)]
+    [InlineData("chatgpt-1", "another-subject", CodexInternalRouteStatus.ClientIdentityMismatch)]
+    public async Task Title_route_preserves_exact_model_and_existing_account_isolation(
+        string? accountId, string? subjectId, CodexInternalRouteStatus expected)
+    {
+        var catalog = CreateCatalog(("codex-provider", ProviderKind.CodexOAuth, true));
+        var resolver = new CodexInternalModelRouteResolver(
+            new FakeCredentials(UsableAccount("stored-account", "codex-provider", "chatgpt-1", "subject-1")));
+        var token = accountId is null ? null : new CodexClientToken(accountId, subjectId, null, DateTimeOffset.UtcNow.AddMinutes(5));
+
+        var result = await resolver.ResolveThreadTitleAsync(catalog, token);
+
+        Assert.Equal(expected, result.Status);
+        if (expected == CodexInternalRouteStatus.Available)
+        {
+            Assert.Equal("gpt-5.6-luna", result.Route!.ProviderModel.ModelId);
+            Assert.Equal("gpt-5.6-luna", result.Route.ExposedModel.PublicModelId);
+            Assert.Equal("stored-account", result.Route.AccountId);
+            Assert.Equal(ReasoningHandlingPolicy.Passthrough, result.Route.ProviderModel.ReasoningHandling);
+        }
+        else Assert.Null(result.Route);
+        Assert.DoesNotContain(catalog.GetEnabledModels(), model => model.PublicModelId == "gpt-5.6-luna");
+    }
+
+    [Fact]
+    public async Task Title_route_rejects_ambiguous_accounts_like_the_reviewer_route()
+    {
+        var catalog = CreateCatalog(("one", ProviderKind.CodexOAuth, true), ("two", ProviderKind.CodexOAuth, true));
+        var result = await new CodexInternalModelRouteResolver(new FakeCredentials(null)).ResolveThreadTitleAsync(catalog, null);
+        Assert.Equal(CodexInternalRouteStatus.Ambiguous, result.Status);
+        Assert.Null(result.Route);
+    }
+
     [Fact]
     public async Task Resolves_stored_account_by_provider_and_matches_the_upstream_chatgpt_identity()
     {

@@ -19,6 +19,100 @@ namespace LLMGateway.Tests;
 public sealed class CodexPortableContextEndpointTests
 {
     [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task Built_in_title_model_routes_without_a_public_mapping_and_marks_only_when_enabled(
+        bool streaming, bool portable, bool marker)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-native-title-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Title tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, portable ? "true" : "false");
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, marker ? "true" : "false");
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var resolver = new CodexInternalModelRouteResolver(new FakeAccounts());
+            const string title = "{\"title\":\"修复标题\",\"description\":\"Keep description\"}";
+            var response = JsonNode.Parse($$"""
+                {"id":"resp-title","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":{{JsonSerializer.Serialize(title)}}}]}]}
+                """)!;
+            var payload = streaming
+                ? "event: response.output_item.done\ndata: " + new JsonObject { ["type"] = "response.output_item.done", ["output_index"] = 0, ["item"] = response["output"]![0]!.DeepClone() }.ToJsonString() +
+                  "\n\nevent: response.completed\ndata: " + new JsonObject { ["type"] = "response.completed", ["response"] = response }.ToJsonString() + "\n\n"
+                : response.ToJsonString();
+            var request = JsonNode.Parse("""{"model":"gpt-5.6-luna","input":"title fixture","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}""")!.AsObject();
+            request["stream"] = streaming;
+            var executor = new RecordingCodexExecutor(payload);
+            var ledger = new InMemoryUsageLedger();
+            var result = await SendAsync(request.ToJsonString(), "unused", services, runtime, catalog, ledger, executor, resolver);
+            Assert.Equal(200, result.StatusCode);
+            var generated = JsonNode.Parse(ReadTitleText(result.Body, streaming))!;
+            Assert.Equal(portable && marker ? "G:修复标题" : "修复标题", generated["title"]!.GetValue<string>());
+            Assert.Equal("Keep description", generated["description"]!.GetValue<string>());
+            Assert.Equal("gpt-5.6-luna", JsonNode.Parse(Assert.Single(executor.Requests))!["model"]!.GetValue<string>());
+            Assert.Equal(ProviderKind.CodexOAuth, Assert.Single(executor.Providers).Kind);
+            Assert.Equal("account", Assert.Single(executor.AccountIds));
+            Assert.Equal("gpt-5.6-luna", Assert.Single(await ledger.GetRecentAsync()).PublicModelId);
+            Assert.Null(catalog.FindEnabledByPublicModelId("gpt-5.6-luna"));
+
+            var failed = await SendAsync(request.ToJsonString(), "unused", services, runtime, catalog, new InMemoryUsageLedger(),
+                new FailingCodexExecutor(HttpStatusCode.Forbidden, "{\"error\":{\"message\":\"title unavailable\"}}"), resolver);
+            Assert.Equal(403, failed.StatusCode);
+            Assert.Equal("{\"error\":{\"message\":\"title unavailable\"}}", failed.Body);
+
+            foreach (var unknown in new[] { "gpt-5.6-luna-extra", "gpt-5.6-terra", "GPT-5.6-LUNA" })
+            {
+                request["model"] = unknown;
+                var rejected = await SendAsync(request.ToJsonString(), "unused", services, runtime, catalog, new InMemoryUsageLedger(), new RecordingCodexExecutor(), resolver);
+                Assert.Equal(404, rejected.StatusCode);
+            }
+            request["model"] = "gpt-5.6-luna";
+            request.Remove("client_metadata");
+            var ordinary = await SendAsync(request.ToJsonString(), "unused", services, runtime, catalog, new InMemoryUsageLedger(), new RecordingCodexExecutor(), resolver);
+            Assert.Equal(404, ordinary.StatusCode);
+
+            request["client_metadata"] = new JsonObject { ["x-codex-turn-metadata"] = "{\"thread_source\":\"thread_title\"}" };
+            var mappedProvider = new Provider("codex-oauth", "OpenAI", "", ProviderKind.CodexOAuth);
+            var mappedModel = new ProviderModel("explicit-title", mappedProvider.Id, "mapped-title-model", CapabilityProfile.Empty);
+            catalog.ReplaceAll([mappedProvider], [mappedModel], [ExposedModel.Direct(
+                "gpt-5.6-luna", "Explicit title mapping", new DirectModelMapping(mappedModel.Id))]);
+            var mappedExecutor = new RecordingCodexExecutor(payload);
+            var mapped = await SendAsync(request.ToJsonString(), "unused", services, runtime, catalog,
+                new InMemoryUsageLedger(), mappedExecutor, resolver);
+            Assert.Equal(200, mapped.StatusCode);
+            Assert.Equal("mapped-title-model", JsonNode.Parse(Assert.Single(mappedExecutor.Requests))!["model"]!.GetValue<string>());
+
+            catalog.ReplaceAll([], [], []);
+            var unavailable = await SendAsync(request.ToJsonString(), "unused", services, runtime, catalog, new InMemoryUsageLedger(), new RecordingCodexExecutor(), resolver);
+            Assert.Equal(503, unavailable.StatusCode);
+            Assert.Contains("internal_model_route_unavailable", unavailable.Body);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Hidden_auto_review_uses_the_first_party_codex_oauth_executor_for_json_and_sse(bool streaming)

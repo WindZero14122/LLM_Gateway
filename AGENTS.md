@@ -1,5 +1,13 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.61.5 内置自动标题模型路由修复（2026-10-26）
+
+- 独立 `codex/title-marker-wire-fix`，基于最新发布 074360f / 0.61.4，主目录 main 与其他工作树不动。现场两个标题开关为 true，账本 gpt-5.6-luna 多次 404；该内置标题模型此前在标记前被公开目录路由拒绝。
+- 只对明确 thread_title、非 compaction、精确 gpt-5.6-luna 且无启用公开映射的请求使用第一方 OAuth 隐式路由；复用审批账号 workspace/subject 匹配、凭据检查及多账号拒绝。显式映射优先，不改变全局隐藏模型、目录或子代理选项。
+- 前缀继续要求兼容与标题标记双开关；JSON/SSE 保留 description，错误透传与既有截断规则保持。发布门禁增加 ResolveThreadTitleAsync / IsThreadTitleModel，旧现场 0.61.4 被拒绝。
+- 验证：旧端点新增八项全为 404；修复后全量 Release 1994/1994，完整解决方案构建 0 错误（既有 WMC1506 / 测试 CS8602）。未更改真实 Codex 配置、现场安装或调用真实模型上游；真实新会话 G: 仍需部署验收。
+- x64 / ARM64 0.61.5.0 安装器均已构建，通过版本、运行时、XBF/PRI、PE 架构及标题/重放门禁；未安装、ARM64 未运行。大小与 SHA-256 见 CHANGELOG.md 的 0.61.5 记录。
+
 ## v0.61.4 审批内部模型兼容（2026-10-25）
 
 - 在独立 `codex/codex-approval-routing` 分支、0.61.3 发布基线上实现，主目录与旧 `approval-context-fix` 工作树保持不动；没有继续上下文问题调查或合入旧工作树的上下文改动。

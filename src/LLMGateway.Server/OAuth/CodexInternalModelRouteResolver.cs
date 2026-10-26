@@ -18,15 +18,28 @@ public sealed record CodexInternalModelRoute(
     Provider Provider,
     string AccountId);
 
-/// <summary>Resolves the exact allowlisted Codex internal reviewer route without publishing it in GatewayCatalog.</summary>
+/// <summary>Resolves allowlisted Codex feature routes without publishing them in GatewayCatalog.</summary>
 public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository credentials)
 {
     private readonly IOAuthCredentialRepository _credentials = credentials ?? throw new ArgumentNullException(nameof(credentials));
 
-    public async Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveAutoReviewAsync(
+    public Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveAutoReviewAsync(
         GatewayCatalog catalog,
         CodexClientToken? clientToken,
         CancellationToken cancellationToken = default)
+        => ResolveAsync(catalog, clientToken, CodexInternalModels.AutoReview, cancellationToken);
+
+    public Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveThreadTitleAsync(
+        GatewayCatalog catalog,
+        CodexClientToken? clientToken,
+        CancellationToken cancellationToken = default)
+        => ResolveAsync(catalog, clientToken, CodexInternalModels.ThreadTitle, cancellationToken);
+
+    private async Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveAsync(
+        GatewayCatalog catalog,
+        CodexClientToken? clientToken,
+        string modelId,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         var candidates = catalog.GetEnabledModels()
@@ -69,21 +82,21 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
             credential.ExpiresAtUtc <= DateTimeOffset.UtcNow && string.IsNullOrWhiteSpace(credential.ProtectedRefreshToken))
             return (CodexInternalRouteStatus.AccountUnavailable, null);
 
-        var internalModelId = $"codex-internal:{CodexInternalModels.AutoReview}:{provider.Id}";
+        var internalModelId = $"codex-internal:{modelId}:{provider.Id}";
         var syntheticModel = new ProviderModel(
             internalModelId,
             provider.Id,
-            CodexInternalModels.AutoReview,
+            modelId,
             CapabilityProfile.Empty,
             isEnabled: true,
-            displayName: CodexInternalModels.AutoReview,
+            displayName: modelId,
             reasoningHandling: ReasoningHandlingPolicy.Passthrough,
             protocolOverride: UpstreamProtocol.Responses,
             contextWindowTokens: ModelContextWindowTiers.DefaultTokenCount);
         var syntheticExposed = ExposedModel.Direct(
-            CodexInternalModels.AutoReview,
-            CodexInternalModels.AutoReview,
-            new DirectModelMapping(internalModelId, upstreamModelId: CodexInternalModels.AutoReview));
+            modelId,
+            modelId,
+            new DirectModelMapping(internalModelId, upstreamModelId: modelId));
         return (CodexInternalRouteStatus.Available,
             new CodexInternalModelRoute(syntheticExposed, syntheticModel, provider, account.Id));
     }

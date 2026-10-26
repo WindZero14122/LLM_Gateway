@@ -51,7 +51,9 @@ Assert-ArtifactContains -Path $ServerAssemblyPath -RequiredStrings @(
     'CodexThreadTitleMarker',
     'SessionTitlePrefixEnabled',
     'Codex.SessionTitlePrefixEnabled',
-    'TryWriteMarkedThreadTitleAsync'
+    'TryWriteMarkedThreadTitleAsync',
+    'ResolveThreadTitleAsync',
+    'IsThreadTitleModel'
 )
 
 Assert-ArtifactContains -Path $AppAssemblyPath -RequiredStrings @(

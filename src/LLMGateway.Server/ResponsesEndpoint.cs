@@ -138,6 +138,7 @@ public static class ResponsesEndpoint
 
         string modelId;
         var markThreadTitle = false;
+        var isThreadTitle = false;
         try
         {
             using var document = JsonDocument.Parse(rawJson);
@@ -152,10 +153,9 @@ public static class ResponsesEndpoint
             publicModelId = modelId;
             requestWasStreaming = document.RootElement.TryGetProperty("stream", out var streamElement) &&
                                   streamElement.ValueKind == JsonValueKind.True;
-            markThreadTitle = portableContextEnabled &&
-                              sessionTitlePrefixPreference &&
-                              !CodexCompaction.IsCompactionTurn(rawJson) &&
-                              CodexThreadTitleMarker.IsThreadTitleRequest(rawJson);
+            isThreadTitle = !CodexCompaction.IsCompactionTurn(rawJson) &&
+                            CodexThreadTitleMarker.IsThreadTitleRequest(rawJson);
+            markThreadTitle = portableContextEnabled && sessionTitlePrefixPreference && isThreadTitle;
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
@@ -171,20 +171,26 @@ public static class ResponsesEndpoint
         }
 
         CodexInternalModelRoute? internalRoute = null;
-        ExposedModel? exposedModel;
-        if (CodexInternalModels.IsInternalModel(modelId))
+        ExposedModel? exposedModel = catalog.FindEnabledByPublicModelId(modelId);
+        // Desktop Codex forks a hidden title task with its built-in model,
+        // bypassing the public-model picker. Preserve explicit mappings, but
+        // allow this exact feature/model pair to use the authenticated OAuth route.
+        var useNativeTitleRoute = isThreadTitle && CodexInternalModels.IsThreadTitleModel(modelId) && exposedModel is null;
+        if (CodexInternalModels.IsInternalModel(modelId) || useNativeTitleRoute)
         {
             var routeResolver = internalRouteResolver ?? context.RequestServices.GetRequiredService<CodexInternalModelRouteResolver>();
-            var resolution = await routeResolver.ResolveAutoReviewAsync(
-                catalog, CodexClientToken.GetAuthenticated(context), context.RequestAborted).ConfigureAwait(false);
+            var clientToken = CodexClientToken.GetAuthenticated(context);
+            var resolution = useNativeTitleRoute
+                ? await routeResolver.ResolveThreadTitleAsync(catalog, clientToken, context.RequestAborted).ConfigureAwait(false)
+                : await routeResolver.ResolveAutoReviewAsync(catalog, clientToken, context.RequestAborted).ConfigureAwait(false);
             if (resolution.Status != CodexInternalRouteStatus.Available || resolution.Route is null)
             {
                 var (statusCode, errorCode, message) = resolution.Status switch
                 {
-                    CodexInternalRouteStatus.Ambiguous => (StatusCodes.Status409Conflict, "internal_model_route_ambiguous", "The Codex internal reviewer route is ambiguous."),
-                    CodexInternalRouteStatus.ClientIdentityMismatch => (StatusCodes.Status403Forbidden, "oauth_account_mismatch", "The authenticated Codex account does not match the reviewer route."),
-                    CodexInternalRouteStatus.AccountUnavailable => (StatusCodes.Status503ServiceUnavailable, "oauth_account_unavailable", "The Codex OAuth account for the reviewer route is unavailable."),
-                    _ => (StatusCodes.Status503ServiceUnavailable, "internal_model_route_unavailable", "No usable Codex OAuth reviewer route is configured.")
+                    CodexInternalRouteStatus.Ambiguous => (StatusCodes.Status409Conflict, "internal_model_route_ambiguous", "The Codex internal feature route is ambiguous."),
+                    CodexInternalRouteStatus.ClientIdentityMismatch => (StatusCodes.Status403Forbidden, "oauth_account_mismatch", "The authenticated Codex account does not match the internal feature route."),
+                    CodexInternalRouteStatus.AccountUnavailable => (StatusCodes.Status503ServiceUnavailable, "oauth_account_unavailable", "The Codex OAuth account for the internal feature route is unavailable."),
+                    _ => (StatusCodes.Status503ServiceUnavailable, "internal_model_route_unavailable", "No usable Codex OAuth internal feature route is configured.")
                 };
                 await WriteErrorAsync(context, statusCode, message, errorCode).ConfigureAwait(false);
                 return;
@@ -194,7 +200,6 @@ public static class ResponsesEndpoint
         }
         else
         {
-            exposedModel = catalog.FindEnabledByPublicModelId(modelId);
             if (exposedModel is null || CodexInternalModels.IsInternalModel(exposedModel.PublicModelId))
             {
                 await WriteErrorAsync(context, StatusCodes.Status404NotFound, $"No enabled exposed model exists for '{modelId}'.", "model_not_found", "model").ConfigureAwait(false);

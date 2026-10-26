@@ -1,10 +1,18 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-10-25
+更新时间：2026-10-26
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.61.3**（版本源：Directory.Build.props）
+当前源码版本：**v0.61.5**（版本源：Directory.Build.props）
 
-## 当前修复（v0.61.3 整合代理消息重放与 CommandCode 续轮）
+## 当前修复（v0.61.5 内置自动标题模型路由）
+
+- 独立 codex/title-marker-wire-fix，基线 074360f / 0.61.4。为 Codex 明确 thread_title 的精确 gpt-5.6-luna 请求补齐第一方 OAuth 路由，解决没有公开映射时提前 404、无法进入 G: 改写的问题；启用的显式公开映射优先。
+- 复用审批账号匹配和凭据生命周期；前缀继续受兼容与标题双开关控制，普通未知模型无兜底。无数据库迁移、用户配置或 UI 改动。
+- 旧端点新增八项用例全部重现 404，修复后全量 Release 1994/1994，完整解决方案 0 错误；新标题门禁正向通过、负向拒绝旧现场 0.61.4。
+- 现场安装保持 0.61.4.0，真实模型上游和桌面新会话仍需安装后验收。详见 docs/research/codex-title-model-routing-2026-10-26.md。
+- x64 / ARM64 0.61.5.0 自包含安装器均构建成功，发布门禁通过；未安装，ARM64 未运行。安装器位于当前工作树 artifacts，大小与 SHA-256 见 CHANGELOG.md。
+
+## 历史修复（v0.61.3 整合代理消息重放与 CommandCode 续轮）
 
 - 分支 codex/agent-message-release，以现场 CommandCode 修复的 8a46129 为基线，整合 bef9ae1 的 agent_message 处理与回归；保留两边行为，不用同号旧安装器相互覆盖。
 - 现场 0.61.2.0 的 Server 具有工具后续轮方法，却不包含 ResponsesAgentMessagePortability。这能解释截图的原始 agent_message prepare 409。第三方明文转换、第一方原生保真和加密消息 source-route 隔离均须保留。
