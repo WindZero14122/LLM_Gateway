@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.62.0（诊断模式合并与双架构安装器）
+
+- 将已验证的 `codex/diagnostic-mode`（`b63d56f`）快进合并到 `main`。本次只整合诊断功能与主分支基线，不额外合并其他独立功能/修复分支。
+- 现场安装程序为 0.61.5.0，诊断开发分支为 0.61.0；为避免生成更低版本号的安装器，本次统一发布版本提升至 0.62.0 / 0.62.0.0，版本源、两份 manifest 与 README 同步。
+- 主分支复验：Release 全量 1901/1901；完整解决方案 Release 构建 0 错误，仅既有 WMC1506；项目版本门禁通过。x64 / ARM64 自包含发布均通过 .NET 运行时、XBF/PRI、资源、入口与原生 DLL PE 架构门禁。两份发布的 PRI 中均确认包含 `Controls/DiagnosticsPanel.xbf` 嵌入资源；App 与 Server FileVersion 均为 0.62.0.0。
+- 安装器均仅构建、未安装或运行：x64 82666770 字节，SHA-256 `9A0BBA9C4EC7F2C86F76ED122511DEA10053093993A8BEBAEEAAFE2385E5BAC2`；ARM64 77797181 字节，SHA-256 `75F51A11CA623BD03FF7E8C5F13EE0797532C5845FEA57727599B1FCB06444E3`。输出 `artifacts/LLMGateway-Setup-0.62.0-x64.exe` 与 `artifacts/LLMGateway-Setup-0.62.0-arm64.exe`，另附 `artifacts/LLMGateway-Setup-0.62.0-SHA256SUMS.txt`。
+- 现场 0.61.5 安装、用户配置和数据库保持不动；未调用真实模型上游。旧包仅在新产物验证、提交、推送完成后，按归属与哈希核验结果回收，主目录保留当前与上一套 0.61.2 安装包。
 ## 0.61.0（诊断模式与错误追溯）
 
 - 新增默认关闭、支持热重载的 `Diagnostics.Enabled`。开启后为 `/v1` 与 `/mcp` 请求生成独立 `GW-…` 追溯码，响应头和 JSON / SSE 错误内容使用同一码；保留原有 HTTP 状态、错误类型/代码/参数与重试提示。成功正文不加标记，正常成功请求不落盘。

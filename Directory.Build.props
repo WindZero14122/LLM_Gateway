@@ -6,8 +6,8 @@
     <Deterministic>true</Deterministic>
 
     <!-- Single product version source for the desktop app and embedded server. -->
-    <ProductVersion>0.61.0</ProductVersion>
-    <ProductVersionFourPart>0.61.0.0</ProductVersionFourPart>
+    <ProductVersion>0.62.0</ProductVersion>
+    <ProductVersionFourPart>0.62.0.0</ProductVersionFourPart>
     <!-- Public Entra application ID only; never place a client secret here. -->
     <MicrosoftToDoClientId Condition="'$(MicrosoftToDoClientId)' == ''"></MicrosoftToDoClientId>
     <Version Condition="'$(Version)' == ''">$(ProductVersion)</Version>

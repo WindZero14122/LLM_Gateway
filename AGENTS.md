@@ -1,5 +1,10 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## v0.62.0 主分支合并与安装器（2026-10-26）
+
+- 用户授权合并并生成安装器；`codex/diagnostic-mode` 的 `b63d56f` 已快进合并 `main`。只合并诊断分支，不额外整合其他独立修复。现场安装为 0.61.5.0，为避免版本号倒退，发布元数据提升为 0.62.0 / 0.62.0.0。
+- 主目录 Release 1901/1901；完整解决方案 Release 构建 0 错误，仅既有 WMC1506；版本、运行时、XBF/PRI 与双架构 PE 门禁通过。两份发布 PRI 均验证 `Controls/DiagnosticsPanel.xbf` 为 EmbeddedData，App / Server FileVersion 均为 0.62.0.0。
+- x64 安装器 82666770 字节，SHA-256 `9A0BBA9C4EC7F2C86F76ED122511DEA10053093993A8BEBAEEAAFE2385E5BAC2`；ARM64 77797181 字节，SHA-256 `75F51A11CA623BD03FF7E8C5F13EE0797532C5845FEA57727599B1FCB06444E3`。安装器均只构建，未安装/运行，未改真实配置/数据库，未调用真实上游。哈希清单位于 `artifacts/LLMGateway-Setup-0.62.0-SHA256SUMS.txt`。
 ## v0.61.0 诊断模式（2026-10-26）
 
 - 新增 `Diagnostics.Enabled`（默认关闭，exact true），`DiagnosticMiddleware` 为 `/v1`/`/mcp` 请求分配独立 GW 追溯码并标记 JSON/SSE 错误；成功正文保持不变。`DiagnosticSession` 仅采集实际执行时的白名单配置/尝试，`DiagnosticExecution` 的 AsyncLocal 关联适配器、合成 HttpContext、竞争池候选和重试。
