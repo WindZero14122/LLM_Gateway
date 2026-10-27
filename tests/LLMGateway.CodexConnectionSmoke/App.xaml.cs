@@ -39,17 +39,14 @@ public partial class App : Application
         try
         {
             var panel = new CodexConnectionPanel();
-            // MainPage owns persistence and the visibility event. This fixture only supplies
-            // local sample choices and the matching visibility, never integration handlers.
+            // MainPage owns persistence. This fixture only supplies local sample choices,
+            // never integration handlers.
             panel.CodexSubagentModelComboBox.Items.Add("跟随主代理");
             panel.CodexSubagentModelComboBox.Items.Add("隔离测试模型");
             panel.CodexSubagentModelComboBox.SelectedIndex = 0;
             foreach (var effort in new[] { "默认", "low", "medium", "high" })
                 panel.CodexSubagentReasoningEffortComboBox.Items.Add(effort);
             panel.CodexSubagentReasoningEffortComboBox.SelectedIndex = 0;
-            panel.CodexSubagentManagementSwitch.Toggled += (_, _) =>
-                panel.CodexSubagentControlsPanel.Visibility = panel.CodexSubagentManagementSwitch.IsOn
-                    ? Visibility.Visible : Visibility.Collapsed;
 
             var scroll = new ScrollViewer
             {
@@ -78,8 +75,9 @@ public partial class App : Application
             Check(!panel.CodexUnifiedContextComboBox.IsEnabled && SelectedTokens(panel) == 512_000, "关闭保留512k且禁用选择器");
             Toggle(panel.CodexUnifiedContextSwitch);
             Check(panel.CodexUnifiedContextComboBox.IsEnabled && SelectedTokens(panel) == 512_000, "重新开启保留512k");
-            Toggle(panel.CodexSubagentManagementSwitch);
-            Check(panel.CodexSubagentControlsPanel.Visibility == Visibility.Visible, "隔离fixture显示真实子代理选择器");
+            Check(panel.CodexSubagentControlsPanel.Visibility == Visibility.Visible, "子代理配置区域常显");
+            Check(AutomationProperties.GetLiveSetting(panel.CodexSubagentStatusText) == AutomationLiveSetting.Polite,
+                "子代理状态使用Polite实时播报");
 
             foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
             {
@@ -114,9 +112,9 @@ public partial class App : Application
                 panel.CodexIntegrationApplyButton, panel.CodexIntegrationRestoreButton,
                 panel.CodexPortableContextSwitch, panel.CodexSessionTitlePrefixSwitch,
                 panel.CodexUnifiedContextSwitch, panel.CodexUnifiedContextComboBox,
-                panel.CodexSubagentManagementSwitch, panel.CodexSubagentModelComboBox,
+                panel.CodexSubagentModelComboBox,
                 panel.CodexSubagentReasoningEffortComboBox, panel.CodexSubagentApplyButton,
-                panel.CodexSubagentRestoreButton, panel.CodexQuotaProtectionSwitch,
+                panel.CodexQuotaProtectionSwitch,
                 panel.CodexQuotaProtectionFiveHourThresholdBox, panel.CodexQuotaProtectionWeeklyThresholdBox
             };
             Check(interactiveControls.All(control => !string.IsNullOrWhiteSpace(AutomationProperties.GetAutomationId(control))), "所有具名交互控件有AutomationId");

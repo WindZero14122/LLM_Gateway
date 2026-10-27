@@ -77,6 +77,52 @@ public sealed class CodexIntegrationManagerTests : IDisposable
     }
 
     [Fact]
+    public void Restore_after_refresh_to_follow_main_restores_native_agents_and_keeps_unrelated_values()
+    {
+        Directory.CreateDirectory(_profile);
+        var path = Path.Combine(_profile, "config.toml");
+        const string original = "model = \"gpt-6-luna\"\nmodel_reasoning_effort = \"low\"\n[agents]\ndefault_subagent_model = \"native-model\"\ndefault_subagent_reasoning_effort = \"medium\"\nmax_concurrency = 4\n";
+        File.WriteAllText(path, original);
+        var manager = new CodexIntegrationManager(() => _profile);
+
+        manager.Apply("dpapi:v1:AQ==", Catalog, 8317, new CodexSubagentSelection(CodexSubagentSelectionKind.Model, "Flash", "high"));
+        manager.Refresh("dpapi:v1:AQ==", Catalog, CodexSubagentSelection.FollowMain);
+        manager.Restore();
+
+        var restored = File.ReadAllText(path);
+        Assert.Contains("default_subagent_model = \"native-model\"", restored);
+        Assert.Contains("default_subagent_reasoning_effort = \"medium\"", restored);
+        Assert.Contains("max_concurrency = 4", restored);
+        Assert.Contains("model = \"gpt-6-luna\"", restored);
+        Assert.Contains("model_reasoning_effort = \"low\"", restored);
+        Assert.Equal(CodexUserConfigStatus.NotApplied, CodexUserConfigEditor.Inspect(restored));
+        Assert.Equal(CodexSubagentConfigStatus.NotApplied, CodexSubagentConfigEditor.Inspect(restored).Status);
+    }
+
+    [Fact]
+    public void Restore_rejects_corrupt_subagent_block_without_changing_profile_files()
+    {
+        var manager = new CodexIntegrationManager(() => _profile);
+        manager.Apply("dpapi:v1:AQ==", Catalog, 8317, new CodexSubagentSelection(CodexSubagentSelectionKind.Model, "Flash", "high"));
+        var configPath = manager.GetStatus().ConfigPath;
+        var config = File.ReadAllText(configPath).Replace(
+            "default_subagent_model = \"llmgw_id_flash-id\"",
+            "default_subagent_model = \"tampered-model\"",
+            StringComparison.Ordinal);
+        File.WriteAllText(configPath, config);
+        var before = Directory.GetFiles(_profile, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => Path.GetRelativePath(_profile, path), File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+
+        Assert.Throws<InvalidOperationException>(() => manager.Restore());
+
+        var after = Directory.GetFiles(_profile, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => Path.GetRelativePath(_profile, path), File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(before.Keys.Order(StringComparer.OrdinalIgnoreCase), after.Keys.Order(StringComparer.OrdinalIgnoreCase));
+        foreach (var (relativePath, bytes) in before)
+            Assert.Equal(bytes, after[relativePath]);
+    }
+
+    [Fact]
     public void Restore_removes_managed_subagent_settings_but_keeps_unmanaged_agents_values()
     {
         Directory.CreateDirectory(_profile);

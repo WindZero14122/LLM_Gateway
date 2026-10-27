@@ -52,6 +52,7 @@ public enum CodexSubagentStatus
 
 /// <summary>
 /// Persisted options for Gateway-managed Codex subagent defaults.
+/// Enabled and timestamps are compatibility metadata; config.toml determines actual management.
 /// </summary>
 public sealed record CodexSubagentOptions(
     int Revision,

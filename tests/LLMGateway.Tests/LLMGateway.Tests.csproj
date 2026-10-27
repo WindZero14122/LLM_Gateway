@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\LLMGateway.App\CodexIntegrationManager.cs" Link="Codex\CodexIntegrationManager.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\CodexSubagentConfigurationCoordinator.cs" Link="Codex\CodexSubagentConfigurationCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexSkillConfigFileStore.cs" Link="Skills\CodexSkillConfigFileStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalSkillStore.cs" Link="Skills\LocalSkillStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarHeaderState.cs" Link="Sidebar\SidebarHeaderState.cs" />

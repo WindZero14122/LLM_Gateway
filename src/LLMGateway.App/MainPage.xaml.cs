@@ -624,6 +624,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             else if (tag == "connections")
             {
                 RefreshCodexIntegrationStatus();
+                _ = RefreshCodexSubagentStatusAsync();
                 RefreshDshIntegrationStatus();
                 _ = RefreshCodexOAuthStatusAsync();
             }
@@ -863,6 +864,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             ReloadModelCards(snapshot, namesByProviderId, modelNamesById);
+            RefreshCodexSubagentModelListIfLoaded();
 
             RacePools.Clear();
             foreach (var exposedModel in snapshot.ExposedModels.OrderBy(static model => model.SortOrder))
