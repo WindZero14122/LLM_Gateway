@@ -21,6 +21,44 @@ public sealed class CommandCodeResponsesEndpointTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Command_code_compaction_recovers_unknown_send_failure_without_losing_tool_history(bool streaming)
+    {
+        await using var fixture = await TestFixture.CreateAsync("deepseek/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler(
+            ["""{"id":"resp-recovered-summary","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Recovered summary."}]}]}"""])
+        { InitialFailure = new HttpRequestException("PRIVATE_TRANSPORT_MESSAGE") };
+        using var factory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var input = new JsonArray();
+        for (var index = 0; index < 277; index++)
+        {
+            input.Add(JsonSerializer.SerializeToNode(new { type = "function_call", call_id = $"call-{index}", name = "inspect", arguments = "{}" }));
+            input.Add(JsonSerializer.SerializeToNode(new { type = "function_call_output", call_id = $"call-{index}", output = "fixture result" }));
+        }
+        input.Add(JsonNode.Parse("""{"type":"compaction_trigger"}"""));
+        var result = await fixture.SendAsync(factory, ledger, JsonSerializer.Serialize(new
+        {
+            model = "commandcode-public", input, stream = streaming, reasoning = new { effort = "max", summary = "detailed" }
+        }));
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        Assert.Equal(2, handler.RequestBodies.Count);
+        Assert.Equal(handler.RequestBodies[0], handler.RequestBodies[1]);
+        using var sent = JsonDocument.Parse(handler.RequestBodies[1]);
+        Assert.False(sent.RootElement.GetProperty("stream").GetBoolean());
+        Assert.Equal(277, sent.RootElement.GetProperty("input").EnumerateArray().Count(i => i.GetProperty("type").GetString() == "function_call_output"));
+        Assert.Contains("compaction", result.Body, StringComparison.Ordinal);
+        Assert.Contains("completed", result.Body, StringComparison.Ordinal);
+        var usage = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(200, usage.FinalStatusCode);
+        Assert.Collection(usage.Attempts,
+            a => { Assert.Equal("Unknown", a.FailureReason); Assert.False(a.IsWinner); },
+            a => { Assert.Null(a.FailureReason); Assert.True(a.IsWinner); });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Command_code_compaction_is_summarized_and_returns_one_compaction_item(bool streaming)
     {
         await using var fixture = await TestFixture.CreateAsync();
@@ -382,10 +420,12 @@ public sealed class CommandCodeResponsesEndpointTests
         }
 
         public List<string> RequestBodies { get; } = [];
+        public Exception? InitialFailure { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             RequestBodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            if (RequestBodies.Count == 1 && InitialFailure is { } failure) throw failure;
             return new HttpResponseMessage(_statuses.Dequeue())
             {
                 Content = new StringContent(_responses.Dequeue(), Encoding.UTF8, "application/json")

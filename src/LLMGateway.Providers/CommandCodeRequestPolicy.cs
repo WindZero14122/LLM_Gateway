@@ -2,6 +2,8 @@
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using System.Text.RegularExpressions;
+using System.Net.Sockets;
+using System.Security.Authentication;
 
 namespace LLMGateway.Providers;
 
@@ -266,8 +268,53 @@ public static class CommandCodeRequestPolicy
         return false;
     }
 
+    // Only used for failures from SendAsync before any response headers are returned.
+    // Unknown send failures get one recovery attempt; known transient failures use
+    // the existing total retry budget. Never infer retryability from error text.
+    public static bool ShouldRetryTransport(Exception exception, int attemptIndex)
+    {
+        if (attemptIndex < 1 || attemptIndex > MaxRetries ||
+            exception is not (HttpRequestException or HttpIOException)) return false;
+
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is OperationCanceledException or AuthenticationException or ArgumentException or InvalidOperationException ||
+                current is HttpRequestException { StatusCode: not null }) return false;
+            if (ReadHttpError(current) is { } error && error is not
+                (HttpRequestError.Unknown or HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded)) return false;
+        }
+
+        var reason = GetTransportFailureReason(exception);
+        return reason is "ResponseEnded" or "ConnectionError" or
+            "Socket_ConnectionReset" or "Socket_ConnectionAborted" or "Socket_TimedOut" or
+            "Socket_NetworkReset" or "Socket_TryAgain" ||
+            reason == "Unknown" && attemptIndex == 1;
+    }
+
     public static string GetTransportFailureReason(Exception exception)
-        => exception is HttpRequestException requestException
-            ? requestException.HttpRequestError.ToString()
-            : exception.GetType().Name;
+    {
+        HttpRequestError? httpError = null;
+        SocketError? socketError = null;
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is OperationCanceledException) return "cancelled";
+            if (current is AuthenticationException) return "SecureConnectionError";
+            if (ReadHttpError(current) is { } error &&
+                (httpError is null or HttpRequestError.Unknown)) httpError = error;
+            if (current is SocketException socket) socketError = socket.SocketErrorCode;
+        }
+
+        // Keep a typed HTTP failure authoritative; inspect wrapped socket errors
+        // when HttpClient only supplies Unknown. Persist enums, never messages.
+        if (httpError is not null and not HttpRequestError.Unknown) return httpError.Value.ToString();
+        if (socketError is { } code) return "Socket_" + code;
+        return httpError?.ToString() ?? exception.GetType().Name;
+    }
+
+    private static HttpRequestError? ReadHttpError(Exception exception) => exception switch
+    {
+        HttpRequestException request => request.HttpRequestError,
+        HttpIOException io => io.HttpRequestError,
+        _ => null
+    };
 }

@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.63.0**。修复 Gateway 扩展模型目录统一禁用 `node_repl`：支持工具调用的模型声明允许使用本地 REPL，截图能力由模型视觉声明独立决定；保留原生模型与安全模板的审批要求。Responses 转 Chat 保留工具结果中的截图及调用归属，多工具结果完成后再发送图片观察；视觉门禁覆盖实际重放后的历史与工具输出。目录同步新增当前用户官方 Codex MSIX 包内 CLI 定位，避免仅采用 PATH 中的旧版本。使用方式、验证命令与验收边界见 [Codex Computer Use](docs/codex-computer-use.md)。既有代理消息重放、子代理连接同步、会话标题标记与诊断模式继续保留，诊断说明见 [诊断模式说明](docs/diagnostics.md)。
+当前源码版本：**0.63.1**。CommandCode 在收到响应头前遇到未知发送故障时最多补发一次，明确的连接中断沿用现有退避预算；取消、TLS / 证书错误与响应正文读取失败不补发。诊断与用量记录统一保留安全的底层错误分类，详见 [诊断模式说明](docs/diagnostics.md)。保留 0.63.0 的工具能力目录、工具结果截图回传及 Codex MSIX CLI 定位，使用方式和验收边界见 [Codex Computer Use](docs/codex-computer-use.md)；既有代理消息重放、子代理连接同步与会话标题标记继续保留。
 
 ## 用户级技能管理
 
@@ -20,7 +20,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.63.0-x64.exe` 与 `artifacts/LLMGateway-Setup-0.63.0-arm64.exe`，哈希清单为 `artifacts/LLMGateway-Setup-0.63.0-SHA256SUMS.txt`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
+安装器：`artifacts/LLMGateway-Setup-0.63.1-x64.exe` 与 `artifacts/LLMGateway-Setup-0.63.1-arm64.exe`，哈希清单为 `artifacts/LLMGateway-Setup-0.63.1-SHA256SUMS.txt`。两个安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；详细构建验证记录见 `CHANGELOG.md`。
 
 ## 核心原则
 

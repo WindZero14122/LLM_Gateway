@@ -55,16 +55,15 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             catch (Exception exception)
             {
                 stopwatch.Stop();
-                observe?.Invoke(0, stopwatch.ElapsedMilliseconds, exception.GetType().Name, null);
-                var responseEnded = transportRetryEnabled && CommandCodeRequestPolicy.IsResponseEnded(exception);
-                var reason = responseEnded ? "ResponseEnded" : exception is OperationCanceledException ? "cancelled" : CommandCodeRequestPolicy.GetTransportFailureReason(exception);
+                var reason = CommandCodeRequestPolicy.GetTransportFailureReason(exception);
+                observe?.Invoke(0, stopwatch.ElapsedMilliseconds, reason, null);
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
                     attemptIndex,
                     0,
                     stopwatch.ElapsedMilliseconds,
                     reason));
 
-                if (responseEnded && attemptIndex <= CommandCodeRequestPolicy.MaxRetries)
+                if (transportRetryEnabled && CommandCodeRequestPolicy.ShouldRetryTransport(exception, attemptIndex))
                 {
                     await Task.Delay(CommandCodeRequestPolicy.GetRetryDelay(attemptIndex - 1), cancellationToken).ConfigureAwait(false);
                     continue;

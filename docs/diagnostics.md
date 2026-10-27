@@ -39,6 +39,17 @@
 诊断模式不自动开启“详细请求记录”。已有正文日志和用量账本保持各自独立职责，不复制诊断快照到长期用量记录。
 不新增可供普通 Local API Key 读取全部诊断的 HTTP 管理接口。
 
+### CommandCode 发送失败
+
+从 0.63.1 起，发送尝试的 `FailureReason` 与用量记录使用相同的安全分类，例如 `ConnectionError`、
+`ResponseEnded`、`Socket_ConnectionReset`、`SecureConnectionError`、`cancelled` 或 `Unknown`。
+分类检查内层 HTTP / Socket 异常，仅保存枚举，不保存异常消息。旧记录中的 `HttpRequestException` / `Unknown`
+无法事后恢复未保存的底层原因。
+
+CommandCode 在收到响应头之前遇到未知发送故障时最多补发一次；明确的连接中断按既有退避预算恢复。
+取消、TLS / 证书错误和带 HTTP 状态的异常不补发，响应正文开始读取后不重发。
+补发保持请求不变，但上游已处理、响应丢失时仍可能重复计费；此机制不提供幂等保证。
+
 ## 容量与保留
 
 - 独立目录：现有应用数据根目录下的 `diagnostics`，默认 `%LOCALAPPDATA%\LLMGateway\diagnostics`。
