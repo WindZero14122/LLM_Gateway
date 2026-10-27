@@ -13,7 +13,9 @@
 - 在 `main@aed04e6` 的隔离分支 `codex/agent-message-replay-0622` 修复两条 `unsupported_conversation_replay`：第一方 `agent_message` 保持原生同路由续聊，第三方明文转换为带 author / recipient 的用户消息；含密文的消息只允许来源路由，跨路由明确返回 `opaque_agent_message_not_portable`。
 - 便携快照保留原始 parent 边，按响应链保存当前轮，恢复链长、单条和总量预算。41 项事故历史、父代理失败回执重发、CommandCode `input[57]` 均有回归。
 - 状态码统一为格式错误 400、不可移植 409；诊断使用结构化参数和已知项类型，日志/诊断辅助路径 fail-open。无数据库迁移或配置格式变化。
-- 验证：定向 122/122，完整 Release 1983/1983；完整解决方案 Release 构建 0 错误，仅既有 WMC1506；版本门禁 0.62.2 / 0.62.2.0 通过。未调用真实模型、未安装或重启现场网关。主分支合并与安装器结果在本轮交付后补记。
+- 完整 Release 测试在工作树为 1983/1983；主目录首轮出现一次 SQLite 已释放对象异常，单测与 SenseNova 整组复跑通过后，全量复跑 1983/1983。完整解决方案 Release 构建 0 错误，仅既有 WMC1506；版本门禁 0.62.2 / 0.62.2.0 通过。
+- 已快进合并到 `main`。x64 / ARM64 自包含安装器均通过版本、运行时、XBF/PRI、资源与 PE 架构门禁；两份 FileVersion 均为 0.62.2.0。仅构建，未安装或运行，未调用真实上游，未修改真实配置 / 数据库。
+- x64：`artifacts/LLMGateway-Setup-0.62.2-x64.exe`，82697424 字节，SHA-256 `F91ED5A80891BCD97C6AC0B4576D5F2AE8C18F56E0237CD694A40B261653A037`；ARM64：`artifacts/LLMGateway-Setup-0.62.2-arm64.exe`，77832689 字节，SHA-256 `B64D15F1D80EFE36410CD331E093EFB94CFC17D0B203D36C9008939FA61FEB8A`。哈希清单为 `artifacts/LLMGateway-Setup-0.62.2-SHA256SUMS.txt`。
 
 ## v0.62.1 主分支交付与安装器（2026-10-27）
 
