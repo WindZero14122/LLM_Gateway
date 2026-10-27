@@ -9,6 +9,8 @@
 - 连接后子代理候选同时包含第一方模型、普通上游直连模型和竞争池公开模型，排除停用供应商/模型及无效竞争池。修复多个公开模型共享上游时删除已选项后错误回退；失效项保留并显示“不可用”。已连接保存会同步持久化 actual 模型、稳定 ID、思考强度和管理状态，恢复后再连接不会回到旧选择。
 - 含原生 `agent_message.content.encrypted_content` 的竞争池请求，只有在当前池启用成员、可路由到 `CodexOAuth`、已认证 account/subject 精确匹配且候选唯一时才保留密文并直接走原生 Responses；0 个或多于 1 个匹配返回稳定 409 `opaque_agent_message_requires_native_route`，第三方和 OAuth 均零发送。凭据解密失败稳定返回 503 `provider_credential_missing`。错误正文与诊断不保存密文；上游解密失败不换候选、不重试第三方、不剥离密文。
 - 新增上下文编辑器、三种 TOML 写入形态、模型目录、协调器持久化/恢复、密文恢复、账号隔离、零发送和诊断脱敏回归；连接页与子代理页使用隔离临时 profile、SQLite 和模拟上游，不修改真实 Codex 配置、不调用真实模型上游。现场 0.63.x 下子代理审查请求仍因尚未部署此修复而返回密文 409，因此真实安装版的 Codex 重启与跨路由子代理验收需在部署后完成。
+- 主基线复验：Release 全量 2069/2069（沙箱内仅既有 OAuth loopback `HttpListener` 句柄限制失败，受控环境复跑全通过）；完整解决方案 Release 构建 0 错误，仅既有 WMC1506 与 NuGet 索引不可达提示；连接页 WinUI Smoke 60/60（8 张亮暗/宽窄截图无采集告警），子代理 Smoke 30/30。版本门禁 0.63.2 / 0.63.2.0 通过。
+- x64：`artifacts/LLMGateway-Setup-0.63.2-x64.exe`（82788921 字节，SHA-256 `A333C9AB06E4480B4337FA09F517B72FEC20FADA2C66C24FA9642209289FFF88`）；ARM64：`artifacts/LLMGateway-Setup-0.63.2-arm64.exe`（77907448 字节，SHA-256 `74DF80FAFC392D9EFF5D4CA4B1BB0411A56F5D7958C10BD1D038FE1D57AAFCD5`）。两份 FileVersion 均为 `0.63.2.0`，通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁；哈希清单为 `artifacts/LLMGateway-Setup-0.63.2-SHA256SUMS.txt`。安装器仅构建，未安装或运行。
 ## 0.63.1（CommandCode 发送失败恢复）
 
 - 针对 CommandCode 在收到响应头之前抛出 `HttpRequestException(Unknown)` 后直接返回 502 的情况，增加一次有界补发；明确的连接中断和提前断流沿用现有 1 / 2 / 4 / 8 秒退避及最多五次发送预算。每次重发使用相同的 prepared 请求，不重新准备或改写历史。
@@ -540,11 +542,11 @@
 ## 0.49.11（修复 Codex 连接网关后自动审核报错 guardian review completed without an assessment payload）
 
 - 修复 Codex 0.160+ 自动审核（guardian review）在流式完成时报错 guardian review completed without an assessment payload：
-  - 核心根因：网关将 Chat Completions 流转换为 Responses 流（ChatCompletionsResponsesStreamAdapter）时，之前仅将 assistant 消息写入终帧 
-esponse.completed.response.output，未在终态前发出对应的 
+  - 核心根因：网关将 Chat Completions 流转换为 Responses 流（ChatCompletionsResponsesStreamAdapter）时，之前仅将 assistant 消息写入终帧
+esponse.completed.response.output，未在终态前发出对应的
 esponse.output_item.done 事件。而 Codex 的 SSE 处理管道仅从 output_item.done 事件收集已完成的 ResponseItem，终帧中仅提取状态与 Token 计数，导致 Codex 未能把模型输出的评审判定（JSON 或文本）识别为合规消息并提取最终 last_agent_message。
-  - 修复方案：在 ChatCompletionsResponsesStreamAdapter.Complete 终态收敛逻辑中，当已生成 assistant 消息时，统一在 
-esponse.completed 之前补发带有完整输出文本的 
+  - 修复方案：在 ChatCompletionsResponsesStreamAdapter.Complete 终态收敛逻辑中，当已生成 assistant 消息时，统一在
+esponse.completed 之前补发带有完整输出文本的
 esponse.output_item.done 事件，并在 output_index 中准确映射消息在 output 数组中的真实下标。
   - 路由兜底补齐：将 RequiresStructuredTextOutput 判定逻辑设为 internal，接入 Antigravity（AntigravityResponsesAdapter）和竞争池（RaceResponsesRelay）的流式桥构造中，确保所有通过 ChatCompletions 适配器桥接的 Responses 流均具备结构化输出/思考内容兜底与空输出失败防护。
 - 无数据库迁移。定向测试与回放存储测试全部通过，全量测试 1130/1131（唯一已知沙箱 HttpListener 句柄限制失败）。
