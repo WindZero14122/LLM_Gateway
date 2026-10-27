@@ -24,6 +24,76 @@ public sealed class ResponsesVideoCapabilityReplayTests
     [InlineData(false, UpstreamProtocol.Responses, true)]
     [InlineData(true, UpstreamProtocol.Responses, false)]
     [InlineData(true, UpstreamProtocol.Responses, true)]
+    public async Task Screenshot_in_tool_history_requires_vision_and_survives_route_switch(
+        bool portable, UpstreamProtocol protocol, bool visionSupported)
+    {
+        await using var fixture = await Fixture.StartAsync(portable, protocol, vision: true);
+        const string firstRequest = """
+            {"model":"Stub/Source","input":[
+              {"role":"user","content":"Inspect the fixture"},
+              {"type":"function_call","call_id":"screen","name":"js","arguments":"{}"},
+              {"type":"function_call_output","call_id":"screen","output":[
+                {"type":"input_text","text":"Fixture screenshot"},
+                {"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}
+            """;
+        using var first = await fixture.PostAsync(firstRequest);
+        var firstBody = await first.Content.ReadAsStringAsync();
+        Assert.True(first.StatusCode == HttpStatusCode.OK, firstBody);
+        using var firstJson = JsonDocument.Parse(firstBody);
+        using var second = await fixture.PostAsync(JsonSerializer.Serialize(new
+        {
+            model = "Stub/" + (visionSupported ? "Supported" : "Unsupported"),
+            previous_response_id = firstJson.RootElement.GetProperty("id").GetString(), input = "What did you see?"
+        }));
+        var secondBody = await second.Content.ReadAsStringAsync();
+        if (!visionSupported)
+        {
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, second.StatusCode);
+            Assert.Contains("provider_model_capability_mismatch", secondBody);
+            Assert.Contains("Vision", secondBody);
+            Assert.Single(fixture.UpstreamBodies);
+            return;
+        }
+        Assert.True(second.StatusCode == HttpStatusCode.OK, secondBody);
+        Assert.Equal(2, fixture.UpstreamBodies.Count);
+        using var upstream = JsonDocument.Parse(fixture.UpstreamBodies[1]);
+        Assert.False(upstream.RootElement.TryGetProperty("previous_response_id", out _));
+        Assert.Contains("data:image/png;base64,AQID", fixture.UpstreamBodies[1]);
+        Assert.Contains(protocol == UpstreamProtocol.Responses ? "input_image" : "image_url", fixture.UpstreamBodies[1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Race_route_preserves_custom_tool_screenshot_observations(bool portable)
+    {
+        await using var fixture = await Fixture.StartAsync(portable, UpstreamProtocol.ChatCompletions, vision: true);
+        const string request = """
+            {"model":"ScreenshotPool","input":[
+              {"role":"user","content":"Inspect the fixture"},
+              {"type":"custom_tool_call","call_id":"screen","name":"js","input":"fixture()"},
+              {"type":"custom_tool_call_output","call_id":"screen","output":[
+                {"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}
+            """;
+        using var response = await fixture.PostAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+        using var upstream = JsonDocument.Parse(Assert.Single(fixture.UpstreamBodies));
+        var messages = upstream.RootElement.GetProperty("messages");
+        Assert.Equal(new[] { "user", "assistant", "tool", "user" },
+            messages.EnumerateArray().Select(message => message.GetProperty("role").GetString()));
+        Assert.Equal("data:image/png;base64,AQID", messages[3].GetProperty("content")[1].GetProperty("image_url").GetProperty("url").GetString());
+    }
+
+    [Theory]
+    [InlineData(false, UpstreamProtocol.ChatCompletions, false)]
+    [InlineData(false, UpstreamProtocol.ChatCompletions, true)]
+    [InlineData(true, UpstreamProtocol.ChatCompletions, false)]
+    [InlineData(true, UpstreamProtocol.ChatCompletions, true)]
+    [InlineData(false, UpstreamProtocol.Responses, false)]
+    [InlineData(false, UpstreamProtocol.Responses, true)]
+    [InlineData(true, UpstreamProtocol.Responses, false)]
+    [InlineData(true, UpstreamProtocol.Responses, true)]
     public async Task Text_continuation_checks_video_added_by_cross_route_history(
         bool portable, UpstreamProtocol protocol, bool videoSupported)
     {
@@ -98,12 +168,12 @@ public sealed class ResponsesVideoCapabilityReplayTests
         private HttpClient _client = null!;
         public List<string> UpstreamBodies { get; } = [];
 
-        public static async Task<Fixture> StartAsync(bool portable, UpstreamProtocol protocol)
+        public static async Task<Fixture> StartAsync(bool portable, UpstreamProtocol protocol, bool vision = false)
         {
             var fixture = new Fixture();
             try
             {
-                await fixture.InitializeAsync(portable, protocol);
+                await fixture.InitializeAsync(portable, protocol, vision);
                 return fixture;
             }
             catch
@@ -113,7 +183,7 @@ public sealed class ResponsesVideoCapabilityReplayTests
             }
         }
 
-        private async Task InitializeAsync(bool portable, UpstreamProtocol protocol)
+        private async Task InitializeAsync(bool portable, UpstreamProtocol protocol, bool vision)
         {
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -122,6 +192,19 @@ public sealed class ResponsesVideoCapabilityReplayTests
             _upstream.MapPost("/v1/chat/completions", async (HttpContext context) =>
             {
                 await CaptureAsync(context);
+                using var request = JsonDocument.Parse(UpstreamBodies[^1]);
+                if (request.RootElement.TryGetProperty("stream", out var stream) && stream.ValueKind == JsonValueKind.True)
+                {
+                    context.Response.ContentType = "text/event-stream";
+                    var chunk = JsonSerializer.Serialize(new
+                    {
+                        id = "chatcmpl-screen", choices = new[] { new { index = 0,
+                            delta = new { role = "assistant", content = "Fixture screenshot observed." }, finish_reason = "stop" } },
+                        usage = new { prompt_tokens = 5, completion_tokens = 2, total_tokens = 7 }
+                    });
+                    await context.Response.WriteAsync("data: " + chunk + "\n\ndata: [DONE]\n\n");
+                    return Results.Empty;
+                }
                 return Results.Json(new
                 {
                     id = "chatcmpl-video-" + UpstreamBodies.Count, @object = "chat.completion",
@@ -157,9 +240,14 @@ public sealed class ResponsesVideoCapabilityReplayTests
                     {
                         [Capability.TextGeneration] = CapabilityState.Supported,
                         [Capability.Video] = name == "Unsupported" ? CapabilityState.Unsupported : CapabilityState.Supported,
-                        [Capability.Vision] = CapabilityState.Unsupported
+                        [Capability.Vision] = vision && name != "Unsupported" ? CapabilityState.Supported : CapabilityState.Unsupported,
+                        [Capability.ToolCalling] = CapabilityState.Supported
                     })), true, 0));
             }
+            await repository.UpsertRacePoolAsync(new StoredRacePool("screenshot-pool", "Screenshot Pool", false,
+                [new StoredRacePoolMember("screenshot-member", "screenshot-pool", "supported", 0, true)]));
+            await repository.UpsertExposedModelAsync(new StoredExposedModel(
+                "screenshot-exposed", "ScreenshotPool", "Screenshot Pool", "Race", null, null, true, 0, "screenshot-pool"));
             _gateway = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
             await _gateway.StartAsync();
             _client = new HttpClient { BaseAddress = new Uri(_gateway.Urls.First()) };

@@ -2,9 +2,18 @@
 
 更新时间：2026-10-27
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.62.2**（版本源：Directory.Build.props）
+当前源码版本：**v0.63.0**（版本源：Directory.Build.props）
 
-## 当前修复范围（v0.62.2 Responses 代理消息重放）
+## 当前修复范围（v0.63.0 Codex Computer Use）
+
+- `/v1/models/codex` 根据工具调用能力输出 `node_repl_disabled`；竞争池沿用有效成员的能力交集。扩展模型合并时只采用显式布尔声明，旧目录缺失/损坏声明继续禁用；原生模型策略与模板 `node_repl_auto_review_required` 保留。
+- Responses 工具结果中的 `input_image` 转换为关联调用 ID 的图片观察消息，在并行工具结果收齐后发送。文本结果保持工具角色，便携快照保存原始语义，图片不会回写为合成用户历史。直连 Responses 的视觉门禁检查实际 prepared input，覆盖跨路由重放与工具输出。
+- MSIX CLI 定位只查当前 Windows 用户已注册的官方包；显式环境变量与既有 hash CLI 保持优先，注册结果不明确时回退 PATH。真实链接代码已返回当前安装包内 `codex.exe`。
+- 新增 `eng/Validate-CodexComputerUse.mjs` 和独立 WinForms fixture。真实 CLI 0.164.0-alpha.11.1 的四组本地 MCP 图片回传通过；普通模拟 MCP 不执行桌面插件模型门禁，不能把这个探针当作门禁解除的实测。真实 `@oai/sky` 已完成随机码截图、输入、点击与结果文件闭环。
+- 竞争池截图集成测试额外暴露 `cached_tokens=null` 导致克隆失败；适配器跳过未知缓存计数，保留实际 token 总数，不虚构零命中。
+- 无数据库迁移、不修改用户审批配置。现场安装、真实用户目录同步与第三方模型桌面端到端调用待部署验收。发布证据见 CHANGELOG。
+
+## 历史修复范围（v0.62.2 Responses 代理消息重放）
 
 - 两条现场 409 均由 `agent_message` 在 Responses 准备阶段被旧白名单拒绝。第一方 Codex 现在在同来源路由保留原生代理消息并继续 `previous_response_id`；第三方 Responses / Chat 路由将明文代理消息转换为保留 author / recipient 的普通用户消息。
 - 含 `encrypted_content` 的代理消息仅可在来源路由恢复。便携快照只保存有界阻断标记与身份指纹，跨路由返回 `opaque_agent_message_not_portable`；绝不持久化密文或把可见消息头当成完整任务。

@@ -6,6 +6,33 @@ namespace LLMGateway.Tests;
 public sealed class CodexModelCatalogMergeBuilderTests
 {
     [Theory]
+    [InlineData("false", false)]
+    [InlineData("true", true)]
+    [InlineData("null", true)]
+    [InlineData("\"false\"", true)]
+    [InlineData("0", true)]
+    public void Routed_repl_requires_an_explicit_boolean_declaration(string declaration, bool disabled)
+    {
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(
+            """{"models":[{"slug":"gpt-5.5","node_repl_disabled":true}]}""",
+            $$"""{"models":[{"slug":"third-party","node_repl_disabled":{{declaration}},"input_modalities":["text"]}]}"""))!;
+        Assert.Equal(disabled, output["models"]![0]!["node_repl_disabled"]!.GetValue<bool>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Repl_declarations_preserve_native_policy_and_template_review_requirement(bool reviewRequired)
+    {
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(
+            $$"""{"models":[{"slug":"gpt-5.5","node_repl_disabled":false,"node_repl_auto_review_required":{{reviewRequired.ToString().ToLowerInvariant()}}}]}""",
+            """{"models":[{"slug":"gpt-5.5","node_repl_disabled":true,"node_repl_auto_review_required":false},{"slug":"third-party","node_repl_disabled":false,"node_repl_auto_review_required":false}]}"""))!;
+        var models = output["models"]!.AsArray();
+        Assert.All(models, model => Assert.False(model!["node_repl_disabled"]!.GetValue<bool>()));
+        Assert.All(models, model => Assert.Equal(reviewRequired, model!["node_repl_auto_review_required"]!.GetValue<bool>()));
+    }
+
+    [Theory]
     [InlineData(1_024_000, 900_000, 128_000)]
     [InlineData(128_000, 110_000, 1_024_000)]
     public void Build_replaces_native_context_and_resolves_compact_threshold_from_gateway_window(

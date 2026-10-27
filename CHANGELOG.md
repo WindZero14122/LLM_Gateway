@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.63.0（Codex Computer Use 目录与截图回传）
+
+- Gateway 扩展模型目录按工具调用能力生成 `node_repl_disabled`，不再统一禁止第三方模型使用本地 REPL；竞争池采用有效成员交集，视觉能力独立声明。目录缺失或声明格式错误保持禁用，第一方原生策略和模板审批要求保持原样。
+- Responses 转 Chat 保留 `function_call_output` / `custom_tool_call_output` 内截图，使用关联调用 ID 的图片观察，在并行工具结果完整返回后追加。支持已有 Anthropic / Gemini 桥接与便携重放；未知工具结果块明确拒绝。Responses 直连根据实际 prepared input 校验视觉能力，覆盖历史与工具输出。
+- 目录同步补充当前用户官方 Codex MSIX 包内 CLI 定位，保留显式环境变量、hash CLI 与 PATH 回退。竞争池截图回归发现并修复未知 `cached_tokens=null` 导致转换异常，未知值不再伪造为零。
+- 新增本地 CLI/MCP 合成图片探针与独立桌面 fixture；四组真实 CLI 图片往返通过，真实 `@oai/sky` 随机码截图、输入、点击与结果确认通过。模拟 MCP 不执行桌面插件模型门禁，探针不证明第三方真实调用已恢复。无数据库迁移，未改真实配置或运行安装器。
+- 验证：Release 全量 2018/2018，完整解决方案 Release 构建 0 错误，仅既有 WMC1506；0.63.0 / 0.63.0.0 版本门禁通过。MSIX 定位的真实链接代码返回当前用户桌面包内 CLI；CLI 0.164.0-alpha.11.1 确认图片位于 `function_call_output.output`。
+
 ## 0.62.2（Responses 代理消息 409 修复与可移植历史收敛）
 
 - 修复开启跨模型上下文兼容后，Codex 输入中的 `agent_message` 在 `/v1/responses` 准备阶段触发 `unsupported_conversation_replay`。第一方 Codex 在同来源路由保留原生代理消息和 `previous_response_id` 续聊；第三方 Responses / Chat 路由把明文消息转换为带 author / recipient 归属的普通用户消息。

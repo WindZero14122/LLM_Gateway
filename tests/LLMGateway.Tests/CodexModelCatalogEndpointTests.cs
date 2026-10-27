@@ -12,6 +12,41 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
 {
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, true)]
+    public async Task Repl_is_declared_from_tool_capability_independently_of_vision(bool tools, bool vision, bool disabled)
+    {
+        var provider = new Provider("repl", "Repl", "http://127.0.0.1:1/v1");
+        var model = new ProviderModel("repl-model", provider.Id, "upstream",
+            CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+            {
+                [Capability.TextGeneration] = CapabilityState.Supported,
+                [Capability.ToolCalling] = tools ? CapabilityState.Supported : CapabilityState.Unsupported,
+                [Capability.Vision] = vision ? CapabilityState.Supported : CapabilityState.Unsupported
+            }));
+        _catalog.ReplaceAll([provider], [model],
+            [ExposedModel.Direct("repl-direct", "Direct", new DirectModelMapping(model.Id)),
+             ExposedModel.Race("repl-pool", "Pool", new RaceModelConfig(new RaceModelMember(model.Id)))]);
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var models = document.RootElement.GetProperty("models").EnumerateArray()
+            .Where(model => model.GetProperty("slug").GetString() is "repl-direct" or "repl-pool").ToArray();
+        Assert.Equal(2, models.Length);
+        foreach (var declared in models)
+        {
+            Assert.Equal(disabled, declared.GetProperty("node_repl_disabled").GetBoolean());
+            Assert.Equal(vision, declared.GetProperty("input_modalities").EnumerateArray().Any(item => item.GetString() == "image"));
+        }
+        var merged = System.Text.Json.Nodes.JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(
+            """{"models":[{"slug":"gpt-5.5","node_repl_auto_review_required":true}]}""",
+            document.RootElement.GetRawText()))!;
+        Assert.All(merged["models"]!.AsArray(), model =>
+            Assert.Equal(disabled, model!["node_repl_disabled"]!.GetValue<bool>()));
+    }
+
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "llm-gateway-codex-catalog-" + Guid.NewGuid().ToString("N"));
     private LocalAppDataDirectoryProvider _directories = null!;
     private WebApplication _app = null!;
@@ -329,6 +364,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(95, pool.GetProperty("effective_context_window_percent").GetInt32());
         Assert.Equal(115_200, pool.GetProperty("auto_compact_token_limit").GetInt32());
         Assert.Equal("disabled", pool.GetProperty("shell_type").GetString());
+        Assert.True(pool.GetProperty("node_repl_disabled").GetBoolean());
         Assert.Equal(new[] { "text" }, pool.GetProperty("input_modalities").EnumerateArray().Select(item => item.GetString()));
         Assert.Equal(new[] { "high" }, pool.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(item => item.GetProperty("effort").GetString()));

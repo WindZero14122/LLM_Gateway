@@ -8,6 +8,14 @@
 - 方案设计、Agent 方案设计、只读分析、没有最终项目修改，或用户明确要求不合并 / 不打包 / 不提交 / 不推送时，按对应任务边界执行。验证失败、合并冲突、脏工作区、远端分叉或权限问题无法安全处理时，保留工作并报告阻塞，不覆盖用户修改、不强推、不把半成品标记为完成。
 - 可再生构建包、安装器和发布压缩包最多保留当前版本与上一个版本；只有当前产物验证、提交、推送并确认存在后，才按准确路径和归属清理更早产物。Git 历史与来源不明的文件不在清理范围内。
 
+## v0.63.0 Codex Computer Use（2026-10-27）
+
+- Gateway 扩展目录按工具能力显式声明 `node_repl_disabled`，竞争池复用有效成员交集；旧/损坏声明继续禁用。原生项策略与安全模板的 `node_repl_auto_review_required` 保留，不修改用户审批配置。
+- Responses 转 Chat 保留工具输出截图及调用归属，等并行结果完整返回后追加图片观察。便携快照仍保存原始语义；直连在 prepared input 上校验视觉能力，覆盖历史与工具结果。额外修复竞争池 `cached_tokens=null` 导致的克隆失败，未知计数不虚构为零。
+- 同步补充当前用户官方 MSIX 包 CLI 定位；真实链接代码已验证当前包路径。四组隔离真实 CLI/MCP 图片回传通过，图片实际位于 `function_call_output.output`；普通测试 MCP 不执行桌面插件模型门禁，此证据不代表第三方门禁验收。
+- 真实 `@oai/sky` 在独立 WinForms fixture 完成随机码截图、输入、点击及结果文件确认。Release 全量 2018/2018，完整解决方案 Release 构建 0 错误，仅既有 WMC1506；0.63.0 / 0.63.0.0 版本门禁通过。
+- 未安装、未改真实 Codex 配置/数据库、未调用真实模型上游；用户需要部署后同步目录并重启 Codex，再验收第三方视觉模型完整桌面链路。说明与验证命令见 `docs/codex-computer-use.md`，安装器证据在完成构建后记录。
+
 ## v0.62.2 Responses 代理消息 409 修复（2026-10-27）
 
 - 在 `main@aed04e6` 的隔离分支 `codex/agent-message-replay-0622` 修复两条 `unsupported_conversation_replay`：第一方 `agent_message` 保持原生同路由续聊，第三方明文转换为带 author / recipient 的用户消息；含密文的消息只允许来源路由，跨路由明确返回 `opaque_agent_message_not_portable`。

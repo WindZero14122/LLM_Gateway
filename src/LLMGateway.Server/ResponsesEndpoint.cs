@@ -354,10 +354,18 @@ public static class ResponsesEndpoint
         }
 
         Diagnostics.DiagnosticSession.Current?.CaptureRequest(preparedJson, "replay_prepared");
-        // Replay can add video from previous_response_id even when the new turn is text-only.
+        // Replay can add media from previous_response_id even when the new turn is text-only.
         // Inspect the prepared upstream input after validating history and credentials.
         using (var preparedDocument = JsonDocument.Parse(preparedJson))
         {
+            if (ContainsResponsesImageInput(preparedDocument.RootElement) &&
+                providerModel.Capabilities.GetState(Capability.Vision) == CapabilityState.Unsupported)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                    "The mapped provider model does not support this request's required capabilities: Vision.",
+                    "provider_model_capability_mismatch").ConfigureAwait(false);
+                return;
+            }
             if (ContainsResponsesVideoInput(preparedDocument.RootElement) &&
                 providerModel.Capabilities.GetState(Capability.Video) == CapabilityState.Unsupported)
             {
@@ -1243,6 +1251,12 @@ public static class ResponsesEndpoint
     }
 
     internal static bool ContainsResponsesVideoInput(JsonElement root)
+        => ContainsResponsesMediaInput(root, "input_video");
+
+    internal static bool ContainsResponsesImageInput(JsonElement root)
+        => ContainsResponsesMediaInput(root, "input_image");
+
+    private static bool ContainsResponsesMediaInput(JsonElement root, string mediaType)
     {
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("input", out var input))
@@ -1250,28 +1264,32 @@ public static class ResponsesEndpoint
             return false;
         }
 
-        static bool IsVideoPart(JsonElement value)
+        bool IsMediaPart(JsonElement value)
             => value.ValueKind == JsonValueKind.Object &&
                value.TryGetProperty("type", out var type) &&
                type.ValueKind == JsonValueKind.String &&
-               string.Equals(type.GetString(), "input_video", StringComparison.Ordinal);
+               string.Equals(type.GetString(), mediaType, StringComparison.Ordinal);
 
-        static bool ContentContainsVideo(JsonElement content)
+        bool ContentContainsMedia(JsonElement content)
         {
             if (content.ValueKind == JsonValueKind.Array)
             {
-                return content.EnumerateArray().Any(IsVideoPart);
+                return content.EnumerateArray().Any(IsMediaPart);
             }
-            return IsVideoPart(content);
+            return IsMediaPart(content);
         }
 
         if (input.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in input.EnumerateArray())
             {
-                if (IsVideoPart(item) ||
+                if (IsMediaPart(item) ||
                     (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("content", out var content) &&
-                     ContentContainsVideo(content)))
+                     ContentContainsMedia(content)) ||
+                    (item.ValueKind == JsonValueKind.Object &&
+                     item.TryGetProperty("type", out var itemType) && itemType.ValueKind == JsonValueKind.String &&
+                     (itemType.GetString() is "function_call_output" or "custom_tool_call_output") &&
+                     item.TryGetProperty("output", out var output) && ContentContainsMedia(output)))
                 {
                     return true;
                 }
@@ -1279,7 +1297,7 @@ public static class ResponsesEndpoint
         }
         else if (input.ValueKind == JsonValueKind.Object && input.TryGetProperty("content", out var content))
         {
-            return ContentContainsVideo(content);
+            return ContentContainsMedia(content);
         }
 
         return false;

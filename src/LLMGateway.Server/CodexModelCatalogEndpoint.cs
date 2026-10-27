@@ -61,6 +61,7 @@ public static class CodexModelCatalogEndpoint
                 effective_context_window_percent = 95,
                 auto_compact_token_limit = (int)((long)model.ContextWindowTokens * 9 / 10),
                 shell_type = model.SupportsToolCalling ? "shell_command" : "disabled",
+                node_repl_disabled = !model.SupportsToolCalling,
                 visibility = "list",
                 supported_in_api = true,
                 priority,

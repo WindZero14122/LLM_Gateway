@@ -55,8 +55,9 @@ public sealed class CodexModelCatalogSyncService
 
         var cliPath = CodexCliLocator.Find(
             Environment.GetEnvironmentVariable,
-            File.Exists)
-            ?? throw new FileNotFoundException("The Codex CLI executable was not found in PATH or its standard LocalAppData location.");
+            File.Exists,
+            registeredDesktopCliPath: CodexDesktopPackageLocator.FindCliPath)
+            ?? throw new FileNotFoundException("The Codex CLI executable was not found in the desktop installation, PATH or its standard LocalAppData location.");
         var isolatedHome = _directories.GetFilePath(Path.Combine("CodexIntegration", "cli-home"));
         Directory.CreateDirectory(isolatedHome);
 

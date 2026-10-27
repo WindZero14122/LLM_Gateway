@@ -147,6 +147,7 @@ public static class OpenAiProtocolAdapter
             else if (input.ValueKind == JsonValueKind.Array)
             {
                 var callsAwaitingResult = new HashSet<string>(StringComparer.Ordinal);
+                var pendingToolObservations = new JsonArray();
                 foreach (var item in input.EnumerateArray())
                 {
                     var itemType = item.ValueKind == JsonValueKind.Object ? ReadString(item, "type") : null;
@@ -199,7 +200,15 @@ public static class OpenAiProtocolAdapter
                         callsAwaitingResult.Remove(answeredCall);
                     }
 
-                    ConvertInputItem(item, messages, toolNames);
+                    ConvertInputItem(item, messages, toolNames, pendingToolObservations);
+                    // Chat requires every result in a parallel call group before
+                    // another user message. Screenshot observations follow the group.
+                    if (callsAwaitingResult.Count == 0)
+                    {
+                        foreach (var observation in pendingToolObservations)
+                            messages.Add(observation?.DeepClone());
+                        pendingToolObservations.Clear();
+                    }
                 }
 
                 if (callsAwaitingResult.Count > 0)
@@ -578,7 +587,8 @@ public static class OpenAiProtocolAdapter
         return result;
     }
 
-    private static void ConvertInputItem(JsonElement item, JsonArray messages, ResponsesToolNameMap toolNames)
+    private static void ConvertInputItem(JsonElement item, JsonArray messages, ResponsesToolNameMap toolNames,
+        JsonArray pendingToolObservations)
     {
         if (item.ValueKind != JsonValueKind.Object)
         {
@@ -597,12 +607,24 @@ public static class OpenAiProtocolAdapter
                 break;
             case "function_call_output":
             case "custom_tool_call_output":
+                var outputCallId = ReadString(item, "call_id") ?? ReadString(item, "id")
+                    ?? throw Unsupported("function_call_output requires call_id.", "input.call_id");
+                var outputText = ConvertResponsesToolOutput(
+                    item.TryGetProperty("output", out var output) ? output : default, out var observation);
                 messages.Add(new JsonObject
                 {
                     ["role"] = "tool",
-                    ["tool_call_id"] = ReadString(item, "call_id") ?? ReadString(item, "id") ?? throw Unsupported("function_call_output requires call_id.", "input.call_id"),
-                    ["content"] = ConvertResponsesToolOutput(item.TryGetProperty("output", out var output) ? output : default)
+                    ["tool_call_id"] = outputCallId,
+                    ["content"] = outputText
                 });
+                if (observation is not null)
+                {
+                    observation.Insert(0, new JsonObject
+                    {
+                        ["type"] = "text", ["text"] = $"Tool output for call_id {outputCallId}:"
+                    });
+                    pendingToolObservations.Add(new JsonObject { ["role"] = "user", ["content"] = observation });
+                }
                 break;
             case "function_call":
             case "custom_tool_call":
@@ -692,7 +714,8 @@ public static class OpenAiProtocolAdapter
                 case "input_text":
                 case "output_text":
                 case "text":
-                    result.Add(new JsonObject { ["type"] = "text", ["text"] = RequiredString(part, "text") });
+                    result.Add(new JsonObject { ["type"] = "text", ["text"] = ReadString(part, "text")
+                        ?? throw Unsupported("Text content requires a string text field.", "input.content.text") });
                     break;
                 case "input_image":
                     var imageUrl = ReadString(part, "image_url") ?? throw Unsupported("input_image requires image_url.", "input.content.image_url");
@@ -721,8 +744,9 @@ public static class OpenAiProtocolAdapter
         return result;
     }
 
-    private static string ConvertResponsesToolOutput(JsonElement output)
+    private static string ConvertResponsesToolOutput(JsonElement output, out JsonArray? observation)
     {
+        observation = null;
         if (output.ValueKind == JsonValueKind.String)
         {
             return output.GetString() ?? string.Empty;
@@ -731,14 +755,28 @@ public static class OpenAiProtocolAdapter
         if (output.ValueKind == JsonValueKind.Array)
         {
             var builder = new System.Text.StringBuilder();
+            var hasImage = false;
             foreach (var part in output.EnumerateArray())
             {
-                if (part.ValueKind == JsonValueKind.Object && ReadString(part, "text") is { } text)
+                if (part.ValueKind != JsonValueKind.Object)
+                    throw Unsupported("Tool output parts must be objects.", "input.output");
+                switch (ReadString(part, "type"))
                 {
-                    builder.Append(text);
+                    case "text":
+                    case "input_text":
+                    case "output_text":
+                        builder.Append(ReadString(part, "text")
+                            ?? throw Unsupported("Text tool output requires a string text field.", "input.output.text"));
+                        break;
+                    case "input_image":
+                        hasImage = true;
+                        break;
+                    default:
+                        throw Unsupported("Only text and image tool output can be adapted.", "input.output.type");
                 }
             }
-
+            if (hasImage)
+                observation = (JsonArray)ConvertResponsesContentToChat(output);
             return builder.ToString();
         }
 
@@ -947,7 +985,8 @@ public static class OpenAiProtocolAdapter
         CopyRenamedInt(usage, result, "prompt_tokens", "input_tokens");
         CopyRenamedInt(usage, result, "completion_tokens", "output_tokens");
         CopyOptional(usage, result, "total_tokens");
-        if (usage.TryGetProperty("prompt_tokens_details", out var promptDetails) && promptDetails.ValueKind == JsonValueKind.Object && promptDetails.TryGetProperty("cached_tokens", out var cached))
+        if (usage.TryGetProperty("prompt_tokens_details", out var promptDetails) && promptDetails.ValueKind == JsonValueKind.Object &&
+            promptDetails.TryGetProperty("cached_tokens", out var cached) && cached.ValueKind != JsonValueKind.Null)
         {
             result["input_tokens_details"] = new JsonObject { ["cached_tokens"] = Clone(cached) };
         }

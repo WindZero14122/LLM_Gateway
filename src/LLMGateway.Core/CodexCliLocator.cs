@@ -15,12 +15,14 @@ public static class CodexCliLocator
     public static string? Find(
         Func<string, string?> environment,
         Func<string, bool> fileExists,
-        Func<string, IReadOnlyList<string>>? enumerateDirectories = null)
+        Func<string, IReadOnlyList<string>>? enumerateDirectories = null,
+        Func<string?>? registeredDesktopCliPath = null)
     {
         ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(fileExists);
 
-        foreach (var candidate in EnumerateCandidates(environment, enumerateDirectories ?? EnumerateDirectories))
+        foreach (var candidate in EnumerateCandidates(environment, enumerateDirectories ?? EnumerateDirectories,
+                     registeredDesktopCliPath))
         {
             if (fileExists(candidate))
             {
@@ -33,7 +35,8 @@ public static class CodexCliLocator
 
     private static IEnumerable<string> EnumerateCandidates(
         Func<string, string?> environment,
-        Func<string, IReadOnlyList<string>> enumerateDirectories)
+        Func<string, IReadOnlyList<string>> enumerateDirectories,
+        Func<string?>? registeredDesktopCliPath)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -69,6 +72,10 @@ public static class CodexCliLocator
                 }
             }
         }
+
+        var registeredCli = Clean(registeredDesktopCliPath?.Invoke());
+        if (registeredCli is not null && seen.Add(registeredCli))
+            yield return registeredCli;
 
         var path = environment("PATH");
         if (!string.IsNullOrWhiteSpace(path))

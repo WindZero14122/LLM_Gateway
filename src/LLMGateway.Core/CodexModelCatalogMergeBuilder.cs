@@ -20,7 +20,6 @@ public static class CodexModelCatalogMergeBuilder
         "comp_hash",
         "default_reasoning_summary",
         "web_search_tool_type",
-        "node_repl_auto_review_required",
         "node_repl_disabled",
         "tool_mode",
         "multi_agent_version",
@@ -209,7 +208,10 @@ public static class CodexModelCatalogMergeBuilder
         result["supports_image_detail_original"] = JsonValue.Create(false);
         result["supports_search_tool"] = JsonValue.Create(false);
         result["use_responses_lite"] = JsonValue.Create(false);
-        result["node_repl_disabled"] = JsonValue.Create(true);
+        // A local REPL is a function-calling capability, independent of image
+        // input. Old catalogs without an explicit declaration remain disabled.
+        result["node_repl_disabled"] = gatewayModel["node_repl_disabled"] is not JsonValue disabled ||
+            !disabled.TryGetValue<bool>(out var isDisabled) || isDisabled;
 
         foreach (var field in RoutedMetadataFields)
         {

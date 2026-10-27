@@ -4,6 +4,31 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexCliLocatorTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Find_prefers_registered_desktop_over_path_but_keeps_explicit_override(bool explicitOverride)
+    {
+        var result = CodexCliLocator.Find(
+            key => key switch
+            {
+                "CODEX_CLI_PATH" when explicitOverride => @"C:\explicit\codex.exe",
+                "PATH" => @"C:\stale",
+                _ => null
+            }, _ => true, _ => [], () => @"C:\registered\app\resources\codex.exe");
+        Assert.Equal(explicitOverride ? @"C:\explicit\codex.exe" : @"C:\registered\app\resources\codex.exe", result);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("C:\\missing\\codex.exe")]
+    public void Find_keeps_path_fallback_when_registered_desktop_is_unavailable(string? registered)
+    {
+        Assert.Equal(@"C:\stale\codex.exe", CodexCliLocator.Find(
+            key => key == "PATH" ? @"C:\stale" : null,
+            path => path == @"C:\stale\codex.exe", _ => [], () => registered));
+    }
+
     [Fact]
     public void Find_prefers_the_desktop_published_cli_over_stale_path_entries()
     {
