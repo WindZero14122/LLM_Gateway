@@ -542,11 +542,11 @@
 ## 0.49.11（修复 Codex 连接网关后自动审核报错 guardian review completed without an assessment payload）
 
 - 修复 Codex 0.160+ 自动审核（guardian review）在流式完成时报错 guardian review completed without an assessment payload：
-  - 核心根因：网关将 Chat Completions 流转换为 Responses 流（ChatCompletionsResponsesStreamAdapter）时，之前仅将 assistant 消息写入终帧
-esponse.completed.response.output，未在终态前发出对应的
+  - 核心根因：网关将 Chat Completions 流转换为 Responses 流（ChatCompletionsResponsesStreamAdapter）时，之前仅将 assistant 消息写入终帧 
+esponse.completed.response.output，未在终态前发出对应的 
 esponse.output_item.done 事件。而 Codex 的 SSE 处理管道仅从 output_item.done 事件收集已完成的 ResponseItem，终帧中仅提取状态与 Token 计数，导致 Codex 未能把模型输出的评审判定（JSON 或文本）识别为合规消息并提取最终 last_agent_message。
-  - 修复方案：在 ChatCompletionsResponsesStreamAdapter.Complete 终态收敛逻辑中，当已生成 assistant 消息时，统一在
-esponse.completed 之前补发带有完整输出文本的
+  - 修复方案：在 ChatCompletionsResponsesStreamAdapter.Complete 终态收敛逻辑中，当已生成 assistant 消息时，统一在 
+esponse.completed 之前补发带有完整输出文本的 
 esponse.output_item.done 事件，并在 output_index 中准确映射消息在 output 数组中的真实下标。
   - 路由兜底补齐：将 RequiresStructuredTextOutput 判定逻辑设为 internal，接入 Antigravity（AntigravityResponsesAdapter）和竞争池（RaceResponsesRelay）的流式桥构造中，确保所有通过 ChatCompletions 适配器桥接的 Responses 流均具备结构化输出/思考内容兜底与空输出失败防护。
 - 无数据库迁移。定向测试与回放存储测试全部通过，全量测试 1130/1131（唯一已知沙箱 HttpListener 句柄限制失败）。
