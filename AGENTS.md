@@ -14,7 +14,9 @@
 - Responses 转 Chat 保留工具输出截图及调用归属，等并行结果完整返回后追加图片观察。便携快照仍保存原始语义；直连在 prepared input 上校验视觉能力，覆盖历史与工具结果。额外修复竞争池 `cached_tokens=null` 导致的克隆失败，未知计数不虚构为零。
 - 同步补充当前用户官方 MSIX 包 CLI 定位；真实链接代码已验证当前包路径。四组隔离真实 CLI/MCP 图片回传通过，图片实际位于 `function_call_output.output`；普通测试 MCP 不执行桌面插件模型门禁，此证据不代表第三方门禁验收。
 - 真实 `@oai/sky` 在独立 WinForms fixture 完成随机码截图、输入、点击及结果文件确认。Release 全量 2018/2018，完整解决方案 Release 构建 0 错误，仅既有 WMC1506；0.63.0 / 0.63.0.0 版本门禁通过。
-- 未安装、未改真实 Codex 配置/数据库、未调用真实模型上游；用户需要部署后同步目录并重启 Codex，再验收第三方视觉模型完整桌面链路。说明与验证命令见 `docs/codex-computer-use.md`，安装器证据在完成构建后记录。
+- 代码提交 `aa0fe10` 已快进合入 `main`，主目录完整 Release 复验 2018/2018、解决方案构建 0 错误，版本门禁通过。x64 / ARM64 自包含安装器均通过版本、运行时、XBF/PRI、资源与 PE 架构门禁，FileVersion 均为 0.63.0.0。
+- x64：`artifacts/LLMGateway-Setup-0.63.0-x64.exe`，82737604 字节，SHA-256 `DF31324BB387781291DB442A5263B0107EE6B4A5F83D20B5CD37C6FA167339BA`；ARM64：`artifacts/LLMGateway-Setup-0.63.0-arm64.exe`，77849993 字节，SHA-256 `23D4AD3E4064984FE2CE5D05364A2ED58CAC6188433575A5B6704BFD6C196469`。哈希清单为 `artifacts/LLMGateway-Setup-0.63.0-SHA256SUMS.txt`。
+- 安装器仅构建、未安装或运行，未改真实 Codex 配置/数据库、未调用真实模型上游；部署后需同步目录并重启 Codex，再验收第三方视觉模型完整桌面链路。说明与验证命令见 `docs/codex-computer-use.md`。
 
 ## v0.62.2 Responses 代理消息 409 修复（2026-10-27）
 

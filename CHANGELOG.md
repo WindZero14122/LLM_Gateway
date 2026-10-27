@@ -9,6 +9,8 @@
 - 目录同步补充当前用户官方 Codex MSIX 包内 CLI 定位，保留显式环境变量、hash CLI 与 PATH 回退。竞争池截图回归发现并修复未知 `cached_tokens=null` 导致转换异常，未知值不再伪造为零。
 - 新增本地 CLI/MCP 合成图片探针与独立桌面 fixture；四组真实 CLI 图片往返通过，真实 `@oai/sky` 随机码截图、输入、点击与结果确认通过。模拟 MCP 不执行桌面插件模型门禁，探针不证明第三方真实调用已恢复。无数据库迁移，未改真实配置或运行安装器。
 - 验证：Release 全量 2018/2018，完整解决方案 Release 构建 0 错误，仅既有 WMC1506；0.63.0 / 0.63.0.0 版本门禁通过。MSIX 定位的真实链接代码返回当前用户桌面包内 CLI；CLI 0.164.0-alpha.11.1 确认图片位于 `function_call_output.output`。
+- 代码提交 `aa0fe10` 已快进合入 `main`，主目录完整复验通过。x64 / ARM64 自包含安装器通过版本、运行时、XBF/PRI、资源与 PE 架构门禁，FileVersion 均为 0.63.0.0。仅构建、未安装或运行，未修改真实用户配置或数据库。
+- x64：`artifacts/LLMGateway-Setup-0.63.0-x64.exe`（82737604 字节，SHA-256 `DF31324BB387781291DB442A5263B0107EE6B4A5F83D20B5CD37C6FA167339BA`）；ARM64：`artifacts/LLMGateway-Setup-0.63.0-arm64.exe`（77849993 字节，SHA-256 `23D4AD3E4064984FE2CE5D05364A2ED58CAC6188433575A5B6704BFD6C196469`）。哈希清单为 `artifacts/LLMGateway-Setup-0.63.0-SHA256SUMS.txt`。
 
 ## 0.62.2（Responses 代理消息 409 修复与可移植历史收敛）
 

@@ -12,6 +12,8 @@
 - 新增 `eng/Validate-CodexComputerUse.mjs` 和独立 WinForms fixture。真实 CLI 0.164.0-alpha.11.1 的四组本地 MCP 图片回传通过；普通模拟 MCP 不执行桌面插件模型门禁，不能把这个探针当作门禁解除的实测。真实 `@oai/sky` 已完成随机码截图、输入、点击与结果文件闭环。
 - 竞争池截图集成测试额外暴露 `cached_tokens=null` 导致克隆失败；适配器跳过未知缓存计数，保留实际 token 总数，不虚构零命中。
 - 无数据库迁移、不修改用户审批配置。现场安装、真实用户目录同步与第三方模型桌面端到端调用待部署验收。发布证据见 CHANGELOG。
+- 代码提交 `aa0fe10` 已快进合入 `main`；主目录完整 Release 复验 2018/2018、解决方案构建 0 错误，仅既有 WMC1506；0.63.0 / 0.63.0.0 版本门禁通过。
+- 双架构自包含安装器通过版本、运行时、XBF/PRI、资源与 PE 架构门禁，FileVersion 均为 0.63.0.0。x64：`artifacts/LLMGateway-Setup-0.63.0-x64.exe`，82737604 字节，SHA-256 `DF31324BB387781291DB442A5263B0107EE6B4A5F83D20B5CD37C6FA167339BA`；ARM64：`artifacts/LLMGateway-Setup-0.63.0-arm64.exe`，77849993 字节，SHA-256 `23D4AD3E4064984FE2CE5D05364A2ED58CAC6188433575A5B6704BFD6C196469`。仅构建、未安装或运行；清单为 `artifacts/LLMGateway-Setup-0.63.0-SHA256SUMS.txt`。
 
 ## 历史修复范围（v0.62.2 Responses 代理消息重放）
 
