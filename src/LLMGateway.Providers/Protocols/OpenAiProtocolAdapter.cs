@@ -7,16 +7,20 @@ namespace LLMGateway.Providers.Protocols;
 /// <summary>Stable error raised when a request cannot be represented by the target protocol.</summary>
 public sealed class ProtocolAdapterException : InvalidOperationException
 {
-    public ProtocolAdapterException(string code, string message, string? parameter = null)
+    public ProtocolAdapterException(string code, string message, string? parameter = null, string? itemType = null)
         : base(message)
     {
         Code = string.IsNullOrWhiteSpace(code) ? "unsupported_protocol_feature" : code;
         Parameter = parameter;
+        ItemType = itemType;
     }
 
     public string Code { get; }
 
     public string? Parameter { get; }
+
+    /// <summary>Known protocol item type, never a client-provided type string.</summary>
+    public string? ItemType { get; }
 }
 
 /// <summary>
@@ -650,8 +654,7 @@ public static class OpenAiProtocolAdapter
         (type.Equals("reasoning", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("item_reference", StringComparison.OrdinalIgnoreCase) ||
          type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase) ||
-         type.Equals("tool_search_call", StringComparison.OrdinalIgnoreCase) ||
-         type.Equals("tool_search_output", StringComparison.OrdinalIgnoreCase));
+         ResponsesReplayItemPolicy.IsToolSearchItem(type));
 
     private static bool IsCompactionItemType(string? type) => CodexCompactionText.IsCompactionItemType(type);
 

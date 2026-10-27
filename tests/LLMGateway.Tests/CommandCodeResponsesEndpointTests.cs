@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
@@ -215,6 +216,39 @@ public sealed class CommandCodeResponsesEndpointTests
                            type.GetString() is "tool_search_call" or "tool_search_output");
         Assert.Equal("continue", Assert.Single(root.GetProperty("input").EnumerateArray())
             .GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task Command_code_converts_agent_message_at_input_57_before_upstream()
+    {
+        await using var fixture = await TestFixture.CreateAsync();
+        using var handler = new CapturingHandler(
+            [CompletedResponse("resp-commandcode-agent", "[]")]);
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        var input = Enumerable.Range(0, 57)
+            .Select(index => JsonSerializer.SerializeToNode(new
+            {
+                type = "message",
+                role = "user",
+                content = new[] { new { type = "input_text", text = $"turn-{index}" } }
+            }))
+            .Append(JsonNode.Parse("""{"type":"agent_message","author":"/root","recipient":"/root/review","content":[{"type":"input_text","text":"Inspect the project."}]}"""))
+            .ToArray();
+
+        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(),
+            JsonSerializer.Serialize(new { model = "commandcode-public", input }));
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        using var upstream = JsonDocument.Parse(Assert.Single(handler.RequestBodies));
+        var replayed = upstream.RootElement.GetProperty("input");
+        Assert.Equal(58, replayed.GetArrayLength());
+        Assert.Equal("message", replayed[57].GetProperty("type").GetString());
+        Assert.Equal("user", replayed[57].GetProperty("role").GetString());
+        var text = replayed[57].GetProperty("content")[0].GetProperty("text").GetString();
+        Assert.Contains("/root", text, StringComparison.Ordinal);
+        Assert.Contains("/root/review", text, StringComparison.Ordinal);
+        Assert.Contains("Inspect the project.", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("agent_message", handler.RequestBodies[0], StringComparison.Ordinal);
     }
 
     private static string CompletedResponse(string id, string output)

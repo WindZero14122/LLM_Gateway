@@ -280,7 +280,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         }
 
         _ = replayStore.TryStorePortableCompleted(
-            portableRequest.PortableRequestJson,
+            portableRequest,
             responsePayload,
             streaming,
             routeKey,
