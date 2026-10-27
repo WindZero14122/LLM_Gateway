@@ -4,10 +4,13 @@ using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
+using LLMGateway.Core.Diagnostics;
 using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server;
+using LLMGateway.Server.Diagnostics;
+using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Testing;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Json;
@@ -69,7 +72,7 @@ public sealed class RaceResponsesRelayTests
 
         await fixture.Relay.ForwardAsync(context, fixture.Pool, Request("hello"));
 
-        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.True(context.Response.StatusCode == StatusCodes.Status200OK, ReadBody(context));
         using var response = JsonDocument.Parse(ReadBody(context));
         Assert.Equal("response", response.RootElement.GetProperty("object").GetString());
         Assert.Equal("completed", response.RootElement.GetProperty("status").GetString());
@@ -287,21 +290,208 @@ public sealed class RaceResponsesRelayTests
         Assert.Equal(expectedStatus, context.Response.StatusCode);
     }
 
-    private static Fixture CreateFixture(RecordingUpstreamClient upstream, IReadOnlyList<RaceModelMember> members, CapabilityProfile? capabilities = null)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Encrypted_agent_message_uses_only_exact_first_party_race_member(bool streaming)
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("third-party")));
+        var executor = new RecordingCodexExecutor(Completed("native-recovery"));
+        var accounts = new[] {
+            Account("account", "codex-model", "subject-a"),
+            Account("other", "codex-model", "subject-b"),
+        };
+        var fixture = CreateFixture(
+            upstream,
+            [Member("codex-model", RaceMemberStage.Competition), Member("stub-model", RaceMemberStage.Fallback)],
+            providerKind: id => id == "codex-model" ? ProviderKind.CodexOAuth : ProviderKind.OpenAiCompatibleApiKey,
+            services: services =>
+            {
+                services.AddSingleton<ICodexResponsesExecutor>(executor);
+                services.AddSingleton(new CodexAccountResolver(new FixedCodexAccounts(accounts)));
+            });
+        var (context, store, session) = AuthenticatedContextWithDiagnostics(fixture, "account", "subject-a");
+        var encrypted = EncryptedAgentMessageRequest(streaming);
+
+        var previousDiagnostic = DiagnosticExecution.Current;
+        DiagnosticExecution.Current = session;
+        try
+        {
+            await fixture.Relay.ForwardAsync(context, fixture.Pool, encrypted);
+        }
+        finally
+        {
+            DiagnosticExecution.Current = previousDiagnostic;
+        }
+
+        Assert.True(context.Response.StatusCode == StatusCodes.Status200OK,
+            $"status={context.Response.StatusCode}; body={ReadBody(context)}; executor={executor.Requests.Count}; upstream={upstream.Requests.Count}");
+        var sent = Assert.Single(executor.Requests);
+        Assert.Contains("opaque-agent-payload", sent, StringComparison.Ordinal);
+        Assert.Equal("codex-model", executor.Provider?.Id);
+        Assert.Equal("account", executor.AccountId);
+        Assert.DoesNotContain("opaque-agent-payload", ReadBody(context), StringComparison.Ordinal);
+        Assert.Empty(upstream.Requests);
+        Assert.Empty(await fixture.Ledger.GetRecentAsync());
+        session.Fail(context.Response.StatusCode);
+        await session.SaveAsync();
+        var record = Assert.Single(store.Records);
+        Assert.Equal("opaque_agent_message_not_portable", record.Configuration["replay.recovery.reason"]);
+        Assert.Equal("1", record.Configuration["replay.recovery.first_party_candidates"]);
+        Assert.Equal("True", record.Configuration["replay.recovery.upstream_sent"]);
+        Assert.Equal("False", record.Configuration["replay.recovery.third_party_sent"]);
+        Assert.Equal("True", record.Configuration["replay.recovery.encrypted_preserved"]);
+        Assert.DoesNotContain("opaque-agent-payload", JsonSerializer.Serialize(record), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0, "account", "subject-a")]
+    [InlineData(1, "missing", "subject-a")]
+    [InlineData(1, "account", "different-subject")]
+    public async Task Encrypted_agent_message_refuses_ambiguous_or_mismatched_first_party_members_without_sending(
+        int accountCount,
+        string tokenAccount,
+        string tokenSubject)
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("third-party")));
+        var executor = new RecordingCodexExecutor(Completed("must-not-run"));
+        var accountsById = new Dictionary<string, OAuthAccount>(StringComparer.Ordinal);
+        if (accountCount > 0 && !string.Equals(tokenAccount, "missing", StringComparison.Ordinal))
+            accountsById[tokenAccount] = Account(tokenAccount, "codex-a", "subject-a");
+        var accounts = accountsById.Values.ToArray();
+        var members = new[] { Member("codex-a", RaceMemberStage.Competition) };
+        var fixture = CreateFixture(
+            upstream,
+            members,
+            providerKind: static _ => ProviderKind.CodexOAuth,
+            services: services =>
+            {
+                services.AddSingleton<ICodexResponsesExecutor>(executor);
+                services.AddSingleton(new CodexAccountResolver(new FixedCodexAccounts(accounts)));
+            });
+        var (context, store, session) = AuthenticatedContextWithDiagnostics(fixture, tokenAccount, tokenSubject);
+
+        var previousDiagnostic = DiagnosticExecution.Current;
+        DiagnosticExecution.Current = session;
+        try
+        {
+            await fixture.Relay.ForwardAsync(context, fixture.Pool, EncryptedAgentMessageRequest(streaming: false));
+        }
+        finally
+        {
+            DiagnosticExecution.Current = previousDiagnostic;
+        }
+
+        Assert.Equal(StatusCodes.Status409Conflict, context.Response.StatusCode);
+        using var error = JsonDocument.Parse(ReadBody(context));
+        Assert.Equal("opaque_agent_message_requires_native_route",
+            error.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.DoesNotContain("opaque-agent-payload", ReadBody(context), StringComparison.Ordinal);
+        Assert.Empty(executor.Requests);
+        Assert.Empty(upstream.Requests);
+        Assert.Empty(await fixture.Ledger.GetRecentAsync());
+        session.Fail(context.Response.StatusCode); await session.SaveAsync();
+        var record = Assert.Single(store.Records);
+        Assert.Equal("0", record.Configuration["replay.recovery.first_party_candidates"]);
+        Assert.Equal("False", record.Configuration["replay.recovery.upstream_sent"]);
+        Assert.Equal("False", record.Configuration["replay.recovery.third_party_sent"]);
+        Assert.Equal("True", record.Configuration["replay.recovery.unavailable"]);
+        Assert.DoesNotContain("opaque-agent-payload", JsonSerializer.Serialize(record), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Encrypted_agent_message_refuses_multiple_exact_first_party_members_without_sending()
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("third-party")));
+        var executor = new RecordingCodexExecutor(Completed("must-not-run"));
+        var accounts = new[] { Account("account", "codex", "subject-a") };
+        var fixture = CreateFixture(
+            upstream,
+            [Member("codex-a", RaceMemberStage.Competition), Member("codex-b", RaceMemberStage.Competition)],
+            providerKind: static _ => ProviderKind.CodexOAuth,
+            providerId: static _ => "codex",
+            services: services =>
+            {
+                services.AddSingleton<ICodexResponsesExecutor>(executor);
+                services.AddSingleton(new CodexAccountResolver(new FixedCodexAccounts(accounts)));
+            });
+        var (context, store, session) = AuthenticatedContextWithDiagnostics(fixture, "account", "subject-a");
+
+        var previousDiagnostic = DiagnosticExecution.Current;
+        DiagnosticExecution.Current = session;
+        try
+        {
+            await fixture.Relay.ForwardAsync(context, fixture.Pool, EncryptedAgentMessageRequest(streaming: false));
+        }
+        finally
+        {
+            DiagnosticExecution.Current = previousDiagnostic;
+        }
+
+        Assert.Equal(StatusCodes.Status409Conflict, context.Response.StatusCode);
+        using var error = JsonDocument.Parse(ReadBody(context));
+        Assert.Equal("opaque_agent_message_requires_native_route",
+            error.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.DoesNotContain("opaque-agent-payload", ReadBody(context), StringComparison.Ordinal);
+        Assert.Empty(executor.Requests);
+        Assert.Empty(upstream.Requests);
+        Assert.Empty(await fixture.Ledger.GetRecentAsync());
+        session.Fail(context.Response.StatusCode); await session.SaveAsync();
+        var record = Assert.Single(store.Records);
+        Assert.Equal("2", record.Configuration["replay.recovery.first_party_candidates"]);
+        Assert.Equal("False", record.Configuration["replay.recovery.upstream_sent"]);
+        Assert.Equal("False", record.Configuration["replay.recovery.third_party_sent"]);
+        Assert.Equal("True", record.Configuration["replay.recovery.unavailable"]);
+        Assert.DoesNotContain("opaque-agent-payload", JsonSerializer.Serialize(record), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("subject-mismatch")]
+    [InlineData("provider-mismatch")]
+    public async Task Exact_codex_account_resolution_never_falls_back_to_provider_default(string scenario)
+    {
+        var account = Account("account", "codex", "subject-a");
+        var repository = new FixedCodexAccounts([account]);
+        var resolver = new CodexAccountResolver(repository);
+        var provider = new Provider("codex", "Codex", string.Empty, ProviderKind.CodexOAuth);
+        var token = scenario switch
+        {
+            "missing" => new CodexClientToken("other", "subject-a", null, DateTimeOffset.UtcNow.AddHours(1)),
+            "subject-mismatch" => new CodexClientToken("account", "subject-b", null, DateTimeOffset.UtcNow.AddHours(1)),
+            _ => new CodexClientToken("account", "subject-a", null, DateTimeOffset.UtcNow.AddHours(1)),
+        };
+        if (scenario == "provider-mismatch")
+            provider = new Provider("other-provider", "Other Codex", string.Empty, ProviderKind.CodexOAuth);
+
+        Assert.Null(await resolver.ResolveExactAsync(provider, token));
+    }
+
+    private static Fixture CreateFixture(
+        RecordingUpstreamClient upstream,
+        IReadOnlyList<RaceModelMember> members,
+        CapabilityProfile? capabilities = null,
+        Func<string, ProviderKind>? providerKind = null,
+        Func<string, string>? providerId = null,
+        Action<IServiceCollection>? services = null)
     {
         var catalog = new GatewayCatalog();
         var ids = members.Select(member => member.ProviderModelId).Distinct(StringComparer.Ordinal).ToArray();
         foreach (var id in ids)
         {
-            catalog.UpsertProvider(new Provider(id, id, $"https://{id}.example/v1"));
-            catalog.UpsertProviderModel(new ProviderModel(id, id, id,
+            var kind = providerKind?.Invoke(id) ?? ProviderKind.OpenAiCompatibleApiKey;
+            var resolvedProviderId = providerId?.Invoke(id) ?? id;
+            catalog.UpsertProvider(kind == ProviderKind.CodexOAuth
+                ? new Provider(resolvedProviderId, resolvedProviderId, string.Empty, kind)
+                : new Provider(resolvedProviderId, resolvedProviderId, $"https://{id}.example/v1", kind));
+            catalog.UpsertProviderModel(new ProviderModel(id, resolvedProviderId, id,
                 capabilities ?? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.ToolCalling, Capability.Vision)));
         }
 
         var ledger = new InMemoryUsageLedger();
         var service = new RaceExecutionService(catalog, new TestCredentialResolver(), upstream,
             new MeaningfulOutputDetector(), new TestAuditSink(), ledger, new TestConcurrencyGate());
-        return new Fixture(new RaceResponsesRelay(service), ExposedModel.Race("race", "Race", new RaceModelConfig(members)), ledger);
+        return new Fixture(new RaceResponsesRelay(catalog, service), ExposedModel.Race("race", "Race", new RaceModelConfig(members)), ledger, services);
     }
 
     private static RaceModelMember Member(string modelId, RaceMemberStage stage, Capability? capability = null)
@@ -310,11 +500,72 @@ public sealed class RaceResponsesRelayTests
     private static string Request(string input, bool streaming = false)
         => JsonSerializer.Serialize(new { model = "race", input, stream = streaming });
 
-    private static DefaultHttpContext NewContext(string authorization, Stream? responseBody = null)
+    private static DefaultHttpContext AuthenticatedContext(Fixture fixture, string accountId, string subjectId)
+    {
+        var context = NewContext("Bearer account-a", configureServices: fixture.ConfigureServices);
+        context.Request.Headers["chatgpt-account-id"] = accountId;
+        context.Items[typeof(CodexClientToken)] = new CodexClientToken(
+            accountId, subjectId, null, DateTimeOffset.UtcNow.AddHours(1));
+        return context;
+    }
+
+    private static (DefaultHttpContext Context, DiagnosticResponseTests.MemoryStore Store, DiagnosticSession Session)
+        AuthenticatedContextWithDiagnostics(Fixture fixture, string accountId, string subjectId)
+    {
+        var context = AuthenticatedContext(fixture, accountId, subjectId);
+        var store = new DiagnosticResponseTests.MemoryStore();
+        var session = new DiagnosticSession(context, store);
+        return (context, store, session);
+    }
+
+    private static string EncryptedAgentMessageRequest(bool streaming)
+        => JsonSerializer.Serialize(new
+        {
+            model = "race",
+            stream = streaming,
+            input = new[]
+            {
+                new
+                {
+                    type = "agent_message",
+                    author = "agent:planner",
+                    recipient = "agent:executor",
+                    content = new object[]
+                    {
+                        new { type = "input_text", text = "Message Type: MESSAGE\n" },
+                        new { type = "encrypted_content", encrypted_content = "opaque-agent-payload" }
+                    }
+                }
+            }
+        });
+
+    private static string Completed(string id)
+        => JsonSerializer.Serialize(new
+        {
+            id,
+            @object = "response",
+            status = "completed",
+            output = new[]
+            {
+                new
+                {
+                    type = "message",
+                    role = "assistant",
+                    content = new[] { new { type = "output_text", text = "Acknowledged." } }
+                }
+            }
+        });
+
+    private static OAuthAccount Account(string id, string providerId, string subjectId)
+        => new(id, providerId, OAuthProviderKind.Codex, id, null, subjectId, true,
+            OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}");
+
+    private static DefaultHttpContext NewContext(string authorization, Stream? responseBody = null, Action<IServiceCollection>? configureServices = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddOptions<JsonOptions>();
+        configureServices?.Invoke(services);
         var context = new DefaultHttpContext
         {
             RequestServices = services.BuildServiceProvider(),
@@ -387,7 +638,57 @@ public sealed class RaceResponsesRelayTests
         return document.RootElement.GetProperty("response").GetProperty("id").GetString()!;
     }
 
-    private sealed record Fixture(RaceResponsesRelay Relay, ExposedModel Pool, InMemoryUsageLedger Ledger);
+    private sealed record Fixture(
+        RaceResponsesRelay Relay,
+        ExposedModel Pool,
+        InMemoryUsageLedger Ledger,
+        Action<IServiceCollection>? ConfigureServices = null);
+
+    private sealed class FixedCodexAccounts(IEnumerable<OAuthAccount> accounts) : IOAuthCredentialRepository
+    {
+        private readonly IReadOnlyDictionary<string, OAuthAccount> _accounts =
+            accounts.ToDictionary(static account => account.Id, StringComparer.Ordinal);
+
+        public Task<OAuthAccount?> FindAccountAsync(string accountId, CancellationToken cancellationToken = default)
+            => Task.FromResult(_accounts.GetValueOrDefault(accountId));
+        public Task<OAuthCredential?> GetCredentialAsync(string accountId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateAccountStateAsync(string accountId, OAuthAccountState state, string? errorCode = null, DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task DeleteAsync(string accountId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class RecordingCodexExecutor(params string[] responses) : ICodexResponsesExecutor
+    {
+        private readonly Queue<string> _responses = new(responses);
+        public List<string> Requests { get; } = [];
+        public Provider? Provider { get; private set; }
+        public string? AccountId { get; private set; }
+
+        public Task<UpstreamResponse> ExecuteAsync(
+            Provider provider,
+            string accountId,
+            string rawJson,
+            bool streaming,
+            CancellationToken cancellationToken = default)
+        {
+            Provider = provider;
+            AccountId = accountId;
+            Requests.Add(rawJson);
+            var response = _responses.Dequeue();
+            if (streaming)
+            {
+                response = "event: response.completed\ndata: " +
+                    JsonSerializer.Serialize(new { type = "response.completed", response = JsonDocument.Parse(response).RootElement.Clone() }) +
+                    "\n\n";
+            }
+            return Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(response, Encoding.UTF8,
+                    streaming ? "text/event-stream" : "application/json")
+            }));
+        }
+    }
 
     private sealed class RecordingUpstreamClient(Func<UpstreamRequest, CancellationToken, Task<UpstreamResponse>> handler) : IUpstreamClient
     {

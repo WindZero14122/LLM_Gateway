@@ -208,6 +208,13 @@ public sealed class ResponsesNativeReplayTests
         Assert.DoesNotContain("private-body", logger.Text);
     }
 
+    [Theory]
+    [InlineData("""{"model":"m","input":[{"type":"agent_message","author":"a","recipient":"b","content":[{"type":"input_text","text":"header"},{"type":"encrypted_content","encrypted_content":"opaque"}]}]}""", true)]
+    [InlineData("""{"model":"m","input":[{"type":"agent_message","author":"a","recipient":"b","content":[{"type":"input_text","text":"plain"}]}]}""", false)]
+    [InlineData("""{"model":"m","input":"text"}""", false)]
+    public void Encrypted_agent_message_detection_matches_only_native_opaque_items(string json, bool expected)
+        => Assert.Equal(expected, ResponsesRaceRelayPolicy.ContainsEncryptedAgentMessage(json));
+
     [Fact]
     public async Task Diagnostic_replay_capture_keeps_structured_parameter_and_safe_item_type()
     {

@@ -1,0 +1,132 @@
+using LLMGateway.App;
+using LLMGateway.Core;
+using LLMGateway.Infrastructure.Persistence;
+
+namespace LLMGateway.Tests;
+
+public sealed class CodexSubagentModelCatalogTests
+{
+    [Fact]
+    public void Build_includes_explicit_direct_implicit_direct_and_race_models()
+    {
+        var snapshot = Snapshot(
+            [
+                Provider("p1", "Provider One"),
+                Provider("p2", "Provider Two")
+            ],
+            [
+                Model("explicit-model", "p1", "Explicit", [ReasoningEffort.High]),
+                Model("direct-model", "p1", "Direct", [ReasoningEffort.Medium]),
+                Model("race-a", "p1", "Race A", [ReasoningEffort.High, ReasoningEffort.Low]),
+                Model("race-b", "p2", "Race B", [ReasoningEffort.Low, ReasoningEffort.High])
+            ],
+            [
+                Direct("exposed", "explicit-model"),
+                Race("race-pool", "pool")
+            ],
+            [Pool("pool", Member("race-a"), Member("race-b"))]);
+
+        var candidates = CodexSubagentModelCatalog.Build(snapshot);
+
+        Assert.Contains(candidates, item => item.Kind == CodexSubagentCandidateKind.GatewayExposed &&
+            item.ExposedModelId == "exposed" && item.ProviderModelId == "explicit-model");
+        Assert.Contains(candidates, item => item.Kind == CodexSubagentCandidateKind.GatewayRace &&
+            item.ExposedModelId == "race-pool" && item.PublicModelId == "race-pool");
+        Assert.Contains(candidates, item => item.Kind == CodexSubagentCandidateKind.GatewayDirect &&
+            item.ProviderModelId == "direct-model" && item.PublicModelId == "Provider One/Direct");
+        Assert.Contains(candidates, item => item.Kind == CodexSubagentCandidateKind.GatewayDirect &&
+            item.ProviderModelId == "race-a" && item.PublicModelId == "Provider One/Race A");
+        Assert.Contains(candidates, item => item.Kind == CodexSubagentCandidateKind.GatewayDirect &&
+            item.ProviderModelId == "race-b" && item.PublicModelId == "Provider Two/Race B");
+    }
+
+    [Fact]
+    public void Implicit_ids_use_the_same_collision_suffixes_and_ordering_as_gateway_catalog()
+    {
+        var snapshot = Snapshot(
+            [Provider("p1", "Provider"), Provider("p2", "Provider")],
+            [Model("m1", "p1", "Same", [ReasoningEffort.Low]), Model("m2", "p2", "Same", [ReasoningEffort.Low])],
+            []);
+
+        var implicitCandidates = CodexSubagentModelCatalog.Build(snapshot)
+            .Where(static item => item.Kind == CodexSubagentCandidateKind.GatewayDirect)
+            .ToArray();
+
+        Assert.Equal([
+            "Provider/Same",
+            "Provider/Same [p2/m2]"
+        ], implicitCandidates.Select(static item => item.PublicModelId));
+    }
+
+    [Fact]
+    public void Disabled_provider_model_and_exposed_rows_are_excluded()
+    {
+        var snapshot = Snapshot(
+            [Provider("on", "On"), Provider("off", "Off", enabled: false)],
+            [
+                Model("model-on", "on", "On", [ReasoningEffort.Low]),
+                Model("model-off", "on", "Off", [ReasoningEffort.Low], enabled: false),
+                Model("model-provider-off", "off", "Hidden", [ReasoningEffort.Low])
+            ],
+            [
+                Direct("enabled", "model-on"),
+                Direct("disabled", "model-off", enabled: false),
+                Direct("provider-off", "model-provider-off")
+            ]);
+
+        var candidates = CodexSubagentModelCatalog.Build(snapshot);
+
+        Assert.Contains(candidates, item => item.ExposedModelId == "enabled");
+        Assert.Contains(candidates, item => item.PublicModelId == "On/On");
+        Assert.DoesNotContain(candidates, item => item.ExposedModelId is "disabled" or "provider-off");
+        Assert.DoesNotContain(candidates, item => item.ProviderModelId is "model-off" or "model-provider-off");
+    }
+
+    [Fact]
+    public void Provider_model_id_remains_stable_when_display_names_change()
+    {
+        var first = CodexSubagentModelCatalog.Build(Snapshot(
+            [Provider("p1", "Before")], [Model("m1", "p1", "Old", [ReasoningEffort.Low])], []))
+            .Single(static item => item.Kind == CodexSubagentCandidateKind.GatewayDirect);
+        var second = CodexSubagentModelCatalog.Build(Snapshot(
+            [Provider("p1", "After")], [Model("m1", "p1", "New", [ReasoningEffort.Low])], []))
+            .Single(static item => item.Kind == CodexSubagentCandidateKind.GatewayDirect);
+
+        Assert.Equal("m1", first.ProviderModelId);
+        Assert.Equal(first.ProviderModelId, second.ProviderModelId);
+        Assert.NotEqual(first.PublicModelId, second.PublicModelId);
+    }
+
+    private static StoredGatewaySnapshot Snapshot(
+        IReadOnlyList<StoredProvider> providers,
+        IReadOnlyList<StoredProviderModel> models,
+        IReadOnlyList<StoredExposedModel> exposed,
+        IReadOnlyList<StoredRacePool>? pools = null)
+        => new(providers, models, exposed, [], pools ?? []);
+
+    private static StoredProvider Provider(string id, string name, bool enabled = true)
+        => new(id, name, "https://example.test", "", enabled, 0);
+
+    private static StoredProviderModel Model(
+        string id,
+        string providerId,
+        string displayName,
+        IReadOnlyList<ReasoningEffort> efforts,
+        bool enabled = true)
+        => new(id, providerId, id, displayName,
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+            enabled, 0, ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(efforts));
+
+    private static StoredExposedModel Direct(string id, string modelId, bool enabled = true)
+        => new(id, id, id, "Direct", modelId, null, enabled, 0);
+
+    private static StoredExposedModel Race(string id, string poolId, bool enabled = true)
+        => new(id, id, id, "Race", null, null, enabled, 0, poolId);
+
+    private static StoredRacePool Pool(string id, params StoredRacePoolMember[] members)
+        => new(id, id, false, members);
+
+    private static StoredRacePoolMember Member(string modelId)
+        => new(modelId + "-member", "pool", modelId, 0, true);
+}

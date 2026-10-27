@@ -1,15 +1,17 @@
-﻿using System.Text;
+using System.Text;
 using System.Text.Json;
 using System.Net.Http.Headers;
 using LLMGateway.Core;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
+using LLMGateway.Server.OAuth;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LLMGateway.Server;
 
 /// <summary>Adapts Responses requests and replies around the shared race-pool execution path.</summary>
-public sealed class RaceResponsesRelay(RaceExecutionService raceService, ResponsesReplayStores? replayStores = null)
+public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionService raceService, ResponsesReplayStores? replayStores = null)
 {
     private const int MaxBodyBytes = 20 * 1024 * 1024;
     private static readonly string[] ForwardedHeaders =
@@ -18,6 +20,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         "x-session-affinity", "x-session-id", "x-conversation-id", "session-id", "session_id", "thread-id"
     ];
 
+    private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly RaceExecutionService _raceService = raceService ?? throw new ArgumentNullException(nameof(raceService));
     private readonly ResponsesReplayStores _replayStores = replayStores ?? new ResponsesReplayStores();
 
@@ -42,6 +45,7 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         var replayStore = portableContextEnabled ? _replayStores.Portable : _replayStores.RaceLegacy;
         var compactionTurn = CodexCompaction.IsCompactionTurn(rawResponsesJson);
         var downstreamStreaming = IsStreaming(rawResponsesJson);
+        var hasOpaqueAgentMessage = ResponsesRaceRelayPolicy.ContainsEncryptedAgentMessage(rawResponsesJson);
         PreparedResponsesContext? portableRequest = null;
         string preparedJson;
         try
@@ -52,7 +56,9 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
                     rawResponsesJson,
                     routeKey,
                     partition,
-                    includeNativeToolReasoning: false);
+                    includeNativeToolReasoning: false,
+                    preserveNativeIfSameRoute: true,
+                    allowNativeOnlyItems: hasOpaqueAgentMessage);
                 preparedJson = portableRequest.UpstreamRequestJson;
             }
             else
@@ -61,12 +67,20 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
                     rawResponsesJson,
                     routeKey,
                     statelessUpstream: true,
-                    conversationPartition: partition);
+                    conversationPartition: partition,
+                    preserveNativeAgentMessages: hasOpaqueAgentMessage);
             }
         }
         catch (ProtocolAdapterException exception)
         {
-            await WriteErrorAsync(context, StatusCodes.Status409Conflict,
+            if (hasOpaqueAgentMessage && exception.Code == "opaque_agent_message_not_portable")
+            {
+                await RecoverEncryptedAgentMessageAsync(context, pool, rawResponsesJson,
+                    downstreamStreaming, exception, exception.Parameter).ConfigureAwait(false);
+                return;
+            }
+            Diagnostics.DiagnosticSession.Current?.CaptureReplayRejected(rawResponsesJson, exception);
+            await WriteErrorAsync(context, Diagnostics.DiagnosticSession.ProtocolAdapterStatus(exception),
                 exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
             return;
         }
@@ -81,6 +95,14 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         {
             if (compactionTurn)
                 preparedJson = CodexCompaction.PrepareUpstreamRequest(preparedJson);
+
+            if (hasOpaqueAgentMessage &&
+                portableRequest is not { AllowNativeOnlyItems: true })
+                throw new ProtocolAdapterException(
+                    "opaque_agent_message_not_portable",
+                    "Encrypted first-party agent messages require their original native route.",
+                    "input",
+                    "agent_message");
 
             var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(
                 preparedJson, pool.PublicModelId, out var toolNames);
@@ -103,6 +125,12 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         }
         catch (ProtocolAdapterException exception)
         {
+            if (hasOpaqueAgentMessage && exception.Code == "opaque_agent_message_not_portable")
+            {
+                await RecoverEncryptedAgentMessageAsync(context, pool, rawResponsesJson,
+                    downstreamStreaming, exception, exception.Parameter).ConfigureAwait(false);
+                return;
+            }
             if (context.Response.HasStarted) throw;
             await WriteErrorAsync(context, StatusCodes.Status400BadRequest,
                 exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
@@ -115,6 +143,147 @@ public sealed class RaceResponsesRelay(RaceExecutionService raceService, Respons
         }
     }
 
+    private async Task RecoverEncryptedAgentMessageAsync(
+        HttpContext context,
+        ExposedModel pool,
+        string rawResponsesJson,
+        bool downstreamStreaming,
+        ProtocolAdapterException? rejection,
+        string? parameter)
+    {
+        Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.reason", rejection?.Code ?? "native_route_probe");
+        var selections = new List<(Provider Provider, ProviderModel Model, RaceCandidate Candidate)>();
+        var rejectedReasons = new List<string>();
+
+        // Only explicit members of this pool may receive the encrypted task. A
+        // matching first-party model elsewhere in the catalog is not equivalent
+        // provenance and must not be silently used.
+        var clientToken = CodexClientToken.GetAuthenticated(context);
+        foreach (var member in pool.RaceConfig!.Members)
+        {
+            if (!member.IsEnabled) continue;
+            if (_catalog.FindById(member.ProviderModelId) is not { IsEnabled: true } model) continue;
+            if (_catalog.FindProviderById(model.ProviderId) is not { IsEnabled: true } provider ||
+                provider.Kind != ProviderKind.CodexOAuth)
+            {
+                continue;
+            }
+
+            if (clientToken is null)
+            {
+                rejectedReasons.Add("client_account_unavailable");
+                continue;
+            }
+
+            var resolver = context.RequestServices.GetService<CodexAccountResolver>();
+            if (resolver is null)
+            {
+                rejectedReasons.Add("account_resolver_unavailable");
+                continue;
+            }
+
+            var accountId = await resolver.ResolveExactAsync(provider, clientToken, context.RequestAborted)
+                .ConfigureAwait(false);
+            if (accountId is null)
+            {
+                rejectedReasons.Add("account_provenance_mismatch");
+                continue;
+            }
+
+            selections.Add((provider, model, new RaceCandidate(member, model)));
+        }
+
+        foreach (var reason in rejectedReasons.Distinct(StringComparer.Ordinal).Take(16))
+            Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.detail." + reason, true);
+
+        if (selections.Count != 1)
+        {
+            Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.first_party_candidates", selections.Count);
+            Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.upstream_sent", false);
+            Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.third_party_sent", false);
+            if (rejection is not null)
+                Diagnostics.DiagnosticSession.Current?.CaptureReplayRejected(rawResponsesJson, rejection);
+            Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.unavailable", true);
+            await WriteErrorAsync(context,
+                StatusCodes.Status409Conflict,
+                "Encrypted first-party agent messages can be continued only by exactly one enabled Codex OAuth member of this pool with the same authenticated account. Add an eligible first-party member or resend the subagent task as plaintext.",
+                "opaque_agent_message_requires_native_route",
+                parameter).ConfigureAwait(false);
+            return;
+        }
+
+        var selected = selections[0];
+        var upstreamModelId = selected.Candidate.UpstreamModelId;
+        var upstreamProtocol = selected.Model.ProtocolOverride ?? selected.Provider.Protocol;
+        var routeDescriptor = JsonSerializer.Serialize(new
+        {
+            ProviderId = selected.Provider.Id,
+            ProviderKind = selected.Provider.Kind,
+            ProviderModelId = selected.Model.Id,
+            UpstreamModelId = upstreamModelId,
+            BaseUrl = selected.Provider.BaseUrl,
+            Protocol = upstreamProtocol,
+            OAuthAccountId = CodexClientToken.GetAuthenticated(context)!.AccountId,
+        });
+        var routeKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(routeDescriptor)));
+        var partition = context.Request.Headers.Authorization.ToString();
+        var replayStore = _replayStores.Portable;
+        PreparedResponsesContext portableRequest;
+        try
+        {
+            portableRequest = replayStore.PreparePortableRequest(
+                rawResponsesJson,
+                routeKey,
+                partition,
+                includeNativeToolReasoning: true,
+                preserveNativeIfSameRoute: true,
+                allowNativeOnlyItems: true);
+        }
+        catch (ProtocolAdapterException exception)
+        {
+            Diagnostics.DiagnosticSession.Current?.CaptureReplayRejected(rawResponsesJson, exception);
+            await WriteErrorAsync(context, Diagnostics.DiagnosticSession.ProtocolAdapterStatus(exception),
+                exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
+            return;
+        }
+
+        var upstreamJson = ResponsesEndpoint.ReplaceModelId(portableRequest.UpstreamRequestJson, upstreamModelId);
+        var usage = new ResponsesEndpoint.UsageCapture
+        {
+            StoreCompletedReplay = (payload, streaming) => replayStore.TryStorePortableCompleted(
+                portableRequest,
+                payload,
+                streaming,
+                routeKey,
+                partition,
+                captureNativeToolReasoning: true),
+            ResponseStreaming = downstreamStreaming,
+        };
+        Diagnostics.DiagnosticSession.Current?.Route(
+            selected.Provider, selected.Model, upstreamModelId, upstreamProtocol.ToString());
+        Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.first_party_candidates", 1);
+        Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.account_sha256",
+            Diagnostics.DiagnosticSession.Fingerprint(CodexClientToken.GetAuthenticated(context)!.AccountId));
+        Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.upstream_sent", true);
+        Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.third_party_sent", false);
+        Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.encrypted_preserved", true);
+
+        var capture = new CodexExecutionCapture();
+        await ResponsesEndpoint.ForwardCodexAsync(
+            context,
+            selected.Provider,
+            CodexClientToken.GetAuthenticated(context)!.AccountId,
+            upstreamJson,
+            downstreamStreaming,
+            context.RequestServices.GetRequiredService<ICodexResponsesExecutor>(),
+            context.RequestAborted,
+            usage,
+            selected.Model.UseFastMode,
+            capture,
+            CodexSessionAffinity.Resolve(rawResponsesJson,
+                name => context.Request.Headers[name].FirstOrDefault())).ConfigureAwait(false);
+    }
     private async Task ForwardBufferedAsync(
         HttpContext context,
         ExposedModel pool,

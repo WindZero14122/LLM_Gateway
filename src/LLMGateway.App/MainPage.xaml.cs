@@ -335,6 +335,7 @@ public MainPage()
         await RestoreNavOrderAsync();
         await ReloadAsync();
         RefreshCodexIntegrationStatus();
+        await LoadCodexNativeContextAsync();
         await InitializeCodexSubagentSettingsAsync();
         await InitializeDshIntegrationAsync();
         await RefreshHomeAsync();

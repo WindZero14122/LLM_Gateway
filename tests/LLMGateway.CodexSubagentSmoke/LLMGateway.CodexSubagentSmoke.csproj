@@ -22,6 +22,9 @@
     <Compile Include="../../src/LLMGateway.App/Controls/CodexConnectionPanel.xaml.cs" Link="Controls/CodexConnectionPanel.xaml.cs" />
     <Compile Include="../../src/LLMGateway.App/MainPage.CodexSubagents.cs" Link="MainPage.CodexSubagents.cs" />
     <Compile Include="../../src/LLMGateway.App/MainPage.CodexConnectionState.cs" Link="MainPage.CodexConnectionState.cs" />
+    <Compile Include="../../src/LLMGateway.App/MainPage.CodexNativeContext.cs" Link="MainPage.CodexNativeContext.cs" />
+    <Compile Include="../../src/LLMGateway.App/CodexSubagentModelCatalog.cs" Link="CodexSubagentModelCatalog.cs" />
+    <Compile Include="../../src/LLMGateway.App/CodexModelCatalogSyncService.cs" Link="CodexModelCatalogSyncService.cs" />
     <Compile Include="../../src/LLMGateway.App/CodexSubagentConfigurationCoordinator.cs" Link="CodexSubagentConfigurationCoordinator.cs" />
     <Compile Include="../../src/LLMGateway.App/CodexIntegrationManager.cs" Link="CodexIntegrationManager.cs" />
   </ItemGroup>

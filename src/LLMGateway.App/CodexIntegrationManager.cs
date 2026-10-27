@@ -1,4 +1,4 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -47,15 +47,18 @@ catch {
 """;
 
     private readonly Func<string> _profileDirectoryProvider;
+    private readonly Func<CodexUserConfigNativeContext, string>? _nativeContextChanged;
 
-    public CodexIntegrationManager()
-        : this(ResolveProfileDirectory)
+    public CodexIntegrationManager(Func<CodexUserConfigNativeContext, string>? nativeContextChanged = null)
+        : this(ResolveProfileDirectory, nativeContextChanged)
     {
     }
 
-    internal CodexIntegrationManager(Func<string> profileDirectoryProvider)
+    internal CodexIntegrationManager(Func<string> profileDirectoryProvider,
+        Func<CodexUserConfigNativeContext, string>? nativeContextChanged = null)
     {
         _profileDirectoryProvider = profileDirectoryProvider ?? throw new ArgumentNullException(nameof(profileDirectoryProvider));
+        _nativeContextChanged = nativeContextChanged;
     }
 
     public CodexIntegrationStatus GetStatus()
@@ -93,6 +96,48 @@ catch {
                 paths.CatalogPath,
                 paths.BackupPath);
         }
+    }
+
+    /// <summary>Reads native root context overrides without requiring a Gateway connection.</summary>
+    public CodexUserConfigNativeContext GetNativeContext()
+    {
+        var paths = GetPaths();
+        var config = File.Exists(paths.ConfigPath) ? ReadConfig(paths.ConfigPath).Text : string.Empty;
+        var status = CodexUserConfigEditor.Inspect(config);
+        if (status == CodexUserConfigStatus.Invalid)
+            throw new InvalidOperationException("Codex root settings are invalid; native context values were not read.");
+        return CodexUserConfigEditor.ReadNativeContext(config);
+    }
+
+    /// <summary>Updates the native root context fields, connected or offline.</summary>
+    public CodexUserConfigNativeContext ApplyNativeContext(int? modelContextWindow, int? autoCompactTokenLimit)
+    {
+        var paths = GetPaths();
+        var configExisted = File.Exists(paths.ConfigPath);
+        (string Text, Encoding Encoding)? snapshot = configExisted ? ReadConfig(paths.ConfigPath) : null;
+        var current = snapshot?.Text ?? string.Empty;
+        if (CodexUserConfigEditor.Inspect(current) == CodexUserConfigStatus.Invalid)
+            throw new InvalidOperationException("Codex root settings are invalid; native context values were not changed.");
+        var subagent = CodexSubagentConfigEditor.Inspect(current);
+        if (subagent.Status == CodexSubagentConfigStatus.Invalid)
+            throw new InvalidOperationException("Codex subagent settings are invalid; native context values were not changed.");
+        var updated = CodexUserConfigEditor.ApplyNativeContext(current, modelContextWindow, autoCompactTokenLimit);
+        if (!configExisted || current.Length == 0)
+        {
+            var directory = Path.GetDirectoryName(paths.ConfigPath) ?? throw new InvalidOperationException("The Codex profile directory is unavailable.");
+            Directory.CreateDirectory(directory);
+        }
+        AtomicWriteConfig(paths.ConfigPath, updated, snapshot?.Encoding ?? new UTF8Encoding(false), configExisted, current);
+        var result = CodexUserConfigEditor.ReadNativeContext(updated);
+        _nativeContextChanged?.Invoke(result);
+        return result;
+    }
+
+    /// <summary>Writes a native first-party subagent default without treating it as a Gateway-catalog model.</summary>
+    public void ApplyNativeSubagent(CodexSubagentTarget target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ApplySubagentCore(target, requireGatewayCatalog: false);
     }
 
     /// <summary>Installs or updates the managed settings after an explicit UI action.</summary>
@@ -148,7 +193,6 @@ catch {
             throw;
         }
     }
-
     /// <summary>Refreshes the generated model catalog without switching Codex providers.</summary>
     public void Refresh(
         string protectedApiKeyEnvelope,
@@ -261,8 +305,21 @@ catch {
         }
     }
 
+    /// <summary>Reads root native context values and whether the managed block owns them.</summary>
+    public CodexUserConfigNativeContext GetNativeContextStatus()
+    {
+        var paths = GetPaths();
+        var config = File.Exists(paths.ConfigPath) ? ReadConfig(paths.ConfigPath).Text : string.Empty;
+        if (CodexUserConfigEditor.Inspect(config) == CodexUserConfigStatus.Invalid)
+            throw new InvalidOperationException("Codex root settings are invalid; native context values were not read.");
+        return CodexUserConfigEditor.ReadNativeContext(config);
+    }
+
     /// <summary>Applies Gateway-managed subagent default settings to config.toml.</summary>
     public void ApplySubagent(CodexSubagentTarget target)
+        => ApplySubagentCore(target, requireGatewayCatalog: true);
+
+    internal void ApplySubagentCore(CodexSubagentTarget target, bool requireGatewayCatalog, bool requireFirstPartyCatalog = false)
     {
         ArgumentNullException.ThrowIfNull(target);
         var paths = GetPaths();
@@ -273,24 +330,34 @@ catch {
 
         var inspection = CodexSubagentConfigEditor.Inspect(current);
         if (inspection.Status == CodexSubagentConfigStatus.Invalid)
-        {
             throw new InvalidOperationException("Codex subagent integration settings were changed or are ambiguous; no changes were applied.");
+
+        if (!target.FollowMainModel)
+        {
+            if (string.IsNullOrWhiteSpace(target.ModelSlug))
+                throw new ArgumentException("A subagent model is required.", nameof(target));
+            if (requireGatewayCatalog)
+            {
+                if (CodexUserConfigEditor.Inspect(current) != CodexUserConfigStatus.Applied || !File.Exists(paths.CatalogPath))
+                    throw new InvalidOperationException("Connect Codex and synchronize its Gateway model catalog before selecting a Gateway subagent model.");
+                var slug = CodexModelIdAlias.ResolveCatalogSlug(target.ModelSlug, File.ReadAllText(paths.CatalogPath, Encoding.UTF8))
+                    ?? throw new InvalidOperationException("The subagent model is absent from the Codex catalog; synchronize the model catalog and try again.");
+                target = target with { ModelSlug = slug };
+            }
+            else if (requireFirstPartyCatalog)
+            {
+                var catalogPath = paths.CatalogPath;
+                if (!File.Exists(catalogPath))
+                    throw new InvalidOperationException("Synchronize the Codex model catalog before selecting a first-party subagent model.");
+                var slug = CodexModelIdAlias.ResolveCatalogSlug(target.ModelSlug, File.ReadAllText(catalogPath, Encoding.UTF8));
+                if (!string.Equals(slug, target.ModelSlug, StringComparison.Ordinal))
+                    throw new InvalidOperationException("The selected first-party subagent model is absent from the synchronized Codex catalog; synchronize it and try again.");
+            }
         }
 
-        if (!target.FollowMainAgent)
-        {
-            if (CodexUserConfigEditor.Inspect(current) != CodexUserConfigStatus.Applied || !File.Exists(paths.CatalogPath))
-                throw new InvalidOperationException("Connect Codex and synchronize its Gateway model catalog before selecting a subagent model.");
-            var slug = CodexModelIdAlias.ResolveCatalogSlug(target.ModelSlug!, File.ReadAllText(paths.CatalogPath, Encoding.UTF8))
-                ?? throw new InvalidOperationException("The subagent model is absent from the Codex catalog; synchronize the model catalog and try again.");
-            target = target with { ModelSlug = slug };
-        }
         var updated = CodexSubagentConfigEditor.Apply(current, target);
         if (inspection.Status == CodexSubagentConfigStatus.NotApplied && configExisted)
-        {
             CreateOriginalBackup(paths.ConfigPath, paths.BackupPath);
-        }
-
         AtomicWriteConfig(paths.ConfigPath, updated, configEncoding, configExisted, current);
     }
 
@@ -431,16 +498,51 @@ catch {
         }
 
         if (selection.Kind == CodexSubagentSelectionKind.FollowMain)
-            return CodexSubagentConfigEditor.Apply(configText, new CodexSubagentTarget(FollowMainAgent: true));
+            return CodexSubagentConfigEditor.Apply(configText, new CodexSubagentTarget(
+                FollowMainAgent: true,
+                ModelFollowsMain: true,
+                ReasoningFollowsMain: true));
 
-        if (selection.Kind != CodexSubagentSelectionKind.Model || string.IsNullOrWhiteSpace(selection.ModelSlug))
+        if (selection.ModelSlug is null && selection.FollowMainModel && !selection.FollowMainReasoning)
+            return CodexSubagentConfigEditor.Apply(configText, new CodexSubagentTarget(
+                FollowMainAgent: false,
+                ReasoningEffort: selection.ReasoningEffort,
+                ModelFollowsMain: true,
+                ReasoningFollowsMain: false));
+
+        if (selection.Kind is not (CodexSubagentSelectionKind.Model or CodexSubagentSelectionKind.NativeModel) ||
+            string.IsNullOrWhiteSpace(selection.ModelSlug))
             throw new ArgumentException("A Gateway model slug is required for the selected subagent policy.", nameof(selection));
 
-        var slug = CodexModelIdAlias.ResolveCatalogSlug(selection.ModelSlug, catalogJson)
-            ?? throw new InvalidOperationException("The selected subagent model is absent from the synchronized Codex catalog.");
+        var slug = ResolveSubagentModelSlug(selection, catalogJson);
         return CodexSubagentConfigEditor.Apply(
             configText,
-            new CodexSubagentTarget(FollowMainAgent: false, ModelSlug: slug, ReasoningEffort: selection.ReasoningEffort));
+            new CodexSubagentTarget(
+                FollowMainAgent: selection.FollowMainModel && selection.FollowMainReasoning,
+                ModelSlug: slug,
+                ReasoningEffort: selection.ReasoningEffort,
+                ModelFollowsMain: selection.FollowMainModel,
+                ReasoningFollowsMain: selection.FollowMainReasoning));
+    }
+
+    private static string ResolveSubagentModelSlug(CodexSubagentSelection selection, string catalogJson)
+    {
+        if (selection.Kind == CodexSubagentSelectionKind.NativeModel)
+        {
+            using var catalog = JsonDocument.Parse(catalogJson);
+            var models = catalog.RootElement.TryGetProperty("models", out var rows) && rows.ValueKind == JsonValueKind.Array
+                ? rows.EnumerateArray().ToArray()
+                : [];
+            var exact = models.Count(model => model.ValueKind == JsonValueKind.Object &&
+                model.TryGetProperty("slug", out var slug) && slug.ValueKind == JsonValueKind.String &&
+                string.Equals(slug.GetString(), selection.ModelSlug, StringComparison.Ordinal));
+            if (exact != 1)
+                throw new InvalidOperationException("The selected first-party subagent model is missing or ambiguous.");
+            return selection.ModelSlug!;
+        }
+
+        return CodexModelIdAlias.ResolveCatalogSlug(selection.ModelSlug!, catalogJson)
+            ?? throw new InvalidOperationException("The selected subagent model is absent from the synchronized Codex catalog.");
     }
 
     private static void RestoreOptionalFile(string path, string? previousContents)

@@ -12,6 +12,11 @@ public sealed partial class MainPage
         CodexUnifiedContextComboBox.IsEnabled = _codexUnifiedContextLoaded && !blocked && CodexUnifiedContextSwitch.IsOn;
         var status = _codexIntegrationManager.GetStatus();
         var subagent = _codexIntegrationManager.GetSubagentStatus();
+        var nativeContextEditable = !blocked && status.ConfigStatus != CodexUserConfigStatus.Invalid;
+        CodexNativeContextWindowBox.IsEnabled = nativeContextEditable;
+        CodexNativeCompactLimitBox.IsEnabled = nativeContextEditable;
+        CodexNativeContextApplyButton.IsEnabled = nativeContextEditable;
+        CodexNativeContextRemoveButton.IsEnabled = nativeContextEditable;
         RefreshCodexConnectionBadge();
         CodexIntegrationRestoreButton.IsEnabled = !blocked && status.IsApplied &&
             subagent.ConfigStatus != CodexSubagentConfigStatus.Invalid;

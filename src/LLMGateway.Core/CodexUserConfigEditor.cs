@@ -26,6 +26,8 @@ public static class CodexUserConfigEditor
     private const string OpenAiBaseUrlSlot = SlotPrefix + "openai_base_url";
     private const string ChatGptBaseUrlSlot = SlotPrefix + "chatgpt_base_url";
     private const string ModelSlot = SlotPrefix + "model";
+    private const string ContextWindowSlot = SlotPrefix + "model_context_window";
+    private const string AutoCompactSlot = SlotPrefix + "model_auto_compact_token_limit";
     private const string ProviderId = "openai";
 
     /// <summary>
@@ -38,6 +40,8 @@ public static class CodexUserConfigEditor
         "model_catalog_json",
         "openai_base_url",
         "model",
+        "model_context_window",
+        "model_auto_compact_token_limit",
     ];
 
     private static readonly Dictionary<string, string> SlotByKey = new(StringComparer.Ordinal)
@@ -47,9 +51,16 @@ public static class CodexUserConfigEditor
         ["openai_base_url"] = OpenAiBaseUrlSlot,
         ["chatgpt_base_url"] = ChatGptBaseUrlSlot,
         ["model"] = ModelSlot,
+        ["model_context_window"] = ContextWindowSlot,
+        ["model_auto_compact_token_limit"] = AutoCompactSlot,
     };
 
     private static readonly HashSet<string> ManagedRootKeySet = new(ManagedRootKeys, StringComparer.Ordinal);
+    private static readonly HashSet<string> NativeContextKeys = new(StringComparer.Ordinal)
+    {
+        "model_context_window",
+        "model_auto_compact_token_limit",
+    };
 
     // First provider-block revision. It is still accepted so a configuration
     // written by an earlier gateway build can always be restored.
@@ -59,7 +70,7 @@ public static class CodexUserConfigEditor
     ];
 
     private static readonly Regex RootSetting = new(
-        @"^\s*(?<key>model_provider|model_catalog_json|openai_base_url|chatgpt_base_url|model|""model_provider""|""model_catalog_json""|""openai_base_url""|""chatgpt_base_url""|""model""|'model_provider'|'model_catalog_json'|'openai_base_url'|'chatgpt_base_url'|'model')\s*=",
+        @"^\s*(?<key>model_provider|model_catalog_json|openai_base_url|chatgpt_base_url|model|model_context_window|model_auto_compact_token_limit|""model_provider""|""model_catalog_json""|""openai_base_url""|""chatgpt_base_url""|""model""|""model_context_window""|""model_auto_compact_token_limit""|'model_provider'|'model_catalog_json'|'openai_base_url'|'chatgpt_base_url'|'model'|'model_context_window'|'model_auto_compact_token_limit')\s*=",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex TableHeader = new(@"^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex GatewayTable = new(@"^\s*\[\s*model_providers\s*\.\s*(?:llm_gateway|""llm_gateway""|'llm_gateway')\s*(?:\.\s*auth)?\s*\]\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -82,6 +93,7 @@ public static class CodexUserConfigEditor
         string? priorRoot = null;
         string? selectedModel = null;
         string? selectedModelLine = null;
+        Dictionary<string, string?>? activeNativeContext = null;
         var rootInsertIndex = FirstTableIndex(lines);
         if (rootBlock is not null)
         {
@@ -89,9 +101,14 @@ public static class CodexUserConfigEditor
             var priorSettings = DecodePreviousRoot(priorRoot);
             selectedModelLine = FindModelSettingLine(lines, rootBlock.Start + 3, rootBlock.End);
             selectedModel = selectedModelLine is null ? null : ReadTomlStringValue(selectedModelLine, "model");
-            var legacyModel = GetRootSettings(lines, FirstTableIndex(lines))
-                .Where(item => item.Key == "model" && (item.Index < rootBlock.Start || item.Index > rootBlock.End))
+            activeNativeContext = FindRootSettingsNamed(lines, rootBlock.Start + 3, rootBlock.End, NativeContextKeys);
+            // The managed block is the only root content before the first
+            // table. Scan lines outside it explicitly instead of truncating at
+            // the block-adjacent table boundary.
+            var outsideSettings = GetRootSettings(lines, lines.Count)
+                .Where(item => item.Index < rootBlock.Start || item.Index > rootBlock.End)
                 .ToArray();
+            var legacyModel = outsideSettings.Where(item => item.Key == "model").ToArray();
             if (legacyModel.Length > 1)
                 throw new InvalidOperationException("Duplicate Codex model settings prevent safe integration.");
             if (legacyModel.Length == 1)
@@ -104,6 +121,22 @@ public static class CodexUserConfigEditor
                     lines[legacyModel[0].Index] = ModelSlot;
                     priorRoot = EncodePreviousRoot(priorSettings);
                 }
+            }
+
+            // Older blocks did not own these keys. Capture existing native
+            // values before replacing them with stable restore anchors.
+            foreach (var key in NativeContextKeys)
+            {
+                var matches = outsideSettings.Where(item => item.Key == key).ToArray();
+                if (matches.Length > 1)
+                    throw new InvalidOperationException("Duplicate Codex native context settings prevent safe integration.");
+                if (matches.Length == 0) continue;
+                if (priorSettings.ContainsKey(key))
+                    throw new InvalidOperationException("Managed Codex native context settings were duplicated outside their managed block.");
+                priorSettings[key] = matches[0].Line;
+                activeNativeContext[key] = matches[0].Line;
+                lines[matches[0].Index] = SlotByKey[key];
+                priorRoot = EncodePreviousRoot(priorSettings);
             }
 
             EnsureNoManagedSettingsOutsideBlock(lines, rootBlock, priorSettings);
@@ -130,6 +163,9 @@ public static class CodexUserConfigEditor
                 ? originalModelLine
                 : null;
             priorRoot = EncodePreviousRoot(previous);
+            activeNativeContext = previous
+                .Where(static item => NativeContextKeys.Contains(item.Key) && item.Value is not null)
+                .ToDictionary(static item => item.Key, static item => item.Value, StringComparer.Ordinal);
             if (rootSettings.Count > 0)
                 rootInsertIndex = rootSettings.Min(static item => item.Index);
             foreach (var item in rootSettings)
@@ -157,7 +193,7 @@ public static class CodexUserConfigEditor
             selectedModelLine = "model = " + QuoteTomlString(catalogSlug);
         }
 
-        var rootLines = RenderRootBlock(priorRoot!, catalogPath, gatewayPort, selectedModelLine);
+        var rootLines = RenderRootBlock(priorRoot!, catalogPath, gatewayPort, selectedModelLine, activeNativeContext);
         rootInsertIndex = Math.Clamp(rootInsertIndex, 0, FirstTableIndex(lines));
         lines.InsertRange(rootInsertIndex, rootLines);
 
@@ -264,7 +300,165 @@ public static class CodexUserConfigEditor
         throw new InvalidOperationException("The managed Codex Gateway URL is invalid.");
     }
 
-    private static List<string> RenderRootBlock(string previousBase64, string catalogPath, int gatewayPort, string? selectedModelLine)
+    /// <summary>Reads the assigned or preserved root native context overrides.</summary>
+    public static CodexUserConfigNativeContext ReadNativeContext(string configText)
+    {
+        ArgumentNullException.ThrowIfNull(configText);
+        var lines = Split(configText, out _, out _);
+        var rootBlock = FindBlocks(lines).Root;
+        if (rootBlock is not null)
+        {
+            _ = ValidateRootBlock(lines, rootBlock);
+            var values = FindRootSettingsNamed(lines, rootBlock.Start + 3, rootBlock.End, NativeContextKeys);
+            var prior = DecodePreviousRoot(ValidateRootBlock(lines, rootBlock));
+            var outside = GetRootSettings(lines, FirstTableIndex(lines))
+                .Where(item => item.Index < rootBlock.Start || item.Index > rootBlock.End)
+                .Where(item => NativeContextKeys.Contains(item.Key))
+                .GroupBy(static item => item.Key, StringComparer.Ordinal)
+                .ToDictionary(static group => group.Key, static group => group.ToArray(), StringComparer.Ordinal);
+
+            // A managed block written before native context ownership was added
+            // may leave one user assignment per key outside the block. Return
+            // that effective value without treating it as a second managed
+            // assignment. Duplicates remain ambiguous and must not be repaired.
+            foreach (var key in NativeContextKeys)
+            {
+                if (values.ContainsKey(key) || !outside.TryGetValue(key, out var matches)) continue;
+                if (matches.Length != 1 || prior.ContainsKey(key))
+                    throw new InvalidOperationException("Managed Codex native context settings were duplicated or ambiguous.");
+                values[key] = matches[0].Line;
+            }
+            var result = new CodexUserConfigNativeContext(
+                ReadPositiveInteger(values.GetValueOrDefault("model_context_window"), "model_context_window"),
+                ReadPositiveInteger(values.GetValueOrDefault("model_auto_compact_token_limit"), "model_auto_compact_token_limit"),
+                IsManaged: true);
+            ValidateNativeContext(result);
+            return result;
+        }
+
+        var rootSettings = GetRootSettings(lines, FirstTableIndex(lines));
+        if (rootSettings.GroupBy(static item => item.Key, StringComparer.Ordinal).Any(static group => group.Count() > 1))
+            throw new InvalidOperationException("Duplicate Codex root settings prevent safe context editing.");
+        var native = new CodexUserConfigNativeContext(
+            ReadPositiveInteger(rootSettings.FirstOrDefault(static item => item.Key == "model_context_window").Line, "model_context_window"),
+            ReadPositiveInteger(rootSettings.FirstOrDefault(static item => item.Key == "model_auto_compact_token_limit").Line, "model_auto_compact_token_limit"),
+            IsManaged: false);
+        ValidateNativeContext(native);
+        return native;
+    }
+
+    private static void ValidateNativeContext(CodexUserConfigNativeContext context)
+    {
+        if (context.ModelContextWindow is { } window && context.AutoCompactTokenLimit > window)
+            throw new InvalidOperationException("The Codex auto-compaction limit cannot exceed the model context window.");
+    }
+
+    /// <summary>
+    /// Replaces only the two native root context assignments. Managed
+    /// integrations retain their existing recovery metadata; disconnected
+    /// profiles preserve every other line and original key spelling.
+    /// </summary>
+    public static string ApplyNativeContext(
+        string? configText,
+        int? modelContextWindow,
+        int? autoCompactTokenLimit)
+    {
+        if (modelContextWindow is <= 0) throw new ArgumentOutOfRangeException(nameof(modelContextWindow));
+        if (autoCompactTokenLimit is <= 0) throw new ArgumentOutOfRangeException(nameof(autoCompactTokenLimit));
+        if (modelContextWindow is not null && autoCompactTokenLimit > modelContextWindow)
+            throw new ArgumentException("The auto-compaction limit cannot exceed the model context window.", nameof(autoCompactTokenLimit));
+
+        var text = configText ?? string.Empty;
+        var lines = Split(text, out var newline, out var finalNewline);
+        var rootBlock = FindBlocks(lines).Root;
+        if (rootBlock is not null)
+        {
+            var priorBase64 = ValidateRootBlock(lines, rootBlock);
+            var prior = DecodePreviousRoot(priorBase64);
+            var current = FindRootSettingsNamed(lines, rootBlock.Start + 3, rootBlock.End, NativeContextKeys);
+            if (current.ContainsKey("model_context_window") && modelContextWindow is null &&
+                !prior.ContainsKey("model_context_window"))
+                throw new InvalidOperationException("The managed context window cannot be removed without a preserved original value.");
+            if (current.ContainsKey("model_auto_compact_token_limit") && autoCompactTokenLimit is null &&
+                !prior.ContainsKey("model_auto_compact_token_limit"))
+                throw new InvalidOperationException("The managed auto-compaction limit cannot be removed without a preserved original value.");
+
+            var settings = lines.Skip(rootBlock.Start + 3).Take(rootBlock.End - rootBlock.Start - 3).ToArray();
+            var replacements = new Dictionary<string, string?>(StringComparer.Ordinal);
+            replacements["model_context_window"] = modelContextWindow is { } contextWindow
+                ? "model_context_window = " + contextWindow.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : prior.GetValueOrDefault("model_context_window");
+            replacements["model_auto_compact_token_limit"] = autoCompactTokenLimit is { } compactLimit
+                ? "model_auto_compact_token_limit = " + compactLimit.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : prior.GetValueOrDefault("model_auto_compact_token_limit");
+
+            var rebuilt = new List<string>();
+            foreach (var setting in settings)
+            {
+                var match = RootSetting.Match(setting);
+                var key = match.Success ? NormalizeRootKey(match.Groups["key"].Value) : null;
+                if (key is not null && replacements.TryGetValue(key, out var replacement))
+                {
+                    if (replacement is not null) rebuilt.Add(replacement);
+                    replacements.Remove(key);
+                }
+                else
+                {
+                    rebuilt.Add(setting);
+                }
+            }
+            foreach (var key in NativeContextKeys)
+            {
+                if (replacements.TryGetValue(key, out var replacement) && replacement is not null)
+                    rebuilt.Add(replacement);
+            }
+
+            var newBlock = new List<string>
+            {
+                RootBegin,
+                PreviousPrefix + priorBase64,
+                RootHashPrefix + HashManagedRootSettings(rebuilt),
+            };
+            newBlock.AddRange(rebuilt);
+            newBlock.Add(RootEnd);
+            lines.RemoveRange(rootBlock.Start, rootBlock.Length);
+            lines.InsertRange(rootBlock.Start, newBlock);
+            return Join(lines, newline, finalNewline);
+        }
+
+        var rootEnd = FirstTableIndex(lines);
+        var existing = GetRootSettings(lines, rootEnd);
+        if (existing.GroupBy(static item => item.Key, StringComparer.Ordinal).Any(static group => group.Count() > 1))
+            throw new InvalidOperationException("Duplicate Codex root settings prevent safe context editing.");
+        var byKey = existing.ToDictionary(static item => item.Key, StringComparer.Ordinal);
+        foreach (var replacement in new (string Key, int? Value)[]
+                 {
+                     ("model_context_window", modelContextWindow),
+                     ("model_auto_compact_token_limit", autoCompactTokenLimit),
+                 })
+        {
+            if (byKey.TryGetValue(replacement.Key, out var current))
+            {
+                if (replacement.Value is { } value)
+                    lines[current.Index] = replacement.Key + " = " + value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                else
+                    lines[current.Index] = null!;
+            }
+            else if (replacement.Value is { } value)
+            {
+                lines.Insert(rootEnd++, replacement.Key + " = " + value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+        lines.RemoveAll(static line => line is null);
+        return Join(lines, newline, finalNewline);
+    }
+
+    private static List<string> RenderRootBlock(
+        string previousBase64,
+        string catalogPath,
+        int gatewayPort,
+        string? selectedModelLine,
+        IReadOnlyDictionary<string, string?>? nativeContext = null)
     {
         var settings = new List<string>
         {
@@ -274,6 +468,11 @@ public static class CodexUserConfigEditor
         };
         if (selectedModelLine is not null)
             settings.Add(selectedModelLine);
+        foreach (var key in NativeContextKeys)
+        {
+            if (nativeContext?.TryGetValue(key, out var line) == true && line is not null)
+                settings.Add(line);
+        }
         return
         [
             RootBegin,
@@ -282,6 +481,21 @@ public static class CodexUserConfigEditor
             .. settings,
             RootEnd,
         ];
+    }
+
+    private static bool IsCurrentRootShape(IReadOnlyList<string> settings)
+    {
+        if (settings.Count < 3) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var setting in settings)
+        {
+            var match = RootSetting.Match(setting);
+            if (!match.Success) return false;
+            var key = NormalizeRootKey(match.Groups["key"].Value);
+            if (!ManagedRootKeySet.Contains(key) || !seen.Add(key)) return false;
+        }
+
+        return seen.Contains("model_provider") && seen.Contains("model_catalog_json") && seen.Contains("openai_base_url");
     }
 
     private static string ValidateRootBlock(IReadOnlyList<string> lines, Block block)
@@ -301,21 +515,6 @@ public static class CodexUserConfigEditor
             throw new InvalidOperationException("The managed Codex root settings were externally edited.");
         _ = DecodePreviousRoot(metadata[PreviousPrefix.Length..]);
         return metadata[PreviousPrefix.Length..];
-    }
-
-    private static bool IsCurrentRootShape(IReadOnlyList<string> settings)
-    {
-        if (settings.Count is not (3 or 4)) return false;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var setting in settings)
-        {
-            var match = RootSetting.Match(setting);
-            if (!match.Success) return false;
-            var key = NormalizeRootKey(match.Groups["key"].Value);
-            if (!ManagedRootKeySet.Contains(key) || !seen.Add(key)) return false;
-        }
-
-        return seen.Contains("model_provider") && seen.Contains("model_catalog_json") && seen.Contains("openai_base_url");
     }
 
     private static bool IsLegacyRootShape(IReadOnlyList<string> settings)
@@ -425,16 +624,29 @@ public static class CodexUserConfigEditor
         Block block,
         IReadOnlyDictionary<string, string?> previous)
     {
-        var rootEnd = FirstTableIndex(lines);
-        var outside = GetRootSettings(lines, rootEnd).Where(item => item.Index < block.Start || item.Index > block.End).ToArray();
+        var outside = GetRootSettings(lines, lines.Count).Where(item => item.Index < block.Start || item.Index > block.End).ToArray();
         var managedSettings = lines.Skip(block.Start + 3).Take(block.End - block.Start - 3).ToArray();
+        var scopedOutside = outside.Where(item => item.Index < FirstTableIndex(lines)).ToArray();
         var hasLegacyModelOutside = !managedSettings.Any(line => IsSettingLine(line, "model")) &&
                                     !previous.ContainsKey("model") &&
                                     FindRootSlotIndices(lines).All(index => lines[index] != ModelSlot) &&
-                                    outside.Count(item => item.Key == "model") == 1;
-        foreach (var item in outside)
+                                    scopedOutside.Count(item => item.Key == "model") == 1;
+        var legacyContextKeysOutside = scopedOutside
+            .Where(item => NativeContextKeys.Contains(item.Key))
+            .GroupBy(static item => item.Key, StringComparer.Ordinal)
+            .ToDictionary(static group => group.Key, static group => group.ToArray(), StringComparer.Ordinal);
+        foreach (var item in scopedOutside)
         {
             if (item.Key == "model" && hasLegacyModelOutside)
+                continue;
+            // Older managed blocks did not own native context keys. A single
+            // outside assignment is a legacy user value and can be absorbed
+            // when the block is refreshed.
+            if (NativeContextKeys.Contains(item.Key) &&
+                !managedSettings.Any(line => IsSettingLine(line, item.Key)) &&
+                !previous.ContainsKey(item.Key) &&
+                FindRootSlotIndices(lines).All(index => lines[index] != SlotByKey[item.Key]) &&
+                legacyContextKeysOutside[item.Key].Length == 1)
                 continue;
             throw new InvalidOperationException("Managed Codex root settings were duplicated outside their managed block.");
         }
@@ -479,6 +691,20 @@ public static class CodexUserConfigEditor
             else escaped = false;
         }
         return null;
+    }
+
+    private static int? ReadPositiveInteger(string? line, string expectedKey)
+    {
+        if (line is null) return null;
+        var match = RootSetting.Match(line);
+        if (!match.Success || NormalizeRootKey(match.Groups["key"].Value) != expectedKey) return null;
+        var value = line[match.Length..].TrimStart();
+        var comment = value.IndexOf('#');
+        if (comment >= 0) value = value[..comment].TrimEnd();
+        return int.TryParse(value.Replace("_", string.Empty, StringComparison.Ordinal),
+            System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+            ? parsed
+            : throw new InvalidOperationException($"Codex {expectedKey} must be a positive integer when set.");
     }
 
     private static string EncodePreviousRoot(IReadOnlyDictionary<string, string?> previous) =>
@@ -563,6 +789,22 @@ public static class CodexUserConfigEditor
         }
         EnsureClosedTomlDocument(multiline, arrayDepth);
         return settings;
+    }
+
+    private static Dictionary<string, string?> FindRootSettingsNamed(
+        IReadOnlyList<string> lines,
+        int start,
+        int end,
+        IReadOnlySet<string> keys)
+    {
+        var result = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var item in GetRootSettings(lines, end)
+                     .Where(item => item.Index >= start && keys.Contains(item.Key)))
+        {
+            if (!result.TryAdd(item.Key, item.Line))
+                throw new InvalidOperationException("Duplicate Codex native context settings prevent safe editing.");
+        }
+        return result;
     }
 
     private static string NormalizeRootKey(string key) => key.Trim('"', '\'');
@@ -754,3 +996,9 @@ public enum CodexUserConfigStatus
     Applied,
     Invalid,
 }
+
+/// <summary>Native root context overrides, or null when Codex uses model defaults.</summary>
+public sealed record CodexUserConfigNativeContext(
+    int? ModelContextWindow,
+    int? AutoCompactTokenLimit,
+    bool IsManaged);

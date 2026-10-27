@@ -19,13 +19,25 @@ public enum CodexSubagentSelectionKind
 
     /// <summary>Use a Gateway catalog model and optional reasoning effort.</summary>
     Model,
+
+    /// <summary>Use a model from Codex's installed first-party catalog.</summary>
+    NativeModel,
+}
+
+public enum CodexSubagentModelSource
+{
+    Gateway,
+    Native,
 }
 
 /// <summary>A user-selected subagent policy applied together with the main Codex integration.</summary>
 public sealed record CodexSubagentSelection(
     CodexSubagentSelectionKind Kind,
     string? ModelSlug = null,
-    string? ReasoningEffort = null)
+    string? ReasoningEffort = null,
+    bool FollowMainModel = false,
+    bool FollowMainReasoning = false,
+    CodexSubagentModelSource ModelSource = CodexSubagentModelSource.Gateway)
 {
     public static CodexSubagentSelection Preserve { get; } = new(CodexSubagentSelectionKind.Preserve);
     public static CodexSubagentSelection Native { get; } = new(CodexSubagentSelectionKind.Native);
@@ -59,18 +71,29 @@ public sealed record CodexSubagentOptions(
     bool Enabled,
     bool FollowMainAgent,
     string? TargetExposedModelId,
+    string? TargetProviderModelId,
     string? TargetPublicModelId,
     string? ReasoningEffort,
     DateTimeOffset? LastAppliedAt,
-    DateTimeOffset? LastVerifiedAt)
+    DateTimeOffset? LastVerifiedAt,
+    bool? ModelFollowsMain = null,
+    bool? ReasoningFollowsMain = null,
+    CodexSubagentModelSource ModelSource = CodexSubagentModelSource.Gateway)
 {
+    public bool EffectiveModelFollowsMain => ModelFollowsMain ?? FollowMainAgent;
+    public bool EffectiveReasoningFollowsMain => ReasoningFollowsMain ?? FollowMainAgent;
+
     public static CodexSubagentOptions Default { get; } = new(
         Revision: 1,
         Enabled: false,
         FollowMainAgent: true,
         TargetExposedModelId: null,
+        TargetProviderModelId: null,
         TargetPublicModelId: null,
         ReasoningEffort: null,
         LastAppliedAt: null,
-        LastVerifiedAt: null);
+        LastVerifiedAt: null,
+        ModelFollowsMain: true,
+        ReasoningFollowsMain: true,
+        ModelSource: CodexSubagentModelSource.Native);
 }

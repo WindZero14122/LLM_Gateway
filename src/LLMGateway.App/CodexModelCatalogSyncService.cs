@@ -84,6 +84,71 @@ public sealed class CodexModelCatalogSyncService
         return new CodexModelCatalogSyncResult(catalogPath, modelCount, cliVersion);
     }
 
+    /// <summary>
+    /// Reads only the installed CLI's first-party bundled catalog in an isolated
+    /// CODEX_HOME. It does not use the user's profile, credentials, Gateway or network.
+    /// </summary>
+    public async Task<CodexNativeModelCatalog> ReadFirstPartyCatalogAsync(CancellationToken cancellationToken = default)
+    {
+        var cliPath = CodexCliLocator.Find(
+            Environment.GetEnvironmentVariable,
+            File.Exists,
+            registeredDesktopCliPath: CodexDesktopPackageLocator.FindCliPath)
+            ?? throw new FileNotFoundException("The Codex CLI executable was not found in the desktop installation, PATH or its standard LocalAppData location.");
+        var isolatedHome = _directories.GetFilePath(Path.Combine("CodexIntegration", "cli-home"));
+        Directory.CreateDirectory(isolatedHome);
+        var json = await ReadBundledCatalogAsync(cliPath, isolatedHome, cancellationToken).ConfigureAwait(false);
+        return ParseFirstPartyCatalog(json);
+    }
+
+    internal static CodexNativeModelCatalog ParseFirstPartyCatalog(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (!document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException("The bundled Codex model catalog has an unsupported format.");
+            var result = new SortedDictionary<string, CodexNativeModel>(StringComparer.Ordinal);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var model in models.EnumerateArray())
+            {
+                if (model.ValueKind != JsonValueKind.Object ||
+                    !model.TryGetProperty("slug", out var slugNode) || slugNode.ValueKind != JsonValueKind.String ||
+                    slugNode.GetString() is not { Length: > 0 } slug)
+                    throw new InvalidOperationException("The bundled Codex model catalog contains an invalid model slug.");
+                if (!seen.Add(slug))
+                    throw new InvalidOperationException("The bundled Codex model catalog contains a duplicate model slug.");
+                var displayName = model.TryGetProperty("display_name", out var displayNode) &&
+                                  displayNode.ValueKind == JsonValueKind.String &&
+                                  displayNode.GetString() is { Length: > 0 } display
+                    ? display
+                    : slug;
+                var efforts = new SortedSet<string>(StringComparer.Ordinal);
+                if (model.TryGetProperty("supported_reasoning_levels", out var levels) && levels.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var level in levels.EnumerateArray())
+                    {
+                        if (level.ValueKind != JsonValueKind.Object ||
+                            !level.TryGetProperty("effort", out var effortNode) ||
+                            effortNode.ValueKind != JsonValueKind.String ||
+                            effortNode.GetString() is not { Length: > 0 } effort)
+                            throw new InvalidOperationException("The bundled Codex model catalog contains an invalid reasoning effort.");
+                        if (!efforts.Add(effort))
+                            throw new InvalidOperationException("The bundled Codex model catalog contains a duplicate reasoning effort.");
+                    }
+                }
+                result.Add(slug, new CodexNativeModel(slug, displayName, efforts.ToArray()));
+            }
+            if (result.Count == 0)
+                throw new InvalidOperationException("The bundled Codex model catalog contains no native models.");
+            return new CodexNativeModelCatalog(result.Values.ToArray());
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException("The bundled Codex model catalog is not valid JSON.");
+        }
+    }
+
     private static async Task<string> ReadCliVersionAsync(
         string cliPath,
         string isolatedHome,
@@ -355,3 +420,15 @@ public sealed class CodexModelCatalogSyncService
 }
 
 public sealed record CodexModelCatalogSyncResult(string CatalogPath, int ModelCount, string CliVersion);
+
+public sealed record CodexNativeModel(string Slug, string DisplayName, IReadOnlyList<string> ReasoningEfforts);
+
+public sealed record CodexNativeModelCatalog(IReadOnlyList<CodexNativeModel> Models)
+{
+    public string ToJson() => JsonSerializer.Serialize(new { models = Models.Select(model => new
+    {
+        slug = model.Slug,
+        display_name = model.DisplayName,
+        supported_reasoning_levels = model.ReasoningEfforts.Select(effort => new { effort })
+    }) });
+}

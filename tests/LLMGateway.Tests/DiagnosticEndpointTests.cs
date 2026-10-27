@@ -114,6 +114,46 @@ public sealed class DiagnosticEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Provider_credential_failure_is_stable_and_does_not_echo_encrypted_agent_content()
+    {
+        await Enabled();
+        await _repository.UpsertProviderAsync(new StoredProvider("provider", "Diagnostic test", _upstream.Urls.First() + "/v1",
+            "dpapi:v1:AA==", true, 0, TimeoutSeconds: 17, Protocol: UpstreamProtocol.Responses));
+        await _gateway.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+        const string encrypted = "opaque-agent-payload";
+        var request = JsonSerializer.Serialize(new
+        {
+            model = "diag-public",
+            input = new[]
+            {
+                new
+                {
+                    type = "agent_message",
+                    author = "agent:planner",
+                    recipient = "agent:executor",
+                    content = new object[]
+                    {
+                        new { type = "input_text", text = "header" },
+                        new { type = "encrypted_content", encrypted_content = encrypted },
+                    },
+                },
+            },
+        });
+
+        using var response = await Send(request);
+        var text = await response.Content.ReadAsStringAsync();
+        var traceId = Assert.Single(response.Headers.GetValues(DiagnosticMiddleware.HeaderName));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Contains("provider_credential_missing", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(encrypted, text, StringComparison.Ordinal);
+        var record = await _store.FindAsync(traceId);
+        Assert.NotNull(record);
+        Assert.Equal(503, record.StatusCode);
+        Assert.Equal("provider_credential_missing", record.ErrorCode);
+        Assert.DoesNotContain(encrypted, JsonSerializer.Serialize(record), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Authentication_errors_are_traced_without_parsing_untrusted_request_bodies()
     {
         await Enabled();

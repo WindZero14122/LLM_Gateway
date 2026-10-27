@@ -23,13 +23,20 @@ public partial class App : Application
     private const string PublicB = "fixture-model-b";
     private const string StableA = "exposed-fixture-a";
     private const string StableB = "exposed-fixture-b";
+    private const string DirectProviderId = "fixture-direct-provider";
+    private const string DirectModelId = "fixture-direct-model";
+    private const string RaceModelAId = "fixture-race-a";
+    private const string RaceModelBId = "fixture-race-b";
+    private const string RacePoolId = "fixture-race-pool";
 
     private static string CatalogJson => JsonSerializer.Serialize(new
     {
         models = new[]
         {
-            new { slug = CodexModelIdAlias.ToCatalogSlug(PublicA, StableA), display_name = "Model A" },
-            new { slug = CodexModelIdAlias.ToCatalogSlug(PublicB, StableB), display_name = "Model B" }
+            new { slug = "gpt-6-luna", display_name = "GPT-6 Luna", supported_reasoning_levels = new[] { new { effort = "medium" } } },
+            new { slug = "gpt-6-sol", display_name = "GPT-6 Sol", supported_reasoning_levels = new[] { new { effort = "medium" } } },
+            new { slug = CodexModelIdAlias.ToCatalogSlug(PublicA, StableA), display_name = "Model A", supported_reasoning_levels = new[] { new { effort = "low" }, new { effort = "high" } } },
+            new { slug = CodexModelIdAlias.ToCatalogSlug(PublicB, StableB), display_name = "Model B", supported_reasoning_levels = new[] { new { effort = "low" }, new { effort = "medium" }, new { effort = "high" } } }
         }
     });
 
@@ -54,8 +61,42 @@ public partial class App : Application
             var directories = new LocalAppDataDirectoryProvider("CodexSubagentSmoke", Path.Combine(fixtureRoot, "gateway-data"));
             var repository = new SqliteGatewayConfigurationRepository(directories);
             await repository.InitializeAsync(timeout.Token);
-            await repository.UpsertExposedModelAsync(new StoredExposedModel(StableA, PublicA, "Model A", "Direct", null, null, true, 0), timeout.Token);
-            await repository.UpsertExposedModelAsync(new StoredExposedModel(StableB, PublicB, "Model B", "Direct", null, null, true, 1), timeout.Token);
+            var fixtureKey = new WindowsDpapiSecretProtector().Protect("fixture-api-key");
+            var capabilities = GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(
+                Capability.TextGeneration, Capability.ToolCalling, Capability.Reasoning));
+            await repository.UpsertProviderAsync(new StoredProvider(
+                DirectProviderId, "Direct Provider", "https://example.invalid/v1", fixtureKey, true, 0), timeout.Token);
+            await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                DirectModelId, DirectProviderId, "fixture-direct-upstream", "Direct Upstream",
+                capabilities, true, 0,
+                ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(
+                    [ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High])), timeout.Token);
+            await repository.UpsertProviderAsync(new StoredProvider(
+                RaceModelAId, "Race A Provider", "https://example.invalid/v1", fixtureKey, true, 1), timeout.Token);
+            await repository.UpsertProviderAsync(new StoredProvider(
+                RaceModelBId, "Race B Provider", "https://example.invalid/v1", fixtureKey, true, 2), timeout.Token);
+            await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                RaceModelAId, RaceModelAId, "race-a-upstream", "Race A", capabilities, true, 1,
+                ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(
+                    [ReasoningEffort.Medium, ReasoningEffort.High])), timeout.Token);
+            await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                RaceModelBId, RaceModelBId, "race-b-upstream", "Race B", capabilities, true, 2,
+                ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(
+                    [ReasoningEffort.Medium, ReasoningEffort.High])), timeout.Token);
+            await repository.SaveRacePoolAsync(
+                new StoredRacePool(RacePoolId, "Race Pool", false,
+                [
+                    new StoredRacePoolMember("fixture-race-a-member", RacePoolId, RaceModelAId, 0, true),
+                    new StoredRacePoolMember("fixture-race-b-member", RacePoolId, RaceModelBId, 1, true),
+                ]),
+                new StoredExposedModel("fixture-race-exposed", "fixture-race-pool", "Race Pool", "Race",
+                    null, null, true, 2, RacePoolId), timeout.Token);
+            await repository.UpsertExposedModelAsync(
+                new StoredExposedModel(StableA, PublicA, "Model A", "Direct", DirectModelId, null, true, 0),
+                timeout.Token);
+            await repository.UpsertExposedModelAsync(
+                new StoredExposedModel(StableB, PublicB, "Model B", "Direct", DirectModelId, null, true, 1),
+                timeout.Token);
 
             var panel = new CodexConnectionPanel();
             _window = new Window
@@ -68,51 +109,84 @@ public partial class App : Application
                     Style = (Style)Resources["WindowRootStyle"]
                 }
             };
-            var host = new MainPage(panel, repository, profile);
+            var host = new MainPage(panel, repository, directories, profile);
             _window.Activate();
             await UntilAsync(() => panel.IsLoaded && panel.XamlRoot is not null, "真实连接面板载入");
             await host.InitializeForTestAsync();
-            await UntilAsync(() => panel.CodexSubagentModelComboBox.Items.Count >= 3, "SQLite目录模型载入");
+            SelectMode(panel, "custom");
+            await UntilAsync(() => panel.CodexSubagentModelComboBox.Items.Count >= 2,
+                "第一方模型目录载入: " + host.ModelComboStateForTest());
+
+            Check(panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>().Any(item =>
+                item.Content?.ToString()?.Contains("[第一方]", StringComparison.Ordinal) == true),
+                "未连接时子代理模型来源包含第一方模型");
+            Check(panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>().All(item =>
+                item.Content?.ToString()?.Contains("Direct Upstream", StringComparison.Ordinal) != true &&
+                item.Content?.ToString()?.Contains("Race Pool", StringComparison.Ordinal) != true),
+                "未连接时下拉菜单不接受网关普通直连或竞争池模型");
+
+            SelectMode(panel, "follow-model");
+            Check(!panel.CodexSubagentModelComboBox.IsEnabled && panel.CodexSubagentReasoningEffortComboBox.IsEnabled,
+                "仅模型追随模式锁定模型但允许自定义思考强度");
+            Check(SelectedModel(panel).Contains("跟随主代理模型", StringComparison.Ordinal), "仅模型追随模式显示主代理模型");
+            SelectEffort(panel, "high");
+            await InvokeSaveAndWaitAsync(panel, host, repository);
+            var saved = await ReadOptionsAsync(repository);
+            Check(saved.EffectiveModelFollowsMain && !saved.EffectiveReasoningFollowsMain && saved.ReasoningEffort == "high",
+                "仅模型追随模式保存自定义思考强度");
+            CheckManagedShape(profile, modelFollowsMain: true, reasoningFollowsMain: false, effort: "high",
+                "未连接仅模型追随原生写入并省略model");
+
+            SelectMode(panel, "custom");
+            SelectModel(panel, "GPT-6 Luna");
+            SelectEffort(panel, "auto");
+            await InvokeSaveAndWaitAsync(panel, host, repository);
+            saved = await ReadOptionsAsync(repository);
+            Check(!saved.EffectiveModelFollowsMain && saved.ModelSource == CodexSubagentModelSource.Native && saved.ReasoningEffort is null,
+                "自定义第一方模型允许省略思考强度并使用模型默认");
+            CheckManagedShape(profile, modelFollowsMain: false, reasoningFollowsMain: false, effort: null,
+                "未连接自定义第一方模型可写model而省略effort");
+
+            SelectMode(panel, "follow-all");
+            await InvokeSaveAndWaitAsync(panel, host, repository);
+            saved = await ReadOptionsAsync(repository);
+            Check(saved.EffectiveModelFollowsMain && saved.EffectiveReasoningFollowsMain, "所有配置追随主代理统一保存");
+            CheckManagedShape(profile, modelFollowsMain: true, reasoningFollowsMain: true, effort: null,
+                "所有配置追随模式同时省略model和effort");
+
+            SelectMode(panel, "custom");
+            await host.RejectGatewayModelSaveWhileDisconnectedForTestAsync();
+
+            SelectModel(panel, "GPT-6 Luna");
+            SelectEffort(panel, "medium");
+            await InvokeSaveAndWaitAsync(panel, host, repository);
+            CheckManagedSelection(profile, "gpt-6-luna", "gpt-6-luna", "medium",
+                "未连接保存第一方模型会直接写入原生agents配置", isNative: true);
+
+            await host.ConnectForTestAsync(CatalogJson);
+            await host.RefreshSnapshotAndModelListForTestAsync();
+            CheckSubagentChoicesInclude(panel);
+            saved = await ReadOptionsAsync(repository);
+            Check(saved.Enabled && saved.ModelSource == CodexSubagentModelSource.Native &&
+                saved.TargetPublicModelId == "gpt-6-luna", "连接沿用第一方模型偏好并保存到SQLite");
 
             SelectModel(panel, "Model A");
             SelectEffort(panel, "high");
             await InvokeSaveAndWaitAsync(panel, host, repository);
-            var saved = await ReadOptionsAsync(repository);
-            Check(saved.TargetExposedModelId == StableA && saved.ReasoningEffort == "high" && !saved.Enabled,
-                "未连接保存只写SQLite explicit模型与high");
-            Check(!File.Exists(Path.Combine(profile, "config.toml")), "未连接保存不写Codex配置");
-
-            SelectModel(panel, "跟随主代理");
-            Check(!panel.CodexSubagentReasoningEffortComboBox.IsEnabled, "跟随主代理禁用思考强度选择");
-            await InvokeSaveAndWaitAsync(panel, host, repository);
-            saved = await ReadOptionsAsync(repository);
-            Check(saved.FollowMainAgent && saved.ReasoningEffort is null, "跟随主代理在思考框禁用时仍可保存");
-
-            SelectModel(panel, "Model B");
-            SelectEffort(panel, "medium");
-            await InvokeSaveAndWaitAsync(panel, host, repository);
-            await host.ConnectForTestAsync(CatalogJson);
-            CheckManagedSelection(profile, PublicB, StableB, "medium", "真实协调器连接同时写入Model B medium");
-            saved = await ReadOptionsAsync(repository);
-            Check(saved.Enabled && saved.TargetExposedModelId == StableB, "连接后稳定模型ID保存到SQLite");
-
-            SelectModel(panel, "Model A");
-            SelectEffort(panel, "low");
-            await InvokeSaveAndWaitAsync(panel, host, repository);
-            CheckManagedSelection(profile, PublicA, StableA, "low", "已连接保存更新config与SQLite");
+            CheckManagedSelection(profile, PublicA, StableA, "high", "已连接保存网关Model A高思考并更新config与SQLite");
 
             await host.RestoreForTestAsync();
             Check(!host.IntegrationStatusForTest().IsApplied, "整体Restore还原Codex主配置");
             saved = await ReadOptionsAsync(repository);
-            Check(!saved.Enabled && saved.TargetExposedModelId == StableA && saved.ReasoningEffort == "low",
+            Check(!saved.Enabled && saved.TargetExposedModelId == StableA && saved.ReasoningEffort == "high",
                 "Restore保留子代理偏好供再次连接");
             await host.ConnectForTestAsync(CatalogJson);
-            CheckManagedSelection(profile, PublicA, StableA, "low", "再次连接沿用Restore保留的模型与思考强度");
+            CheckManagedSelection(profile, PublicA, StableA, "high", "再次连接沿用Restore保留的模型与思考强度");
 
             SelectModel(panel, "Model B");
             SelectEffort(panel, "high");
             await host.RefreshIntegrationForTestAsync(CatalogJson);
-            CheckManagedSelection(profile, PublicA, StableA, "low", "自动刷新使用saved偏好而非未保存draft");
+            CheckManagedSelection(profile, PublicA, StableA, "high", "自动刷新使用saved偏好而非未保存draft");
             Check(SelectedModel(panel).StartsWith("Model B", StringComparison.Ordinal), "自动刷新保留界面draft供用户保存");
 
             SelectModel(panel, "Model A");
@@ -160,7 +234,9 @@ public partial class App : Application
     {
         var item = panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>()
             .SingleOrDefault(candidate => candidate.Content?.ToString()?.StartsWith(label, StringComparison.Ordinal) == true)
-            ?? throw new InvalidOperationException($"Model choice '{label}' not found.");
+            ?? throw new InvalidOperationException($"Model choice '{label}' not found. Choices: " +
+                string.Join(" | ", panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>()
+                    .Select(static candidate => candidate.Content?.ToString() ?? "null")));
         panel.CodexSubagentModelComboBox.SelectedItem = item;
     }
 
@@ -171,12 +247,45 @@ public partial class App : Application
         panel.CodexSubagentReasoningEffortComboBox.SelectedItem = item;
     }
 
+    private static void SelectMode(CodexConnectionPanel panel, string mode)
+    {
+        var item = panel.CodexSubagentModeComboBox.Items.Cast<ComboBoxItem>()
+            .Single(candidate => string.Equals(candidate.Tag?.ToString(), mode, StringComparison.Ordinal));
+        panel.CodexSubagentModeComboBox.SelectedItem = item;
+    }
+
+    private void CheckManagedShape(string profile, bool modelFollowsMain, bool reasoningFollowsMain,
+        string? effort, string name)
+    {
+        var path = Path.Combine(profile, "config.toml");
+        var inspection = CodexSubagentConfigEditor.Inspect(File.ReadAllText(path));
+        Check(inspection.Status == CodexSubagentConfigStatus.Applied &&
+            inspection.ModelFollowsMain == modelFollowsMain &&
+            inspection.ReasoningFollowsMain == reasoningFollowsMain &&
+            string.Equals(inspection.ManagedReasoningEffort, effort, StringComparison.Ordinal), name);
+    }
+
+    private void CheckSubagentChoicesInclude(CodexConnectionPanel panel)
+    {
+        var choices = panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>()
+            .Select(static item => item.Content?.ToString() ?? string.Empty).ToArray();
+        if (!choices.Any(choice => choice.Contains("[第一方]", StringComparison.Ordinal)) ||
+            !choices.Any(choice => choice.Contains("Direct Upstream", StringComparison.Ordinal)) ||
+            !choices.Any(choice => choice.Contains("Race Pool", StringComparison.Ordinal)))
+            throw new InvalidOperationException(
+                "Subagent choices were incomplete: " + string.Join(" | ", choices));
+        _checks.Add("连接后下拉菜单同时包含第一方、普通直连和竞争池模型");
+    }
+
     private async Task InvokeSaveAndWaitAsync(CodexConnectionPanel panel, MainPage host, SqliteGatewayConfigurationRepository repository)
     {
         var before = await repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey);
+        var configPath = host.IntegrationStatusForTest().ConfigPath;
+        var configBefore = File.Exists(configPath) ? File.ReadAllText(configPath) : null;
         ((IInvokeProvider)new ButtonAutomationPeer(panel.CodexSubagentApplyButton).GetPattern(PatternInterface.Invoke)).Invoke();
         await UntilAsync(async () => !host.IsBusyForTest &&
-            !string.Equals(before, await repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey), StringComparison.Ordinal),
+            (!string.Equals(before, await repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey), StringComparison.Ordinal) ||
+             !string.Equals(configBefore, File.Exists(configPath) ? File.ReadAllText(configPath) : null, StringComparison.Ordinal)),
             "UIA Invoke进入真实保存handler并写入SQLite");
     }
 
@@ -187,14 +296,17 @@ public partial class App : Application
             ?? throw new InvalidOperationException("No saved subagent preferences were found.");
     }
 
-    private void CheckManagedSelection(string profile, string publicId, string stableId, string effort, string name)
+    private void CheckManagedSelection(string profile, string publicId, string stableId, string effort, string name,
+        bool isNative = false)
     {
         var path = Path.Combine(profile, "config.toml");
         if (!File.Exists(path)) throw new InvalidOperationException("Expected isolated Codex config.toml.");
         var inspection = CodexSubagentConfigEditor.Inspect(File.ReadAllText(path));
+        var expectedModel = isNative ? publicId : CodexModelIdAlias.ToCatalogSlug(publicId, stableId);
         Check(inspection.Status == CodexSubagentConfigStatus.Applied &&
-            inspection.ManagedModelSlug == CodexModelIdAlias.ToCatalogSlug(publicId, stableId) &&
-            inspection.ManagedReasoningEffort == effort, name);
+            inspection.ManagedModelSlug == expectedModel &&
+            inspection.ManagedReasoningEffort == effort,
+            $"{name} (status={inspection.Status}; model={inspection.ManagedModelSlug ?? "null"}; expectedModel={expectedModel}; effort={inspection.ManagedReasoningEffort ?? "null"}; expectedEffort={effort})");
     }
 
     private void Check(bool condition, string name)

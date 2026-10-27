@@ -371,7 +371,7 @@ public sealed partial class MainPage
                 Title = "恢复 Codex 原配置？",
                 Content = new TextBlock
                 {
-                    Text = "将还原接管前的提供方、模型目录及子代理模型和思考强度。网关中的子代理选择会保留，供下次连接使用。其他配置、辅助文件和备份会保留。",
+                    Text = "将还原接管前的提供方、模型目录、模型上下文容量、自动压缩阈值及子代理模型和思考强度。网关中的子代理选择会保留，供下次连接使用。其他配置、辅助文件和备份会保留。",
                     TextWrapping = TextWrapping.Wrap
                 },
                 PrimaryButtonText = "恢复配置",
@@ -381,8 +381,9 @@ public sealed partial class MainPage
             if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
             await SubagentConfiguration.RestoreAsync();
             RefreshCodexIntegrationStatus();
+            await LoadCodexNativeContextAsync();
             await RefreshCodexSubagentStatusAsync();
-            CodexIntegrationStatusText.Text = "Codex 原配置与子代理原配置已恢复。重启 Codex 生效。";
+            CodexIntegrationStatusText.Text = "Codex 原配置、模型上下文与子代理原配置已恢复。重启 Codex 生效。";
         }
         catch (CodexSubagentPreferenceSaveException exception)
         {

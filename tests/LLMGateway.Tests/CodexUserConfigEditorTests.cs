@@ -358,6 +358,70 @@ public sealed class CodexUserConfigEditorTests
         Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(tampered));
     }
 
+    [Fact]
+    public void Native_context_values_apply_offline_replace_and_remove_without_losing_other_lines()
+    {
+        const string original = "# context\nmodel = \"gpt-6-luna\"\n[features]\nx = true\n";
+
+        var withContext = CodexUserConfigEditor.ApplyNativeContext(original, 372_000, null);
+        Assert.Equal(original, CodexUserConfigEditor.ApplyNativeContext(withContext, null, null));
+        var edited = CodexUserConfigEditor.ApplyNativeContext(original, 400_000, 360_000);
+
+        Assert.Contains("model_context_window = 400000", edited);
+        Assert.Contains("model_auto_compact_token_limit = 360000", edited);
+        Assert.Contains("model = \"gpt-6-luna\"", edited);
+        Assert.Equal(new CodexUserConfigNativeContext(400_000, 360_000, false), CodexUserConfigEditor.ReadNativeContext(edited));
+        Assert.Equal(new CodexUserConfigNativeContext(372_000, null, false), CodexUserConfigEditor.ReadNativeContext(withContext));
+    }
+
+    [Fact]
+    public void Native_context_rejects_duplicates_invalid_numbers_and_compaction_above_window()
+    {
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ReadNativeContext(
+            "model_context_window = 1\nmodel_context_window = 2\n"));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ReadNativeContext(
+            "model_context_window = not-a-number\n"));
+        Assert.Throws<ArgumentException>(() => CodexUserConfigEditor.ApplyNativeContext("", 100_000, 120_000));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ReadNativeContext(
+            "model_context_window = 100000\nmodel_auto_compact_token_limit = 110000\n"));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ApplyNativeContext(
+            "model_context_window = 100000\nmodel_context_window = 100000\n", 200_000, 180_000));
+    }
+
+    [Fact]
+    public void Reapplying_legacy_block_absorbs_native_context_keys_and_restore_recovers_them()
+    {
+        const string original = "model = \"gpt-6-luna\"\nmodel_context_window = 372000\nmodel_auto_compact_token_limit = 330000\n[features]\nx = true\n";
+        // A pre-context managed block preserved only provider/catalog/model keys.
+        var managed = CodexUserConfigEditor.Apply("model = \"gpt-6-luna\"\n[features]\nx = true\n",
+            "catalog.json", 8317, "auth.ps1");
+
+        // Reproduce a pre-context block: remove both assignments from the
+        // managed block and place their user values outside it.
+        var legacyLines = managed.Split('\n').Where(line =>
+            !line.StartsWith("model_context_window =", StringComparison.Ordinal) &&
+            !line.StartsWith("model_auto_compact_token_limit =", StringComparison.Ordinal)).ToList();
+        var settingsStart = legacyLines.FindIndex(line => line == "# BEGIN LLM Gateway Codex root settings v1") + 3;
+        var settingsEnd = legacyLines.FindIndex(line => line == "# END LLM Gateway Codex root settings v1");
+        // Root-block integrity has intentionally ignored the model slot since
+        // Codex began changing that selection in place while connected.
+        var settings = legacyLines.Skip(settingsStart).Take(settingsEnd - settingsStart)
+            .Where(line => !line.StartsWith("model =", StringComparison.Ordinal))
+            .ToArray();
+        // Keep the older block internally valid and only vary ownership.
+        legacyLines[settingsStart - 1] = "# llm-gateway-root-sha256: " + Hash(string.Join("\n", settings));
+        var features = legacyLines.FindIndex(line => line == "[features]");
+        legacyLines.InsertRange(features, ["model_context_window = 372000", "model_auto_compact_token_limit = 330000"]);
+        var legacy = string.Join("\n", legacyLines);
+
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(legacy));
+        Assert.Equal(new CodexUserConfigNativeContext(372000, 330000, true), CodexUserConfigEditor.ReadNativeContext(legacy));
+        var upgraded = CodexUserConfigEditor.Apply(legacy, "catalog.json", 8317, "auth.ps1");
+        Assert.Contains("model_context_window = 372000", upgraded);
+        Assert.Contains("# llm-gateway-prior-root-slot: model_context_window", upgraded);
+        Assert.Equal(original, CodexUserConfigEditor.Restore(upgraded));
+    }
+
     private static string Hash(string settings) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(settings)));
 }

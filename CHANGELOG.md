@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.63.2（Codex 原生上下文、独立子代理与密文代理恢复）
+
+- Codex 连接页新增原生上下文容量与自动压缩阈值编辑，直接管理根配置 `model_context_window` / `model_auto_compact_token_limit`；支持离线编辑、重复/非法值拒绝与旧管理块值升级。连接后的管理块把这两项与 provider、catalog、model 一起纳入恢复元数据，“恢复原配置”现在会同时还原上下文容量。
+- 子代理默认配置支持未连接 Codex 时直接管理第一方模型；三种模式按 Codex 原生语义写入 `[agents]`：两项键均省略以全部追随主代理、仅省略 `default_subagent_model` 以自定义思考强度、或同时写模型与思考强度。Codex 没有独立子代理加速配置，界面明确标注加速跟随主会话。
+- 连接后子代理候选同时包含第一方模型、普通上游直连模型和竞争池公开模型，排除停用供应商/模型及无效竞争池。修复多个公开模型共享上游时删除已选项后错误回退；失效项保留并显示“不可用”。已连接保存会同步持久化 actual 模型、稳定 ID、思考强度和管理状态，恢复后再连接不会回到旧选择。
+- 含原生 `agent_message.content.encrypted_content` 的竞争池请求，只有在当前池启用成员、可路由到 `CodexOAuth`、已认证 account/subject 精确匹配且候选唯一时才保留密文并直接走原生 Responses；0 个或多于 1 个匹配返回稳定 409 `opaque_agent_message_requires_native_route`，第三方和 OAuth 均零发送。凭据解密失败稳定返回 503 `provider_credential_missing`。错误正文与诊断不保存密文；上游解密失败不换候选、不重试第三方、不剥离密文。
+- 新增上下文编辑器、三种 TOML 写入形态、模型目录、协调器持久化/恢复、密文恢复、账号隔离、零发送和诊断脱敏回归；连接页与子代理页使用隔离临时 profile、SQLite 和模拟上游，不修改真实 Codex 配置、不调用真实模型上游。现场 0.63.x 下子代理审查请求仍因尚未部署此修复而返回密文 409，因此真实安装版的 Codex 重启与跨路由子代理验收需在部署后完成。
 ## 0.63.1（CommandCode 发送失败恢复）
 
 - 针对 CommandCode 在收到响应头之前抛出 `HttpRequestException(Unknown)` 后直接返回 502 的情况，增加一次有界补发；明确的连接中断和提前断流沿用现有 1 / 2 / 4 / 8 秒退避及最多五次发送预算。每次重发使用相同的 prepared 请求，不重新准备或改写历史。
@@ -2746,5 +2753,3 @@ esponse.output_item.done 事件，并在 output_index 中准确映射消息在 o
 - 交付形态：zip 双 exe → All-in-One 单 exe（网关内嵌 App 进程，双击即用）
 - 模型测试闪退：`ConfigureAwait(false)` 后线程池建对话框 → 移除
 - 自定义图标（PIL 自绘 ICO/PNG 全套 + ApplicationIcon）
-
-

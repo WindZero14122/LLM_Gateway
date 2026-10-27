@@ -27,6 +27,43 @@ public sealed class CodexIntegrationManagerTests : IDisposable
     }
 
     [Fact]
+    public void Native_subagent_only_write_works_without_gateway_connection_or_catalog()
+    {
+        Directory.CreateDirectory(_profile);
+        var path = Path.Combine(_profile, "config.toml");
+        File.WriteAllText(path, "model = \"gpt-6-luna\"\n[features]\nweb_search = true\n");
+        var manager = new CodexIntegrationManager(() => _profile);
+
+        manager.ApplyNativeSubagent(new CodexSubagentTarget(false, "gpt-6-sol", "high",
+            ModelFollowsMain: false, ReasoningFollowsMain: false));
+
+        var inspection = manager.GetSubagentStatus().Inspection;
+        Assert.Equal(CodexSubagentConfigStatus.Applied, inspection.Status);
+        Assert.Equal("gpt-6-sol", inspection.ManagedModelSlug);
+        Assert.Equal("high", inspection.ManagedReasoningEffort);
+        Assert.False(File.Exists(manager.GetStatus().CatalogPath));
+    }
+
+    [Fact]
+    public void Native_context_apply_and_restore_with_managed_root_config_restores_both_values()
+    {
+        Directory.CreateDirectory(_profile);
+        var path = Path.Combine(_profile, "config.toml");
+        const string original = "model = \"gpt-6-luna\"\nmodel_context_window = 372000\nmodel_auto_compact_token_limit = 330000\n[features]\nx = true\n";
+        File.WriteAllText(path, original);
+        var manager = new CodexIntegrationManager(() => _profile);
+        manager.Apply("dpapi:v1:AQ==", Catalog, 8317);
+
+        var changed = manager.ApplyNativeContext(400_000, 360_000);
+        Assert.Equal(new CodexUserConfigNativeContext(400_000, 360_000, true), changed);
+        Assert.Equal(400_000, manager.GetNativeContextStatus().ModelContextWindow);
+        Assert.Equal(360_000, manager.GetNativeContextStatus().AutoCompactTokenLimit);
+
+        manager.Restore();
+        Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    [Fact]
     public void ApplySubagent_resolves_catalog_identity_and_rejects_stale_selection()
     {
         var manager = new CodexIntegrationManager(() => _profile);

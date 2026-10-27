@@ -1,4 +1,4 @@
-﻿using System.Net.Http.Headers;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text;
@@ -929,7 +929,7 @@ public static class ResponsesEndpoint
         return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task ForwardCodexAsync(
+    internal static async Task ForwardCodexAsync(
         HttpContext context,
         Provider provider,
         string accountId,
@@ -1224,7 +1224,7 @@ public static class ResponsesEndpoint
         return true;
     }
 
-    private static string ReplaceModelId(string rawJson, string upstreamModelId)
+    internal static string ReplaceModelId(string rawJson, string upstreamModelId)
     {
         using var document = JsonDocument.Parse(rawJson);
         var root = document.RootElement.Clone();

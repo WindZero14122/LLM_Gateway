@@ -1,0 +1,152 @@
+using LLMGateway.Core;
+using LLMGateway.Infrastructure.Persistence;
+
+namespace LLMGateway.App;
+
+public enum CodexSubagentCandidateKind
+{
+    GatewayExposed,
+    GatewayDirect,
+    GatewayRace,
+}
+
+/// <summary>A selectable subagent model in the current Gateway snapshot.</summary>
+public sealed record CodexSubagentModelCandidate(
+    string DisplayName,
+    string PublicModelId,
+    string CatalogSlug,
+    CodexSubagentCandidateKind Kind,
+    string? ExposedModelId,
+    string? ProviderModelId,
+    IReadOnlyList<ReasoningEffort> ReasoningEfforts);
+
+/// <summary>Builds the connected subagent picker from every model Codex can route.</summary>
+public static class CodexSubagentModelCatalog
+{
+    public static IReadOnlyList<CodexSubagentModelCandidate> Build(StoredGatewaySnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var providers = snapshot.Providers
+            .Where(static provider => provider.Enabled)
+            .ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+        var models = snapshot.ProviderModels
+            .Where(model => model.Enabled && providers.ContainsKey(model.ProviderId))
+            .ToDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
+        var pools = snapshot.RacePools.ToDictionary(static pool => pool.Id, StringComparer.OrdinalIgnoreCase);
+        var result = new List<CodexSubagentModelCandidate>();
+        var usedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Match GatewayCatalog.GetEnabledModels: explicit rows first, in snapshot order.
+        foreach (var row in snapshot.ExposedModels.Where(static row => row.Enabled))
+        {
+            if (!usedIds.Add(row.PublicModelId)) continue;
+            if (string.Equals(row.Kind, nameof(ExposedModelKind.Direct), StringComparison.OrdinalIgnoreCase))
+            {
+                if (row.DirectProviderModelId is not { } directId || !models.TryGetValue(directId, out var direct))
+                    continue;
+                result.Add(new(
+                    row.DisplayName,
+                    row.PublicModelId,
+                    CodexModelIdAlias.ToCatalogSlug(row.PublicModelId, row.Id),
+                    CodexSubagentCandidateKind.GatewayExposed,
+                    row.Id,
+                    directId,
+                    ResolveEfforts(direct)));
+                continue;
+            }
+
+            if (string.Equals(row.Kind, nameof(ExposedModelKind.Race), StringComparison.OrdinalIgnoreCase))
+            {
+                IReadOnlyList<ReasoningEffort>? efforts;
+                if (row.RacePoolId is { } poolId)
+                {
+                    if (!pools.TryGetValue(poolId, out var pool)) continue;
+                    efforts = ResolveRaceEfforts(
+                        pool.Members.Where(static member => member.IsEnabled).Select(static member => member.ProviderModelId),
+                        models);
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(row.RaceConfigJson)) continue;
+                    RaceModelConfig race;
+                    try { race = GatewayConfigurationJson.DeserializeRace(row.RaceConfigJson); }
+                    catch (Exception exception) when (exception is InvalidDataException or ArgumentException or NullReferenceException) { continue; }
+                    efforts = ResolveRaceEfforts(
+                        race.Members.Where(static member => member.IsEnabled).Select(static member => member.ProviderModelId),
+                        models);
+                }
+
+                if (efforts is null) continue;
+                result.Add(new(
+                    row.DisplayName,
+                    row.PublicModelId,
+                    CodexModelIdAlias.ToCatalogSlug(row.PublicModelId, row.Id),
+                    CodexSubagentCandidateKind.GatewayRace,
+                    row.Id,
+                    null,
+                    efforts));
+            }
+        }
+
+        foreach (var pair in models
+                     .OrderBy(static item => item.Value.ProviderId, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(static item => item.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var model = pair.Value;
+            var provider = providers[model.ProviderId];
+            var baseId = $"{provider.Name}/{model.DisplayName}";
+            var publicId = baseId;
+            if (usedIds.Add(publicId))
+            {
+                // First candidate retains the friendly ID.
+            }
+            else
+            {
+                publicId = $"{baseId} [{provider.Id}/{model.Id}]";
+                var suffix = 2;
+                while (!usedIds.Add(publicId))
+                    publicId = $"{baseId} [{provider.Id}/{model.Id}-{suffix++}]";
+            }
+
+            result.Add(new(
+                model.DisplayName,
+                publicId,
+                CodexModelIdAlias.ToCatalogSlug(publicId, null),
+                CodexSubagentCandidateKind.GatewayDirect,
+                null,
+                model.Id,
+                ResolveEfforts(model)));
+        }
+
+        return result.AsReadOnly();
+    }
+
+    private static IReadOnlyList<ReasoningEffort> ResolveEfforts(StoredProviderModel model)
+    {
+        try
+        {
+            var capabilities = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
+            var configured = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
+            return ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
+                capabilities.GetState(Capability.Reasoning), configured);
+        }
+        catch (InvalidDataException)
+        {
+            return [];
+        }
+    }
+
+    private static IReadOnlyList<ReasoningEffort>? ResolveRaceEfforts(
+        IEnumerable<string> memberIds,
+        IReadOnlyDictionary<string, StoredProviderModel> models)
+    {
+        var ladders = new List<IReadOnlyList<ReasoningEffort>>();
+        foreach (var id in memberIds)
+        {
+            if (models.TryGetValue(id, out var model))
+                ladders.Add(ResolveEfforts(model));
+        }
+        if (ladders.Count == 0) return null;
+        return ladders[0].Where(effort => ladders.Skip(1).All(other => other.Contains(effort))).ToArray();
+    }
+}

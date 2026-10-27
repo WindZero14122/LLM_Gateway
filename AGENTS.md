@@ -8,6 +8,14 @@
 - 方案设计、Agent 方案设计、只读分析、没有最终项目修改，或用户明确要求不合并 / 不打包 / 不提交 / 不推送时，按对应任务边界执行。验证失败、合并冲突、脏工作区、远端分叉或权限问题无法安全处理时，保留工作并报告阻塞，不覆盖用户修改、不强推、不把半成品标记为完成。
 - 可再生构建包、安装器和发布压缩包最多保留当前版本与上一个版本；只有当前产物验证、提交、推送并确认存在后，才按准确路径和归属清理更早产物。Git 历史与来源不明的文件不在清理范围内。
 
+## v0.63.2 Codex 配置、子代理与密文代理恢复（2026-10-28）
+
+- 原生上下文：Codex 连接页可编辑根配置 `model_context_window` / `model_auto_compact_token_limit`，离线亦可写；连接状态把它们与 provider、catalog、model 一同纳入管理块恢复元数据。旧管理块外的唯一上下文值会升级为恢复锚点并保留原始行；“恢复原配置”现会同时恢复模型和两项容量值。重复键、非法整数、压缩阈值高于窗口或值被外部改写时拒绝写入。
+- 独立子代理：Codex 原生支持 `[agents].default_subagent_model` / `default_subagent_reasoning_effort`，不支持独立“加速”。三种模式：两项都省略=全部追随、省略模型=模型追随而思考自定义、写模型与思考=全自定义；模型也可省略思考而采用模型默认。未连接时只允许第一方模型并直接写 `config.toml`；连接后候选同时包含第一方、普通直连上游、竞争池，排除停用行和无效池成员。
+- 状态与持久化：连接后保存会持久化 stable exposed ID、public ID、思考强度、`Enabled` 与时间戳。恢复原配置只把所有管理项还原并保留子代理偏好，下次连接复用。删除已选公开模型时按 exposed ID 定位并显示“不可用”，不会因多个公开项共享上游模型而回退到另一行。文件已写但 SQLite 失败保持 `PreferenceSavePending`，阻止旧偏好自动覆盖。
+- 密文代理恢复：竞争池遇到原生 `agent_message.content.encrypted_content` 时，仅扫描当前池启用成员，并要求 `CodexOAuth`、已认证 account/subject 精确匹配、候选唯一。唯一命中时原始密文写回原生 Responses 且只发送一次；0/多于 1 候选稳定 409 `opaque_agent_message_requires_native_route`。凭据解析/解密失败稳定 503 `provider_credential_missing`；上游解密失败不换候选、不重试第三方、不剥离密文。错误与诊断不保存正文、密文、工具参数或 opaque payload。
+- 追溯码：本次实现的触发样本为 `GW-61946ccc957a48d1bd001f8d94708251`、`GW-bcbe398082204467b81157b6832ca17e`、`GW-1a7fe44cfc654f57b113f319cb2d9b0f`、`GW-943a7afecec14958bec3cc9c3a0b85e8`；上游凭据/解密失败样本为 `GW-a7571f246a274d3e94f8d5ab533952a6`、`GW-c441b04ca5574e82a37a485c7fe26e7b`。开发期间评审代理继续触发现场旧 0.63.x 限制：`GW-4366444c955e49d0ace2e041e7082720`、`GW-dd199fa5e90d428d81dd482996e16226`、`GW-d217b4627a314359b17ace0fd1ea3d5a`、`GW-332f975831544bd199f0b763ee2bd8e8`、`GW-af050ba2063541849d45e2e7d8539892`、`GW-62f338240af54baeac3cf8e375bf7b7b`、`GW-718baabcf0d14f48839d76a8e316ba41`；部署本版本前后续真实任务仍待验收。
+- 验证：隔离功能分支 Release 全量 2052/2052（沙箱内仅既有 OAuth loopback `HttpListener` 句柄限制失败，正常 Windows 环境全通过）；完整解决方案 Release 构建 0 错误，仅既有 WMC1506；连接页隔离 WinUI Smoke 61/61、子代理隔离 WinUI Smoke 30/30，亮暗/宽窄截图已人工检查。本阶段使用临时 profile、SQLite 与模拟上游，未修改真实 Codex 配置、数据库或调用真实模型。主基线整合后复验 Release 全量 2069/2069（沙箱内仅同一 OAuth loopback 句柄限制失败）、完整解决方案 Release 构建 0 错误（仅既有 WMC1506）、连接页 60/60 与子代理 30/30、8 张截图无采集告警；模拟上游、临时 profile/SQLite，安装器结果在交付后记录。
 ## v0.63.1 CommandCode 发送失败恢复（2026-10-27）
 
 - 追溯码 `GW-5c95c49d74964f8b9dd0e2577c7fbf84` 对应 CommandCode / DeepSeek 自动压缩请求：上下文准备成功，发送阶段 16.5 秒后 `HttpRequestException`，用量分类 `Unknown`，HTTP 502。旧诊断未保存更深原因，不能断言已还原当时网络故障。

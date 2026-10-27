@@ -26,7 +26,11 @@ public sealed partial class CodexConnectionPanel : UserControl
     {
         var narrow = ActualWidth < 560;
         ConnectionActions.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+        CodexNativeContextActions.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
         SubagentActions.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+        Grid.SetColumn(CodexNativeCompactLimitBox, narrow ? 0 : 1);
+        Grid.SetRow(CodexNativeCompactLimitBox, narrow ? 1 : 0);
+        CodexNativeContextFields.ColumnDefinitions[1].Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         Grid.SetColumn(CodexSubagentReasoningEffortComboBox, narrow ? 0 : 1);
         Grid.SetRow(CodexSubagentReasoningEffortComboBox, narrow ? 1 : 0);
         SubagentFields.ColumnDefinitions[1].Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);

@@ -18,7 +18,17 @@ public enum CodexSubagentConfigStatus
 public sealed record CodexSubagentTarget(
     bool FollowMainAgent,
     string? ModelSlug = null,
-    string? ReasoningEffort = null);
+    string? ReasoningEffort = null,
+    bool? ModelFollowsMain = null,
+    bool? ReasoningFollowsMain = null)
+{
+    public bool FollowMainModel => ModelFollowsMain ?? (FollowMainAgent || string.IsNullOrWhiteSpace(ModelSlug));
+        // Omitting effort means Codex uses the model default. Only a model that
+        // follows the parent can inherit the parent reasoning policy.
+    public bool FollowMainReasoning => ReasoningFollowsMain ?? FollowMainAgent;
+    public string? EffectiveReasoningEffort =>
+        ReasoningEffort is null or "auto" ? null : ReasoningEffort;
+}
 
 /// <summary>
 /// Inspection result of the [agents] section in Codex config.toml.
@@ -33,7 +43,11 @@ public sealed record CodexSubagentConfigInspection(
     string? ExistingModel,
     string? ExistingReasoningEffort,
     bool HasExternalOverride,
-    string? ExternalModelValue);
+    string? ExternalModelValue)
+{
+    public bool ModelFollowsMain { get; init; }
+    public bool ReasoningFollowsMain { get; init; }
+}
 
 /// <summary>
 /// Reversible, line-preserving editor for the [agents] Codex settings the Gateway
@@ -72,11 +86,8 @@ public static class CodexSubagentConfigEditor
     public static string Apply(string? configText, CodexSubagentTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        if (!target.FollowMainAgent && string.IsNullOrWhiteSpace(target.ModelSlug))
-        {
-            throw new ArgumentException("A target model slug is required when not following the main agent.", nameof(target));
-        }
-
+        if (!target.FollowMainModel && string.IsNullOrWhiteSpace(target.ModelSlug))
+            throw new ArgumentException("A model is required when the model does not follow the main agent.", nameof(target));
         var text = configText ?? string.Empty;
         var lines = CodexTomlUtility.Split(text, out var newline, out var finalNewline);
 
@@ -341,7 +352,11 @@ public static class CodexSubagentConfigEditor
                 ExistingModel: null,
                 ExistingReasoningEffort: null,
                 HasExternalOverride: hasOverride,
-                ExternalModelValue: externalModel);
+                ExternalModelValue: externalModel)
+            {
+                ModelFollowsMain = managedModel is null,
+                ReasoningFollowsMain = isFollowingMain,
+            };
         }
         catch
         {
@@ -354,16 +369,12 @@ public static class CodexSubagentConfigEditor
     private static List<string> RenderManagedBlock(string previousBase64, CodexSubagentTarget target)
     {
         var settings = new List<string>();
-        if (!target.FollowMainAgent && !string.IsNullOrWhiteSpace(target.ModelSlug))
+        if (!target.FollowMainModel && !string.IsNullOrWhiteSpace(target.ModelSlug))
         {
             settings.Add("default_subagent_model = " + CodexTomlUtility.QuoteTomlString(target.ModelSlug));
-            if (!string.IsNullOrWhiteSpace(target.ReasoningEffort) &&
-                !string.Equals(target.ReasoningEffort, "auto", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(target.ReasoningEffort, "none", StringComparison.OrdinalIgnoreCase))
-            {
-                settings.Add("default_subagent_reasoning_effort = " + CodexTomlUtility.QuoteTomlString(target.ReasoningEffort));
-            }
         }
+        if (!target.FollowMainReasoning && target.EffectiveReasoningEffort is { } effort)
+            settings.Add("default_subagent_reasoning_effort = " + CodexTomlUtility.QuoteTomlString(effort));
 
         var hash = CodexTomlUtility.HashLines(settings);
         return

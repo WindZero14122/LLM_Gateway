@@ -7,6 +7,11 @@ public sealed partial class MainPage
     private void InitializeCodexConnectionControls()
     {
         CodexUnifiedContextSwitch.IsEnabled = false;
+        CodexNativeContextWindowBox.IsEnabled = false;
+        CodexNativeCompactLimitBox.IsEnabled = false;
+        CodexNativeContextApplyButton.IsEnabled = false;
+        CodexNativeContextRemoveButton.IsEnabled = false;
+        CodexSubagentModeComboBox.IsEnabled = false;
         CodexSubagentModelComboBox.IsEnabled = false;
         CodexSubagentReasoningEffortComboBox.IsEnabled = false;
         CodexSubagentApplyButton.IsEnabled = false;
@@ -18,6 +23,9 @@ public sealed partial class MainPage
         CodexQuotaProtectionSwitch.Toggled += CodexQuotaProtectionSwitch_Toggled;
         CodexQuotaProtectionFiveHourThresholdBox.ValueChanged += CodexQuotaProtectionThreshold_ValueChanged;
         CodexQuotaProtectionWeeklyThresholdBox.ValueChanged += CodexQuotaProtectionThreshold_ValueChanged;
+        CodexNativeContextApplyButton.Click += CodexNativeContextApplyButton_Click;
+        CodexNativeContextRemoveButton.Click += CodexNativeContextRemoveButton_Click;
+        CodexSubagentModeComboBox.SelectionChanged += CodexSubagentModeComboBox_SelectionChanged;
         CodexSubagentModelComboBox.SelectionChanged += CodexSubagentModelComboBox_SelectionChanged;
         CodexSubagentApplyButton.Click += CodexSubagentApplyButton_Click;
         CodexUnifiedContextSwitch.Toggled += CodexUnifiedContextSwitch_Toggled;
@@ -33,7 +41,15 @@ public sealed partial class MainPage
     private ToggleSwitch CodexUnifiedContextSwitch => CodexConnectionView.CodexUnifiedContextSwitch;
     private ComboBox CodexUnifiedContextComboBox => CodexConnectionView.CodexUnifiedContextComboBox;
     private TextBlock CodexUnifiedContextStatusText => CodexConnectionView.CodexUnifiedContextStatusText;
+    private NumberBox CodexNativeContextWindowBox => CodexConnectionView.CodexNativeContextWindowBox;
+    private NumberBox CodexNativeCompactLimitBox => CodexConnectionView.CodexNativeCompactLimitBox;
+    private StackPanel CodexNativeContextActions => CodexConnectionView.CodexNativeContextActions;
+    private Grid CodexNativeContextFields => CodexConnectionView.CodexNativeContextFields;
+    private Button CodexNativeContextApplyButton => CodexConnectionView.CodexNativeContextApplyButton;
+    private Button CodexNativeContextRemoveButton => CodexConnectionView.CodexNativeContextRemoveButton;
+    private TextBlock CodexNativeContextStatusText => CodexConnectionView.CodexNativeContextStatusText;
     private StackPanel CodexSubagentControlsPanel => CodexConnectionView.CodexSubagentControlsPanel;
+    private ComboBox CodexSubagentModeComboBox => CodexConnectionView.CodexSubagentModeComboBox;
     private ComboBox CodexSubagentModelComboBox => CodexConnectionView.CodexSubagentModelComboBox;
     private ComboBox CodexSubagentReasoningEffortComboBox => CodexConnectionView.CodexSubagentReasoningEffortComboBox;
     private TextBlock CodexSubagentStatusText => CodexConnectionView.CodexSubagentStatusText;

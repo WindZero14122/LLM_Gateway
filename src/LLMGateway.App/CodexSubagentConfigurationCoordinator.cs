@@ -29,6 +29,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
                     Options = Options with
                     {
                         FollowMainAgent = inspection.IsFollowingMain,
+                        ModelFollowsMain = inspection.ModelFollowsMain,
+                        ReasoningFollowsMain = inspection.ReasoningFollowsMain,
                         TargetPublicModelId = inspection.ManagedModelSlug,
                         ReasoningEffort = inspection.ManagedReasoningEffort
                     };
@@ -41,9 +43,13 @@ public sealed class CodexSubagentConfigurationCoordinator(
                     !document.RootElement.TryGetProperty(nameof(CodexSubagentOptions.FollowMainAgent), out var follow) ||
                     follow.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     throw new InvalidOperationException("Saved Codex subagent preferences are invalid.");
-                Options = JsonSerializer.Deserialize<CodexSubagentOptions>(json)
+                var stored = JsonSerializer.Deserialize<CodexSubagentOptions>(json)
                     ?? throw new InvalidOperationException("Saved Codex subagent preferences are invalid.");
-                ValidatePreference(Options);
+                // A directory change may make the saved model temporarily
+                // unselectable. Keep that preference visible and require an
+                // explicit save instead of discarding it during load.
+                ValidateStoredShape(stored);
+                Options = stored;
             }
             PreferenceSavePending = false;
             var connection = integration.GetStatus();
@@ -53,26 +59,45 @@ public sealed class CodexSubagentConfigurationCoordinator(
                 try
                 {
                     var snapshot = await repository.LoadAsync();
-                    var normalized = ResolvePreference(Options, snapshot);
-                    var expected = ToSelection(normalized);
-                    PreferenceSavePending = normalized.FollowMainAgent != managed.IsFollowingMain ||
-                        (!normalized.FollowMainAgent &&
-                         !string.Equals(expected.ModelSlug, managed.ManagedModelSlug, StringComparison.Ordinal) &&
-                         !string.Equals(normalized.TargetPublicModelId, managed.ManagedModelSlug, StringComparison.Ordinal) &&
-                         !string.Equals(CodexModelIdAlias.ToSlug(normalized.TargetPublicModelId!), managed.ManagedModelSlug, StringComparison.Ordinal)) ||
-                        !string.Equals(expected.ReasoningEffort, managed.ManagedReasoningEffort, StringComparison.Ordinal);
-                    if (PreferenceSavePending)
+                    // Recover only metadata that points at a model present (or formerly
+                    // present) in the Gateway catalog. The on-disk default_subagent_model
+                    // may instead be a user-installed first-party slug, which must never
+                    // be rewritten into the Gateway catalog on restart.
+                    CodexSubagentOptions normalized;
+                    var imported = Options with
                     {
-                        Options = ResolvePreference(Options with
-                        {
-                            FollowMainAgent = managed.IsFollowingMain,
-                            TargetExposedModelId = null,
-                            TargetPublicModelId = managed.ManagedModelSlug,
-                            ReasoningEffort = managed.ManagedReasoningEffort,
-                            LastAppliedAt = null,
-                            LastVerifiedAt = null
-                        }, snapshot);
+                        FollowMainAgent = managed.IsFollowingMain,
+                        ModelFollowsMain = managed.ModelFollowsMain,
+                        ReasoningFollowsMain = managed.ReasoningFollowsMain,
+                        TargetExposedModelId = null,
+                        TargetProviderModelId = null,
+                        TargetPublicModelId = managed.ManagedModelSlug,
+                        ReasoningEffort = managed.ManagedReasoningEffort,
+                        LastAppliedAt = null,
+                        LastVerifiedAt = null,
+                        ModelSource = CodexSubagentModelSource.Native
+                    };
+                    try
+                    {
+                        normalized = ResolvePreference(Options, snapshot);
                     }
+                    catch (InvalidOperationException)
+                    {
+                        var legacy = string.IsNullOrWhiteSpace(Options.TargetExposedModelId) ||
+                            string.Equals(Options.TargetExposedModelId, Options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase);
+                        var gatewayBacked = Options.ModelSource == CodexSubagentModelSource.Gateway ||
+                            snapshot.ExposedModels.Any(model => legacy
+                                ? string.Equals(model.PublicModelId, Options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase)
+                                : string.Equals(model.Id, Options.TargetExposedModelId, StringComparison.OrdinalIgnoreCase));
+                        normalized = gatewayBacked ? imported : Options;
+                    }
+                    var expected = ToSelection(normalized);
+                    PreferenceSavePending = expected.FollowMainModel != managed.ModelFollowsMain ||
+                        expected.FollowMainReasoning != managed.ReasoningFollowsMain ||
+                        (!expected.FollowMainModel &&
+                         !SelectionMatchesManagedSlug(expected.ModelSlug, managed.ManagedModelSlug, snapshot)) ||
+                        !EffortMatches(expected.ReasoningEffort, managed.ManagedReasoningEffort);
+                    Options = ReconcileManagedDiskState(normalized, managed, snapshot);
                 }
                 catch (InvalidOperationException)
                 {
@@ -95,7 +120,12 @@ public sealed class CodexSubagentConfigurationCoordinator(
         EnsureLoaded();
         if (requested is null && PreferenceSavePending)
             throw new InvalidOperationException("Save the pending subagent preferences before synchronizing the catalog.");
-        var options = ResolvePreference(requested ?? Options, await repository.LoadAsync());
+        var snapshot = await repository.LoadAsync();
+        var requestedOptions = requested ?? Options;
+        var options = requestedOptions.ModelSource == CodexSubagentModelSource.Native
+            ? requestedOptions
+            : ResolvePreference(requestedOptions, snapshot);
+        ValidatePreference(options);
         var selection = ToSelection(options);
         ValidateCatalogEffort(selection, catalogJson);
         if (connect)
@@ -108,8 +138,16 @@ public sealed class CodexSubagentConfigurationCoordinator(
     public async Task SaveAsync(CodexSubagentOptions requested)
     {
         EnsureLoaded();
-        var options = ResolvePreference(requested, await repository.LoadAsync());
+        var snapshot = requested.ModelSource == CodexSubagentModelSource.Native
+            ? null
+            : await repository.LoadAsync();
+        if (!integration.GetStatus().IsApplied && requested.ModelSource != CodexSubagentModelSource.Native)
+            throw new InvalidOperationException("Connect Codex before selecting a Gateway subagent model; disconnected subagents can use only first-party models.");
         var connection = integration.GetStatus();
+        var options = connection.IsApplied && requested.ModelSource != CodexSubagentModelSource.Native
+            ? snapshot is null ? requested : ResolvePreference(requested, snapshot)
+            : requested;
+        ValidatePreference(options);
         if (connection.ConfigStatus == CodexUserConfigStatus.Invalid)
             throw new InvalidOperationException("Codex connection settings are invalid; no changes were applied.");
         if (connection.IsApplied)
@@ -117,20 +155,46 @@ public sealed class CodexSubagentConfigurationCoordinator(
             if (!connection.SupportFilesPresent)
                 throw new InvalidOperationException("Repair the Codex connection before applying subagent preferences.");
             var selection = ToSelection(options);
-            ValidateCatalogEffort(selection, File.ReadAllText(connection.CatalogPath));
-            integration.ApplySubagent(new CodexSubagentTarget(
-                options.FollowMainAgent, selection.ModelSlug, selection.ReasoningEffort));
+            if (options.ModelSource == CodexSubagentModelSource.Gateway)
+            {
+                ValidateCatalogEffort(selection, File.ReadAllText(connection.CatalogPath));
+                integration.ApplySubagent(new CodexSubagentTarget(
+                    options.FollowMainAgent,
+                    selection.ModelSlug,
+                    selection.ReasoningEffort,
+                    options.EffectiveModelFollowsMain,
+                    options.EffectiveReasoningFollowsMain));
+            }
+            else
+            {
+                integration.ApplySubagentCore(new CodexSubagentTarget(
+                    options.FollowMainAgent,
+                    selection.ModelSlug,
+                    selection.ReasoningEffort,
+                    options.EffectiveModelFollowsMain,
+                    options.EffectiveReasoningFollowsMain),
+                    requireGatewayCatalog: false,
+                    requireFirstPartyCatalog: true);
+            }
             await PersistAsync(Applied(options), configurationChanged: true);
         }
         else
         {
+            if (options.ModelSource != CodexSubagentModelSource.Native)
+                throw new InvalidOperationException("Connect Codex before selecting a Gateway subagent model; disconnected subagents can use only first-party models.");
+            integration.ApplyNativeSubagent(new CodexSubagentTarget(
+                options.FollowMainAgent,
+                options.TargetPublicModelId,
+                options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,
+                options.EffectiveModelFollowsMain,
+                options.EffectiveReasoningFollowsMain));
             await PersistAsync(options with
             {
                 Revision = Options.Revision + 1,
-                Enabled = false,
-                LastAppliedAt = null,
+                Enabled = true,
+                LastAppliedAt = DateTimeOffset.UtcNow,
                 LastVerifiedAt = null
-            }, configurationChanged: false);
+            }, configurationChanged: true);
         }
     }
 
@@ -152,8 +216,18 @@ public sealed class CodexSubagentConfigurationCoordinator(
     public static CodexSubagentOptions ResolvePreference(CodexSubagentOptions options, StoredGatewaySnapshot snapshot)
     {
         ValidatePreference(options);
-        if (options.FollowMainAgent)
-            return options with { TargetExposedModelId = null, TargetPublicModelId = null, ReasoningEffort = null };
+        if (options.ModelSource == CodexSubagentModelSource.Native)
+            return options;
+        if (options.EffectiveModelFollowsMain)
+        {
+            var effectiveReasoning = options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort;
+            return options with
+            {
+                TargetExposedModelId = null,
+                TargetPublicModelId = null,
+                ReasoningEffort = effectiveReasoning,
+            };
+        }
 
         // Older releases wrote the public ID into both fields. Only those records
         // may fall back to a public name; a deleted persistent ID must stay missing.
@@ -172,16 +246,40 @@ public sealed class CodexSubagentConfigurationCoordinator(
         return options with { TargetExposedModelId = model.Id, TargetPublicModelId = model.PublicModelId };
     }
 
-    private static CodexSubagentSelection ToSelection(CodexSubagentOptions options) => options.FollowMainAgent
-        ? CodexSubagentSelection.FollowMain
-        : new(CodexSubagentSelectionKind.Model,
-            CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId), options.ReasoningEffort);
+    private static CodexSubagentSelection ToSelection(CodexSubagentOptions options)
+    {
+        if (options.EffectiveModelFollowsMain && options.EffectiveReasoningFollowsMain)
+            return CodexSubagentSelection.FollowMain;
+        if (options.EffectiveModelFollowsMain)
+            return new CodexSubagentSelection(CodexSubagentSelectionKind.Model,
+                ReasoningEffort: options.ReasoningEffort,
+                FollowMainModel: true,
+                FollowMainReasoning: false,
+                ModelSource: options.ModelSource);
+        if (options.ModelSource == CodexSubagentModelSource.Native)
+            return new CodexSubagentSelection(CodexSubagentSelectionKind.NativeModel,
+                options.TargetPublicModelId,
+                options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,
+                FollowMainModel: false,
+                FollowMainReasoning: options.EffectiveReasoningFollowsMain,
+                ModelSource: CodexSubagentModelSource.Native);
+        return new CodexSubagentSelection(CodexSubagentSelectionKind.Model,
+            CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId),
+            options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,
+            FollowMainModel: false,
+            FollowMainReasoning: options.EffectiveReasoningFollowsMain,
+            ModelSource: options.ModelSource);
+    }
 
     private static void ValidateCatalogEffort(CodexSubagentSelection selection, string catalogJson)
     {
-        if (selection.Kind != CodexSubagentSelectionKind.Model || selection.ReasoningEffort is null) return;
-        var slug = CodexModelIdAlias.ResolveCatalogSlug(selection.ModelSlug!, catalogJson)
-            ?? throw new InvalidOperationException("The selected subagent model is absent from the Codex catalog.");
+        if (selection.Kind is not (CodexSubagentSelectionKind.Model or CodexSubagentSelectionKind.NativeModel) ||
+            selection.ReasoningEffort is null) return;
+        var slug = selection.Kind == CodexSubagentSelectionKind.NativeModel
+            ? selection.ModelSlug
+            : CodexModelIdAlias.ResolveCatalogSlug(selection.ModelSlug!, catalogJson);
+        if (slug is null)
+            throw new InvalidOperationException("The selected subagent model is absent from the Codex catalog.");
         using var catalog = JsonDocument.Parse(catalogJson);
         var model = catalog.RootElement.GetProperty("models").EnumerateArray()
             .Single(item => string.Equals(item.GetProperty("slug").GetString(), slug, StringComparison.Ordinal));
@@ -191,6 +289,103 @@ public sealed class CodexSubagentConfigurationCoordinator(
                 effort.ValueKind == JsonValueKind.String && effort.GetString() == selection.ReasoningEffort)))
             throw new InvalidOperationException("The selected subagent reasoning effort is no longer supported; select another effort.");
     }
+
+    private static CodexSubagentOptions ReconcileManagedDiskState(
+        CodexSubagentOptions options,
+        CodexSubagentConfigInspection managed,
+        StoredGatewaySnapshot snapshot)
+    {
+        // config.toml is authoritative. This matters when the file write
+        // succeeded but the metadata write failed, including after restart.
+        if (managed.IsFollowingMain)
+        {
+            return options with
+            {
+                FollowMainAgent = true,
+                ModelFollowsMain = true,
+                ReasoningFollowsMain = true,
+                TargetExposedModelId = null,
+                TargetProviderModelId = null,
+                TargetPublicModelId = null,
+                ReasoningEffort = null,
+                ModelSource = CodexSubagentModelSource.Native,
+            };
+        }
+
+        if (managed.ModelFollowsMain)
+        {
+            return options with
+            {
+                FollowMainAgent = false,
+                ModelFollowsMain = true,
+                ReasoningFollowsMain = managed.ReasoningFollowsMain,
+                TargetExposedModelId = null,
+                TargetProviderModelId = null,
+                TargetPublicModelId = null,
+                ReasoningEffort = managed.ManagedReasoningEffort,
+                ModelSource = CodexSubagentModelSource.Native,
+            };
+        }
+
+        var managedSlug = managed.ManagedModelSlug;
+        var matches = string.IsNullOrWhiteSpace(managedSlug)
+            ? []
+            : snapshot.ExposedModels.Where(model => model.Enabled && (
+                string.Equals(CodexModelIdAlias.ToCatalogSlug(model.PublicModelId, model.Id), managedSlug, StringComparison.Ordinal) ||
+                string.Equals(CodexModelIdAlias.ToStableSlug(model.Id), managedSlug, StringComparison.Ordinal) ||
+                string.Equals(CodexModelIdAlias.ToSlug(model.PublicModelId), managedSlug, StringComparison.Ordinal)))
+                .Take(2).ToArray();
+        if (matches.Length == 1)
+        {
+            var model = matches[0];
+            return options with
+            {
+                FollowMainAgent = false,
+                ModelFollowsMain = false,
+                ReasoningFollowsMain = managed.ReasoningFollowsMain,
+                TargetExposedModelId = model.Id,
+                TargetProviderModelId = null,
+                TargetPublicModelId = model.PublicModelId,
+                ReasoningEffort = managed.ManagedReasoningEffort,
+                ModelSource = CodexSubagentModelSource.Gateway,
+            };
+        }
+
+        return options with
+        {
+            FollowMainAgent = false,
+            ModelFollowsMain = false,
+            ReasoningFollowsMain = managed.ReasoningFollowsMain,
+            TargetExposedModelId = null,
+            TargetProviderModelId = null,
+            TargetPublicModelId = managedSlug,
+            ReasoningEffort = managed.ManagedReasoningEffort,
+            ModelSource = CodexSubagentModelSource.Native,
+        };
+    }
+
+    private static bool SelectionMatchesManagedSlug(
+        string? selectionSlug,
+        string? managedSlug,
+        StoredGatewaySnapshot snapshot)
+    {
+        if (string.IsNullOrWhiteSpace(selectionSlug) || string.IsNullOrWhiteSpace(managedSlug))
+            return false;
+        if (string.Equals(selectionSlug, managedSlug, StringComparison.Ordinal))
+            return true;
+        if (!CodexModelIdAlias.IsStableSlug(selectionSlug) ||
+            !CodexModelIdAlias.TryExtractStableId(selectionSlug, out var stableId))
+            return false;
+        return snapshot.ExposedModels.Any(model => model.Enabled &&
+            string.Equals(model.Id, stableId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(CodexModelIdAlias.ToCatalogSlug(model.PublicModelId, model.Id),
+                managedSlug, StringComparison.Ordinal));
+    }
+
+    private static bool EffortMatches(string? expected, string? managed) =>
+        expected is null or "auto"
+            ? managed is null
+            : string.Equals(expected, managed, StringComparison.Ordinal);
 
     private CodexSubagentOptions Applied(CodexSubagentOptions options) => options with
     {
@@ -226,8 +421,29 @@ public sealed class CodexSubagentConfigurationCoordinator(
 
     private static void ValidatePreference(CodexSubagentOptions options)
     {
-        if (!options.FollowMainAgent && string.IsNullOrWhiteSpace(options.TargetPublicModelId) &&
+        if (!options.EffectiveModelFollowsMain && string.IsNullOrWhiteSpace(options.TargetPublicModelId) &&
             string.IsNullOrWhiteSpace(options.TargetExposedModelId))
+            throw new InvalidOperationException("A saved subagent model is required.");
+        // A custom model may omit effort so Codex uses that model's default.
+        // Only an inherited model with custom reasoning needs an explicit
+        // value; otherwise the omission would mean "inherit both".
+        if (options.EffectiveModelFollowsMain && !options.EffectiveReasoningFollowsMain &&
+            options.ReasoningEffort is null)
+            throw new InvalidOperationException("A custom subagent reasoning effort is required.");
+        if (options.ModelSource == CodexSubagentModelSource.Native &&
+            !options.EffectiveModelFollowsMain && string.IsNullOrWhiteSpace(options.TargetPublicModelId))
+            throw new InvalidOperationException("A first-party subagent model is required.");
+        if (options.ReasoningEffort is not null &&
+            options.ReasoningEffort is not ("none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max" or "ultra"))
+            throw new InvalidOperationException("The saved subagent reasoning effort is invalid.");
+    }
+
+    private static void ValidateStoredShape(CodexSubagentOptions options)
+    {
+        if (string.IsNullOrWhiteSpace(options.TargetPublicModelId) &&
+            string.IsNullOrWhiteSpace(options.TargetExposedModelId) &&
+            string.IsNullOrWhiteSpace(options.TargetProviderModelId) &&
+            !options.EffectiveModelFollowsMain)
             throw new InvalidOperationException("A saved subagent model is required.");
         if (options.ReasoningEffort is not null &&
             options.ReasoningEffort is not ("none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max" or "ultra"))

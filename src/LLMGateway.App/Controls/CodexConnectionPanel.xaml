@@ -11,7 +11,7 @@
             <TextBlock Text="通过 Gateway 在同一 Codex 会话中使用官方与第三方模型。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <StackPanel x:Name="ConnectionActions" Orientation="Horizontal" Spacing="8">
                 <Button x:Name="CodexIntegrationApplyButton" x:FieldModifier="public" Content="连接 Codex 并同步模型" Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="CodexIntegrationApplyButton" />
-                <Button x:Name="CodexIntegrationRestoreButton" x:FieldModifier="public" Content="恢复原配置（含子代理）" IsEnabled="False" AutomationProperties.AutomationId="CodexIntegrationRestoreButton" />
+                <Button x:Name="CodexIntegrationRestoreButton" x:FieldModifier="public" Content="恢复原配置（含上下文与子代理）" IsEnabled="False" AutomationProperties.AutomationId="CodexIntegrationRestoreButton" />
             </StackPanel>
             <TextBlock x:Name="CodexIntegrationStatusText" x:FieldModifier="public" Text="连接后会自动同步模型声明并接管子代理默认配置；更新目录或子代理配置后需重启 Codex。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
         </StackPanel>
@@ -48,6 +48,21 @@
                 </StackPanel>
                 <ComboBox x:Name="CodexUnifiedContextComboBox" x:FieldModifier="public" Grid.Column="1" MinWidth="112" IsEnabled="False" VerticalAlignment="Center" AutomationProperties.Name="统一上下文声明上限" AutomationProperties.AutomationId="CodexUnifiedContextComboBox" />
             </Grid>
+            <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="Codex 原生上下文覆盖" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock Text="直接写入 config.toml 的 model_context_window 与 model_auto_compact_token_limit。恢复原配置时会连同模型配置一起还原。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <Grid x:Name="CodexNativeContextFields" x:FieldModifier="public" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="16" RowSpacing="12">
+                        <NumberBox x:Name="CodexNativeContextWindowBox" x:FieldModifier="public" Header="模型上下文容量（tokens）" Minimum="1" Maximum="10000000" SmallChange="1000" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.Name="Codex 模型上下文容量" AutomationProperties.AutomationId="CodexNativeContextWindowBox" />
+                        <NumberBox x:Name="CodexNativeCompactLimitBox" x:FieldModifier="public" Grid.Column="1" Header="自动压缩触发阈值（tokens）" Minimum="1" Maximum="10000000" SmallChange="1000" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.Name="Codex 自动压缩触发阈值" AutomationProperties.AutomationId="CodexNativeCompactLimitBox" />
+                    </Grid>
+                    <StackPanel x:Name="CodexNativeContextActions" x:FieldModifier="public" Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="CodexNativeContextApplyButton" x:FieldModifier="public" Content="保存原生上下文" AutomationProperties.AutomationId="CodexNativeContextApplyButton" />
+                        <Button x:Name="CodexNativeContextRemoveButton" x:FieldModifier="public" Content="移除覆盖" AutomationProperties.AutomationId="CodexNativeContextRemoveButton" />
+                    </StackPanel>
+                    <TextBlock x:Name="CodexNativeContextStatusText" x:FieldModifier="public" Text="读取中…" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
+                </StackPanel>
+            </Border>
             <TextBlock x:Name="CodexUnifiedContextStatusText" x:FieldModifier="public" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
         </StackPanel>
 
@@ -61,10 +76,16 @@
                 </StackPanel>
             </Grid>
             <StackPanel x:Name="CodexSubagentControlsPanel" x:FieldModifier="public" Spacing="12">
+                <ComboBox x:Name="CodexSubagentModeComboBox" x:FieldModifier="public" Header="配置模式" HorizontalAlignment="Stretch" AutomationProperties.Name="子代理配置模式" AutomationProperties.AutomationId="CodexSubagentModeComboBox">
+                    <ComboBoxItem Content="所有配置追随主代理" Tag="follow-all" />
+                    <ComboBoxItem Content="仅模型追随主代理" Tag="follow-model" />
+                    <ComboBoxItem Content="自定义模型与思考强度" Tag="custom" />
+                </ComboBox>
                 <Grid x:Name="SubagentFields" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="16" RowSpacing="12">
                     <ComboBox x:Name="CodexSubagentModelComboBox" x:FieldModifier="public" Header="默认模型" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexSubagentModelComboBox" />
                     <ComboBox x:Name="CodexSubagentReasoningEffortComboBox" x:FieldModifier="public" Grid.Column="1" Header="思考强度" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexSubagentReasoningEffortComboBox" />
                 </Grid>
+                <TextBlock Text="加速设置：跟随主会话（Codex 子代理不提供独立加速配置）" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
                 <TextBlock x:Name="CodexSubagentStatusText" x:FieldModifier="public" Text="未接管" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
                 <StackPanel x:Name="SubagentActions" Orientation="Horizontal" Spacing="8">
                     <Button x:Name="CodexSubagentApplyButton" x:FieldModifier="public" Content="保存子代理配置" AutomationProperties.AutomationId="CodexSubagentApplyButton" />
@@ -85,7 +106,7 @@
             <Expander Header="接入与凭据安全说明" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexIntegrationHelpExpander">
                 <StackPanel Spacing="8" Margin="0,8,0,0">
                     <TextBlock Text="Local API Key 使用当前 Windows 用户的 DPAPI 加密保存，由辅助脚本按需解密，不写入 Codex 配置或环境变量。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Text="恢复原配置会移除网关管理区并还原原来的提供方、目录和子代理设置；辅助文件和备份会保留。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="恢复原配置会移除网关管理区并还原原来的提供方、模型上下文、自动压缩阈值和子代理设置；辅助文件和备份会保留。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Text="保存模型后自动同步上下文、思考档位与图片声明。更换 Local API Key 后，请手动同步目录；目录更新后需重启 Codex。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
             </Expander>

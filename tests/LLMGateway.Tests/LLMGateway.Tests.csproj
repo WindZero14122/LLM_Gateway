@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -28,6 +28,8 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\LLMGateway.App\CodexIntegrationManager.cs" Link="Codex\CodexIntegrationManager.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\CodexModelCatalogSyncService.cs" Link="Codex\CodexModelCatalogSyncService.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\CodexSubagentModelCatalog.cs" Link="Codex\CodexSubagentModelCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexSubagentConfigurationCoordinator.cs" Link="Codex\CodexSubagentConfigurationCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexSkillConfigFileStore.cs" Link="Skills\CodexSkillConfigFileStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalSkillStore.cs" Link="Skills\LocalSkillStore.cs" />
@@ -54,4 +56,3 @@
   </ItemGroup>
 
 </Project>
-

@@ -48,7 +48,7 @@ public sealed class ResponsesRaceUsageAccountingTests
                 catalog, new TestCredentialResolver(), upstream, new MeaningfulOutputDetector(),
                 new TestAuditSink(), ledger, new TestConcurrencyGate());
             using var requestServices = new ServiceCollection()
-                .AddSingleton(new RaceResponsesRelay(raceService))
+                .AddSingleton(new RaceResponsesRelay(catalog, raceService))
                 .BuildServiceProvider();
             var context = new DefaultHttpContext
             {

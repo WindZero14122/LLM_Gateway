@@ -1,5 +1,6 @@
 using LLMGateway.App.Controls;
 using LLMGateway.Core;
+using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.UI.Xaml.Controls;
 
@@ -10,6 +11,8 @@ public sealed partial class MainPage
 {
     private readonly SqliteGatewayConfigurationRepository _repository;
     private readonly CodexIntegrationManager _codexIntegrationManager;
+    private readonly IDataDirectoryProvider _dataDirectories;
+    private static readonly HttpClient SharedHttpClient = new();
     private StoredGatewaySnapshot? _snapshot;
     private bool _codexIntegrationBusy;
     private bool _savingCodexUnifiedContext;
@@ -20,6 +23,7 @@ public sealed partial class MainPage
     private TextBlock CodexIntegrationStatusText => CodexConnectionView.CodexIntegrationStatusText;
     private ToggleSwitch CodexUnifiedContextSwitch => CodexConnectionView.CodexUnifiedContextSwitch;
     private ComboBox CodexUnifiedContextComboBox => CodexConnectionView.CodexUnifiedContextComboBox;
+    private ComboBox CodexSubagentModeComboBox => CodexConnectionView.CodexSubagentModeComboBox;
     private ComboBox CodexSubagentModelComboBox => CodexConnectionView.CodexSubagentModelComboBox;
     private ComboBox CodexSubagentReasoningEffortComboBox => CodexConnectionView.CodexSubagentReasoningEffortComboBox;
     private TextBlock CodexSubagentStatusText => CodexConnectionView.CodexSubagentStatusText;
@@ -28,13 +32,21 @@ public sealed partial class MainPage
     public CodexConnectionPanel CodexConnectionView { get; }
     public List<(string Title, string Detail, Exception? Error)> Messages { get; } = [];
 
-    public MainPage(CodexConnectionPanel panel, SqliteGatewayConfigurationRepository repository, string profileDirectory)
+    public MainPage(
+        CodexConnectionPanel panel,
+        SqliteGatewayConfigurationRepository repository,
+        IDataDirectoryProvider dataDirectories,
+        string profileDirectory)
     {
         CodexConnectionView = panel;
         _repository = repository;
+        _dataDirectories = dataDirectories;
         _codexIntegrationManager = new CodexIntegrationManager(() => profileDirectory);
+        CodexSubagentModeComboBox.SelectionChanged += CodexSubagentModeComboBox_SelectionChanged;
         CodexSubagentModelComboBox.SelectionChanged += CodexSubagentModelComboBox_SelectionChanged;
         CodexSubagentApplyButton.Click += CodexSubagentApplyButton_Click;
+        CodexNativeContextApplyButton.Click += CodexNativeContextApplyButton_Click;
+        CodexNativeContextRemoveButton.Click += CodexNativeContextRemoveButton_Click;
         CodexUnifiedContextSwitch.IsEnabled = true;
         CodexUnifiedContextSwitch.IsOn = false;
         SetCodexIntegrationBusy(false);
@@ -43,8 +55,32 @@ public sealed partial class MainPage
     public async Task InitializeForTestAsync()
     {
         _snapshot = await _repository.LoadAsync();
+        await LoadCodexNativeContextAsync();
         await InitializeCodexSubagentSettingsAsync();
+        _nativeSubagentModels =
+        [
+            new CodexNativeModel("gpt-6-luna", "GPT-6 Luna", ["low", "medium", "high"]),
+            new CodexNativeModel("gpt-6-sol", "GPT-6 Sol", ["medium", "high"])
+        ];
+        _nativeSubagentCatalogLoaded = true;
+        PopulateSubagentModelComboBox();
+        await RefreshCodexSubagentStatusAsync();
     }
+
+    private NumberBox CodexNativeContextWindowBox => CodexConnectionView.CodexNativeContextWindowBox;
+    private NumberBox CodexNativeCompactLimitBox => CodexConnectionView.CodexNativeCompactLimitBox;
+    private TextBlock CodexNativeContextStatusText => CodexConnectionView.CodexNativeContextStatusText;
+    private Button CodexNativeContextApplyButton => CodexConnectionView.CodexNativeContextApplyButton;
+    private Button CodexNativeContextRemoveButton => CodexConnectionView.CodexNativeContextRemoveButton;
+
+    public void SetNativeSubagentCatalogForTestAsync(params CodexNativeModel[] models)
+    {
+        _nativeSubagentModels = models;
+        _nativeSubagentCatalogLoaded = true;
+    }
+
+    public string ModelComboStateForTest() =>
+        $"count={CodexSubagentModelComboBox.Items.Count};loaded={_nativeSubagentCatalogLoaded};models={_nativeSubagentModels.Count};mode={_subagentMode};config={_codexIntegrationManager.GetStatus().ConfigStatus};subagent={_codexIntegrationManager.GetSubagentStatus().ConfigStatus};error={SubagentConfiguration.LoadError?.GetType().Name ?? "none"};message={SubagentConfiguration.LoadError?.Message ?? "none"};choices={string.Join(" | ", CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>().Select(static item => item.Content?.ToString() ?? "null"))}";
 
     public async Task RefreshSnapshotAndModelListForTestAsync()
     {
@@ -56,6 +92,38 @@ public sealed partial class MainPage
     public void SetBusyForTest(bool busy) => SetCodexIntegrationBusy(busy);
     public void SetSavingContextForTest(bool saving) => _savingCodexUnifiedContext = saving;
     public void InvokeSaveHandlerForTest() => CodexSubagentApplyButton_Click(CodexSubagentApplyButton, new Microsoft.UI.Xaml.RoutedEventArgs());
+    public async Task RejectGatewayModelSaveWhileDisconnectedForTestAsync()
+    {
+        var settingBefore = await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey);
+        var configPath = _codexIntegrationManager.GetStatus().ConfigPath;
+        var configBefore = File.Exists(configPath) ? File.ReadAllText(configPath) : null;
+        var rejected = false;
+        try
+        {
+            await SubagentConfiguration.SaveAsync(SubagentConfiguration.Options with
+            {
+                FollowMainAgent = false,
+                ModelFollowsMain = false,
+                ReasoningFollowsMain = false,
+                TargetExposedModelId = "fixture-exposed-a",
+                TargetProviderModelId = "fixture-direct-model",
+                TargetPublicModelId = "fixture-model-a",
+                ReasoningEffort = "high",
+                ModelSource = CodexSubagentModelSource.Gateway,
+            });
+        }
+        catch (InvalidOperationException)
+        {
+            rejected = true;
+        }
+
+        if (!rejected)
+            throw new InvalidOperationException("Disconnected Gateway-model save was not rejected.");
+        if (settingBefore != await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey) ||
+            configBefore != (File.Exists(configPath) ? File.ReadAllText(configPath) : null))
+            throw new InvalidOperationException("Rejected disconnected model save changed persisted state.");
+        Messages.Add(("未连接网关模型已拒绝", "配置和数据库保持不变。", null));
+    }
     public bool IsBusyForTest => _codexIntegrationBusy;
     public CodexIntegrationStatus IntegrationStatusForTest() => _codexIntegrationManager.GetStatus();
     public CodexSubagentOptions SavedOptionsForTest => SubagentConfiguration.Options;

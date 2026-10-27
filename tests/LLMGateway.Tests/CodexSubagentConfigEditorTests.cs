@@ -90,6 +90,7 @@ public sealed class CodexSubagentConfigEditorTests
         Assert.Equal(CodexSubagentConfigStatus.Applied, inspection.Status);
         Assert.Equal("llmgw_codex_Gemini", inspection.ManagedModelSlug);
         Assert.Null(inspection.ManagedReasoningEffort);
+        Assert.False(inspection.ReasoningFollowsMain);
     }
 
     [Fact]
@@ -353,10 +354,81 @@ public sealed class CodexSubagentConfigEditorTests
     }
 
     [Fact]
-    public void Apply_throws_when_target_not_following_main_has_empty_slug()
+    public void Apply_when_model_follows_main_and_reasoning_is_custom_omits_only_model()
     {
-        var target = new CodexSubagentTarget(FollowMainAgent: false, ModelSlug: "  ");
-        Assert.Throws<ArgumentException>(() => CodexSubagentConfigEditor.Apply(RealisticConfigWithAgents, target));
+        var target = new CodexSubagentTarget(
+            FollowMainAgent: false,
+            ReasoningEffort: "none",
+            ModelFollowsMain: true,
+            ReasoningFollowsMain: false);
+
+        var applied = CodexSubagentConfigEditor.Apply(RealisticConfigWithAgents, target);
+        var inspection = CodexSubagentConfigEditor.Inspect(applied);
+
+        Assert.DoesNotContain("default_subagent_model =", applied[applied.IndexOf(CodexSubagentConfigEditor.AgentsBegin, StringComparison.Ordinal)..]);
+        Assert.Contains("default_subagent_reasoning_effort = \"none\"", applied);
+        Assert.True(inspection.ModelFollowsMain);
+        Assert.False(inspection.ReasoningFollowsMain);
+        Assert.Null(inspection.ManagedModelSlug);
+        Assert.Equal("none", inspection.ManagedReasoningEffort);
+        Assert.Equal(RealisticConfigWithAgents, CodexSubagentConfigEditor.Restore(applied));
+    }
+
+    [Fact]
+    public void Three_modes_round_trip_without_replacing_restore_metadata()
+    {
+        var allFollow = CodexSubagentConfigEditor.Apply(RealisticConfigWithAgents,
+            new CodexSubagentTarget(FollowMainAgent: true, ModelFollowsMain: true, ReasoningFollowsMain: true));
+        var modelFollows = CodexSubagentConfigEditor.Apply(allFollow,
+            new CodexSubagentTarget(FollowMainAgent: false, ReasoningEffort: "max",
+                ModelFollowsMain: true, ReasoningFollowsMain: false));
+        var custom = CodexSubagentConfigEditor.Apply(modelFollows,
+            new CodexSubagentTarget(FollowMainAgent: false, ModelSlug: "gpt-6-luna", ReasoningEffort: "medium",
+                ModelFollowsMain: false, ReasoningFollowsMain: false));
+
+        var allFollowInspection = CodexSubagentConfigEditor.Inspect(allFollow);
+        Assert.True(allFollowInspection.ModelFollowsMain);
+        Assert.True(allFollowInspection.ReasoningFollowsMain);
+        var inheritedModelInspection = CodexSubagentConfigEditor.Inspect(modelFollows);
+        Assert.True(inheritedModelInspection.ModelFollowsMain);
+        Assert.False(inheritedModelInspection.ReasoningFollowsMain);
+        var customInspection = CodexSubagentConfigEditor.Inspect(custom);
+        Assert.False(customInspection.ModelFollowsMain);
+        Assert.False(customInspection.ReasoningFollowsMain);
+        Assert.Equal(RealisticConfigWithAgents, CodexSubagentConfigEditor.Restore(custom));
+    }
+
+    [Fact]
+    public void Three_modes_emit_exact_inheritance_shape_and_restore_original()
+    {
+        var followAll = CodexSubagentConfigEditor.Apply(RealisticConfigWithAgents,
+            new CodexSubagentTarget(FollowMainAgent: true,
+                ModelFollowsMain: true, ReasoningFollowsMain: true));
+        var followModel = CodexSubagentConfigEditor.Apply(followAll,
+            new CodexSubagentTarget(FollowMainAgent: false, ReasoningEffort: "ultra",
+                ModelFollowsMain: true, ReasoningFollowsMain: false));
+        var custom = CodexSubagentConfigEditor.Apply(followModel,
+            new CodexSubagentTarget(FollowMainAgent: false, ModelSlug: "gpt-6-sol", ReasoningEffort: "minimal",
+                ModelFollowsMain: false, ReasoningFollowsMain: false));
+
+        var all = CodexSubagentConfigEditor.Inspect(followAll);
+        Assert.True(all.ModelFollowsMain);
+        Assert.True(all.ReasoningFollowsMain);
+        Assert.Null(all.ManagedModelSlug);
+        Assert.Null(all.ManagedReasoningEffort);
+
+        var inheritedModel = CodexSubagentConfigEditor.Inspect(followModel);
+        Assert.True(inheritedModel.ModelFollowsMain);
+        Assert.False(inheritedModel.ReasoningFollowsMain);
+        Assert.Null(inheritedModel.ManagedModelSlug);
+        Assert.Equal("ultra", inheritedModel.ManagedReasoningEffort);
+
+        var customInspection = CodexSubagentConfigEditor.Inspect(custom);
+        Assert.False(customInspection.ModelFollowsMain);
+        Assert.False(customInspection.ReasoningFollowsMain);
+        Assert.Equal("gpt-6-sol", customInspection.ManagedModelSlug);
+        Assert.Equal("minimal", customInspection.ManagedReasoningEffort);
+        Assert.Equal(RealisticConfigWithAgents, CodexSubagentConfigEditor.Restore(custom));
     }
 
     [Fact]

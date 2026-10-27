@@ -27,19 +27,16 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Offline_save_persists_disabled_preference_without_touching_codex_profile()
+    public async Task Offline_gateway_save_is_rejected_without_writing_codex_or_preferences()
     {
         await InitializeAsync();
         await AddModelAsync("model-flash", "vendor/flash");
         var coordinator = await CreateCoordinatorAsync();
 
-        await coordinator.SaveAsync(Choice("model-flash", "vendor/flash"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.SaveAsync(Choice("model-flash", "vendor/flash")));
 
-        Assert.False(coordinator.Options.Enabled);
-        Assert.Null(coordinator.Options.LastAppliedAt);
-        Assert.Null(coordinator.Options.LastVerifiedAt);
         Assert.False(Directory.Exists(_profile));
-        Assert.NotNull(await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey));
+        Assert.Null(await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey));
     }
 
     [Fact]
@@ -60,13 +57,41 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task Offline_native_save_writes_first_party_agents_table_and_three_modes_restore()
+    {
+        await InitializeAsync();
+        var coordinator = await CreateCoordinatorAsync();
+        const string original = "model = \"gpt-6-luna\"\n[agents]\nmax_concurrency = 4\n";
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(_profile).FullName, "config.toml"), original);
+
+        await coordinator.SaveAsync(NativeChoice("gpt-6-luna", "medium"));
+        var status = _integration.GetSubagentStatus().Inspection;
+        Assert.Equal(CodexSubagentConfigStatus.Applied, status.Status);
+        Assert.Equal("gpt-6-luna", status.ManagedModelSlug);
+        Assert.Equal("medium", status.ManagedReasoningEffort);
+
+        await coordinator.SaveAsync(NativeChoice(null, "high") with { ModelFollowsMain = true });
+        status = _integration.GetSubagentStatus().Inspection;
+        Assert.True(status.ModelFollowsMain);
+        Assert.False(status.ReasoningFollowsMain);
+        Assert.Equal("high", status.ManagedReasoningEffort);
+
+        await coordinator.SaveAsync(CodexSubagentOptions.Default);
+        status = _integration.GetSubagentStatus().Inspection;
+        Assert.True(status.ModelFollowsMain);
+        Assert.True(status.ReasoningFollowsMain);
+
+        _integration.RestoreSubagent();
+        Assert.Equal(original, File.ReadAllText(Path.Combine(_profile, "config.toml")));
+    }
+
+    [Fact]
     public async Task Refresh_uses_saved_subagent_preference_and_updated_catalog_slug()
     {
         await InitializeAsync();
         await AddModelAsync("model-flash", "vendor/flash");
         var coordinator = await CreateCoordinatorAsync();
-        await coordinator.SaveAsync(Choice("model-flash", "vendor/flash"));
-        await coordinator.ApplyIntegrationAsync(ProtectedKey, Catalog("model-flash", "vendor/flash"), GatewayPort, connect: true);
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, Catalog("model-flash", "vendor/flash"), GatewayPort, connect: true, Choice("model-flash", "vendor/flash"));
         var changedCatalog = Catalog("model-flash", "vendor/flash-renamed");
         await UpdateModelAsync("model-flash", "vendor/flash-renamed");
 
@@ -109,10 +134,10 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
         await InitializeAsync();
         await AddModelAsync("stable/flash", "vendor/flash");
         var coordinator = await CreateCoordinatorAsync();
-        await coordinator.SaveAsync(Choice("stable/flash", "vendor/flash"));
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, Catalog("stable/flash", "vendor/flash"), GatewayPort, connect: true, Choice("stable/flash", "vendor/flash"));
         await UpdateModelAsync("stable/flash", "vendor/flash-v2");
 
-        await coordinator.ApplyIntegrationAsync(ProtectedKey, Catalog("stable/flash", "vendor/flash-v2"), GatewayPort, connect: true);
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, Catalog("stable/flash", "vendor/flash-v2"), GatewayPort, connect: false);
 
         Assert.Equal("stable/flash", coordinator.Options.TargetExposedModelId);
         Assert.Equal("vendor/flash-v2", coordinator.Options.TargetPublicModelId);
@@ -141,14 +166,14 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
         await InitializeAsync();
         await AddModelAsync("old-id", "vendor/flash");
         var coordinator = await CreateCoordinatorAsync();
-        await coordinator.SaveAsync(Choice("old-id", "vendor/flash"));
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, Catalog("old-id", "vendor/flash"), GatewayPort, connect: true, Choice("old-id", "vendor/flash"));
         await _repository.DeleteExposedModelAsync("old-id");
         await AddModelAsync("replacement-id", "vendor/flash");
 
+        var before = File.ReadAllText(_integration.GetStatus().ConfigPath);
         await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.ApplyIntegrationAsync(
-            ProtectedKey, Catalog("replacement-id", "vendor/flash"), GatewayPort, connect: true));
-
-        Assert.False(Directory.Exists(_profile));
+            ProtectedKey, Catalog("replacement-id", "vendor/flash"), GatewayPort, connect: false));
+        Assert.Equal(before, File.ReadAllText(_integration.GetStatus().ConfigPath));
     }
 
     [Fact]
@@ -201,14 +226,50 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
         var afterRestart = await CreateCoordinatorAsync();
         Assert.True(afterRestart.PreferenceSavePending);
         Assert.Equal("model-b", afterRestart.Options.TargetExposedModelId);
+        Assert.Equal("vendor/b", afterRestart.Options.TargetPublicModelId);
+        Assert.Equal(CodexSubagentModelSource.Gateway, afterRestart.Options.ModelSource);
+        Assert.Equal("high", afterRestart.Options.ReasoningEffort);
         var fileBeforeRefresh = File.ReadAllText(_integration.GetStatus().ConfigPath);
         await Assert.ThrowsAsync<InvalidOperationException>(() => afterRestart.ApplyIntegrationAsync(
             ProtectedKey, Catalog("model-a", "vendor/a"), GatewayPort, connect: false));
         Assert.Equal(fileBeforeRefresh, File.ReadAllText(_integration.GetStatus().ConfigPath));
+        Assert.True(afterRestart.PreferenceSavePending);
+    }
 
-        await afterRestart.SaveAsync(Choice("model-b", "vendor/b"));
-        Assert.False(afterRestart.PreferenceSavePending);
-        Assert.Equal("model-b", afterRestart.Options.TargetExposedModelId);
+    [Fact]
+    public async Task Connected_save_persists_gateway_selection_for_restore()
+    {
+        await InitializeAsync();
+        await File.WriteAllTextAsync(Path.Combine(EnsureProfile(), "config.toml"), OriginalConfig);
+        await AddModelAsync("model-a", "vendor/a");
+        await AddModelAsync("model-b", "vendor/b");
+        var coordinator = await CreateCoordinatorAsync();
+        await coordinator.ApplyIntegrationAsync(
+            ProtectedKey,
+            Catalog("model-a", "vendor/a", "model-b", "vendor/b"),
+            GatewayPort,
+            connect: true,
+            Choice("model-a", "vendor/a"));
+
+        await coordinator.SaveAsync(Choice("model-b", "vendor/b"));
+
+        var savedJson = await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey);
+        var saved = JsonSerializer.Deserialize<CodexSubagentOptions>(savedJson!);
+        Assert.NotNull(saved);
+        Assert.True(saved.Enabled);
+        Assert.Equal("model-b", saved.TargetExposedModelId);
+        Assert.Equal("vendor/b", saved.TargetPublicModelId);
+        Assert.Equal("high", saved.ReasoningEffort);
+        Assert.Equal(CodexSubagentModelSource.Gateway, saved.ModelSource);
+
+        await coordinator.RestoreAsync();
+
+        Assert.False(coordinator.Options.Enabled);
+        Assert.Equal("model-b", coordinator.Options.TargetExposedModelId);
+        Assert.Equal("vendor/b", coordinator.Options.TargetPublicModelId);
+        Assert.Equal("high", coordinator.Options.ReasoningEffort);
+        Assert.Equal(CodexSubagentModelSource.Gateway, coordinator.Options.ModelSource);
+        Assert.Equal(OriginalConfig, File.ReadAllText(Path.Combine(_profile, "config.toml")));
     }
 
     [Fact]
@@ -290,15 +351,45 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
     private static CodexSubagentOptions Choice(string exposedId, string publicId) => CodexSubagentOptions.Default with
     {
         FollowMainAgent = false,
+        ModelFollowsMain = false,
+        ReasoningFollowsMain = false,
         TargetExposedModelId = exposedId,
         TargetPublicModelId = publicId,
-        ReasoningEffort = "high"
+        ReasoningEffort = "high",
+        ModelSource = CodexSubagentModelSource.Gateway
+    };
+
+    private static CodexSubagentOptions NativeChoice(string? model, string? effort) => CodexSubagentOptions.Default with
+    {
+        FollowMainAgent = false,
+        ModelFollowsMain = model is null,
+        ReasoningFollowsMain = effort is null,
+        TargetExposedModelId = null,
+        TargetPublicModelId = model,
+        ReasoningEffort = effort,
+        ModelSource = CodexSubagentModelSource.Native,
     };
 
     private static string Catalog(string exposedId, string publicId)
     {
         var slug = CodexModelIdAlias.ToCatalogSlug(publicId, exposedId);
         return JsonSerializer.Serialize(new { models = new[] { new { slug, display_name = publicId } } });
+    }
+
+    private static string Catalog(
+        string firstExposedId, string firstPublicId,
+        string secondExposedId, string secondPublicId)
+    {
+        var first = CodexModelIdAlias.ToCatalogSlug(firstPublicId, firstExposedId);
+        var second = CodexModelIdAlias.ToCatalogSlug(secondPublicId, secondExposedId);
+        return JsonSerializer.Serialize(new
+        {
+            models = new[]
+            {
+                new { slug = first, display_name = firstPublicId },
+                new { slug = second, display_name = secondPublicId }
+            }
+        });
     }
 
     private static IStoredGatewayConfigurationRepository CreateFailingWriteProxy(IStoredGatewayConfigurationRepository inner)
