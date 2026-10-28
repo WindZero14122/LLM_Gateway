@@ -44,6 +44,8 @@ public sealed partial class MainPage
         _codexIntegrationManager = new CodexIntegrationManager(() => profileDirectory);
         CodexSubagentModeComboBox.SelectionChanged += CodexSubagentModeComboBox_SelectionChanged;
         CodexSubagentModelComboBox.SelectionChanged += CodexSubagentModelComboBox_SelectionChanged;
+        CodexSubagentReasoningEffortComboBox.SelectionChanged += CodexSubagentReasoningEffortComboBox_SelectionChanged;
+        _subagentAutoSaveTimer.Tick += SubagentAutoSaveTimer_Tick;
         CodexSubagentApplyButton.Click += CodexSubagentApplyButton_Click;
         CodexNativeContextApplyButton.Click += CodexNativeContextApplyButton_Click;
         CodexNativeContextRemoveButton.Click += CodexNativeContextRemoveButton_Click;
@@ -68,7 +70,6 @@ public sealed partial class MainPage
     }
 
     private NumberBox CodexNativeContextWindowBox => CodexConnectionView.CodexNativeContextWindowBox;
-    private NumberBox CodexNativeCompactLimitBox => CodexConnectionView.CodexNativeCompactLimitBox;
     private TextBlock CodexNativeContextStatusText => CodexConnectionView.CodexNativeContextStatusText;
     private Button CodexNativeContextApplyButton => CodexConnectionView.CodexNativeContextApplyButton;
     private Button CodexNativeContextRemoveButton => CodexConnectionView.CodexNativeContextRemoveButton;
@@ -92,6 +93,16 @@ public sealed partial class MainPage
     public void SetBusyForTest(bool busy) => SetCodexIntegrationBusy(busy);
     public void SetSavingContextForTest(bool saving) => _savingCodexUnifiedContext = saving;
     public void InvokeSaveHandlerForTest() => CodexSubagentApplyButton_Click(CodexSubagentApplyButton, new Microsoft.UI.Xaml.RoutedEventArgs());
+    public Task FlushAutoSaveForTestAsync() => FlushCodexSubagentAutoSaveAsync();
+    public bool AutoSaveFailedForTest => _subagentAutoSaveFailed;
+    public string AutoSaveStateForTest =>
+        $"pending={_subagentAutoSavePending};failed={_subagentAutoSaveFailed};busy={_codexIntegrationBusy};loading={_loadingSubagentSettings};status={CodexSubagentStatusText.Text};message={string.Join(" | ", Messages.Select(static item => item.Title + ": " + item.Detail))}";
+    public void ShowAutoSaveFailureForTest()
+    {
+        _subagentAutoSaveFailed = true;
+        CodexSubagentStatusText.Text = "子代理配置未能自动保存；请检查模型目录与配置后重试。";
+        UpdateCodexSubagentAvailability();
+    }
     public async Task RejectGatewayModelSaveWhileDisconnectedForTestAsync()
     {
         var settingBefore = await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey);

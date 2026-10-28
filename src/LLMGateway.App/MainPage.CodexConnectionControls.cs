@@ -8,13 +8,13 @@ public sealed partial class MainPage
     {
         CodexUnifiedContextSwitch.IsEnabled = false;
         CodexNativeContextWindowBox.IsEnabled = false;
-        CodexNativeCompactLimitBox.IsEnabled = false;
         CodexNativeContextApplyButton.IsEnabled = false;
         CodexNativeContextRemoveButton.IsEnabled = false;
         CodexSubagentModeComboBox.IsEnabled = false;
         CodexSubagentModelComboBox.IsEnabled = false;
         CodexSubagentReasoningEffortComboBox.IsEnabled = false;
         CodexSubagentApplyButton.IsEnabled = false;
+        CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
         // Subscribe only after both XAML namescopes are fully constructed.
         CodexIntegrationApplyButton.Click += CodexIntegrationApplyButton_Click;
         CodexIntegrationRestoreButton.Click += CodexIntegrationRestoreButton_Click;
@@ -27,6 +27,8 @@ public sealed partial class MainPage
         CodexNativeContextRemoveButton.Click += CodexNativeContextRemoveButton_Click;
         CodexSubagentModeComboBox.SelectionChanged += CodexSubagentModeComboBox_SelectionChanged;
         CodexSubagentModelComboBox.SelectionChanged += CodexSubagentModelComboBox_SelectionChanged;
+        CodexSubagentReasoningEffortComboBox.SelectionChanged += CodexSubagentReasoningEffortComboBox_SelectionChanged;
+        _subagentAutoSaveTimer.Tick += SubagentAutoSaveTimer_Tick;
         CodexSubagentApplyButton.Click += CodexSubagentApplyButton_Click;
         CodexUnifiedContextSwitch.Toggled += CodexUnifiedContextSwitch_Toggled;
         CodexUnifiedContextComboBox.SelectionChanged += CodexUnifiedContextComboBox_SelectionChanged;
@@ -42,7 +44,6 @@ public sealed partial class MainPage
     private ComboBox CodexUnifiedContextComboBox => CodexConnectionView.CodexUnifiedContextComboBox;
     private TextBlock CodexUnifiedContextStatusText => CodexConnectionView.CodexUnifiedContextStatusText;
     private NumberBox CodexNativeContextWindowBox => CodexConnectionView.CodexNativeContextWindowBox;
-    private NumberBox CodexNativeCompactLimitBox => CodexConnectionView.CodexNativeCompactLimitBox;
     private StackPanel CodexNativeContextActions => CodexConnectionView.CodexNativeContextActions;
     private Grid CodexNativeContextFields => CodexConnectionView.CodexNativeContextFields;
     private Button CodexNativeContextApplyButton => CodexConnectionView.CodexNativeContextApplyButton;

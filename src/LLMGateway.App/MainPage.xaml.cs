@@ -342,12 +342,14 @@ public MainPage()
         StartHomeRefreshTimerIfVisible();
     }
 
-    private void Page_Unloaded(object sender, RoutedEventArgs e)
+    private async void Page_Unloaded(object sender, RoutedEventArgs e)
     {
         _homeRefreshTimer.Stop();
         _gatewayInfoBarHideTimer.Stop();
         _quotaRefreshTimer.Stop();
         _quotaAutoSaveTimer.Stop();
+        _subagentAutoSaveTimer.Stop();
+        await WaitForCodexSubagentAutoSaveAsync();
         _codexQuotaProtectionSaveTimer.Stop();
         _oauthQuotaLoadVersion++;
         ((App)Application.Current).GatewayStatusChanged -= OnGatewayStatusChanged;

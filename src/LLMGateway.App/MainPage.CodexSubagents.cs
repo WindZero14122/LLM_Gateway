@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.UI.Xaml;
@@ -7,7 +8,12 @@ namespace LLMGateway.App;
 
 public sealed partial class MainPage
 {
+    private readonly DispatcherTimer _subagentAutoSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private bool _loadingSubagentSettings;
+    private bool _subagentAutoSavePending;
+    private bool _subagentAutoSaveFailed;
+    private bool _subagentAutoSaveRunning;
+    private int _subagentAutoSaveRevision;
     private CodexSubagentOptions? _subagentDraft;
     private CodexSubagentConfigurationCoordinator? _subagentConfiguration;
     private IReadOnlyList<CodexNativeModel> _nativeSubagentModels = [];
@@ -34,6 +40,10 @@ public sealed partial class MainPage
 
     private async Task InitializeCodexSubagentSettingsAsync()
     {
+        _subagentAutoSaveTimer.Stop();
+        _subagentAutoSavePending = false;
+        _subagentAutoSaveFailed = false;
+        _subagentAutoSaveRunning = false;
         _nativeSubagentCatalogLoaded = false;
         _loadingSubagentSettings = true;
         try
@@ -329,6 +339,9 @@ public sealed partial class MainPage
         CodexSubagentApplyButton.IsEnabled = editable && connection.ConfigStatus != CodexUserConfigStatus.Invalid &&
             subagent.ConfigStatus != CodexSubagentConfigStatus.Invalid &&
             (!connection.IsApplied || connection.SupportFilesPresent);
+        CodexSubagentApplyButton.Visibility = _subagentAutoSaveFailed
+            ? Microsoft.UI.Xaml.Visibility.Visible
+            : Microsoft.UI.Xaml.Visibility.Collapsed;
     }
 
     private void CodexSubagentModelComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -338,11 +351,20 @@ public sealed partial class MainPage
         try { UpdateSubagentReasoningEffortOptions(); }
         finally { _loadingSubagentSettings = false; }
         UpdateCodexSubagentAvailability();
+        ScheduleCodexSubagentAutoSave();
+    }
+
+    private void CodexSubagentReasoningEffortComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingSubagentSettings) return;
+        UpdateCodexSubagentAvailability();
+        ScheduleCodexSubagentAutoSave();
     }
 
     private void CodexSubagentModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loadingSubagentSettings || CodexSubagentModeComboBox.SelectedItem is not ComboBoxItem { Tag: string mode }) return;
+        var previousMode = _subagentMode;
         _subagentMode = mode;
         _loadingSubagentSettings = true;
         try
@@ -372,16 +394,89 @@ public sealed partial class MainPage
         }
         finally { _loadingSubagentSettings = false; }
         UpdateCodexSubagentAvailability();
+        if (!string.Equals(previousMode, mode, StringComparison.Ordinal))
+            ScheduleCodexSubagentAutoSave();
+    }
+
+    private void ScheduleCodexSubagentAutoSave()
+    {
+        if (_loadingSubagentSettings || !SubagentConfiguration.IsLoaded) return;
+        _subagentAutoSaveRevision++;
+        _subagentAutoSavePending = true;
+        _subagentAutoSaveFailed = false;
+        CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
+        CodexSubagentStatusText.Text = "正在保存子代理配置…";
+        _subagentAutoSaveTimer.Stop();
+        _subagentAutoSaveTimer.Start();
+    }
+
+    private async Task FlushCodexSubagentAutoSaveAsync()
+    {
+        if (!_subagentAutoSavePending) return;
+        await SaveCodexSubagentSelectionAsync(automatic: true);
+    }
+
+    private async Task WaitForCodexSubagentAutoSaveAsync()
+    {
+        try
+        {
+            await FlushCodexSubagentAutoSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            Debug.WriteLine($"Immediate subagent auto-save failed during unload: {exception}");
+        }
+        for (var attempt = 0; attempt < 300 && _subagentAutoSavePending; attempt++)
+            await Task.Delay(20);
+        if (_subagentAutoSavePending)
+            Debug.WriteLine("The pending subagent configuration did not finish saving before unload.");
+    }
+
+    private async void SubagentAutoSaveTimer_Tick(object? sender, object e)
+    {
+        _subagentAutoSaveTimer.Stop();
+        await SaveCodexSubagentSelectionAsync(automatic: true);
     }
 
     private async void CodexSubagentApplyButton_Click(object sender, RoutedEventArgs e)
+        => await SaveCodexSubagentSelectionAsync(automatic: false);
+
+    private async Task SaveCodexSubagentSelectionAsync(bool automatic)
     {
-        if (_codexIntegrationBusy || _savingCodexUnifiedContext || _loadingSubagentSettings) return;
+        if (_codexIntegrationBusy || _savingCodexUnifiedContext || (automatic && _subagentAutoSaveRunning))
+        {
+            if (!automatic) return;
+            _subagentAutoSaveRevision++;
+            _subagentAutoSavePending = true;
+            _subagentAutoSaveFailed = false;
+            CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
+            CodexSubagentStatusText.Text = "子代理配置将在当前操作完成后自动保存…";
+            _subagentAutoSaveTimer.Stop();
+            _subagentAutoSaveTimer.Start();
+            return;
+        }
+        if (_loadingSubagentSettings) return;
+        _subagentAutoSaveTimer.Stop();
+        var revision = _subagentAutoSaveRevision;
+        if (automatic) _subagentAutoSaveRunning = true;
         CodexSubagentOptions requested;
         try { requested = ReadCodexSubagentSelection(); }
         catch (Exception exception)
         {
-            await ShowMessageAsync("无法保存子代理配置", "请选择有效的子代理模型和思考强度。", exception);
+            if (automatic)
+            {
+                _subagentAutoSaveFailed = true;
+                CodexSubagentStatusText.Text = "子代理配置未能自动保存；请选择有效的模型和思考强度后重试。";
+                CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
+                CodexSubagentApplyButton.IsEnabled = true;
+                if (revision == _subagentAutoSaveRevision)
+                    _subagentAutoSavePending = false;
+            }
+            else
+            {
+                await ShowMessageAsync("无法保存子代理配置", "请选择有效的子代理模型和思考强度。", exception);
+            }
+            if (automatic) _subagentAutoSaveRunning = false;
             return;
         }
         SetCodexIntegrationBusy(true);
@@ -389,21 +484,62 @@ public sealed partial class MainPage
         {
             await SubagentConfiguration.SaveAsync(requested);
             _subagentDraft = null;
+            _subagentAutoSaveFailed = false;
             await RefreshCodexSubagentStatusAsync();
             CodexSubagentStatusText.Text = _codexIntegrationManager.GetStatus().IsApplied
-                ? "子代理配置已保存并写入，重启 Codex 生效。"
-                : "选择已保存，连接 Codex 时自动应用。";
+                ? "子代理配置已自动保存并写入，重启 Codex 生效。"
+                : "选择已自动保存，连接 Codex 时自动应用。";
         }
         catch (CodexSubagentPreferenceSaveException exception)
         {
             await RefreshCodexSubagentStatusAsync();
-            await ShowMessageAsync("Codex 配置已更新，偏好未保存", CodexSubagentStatusText.Text, exception);
+            if (automatic)
+            {
+                _subagentAutoSaveFailed = true;
+                CodexSubagentStatusText.Text = "Codex 配置已更新，网关偏好未能自动保存；请重试保存子代理配置。";
+                CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
+                CodexSubagentApplyButton.IsEnabled = true;
+            }
+            else
+            {
+                await ShowMessageAsync("Codex 配置已更新，偏好未保存", CodexSubagentStatusText.Text, exception);
+            }
         }
         catch (Exception exception)
         {
             await RefreshCodexSubagentStatusAsync();
-            await ShowMessageAsync("未能保存子代理配置", "本次保存未完成，请检查模型目录与配置后重试。", exception);
+            if (automatic)
+            {
+                _subagentAutoSaveFailed = true;
+                CodexSubagentStatusText.Text = "子代理配置未能自动保存；请检查模型目录与配置后重试。";
+                CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
+                CodexSubagentApplyButton.IsEnabled = true;
+            }
+            else
+            {
+                await ShowMessageAsync("未能保存子代理配置", "本次保存未完成，请检查模型目录与配置后重试。", exception);
+            }
         }
-        finally { SetCodexIntegrationBusy(false); }
+        finally
+        {
+            if (revision == _subagentAutoSaveRevision)
+            {
+                _subagentAutoSavePending = false;
+            }
+            else
+            {
+                _subagentAutoSaveTimer.Stop();
+                _subagentAutoSaveTimer.Start();
+            }
+            if (!_subagentAutoSaveFailed)
+                CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
+            if (automatic) _subagentAutoSaveRunning = false;
+            SetCodexIntegrationBusy(false);
+            if (_subagentAutoSavePending && !_subagentAutoSaveRunning)
+            {
+                _subagentAutoSaveTimer.Stop();
+                _subagentAutoSaveTimer.Start();
+            }
+        }
     }
 }

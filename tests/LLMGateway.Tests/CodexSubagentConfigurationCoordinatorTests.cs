@@ -40,6 +40,55 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void Resolve_preference_matches_implicit_direct_candidate_not_shared_exposed_row()
+    {
+        var snapshot = new StoredGatewaySnapshot(
+            [new StoredProvider("provider", "Provider", "https://example.test", "", true, 0)],
+            [new StoredProviderModel(
+                "shared-model", "provider", "upstream", "Shared",
+                GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                    new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+                true, 0,
+                ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts([ReasoningEffort.High]))],
+            [new StoredExposedModel("explicit", "explicit", "explicit", "direct", "shared-model", null, true, 0)],
+            [],
+            []);
+        var requested = Choice(null!, "Provider/Shared") with
+        {
+            TargetProviderModelId = "shared-model",
+            TargetPublicModelId = "Provider/Shared",
+        };
+
+        var resolved = CodexSubagentConfigurationCoordinator.ResolvePreference(requested, snapshot);
+
+        Assert.Null(resolved.TargetExposedModelId);
+        Assert.Equal("shared-model", resolved.TargetProviderModelId);
+        Assert.Equal("Provider/Shared", resolved.TargetPublicModelId);
+    }
+
+    [Fact]
+    public void Resolve_preference_matches_explicit_stable_id_before_shared_provider_id()
+    {
+        var snapshot = new StoredGatewaySnapshot(
+            [new StoredProvider("provider", "Provider", "https://example.test", "", true, 0)],
+            [new StoredProviderModel(
+                "shared-model", "provider", "upstream", "Shared",
+                GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                    new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+                true, 0,
+                ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts([ReasoningEffort.High]))],
+            [new StoredExposedModel("explicit", "explicit", "explicit", "direct", "shared-model", null, true, 0)],
+            [],
+            []);
+        var requested = Choice("explicit", "explicit") with { TargetProviderModelId = "shared-model" };
+
+        var resolved = CodexSubagentConfigurationCoordinator.ResolvePreference(requested, snapshot);
+
+        Assert.Equal("explicit", resolved.TargetExposedModelId);
+        Assert.Equal("shared-model", resolved.TargetProviderModelId);
+    }
+
+    [Fact]
     public async Task Connect_applies_main_integration_and_subagent_choice_in_same_config()
     {
         await InitializeAsync();
@@ -335,6 +384,15 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
 
     private async Task AddModelAsync(string id, string publicModelId, bool enabled = true)
     {
+        await _repository.UpsertProviderAsync(new StoredProvider(
+            "provider", "Provider", "https://example.test/v1", new WindowsDpapiSecretProtector().Protect("fixture-key"), enabled, 0));
+        await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "provider-model", "provider", "upstream-model", "Provider Model",
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+            enabled, 0,
+            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(
+                [ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High])));
         await _repository.UpsertExposedModelAsync(new StoredExposedModel(
             id, publicModelId, publicModelId, "direct", "provider-model", null, enabled, 0));
     }

@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.63.3（Codex 子代理自动保存与压缩阈值回归）
+
+- Codex 连接页移除“自动压缩触发阈值”，只管理原生 `model_context_window`；自动压缩继续追随 Codex 模型目录及原生 90% 规则。读取旧版 0.63.2 管理块时会删除其活动 compact 覆盖，同时保留恢复锚点；未连接配置中用户自写的 compact 值不被删除。
+- 子代理配置模式、模型与思考强度修改后自动保存，600 ms 合并连续变更；保存失败改为内联“重试保存子代理配置”，不再弹出阻塞错误框。快速切换使用进行中保护与后续排队，页面卸载前会等待待提交保存。
+- 修复共享上游模型导致子代理保存报“missing, disabled or ambiguous”：显式公开模型优先按 stable exposed ID 匹配，普通直连按 provider model ID 且只匹配隐式直连条目；旧版双 public ID 记录继续兼容迁移，已删除的 stable ID 不会错误绑定同名新模型。
+- 验证：定向回归 58/58；Release 全量 2073/2073；完整解决方案 Release 构建 0 错误，仅既有 WMC1506 与 NuGet 索引不可达提示；连接页 WinUI Smoke 61/61，8 张亮暗与 920/480 DIP 截图无采集告警并通过视觉检查；子代理 Smoke 38/38，覆盖自动保存、快速切换、删除已选模型和内联失败重试。仅使用临时 Codex profile、SQLite 与模拟上游，未修改真实配置、未调用真实上游、未安装安装器。
+- x64：`artifacts/LLMGateway-Setup-0.63.3-x64.exe`（82807283 字节，SHA-256 `3C92C139E4B6A37FA2979B4B02B37477EDCDC9F115CBD6F7E249266B5702429F`）；ARM64：`artifacts/LLMGateway-Setup-0.63.3-arm64.exe`（77902164 字节，SHA-256 `FBEB536932F35BB73B5284933F825EA998481CCB20EA1C51A9B88FA7F33C5D0C`）。两份 FileVersion 均为 `0.63.3.0`，通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁；哈希清单为 `artifacts/LLMGateway-Setup-0.63.3-SHA256SUMS.txt`。安装器仅构建，未安装或运行。
+
 ## 0.63.2（Codex 原生上下文、独立子代理与密文代理恢复）
 
 - Codex 连接页新增原生上下文容量与自动压缩阈值编辑，直接管理根配置 `model_context_window` / `model_auto_compact_token_limit`；支持离线编辑、重复/非法值拒绝与旧管理块值升级。连接后的管理块把这两项与 provider、catalog、model 一起纳入恢复元数据，“恢复原配置”现在会同时还原上下文容量。

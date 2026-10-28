@@ -6,8 +6,6 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation.Peers;
-using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 
 namespace LLMGateway.CodexSubagentSmoke;
@@ -126,6 +124,8 @@ public partial class App : Application
                 "未连接时下拉菜单不接受网关普通直连或竞争池模型");
 
             SelectMode(panel, "follow-model");
+            await host.FlushAutoSaveForTestAsync();
+            await UntilAsync(() => !host.IsBusyForTest, "仅模型追随自动保存完成");
             Check(!panel.CodexSubagentModelComboBox.IsEnabled && panel.CodexSubagentReasoningEffortComboBox.IsEnabled,
                 "仅模型追随模式锁定模型但允许自定义思考强度");
             Check(SelectedModel(panel).Contains("跟随主代理模型", StringComparison.Ordinal), "仅模型追随模式显示主代理模型");
@@ -155,6 +155,8 @@ public partial class App : Application
                 "所有配置追随模式同时省略model和effort");
 
             SelectMode(panel, "custom");
+            await host.FlushAutoSaveForTestAsync();
+            await UntilAsync(() => !host.IsBusyForTest, "自定义模式切换自动保存完成");
             await host.RejectGatewayModelSaveWhileDisconnectedForTestAsync();
 
             SelectModel(panel, "GPT-6 Luna");
@@ -166,6 +168,8 @@ public partial class App : Application
             await host.ConnectForTestAsync(CatalogJson);
             await host.RefreshSnapshotAndModelListForTestAsync();
             CheckSubagentChoicesInclude(panel);
+            Check(panel.CodexSubagentApplyButton.Visibility == Visibility.Collapsed,
+                "自动保存成功时隐藏手动保存按钮");
             saved = await ReadOptionsAsync(repository);
             Check(saved.Enabled && saved.ModelSource == CodexSubagentModelSource.Native &&
                 saved.TargetPublicModelId == "gpt-6-luna", "连接沿用第一方模型偏好并保存到SQLite");
@@ -192,17 +196,31 @@ public partial class App : Application
             SelectModel(panel, "Model A");
             SelectEffort(panel, "high");
             await InvokeSaveAndWaitAsync(panel, host, repository);
+            var rapidBefore = await ReadOptionsAsync(repository);
+            SelectModel(panel, "Model B");
+            SelectEffort(panel, "medium");
+            await InvokeSaveAndWaitAsync(panel, host, repository);
+            var rapidSaved = await ReadOptionsAsync(repository);
+            Check(rapidBefore.TargetExposedModelId != rapidSaved.TargetExposedModelId &&
+                rapidSaved.TargetExposedModelId == StableB && rapidSaved.ReasoningEffort == "medium",
+                "连续快速修改只自动保存最终模型与思考强度");
+
+            SelectModel(panel, "Model A");
+            SelectEffort(panel, "high");
+            await InvokeSaveAndWaitAsync(panel, host, repository);
             await repository.DeleteExposedModelAsync(StableA, timeout.Token);
             await host.RefreshSnapshotAndModelListForTestAsync();
             Check(SelectedModel(panel).StartsWith("不可用：", StringComparison.Ordinal), "目录删除已选模型时显示不可用而不回退");
+            Check((await ReadOptionsAsync(repository)).TargetExposedModelId == StableA,
+                "目录刷新未覆盖当前已保存的模型选择");
 
             SelectModel(panel, "Model B");
             SelectEffort(panel, "medium");
-            host.SetBusyForTest(true);
-            Check(!panel.CodexIntegrationApplyButton.IsEnabled && !panel.CodexIntegrationRestoreButton.IsEnabled &&
-                !panel.CodexSubagentApplyButton.IsEnabled && !panel.CodexSubagentModelComboBox.IsEnabled &&
-                !panel.CodexSubagentReasoningEffortComboBox.IsEnabled, "共同busy锁禁用连接、恢复、保存与选择器");
-            host.SetBusyForTest(false);
+            await InvokeSaveAndWaitAsync(panel, host, repository);
+            host.ShowAutoSaveFailureForTest();
+            Check(panel.CodexSubagentApplyButton.Visibility == Visibility.Visible && host.AutoSaveFailedForTest,
+                "自动保存失败显示内联重试按钮而非阻塞对话框");
+
 
             var before = await repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey, timeout.Token);
             host.SetSavingContextForTest(true);
@@ -282,11 +300,11 @@ public partial class App : Application
         var before = await repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey);
         var configPath = host.IntegrationStatusForTest().ConfigPath;
         var configBefore = File.Exists(configPath) ? File.ReadAllText(configPath) : null;
-        ((IInvokeProvider)new ButtonAutomationPeer(panel.CodexSubagentApplyButton).GetPattern(PatternInterface.Invoke)).Invoke();
+        await host.FlushAutoSaveForTestAsync();
         await UntilAsync(async () => !host.IsBusyForTest &&
             (!string.Equals(before, await repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey), StringComparison.Ordinal) ||
              !string.Equals(configBefore, File.Exists(configPath) ? File.ReadAllText(configPath) : null, StringComparison.Ordinal)),
-            "UIA Invoke进入真实保存handler并写入SQLite");
+            "选择变化自动写入SQLite与config.toml: " + host.AutoSaveStateForTest);
     }
 
     private async Task<CodexSubagentOptions> ReadOptionsAsync(SqliteGatewayConfigurationRepository repository)

@@ -14,7 +14,6 @@ public sealed partial class MainPage
         var subagent = _codexIntegrationManager.GetSubagentStatus();
         var nativeContextEditable = !blocked && status.ConfigStatus != CodexUserConfigStatus.Invalid;
         CodexNativeContextWindowBox.IsEnabled = nativeContextEditable;
-        CodexNativeCompactLimitBox.IsEnabled = nativeContextEditable;
         CodexNativeContextApplyButton.IsEnabled = nativeContextEditable;
         CodexNativeContextRemoveButton.IsEnabled = nativeContextEditable;
         RefreshCodexConnectionBadge();

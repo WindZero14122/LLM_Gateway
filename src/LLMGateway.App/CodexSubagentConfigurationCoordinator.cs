@@ -229,21 +229,46 @@ public sealed class CodexSubagentConfigurationCoordinator(
             };
         }
 
+        var candidates = CodexSubagentModelCatalog.Build(snapshot);
+        var matches = candidates.Where(candidate => CandidateMatchesPreference(candidate, options)).ToArray();
+        if (matches.Length != 1)
+            throw new InvalidOperationException("The selected subagent model is missing, disabled or ambiguous; select another model.");
+        var model = matches[0];
+        return options with
+        {
+            TargetExposedModelId = model.ExposedModelId,
+            TargetProviderModelId = model.ProviderModelId,
+            TargetPublicModelId = model.PublicModelId,
+        };
+    }
+
+    private static bool CandidateMatchesPreference(
+        CodexSubagentModelCandidate candidate,
+        CodexSubagentOptions options)
+    {
         // Older releases wrote the public ID into both fields. Only those records
         // may fall back to a public name; a deleted persistent ID must stay missing.
         var legacy = string.IsNullOrWhiteSpace(options.TargetExposedModelId) ||
             string.Equals(options.TargetExposedModelId, options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase);
-        var matches = snapshot.ExposedModels.Where(model => model.Enabled &&
-            (legacy
-                ? string.Equals(model.PublicModelId, options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase) ||
-                  string.Equals(CodexModelIdAlias.ToCatalogSlug(model.PublicModelId, model.Id), options.TargetPublicModelId, StringComparison.Ordinal) ||
-                  string.Equals(CodexModelIdAlias.ToSlug(model.PublicModelId), options.TargetPublicModelId, StringComparison.Ordinal)
-                : string.Equals(model.Id, options.TargetExposedModelId, StringComparison.OrdinalIgnoreCase)))
-            .ToArray();
-        if (matches.Length != 1)
-            throw new InvalidOperationException("The selected subagent model is missing, disabled or ambiguous; select another model.");
-        var model = matches[0];
-        return options with { TargetExposedModelId = model.Id, TargetPublicModelId = model.PublicModelId };
+        if (legacy)
+        {
+            return string.Equals(candidate.PublicModelId, options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(candidate.CatalogSlug, options.TargetPublicModelId, StringComparison.Ordinal) ||
+                string.Equals(CodexModelIdAlias.ToSlug(candidate.PublicModelId), options.TargetPublicModelId, StringComparison.Ordinal);
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.TargetExposedModelId))
+        {
+            return string.Equals(candidate.ExposedModelId, options.TargetExposedModelId, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.TargetProviderModelId))
+        {
+            return candidate.ExposedModelId is null &&
+                string.Equals(candidate.ProviderModelId, options.TargetProviderModelId, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return string.Equals(candidate.PublicModelId, options.TargetPublicModelId, StringComparison.Ordinal);
     }
 
     private static CodexSubagentSelection ToSelection(CodexSubagentOptions options)
@@ -275,14 +300,21 @@ public sealed class CodexSubagentConfigurationCoordinator(
     {
         if (selection.Kind is not (CodexSubagentSelectionKind.Model or CodexSubagentSelectionKind.NativeModel) ||
             selection.ReasoningEffort is null) return;
+        using var catalog = JsonDocument.Parse(catalogJson);
+        if (!catalog.RootElement.TryGetProperty("models", out var rows) || rows.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("The selected subagent model is absent from the Codex catalog.");
         var slug = selection.Kind == CodexSubagentSelectionKind.NativeModel
             ? selection.ModelSlug
-            : CodexModelIdAlias.ResolveCatalogSlug(selection.ModelSlug!, catalogJson);
-        if (slug is null)
+            : ResolveCatalogSelectionSlug(selection.ModelSlug!, catalogJson);
+        var matches = rows.EnumerateArray()
+            .Where(item => item.ValueKind == JsonValueKind.Object &&
+                item.TryGetProperty("slug", out var slugNode) &&
+                slugNode.ValueKind == JsonValueKind.String &&
+                string.Equals(slugNode.GetString(), slug, StringComparison.Ordinal))
+            .Take(2).ToArray();
+        if (matches.Length != 1)
             throw new InvalidOperationException("The selected subagent model is absent from the Codex catalog.");
-        using var catalog = JsonDocument.Parse(catalogJson);
-        var model = catalog.RootElement.GetProperty("models").EnumerateArray()
-            .Single(item => string.Equals(item.GetProperty("slug").GetString(), slug, StringComparison.Ordinal));
+        var model = matches[0];
         if (model.TryGetProperty("supported_reasoning_levels", out var levels) &&
             (levels.ValueKind != JsonValueKind.Array || !levels.EnumerateArray().Any(level =>
                 level.ValueKind == JsonValueKind.Object && level.TryGetProperty("effort", out var effort) &&
@@ -290,6 +322,25 @@ public sealed class CodexSubagentConfigurationCoordinator(
             throw new InvalidOperationException("The selected subagent reasoning effort is no longer supported; select another effort.");
     }
 
+    private static string? ResolveCatalogSelectionSlug(string selectedModel, string catalogJson)
+    {
+        var slug = CodexModelIdAlias.ResolveCatalogSlug(selectedModel, catalogJson);
+        if (slug is not null) return slug;
+        if (!CodexModelIdAlias.IsStableSlug(selectedModel) ||
+            !CodexModelIdAlias.TryExtractStableId(selectedModel, out var stableId))
+            return null;
+        var expectedSlug = CodexModelIdAlias.ToStableSlug(stableId);
+        using var document = JsonDocument.Parse(catalogJson);
+        if (!document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+            return null;
+        var matches = models.EnumerateArray()
+            .Where(model => model.ValueKind == JsonValueKind.Object &&
+                model.TryGetProperty("slug", out var slugNode) && slugNode.ValueKind == JsonValueKind.String &&
+                string.Equals(slugNode.GetString(), expectedSlug, StringComparison.Ordinal))
+            .Select(model => model.GetProperty("slug").GetString())
+            .Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
     private static CodexSubagentOptions ReconcileManagedDiskState(
         CodexSubagentOptions options,
         CodexSubagentConfigInspection managed,

@@ -113,7 +113,7 @@ public partial class App : Application
                 panel.CodexPortableContextSwitch, panel.CodexSessionTitlePrefixSwitch,
                 panel.CodexUnifiedContextSwitch, panel.CodexUnifiedContextComboBox,
                 panel.CodexSubagentModelComboBox,
-                panel.CodexSubagentReasoningEffortComboBox, panel.CodexSubagentApplyButton,
+                panel.CodexSubagentReasoningEffortComboBox,
                 panel.CodexQuotaProtectionSwitch,
                 panel.CodexQuotaProtectionFiveHourThresholdBox, panel.CodexQuotaProtectionWeeklyThresholdBox
             };

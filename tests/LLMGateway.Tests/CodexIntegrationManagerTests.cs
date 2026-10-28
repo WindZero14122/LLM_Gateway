@@ -54,10 +54,19 @@ public sealed class CodexIntegrationManagerTests : IDisposable
         var manager = new CodexIntegrationManager(() => _profile);
         manager.Apply("dpapi:v1:AQ==", Catalog, 8317);
 
-        var changed = manager.ApplyNativeContext(400_000, 360_000);
-        Assert.Equal(new CodexUserConfigNativeContext(400_000, 360_000, true), changed);
+        var managedWithCompact = CodexUserConfigEditor.ApplyNativeContext(File.ReadAllText(path), 372_000, 330_000);
+        File.WriteAllText(path, managedWithCompact);
+
+        var changed = manager.ApplyNativeContext(400_000);
+        Assert.Equal(new CodexUserConfigNativeContext(400_000, null, true), changed);
         Assert.Equal(400_000, manager.GetNativeContextStatus().ModelContextWindow);
-        Assert.Equal(360_000, manager.GetNativeContextStatus().AutoCompactTokenLimit);
+        Assert.Null(manager.GetNativeContextStatus().AutoCompactTokenLimit);
+        Assert.DoesNotContain("model_auto_compact_token_limit =", File.ReadAllText(path), StringComparison.Ordinal);
+        Assert.Contains("# llm-gateway-prior-root-slot: model_auto_compact_token_limit", File.ReadAllText(path), StringComparison.Ordinal);
+
+        var removed = manager.ApplyNativeContext(null);
+        Assert.Equal(new CodexUserConfigNativeContext(372_000, null, true), removed);
+        Assert.Contains("model_context_window = 372000", File.ReadAllText(path), StringComparison.Ordinal);
 
         manager.Restore();
         Assert.Equal(original, File.ReadAllText(path));

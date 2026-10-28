@@ -347,14 +347,147 @@ public static class CodexUserConfigEditor
         return native;
     }
 
+    /// <summary>
+    /// Removes a legacy Gateway-managed auto-compaction override while
+    /// preserving the original line in the restore metadata for full Restore.
+    /// </summary>
+    public static string ApplyContextWindowOnly(string configText, int modelContextWindow)
+    {
+        if (modelContextWindow <= 0) throw new ArgumentOutOfRangeException(nameof(modelContextWindow));
+        if (Inspect(configText) == CodexUserConfigStatus.Invalid)
+            throw new InvalidOperationException("Codex root settings are invalid; native context values were not changed.");
+        if (CodexSubagentConfigEditor.Inspect(configText).Status == CodexSubagentConfigStatus.Invalid)
+            throw new InvalidOperationException("Codex subagent settings are invalid; native context values were not changed.");
+        var lines = Split(configText, out var newline, out var finalNewline);
+        var rootBlock = FindBlocks(lines).Root;
+        if (rootBlock is null)
+        {
+            var rootEnd = FirstTableIndex(lines);
+            var existing = GetRootSettings(lines, rootEnd)
+                .SingleOrDefault(static item => item.Key == "model_context_window");
+            if (existing.Line is not null)
+                lines[existing.Index] = "model_context_window = " + modelContextWindow.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            else
+                lines.Insert(rootEnd, "model_context_window = " + modelContextWindow.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return Join(lines, newline, finalNewline);
+        }
+
+        var priorBase64 = ValidateRootBlock(lines, rootBlock);
+        var prior = DecodePreviousRoot(priorBase64);
+        var current = FindRootSettingsNamed(lines, rootBlock.Start + 3, rootBlock.End, NativeContextKeys);
+        if (current.ContainsKey("model_context_window") && !prior.ContainsKey("model_context_window"))
+            throw new InvalidOperationException("The managed context window cannot be changed without a preserved original value.");
+
+        var settings = lines.Skip(rootBlock.Start + 3).Take(rootBlock.End - rootBlock.Start - 3).ToArray();
+        var rebuilt = new List<string>();
+        var contextWritten = false;
+        foreach (var setting in settings)
+        {
+            var match = RootSetting.Match(setting);
+            var key = match.Success ? NormalizeRootKey(match.Groups["key"].Value) : null;
+            if (key == "model_context_window")
+            {
+                rebuilt.Add("model_context_window = " + modelContextWindow.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                contextWritten = true;
+            }
+            else if (key != "model_auto_compact_token_limit")
+            {
+                rebuilt.Add(setting);
+            }
+        }
+        if (!contextWritten && prior.ContainsKey("model_context_window"))
+            rebuilt.Add("model_context_window = " + modelContextWindow.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        var newBlock = new List<string>
+        {
+            RootBegin,
+            PreviousPrefix + priorBase64,
+            RootHashPrefix + HashManagedRootSettings(rebuilt),
+        };
+        newBlock.AddRange(rebuilt);
+        newBlock.Add(RootEnd);
+        lines.RemoveRange(rootBlock.Start, rootBlock.Length);
+        lines.InsertRange(rootBlock.Start, newBlock);
+        return Join(lines, newline, finalNewline);
+    }
+
+    /// <summary>Removes only the Gateway-managed legacy auto-compaction override.</summary>
+    public static string RemoveCompactOverride(string configText)
+    {
+        var lines = Split(configText, out var newline, out var finalNewline);
+        var rootBlock = FindBlocks(lines).Root;
+        if (rootBlock is null) return configText;
+        var priorBase64 = ValidateRootBlock(lines, rootBlock);
+        var settings = lines.Skip(rootBlock.Start + 3).Take(rootBlock.End - rootBlock.Start - 3).ToArray();
+        var rebuilt = settings.Where(setting =>
+        {
+            var match = RootSetting.Match(setting);
+            return !match.Success || NormalizeRootKey(match.Groups["key"].Value) != "model_auto_compact_token_limit";
+        }).ToArray();
+        if (rebuilt.Length == settings.Length) return configText;
+        var block = new List<string> { RootBegin, PreviousPrefix + priorBase64, RootHashPrefix + HashManagedRootSettings(rebuilt) };
+        block.AddRange(rebuilt);
+        block.Add(RootEnd);
+        lines.RemoveRange(rootBlock.Start, rootBlock.Length);
+        lines.InsertRange(rootBlock.Start, block);
+        return Join(lines, newline, finalNewline);
+    }
+
+    /// <summary>Removes or restores only the native context window override.</summary>
+    public static string RemoveContextWindowOverride(string configText)
+    {
+        var lines = Split(configText, out var newline, out var finalNewline);
+        var rootBlock = FindBlocks(lines).Root;
+        if (rootBlock is null)
+        {
+            var existing = GetRootSettings(lines, FirstTableIndex(lines));
+            var context = existing.Where(static item => item.Key == "model_context_window").ToArray();
+            if (context.Length > 1)
+                throw new InvalidOperationException("Duplicate Codex root settings prevent safe context editing.");
+            if (context.Length == 0) return configText;
+            lines[context[0].Index] = null!;
+            lines.RemoveAll(static line => line is null);
+            return Join(lines, newline, finalNewline);
+        }
+
+        var priorBase64 = ValidateRootBlock(lines, rootBlock);
+        var prior = DecodePreviousRoot(priorBase64);
+        var settings = lines.Skip(rootBlock.Start + 3).Take(rootBlock.End - rootBlock.Start - 3).ToArray();
+        var rebuilt = new List<string>();
+        var contextHandled = false;
+        foreach (var setting in settings)
+        {
+            var match = RootSetting.Match(setting);
+            var key = match.Success ? NormalizeRootKey(match.Groups["key"].Value) : null;
+            if (key != "model_context_window")
+            {
+                rebuilt.Add(setting);
+                continue;
+            }
+            contextHandled = true;
+            if (prior.TryGetValue("model_context_window", out var preserved) && preserved is not null)
+                rebuilt.Add(preserved);
+        }
+        if (!contextHandled && prior.TryGetValue("model_context_window", out var preservedWindow) && preservedWindow is not null)
+            rebuilt.Add(preservedWindow);
+
+        var block = new List<string> { RootBegin, PreviousPrefix + priorBase64, RootHashPrefix + HashManagedRootSettings(rebuilt) };
+        block.AddRange(rebuilt);
+        block.Add(RootEnd);
+        lines.RemoveRange(rootBlock.Start, rootBlock.Length);
+        lines.InsertRange(rootBlock.Start, block);
+        return Join(lines, newline, finalNewline);
+    }
+
     private static void ValidateNativeContext(CodexUserConfigNativeContext context)
     {
-        if (context.ModelContextWindow is { } window && context.AutoCompactTokenLimit > window)
-            throw new InvalidOperationException("The Codex auto-compaction limit cannot exceed the model context window.");
+        // Codex may normalize or replace the configured compact limit at
+        // runtime. Reading the user's root file must not reject it solely
+        // because the two independent user values do not share this relation.
     }
 
     /// <summary>
-    /// Replaces only the two native root context assignments. Managed
+    /// Replaces the requested native root context assignments. Managed
     /// integrations retain their existing recovery metadata; disconnected
     /// profiles preserve every other line and original key spelling.
     /// </summary>
@@ -379,18 +512,13 @@ public static class CodexUserConfigEditor
             if (current.ContainsKey("model_context_window") && modelContextWindow is null &&
                 !prior.ContainsKey("model_context_window"))
                 throw new InvalidOperationException("The managed context window cannot be removed without a preserved original value.");
-            if (current.ContainsKey("model_auto_compact_token_limit") && autoCompactTokenLimit is null &&
-                !prior.ContainsKey("model_auto_compact_token_limit"))
-                throw new InvalidOperationException("The managed auto-compaction limit cannot be removed without a preserved original value.");
-
             var settings = lines.Skip(rootBlock.Start + 3).Take(rootBlock.End - rootBlock.Start - 3).ToArray();
             var replacements = new Dictionary<string, string?>(StringComparer.Ordinal);
             replacements["model_context_window"] = modelContextWindow is { } contextWindow
                 ? "model_context_window = " + contextWindow.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : prior.GetValueOrDefault("model_context_window");
-            replacements["model_auto_compact_token_limit"] = autoCompactTokenLimit is { } compactLimit
-                ? "model_auto_compact_token_limit = " + compactLimit.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : prior.GetValueOrDefault("model_auto_compact_token_limit");
+            if (autoCompactTokenLimit is { } compactLimit)
+                replacements["model_auto_compact_token_limit"] = "model_auto_compact_token_limit = " + compactLimit.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
             var rebuilt = new List<string>();
             foreach (var setting in settings)
@@ -407,7 +535,7 @@ public static class CodexUserConfigEditor
                     rebuilt.Add(setting);
                 }
             }
-            foreach (var key in NativeContextKeys)
+            foreach (var key in replacements.Keys)
             {
                 if (replacements.TryGetValue(key, out var replacement) && replacement is not null)
                     rebuilt.Add(replacement);
@@ -468,7 +596,7 @@ public static class CodexUserConfigEditor
         };
         if (selectedModelLine is not null)
             settings.Add(selectedModelLine);
-        foreach (var key in NativeContextKeys)
+        foreach (var key in new[] { "model_context_window" })
         {
             if (nativeContext?.TryGetValue(key, out var line) == true && line is not null)
                 settings.Add(line);

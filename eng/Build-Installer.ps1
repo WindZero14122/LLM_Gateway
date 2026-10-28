@@ -74,8 +74,9 @@ $languageEntries = [regex]::Matches($installerDefinition, '(?m)^Name:\s*"[^"]+";
 if ($languageEntries.Count -ne 1 -or $languageEntries[0].Value -notmatch '^Name:\s*"chinesesimplified";\s*MessagesFile:\s*"ChineseSimplified\.isl"\s*$') {
     throw 'Installer must use exactly the repository Simplified Chinese language definition.'
 }
-$languageDefinition = Get-Content -LiteralPath $installerLanguageFile -Raw
-if ($languageDefinition -notmatch '(?m)^LanguageName=简体中文\s*$' -or
+$languageDefinition = [System.IO.File]::ReadAllText($installerLanguageFile)
+$simplifiedChineseName = [char]0x7B80 + [char]0x4F53 + [char]0x4E2D + [char]0x6587
+if ($languageDefinition -notmatch ('(?m)^LanguageName=' + $simplifiedChineseName + '\s*$') -or
     $languageDefinition -notmatch '(?m)^LanguageID=\$0804\s*$' -or
     $languageDefinition -notmatch '(?m)^LanguageCodePage=936\s*$') {
     throw 'Installer language file is not the expected Simplified Chinese definition.'

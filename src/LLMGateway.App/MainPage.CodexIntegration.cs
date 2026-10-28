@@ -1,4 +1,4 @@
-﻿using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Infrastructure.Persistence;
 using System.Security.Cryptography;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
@@ -371,7 +371,7 @@ public sealed partial class MainPage
                 Title = "恢复 Codex 原配置？",
                 Content = new TextBlock
                 {
-                    Text = "将还原接管前的提供方、模型目录、模型上下文容量、自动压缩阈值及子代理模型和思考强度。网关中的子代理选择会保留，供下次连接使用。其他配置、辅助文件和备份会保留。",
+                    Text = "将还原接管前的提供方、模型目录、模型上下文容量及子代理模型和思考强度。自动压缩阈值继续由 Codex 按模型默认规则管理。网关中的子代理选择会保留，供下次连接使用。其他配置、辅助文件和备份会保留。",
                     TextWrapping = TextWrapping.Wrap
                 },
                 PrimaryButtonText = "恢复配置",

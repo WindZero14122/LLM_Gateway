@@ -375,17 +375,45 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
-    public void Native_context_rejects_duplicates_invalid_numbers_and_compaction_above_window()
+    public void Native_context_rejects_duplicates_and_invalid_numbers_but_does_not_own_compact_ratio()
     {
         Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ReadNativeContext(
             "model_context_window = 1\nmodel_context_window = 2\n"));
         Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ReadNativeContext(
             "model_context_window = not-a-number\n"));
         Assert.Throws<ArgumentException>(() => CodexUserConfigEditor.ApplyNativeContext("", 100_000, 120_000));
-        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ReadNativeContext(
-            "model_context_window = 100000\nmodel_auto_compact_token_limit = 110000\n"));
+        Assert.Equal(110_000, CodexUserConfigEditor.ReadNativeContext(
+            "model_context_window = 100000\nmodel_auto_compact_token_limit = 110000\n").AutoCompactTokenLimit);
         Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ApplyNativeContext(
             "model_context_window = 100000\nmodel_context_window = 100000\n", 200_000, 180_000));
+    }
+
+    [Fact]
+    public void Legacy_managed_compact_override_is_removed_but_restore_anchor_is_preserved()
+    {
+        const string original = "model = \"gpt-6-luna\"\nmodel_context_window = 372000\nmodel_auto_compact_token_limit = 330000\n[features]\nx = true\n";
+        var managed = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        managed = CodexUserConfigEditor.ApplyNativeContext(managed, 372_000, 330_000);
+
+        var normalized = CodexUserConfigEditor.ApplyContextWindowOnly(managed, 400_000);
+
+        Assert.DoesNotContain("model_auto_compact_token_limit =", normalized, StringComparison.Ordinal);
+        Assert.Contains("model_context_window = 400000", normalized);
+        Assert.Equal(new CodexUserConfigNativeContext(400_000, null, true), CodexUserConfigEditor.ReadNativeContext(normalized));
+        Assert.Equal(original, CodexUserConfigEditor.Restore(normalized));
+    }
+
+    [Fact]
+    public void Removing_managed_context_window_restores_only_its_preserved_value()
+    {
+        const string original = "model = \"gpt-6-luna\"\nmodel_context_window = 372000\n[features]\nx = true\n";
+        var managed = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        var changed = CodexUserConfigEditor.ApplyContextWindowOnly(managed, 400_000);
+
+        var removed = CodexUserConfigEditor.RemoveContextWindowOverride(changed);
+
+        Assert.Contains("model_context_window = 372000", removed);
+        Assert.Equal(original, CodexUserConfigEditor.Restore(removed));
     }
 
     [Fact]

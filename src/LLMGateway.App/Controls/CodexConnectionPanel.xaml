@@ -51,10 +51,9 @@
             <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                 <StackPanel Spacing="12">
                     <TextBlock Text="Codex 原生上下文覆盖" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                    <TextBlock Text="直接写入 config.toml 的 model_context_window 与 model_auto_compact_token_limit。恢复原配置时会连同模型配置一起还原。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
-                    <Grid x:Name="CodexNativeContextFields" x:FieldModifier="public" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="16" RowSpacing="12">
+                    <TextBlock Text="直接写入 config.toml 的 model_context_window。自动压缩阈值由 Codex 按模型上下文的管理规则触发；恢复原配置时会连同模型配置一起还原。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <Grid x:Name="CodexNativeContextFields" x:FieldModifier="public" ColumnDefinitions="*" RowDefinitions="Auto" ColumnSpacing="16" RowSpacing="12">
                         <NumberBox x:Name="CodexNativeContextWindowBox" x:FieldModifier="public" Header="模型上下文容量（tokens）" Minimum="1" Maximum="10000000" SmallChange="1000" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.Name="Codex 模型上下文容量" AutomationProperties.AutomationId="CodexNativeContextWindowBox" />
-                        <NumberBox x:Name="CodexNativeCompactLimitBox" x:FieldModifier="public" Grid.Column="1" Header="自动压缩触发阈值（tokens）" Minimum="1" Maximum="10000000" SmallChange="1000" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.Name="Codex 自动压缩触发阈值" AutomationProperties.AutomationId="CodexNativeCompactLimitBox" />
                     </Grid>
                     <StackPanel x:Name="CodexNativeContextActions" x:FieldModifier="public" Orientation="Horizontal" Spacing="8">
                         <Button x:Name="CodexNativeContextApplyButton" x:FieldModifier="public" Content="保存原生上下文" AutomationProperties.AutomationId="CodexNativeContextApplyButton" />
@@ -88,7 +87,7 @@
                 <TextBlock Text="加速设置：跟随主会话（Codex 子代理不提供独立加速配置）" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
                 <TextBlock x:Name="CodexSubagentStatusText" x:FieldModifier="public" Text="未接管" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
                 <StackPanel x:Name="SubagentActions" Orientation="Horizontal" Spacing="8">
-                    <Button x:Name="CodexSubagentApplyButton" x:FieldModifier="public" Content="保存子代理配置" AutomationProperties.AutomationId="CodexSubagentApplyButton" />
+                    <Button x:Name="CodexSubagentApplyButton" x:FieldModifier="public" Content="重试保存子代理配置" Visibility="Collapsed" AutomationProperties.AutomationId="CodexSubagentApplyButton" />
                 </StackPanel>
                 <TextBlock Text="仅管理子代理默认值。项目或自定义代理显式指定的模型优先。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
             </StackPanel>
@@ -106,7 +105,7 @@
             <Expander Header="接入与凭据安全说明" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexIntegrationHelpExpander">
                 <StackPanel Spacing="8" Margin="0,8,0,0">
                     <TextBlock Text="Local API Key 使用当前 Windows 用户的 DPAPI 加密保存，由辅助脚本按需解密，不写入 Codex 配置或环境变量。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Text="恢复原配置会移除网关管理区并还原原来的提供方、模型上下文、自动压缩阈值和子代理设置；辅助文件和备份会保留。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="恢复原配置会移除网关管理区并还原原来的提供方、模型上下文和子代理设置；辅助文件和备份会保留。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Text="保存模型后自动同步上下文、思考档位与图片声明。更换 Local API Key 后，请手动同步目录；目录更新后需重启 Codex。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
             </Expander>
