@@ -538,7 +538,10 @@ public static class ResponsesEndpoint
             }
             else
             {
-                await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture, upstreamModelId).ConfigureAwait(false);
+                await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture, upstreamModelId,
+                    allowCompactionServerErrorRetry: isCompactionTurn &&
+                        upstreamProtocol == UpstreamProtocol.Responses &&
+                        CommandCodeProviderIdentity.IsCommandCode(provider)).ConfigureAwait(false);
             }
 
             if (titleResponseBuffer is not null && titleOriginalResponseBody is not null)
@@ -555,16 +558,23 @@ public static class ResponsesEndpoint
                 var compactionError = "The upstream model returned no compaction summary.";
                 var upstreamPayload = usageCapture.ResponsePayload ?? Encoding.UTF8.GetString(compactionBuffer.ToArray());
                 var upstreamStreaming = usageCapture.ResponseStreaming ?? false;
-                if (context.Response.StatusCode is >= 200 and < 300 &&
+                var upstreamStatusCode = context.Response.StatusCode;
+                var failedUpstreamBody = upstreamStatusCode is < 200 or >= 300
+                    ? compactionBuffer.ToArray()
+                    : null;
+                if (upstreamStatusCode is >= 200 and < 300 &&
                     CodexCompaction.IsSuccessfulSummarizerResponse(upstreamPayload, upstreamStreaming))
                 {
-                    _ = CodexCompactionRelay.TryBuild(
+                    if (!CodexCompactionRelay.TryBuild(
                         upstreamPayload,
                         upstreamStreaming,
                         downstreamStreaming: requestWasStreaming,
                         publicModelId: modelId,
                         out compactPayload,
-                        out compactionError);
+                        out compactionError))
+                    {
+                        compactPayload = null;
+                    }
                 }
 
                 try
@@ -581,6 +591,19 @@ public static class ResponsesEndpoint
                 originalResponseBody = null;
                 if (compactPayload is null)
                 {
+                    if (upstreamStatusCode is < 200 or >= 300)
+                    {
+                        // ForwardAsync captured failed upstream bodies in the compaction
+                        // buffer. Preserve the actual upstream status and error payload;
+                        // turning it into a generic summary error hides useful context.
+                        if (failedUpstreamBody is { Length: > 0 })
+                        {
+                            await context.Response.Body.WriteAsync(failedUpstreamBody, context.RequestAborted).ConfigureAwait(false);
+                        }
+
+                        return;
+                    }
+
                     await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
                         compactionError, "compaction_summary_unavailable").ConfigureAwait(false);
                     return;
@@ -972,7 +995,8 @@ public static class ResponsesEndpoint
         HttpClient httpClient,
         CancellationToken cancellationToken,
         UsageCapture usageCapture,
-        string? upstreamModelId = null)
+        string? upstreamModelId = null,
+        bool allowCompactionServerErrorRetry = false)
     {
         if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
         {
@@ -994,7 +1018,8 @@ public static class ResponsesEndpoint
             upstreamModelId,
             UpstreamProtocol.Responses,
             AllowRetry: true,
-            attemptCollector);
+            attemptCollector,
+            AllowCompactionServerErrorRetry: allowCompactionServerErrorRetry);
 
         var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, upstreamJson);

@@ -113,23 +113,99 @@ public sealed class CommandCodeResponsesEndpointTests
         Assert.StartsWith("lgw1:", compactionItem.GetProperty("encrypted_content").GetString(), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Command_code_compaction_upstream_error_does_not_become_a_successful_compaction()
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, false)]
+    [InlineData(HttpStatusCode.BadRequest, true)]
+    [InlineData(HttpStatusCode.InternalServerError, false)]
+    [InlineData(HttpStatusCode.InternalServerError, true)]
+    public async Task Command_code_compaction_preserves_upstream_error_without_fabricating_a_summary(
+        HttpStatusCode upstreamStatus, bool streaming)
     {
         await using var fixture = await TestFixture.CreateAsync();
         using var handler = new CapturingHandler(
             ["""{"error":{"type":"invalid_request_error","message":"rejected"}}"""],
-            [HttpStatusCode.BadRequest]);
+            [upstreamStatus]);
         using var httpClientFactory = new FakeHttpClientFactory(handler);
 
-        var result = await fixture.SendAsync(httpClientFactory, new InMemoryUsageLedger(), """
-            {"model":"commandcode-public","input":[{"type":"compaction_trigger"}],"stream":true}
-            """);
+        var request = """
+            {"model":"commandcode-public","input":[{"type":"compaction_trigger"}],"stream":__STREAM__}
+            """.Replace("__STREAM__", streaming.ToString().ToLowerInvariant(), StringComparison.Ordinal);
+        var ledger = new InMemoryUsageLedger();
+        var result = await fixture.SendAsync(httpClientFactory, ledger, request);
 
-        Assert.Equal(StatusCodes.Status502BadGateway, result.StatusCode);
-        Assert.Contains("compaction_summary_unavailable", result.Body, StringComparison.Ordinal);
+        Assert.Equal((int)upstreamStatus, result.StatusCode);
+        Assert.Contains("rejected", result.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("compaction_summary_unavailable", result.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("response.completed", result.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("\"type\":\"compaction\"", result.Body, StringComparison.Ordinal);
+        Assert.Single(handler.RequestBodies);
+        var usage = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal((int)upstreamStatus, usage.FinalStatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Command_code_deepseek_compaction_retries_one_server_error_then_succeeds(bool streaming)
+    {
+        await using var fixture = await TestFixture.CreateAsync("deepseek/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler(
+            [
+                "{\"error\":{\"message\":\"temporary failure\"}}",
+                """{"id":"resp-summary","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Recovered summary."}]}]}"""
+            ],
+            [HttpStatusCode.InternalServerError, HttpStatusCode.OK]);
+        using var factory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var request = """
+            {"model":"commandcode-public","input":[{"type":"compaction_trigger"}],"stream":__STREAM__}
+            """.Replace("__STREAM__", streaming.ToString().ToLowerInvariant(), StringComparison.Ordinal);
+
+        var result = await fixture.SendAsync(factory, ledger, request);
+
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        Assert.Equal(2, handler.RequestBodies.Count);
+        Assert.Equal(handler.RequestBodies[0], handler.RequestBodies[1]);
+        Assert.Contains("compaction", result.Body, StringComparison.Ordinal);
+        var usage = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status200OK, usage.FinalStatusCode);
+        Assert.Collection(usage.Attempts,
+            attempt => { Assert.Equal(500, attempt.StatusCode); Assert.Equal("compaction_server_error_transient", attempt.FailureReason); Assert.False(attempt.IsWinner); },
+            attempt => { Assert.Equal(200, attempt.StatusCode); Assert.Null(attempt.FailureReason); Assert.True(attempt.IsWinner); });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Command_code_deepseek_compaction_stops_after_one_server_error_retry(bool streaming)
+    {
+        await using var fixture = await TestFixture.CreateAsync("deepseek/deepseek-v4.1-flash");
+        using var handler = new CapturingHandler(
+            [
+                "{\"error\":{\"message\":\"first failure\"}}",
+                "{\"error\":{\"message\":\"last failure\"}}",
+                "{\"id\":\"resp-unexpected\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"must not be sent\"}]}]}"
+            ],
+            [HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, HttpStatusCode.OK]);
+        using var factory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var request = """
+            {"model":"commandcode-public","input":[{"type":"compaction_trigger"}],"stream":__STREAM__}
+            """.Replace("__STREAM__", streaming.ToString().ToLowerInvariant(), StringComparison.Ordinal);
+
+        var result = await fixture.SendAsync(factory, ledger, request);
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
+        Assert.Equal(2, handler.RequestBodies.Count);
+        Assert.Contains("last failure", result.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("compaction_summary_unavailable", result.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("must not be sent", result.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("response.completed", result.Body, StringComparison.Ordinal);
+        var usage = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, usage.FinalStatusCode);
+        Assert.Collection(usage.Attempts,
+            attempt => { Assert.Equal(502, attempt.StatusCode); Assert.Equal("compaction_server_error_transient", attempt.FailureReason); Assert.False(attempt.IsWinner); },
+            attempt => { Assert.Equal(503, attempt.StatusCode); Assert.Null(attempt.FailureReason); Assert.False(attempt.IsWinner); });
     }
 
     [Fact]

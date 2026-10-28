@@ -2,7 +2,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.63.3**。Codex 连接页可编辑原生 `model_context_window`，自动压缩阈值继续由 Codex 按模型目录规则管理；旧版网关写入的 compact 覆盖会在读取时清理并保留恢复锚点。子代理支持离线第一方模型及三种继承模式，模式和模型选择自动保存；连接后可选第一方、普通直连上游和竞争池模型，共享上游的显式公开模型不会误判为歧义。含原生密文 `agent_message` 的子代理任务只在 account/subject 精确且唯一的 Codex OAuth 竞争池成员上续跑，失败时不误发第三方。Codex 本身没有独立子代理“加速”配置，因此该部分跟随主会话。0.63.2 的密文代理恢复、0.63.1 的 CommandCode 发送恢复、0.63.0 的 Computer Use 以及上下文重放、会话标题标记与诊断模式继续保留。
+当前源码版本：**0.63.4**。支持 Codex 切换思考强度产生的 `configuration_update`，第一方原样保留，第三方按最后一次更新映射请求思考参数。远程压缩保留真实上游错误，CommandCode / DeepSeek 压缩的指定 HTTP 5xx 最多补发一次。Codex 连接页可编辑原生 `model_context_window`，自动压缩阈值继续由 Codex 按模型目录规则管理；旧版网关写入的 compact 覆盖会在读取时清理并保留恢复锚点。子代理支持离线第一方模型及三种继承模式，模式和模型选择自动保存；连接后可选第一方、普通直连上游和竞争池模型。含原生密文 `agent_message` 的子代理任务只在 account/subject 精确且唯一的 Codex OAuth 竞争池成员上续跑。Codex 本身没有独立子代理“加速”配置，因此该部分跟随主会话。既有 Computer Use、上下文重放、会话标题标记与诊断模式继续保留。
 
 ## 用户级技能管理
 

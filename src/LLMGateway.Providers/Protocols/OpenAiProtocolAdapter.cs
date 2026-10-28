@@ -117,6 +117,7 @@ public static class OpenAiProtocolAdapter
     public static string ResponsesRequestToChatCompletions(string rawJson, string upstreamModelId, out ResponsesToolNameMap toolNames)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
+        rawJson = ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(rawJson);
         using var document = ParseObject(rawJson, "The Responses request must be a JSON object.");
         var root = document.RootElement;
         _ = RequiredString(root, "model");

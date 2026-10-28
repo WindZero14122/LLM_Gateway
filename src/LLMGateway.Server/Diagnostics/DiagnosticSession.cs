@@ -205,7 +205,7 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
         return value.GetString() switch
         {
             "message" or "reasoning" or "function_call" or "function_call_output" or "custom_tool_call" or
-            "custom_tool_call_output" or "tool_search_call" or "tool_search_output" or "compaction" or
+            "custom_tool_call_output" or "tool_search_call" or "tool_search_output" or "compaction" or "configuration_update" or
             "compaction_summary" or "agent_message" or "shell_call" or "shell_call_output" or "apply_patch_call" or
             "apply_patch_call_output" or "computer_call" or "computer_call_output" or "mcp_call" or "mcp_list_tools" or
             "mcp_approval_request" or "mcp_approval_response" or "file_search_call" or "code_interpreter_call" or
@@ -219,7 +219,7 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
         => value switch
         {
             "message" or "reasoning" or "function_call" or "function_call_output" or "custom_tool_call" or
-            "custom_tool_call_output" or "tool_search_call" or "tool_search_output" or "compaction" or
+            "custom_tool_call_output" or "tool_search_call" or "tool_search_output" or "compaction" or "configuration_update" or
             "compaction_summary" or "agent_message" or "shell_call" or "shell_call_output" or "apply_patch_call" or
             "apply_patch_call_output" or "computer_call" or "computer_call_output" or "mcp_call" or "mcp_list_tools" or
             "mcp_approval_request" or "mcp_approval_response" or "file_search_call" or "code_interpreter_call" or

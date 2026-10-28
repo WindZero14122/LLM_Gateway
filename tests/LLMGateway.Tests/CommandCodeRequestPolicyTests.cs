@@ -8,6 +8,17 @@ namespace LLMGateway.Tests;
 
 public sealed class CommandCodeRequestPolicyTests
 {
+    [Theory]
+    [InlineData(500, true)]
+    [InlineData(502, true)]
+    [InlineData(503, true)]
+    [InlineData(504, true)]
+    [InlineData(400, false)]
+    [InlineData(501, false)]
+    [InlineData(200, false)]
+    public void Compaction_server_retry_is_limited_to_transient_gateway_statuses(int statusCode, bool expected)
+        => Assert.Equal(expected, CommandCodeRequestPolicy.IsRetryableCompactionServerStatus(statusCode));
+
     [Fact]
     public void Retry_delays_cover_the_configured_retry_budget()
     {
@@ -180,6 +191,70 @@ public sealed class CommandCodeRequestPolicyTests
         Assert.Collection(collector.Attempts,
             attempt => { Assert.Equal(1, attempt.AttemptIndex); Assert.Equal(400, attempt.StatusCode); Assert.NotNull(attempt.TraceId); },
             attempt => { Assert.Equal(2, attempt.AttemptIndex); Assert.Equal(200, attempt.StatusCode); Assert.Null(attempt.TraceId); });
+    }
+
+    [Theory]
+    [InlineData(true, "deepseek/deepseek-v4.1-flash", true, 2)]
+    [InlineData(false, "deepseek/deepseek-v4.1-flash", true, 1)]
+    [InlineData(true, "deepseek/deepseek-v4.1-flash", false, 1)]
+    [InlineData(true, "other/model", true, 1)]
+    public async Task UpstreamClient_RetriesServerErrorOnlyForExplicitRetryableCompaction(
+        bool allowRetry, string modelId, bool allowCompactionRetry, int expectedSends)
+    {
+        var count = 0;
+        using var httpClient = new HttpClient(new StubHandler((_, _) =>
+        {
+            count++;
+            return Task.FromResult(count == 1
+                ? new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("transient") }
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") });
+        }));
+        var collector = new UpstreamAttemptCollector();
+        var execution = new UpstreamExecutionContext(
+            ProviderKind.CommandCodeApiKey,
+            "https://api.commandcode.ai/provider/v1",
+            modelId,
+            UpstreamProtocol.Responses,
+            AllowRetry: allowRetry,
+            AttemptCollector: collector,
+            AllowCompactionServerErrorRetry: allowCompactionRetry);
+
+        using var response = await new OpenAiCompatibleUpstreamClient(httpClient).SendAsync(new UpstreamRequest(
+            new Uri("https://api.commandcode.ai/provider/v1/responses"), "key", "{}", false, ExecutionContext: execution));
+
+        Assert.Equal(expectedSends, count);
+        Assert.Equal(expectedSends == 2 ? 200 : 500, response.StatusCode);
+        if (expectedSends == 2)
+        {
+            Assert.Collection(collector.Attempts,
+                attempt => { Assert.Equal(500, attempt.StatusCode); Assert.Equal("compaction_server_error_transient", attempt.FailureReason); },
+                attempt => { Assert.Equal(200, attempt.StatusCode); Assert.Null(attempt.FailureReason); });
+        }
+    }
+
+    [Fact]
+    public async Task UpstreamClient_CancellationDuringCompactionServerErrorDelayPreventsRetry()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var count = 0;
+        using var httpClient = new HttpClient(new StubHandler((_, _) =>
+        {
+            count++;
+            cancellation.Cancel();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("transient") });
+        }));
+        var execution = new UpstreamExecutionContext(
+            ProviderKind.CommandCodeApiKey,
+            "https://api.commandcode.ai/provider/v1",
+            "deepseek/deepseek-v4.1-flash",
+            UpstreamProtocol.Responses,
+            AllowRetry: true,
+            AllowCompactionServerErrorRetry: true);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new OpenAiCompatibleUpstreamClient(httpClient).SendAsync(new UpstreamRequest(
+            new Uri("https://api.commandcode.ai/provider/v1/responses"), "key", "{}", false, ExecutionContext: execution), cancellation.Token));
+
+        Assert.Equal(1, count);
     }
 
     [Theory]

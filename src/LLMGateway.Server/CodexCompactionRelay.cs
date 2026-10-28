@@ -27,7 +27,7 @@ internal static class CodexCompactionRelay
         var summary = CodexCompaction.ExtractAssistantText(upstreamResponseBody, upstreamStreaming).Trim();
         if (summary.Length == 0)
         {
-            payload = new ReplayPayload(string.Empty, downstreamStreaming);
+            payload = null!;
             errorMessage = "The upstream model returned no compaction summary.";
             return false;
         }

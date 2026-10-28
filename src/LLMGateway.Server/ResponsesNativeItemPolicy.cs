@@ -100,7 +100,7 @@ internal static class ResponsesNativeItemPolicy
 
     internal static string DescribeType(string? type)
         => IsNativeTool(type) || type is "message" or "reasoning" or "function_call" or "function_call_output" or
-            "custom_tool_call" or "custom_tool_call_output" or "item_reference" or "compaction" or
+            "custom_tool_call" or "custom_tool_call_output" or "item_reference" or "compaction" or "configuration_update" or
             "compaction_summary" or "compaction_trigger" or "additional_tools"
             ? type!.ToLowerInvariant() : "unrecognized";
 

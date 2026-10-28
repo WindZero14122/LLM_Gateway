@@ -38,6 +38,10 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
 
         var transient400RetryEnabled = commandCode && execution!.AllowRetry && modelMatchesRetryPolicy;
         var transportRetryEnabled = commandCode && execution is { AllowRetry: true };
+        var compactionServerRetryEnabled = transportRetryEnabled &&
+                                           execution is { AllowCompactionServerErrorRetry: true, Protocol: UpstreamProtocol.Responses } &&
+                                           modelMatchesRetryPolicy;
+        var compactionServerRetryUsed = false;
         for (var attemptIndex = 1; ; attemptIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -78,6 +82,25 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
                 observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
                 return new UpstreamResponse(response);
+            }
+
+            if (compactionServerRetryEnabled &&
+                !compactionServerRetryUsed &&
+                attemptIndex <= CommandCodeRequestPolicy.MaxRetries &&
+                CommandCodeRequestPolicy.IsRetryableCompactionServerStatus((int)response.StatusCode))
+            {
+                stopwatch.Stop();
+                observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, "compaction_server_error_transient", ReadTrace(response));
+                execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
+                    attemptIndex,
+                    (int)response.StatusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    "compaction_server_error_transient",
+                    ReadTrace(response)));
+                compactionServerRetryUsed = true;
+                response.Dispose();
+                await Task.Delay(CommandCodeRequestPolicy.GetRetryDelay(attemptIndex - 1), cancellationToken).ConfigureAwait(false);
+                continue;
             }
 
             if (!transient400RetryEnabled)

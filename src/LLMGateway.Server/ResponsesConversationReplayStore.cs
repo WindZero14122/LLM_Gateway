@@ -182,16 +182,40 @@ public sealed class ResponsesConversationReplayStore
             ResponsesAgentMessagePortability.NormalizeRequest(rawJson, preserveNativeAgentMessages), preserveNativeCompaction);
         using var document = ParseRequest(portableJson);
         var root = document.RootElement;
+        ResponsesConfigurationUpdatePolicy.ValidateInput(root);
         var previousId = ReadString(root, "previous_response_id");
         if (string.IsNullOrWhiteSpace(previousId))
         {
-            return portableJson;
+            return preserveNativeAgentMessages ? portableJson : ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(portableJson);
         }
 
         var history = ReadHistory(previousId, CreatePartitionKey(conversationPartition));
         if (!statelessUpstream && string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
         {
-            return portableJson;
+            if (preserveNativeAgentMessages)
+            {
+                return portableJson;
+            }
+
+            var configurationHistory = new JsonArray();
+            foreach (var item in history.SelectMany(static entry => entry.SemanticItems))
+            {
+                if (item is JsonObject && item["type"]?.GetValue<string>() == "configuration_update")
+                {
+                    configurationHistory.Add(item.DeepClone());
+                }
+            }
+            if (root.TryGetProperty("input", out var currentInput) && currentInput.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in currentInput.EnumerateArray())
+                {
+                    if (ReadString(item, "type") == "configuration_update")
+                    {
+                        configurationHistory.Add(JsonNode.Parse(item.GetRawText()));
+                    }
+                }
+            }
+            return ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(portableJson, configurationHistory);
         }
 
         var expandedInput = new JsonArray();
@@ -213,7 +237,8 @@ public sealed class ResponsesConversationReplayStore
         request.Remove("instructions");
         request["input"] = expandedInput;
         InsertCurrentAdditionalTools(root, request, 0);
-        return request.ToJsonString();
+        var prepared = request.ToJsonString();
+        return preserveNativeAgentMessages ? prepared : ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(prepared);
     }
 
     /// <summary>Builds provider-neutral history and adds verified native reasoning only for its source route.</summary>
@@ -242,6 +267,7 @@ public sealed class ResponsesConversationReplayStore
             stripNativeReasoning: true);
         using var rawDocument = ParseRequest(rawJson);
         var rawRoot = rawDocument.RootElement;
+        ResponsesConfigurationUpdatePolicy.ValidateInput(rawRoot);
         using var document = ParseRequest(normalizedJson);
         var root = document.RootElement;
         var partitionKey = CreatePartitionKey(conversationPartition);
@@ -282,7 +308,8 @@ public sealed class ResponsesConversationReplayStore
         portableRequest["input"] = expandedInput;
         var portableJson = portableRequest.ToJsonString();
 
-        PreparedResponsesContext NativeContext(string upstreamJson) => new(portableJson, upstreamJson)
+        PreparedResponsesContext NativeContext(string upstreamJson) => new(portableJson,
+            allowNativeOnlyItems ? upstreamJson : ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(upstreamJson, expandedInput))
         {
             PortabilityBlocker = blockers?.FirstOrDefault(),
             AllowNativeOnlyItems = allowNativeOnlyItems,
@@ -316,7 +343,9 @@ public sealed class ResponsesConversationReplayStore
         var pendingToolCalls = ReadToolCallOutputIds(upstreamInput);
         if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
         {
-            return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString())
+            return new PreparedResponsesContext(portableJson,
+                allowNativeOnlyItems ? upstreamRequest.ToJsonString() :
+                    ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(upstreamRequest.ToJsonString()))
             {
                 AllowNativeOnlyItems = allowNativeOnlyItems,
                 PreviousResponseId = previousId
@@ -381,7 +410,9 @@ public sealed class ResponsesConversationReplayStore
             upstreamInput.Insert(callIndex, attachment.Item.DeepClone());
         }
 
-        return new PreparedResponsesContext(portableJson, upstreamRequest.ToJsonString())
+        return new PreparedResponsesContext(portableJson,
+            allowNativeOnlyItems ? upstreamRequest.ToJsonString() :
+                ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(upstreamRequest.ToJsonString()))
         {
             AllowNativeOnlyItems = allowNativeOnlyItems,
             PreviousResponseId = previousId
@@ -665,6 +696,12 @@ public sealed class ResponsesConversationReplayStore
             if (item.ValueKind != JsonValueKind.Object)
                 throw UnsupportedInputItem(null, sourceIndex);
             var type = ReadString(item, "type") ?? (item.TryGetProperty("role", out _) ? "message" : null);
+            if (type == "configuration_update")
+            {
+                _ = ResponsesConfigurationUpdatePolicy.ValidateItem(item, $"input[{sourceIndex}]");
+                target.Add(JsonNode.Parse(item.GetRawText()));
+                continue;
+            }
             if (ResponsesNativeItemPolicy.IsNativeTool(type))
                 ResponsesNativeItemPolicy.Validate(item, $"input[{sourceIndex}]");
             if (ResponsesNativeItemPolicy.RequiresNativeReplay(item))

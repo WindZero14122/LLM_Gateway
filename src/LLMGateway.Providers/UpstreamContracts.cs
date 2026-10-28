@@ -47,7 +47,8 @@ public sealed record UpstreamExecutionContext(
     string? UpstreamModelId = null,
     UpstreamProtocol? Protocol = null,
     bool AllowRetry = true,
-    UpstreamAttemptCollector? AttemptCollector = null);
+    UpstreamAttemptCollector? AttemptCollector = null,
+    bool AllowCompactionServerErrorRetry = false);
 
 /// <summary>A raw OpenAI-compatible request ready to send upstream.</summary>
 public sealed record UpstreamRequest(

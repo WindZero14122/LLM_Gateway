@@ -244,6 +244,7 @@ public sealed class CodexCompactionTests
         Assert.True(CodexCompactionRelay.TryBuild(
             upstream, upstreamStreaming: false, downstreamStreaming: true, publicModelId: "DeepSeek/DeepSeek-V4.1-Flash",
             out var payload, out var error), error);
+        Assert.NotNull(payload);
 
         Assert.True(payload.Streaming);
         Assert.Contains("event: response.completed", payload.ResponsePayload, StringComparison.Ordinal);
@@ -273,6 +274,7 @@ public sealed class CodexCompactionTests
         Assert.True(CodexCompactionRelay.TryBuild(
             upstream, upstreamStreaming: false, downstreamStreaming: true, publicModelId: "m",
             out var payload, out var error), error);
+        Assert.NotNull(payload);
 
         using var completed = JsonDocument.Parse(CompletedEventData(payload.ResponsePayload));
         var usage = completed.RootElement.GetProperty("response").GetProperty("usage");
@@ -294,6 +296,7 @@ public sealed class CodexCompactionTests
         Assert.True(CodexCompactionRelay.TryBuild(
             upstream, upstreamStreaming: false, downstreamStreaming: false, publicModelId: "m",
             out var payload, out var error), error);
+        Assert.NotNull(payload);
 
         Assert.False(payload.Streaming);
         var item = Assert.Single(CompactionItems(payload.ResponsePayload, streaming: false));
@@ -318,6 +321,7 @@ public sealed class CodexCompactionTests
         Assert.True(CodexCompactionRelay.TryBuild(
             upstream, upstreamStreaming: true, downstreamStreaming: true, publicModelId: "m",
             out var payload, out var error), error);
+        Assert.NotNull(payload);
 
         var item = Assert.Single(CompactionItems(payload.ResponsePayload, streaming: true));
         Assert.Equal("Part one. Part two.", CodexCompactionText.Decode(item["encrypted_content"]!.GetValue<string>()));
@@ -332,8 +336,9 @@ public sealed class CodexCompactionTests
 
         Assert.False(CodexCompactionRelay.TryBuild(
             upstream, upstreamStreaming: false, downstreamStreaming: true, publicModelId: "m",
-            out _, out var error));
+            out var payload, out var error));
 
+        Assert.Null(payload);
         Assert.Contains("no compaction summary", error, StringComparison.Ordinal);
     }
 

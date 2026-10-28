@@ -18,6 +18,9 @@ public static class CommandCodeRequestPolicy
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(100));
 
+    public static bool IsRetryableCompactionServerStatus(int statusCode)
+        => statusCode is 500 or 502 or 503 or 504;
+
     public static TimeSpan GetRetryDelay(int retryIndex)
     {
         if (retryIndex < 0 || retryIndex >= RetryDelays.Length)
