@@ -92,6 +92,14 @@ public sealed class ResponsesConversationReplayStore
                 }
                 if (IsDroppableReplayItem(type)) return null;
                 if (type != "reasoning") continue;
+                if (!HasOpaqueReasoningState(item))
+                {
+                    // Chat adapters emit summary-only reasoning too. It carries no
+                    // native resumption state and must not require source provenance.
+                    filtered ??= JsonNode.Parse(rawJson)!.AsObject();
+                    filtered["input"]!.AsArray().RemoveAt(index);
+                    continue;
+                }
                 var candidate = JsonNode.Parse(item.GetRawText())!.AsObject();
                 var matches = _entries.Values
                     .Where(entry => entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal))
@@ -939,7 +947,8 @@ public sealed class ResponsesConversationReplayStore
         for (var index = 0; index < items.Length; index++)
         {
             if (items[index].ValueKind != JsonValueKind.Object ||
-                ReadString(items[index], "type") != "reasoning")
+                ReadString(items[index], "type") != "reasoning" ||
+                !HasOpaqueReasoningState(items[index]))
             {
                 continue;
             }
@@ -962,6 +971,12 @@ public sealed class ResponsesConversationReplayStore
 
         return anchors;
     }
+
+    private static bool HasOpaqueReasoningState(JsonElement item)
+        => item.TryGetProperty("encrypted_content", out var content) &&
+           content.ValueKind != JsonValueKind.Null &&
+           // Invalid non-string payloads must still take the guarded native path.
+           (content.ValueKind != JsonValueKind.String || !string.IsNullOrEmpty(content.GetString()));
 
     private static int FindToolCallIndex(JsonArray input, string callId)
     {

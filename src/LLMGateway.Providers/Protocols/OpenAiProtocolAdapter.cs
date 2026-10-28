@@ -1081,8 +1081,8 @@ public static class OpenAiProtocolAdapter
 
     /// <summary>
     /// Recognises include entries that only ask for provider-opaque state which
-    /// is meaningless to a Chat Completions upstream: encrypted reasoning and
-    /// the cached-token usage detail the gateway already derives itself.
+    /// is meaningless to a Chat Completions upstream, including encrypted
+    /// reasoning and output replay state, or optional message metadata.
     /// </summary>
     private static bool IsIntentionallyDroppedInclude(JsonElement include)
     {
@@ -1098,7 +1098,7 @@ public static class OpenAiProtocolAdapter
                 return false;
             }
 
-            if (entry.GetString() is not ("reasoning.encrypted_content" or "message.input_image.image_url" or "message.output_text.logprobs"))
+            if (entry.GetString() is not ("reasoning.encrypted_content" or "output.encrypted_content" or "message.input_image.image_url" or "message.output_text.logprobs"))
             {
                 return false;
             }

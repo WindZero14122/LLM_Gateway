@@ -231,6 +231,90 @@ public sealed class CodexPortableContextEndpointTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Third_party_summary_only_tool_history_reaches_first_party_without_losing_tool_rounds(bool streaming)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-summary-replay-endpoint-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Summary replay endpoint tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            var stores = services.GetRequiredService<ResponsesReplayStores>();
+
+            var history = ResponsesSummaryOnlyReplayRegressionTests.CreateHistory(127);
+            const string promptCacheKey = "stable-summary-history-prefix";
+            var vendorRequest = new JsonObject
+            {
+                ["model"] = "vendor/flash",
+                ["prompt_cache_key"] = promptCacheKey,
+                ["input"] = history.DeepClone()
+            };
+            var preparedVendor = stores.Portable.PreparePortableRequest(
+                vendorRequest.ToJsonString(), "vendor/flash", "Bearer sk-portable-test", false);
+            const string vendorResponse = """{"id":"resp-vendor-summary-history","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"vendor answer"}]}]}""";
+            Assert.True(stores.Portable.TryStorePortableCompleted(
+                preparedVendor, vendorResponse, false, "vendor/flash", "Bearer sk-portable-test"));
+
+            var request = new JsonObject
+            {
+                ["stream"] = streaming,
+                ["prompt_cache_key"] = promptCacheKey,
+                ["input"] = history.DeepClone()
+            };
+            var nativeResponse = streaming
+                ? "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-native-summary-history\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"native answer\"}]}]}}\n\n"
+                : """{"id":"resp-native-summary-history","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"native answer"}]}]}""";
+            var executor = new RecordingCodexExecutor(nativeResponse);
+            var response = await SendAsync(request.ToJsonString(), modelId, services, runtime, catalog,
+                new InMemoryUsageLedger(), executor);
+
+            Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
+            Assert.Single(executor.Requests);
+            Assert.Equal(streaming, executor.StreamingRequests[0]);
+            using var upstream = JsonDocument.Parse(executor.Requests[0]);
+            var upstreamRoot = upstream.RootElement;
+            Assert.Equal(promptCacheKey, upstreamRoot.GetProperty("prompt_cache_key").GetString());
+            var upstreamInput = upstreamRoot.GetProperty("input");
+            Assert.Equal(127, upstreamInput.EnumerateArray().Count(item => item.GetProperty("type").GetString() == "function_call"));
+            Assert.Equal(127, upstreamInput.EnumerateArray().Count(item => item.GetProperty("type").GetString() == "function_call_output"));
+            Assert.DoesNotContain("summary_text", upstreamInput.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain("vendor summary", upstreamInput.GetRawText(), StringComparison.Ordinal);
+
+            var portable = stores.Portable.PreparePortableRequest(
+                """{"model":"vendor/flash","previous_response_id":"resp-native-summary-history","input":"continue"}""",
+                "vendor/flash", "Bearer sk-portable-test", false);
+            Assert.DoesNotContain("summary_text", portable.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("vendor summary", portable.UpstreamRequestJson, StringComparison.Ordinal);
+            using var portableDocument = JsonDocument.Parse(portable.UpstreamRequestJson);
+            Assert.Equal(127, portableDocument.RootElement.GetProperty("input")
+                .EnumerateArray().Count(item => item.GetProperty("type").GetString() == "function_call"));
+            Assert.Equal(127, portableDocument.RootElement.GetProperty("input")
+                .EnumerateArray().Count(item => item.GetProperty("type").GetString() == "function_call_output"));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
     private static async Task<(int StatusCode, string Body)> SendAsync(
         string requestBody,
         string modelId,
@@ -252,7 +336,8 @@ public sealed class CodexPortableContextEndpointTests
         context.Request.ContentType = "application/json";
         context.Request.Headers.Authorization = "Bearer sk-portable-test";
         context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(input));
-        context.Response.Body = new MemoryStream();
+        using var responseBody = new MemoryStream();
+        context.Response.Body = responseBody;
 
         await ResponsesEndpoint.HandleAsync(
             context,
@@ -267,7 +352,7 @@ public sealed class CodexPortableContextEndpointTests
             new CodexAccountResolver(new FakeAccounts()),
             services.GetRequiredService<AntigravityResponsesAdapter>());
 
-        return (context.Response.StatusCode, Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray()));
+        return (context.Response.StatusCode, Encoding.UTF8.GetString(responseBody.ToArray()));
     }
 
     private static string ReadAssistantText(string responseBody)

@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.63.5（Codex 模型切换摘要重放与输出密文请求兼容）
+
+- 修复从第三方切回第一方时，只有文字摘要的 `reasoning` 被误判为需要来源路由校验的原生思考状态，导致 `native_tool_context_unavailable`。`encrypted_content` 缺失、null 或空字符串时不建立原生工具重放锚点；完整输入副本移除这类摘要，保留工具调用、结果与顺序。真正密文及损坏的非字符串值继续经过原有来源路由、认证分区与工具轮次校验。
+- Responses 转 Chat 的 include 白名单补充 Codex 上游使用的 `output.encrypted_content`，仅忽略 Chat 不使用的输出恢复状态请求；原生 Responses 保持透传，未知和损坏 include 仍明确拒绝。
+- 新增 127 对工具调用 / 结果、缺失 / null / 空密文、混合摘要与已验证密文、流式 / 非流式端点及 include 白名单回归。测试使用临时数据库和模拟上游，无数据库迁移、无真实用户配置修改。现场原会话仍须部署后验收。调查见 `docs/research/codex-summary-replay-include-2026-10-28.md`。
+- 验证：定向回归 100/100，隔离分支 Release 全量 2124/2124，完整解决方案 Release 构建 0 错误，仅既有 WMC1506；0.63.5 / 0.63.5.0 版本门禁通过。
+
 ## 0.63.4（Codex 思考配置重放与压缩错误恢复）
 
 - 修复 Codex 切换思考强度后，合法 `configuration_update` 被当成未知输入项而在上游发送前返回 409。第一方原生请求保留控制项；便携快照按原顺序保留，第三方发送副本将最后一次更新映射为 `reasoning.effort`，保留其他 reasoning 参数。未知项、损坏控制项及不支持的额外字段继续明确拒绝。
