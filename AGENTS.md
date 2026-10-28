@@ -14,6 +14,8 @@
 - `GW-911b4945b6344786af4d6db30d652f58` 实际为 CommandCode 压缩上游 HTTP 500，旧端点将其掩盖为无摘要 502；现保留原始 HTTP 错误、头和正文。仅成功但无有效摘要才返回 `compaction_summary_unavailable`，不写空成功检查点。
 - CommandCode 精确 DeepSeek V4.1 Flash 的压缩请求，对 HTTP 500/502/503/504 最多补发一次，受 `AllowRetry`、取消与原有总五次发送预算约束；同一 prepared 请求不改历史，其他模型和普通请求不增加重试。上游无幂等保证，补发仍可能重复计费。
 - 隔离分支 Release 全量 2105/2105；完整解决方案 Release 构建 0 错误，仅既有 WMC1506；0.63.4 / 0.63.4.0 版本门禁通过。无数据库迁移，未修改真实配置，测试只使用模拟上游与临时数据库，原会话与真实上游仍需部署后验收。调查记录见 `docs/research/codex-configuration-update-compaction-2026-10-28.md`。
+- 修复提交 `0fa9a29` 已快进合入 `main`，主目录 Release 复验 2105/2105、完整解决方案构建 0 错误，仅既有 WMC1506；版本门禁通过。使用 `eng/Build-Installer.ps1` 生成 x64 / ARM64 自包含安装器，两份 FileVersion 均为 `0.63.4.0`，通过运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。
+- x64：`artifacts/LLMGateway-Setup-0.63.4-x64.exe`，82781013 字节，SHA-256 `53E438DDEEAE054CA4B42B19904411F4CE90D54A348219728EEF6810150AE912`；ARM64：`artifacts/LLMGateway-Setup-0.63.4-arm64.exe`，77891614 字节，SHA-256 `7DBFD11B903689F08FD2EA431703A3EC116AC9A0C85BA3AA2DB4052E97983A20`。哈希清单为 `artifacts/LLMGateway-Setup-0.63.4-SHA256SUMS.txt`，上一版 0.63.3 安装器已按既有哈希核验并保留于主目录 artifacts。
 
 ## v0.63.3 Codex 子代理自动保存与压缩阈值回归（2026-10-28）
 

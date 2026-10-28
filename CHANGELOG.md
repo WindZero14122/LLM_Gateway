@@ -9,6 +9,8 @@
 - CommandCode / DeepSeek V4.1 Flash 压缩请求在收到 HTTP 500 / 502 / 503 / 504 后最多补发一次，继续受 `AllowRetry`、取消和原有五次发送总预算约束，复用同一 prepared 请求；普通请求和其他模型不增加此重试。上游没有幂等保证，补发仍可能重复计费。
 - 事故证据和协议来源见 `docs/research/codex-configuration-update-compaction-2026-10-28.md`。没有数据库迁移或用户配置格式变化；测试使用模拟上游与临时数据库，真实上游和原会话需部署后验收。
 - 验证：隔离分支 Release 全量 2105/2105，完整解决方案 Release 构建 0 错误，仅既有 WMC1506；0.63.4 / 0.63.4.0 版本门禁通过。
+- 修复提交 `0fa9a29` 已快进合并 `main`；主目录复验 Release 全量 2105/2105，完整解决方案 Release 构建 0 错误，仅既有 WMC1506；版本门禁通过。
+- x64：`artifacts/LLMGateway-Setup-0.63.4-x64.exe`（82781013 字节，SHA-256 `53E438DDEEAE054CA4B42B19904411F4CE90D54A348219728EEF6810150AE912`）；ARM64：`artifacts/LLMGateway-Setup-0.63.4-arm64.exe`（77891614 字节，SHA-256 `7DBFD11B903689F08FD2EA431703A3EC116AC9A0C85BA3AA2DB4052E97983A20`）。两份 FileVersion 均为 `0.63.4.0`，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁；哈希清单为 `artifacts/LLMGateway-Setup-0.63.4-SHA256SUMS.txt`。安装器仅构建，未安装或运行。
 
 ## 0.63.3（Codex 子代理自动保存与压缩阈值回归）
 
