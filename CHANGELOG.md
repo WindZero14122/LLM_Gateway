@@ -8,6 +8,8 @@
 - Responses 转 Chat 的 include 白名单补充 Codex 上游使用的 `output.encrypted_content`，仅忽略 Chat 不使用的输出恢复状态请求；原生 Responses 保持透传，未知和损坏 include 仍明确拒绝。
 - 新增 127 对工具调用 / 结果、缺失 / null / 空密文、混合摘要与已验证密文、流式 / 非流式端点及 include 白名单回归。测试使用临时数据库和模拟上游，无数据库迁移、无真实用户配置修改。现场原会话仍须部署后验收。调查见 `docs/research/codex-summary-replay-include-2026-10-28.md`。
 - 验证：定向回归 100/100，隔离分支 Release 全量 2124/2124，完整解决方案 Release 构建 0 错误，仅既有 WMC1506；0.63.5 / 0.63.5.0 版本门禁通过。
+- 修复提交 `6e01f67` 已快进合入 `main`，主目录完整 Release 测试复验 2124/2124、解决方案构建 0 错误，版本门禁通过。双架构自包含安装器通过运行时、XBF/PRI、资源和 PE 架构门禁，FileVersion 均为 `0.63.5.0`，仅构建、未安装或运行。
+- x64：`artifacts/LLMGateway-Setup-0.63.5-x64.exe`（82792330 字节，SHA-256 `78C43754C57751D792EF25658280A1F3CEE9D0E2E72731AAC52653AA914E8BCA`）；ARM64：`artifacts/LLMGateway-Setup-0.63.5-arm64.exe`（77904676 字节，SHA-256 `F5E7F2E7719021BFA03BF84F14B2E0C4656A0808BBF8BC973EA11F4BAED0C1D2`）。哈希清单为 `artifacts/LLMGateway-Setup-0.63.5-SHA256SUMS.txt`。
 
 ## 0.63.4（Codex 思考配置重放与压缩错误恢复）
 

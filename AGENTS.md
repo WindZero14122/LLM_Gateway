@@ -14,6 +14,8 @@
 - 只有文字摘要、`encrypted_content` 缺失 / null / 空字符串的 reasoning 不再建立原生工具锚点，完整输入副本移除摘要并保留全部工具调用与结果。真正密文、损坏非字符串值继续受来源路由、认证分区和工具轮次校验约束。
 - Chat include 白名单增加 Codex 上游的 `output.encrypted_content`；只在转换副本忽略输出恢复请求，原生 Responses 透传不变，未知 / 损坏项继续拒绝。无数据库迁移、无配置格式变化。
 - 隔离分支定向回归 100/100，Release 全量 2124/2124，完整解决方案 Release 构建 0 错误，仅既有 WMC1506；版本门禁 0.63.5 / 0.63.5.0 通过。旧逻辑新增摘要回归 10 项失败，修复后通过；端点测试覆盖模拟上游下的流式 / 非流式与 127 对工具历史。未改真实用户配置或数据库、未调用真实模型上游；原会话部署验收仍待完成。调查见 `docs/research/codex-summary-replay-include-2026-10-28.md`。
+- 修复提交 `6e01f67` 已快进合入 `main`；主目录复验 Release 全量 2124/2124，完整解决方案构建 0 错误，仅既有 WMC1506；版本门禁通过。使用 `eng/Build-Installer.ps1` 生成两份自包含安装器，FileVersion 均为 `0.63.5.0`，通过运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。
+- x64：`artifacts/LLMGateway-Setup-0.63.5-x64.exe`，82792330 字节，SHA-256 `78C43754C57751D792EF25658280A1F3CEE9D0E2E72731AAC52653AA914E8BCA`；ARM64：`artifacts/LLMGateway-Setup-0.63.5-arm64.exe`，77904676 字节，SHA-256 `F5E7F2E7719021BFA03BF84F14B2E0C4656A0808BBF8BC973EA11F4BAED0C1D2`。哈希清单为 `artifacts/LLMGateway-Setup-0.63.5-SHA256SUMS.txt`；上一版本为 0.63.4。0.63.3 两份旧安装器已按既有路径、大小与哈希核验，须在新版本推送并核对远端后移入回收站。
 
 ## v0.63.4 Codex 思考配置重放与压缩错误恢复（2026-10-28）
 
