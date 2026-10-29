@@ -12,6 +12,13 @@
 
 - 验证：隔离分支 Release 全量 2149/2149；定向回归 87/87；完整解决方案构建 0 错误，仅既有 WMC1506；版本门禁 0.63.7 / 0.63.7.0 通过。
 
+- 主目录集成复验：Release 全量复跑 2149/2149、完整解决方案构建 0 错误、版本门禁通过。首轮全量出现一次 SqliteUsageLedgerTests 的 SQLite 已释放对象异常，相关测试组复跑 13/13，随后全量通过。修复提交 539a134 已快进合入 main。
+
+- 双架构自包含安装器通过版本、运行时、XBF/PRI、资源和 PE 架构门禁，FileVersion 均为 0.63.7.0，仅构建，未安装或运行。
+- x64：`artifacts/LLMGateway-Setup-0.63.7-x64.exe`，82790362 字节，SHA-256 `6FE8DC29165789277FD0E8779190B2B7E7A0599B67E8625111D59044BA2143E4`。
+- arm64：`artifacts/LLMGateway-Setup-0.63.7-arm64.exe`，77913252 字节，SHA-256 `83704333CF4A2D805AA6CEDACA20B1E944D1824A37BFCCD47811D71F3E09ED5A`。
+- 哈希清单：`artifacts/LLMGateway-Setup-0.63.7-SHA256SUMS.txt`；上一版本为 0.63.6。
+
 ## v0.63.6 Codex 自动标题原生路由与流式兼容（2026-10-29）
 
 - 两条独立断点共同导致现场失败。第一，当前 Codex 自动标题使用隐藏模型 `gpt-5.6-luna`；0.61.5 曾实现的隐式第一方路由提交 `fe5dd14` 未进入当前 `main`，0.63.5 在目录找不到公开映射时直接返回 404，标题响应从未进入 `G:` 改写。第二，真实流可在 `response.output_item.done` 给出完整标题、终结 `response.output` 为空，旧改写器要求两处都存在且一致，因此即使路由成功也会 fail-open 原样透传。

@@ -10,6 +10,13 @@
 
 - 验证：隔离分支 Release 全量 2149/2149；定向回归 87/87；完整解决方案构建 0 错误，仅既有 WMC1506；版本门禁 0.63.7 / 0.63.7.0 通过。
 
+- 主目录集成复验：Release 全量复跑 2149/2149、完整解决方案构建 0 错误、版本门禁通过。首轮全量出现一次 SqliteUsageLedgerTests 的 SQLite 已释放对象异常，相关测试组复跑 13/13，随后全量通过。修复提交 539a134 已快进合入 main。
+
+- 双架构自包含安装器通过版本、运行时、XBF/PRI、资源和 PE 架构门禁，FileVersion 均为 0.63.7.0，仅构建，未安装或运行。
+- x64：`artifacts/LLMGateway-Setup-0.63.7-x64.exe`，82790362 字节，SHA-256 `6FE8DC29165789277FD0E8779190B2B7E7A0599B67E8625111D59044BA2143E4`。
+- arm64：`artifacts/LLMGateway-Setup-0.63.7-arm64.exe`，77913252 字节，SHA-256 `83704333CF4A2D805AA6CEDACA20B1E944D1824A37BFCCD47811D71F3E09ED5A`。
+- 哈希清单：`artifacts/LLMGateway-Setup-0.63.7-SHA256SUMS.txt`；上一版本为 0.63.6。
+
 ## 0.63.6（Codex 自动标题原生路由与流式兼容）
 
 - 修复自动标题请求在进入改写器前得到 404 的根因：当前 Codex 使用隐藏模型 `gpt-5.6-luna`，而 `main` 曾删除 0.61.5 的隐式第一方路由。仅在正文或请求头明确为 `thread_title`、模型精确匹配且没有显式公开映射时，选择唯一启用的 Codex OAuth provider，并继续使用其固定账号；普通请求、其他相近模型和显式公开映射保持原路由规则。合成路由不进入公开模型目录。
