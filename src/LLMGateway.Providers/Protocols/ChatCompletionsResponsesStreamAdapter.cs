@@ -15,6 +15,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
     private string? _finishReason;
     private bool _hasUsage;
     private string _responseId = "resp-adapted-" + Guid.NewGuid().ToString("N");
+    private readonly string _messageId = "msg_" + Guid.NewGuid().ToString("N");
     private readonly List<JsonObject> _output = [];
     private readonly Dictionary<int, JsonObject> _toolCalls = [];
     private readonly Dictionary<int, int> _toolOutputIndices = [];
@@ -146,7 +147,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
                 _output.Add(new JsonObject
                 {
                     ["type"] = "message",
-                    ["id"] = _responseId + "-msg",
+                    ["id"] = _messageId,
                     ["role"] = "assistant",
                     ["status"] = "in_progress",
                     ["content"] = new JsonArray()
@@ -259,7 +260,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         output.Add(new ServerSentEvent(new JsonObject
         {
             ["type"] = "response.output_text.delta", ["response_id"] = _responseId,
-            ["item_id"] = _responseId + "-msg", ["output_index"] = 0, ["content_index"] = 0, ["delta"] = text
+            ["item_id"] = _messageId, ["output_index"] = 0, ["content_index"] = 0, ["delta"] = text
         }.ToJsonString(), "response.output_text.delta"));
     }
 
@@ -346,7 +347,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
         var item = new JsonObject
         {
             ["type"] = "message",
-            ["id"] = _responseId + "-msg",
+            ["id"] = _messageId,
             ["status"] = "in_progress",
             ["role"] = "assistant",
             ["content"] = new JsonArray(),

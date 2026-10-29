@@ -1,5 +1,13 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.63.7（Codex 消息 ID 兼容）
+
+- 修复 GW-f47873358adb45f8a9e169d820cb72ce 对应第一方消息 ID 前缀错误：仅在 Codex 发送副本，将完整 message 的非空非法字符串 ID 稳定映射为 msg_ 加 SHA-256 前 32 位十六进制。合法 msg 前缀、缺失与损坏 ID、工具 call_id 和原生 opaque 项保持原有规则；system 角色与 ID 同时规范化。
+- Chat 转 Responses 的新消息生成独立 msg_ ID，流式 added / delta / done / 最终 output 复用同一 ID，覆盖上游 response ID 变化及 reasoning-only fallback。
+- 无数据库迁移或配置变化。诊断未保存正文，不能确定具体 item_UUID 的最初生成来源。测试使用模拟上游，原会话仍需部署验收。
+
+- 验证：隔离分支 Release 全量 2149/2149；定向回归 87/87；完整解决方案构建 0 错误，仅既有 WMC1506；版本门禁 0.63.7 / 0.63.7.0 通过。
+
 ## 默认交付流程（用户常驻指令，2026-10-27）
 
 - 每次实际完成并验证项目更新后，默认自动完成版本更新、测试与构建、Git 提交、合并到主分支 `main`、生成 x64 / ARM64 自包含安装器，以及提交和 GitHub 推送。不能以“独立分支已推送、尚未合并或打包”作为默认交付终点；这些步骤已获用户持续授权，无需每次重复询问。

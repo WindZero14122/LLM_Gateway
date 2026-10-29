@@ -109,6 +109,158 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal("system", input[1].GetProperty("role").GetString());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Message_ids_are_normalized_deterministically_for_streaming_and_non_streaming_requests(bool streaming)
+    {
+        var sentBodies = new List<string>();
+        var acceptsEventStream = new List<bool>();
+        var handler = new Handler(request =>
+        {
+            sentBodies.Add(request.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? string.Empty);
+            acceptsEventStream.Add(request.Headers.Accept.Any(static header => header.MediaType == "text/event-stream"));
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(new FakeTokens(), client);
+        const string ordinaryMessageId = "item_93be4fae-5833-4aa2-89ff-e79ee76f8270";
+        const string systemMessageId = "item_85bcab92-f4db-4857-9c9e-c05269f926ef";
+        const string preservedMessageId = "msg_1234567890abcdef";
+        const string preservedCallId = "call_keep_123";
+        var rawJson = JsonSerializer.Serialize(new
+        {
+            model = "m",
+            stream = streaming,
+            input = new object[]
+            {
+                new
+                {
+                    type = "message",
+                    id = ordinaryMessageId,
+                    role = "user",
+                    content = new[] { new { type = "input_text", text = "hello" } }
+                },
+                new
+                {
+                    type = "message",
+                    id = systemMessageId,
+                    role = "system",
+                    content = new[] { new { type = "input_text", text = "follow the instructions" } }
+                },
+                new { type = "message", id = preservedMessageId, role = "assistant", content = "previous reply" },
+                new { type = "function_call", id = "fc_preserved_123", call_id = preservedCallId, name = "lookup", arguments = "{}" },
+                new { type = "function_call_output", call_id = preservedCallId, output = "lookup result" }
+            }
+        });
+        var provider = new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth);
+
+        using (var firstResponse = await executor.ExecuteAsync(provider, "a", rawJson, streaming))
+        {
+            Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)firstResponse.StatusCode);
+        }
+        using (var repeatedResponse = await executor.ExecuteAsync(provider, "a", rawJson, streaming))
+        {
+            Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)repeatedResponse.StatusCode);
+        }
+
+        Assert.Equal(new[] { streaming, streaming }, acceptsEventStream);
+        Assert.Equal(2, sentBodies.Count);
+        using var firstDocument = JsonDocument.Parse(sentBodies[0]);
+        using var repeatedDocument = JsonDocument.Parse(sentBodies[1]);
+        var firstInput = firstDocument.RootElement.GetProperty("input");
+        var repeatedInput = repeatedDocument.RootElement.GetProperty("input");
+
+        var firstUserMessage = firstInput[0];
+        var repeatedUserMessage = repeatedInput[0];
+        var mappedUserId = firstUserMessage.GetProperty("id").GetString();
+        Assert.StartsWith("msg_", mappedUserId);
+        Assert.NotEqual(ordinaryMessageId, mappedUserId);
+        Assert.Equal(mappedUserId, repeatedUserMessage.GetProperty("id").GetString());
+        Assert.Equal("user", firstUserMessage.GetProperty("role").GetString());
+        Assert.Equal("hello", firstUserMessage.GetProperty("content")[0].GetProperty("text").GetString());
+
+        var firstSystemMessage = firstInput[1];
+        var repeatedSystemMessage = repeatedInput[1];
+        var mappedSystemId = firstSystemMessage.GetProperty("id").GetString();
+        Assert.StartsWith("msg_", mappedSystemId);
+        Assert.NotEqual(systemMessageId, mappedSystemId);
+        Assert.Equal(mappedSystemId, repeatedSystemMessage.GetProperty("id").GetString());
+        Assert.Equal("developer", firstSystemMessage.GetProperty("role").GetString());
+        Assert.Equal("follow the instructions", firstSystemMessage.GetProperty("content")[0].GetProperty("text").GetString());
+
+        Assert.Equal(preservedMessageId, firstInput[2].GetProperty("id").GetString());
+        Assert.Equal("fc_preserved_123", firstInput[3].GetProperty("id").GetString());
+        Assert.Equal(preservedCallId, firstInput[3].GetProperty("call_id").GetString());
+        Assert.Equal(preservedCallId, firstInput[4].GetProperty("call_id").GetString());
+    }
+
+    [Fact]
+    public async Task Long_request_preserves_all_128_function_call_and_output_pairs()
+    {
+        var input = new List<object>(capacity: 257)
+        {
+            new { type = "message", role = "user", id = "item_93be4fae-5833-4aa2-89ff-e79ee76f8270", content = "long history" }
+        };
+        for (var index = 0; index < 128; index++)
+        {
+            var callId = $"call_{index:D3}";
+            input.Add(new
+            {
+                type = "function_call",
+                id = $"fc_{index:D3}",
+                call_id = callId,
+                name = "lookup",
+                arguments = JsonSerializer.Serialize(new { index, query = $"query-{index:D3}" })
+            });
+            input.Add(new
+            {
+                type = "function_call_output",
+                call_id = callId,
+                output = $"result-{index:D3}"
+            });
+        }
+
+        var rawJson = JsonSerializer.Serialize(new { model = "m", input });
+        string? sent = null;
+        var handler = new Handler(request =>
+        {
+            sent = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(new FakeTokens(), client);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            rawJson,
+            streaming: false);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.NotEqual(rawJson, sent);
+        using var document = JsonDocument.Parse(sent!);
+        var sentInput = document.RootElement.GetProperty("input");
+        Assert.Equal(257, sentInput.GetArrayLength());
+        Assert.StartsWith("msg_", sentInput[0].GetProperty("id").GetString());
+        for (var index = 0; index < 128; index++)
+        {
+            var call = sentInput[index * 2 + 1];
+            var output = sentInput[index * 2 + 2];
+            var callId = $"call_{index:D3}";
+            Assert.Equal("function_call", call.GetProperty("type").GetString());
+            Assert.Equal($"fc_{index:D3}", call.GetProperty("id").GetString());
+            Assert.Equal(callId, call.GetProperty("call_id").GetString());
+            Assert.Equal("lookup", call.GetProperty("name").GetString());
+            Assert.Equal(JsonSerializer.Serialize(new { index, query = $"query-{index:D3}" }), call.GetProperty("arguments").GetString());
+            Assert.Equal("function_call_output", output.GetProperty("type").GetString());
+            Assert.Equal(callId, output.GetProperty("call_id").GetString());
+            Assert.Equal($"result-{index:D3}", output.GetProperty("output").GetString());
+        }
+    }
+
     [Fact]
     public async Task Portable_current_instructions_reach_codex_as_developer_messages()
     {

@@ -2,6 +2,14 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.63.7（Codex 消息 ID 兼容）
+
+- 修复 GW-f47873358adb45f8a9e169d820cb72ce 对应第一方消息 ID 前缀错误：仅在 Codex 发送副本，将完整 message 的非空非法字符串 ID 稳定映射为 msg_ 加 SHA-256 前 32 位十六进制。合法 msg 前缀、缺失与损坏 ID、工具 call_id 和原生 opaque 项保持原有规则；system 角色与 ID 同时规范化。
+- Chat 转 Responses 的新消息生成独立 msg_ ID，流式 added / delta / done / 最终 output 复用同一 ID，覆盖上游 response ID 变化及 reasoning-only fallback。
+- 无数据库迁移或配置变化。诊断未保存正文，不能确定具体 item_UUID 的最初生成来源。测试使用模拟上游，原会话仍需部署验收。
+
+- 验证：隔离分支 Release 全量 2149/2149；定向回归 87/87；完整解决方案构建 0 错误，仅既有 WMC1506；版本门禁 0.63.7 / 0.63.7.0 通过。
+
 ## 0.63.6（Codex 自动标题原生路由与流式兼容）
 
 - 修复自动标题请求在进入改写器前得到 404 的根因：当前 Codex 使用隐藏模型 `gpt-5.6-luna`，而 `main` 曾删除 0.61.5 的隐式第一方路由。仅在正文或请求头明确为 `thread_title`、模型精确匹配且没有显式公开映射时，选择唯一启用的 Codex OAuth provider，并继续使用其固定账号；普通请求、其他相近模型和显式公开映射保持原路由规则。合成路由不进入公开模型目录。

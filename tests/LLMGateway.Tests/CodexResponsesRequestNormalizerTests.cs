@@ -29,7 +29,7 @@ public sealed class CodexResponsesRequestNormalizerTests
         var root = document.RootElement;
         var input = root.GetProperty("input");
         Assert.Equal("developer", input[0].GetProperty("role").GetString());
-        Assert.Equal("typed", input[0].GetProperty("id").GetString());
+        Assert.StartsWith("msg_", input[0].GetProperty("id").GetString()!);
         Assert.Equal("directive", input[0].GetProperty("content")[0].GetProperty("text").GetString());
         Assert.Equal("system", input[0].GetProperty("metadata").GetProperty("role").GetString());
         Assert.Equal("developer", input[1].GetProperty("role").GetString());
@@ -79,5 +79,33 @@ public sealed class CodexResponsesRequestNormalizerTests
 
         Assert.Equal("ctc_valid_456", input[3].GetProperty("id").GetString());
         Assert.Equal("call_keep2", input[3].GetProperty("call_id").GetString());
+    }
+    [Fact]
+    public void Message_ids_are_stable_and_only_complete_messages_are_changed()
+    {
+        const string request = """
+            {"input":[
+              {"type":"message","role":"assistant","id":"item_93be4fae-5833-4aa2-89ff-e79ee76f8270","content":"hello"},
+              {"role":"user","id":"item_93be4fae-5833-4aa2-89ff-e79ee76f8270","content":"next"},
+              {"type":"message","role":"assistant","id":"msg_native","content":"native"},
+              {"type":"message","role":"user","content":"no id"},
+              {"type":"item_reference","id":"item_reference"},
+              {"type":"reasoning","id":"rs_native","encrypted_content":"opaque"},
+              {"type":"message","role":"user","id":42,"content":"malformed"}
+            ],"prompt_cache_key":"stable"}
+            """;
+        var normalized = CodexResponsesRequestNormalizer.Normalize(request);
+        Assert.Equal(normalized, CodexResponsesRequestNormalizer.Normalize(request));
+        Assert.Equal(normalized, CodexResponsesRequestNormalizer.Normalize(normalized));
+        using var document = JsonDocument.Parse(normalized);
+        var input = document.RootElement.GetProperty("input");
+        Assert.StartsWith("msg_", input[0].GetProperty("id").GetString()!);
+        Assert.Equal(input[0].GetProperty("id").GetString(), input[1].GetProperty("id").GetString());
+        Assert.Equal("msg_native", input[2].GetProperty("id").GetString());
+        Assert.False(input[3].TryGetProperty("id", out _));
+        Assert.Equal("item_reference", input[4].GetProperty("id").GetString());
+        Assert.Equal("opaque", input[5].GetProperty("encrypted_content").GetString());
+        Assert.Equal(42, input[6].GetProperty("id").GetInt32());
+        Assert.Equal("stable", document.RootElement.GetProperty("prompt_cache_key").GetString());
     }
 }

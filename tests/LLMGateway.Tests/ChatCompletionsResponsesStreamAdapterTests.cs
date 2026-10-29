@@ -59,6 +59,40 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
     }
 
     [Fact]
+    public void Message_item_id_uses_msg_prefix_and_stays_stable_when_upstream_response_id_changes()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Start()
+            .Concat(adapter.Convert(new ServerSentEvent("""{"id":"resp-upstream-1","choices":[{"delta":{"content":"hello"},"finish_reason":null}]}""")))
+            .Concat(adapter.Convert(new ServerSentEvent("""{"id":"resp-upstream-2","choices":[{"delta":{"content":" world"},"finish_reason":null}]}""")))
+            .Concat(adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"stop"}]}""")))
+            .ToArray();
+
+        var added = Assert.Single(events, item => item.Event == "response.output_item.added");
+        using var addedJson = JsonDocument.Parse(added.Data);
+        var messageId = addedJson.RootElement.GetProperty("item").GetProperty("id").GetString();
+        Assert.StartsWith("msg_", messageId, StringComparison.Ordinal);
+
+        var deltas = events.Where(item => item.Event == "response.output_text.delta")
+            .Select(item =>
+            {
+                using var json = JsonDocument.Parse(item.Data);
+                return json.RootElement.GetProperty("item_id").GetString();
+            })
+            .ToArray();
+        Assert.Equal(new[] { messageId, messageId }, deltas);
+
+        var messageDone = Assert.Single(events, item => item.Event == "response.output_item.done" && item.Data.Contains("\"message\"", StringComparison.Ordinal));
+        using var doneJson = JsonDocument.Parse(messageDone.Data);
+        Assert.Equal(messageId, doneJson.RootElement.GetProperty("item").GetProperty("id").GetString());
+
+        var completed = Assert.Single(events, item => item.Event == "response.completed");
+        using var completedJson = JsonDocument.Parse(completed.Data);
+        Assert.Equal("resp-upstream-2", completedJson.RootElement.GetProperty("response").GetProperty("id").GetString());
+        Assert.Equal(messageId, completedJson.RootElement.GetProperty("response").GetProperty("output")[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
     public void Trusted_finish_is_required_for_Antigravity_done_and_eof()
     {
         var adapter = new ChatCompletionsResponsesStreamAdapter("m", requireTrustedFinish: true);
@@ -149,10 +183,13 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
         var messageDone = Assert.Single(events, item => item.Event == "response.output_item.done" && item.Data.Contains("\"message\"", StringComparison.Ordinal));
         using var messageDoneJson = JsonDocument.Parse(messageDone.Data);
         Assert.Equal("{\"outcome\":\"allow\"}", messageDoneJson.RootElement.GetProperty("item").GetProperty("content")[0].GetProperty("text").GetString());
+        var messageId = messageDoneJson.RootElement.GetProperty("item").GetProperty("id").GetString();
+        Assert.StartsWith("msg_", messageId, StringComparison.Ordinal);
 
         var completed = Assert.Single(events, item => item.Event == "response.completed");
         using var json = JsonDocument.Parse(completed.Data);
         var message = Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.Equal(messageId, message.GetProperty("id").GetString());
         Assert.Equal("message", message.GetProperty("type").GetString());
         Assert.Equal("{\"outcome\":\"allow\"}", message.GetProperty("content")[0].GetProperty("text").GetString());
     }

@@ -318,7 +318,8 @@ public static class OpenAiProtocolAdapter
             ? messageElement
             : default;
         var output = new JsonArray();
-        var messageId = ReadString(root, "id") is { } responseId ? responseId + "-msg" : "msg-adapted";
+        var messageId = "msg_" + Guid.NewGuid().ToString("N");
+        var reasoningId = ReadString(root, "id") is { } responseId ? responseId + "-msg" : "msg-adapted";
         var text = message.ValueKind == JsonValueKind.Object && message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String
             ? content.GetString()
             : null;
@@ -331,7 +332,7 @@ public static class OpenAiProtocolAdapter
             output.Add(new JsonObject
             {
                 ["type"] = "reasoning",
-                ["id"] = messageId + "-reasoning",
+                ["id"] = reasoningId + "-reasoning",
                 ["summary"] = new JsonArray { new JsonObject { ["type"] = "summary_text", ["text"] = reasoning } }
             });
         }

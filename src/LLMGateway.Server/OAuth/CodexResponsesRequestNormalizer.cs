@@ -71,7 +71,7 @@ public static class CodexResponsesRequestNormalizer
                 return true;
             }
 
-            if (ToolItemNeedsNormalization(item, out _))
+            if (MessageItemNeedsNormalization(item, out _) || ToolItemNeedsNormalization(item, out _))
             {
                 return true;
             }
@@ -85,44 +85,25 @@ public static class CodexResponsesRequestNormalizer
         writer.WriteStartArray();
         foreach (var item in input.EnumerateArray())
         {
-            if (TryGetSystemMessageRole(item, out var roleProperty))
-            {
-                writer.WriteStartObject();
-                foreach (var property in item.EnumerateObject())
-                {
-                    if (string.Equals(property.Name, roleProperty.Name, StringComparison.Ordinal))
-                    {
-                        writer.WriteString(property.Name, "developer");
-                    }
-                    else
-                    {
-                        property.WriteTo(writer);
-                    }
-                }
-                writer.WriteEndObject();
-                continue;
-            }
-
-            if (ToolItemNeedsNormalization(item, out var normalizedItemId))
+            var changeRole = TryGetSystemMessageRole(item, out var roleProperty);
+            var changeId = MessageItemNeedsNormalization(item, out var normalizedItemId) ||
+                           ToolItemNeedsNormalization(item, out normalizedItemId);
+            if (changeRole || changeId)
             {
                 writer.WriteStartObject();
                 var idWritten = false;
                 foreach (var property in item.EnumerateObject())
                 {
-                    if (string.Equals(property.Name, "id", StringComparison.OrdinalIgnoreCase))
+                    if (changeRole && property.Name == roleProperty.Name)
+                        writer.WriteString(property.Name, "developer");
+                    else if (changeId && string.Equals(property.Name, "id", StringComparison.OrdinalIgnoreCase))
                     {
                         writer.WriteString(property.Name, normalizedItemId);
                         idWritten = true;
                     }
-                    else
-                    {
-                        property.WriteTo(writer);
-                    }
+                    else property.WriteTo(writer);
                 }
-                if (!idWritten)
-                {
-                    writer.WriteString("id", normalizedItemId);
-                }
+                if (changeId && !idWritten) writer.WriteString("id", normalizedItemId);
                 writer.WriteEndObject();
                 continue;
             }
@@ -131,6 +112,27 @@ public static class CodexResponsesRequestNormalizer
         }
 
         writer.WriteEndArray();
+    }
+
+    // Only complete semantic messages have portable identities. References and
+    // opaque native items must retain their original route-bound identity.
+    private static bool MessageItemNeedsNormalization(JsonElement item, out string normalizedItemId)
+    {
+        normalizedItemId = string.Empty;
+        if (item.ValueKind != JsonValueKind.Object ||
+            !item.TryGetProperty("role", out var role) || role.ValueKind != JsonValueKind.String ||
+            !item.TryGetProperty("content", out var content) ||
+            content.ValueKind is not (JsonValueKind.Array or JsonValueKind.String) ||
+            (item.TryGetProperty("type", out var type) &&
+             (type.ValueKind != JsonValueKind.String || type.GetString() != "message")) ||
+            !item.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String)
+            return false;
+        var originalId = id.GetString();
+        if (string.IsNullOrWhiteSpace(originalId) || originalId.StartsWith("msg", StringComparison.Ordinal))
+            return false;
+        var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("message\0" + originalId));
+        normalizedItemId = "msg_" + Convert.ToHexString(hash)[..32].ToLowerInvariant();
+        return true;
     }
 
     private static bool ToolItemNeedsNormalization(JsonElement item, out string normalizedItemId)

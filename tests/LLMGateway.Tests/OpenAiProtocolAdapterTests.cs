@@ -424,8 +424,26 @@ public sealed class OpenAiProtocolAdapterTests
         var message = Assert.Single(root.GetProperty("output").EnumerateArray(), item => item.GetProperty("type").GetString() == "message");
         var functionCall = Assert.Single(root.GetProperty("output").EnumerateArray(), item => item.GetProperty("type").GetString() == "function_call");
         Assert.Equal("output_text", message.GetProperty("content")[0].GetProperty("type").GetString());
+        Assert.StartsWith("msg_", message.GetProperty("id").GetString(), StringComparison.Ordinal);
         Assert.Equal("lookup", functionCall.GetProperty("name").GetString());
         Assert.Equal(14, root.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+    }
+
+    [Fact]
+    public void Non_streaming_chat_message_uses_msg_prefix_and_keeps_reasoning_id_unchanged()
+    {
+        const string response = """
+            {"id":"resp-upstream","choices":[{"message":{"role":"assistant","content":"hello","reasoning_content":"thinking"},"finish_reason":"stop"}]}
+            """;
+
+        using var document = JsonDocument.Parse(OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(response, "public-model"));
+        var root = document.RootElement;
+        var message = Assert.Single(root.GetProperty("output").EnumerateArray(), item => item.GetProperty("type").GetString() == "message");
+        var reasoning = Assert.Single(root.GetProperty("output").EnumerateArray(), item => item.GetProperty("type").GetString() == "reasoning");
+
+        Assert.Equal("resp-upstream", root.GetProperty("id").GetString());
+        Assert.StartsWith("msg_", message.GetProperty("id").GetString(), StringComparison.Ordinal);
+        Assert.Equal("resp-upstream-msg-reasoning", reasoning.GetProperty("id").GetString());
     }
 
     [Fact]

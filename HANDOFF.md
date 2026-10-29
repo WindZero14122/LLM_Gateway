@@ -4,6 +4,14 @@
 项目目录：E:\07Code\LLM gateway
 当前源码版本：**v0.63.6**（版本源：Directory.Build.props）
 
+## 0.63.7（Codex 消息 ID 兼容）
+
+- 修复 GW-f47873358adb45f8a9e169d820cb72ce 对应第一方消息 ID 前缀错误：仅在 Codex 发送副本，将完整 message 的非空非法字符串 ID 稳定映射为 msg_ 加 SHA-256 前 32 位十六进制。合法 msg 前缀、缺失与损坏 ID、工具 call_id 和原生 opaque 项保持原有规则；system 角色与 ID 同时规范化。
+- Chat 转 Responses 的新消息生成独立 msg_ ID，流式 added / delta / done / 最终 output 复用同一 ID，覆盖上游 response ID 变化及 reasoning-only fallback。
+- 无数据库迁移或配置变化。诊断未保存正文，不能确定具体 item_UUID 的最初生成来源。测试使用模拟上游，原会话仍需部署验收。
+
+- 验证：隔离分支 Release 全量 2149/2149；定向回归 87/87；完整解决方案构建 0 错误，仅既有 WMC1506；版本门禁 0.63.7 / 0.63.7.0 通过。
+
 ## v0.63.6 Codex 自动标题原生路由与流式兼容（2026-10-29）
 
 - 两条独立断点共同导致现场失败。第一，当前 Codex 自动标题使用隐藏模型 `gpt-5.6-luna`；0.61.5 曾实现的隐式第一方路由提交 `fe5dd14` 未进入当前 `main`，0.63.5 在目录找不到公开映射时直接返回 404，标题响应从未进入 `G:` 改写。第二，真实流可在 `response.output_item.done` 给出完整标题、终结 `response.output` 为空，旧改写器要求两处都存在且一致，因此即使路由成功也会 fail-open 原样透传。
