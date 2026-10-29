@@ -2,7 +2,7 @@
 
 更新时间：2026-10-29
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.63.6**（版本源：Directory.Build.props）
+当前源码版本：**v0.64.0**（版本源：Directory.Build.props）
 
 ## 0.64.0（Codex 独立 Responses provider）
 
@@ -12,6 +12,13 @@
 - 第一方完整原生历史的无 sidecar 工具恢复逐一校验全部相邻 function/custom 调用，保留 agent/native 项及不可移植屏障；同认证分区任何 foreign route 的调用归属冲突（包括 current+foreign 同时命中）继续拒绝。修复 GW-d3c43f39367c46f59cfc2501d81878e3 所暴露的恢复路径被 agent blocker 提前遮蔽问题；现场无正文，不能断言已完整还原现场历史。
 - 配套修复子代理创建的 agents 表恢复时误删后续 provider 起始标记；保留管理块边界及原始文本往返。
 - 隔离分支最终 Release 全量 2161/2161；子代理 UI Smoke 38/38；当前桌面包 CLI 0.165.0-alpha.1.2 的临时 profile / DPAPI 凭据 / 两请求工具轮次通过。完整解决方案构建 0 错误，仅既有 WMC1506 与测试 CS8602；版本门禁 0.64.0 / 0.64.0.0 通过。CLI 实际仍请求 reasoning.encrypted_content，不能宣称取消原生 Agent Loop 或全部密文状态。
+
+- 集成结果：修复提交 2cb7071 已快进合入 main；主目录 Release 全量 2161/2161，完整解决方案构建 0 错误，仅既有 WMC1506；版本门禁 0.64.0 / 0.64.0.0 通过。未修改真实用户配置、数据库或调用真实模型上游。
+- 双架构自包含安装器已生成，通过版本、运行时、XBF/PRI、资源与 PE 架构门禁，FileVersion 均为 0.64.0.0；仅构建，未安装或运行。
+- LLMGateway-Setup-0.64.0-x64.exe：82820325 字节，SHA-256 `B1682D117DC13F49FEAEA5E21F0B9399B2C6E642B92A8CAB7E390477394CBB92`。
+- LLMGateway-Setup-0.64.0-arm64.exe：77937400 字节，SHA-256 `6AF840056EF687EDC1602574A9DA7AD402758A6B32BFE68A3A3CEDF78D7C276F`。
+- 哈希清单：`artifacts/LLMGateway-Setup-0.64.0-SHA256SUMS.txt`；上一版本为 0.63.7。
+
 
 ## 0.63.7（Codex 消息 ID 兼容）
 
