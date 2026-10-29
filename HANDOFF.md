@@ -11,7 +11,8 @@
 - 标题响应以成功终结后的唯一 complete assistant 消息为来源。终结快照存在标题时校验一致，冲突则 fail-open；空终结输出允许完成项单独提供标题。SSE 按 `item_id`、`output_index` 与 `content_index` 改写目标 delta / text done / content part done / output item done / terminal，只重序列化被修改 block，完整保留其他 `id`、`retry`、注释、空行、CRLF 和 `[DONE]`。重复标题 delta 后续置为空字符串。
 - 请求识别兼容正文和 `x-codex-turn-metadata` 请求头，有效 `thread_source` 冲突时拒绝。诊断记录开关快照、识别来源状态和白名单结果码，不保存用户提示、标题正文或完整响应。无数据库迁移、无配置格式变化。
 - 现场 0.63.2 的 `Codex.PortableContextEnabled` 与 `Codex.SessionTitlePrefixEnabled` 均为 `true`。使用当前 Codex CLI 0.165.0-alpha.1.2、临时 profile 和本机模拟上游验证标题请求同时在正文与请求头携带 `thread_source=thread_title`，因此仅读正文不是本机实测根因。
-- 验证：标题与路由定向 34/34；隔离工作树 Release 全量 2143/2143；完整解决方案 Release 构建 0 错误，仅既有 WMC1506 和测试 CS8602；版本门禁 0.63.6 / 0.63.6.0、标题源码与产物门禁通过。双架构安装器结果及最终 SHA 见本版本交付提交。
+- 验证：标题与路由定向 34/34；隔离工作树与主目录 `main` 的 Release 全量均为 2143/2143；完整解决方案 Release 构建 0 错误，仅既有 WMC1506 和测试 CS8602；版本门禁 0.63.6 / 0.63.6.0、标题源码与产物门禁通过。
+- 修复提交 `e812366` 已快进合入 `main`。双架构自包含安装器均通过运行时、XBF/PRI、资源和 PE 架构门禁，FileVersion 均为 `0.63.6.0`，仅构建、未安装或运行。x64：`artifacts/LLMGateway-Setup-0.63.6-x64.exe`，82826184 字节，SHA-256 `DBE324C984F5AC5B3BCB336BF01574F80643156B84116EB353FA92EBA342F515`；ARM64：`artifacts/LLMGateway-Setup-0.63.6-arm64.exe`，77931322 字节，SHA-256 `1ABE8971EF63CA32938CAFD719D3BA1ABF34F1B031631E50302F39C42B93FD28`。哈希清单为 `artifacts/LLMGateway-Setup-0.63.6-SHA256SUMS.txt`。
 - `GW-c780db10dbbe4c21852ba3b4653a6895`、`GW-20d441675ce9471caa6d0938a1b12d7d`、`GW-319b71eca1674aee8f000b5aaed1569a` 是本次评审子代理触发的既有密文代理恢复 409，不属于标题改写失败；标题调查未保存正文或密文。
 
 ## 当前修复范围（v0.63.0 Codex Computer Use）

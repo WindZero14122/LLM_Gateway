@@ -10,6 +10,8 @@
 - 请求识别同时接受正文和 `x-codex-turn-metadata` 请求头，正文与请求头有效 `thread_source` 冲突时拒绝改写。诊断新增标题请求识别和固定结果码：`marked`、`already_marked`、`not_title_request`、`metadata_conflict`、`missing_completed_title_item`、`conflicting_title_text`、`invalid_title_json`、`upstream_not_completed`，不保存标题正文。
 - 新增隐藏模型唯一 OAuth 路由、显式映射优先、普通请求 404、准确上游模型和账号、空终结输出、SSE 帧保真、内容块精确关联、冲突、非成功终结及元数据回归。发布门禁检查 Core / Server 的隐藏路由和新标题实现，以及 App 的标题开关控件。测试使用临时配置和模拟上游，未修改真实用户配置或数据库，未调用真实模型上游。
 - 验证：标题与路由定向 34/34，Release 全量 2143/2143，完整解决方案构建 0 错误，仅既有 WMC1506 与 3 条既有测试 CS8602；`Validate-Project.ps1` 和 `Validate-CodexTitleFeature.ps1` 通过 0.63.6 / 0.63.6.0。真实 Codex 新建会话仍需部署后验收。
+- 修复提交 `e812366` 已快进合入 `main`，主目录完整 Release 测试复验 2143/2143、解决方案构建 0 错误，版本和标题产物门禁通过。双架构自包含安装器通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，FileVersion 均为 `0.63.6.0`，仅构建、未安装或运行。
+- x64：`artifacts/LLMGateway-Setup-0.63.6-x64.exe`（82826184 字节，SHA-256 `DBE324C984F5AC5B3BCB336BF01574F80643156B84116EB353FA92EBA342F515`）；ARM64：`artifacts/LLMGateway-Setup-0.63.6-arm64.exe`（77931322 字节，SHA-256 `1ABE8971EF63CA32938CAFD719D3BA1ABF34F1B031631E50302F39C42B93FD28`）。哈希清单为 `artifacts/LLMGateway-Setup-0.63.6-SHA256SUMS.txt`。
 
 ## 0.63.5（Codex 模型切换摘要重放与输出密文请求兼容）
 

@@ -8,6 +8,14 @@
 - 方案设计、Agent 方案设计、只读分析、没有最终项目修改，或用户明确要求不合并 / 不打包 / 不提交 / 不推送时，按对应任务边界执行。验证失败、合并冲突、脏工作区、远端分叉或权限问题无法安全处理时，保留工作并报告阻塞，不覆盖用户修改、不强推、不把半成品标记为完成。
 - 可再生构建包、安装器和发布压缩包最多保留当前版本与上一个版本；只有当前产物验证、提交、推送并确认存在后，才按准确路径和归属清理更早产物。Git 历史与来源不明的文件不在清理范围内。
 
+## v0.63.6 Codex 自动标题原生路由与流式兼容（2026-10-29）
+
+- 当前 Codex 自动标题使用隐藏模型 `gpt-5.6-luna`。0.61.5 的隐式第一方路由提交 `fe5dd14` 未进入当前 `main`，导致 0.63.5 在公开目录缺少该模型时提前返回 404；本版仅在明确 `thread_title`、精确隐藏模型且无显式公开映射时，选择唯一启用的 Codex OAuth provider 与该 provider 固定账号，普通请求仍为 404，显式映射优先。
+- 自动标题流可只在 `response.output_item.done` 提供完整标题、终结 `response.output` 为空；本版以成功终结后的唯一 assistant 消息为来源。SSE 按 `item_id` / `output_index` / `content_index` 精确定位，只重序列化被改写 block，保留其他 `id`、`retry`、注释、CRLF 与 `[DONE]`；标题请求头与正文元数据同时兼容，冲突时拒绝。
+- 标题与路由定向 34/34；隔离工作树与主目录 `main` 的 Release 全量均为 2143/2143；完整解决方案 Release 构建 0 错误，仅既有 WMC1506 和 3 条既有测试 CS8602；`Validate-Project.ps1` 与 `Validate-CodexTitleFeature.ps1` 通过 0.63.6 / 0.63.6.0。测试只使用临时配置与模拟上游，未修改真实用户配置或数据库。
+- 修复提交 `e812366` 已快进合入 `main`；双架构自包含安装器通过版本、运行时、XBF/PRI、资源和 PE 架构门禁，仅构建，未安装或运行。真实 Codex 新会话仍须安装后验收。
+- x64：`artifacts/LLMGateway-Setup-0.63.6-x64.exe`，82826184 字节，SHA-256 `DBE324C984F5AC5B3BCB336BF01574F80643156B84116EB353FA92EBA342F515`；ARM64：`artifacts/LLMGateway-Setup-0.63.6-arm64.exe`，77931322 字节，SHA-256 `1ABE8971EF63CA32938CAFD719D3BA1ABF34F1B031631E50302F39C42B93FD28`。哈希清单为 `artifacts/LLMGateway-Setup-0.63.6-SHA256SUMS.txt`；上一版本为 0.63.5。
+
 ## v0.63.5 Codex 模型切换摘要重放与输出密文请求兼容（2026-10-28）
 
 - 对应截图追溯码 `GW-915c2b4d632342d4bdc54b88bdb387a5`（第一方 replay_prepare 409）与 `GW-6793ed01638a43418f6aab7069d740fc`（切换 Flash 后 include 400）。两次均未发送上游；诊断不包含正文，具体密文形态与 include 值由代码复现及官方上游实现佐证，不能称为现场原始请求已完整还原。
