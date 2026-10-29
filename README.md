@@ -1,8 +1,10 @@
 # LLM Gateway
 
+当前版本：`0.63.6`。本版本恢复当前 Codex 隐藏自动标题模型 `gpt-5.6-luna` 的隐式第一方 OAuth 路由，并修复流式消息完成而终结输出为空时未添加 `G:` 前缀的问题。标题请求识别兼容正文和请求头元数据，SSE 只改写目标标题帧并保留其余原始帧。手动重命名不受影响。
+
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.63.5**。修复从第三方切回第一方时，只有文字摘要的 reasoning 被误当作原生密文而拒绝工具历史的问题；兼容 Codex 新增的 `output.encrypted_content` 请求项，Chat 转换仍拒绝未知 include。支持 Codex 切换思考强度产生的 `configuration_update`，第一方原样保留，第三方按最后一次更新映射请求思考参数。远程压缩保留真实上游错误，CommandCode / DeepSeek 压缩的指定 HTTP 5xx 最多补发一次。Codex 连接页可编辑原生 `model_context_window`，自动压缩阈值继续由 Codex 按模型目录规则管理；旧版网关写入的 compact 覆盖会在读取时清理并保留恢复锚点。子代理支持离线第一方模型及三种继承模式，模式和模型选择自动保存；连接后可选第一方、普通直连上游和竞争池模型。含原生密文 `agent_message` 的子代理任务只在 account/subject 精确且唯一的 Codex OAuth 竞争池成员上续跑。Codex 本身没有独立子代理“加速”配置，因此该部分跟随主会话。既有 Computer Use、上下文重放、会话标题标记与诊断模式继续保留。
+当前源码版本：**0.63.6**。本版本修复 Codex 自动会话标题在流式消息完成、但终结输出为空时未添加 `G:` 前缀的问题，并兼容内容块完成事件、自动标题更新和标题请求头元数据。修复从第三方切回第一方时，只有文字摘要的 reasoning 被误当作原生密文而拒绝工具历史的问题；兼容 Codex 新增的 `output.encrypted_content` 请求项，Chat 转换仍拒绝未知 include。支持 Codex 切换思考强度产生的 `configuration_update`，第一方原样保留，第三方按最后一次更新映射请求思考参数。远程压缩保留真实上游错误，CommandCode / DeepSeek 压缩的指定 HTTP 5xx 最多补发一次。Codex 连接页可编辑原生 `model_context_window`，自动压缩阈值继续由 Codex 按模型目录规则管理；旧版网关写入的 compact 覆盖会在读取时清理并保留恢复锚点。子代理支持离线第一方模型及三种继承模式，模式和模型选择自动保存；连接后可选第一方、普通直连上游和竞争池模型。含原生密文 `agent_message` 的子代理任务只在 account/subject 精确且唯一的 Codex OAuth 竞争池成员上续跑。Codex 本身没有独立子代理“加速”配置，因此该部分跟随主会话。既有 Computer Use、上下文重放、会话标题标记与诊断模式继续保留。
 
 ## 用户级技能管理
 
@@ -20,7 +22,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.63.5-x64.exe` 与 `artifacts/LLMGateway-Setup-0.63.5-arm64.exe`，哈希清单为 `artifacts/LLMGateway-Setup-0.63.5-SHA256SUMS.txt`。两份安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；FileVersion 均为 `0.63.5.0`，已通过自包含运行时、XBF/PRI、资源和 PE 架构门禁。安装器仅构建，未安装或运行；详细验证与哈希见 `CHANGELOG.md`。
+安装器：`artifacts/LLMGateway-Setup-0.63.6-x64.exe` 与 `artifacts/LLMGateway-Setup-0.63.6-arm64.exe`，哈希清单为 `artifacts/LLMGateway-Setup-0.63.6-SHA256SUMS.txt`。两份安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；FileVersion 均为 `0.63.6.0`，已通过自包含运行时、XBF/PRI、资源和 PE 架构门禁。安装器仅构建，未安装或运行；详细验证与哈希见 `CHANGELOG.md`。
 
 ## 核心原则
 

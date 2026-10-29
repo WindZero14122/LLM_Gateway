@@ -116,6 +116,130 @@ public sealed class CodexPortableContextEndpointTests
             catch (IOException) { }
         }
     }
+
+    [Fact]
+    public async Task Thread_title_marker_uses_completed_item_when_terminal_output_is_empty()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-stream-endpoint-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Title stream tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            const string titleText = "{\"title\":\"fix stream\",\"description\":\"searchable\"}";
+            var stream = "event: response.output_text.delta\n" +
+                $"data: {{\"type\":\"response.output_text.delta\",\"item_id\":\"msg_title\",\"delta\":{JsonSerializer.Serialize(titleText)}}}\n\n" +
+                "event: response.output_item.done\n" +
+                $"data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"msg_title\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"output_text\",\"text\":{JsonSerializer.Serialize(titleText)}}}]}}}}\n\n" +
+                "event: response.completed\n" +
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp\",\"status\":\"completed\",\"output\":[]}}\n\n";
+            const string request = """{"stream":true,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}""";
+
+            var response = await SendAsync(request, modelId, services, runtime, catalog,
+                new InMemoryUsageLedger(), new RecordingCodexExecutor(stream));
+
+            Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
+            Assert.Contains("G:fix stream", response.Body, StringComparison.Ordinal);
+            Assert.Contains("searchable", response.Body, StringComparison.Ordinal);
+            Assert.Contains("event: response.output_text.delta", response.Body, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Hidden_title_model_uses_one_exact_oauth_account_while_ordinary_and_explicit_routes_keep_their_contracts()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-native-route-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Title native route tests", LocalApiKey.ComputeSecretHash("sk-portable-test"),
+            true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            const string titleText = "{\"title\":\"native route\"}";
+            var titleResponse = $$"""
+                {"id":"resp-title","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":{{JsonSerializer.Serialize(titleText)}}}]}]}
+                """;
+            const string request = """{"stream":false,"input":"title prompt"}""";
+            const string titleMetadata = """{"request_kind":"turn","thread_source":"thread_title"}""";
+
+            var hiddenExecutor = new RecordingCodexExecutor(titleResponse);
+            var hidden = await SendAsync(request, CodexInternalModels.ThreadTitle, services, runtime, catalog,
+                new InMemoryUsageLedger(), hiddenExecutor, titleMetadata,
+                new CodexInternalModelRouteResolver(new FakeAccounts()));
+
+            Assert.Equal(StatusCodes.Status200OK, hidden.StatusCode);
+            Assert.Equal("{\"title\":\"G:native route\"}", ReadAssistantText(hidden.Body));
+            var hiddenRequest = Assert.Single(hiddenExecutor.Requests);
+            Assert.Equal(CodexInternalModels.ThreadTitle,
+                JsonDocument.Parse(hiddenRequest).RootElement.GetProperty("model").GetString());
+            Assert.Equal("codex-oauth", Assert.Single(hiddenExecutor.Providers).Id);
+            Assert.Equal("account", Assert.Single(hiddenExecutor.AccountIds));
+
+            var ordinaryExecutor = new RecordingCodexExecutor(titleResponse);
+            var ordinary = await SendAsync(request, CodexInternalModels.ThreadTitle, services, runtime, catalog,
+                new InMemoryUsageLedger(), ordinaryExecutor, requestMetadata: null,
+                internalRouteResolver: new CodexInternalModelRouteResolver(new MissingCredentialAccounts()));
+            Assert.Equal(StatusCodes.Status404NotFound, ordinary.StatusCode);
+            Assert.Empty(ordinaryExecutor.Requests);
+
+            await repository.UpsertExposedModelAsync(new StoredExposedModel(
+                "explicit-title", CodexInternalModels.ThreadTitle, "Explicit title", "Direct",
+                "codex-model", null, true, 0));
+            await runtime.ReloadAsync();
+            var explicitExecutor = new RecordingCodexExecutor(titleResponse);
+            var explicitRoute = await SendAsync(request, CodexInternalModels.ThreadTitle, services, runtime, catalog,
+                new InMemoryUsageLedger(), explicitExecutor, titleMetadata,
+                new CodexInternalModelRouteResolver(new MissingCredentialAccounts()));
+
+            Assert.Equal(StatusCodes.Status200OK, explicitRoute.StatusCode);
+            Assert.Equal("{\"title\":\"G:native route\"}", ReadAssistantText(explicitRoute.Body));
+            Assert.Equal("gpt-test",
+                JsonDocument.Parse(Assert.Single(explicitExecutor.Requests)).RootElement.GetProperty("model").GetString());
+            Assert.Equal("codex-oauth", Assert.Single(explicitExecutor.Providers).Id);
+            Assert.Equal("account", Assert.Single(explicitExecutor.AccountIds));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
     [Fact]
     public async Task First_party_tool_continuation_uses_portable_history_and_keeps_verified_native_reasoning_route_bound()
     {
@@ -322,7 +446,9 @@ public sealed class CodexPortableContextEndpointTests
         GatewayRuntimeConfiguration runtime,
         GatewayCatalog catalog,
         IUsageLedger ledger,
-        ICodexResponsesExecutor executor)
+        ICodexResponsesExecutor executor,
+        string? requestMetadata = null,
+        CodexInternalModelRouteResolver? internalRouteResolver = null)
     {
         using var parsed = JsonDocument.Parse(requestBody);
         var input = parsed.RootElement.TryGetProperty("model", out _) ? requestBody : AddModel(requestBody, modelId);
@@ -335,6 +461,10 @@ public sealed class CodexPortableContextEndpointTests
         context.Request.Method = HttpMethods.Post;
         context.Request.ContentType = "application/json";
         context.Request.Headers.Authorization = "Bearer sk-portable-test";
+        if (requestMetadata is not null)
+        {
+            context.Request.Headers["x-codex-turn-metadata"] = requestMetadata;
+        }
         context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(input));
         using var responseBody = new MemoryStream();
         context.Response.Body = responseBody;
@@ -350,7 +480,8 @@ public sealed class CodexPortableContextEndpointTests
             services.GetRequiredService<ResponsesChatCompletionsAdapter>(),
             executor,
             new CodexAccountResolver(new FakeAccounts()),
-            services.GetRequiredService<AntigravityResponsesAdapter>());
+            services.GetRequiredService<AntigravityResponsesAdapter>(),
+            internalRouteResolver: internalRouteResolver);
 
         return (context.Response.StatusCode, Encoding.UTF8.GetString(responseBody.ToArray()));
     }
@@ -373,6 +504,8 @@ public sealed class CodexPortableContextEndpointTests
         public List<string> Requests { get; } = [];
         public List<bool> StreamingRequests { get; } = [];
         public List<string?> Sessions { get; } = [];
+        public List<Provider> Providers { get; } = [];
+        public List<string> AccountIds { get; } = [];
 
         public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
             bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
@@ -386,6 +519,8 @@ public sealed class CodexPortableContextEndpointTests
         {
             Requests.Add(rawJson);
             StreamingRequests.Add(streaming);
+            Providers.Add(provider);
+            AccountIds.Add(accountId);
             var response = _responses.Dequeue();
             var content = new StringContent(response, Encoding.UTF8,
                 response.StartsWith("event:", StringComparison.Ordinal) ? "text/event-stream" : "application/json");
@@ -414,11 +549,34 @@ public sealed class CodexPortableContextEndpointTests
         public Task<OAuthAccount?> FindAccountAsync(string id, CancellationToken cancellationToken = default)
             => Task.FromResult<OAuthAccount?>(new OAuthAccount("account", "codex-oauth", OAuthProviderKind.Codex,
                 "Test", null, null, true, OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}"));
-        public Task<OAuthCredential?> GetCredentialAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<OAuthCredential?> GetCredentialAsync(string id, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthCredential?>(new OAuthCredential(id, "protected", null, null, "Bearer",
+                DateTimeOffset.UtcNow.AddHours(1), null, 1));
         public Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpdateAccountStateAsync(string id, OAuthAccountState state, string? errorCode = null, DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeleteAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class MissingCredentialAccounts : IOAuthCredentialRepository
+    {
+        public Task<OAuthAccount?> FindAccountAsync(string id, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthAccount?>(new OAuthAccount("account", "codex-oauth", OAuthProviderKind.Codex,
+                "Test", null, null, true, OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1),
+                null, null, null, null, null, "{}"));
+
+        public Task<OAuthCredential?> GetCredentialAsync(string id, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthCredential?>(null);
+
+        public Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task UpdateAccountStateAsync(string id, OAuthAccountState state, string? errorCode = null,
+            DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task DeleteAsync(string id, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
     }
 }
 

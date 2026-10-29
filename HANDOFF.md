@@ -1,8 +1,18 @@
 # LLM Gateway 开发交接文档
 
-更新时间：2026-10-27
+更新时间：2026-10-29
 项目目录：E:\07Code\LLM gateway
-当前源码版本：**v0.63.0**（版本源：Directory.Build.props）
+当前源码版本：**v0.63.6**（版本源：Directory.Build.props）
+
+## v0.63.6 Codex 自动标题原生路由与流式兼容（2026-10-29）
+
+- 两条独立断点共同导致现场失败。第一，当前 Codex 自动标题使用隐藏模型 `gpt-5.6-luna`；0.61.5 曾实现的隐式第一方路由提交 `fe5dd14` 未进入当前 `main`，0.63.5 在目录找不到公开映射时直接返回 404，标题响应从未进入 `G:` 改写。第二，真实流可在 `response.output_item.done` 给出完整标题、终结 `response.output` 为空，旧改写器要求两处都存在且一致，因此即使路由成功也会 fail-open 原样透传。
+- 隐式标题路由只在正文或请求头明确为 `thread_title`、模型精确匹配 `gpt-5.6-luna` 且没有显式公开映射时启用；只选择启用、有效、凭据或刷新材料存在的唯一 Codex OAuth provider，并通过仓库既有 provider 固定账号解析发送。显式映射优先，普通请求仍为 404，合成模型不进入公开目录。多候选择 409，认证身份不符 403，账号或凭据不可用 503。
+- 标题响应以成功终结后的唯一 complete assistant 消息为来源。终结快照存在标题时校验一致，冲突则 fail-open；空终结输出允许完成项单独提供标题。SSE 按 `item_id`、`output_index` 与 `content_index` 改写目标 delta / text done / content part done / output item done / terminal，只重序列化被修改 block，完整保留其他 `id`、`retry`、注释、空行、CRLF 和 `[DONE]`。重复标题 delta 后续置为空字符串。
+- 请求识别兼容正文和 `x-codex-turn-metadata` 请求头，有效 `thread_source` 冲突时拒绝。诊断记录开关快照、识别来源状态和白名单结果码，不保存用户提示、标题正文或完整响应。无数据库迁移、无配置格式变化。
+- 现场 0.63.2 的 `Codex.PortableContextEnabled` 与 `Codex.SessionTitlePrefixEnabled` 均为 `true`。使用当前 Codex CLI 0.165.0-alpha.1.2、临时 profile 和本机模拟上游验证标题请求同时在正文与请求头携带 `thread_source=thread_title`，因此仅读正文不是本机实测根因。
+- 验证：标题与路由定向 34/34；隔离工作树 Release 全量 2143/2143；完整解决方案 Release 构建 0 错误，仅既有 WMC1506 和测试 CS8602；版本门禁 0.63.6 / 0.63.6.0、标题源码与产物门禁通过。双架构安装器结果及最终 SHA 见本版本交付提交。
+- `GW-c780db10dbbe4c21852ba3b4653a6895`、`GW-20d441675ce9471caa6d0938a1b12d7d`、`GW-319b71eca1674aee8f000b5aaed1569a` 是本次评审子代理触发的既有密文代理恢复 409，不属于标题改写失败；标题调查未保存正文或密文。
 
 ## 当前修复范围（v0.63.0 Codex Computer Use）
 

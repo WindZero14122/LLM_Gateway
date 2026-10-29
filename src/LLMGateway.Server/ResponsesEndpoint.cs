@@ -86,7 +86,8 @@ public static class ResponsesEndpoint
         ICodexResponsesExecutor codexResponsesExecutor,
         CodexAccountResolver codexAccountResolver,
         AntigravityResponsesAdapter antigravityResponsesAdapter,
-        ResponsesAnthropicMessagesAdapter? responsesAnthropicMessagesAdapter = null)
+        ResponsesAnthropicMessagesAdapter? responsesAnthropicMessagesAdapter = null,
+        CodexInternalModelRouteResolver? internalRouteResolver = null)
     {
         var stopwatch = Stopwatch.StartNew();
         var startedAt = DateTimeOffset.UtcNow;
@@ -138,6 +139,7 @@ public static class ResponsesEndpoint
         Diagnostics.DiagnosticSession.Current?.CaptureRequest(rawJson, "downstream");
         string modelId;
         var markThreadTitle = false;
+        var isThreadTitleRequest = false;
         try
         {
             using var document = JsonDocument.Parse(rawJson);
@@ -152,10 +154,23 @@ public static class ResponsesEndpoint
             publicModelId = modelId;
             requestWasStreaming = document.RootElement.TryGetProperty("stream", out var streamElement) &&
                                   streamElement.ValueKind == JsonValueKind.True;
+            var threadTitleRequestResult = CodexThreadTitleMarker.ClassifyThreadTitleRequest(
+                rawJson,
+                context.Request.Headers["x-codex-turn-metadata"].FirstOrDefault());
+            isThreadTitleRequest = threadTitleRequestResult == CodexThreadTitleMarker.MarkResult.Marked;
             markThreadTitle = portableContextEnabled &&
                               sessionTitlePrefixPreference &&
                               !CodexCompaction.IsCompactionTurn(rawJson) &&
-                              CodexThreadTitleMarker.IsThreadTitleRequest(rawJson);
+                              isThreadTitleRequest;
+            Diagnostics.DiagnosticSession.Current?.Set(
+                "gateway.session_title_request_detected",
+                isThreadTitleRequest);
+            if (threadTitleRequestResult == CodexThreadTitleMarker.MarkResult.MetadataConflict)
+            {
+                Diagnostics.DiagnosticSession.Current?.Set(
+                    "gateway.session_title_mark_result",
+                    CodexThreadTitleMarker.DiagnosticResultCode(threadTitleRequestResult));
+            }
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
@@ -170,7 +185,41 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var exposedModel = catalog.FindEnabledByPublicModelId(modelId);
+        ExposedModel? exposedModel = catalog.FindEnabledByPublicModelId(modelId);
+        CodexInternalModelRoute? internalRoute = null;
+        // Desktop Codex runs automatic titling as a hidden task with its built-in
+        // model. Only that exact request may use the implicit first-party route;
+        // explicit public mappings and all other requests keep their old behavior.
+        var useNativeTitleRoute = isThreadTitleRequest &&
+                                  CodexInternalModels.IsThreadTitleModel(modelId) &&
+                                  exposedModel is null;
+        if (useNativeTitleRoute)
+        {
+            var routeResolver = internalRouteResolver ??
+                context.RequestServices.GetRequiredService<CodexInternalModelRouteResolver>();
+            var resolution = await routeResolver.ResolveThreadTitleAsync(
+                catalog,
+                CodexClientToken.GetAuthenticated(context),
+                context.RequestAborted).ConfigureAwait(false);
+            if (resolution.Status != CodexInternalRouteStatus.Available || resolution.Route is null)
+            {
+                var (statusCode, errorCode) = resolution.Status switch
+                {
+                    CodexInternalRouteStatus.Ambiguous => (StatusCodes.Status409Conflict, "internal_model_route_ambiguous"),
+                    CodexInternalRouteStatus.ClientIdentityMismatch => (StatusCodes.Status403Forbidden, "oauth_account_mismatch"),
+                    CodexInternalRouteStatus.AccountUnavailable => (StatusCodes.Status503ServiceUnavailable, "oauth_account_unavailable"),
+                    _ => (StatusCodes.Status503ServiceUnavailable, "internal_model_route_unavailable")
+                };
+                await WriteErrorAsync(context, statusCode,
+                    "The Codex automatic title route is unavailable.", errorCode).ConfigureAwait(false);
+                return;
+            }
+
+            internalRoute = resolution.Route;
+            exposedModel = resolution.Route.ExposedModel;
+            Diagnostics.DiagnosticSession.Current?.Set("gateway.session_title_route", "native_oauth");
+        }
+
         if (exposedModel is null)
         {
             await WriteErrorAsync(context, StatusCodes.Status404NotFound, $"No enabled exposed model exists for '{modelId}'.", "model_not_found", "model").ConfigureAwait(false);
@@ -225,7 +274,7 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var providerModel = catalog.FindById(directMapping.ProviderModelId);
+        var providerModel = internalRoute?.ProviderModel ?? catalog.FindById(directMapping.ProviderModelId);
         selectedProviderModel = providerModel;
         if (providerModel is null || !providerModel.IsEnabled)
         {
@@ -233,7 +282,7 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var provider = catalog.FindProviderById(providerModel.ProviderId);
+        var provider = internalRoute?.Provider ?? catalog.FindProviderById(providerModel.ProviderId);
         selectedProvider = provider;
         if (provider is null || !provider.IsEnabled)
         {
@@ -254,7 +303,8 @@ public static class ResponsesEndpoint
                 // token when its built-in provider points here, so bill the
                 // account it actually authenticated with.
                 var clientToken = CodexClientToken.GetAuthenticated(context);
-                oauthAccountId = await codexAccountResolver.ResolveAsync(provider, clientToken, context.RequestAborted).ConfigureAwait(false);
+                oauthAccountId = internalRoute?.AccountId ??
+                    await codexAccountResolver.ResolveAsync(provider, clientToken, context.RequestAborted).ConfigureAwait(false);
                 if (oauthAccountId is not null) Diagnostics.DiagnosticSession.Current?.Set("auth.upstream_account.sha256", Diagnostics.DiagnosticSession.Fingerprint(oauthAccountId));
                 if (oauthAccountId is null)
                 {
@@ -923,19 +973,24 @@ public static class ResponsesEndpoint
         responseBuffer.Position = 0;
         var originalPayload = await ReadBufferTextAsync(responseBuffer, context.RequestAborted).ConfigureAwait(false);
         var payload = originalPayload;
+        var markerResult = CodexThreadTitleMarker.MarkResult.UpstreamNotCompleted;
 
         if (context.Response.StatusCode is >= 200 and < 300)
         {
             var contentType = context.Response.ContentType ?? string.Empty;
             var streamed = contentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase);
-            var rewritten = streamed
-                ? CodexThreadTitleMarker.TryMarkStream(originalPayload, out payload)
-                : CodexThreadTitleMarker.TryMarkJson(originalPayload, out payload);
-            if (!rewritten)
+            markerResult = streamed
+                ? CodexThreadTitleMarker.TryMarkStreamWithResult(originalPayload, out payload)
+                : CodexThreadTitleMarker.TryMarkJsonWithResult(originalPayload, out payload);
+            if (markerResult != CodexThreadTitleMarker.MarkResult.Marked)
             {
                 payload = originalPayload;
             }
         }
+
+        Diagnostics.DiagnosticSession.Current?.Set(
+            "gateway.session_title_mark_result",
+            CodexThreadTitleMarker.DiagnosticResultCode(markerResult));
 
         if (usageCapture is not null)
         {

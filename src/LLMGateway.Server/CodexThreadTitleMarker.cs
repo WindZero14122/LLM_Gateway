@@ -22,38 +22,45 @@ internal static class CodexThreadTitleMarker
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    internal static bool IsThreadTitleRequest(string rawJson)
+    internal enum MarkResult
     {
-        if (string.IsNullOrWhiteSpace(rawJson))
+        Marked,
+        AlreadyMarked,
+        NotTitleRequest,
+        MetadataConflict,
+        MissingCompletedTitleItem,
+        ConflictingTitleText,
+        InvalidTitleJson,
+        UpstreamNotCompleted
+    }
+
+    internal static bool IsThreadTitleRequest(string rawJson)
+        => IsThreadTitleRequest(rawJson, requestMetadata: null);
+
+    internal static bool IsThreadTitleRequest(string rawJson, string? requestMetadata)
+        => ClassifyThreadTitleRequest(rawJson, requestMetadata) == MarkResult.Marked;
+
+    private static bool TryReadThreadSource(string? metadataJson, out string? source)
+    {
+        source = null;
+        if (string.IsNullOrWhiteSpace(metadataJson))
         {
             return false;
         }
 
         try
         {
-            using var document = JsonDocument.Parse(rawJson);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object ||
-                !root.TryGetProperty("client_metadata", out var metadata) ||
-                metadata.ValueKind != JsonValueKind.Object ||
-                !metadata.TryGetProperty(TurnMetadataKey, out var encodedMetadata) ||
-                encodedMetadata.ValueKind != JsonValueKind.String)
-            {
-                return false;
-            }
-
-            var metadataJson = encodedMetadata.GetString();
-            if (string.IsNullOrWhiteSpace(metadataJson))
-            {
-                return false;
-            }
-
             using var turnMetadata = JsonDocument.Parse(metadataJson);
             var turnRoot = turnMetadata.RootElement;
-            return turnRoot.ValueKind == JsonValueKind.Object &&
-                   turnRoot.TryGetProperty("thread_source", out var source) &&
-                   source.ValueKind == JsonValueKind.String &&
-                   string.Equals(source.GetString(), ThreadTitleSource, StringComparison.Ordinal);
+            if (turnRoot.ValueKind != JsonValueKind.Object ||
+                !turnRoot.TryGetProperty("thread_source", out var sourceNode) ||
+                sourceNode.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            source = sourceNode.GetString();
+            return true;
         }
         catch (JsonException)
         {
@@ -61,30 +68,86 @@ internal static class CodexThreadTitleMarker
         }
     }
 
+    internal static MarkResult ClassifyThreadTitleRequest(string rawJson, string? requestMetadata)
+    {
+        string? bodySource = null;
+        string? headerSource = null;
+        try
+        {
+            using var document = JsonDocument.Parse(rawJson);
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("client_metadata", out var metadata) &&
+                metadata.ValueKind == JsonValueKind.Object &&
+                metadata.TryGetProperty(TurnMetadataKey, out var encodedMetadata) &&
+                encodedMetadata.ValueKind == JsonValueKind.String)
+            {
+                TryReadThreadSource(encodedMetadata.GetString(), out bodySource);
+            }
+        }
+        catch (JsonException)
+        {
+            return MarkResult.InvalidTitleJson;
+        }
+
+        TryReadThreadSource(requestMetadata, out headerSource);
+        if (bodySource is not null && headerSource is not null &&
+            !string.Equals(bodySource, headerSource, StringComparison.Ordinal))
+        {
+            return MarkResult.MetadataConflict;
+        }
+
+        return string.Equals(bodySource, ThreadTitleSource, StringComparison.Ordinal) ||
+               string.Equals(headerSource, ThreadTitleSource, StringComparison.Ordinal)
+            ? MarkResult.Marked
+            : MarkResult.NotTitleRequest;
+    }
+
     internal static bool TryMarkJson(string responseJson, out string markedJson)
+    {
+        var result = TryMarkJsonWithResult(responseJson, out markedJson);
+        return result == MarkResult.Marked;
+    }
+
+    internal static MarkResult TryMarkJsonWithResult(string responseJson, out string markedJson)
     {
         markedJson = responseJson;
         if (string.IsNullOrWhiteSpace(responseJson))
         {
-            return false;
+            return MarkResult.InvalidTitleJson;
         }
 
         try
         {
-            if (JsonNode.Parse(responseJson) is not JsonObject root ||
-                !TryFindSingleAssistantText(root, out var textNode) ||
-                !TryMarkSerializedTitle(textNode.GetValue<string>(), out var markedText))
+            if (JsonNode.Parse(responseJson) is not JsonObject root)
             {
-                return false;
+                return MarkResult.InvalidTitleJson;
+            }
+
+            if (root["status"] is JsonValue statusNode &&
+                statusNode.TryGetValue<string>(out var status) &&
+                !string.Equals(status, "completed", StringComparison.Ordinal))
+            {
+                return MarkResult.UpstreamNotCompleted;
+            }
+
+            if (!TryFindSingleAssistantText(root, out var textNode))
+            {
+                return MarkResult.MissingCompletedTitleItem;
+            }
+
+            var titleResult = TryMarkSerializedTitleWithResult(textNode.GetValue<string>(), out var markedText);
+            if (titleResult != MarkResult.Marked)
+            {
+                return titleResult;
             }
 
             textNode.ReplaceWith(markedText);
             markedJson = root.ToJsonString(SerializerOptions);
-            return true;
+            return MarkResult.Marked;
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
         {
-            return false;
+            return MarkResult.InvalidTitleJson;
         }
     }
 
@@ -95,126 +158,373 @@ internal static class CodexThreadTitleMarker
     /// </summary>
     internal static bool TryMarkStream(string responseStream, out string markedStream)
     {
+        var result = TryMarkStreamWithResult(responseStream, out markedStream);
+        return result == MarkResult.Marked;
+    }
+
+    internal static MarkResult TryMarkStreamWithResult(string responseStream, out string markedStream)
+    {
         markedStream = responseStream;
         if (string.IsNullOrWhiteSpace(responseStream))
         {
-            return false;
+            return MarkResult.InvalidTitleJson;
         }
 
-        var payloads = new List<(string Type, JsonObject Payload)>();
+        var payloads = new List<ParsedSseEvent>();
+        IReadOnlyList<SseBlock> blocks;
         try
         {
-            var dataLines = new List<string>();
-            foreach (var line in responseStream.Split('\n'))
+            blocks = ParseSseBlocks(responseStream);
+            for (var blockIndex = 0; blockIndex < blocks.Count; blockIndex++)
             {
-                var trimmed = line.TrimEnd('\r');
-                if (trimmed.Length == 0)
-                {
-                    AddStreamPayload(dataLines, payloads);
-                    dataLines.Clear();
-                    continue;
-                }
-
-                if (!trimmed.StartsWith("data:", StringComparison.Ordinal))
+                if (!TryReadSseData(blocks[blockIndex], out var data) || data == "[DONE]")
                 {
                     continue;
                 }
 
-                var data = trimmed["data:".Length..].TrimStart();
-                dataLines.Add(data);
+                if (JsonNode.Parse(data) is not JsonObject payload ||
+                    payload["type"] is not JsonValue typeNode ||
+                    !typeNode.TryGetValue<string>(out var type))
+                {
+                    throw new JsonException("An SSE data block must contain a Responses event object.");
+                }
+
+                payloads.Add(new ParsedSseEvent(blockIndex, type, payload));
             }
-            AddStreamPayload(dataLines, payloads);
 
-            var terminalIndex = payloads.FindLastIndex(static item =>
-                item.Type is "response.completed" or "response.incomplete");
+            var terminalIndex = payloads.FindLastIndex(static item => item.Type == "response.completed");
             if (terminalIndex < 0 ||
-                payloads[terminalIndex].Payload["response"] is not JsonObject terminalResponse ||
-                !TryFindSingleAssistantText(terminalResponse, out var terminalTextNode))
+                payloads[terminalIndex].Payload["response"] is not JsonObject terminalResponse)
             {
-                return false;
+                return MarkResult.UpstreamNotCompleted;
             }
 
-            var outputItemIndex = payloads.FindLastIndex(static item =>
-                item.Type == "response.output_item.done" &&
-                item.Payload["item"] is JsonObject message &&
-                string.Equals(message["type"]?.GetValue<string>(), "message", StringComparison.Ordinal));
-            if (outputItemIndex < 0 ||
-                payloads[outputItemIndex].Payload["item"] is not JsonObject finalMessage ||
-                !TryFindSingleAssistantTextInMessage(finalMessage, out var finalTextNode) ||
-                !string.Equals(finalTextNode.GetValue<string>(), terminalTextNode.GetValue<string>(), StringComparison.Ordinal))
+            if (terminalResponse["status"] is JsonValue terminalStatus &&
+                terminalStatus.TryGetValue<string>(out var status) &&
+                !string.Equals(status, "completed", StringComparison.Ordinal))
             {
-                return false;
+                return MarkResult.UpstreamNotCompleted;
             }
 
-            if (!TryMarkSerializedTitle(finalTextNode.GetValue<string>(), out var markedText))
+            var completedMessages = payloads
+                .Select((item, index) => (item, index))
+                .Where(entry => entry.item.Type == "response.output_item.done" &&
+                                entry.item.Payload["item"] is JsonObject message &&
+                                IsCompletedAssistantMessage(message))
+                .ToArray();
+            if (completedMessages.Length == 0)
             {
-                return false;
+                return MarkResult.MissingCompletedTitleItem;
+            }
+
+            if (completedMessages.Length != 1)
+            {
+                return MarkResult.InvalidTitleJson;
+            }
+
+            var outputItemIndex = completedMessages[0].index;
+            var finalMessage = (JsonObject)completedMessages[0].item.Payload["item"]!;
+            if (!TryFindSingleAssistantTextInMessage(
+                    finalMessage,
+                    out var finalTextNode,
+                    out var targetContentIndex))
+            {
+                return MarkResult.MissingCompletedTitleItem;
+            }
+
+            JsonNode? terminalTextNode = null;
+            if (TryFindSingleAssistantText(terminalResponse, out var candidateTerminalText) &&
+                !string.Equals(finalTextNode.GetValue<string>(), candidateTerminalText.GetValue<string>(), StringComparison.Ordinal))
+            {
+                return MarkResult.ConflictingTitleText;
+            }
+            else
+            {
+                terminalTextNode = candidateTerminalText;
+            }
+
+            var titleResult = TryMarkSerializedTitleWithResult(finalTextNode.GetValue<string>(), out var markedText);
+            if (titleResult != MarkResult.Marked)
+            {
+                return titleResult;
             }
 
             finalTextNode.ReplaceWith(markedText);
-            terminalTextNode.ReplaceWith(markedText);
+            terminalTextNode?.ReplaceWith(markedText);
+            payloads[completedMessages[0].index].Changed = true;
+            if (terminalTextNode is not null)
+            {
+                payloads[terminalIndex].Changed = true;
+            }
 
-            var emittedDelta = false;
+            var seenDelta = false;
+            var targetOutputIndex = TryGetNonNegativeInt32(finalMessage["output_index"] is JsonValue outputIndexNode &&
+                outputIndexNode.TryGetValue<int>(out var completedOutputIndex)
+                ? completedOutputIndex
+                : completedMessages[0].item.Payload["output_index"] is JsonValue eventOutputIndexNode &&
+                  eventOutputIndexNode.TryGetValue<int>(out var completedEventOutputIndex)
+                    ? completedEventOutputIndex
+                    : null);
             for (var index = 0; index < payloads.Count; index++)
             {
-                var (type, payload) = payloads[index];
-                if (type == "response.output_text.delta" && payload["delta"] is JsonValue delta)
+                var streamEvent = payloads[index];
+                var payload = streamEvent.Payload;
+                if (streamEvent.Type == "response.output_text.delta" && payload["delta"] is JsonValue delta &&
+                    IsTargetEvent(payload, finalMessage, targetOutputIndex, targetContentIndex))
                 {
-                    delta.ReplaceWith(emittedDelta ? string.Empty : markedText);
-                    emittedDelta = true;
+                    if (!seenDelta)
+                    {
+                        delta.ReplaceWith(markedText);
+                    }
+                    else
+                    {
+                        delta.ReplaceWith(string.Empty);
+                    }
+                    seenDelta = true;
+                    streamEvent.Changed = true;
                 }
-                else if (type == "response.output_text.done" && payload["text"] is JsonValue done)
+                else if (streamEvent.Type == "response.output_text.done" && payload["text"] is JsonValue done &&
+                         IsTargetEvent(payload, finalMessage, targetOutputIndex, targetContentIndex))
                 {
                     done.ReplaceWith(markedText);
+                    streamEvent.Changed = true;
+                }
+                else if (streamEvent.Type == "response.content_part.done" &&
+                         payload["part"] is JsonObject part &&
+                         string.Equals(part["type"]?.GetValue<string>(), "output_text", StringComparison.Ordinal) &&
+                         part["text"] is JsonValue partText &&
+                         IsTargetEvent(payload, finalMessage, targetOutputIndex, targetContentIndex))
+                {
+                    partText.ReplaceWith(markedText);
+                    streamEvent.Changed = true;
                 }
             }
 
+            var changedEvents = payloads
+                .Where(static item => item.Changed)
+                .ToDictionary(static item => item.BlockIndex);
             var builder = new StringBuilder(responseStream.Length + Prefix.Length + 32);
-            foreach (var (type, payload) in payloads)
+            for (var blockIndex = 0; blockIndex < blocks.Count; blockIndex++)
             {
-                builder.Append("event: ").Append(type).Append('\n');
-                    builder.Append("data: ").Append(payload.ToJsonString(SerializerOptions)).Append("\n\n");
+                if (changedEvents.TryGetValue(blockIndex, out var changedEvent))
+                {
+                    builder.Append(RenderSseBlock(
+                        blocks[blockIndex],
+                        changedEvent.Payload.ToJsonString(SerializerOptions)));
+                }
+                else
+                {
+                    builder.Append(blocks[blockIndex].Raw);
+                }
             }
 
             markedStream = builder.ToString();
-            return true;
+            return MarkResult.Marked;
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
         {
-            return false;
+            return MarkResult.InvalidTitleJson;
         }
     }
 
-    private static bool AddStreamPayload(List<string> dataLines, List<(string Type, JsonObject Payload)> payloads)
+    private static bool IsTargetEvent(
+        JsonObject payload,
+        JsonObject finalMessage,
+        int? targetOutputIndex,
+        int? targetContentIndex)
     {
-        if (dataLines.Count == 0)
+        var hasItemId = payload["item_id"] is not null;
+        var hasOutputIndex = payload["output_index"] is not null;
+        var hasContentIndex = payload["content_index"] is not null;
+        if (!hasItemId && !hasOutputIndex && !hasContentIndex)
         {
+            // Compatible Responses servers may omit both identities. The title
+            // candidate is accepted only when the stream has exactly one
+            // completed assistant message, so these text events belong to it.
             return true;
         }
 
-        var data = string.Join('\n', dataLines);
-        if (data == "[DONE]")
+        if (hasItemId)
         {
-            return true;
+            if (payload["item_id"] is not JsonValue itemIdNode ||
+                !itemIdNode.TryGetValue<string>(out var eventItemId) ||
+                finalMessage["id"] is not JsonValue finalIdNode ||
+                !finalIdNode.TryGetValue<string>(out var finalId) ||
+                !string.Equals(eventItemId, finalId, StringComparison.Ordinal))
+            {
+                return false;
+            }
         }
 
-        if (JsonNode.Parse(data) is not JsonObject payload ||
-            payload["type"] is not JsonValue typeNode ||
-            !typeNode.TryGetValue<string>(out var type))
+        if (hasOutputIndex)
         {
-            throw new JsonException("An SSE data block must contain a Responses event object.");
+            if (payload["output_index"] is not JsonValue outputIndexNode ||
+                !outputIndexNode.TryGetValue<int>(out var eventOutputIndex))
+            {
+                return false;
+            }
+
+            if (targetOutputIndex is { } expectedOutputIndex && eventOutputIndex != expectedOutputIndex)
+            {
+                return false;
+            }
         }
 
-        payloads.Add((type, payload));
+        if (hasContentIndex)
+        {
+            if (payload["content_index"] is not JsonValue contentIndexNode ||
+                !contentIndexNode.TryGetValue<int>(out var eventContentIndex))
+            {
+                return false;
+            }
+
+            if (targetContentIndex is { } expectedContentIndex && eventContentIndex != expectedContentIndex)
+            {
+                return false;
+            }
+        }
+
         return true;
+    }
+
+    private static int? TryGetNonNegativeInt32(int? value)
+        => value is >= 0 ? value : null;
+
+    private static bool IsCompletedAssistantMessage(JsonObject item)
+        => string.Equals(item["type"]?.GetValue<string>(), "message", StringComparison.Ordinal) &&
+           string.Equals(item["role"]?.GetValue<string>(), "assistant", StringComparison.Ordinal);
+
+    internal static string DiagnosticResultCode(MarkResult result)
+        => result switch
+        {
+            MarkResult.Marked => "marked",
+            MarkResult.AlreadyMarked => "already_marked",
+            MarkResult.NotTitleRequest => "not_title_request",
+            MarkResult.MetadataConflict => "metadata_conflict",
+            MarkResult.MissingCompletedTitleItem => "missing_completed_title_item",
+            MarkResult.ConflictingTitleText => "conflicting_title_text",
+            MarkResult.InvalidTitleJson => "invalid_title_json",
+            MarkResult.UpstreamNotCompleted => "upstream_not_completed",
+            _ => "invalid_title_json"
+        };
+
+    private static IReadOnlyList<SseBlock> ParseSseBlocks(string stream)
+    {
+        var lines = new List<SseLine>();
+        for (var position = 0; position < stream.Length;)
+        {
+            var lineStart = position;
+            while (position < stream.Length && stream[position] is not ('\r' or '\n'))
+            {
+                position++;
+            }
+
+            var text = stream[lineStart..position];
+            var endingStart = position;
+            if (position < stream.Length)
+            {
+                if (stream[position] == '\r' && position + 1 < stream.Length && stream[position + 1] == '\n')
+                {
+                    position += 2;
+                }
+                else
+                {
+                    position++;
+                }
+            }
+
+            lines.Add(new SseLine(text, stream[endingStart..position]));
+        }
+
+        var blocks = new List<SseBlock>();
+        var current = new List<SseLine>();
+        foreach (var line in lines)
+        {
+            current.Add(line);
+            if (line.Text.Length != 0)
+            {
+                continue;
+            }
+
+            blocks.Add(new SseBlock(string.Concat(current.Select(static item => item.Raw)), current));
+            current = [];
+        }
+
+        if (current.Count > 0)
+        {
+            blocks.Add(new SseBlock(string.Concat(current.Select(static item => item.Raw)), current));
+        }
+
+        return blocks;
+    }
+
+    private static bool TryReadSseData(SseBlock block, out string data)
+    {
+        var dataLines = block.Lines
+            .Where(static line => line.Text.StartsWith("data:", StringComparison.Ordinal))
+            .Select(static line => line.Text["data:".Length..].TrimStart())
+            .ToArray();
+        if (dataLines.Length == 0)
+        {
+            data = string.Empty;
+            return false;
+        }
+
+        data = string.Join('\n', dataLines);
+        return true;
+    }
+
+    private static string RenderSseBlock(SseBlock block, string data)
+    {
+        var builder = new StringBuilder(block.Raw.Length + data.Length + 8);
+        var dataWritten = false;
+        foreach (var line in block.Lines)
+        {
+            if (!line.Text.StartsWith("data:", StringComparison.Ordinal))
+            {
+                builder.Append(line.Raw);
+                continue;
+            }
+
+            if (dataWritten)
+            {
+                continue;
+            }
+
+            builder.Append("data: ").Append(data).Append(line.Ending);
+            dataWritten = true;
+        }
+
+        return builder.ToString();
+    }
+
+    private sealed record SseLine(string Text, string Ending)
+    {
+        public string Raw => Text + Ending;
+    }
+
+    private sealed record SseBlock(string Raw, IReadOnlyList<SseLine> Lines);
+
+    private sealed class ParsedSseEvent(int blockIndex, string type, JsonObject payload)
+    {
+        public int BlockIndex { get; } = blockIndex;
+        public string Type { get; } = type;
+        public JsonObject Payload { get; } = payload;
+        public bool Changed { get; set; }
     }
 
     internal static bool TryMarkSerializedTitle(string serializedTitle, out string markedSerializedTitle)
     {
+        var result = TryMarkSerializedTitleWithResult(serializedTitle, out markedSerializedTitle);
+        return result == MarkResult.Marked;
+    }
+
+    internal static MarkResult TryMarkSerializedTitleWithResult(string serializedTitle, out string markedSerializedTitle)
+    {
         markedSerializedTitle = serializedTitle;
         if (string.IsNullOrWhiteSpace(serializedTitle))
         {
-            return false;
+            return MarkResult.InvalidTitleJson;
         }
 
         try
@@ -222,33 +532,67 @@ internal static class CodexThreadTitleMarker
             if (JsonNode.Parse(serializedTitle) is not JsonObject titleObject ||
                 titleObject["title"] is not JsonValue titleValue ||
                 !titleValue.TryGetValue<string>(out var title) ||
-                !TryBuildMarkedTitle(title, out var markedTitle))
+                !TryFindSingleTitleField(serializedTitle))
             {
-                return false;
+                return MarkResult.InvalidTitleJson;
+            }
+
+            var titleResult = TryBuildMarkedTitleWithResult(title, out var markedTitle);
+            if (titleResult != MarkResult.Marked)
+            {
+                return titleResult;
             }
 
             titleValue.ReplaceWith(markedTitle);
             markedSerializedTitle = titleObject.ToJsonString(SerializerOptions);
-            return true;
+            return MarkResult.Marked;
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
         {
+            return MarkResult.InvalidTitleJson;
+        }
+    }
+
+    private static bool TryFindSingleTitleField(string serializedTitle)
+    {
+        using var document = JsonDocument.Parse(serializedTitle);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
             return false;
         }
+
+        var count = 0;
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            if (property.NameEquals("title") &&
+                property.Value.ValueKind == JsonValueKind.String &&
+                property.Value.GetString() is not null)
+            {
+                count++;
+            }
+        }
+
+        return count == 1;
     }
 
     internal static bool TryBuildMarkedTitle(string title, out string markedTitle)
     {
+        var result = TryBuildMarkedTitleWithResult(title, out markedTitle);
+        return result == MarkResult.Marked;
+    }
+
+    internal static MarkResult TryBuildMarkedTitleWithResult(string title, out string markedTitle)
+    {
         markedTitle = title;
         if (string.IsNullOrWhiteSpace(title))
         {
-            return false;
+            return MarkResult.InvalidTitleJson;
         }
 
         var trimmed = title.TrimStart();
         if (trimmed.StartsWith(Prefix, StringComparison.Ordinal))
         {
-            return false;
+            return MarkResult.AlreadyMarked;
         }
 
         var available = MaxTitleCharacters - Prefix.Length;
@@ -257,11 +601,11 @@ internal static class CodexThreadTitleMarker
             : trimmed;
         if (content.Length == 0)
         {
-            return false;
+            return MarkResult.InvalidTitleJson;
         }
 
         markedTitle = Prefix + content;
-        return true;
+        return MarkResult.Marked;
     }
 
     private static bool TryFindSingleAssistantText(JsonObject root, out JsonNode textNode)
@@ -280,7 +624,7 @@ internal static class CodexThreadTitleMarker
                 continue;
             }
 
-            if (!TryFindSingleAssistantTextInMessage(message, out var candidate))
+            if (!TryFindSingleAssistantTextInMessage(message, out var candidate, out _))
             {
                 continue;
             }
@@ -303,9 +647,13 @@ internal static class CodexThreadTitleMarker
         return true;
     }
 
-    private static bool TryFindSingleAssistantTextInMessage(JsonObject message, out JsonNode textNode)
+    private static bool TryFindSingleAssistantTextInMessage(
+        JsonObject message,
+        out JsonNode textNode,
+        out int? contentIndex)
     {
         textNode = null!;
+        contentIndex = null;
         if (!string.Equals(message["type"]?.GetValue<string>(), "message", StringComparison.Ordinal) ||
             !string.Equals(message["role"]?.GetValue<string>(), "assistant", StringComparison.Ordinal) ||
             message["content"] is not JsonArray content)
@@ -314,8 +662,9 @@ internal static class CodexThreadTitleMarker
         }
 
         JsonNode? found = null;
-        foreach (var part in content)
+        for (var index = 0; index < content.Count; index++)
         {
+            var part = content[index];
             if (part is not JsonObject outputText ||
                 !string.Equals(outputText["type"]?.GetValue<string>(), "output_text", StringComparison.Ordinal) ||
                 outputText["text"] is not JsonValue text ||
@@ -330,6 +679,11 @@ internal static class CodexThreadTitleMarker
             }
 
             found = text;
+            contentIndex = TryGetNonNegativeInt32(
+                outputText["content_index"] is JsonValue contentIndexNode &&
+                contentIndexNode.TryGetValue<int>(out var explicitContentIndex)
+                    ? explicitContentIndex
+                    : index);
         }
 
         if (found is null)

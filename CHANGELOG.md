@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.63.6（Codex 自动标题原生路由与流式兼容）
+
+- 修复自动标题请求在进入改写器前得到 404 的根因：当前 Codex 使用隐藏模型 `gpt-5.6-luna`，而 `main` 曾删除 0.61.5 的隐式第一方路由。仅在正文或请求头明确为 `thread_title`、模型精确匹配且没有显式公开映射时，选择唯一启用的 Codex OAuth provider，并继续使用其固定账号；普通请求、其他相近模型和显式公开映射保持原路由规则。合成路由不进入公开模型目录。
+- 修复 Codex 自动标题响应中的 `response.output_item.done` 已含完整标题、但 `response.completed.response.output` 为空时，网关错误跳过标题改写的问题。成功终结后以唯一的已完成 assistant 消息作为标题来源；终结快照仍有消息时校验文本一致，冲突则原样返回。
+- SSE 改写同步处理 `response.output_text.delta`、`response.output_text.done`、`response.content_part.done`、`output_item.done` 和终结快照，按 `item_id` 关联目标消息。只重序列化发生改写的 SSE block；其余 `id`、`retry`、注释、空行、CRLF 与 `[DONE]` 原样保留。重复标题 delta 的首个承载完整标记，后续保持 `delta` 字段并置为空字符串。
+- 请求识别同时接受正文和 `x-codex-turn-metadata` 请求头，正文与请求头有效 `thread_source` 冲突时拒绝改写。诊断新增标题请求识别和固定结果码：`marked`、`already_marked`、`not_title_request`、`metadata_conflict`、`missing_completed_title_item`、`conflicting_title_text`、`invalid_title_json`、`upstream_not_completed`，不保存标题正文。
+- 新增隐藏模型唯一 OAuth 路由、显式映射优先、普通请求 404、准确上游模型和账号、空终结输出、SSE 帧保真、内容块精确关联、冲突、非成功终结及元数据回归。发布门禁检查 Core / Server 的隐藏路由和新标题实现，以及 App 的标题开关控件。测试使用临时配置和模拟上游，未修改真实用户配置或数据库，未调用真实模型上游。
+- 验证：标题与路由定向 34/34，Release 全量 2143/2143，完整解决方案构建 0 错误，仅既有 WMC1506 与 3 条既有测试 CS8602；`Validate-Project.ps1` 和 `Validate-CodexTitleFeature.ps1` 通过 0.63.6 / 0.63.6.0。真实 Codex 新建会话仍需部署后验收。
+
 ## 0.63.5（Codex 模型切换摘要重放与输出密文请求兼容）
 
 - 修复从第三方切回第一方时，只有文字摘要的 `reasoning` 被误判为需要来源路由校验的原生思考状态，导致 `native_tool_context_unavailable`。`encrypted_content` 缺失、null 或空字符串时不建立原生工具重放锚点；完整输入副本移除这类摘要，保留工具调用、结果与顺序。真正密文及损坏的非字符串值继续经过原有来源路由、认证分区与工具轮次校验。
