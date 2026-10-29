@@ -44,6 +44,130 @@ public sealed class ResponsesNativeReplayTests
     }
 
     [Fact]
+    public void Full_first_party_input_keeps_sidecarless_reasoning_and_encrypted_agent_message_on_its_native_route()
+    {
+        var store = new ResponsesConversationReplayStore();
+        const string request = """{"model":"m","input":[{"type":"message","role":"user","content":"before tools"},{"type":"reasoning","id":"reasoning1","encrypted_content":"reasoning-state"},{"type":"function_call","id":"fc1","call_id":"call1","name":"first","arguments":"{}"},{"type":"function_call","id":"fc2","call_id":"call2","name":"second","arguments":"{}"},{"type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"input_text","text":"handoff header"},{"type":"encrypted_content","encrypted_content":"agent-state"}]},{"type":"function_call_output","call_id":"call1","output":"first result"},{"type":"function_call_output","call_id":"call2","output":"second result"}]}""";
+
+        var prepared = Prepare(store, request);
+
+        using (var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson))
+        {
+            var input = upstream.RootElement.GetProperty("input");
+            Assert.Equal(7, input.GetArrayLength());
+            Assert.Equal("reasoning-state", input[1].GetProperty("encrypted_content").GetString());
+            Assert.Equal("call1", input[2].GetProperty("call_id").GetString());
+            Assert.Equal("call2", input[3].GetProperty("call_id").GetString());
+            Assert.Equal("agent_message", input[4].GetProperty("type").GetString());
+            Assert.Equal("agent-state", input[4].GetProperty("content")[1].GetProperty("encrypted_content").GetString());
+            Assert.Equal("call1", input[5].GetProperty("call_id").GetString());
+            Assert.Equal("call2", input[6].GetProperty("call_id").GetString());
+        }
+        Assert.False(prepared.IsPortable);
+        Assert.Equal("agent_message", prepared.PortabilityBlocker!.ItemType);
+        Assert.DoesNotContain("reasoning-state", prepared.PortableRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("agent-state", prepared.PortableRequestJson, StringComparison.Ordinal);
+
+        Assert.True(store.TryStorePortableCompleted(prepared, Response("resp-agent-native"), false, "codex/model", "key", true));
+        var sameRoute = Prepare(store,
+            """{"model":"m","previous_response_id":"resp-agent-native","input":"continue"}""");
+        Assert.Contains("previous_response_id", sameRoute.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.False(sameRoute.IsPortable);
+        Assert.Equal("opaque_agent_message_not_portable", Assert.Throws<ProtocolAdapterException>(() =>
+            store.PreparePortableRequest("""{"model":"m","previous_response_id":"resp-agent-native","input":"switch"}""",
+                "codex/other-model", "key", true, true, true)).Code);
+        Assert.Equal("native_item_source_mismatch", Assert.Throws<ProtocolAdapterException>(() =>
+            store.PreparePortableRequest(request, "codex/other-model", "key", true, true, true)).Code);
+
+        var differentPartition = store.PreparePortableRequest(request, "codex/other-model", "other-key", true, true, true);
+        Assert.Contains("agent-state", differentPartition.UpstreamRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sidecarless_reasoning_requires_every_adjacent_tool_call_to_have_a_complete_round()
+    {
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"reasoning1","encrypted_content":"reasoning-state"},{"type":"function_call","call_id":"complete-call","name":"first","arguments":"{}"},{"type":"function_call","call_id":"incomplete-call","name":"second","arguments":"{}"},{"type":"function_call_output","call_id":"complete-call","output":"first result"},{"type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"encrypted_content","encrypted_content":"agent-state"}]}]}""";
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => Prepare(new(), request));
+
+        Assert.Equal("native_tool_context_unavailable", exception.Code);
+    }
+
+    [Fact]
+    public void Sidecarless_reasoning_keeps_a_mixed_function_and_custom_tool_round()
+    {
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"reasoning1","encrypted_content":"reasoning-state"},{"type":"function_call","call_id":"function-call","name":"first","arguments":"{}"},{"type":"custom_tool_call","call_id":"custom-call","name":"second","input":"{}"},{"type":"function_call_output","call_id":"function-call","output":"first result"},{"type":"custom_tool_call_output","call_id":"custom-call","output":"second result"}]}""";
+
+        var prepared = Prepare(new(), request);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal(5, input.GetArrayLength());
+        Assert.Equal("reasoning", input[0].GetProperty("type").GetString());
+        Assert.Equal("function_call", input[1].GetProperty("type").GetString());
+        Assert.Equal("custom_tool_call", input[2].GetProperty("type").GetString());
+        Assert.Equal("function_call_output", input[3].GetProperty("type").GetString());
+        Assert.Equal("custom_tool_call_output", input[4].GetProperty("type").GetString());
+        Assert.True(prepared.IsPortable);
+        Assert.DoesNotContain("reasoning-state", prepared.PortableRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sidecarless_reasoning_rejects_an_adjacent_tool_call_without_a_call_id()
+    {
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"reasoning1","encrypted_content":"reasoning-state"},{"type":"function_call","name":"first","arguments":"{}"},{"type":"function_call_output","call_id":"function-call","output":"first result"}]}""";
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => Prepare(new(), request));
+
+        Assert.Equal("native_tool_context_unavailable", exception.Code);
+    }
+
+    [Fact]
+    public void Sidecarless_reasoning_rejects_a_conflicting_route_for_any_adjacent_tool_call()
+    {
+        var store = new ResponsesConversationReplayStore();
+        var foreign = store.PreparePortableRequest(
+            """{"model":"m","input":"foreign tool turn"}""",
+            "codex/foreign-model",
+            "key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true,
+            allowNativeOnlyItems: true);
+        const string foreignResponse = """{"id":"resp-foreign-tool","object":"response","status":"completed","output":[{"type":"function_call","id":"fc-foreign","call_id":"call2","name":"second","arguments":"{}"}]}""";
+        Assert.True(store.TryStorePortableCompleted(foreign, foreignResponse, false, "codex/foreign-model", "key", true));
+
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"reasoning1","encrypted_content":"reasoning-state"},{"type":"function_call","id":"fc1","call_id":"call1","name":"first","arguments":"{}"},{"type":"function_call","id":"fc2","call_id":"call2","name":"second","arguments":"{}"},{"type":"function_call_output","call_id":"call1","output":"first result"},{"type":"function_call_output","call_id":"call2","output":"second result"},{"type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"encrypted_content","encrypted_content":"agent-state"}]}]}""";
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => Prepare(store, request));
+
+        Assert.Equal("native_tool_context_unavailable", exception.Code);
+    }
+
+    [Fact]
+    public void Sidecarless_reasoning_rejects_a_call_id_stored_on_both_routes_without_a_reasoning_sidecar()
+    {
+        var store = new ResponsesConversationReplayStore();
+        var current = Prepare(store, """{"model":"m","input":"current route turn"}""");
+        const string currentResponse = """{"id":"resp-current-tool","object":"response","status":"completed","output":[{"type":"function_call","id":"fc-current","call_id":"shared-call","name":"current","arguments":"{}"}]}""";
+        Assert.True(store.TryStorePortableCompleted(current, currentResponse, false, "codex/model", "key", true));
+
+        var foreign = store.PreparePortableRequest(
+            """{"model":"m","input":"foreign route turn"}""",
+            "codex/foreign-model",
+            "key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true,
+            allowNativeOnlyItems: true);
+        const string foreignResponse = """{"id":"resp-foreign-shared-tool","object":"response","status":"completed","output":[{"type":"function_call","id":"fc-foreign","call_id":"shared-call","name":"foreign","arguments":"{}"}]}""";
+        Assert.True(store.TryStorePortableCompleted(foreign, foreignResponse, false, "codex/foreign-model", "key", true));
+
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"reasoning1","encrypted_content":"unmatched-reasoning-state"},{"type":"function_call","id":"fc-input","call_id":"shared-call","name":"current","arguments":"{}"},{"type":"function_call_output","call_id":"shared-call","output":"result"}]}""";
+        var exception = Assert.Throws<ProtocolAdapterException>(() => Prepare(store, request));
+
+        Assert.Equal("native_tool_context_unavailable", exception.Code);
+    }
+
+    [Fact]
     public void Unknown_input_reports_exact_location_without_echoing_arbitrary_type_text()
     {
         var store = new ResponsesConversationReplayStore();

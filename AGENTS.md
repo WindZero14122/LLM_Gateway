@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.64.0（Codex 独立 Responses provider）
+
+- Codex 连接使用独立 llm_gateway Responses provider，复用 DPAPI sidecar 和 auth.command；不在 TOML 写入明文密钥，不混用 requires_openai_auth/env_key。网关继续使用已绑定的 OAuth 上游账号，客户端 ChatGPT 登录文件不改写。
+- 旧管理块支持受校验的迁移和恢复；新入口须重启 Codex 后使用新会话验收，既有密文历史不能自动迁移为便携文本。原生 Agent Loop 继续由 Codex 负责，能力与账号菜单受 Codex 自定义 provider 行为约束。
+
+- 第一方完整原生历史的无 sidecar 工具恢复逐一校验全部相邻 function/custom 调用，保留 agent/native 项及不可移植屏障；同认证分区任何 foreign route 的调用归属冲突（包括 current+foreign 同时命中）继续拒绝。修复 GW-d3c43f39367c46f59cfc2501d81878e3 所暴露的恢复路径被 agent blocker 提前遮蔽问题；现场无正文，不能断言已完整还原现场历史。
+- 配套修复子代理创建的 agents 表恢复时误删后续 provider 起始标记；保留管理块边界及原始文本往返。
+- 隔离分支最终 Release 全量 2161/2161；子代理 UI Smoke 38/38；当前桌面包 CLI 0.165.0-alpha.1.2 的临时 profile / DPAPI 凭据 / 两请求工具轮次通过。完整解决方案构建 0 错误，仅既有 WMC1506 与测试 CS8602；版本门禁 0.64.0 / 0.64.0.0 通过。CLI 实际仍请求 reasoning.encrypted_content，不能宣称取消原生 Agent Loop 或全部密文状态。
+
 ## 0.63.7（Codex 消息 ID 兼容）
 
 - 修复 GW-f47873358adb45f8a9e169d820cb72ce 对应第一方消息 ID 前缀错误：仅在 Codex 发送副本，将完整 message 的非空非法字符串 ID 稳定映射为 msg_ 加 SHA-256 前 32 位十六进制。合法 msg 前缀、缺失与损坏 ID、工具 call_id 和原生 opaque 项保持原有规则；system 角色与 ID 同时规范化。

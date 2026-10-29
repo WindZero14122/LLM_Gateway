@@ -63,6 +63,7 @@ public static class CodexSubagentConfigEditor
     public const string SlotPrefix = "# llm-gateway-prior-subagent-slot: ";
     public const string ModelSlot = SlotPrefix + "default_subagent_model";
     public const string EffortSlot = SlotPrefix + "default_subagent_reasoning_effort";
+    private const string CodexProviderBlockBegin = "# BEGIN LLM Gateway Codex provider v1";
 
     private static readonly Regex TableHeader = new(@"^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex AgentsTableHeader = new(@"^\s*\[\s*(?:agents|""agents""|'agents')\s*\]\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -225,7 +226,24 @@ public static class CodexSubagentConfigEditor
 
             if (!hasOtherSettings)
             {
-                lines.RemoveRange(tableIndex, currentTableEnd - tableIndex);
+                // The provider block's begin/hash comments precede its first
+                // TOML table header, so they look like trailing [agents]
+                // comments to FindTableEndIndex. Preserve that cross-editor
+                // boundary when removing an empty table created by us.
+                var providerBlockStart = lines.FindIndex(
+                    tableIndex + 1,
+                    currentTableEnd - tableIndex - 1,
+                    static line => line == CodexProviderBlockBegin);
+                var removeEnd = providerBlockStart >= 0 ? providerBlockStart : currentTableEnd;
+                var removeStart = tableIndex;
+                // Match the existing EOF cleanup when the provider block is
+                // the only content following our formerly terminal table.
+                if (providerBlockStart >= 0)
+                {
+                    while (removeStart > 0 && string.IsNullOrWhiteSpace(lines[removeStart - 1]))
+                        removeStart--;
+                }
+                lines.RemoveRange(removeStart, removeEnd - removeStart);
                 while (lines.Count > 0 && string.IsNullOrWhiteSpace(lines[^1]))
                 {
                     lines.RemoveAt(lines.Count - 1);

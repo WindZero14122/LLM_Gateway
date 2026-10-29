@@ -123,6 +123,31 @@ public sealed class CodexIntegrationManagerTests : IDisposable
     }
 
     [Fact]
+    public void Restore_after_native_save_created_agents_table_preserves_gateway_provider_markers()
+    {
+        Directory.CreateDirectory(_profile);
+        var path = Path.Combine(_profile, "config.toml");
+        const string original = "[features]\nweb_search = true\n";
+        File.WriteAllText(path, original);
+        var manager = new CodexIntegrationManager(() => _profile);
+
+        manager.ApplyNativeSubagent(new CodexSubagentTarget(false, "gpt-6-luna", "medium",
+            ModelFollowsMain: false, ReasoningFollowsMain: false));
+        manager.Apply("dpapi:v1:AQ==", Catalog, 8317,
+            new CodexSubagentSelection(CodexSubagentSelectionKind.Model, "Flash", "high"));
+
+        var connected = File.ReadAllText(path);
+        Assert.Contains("# BEGIN LLM Gateway Codex provider v1", connected);
+        Assert.Contains("# END LLM Gateway Codex provider v1", connected);
+        Assert.Equal(8317, CodexUserConfigEditor.ReadManagedGatewayPort(connected));
+
+        manager.Restore();
+
+        Assert.Equal(original, File.ReadAllText(path));
+        Assert.False(manager.GetStatus().IsApplied);
+    }
+
+    [Fact]
     public void Restore_after_refresh_to_follow_main_restores_native_agents_and_keeps_unrelated_values()
     {
         Directory.CreateDirectory(_profile);

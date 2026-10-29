@@ -41,17 +41,20 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
-    public void Apply_keeps_the_built_in_openai_provider_and_redirects_it_to_the_gateway()
+    public void Apply_selects_the_gateway_responses_provider_with_local_command_auth()
     {
         var applied = CodexUserConfigEditor.Apply(RealisticOriginal, @"C:\Users\Ada\.codex\llm-gateway-integration\models.json", 8317, "auth.ps1");
 
-        // Codex refuses to load a configuration that overrides the built-in
-        // openai provider, and keeping the OpenAI identity is what preserves
-        // the ChatGPT login and account menu.
-        Assert.Contains("model_provider = \"openai\"", applied);
-        Assert.Contains("openai_base_url = \"http://127.0.0.1:8317/v1\"", applied);
-        Assert.DoesNotContain("[model_providers.", applied);
-        Assert.DoesNotContain("llm_gateway", applied);
+        Assert.Contains("model_provider = \"llm_gateway\"", applied);
+        Assert.Contains("model_catalog_json = \"C:\\\\Users\\\\Ada\\\\.codex\\\\llm-gateway-integration\\\\models.json\"", applied);
+        Assert.DoesNotContain("openai_base_url =", applied);
+        Assert.Contains("[model_providers.llm_gateway]", applied);
+        Assert.Contains("base_url = \"http://127.0.0.1:8317/v1\"", applied);
+        Assert.Contains("wire_api = \"responses\"", applied);
+        Assert.Contains("[model_providers.llm_gateway.auth]", applied);
+        Assert.Contains("command = \"powershell.exe\"", applied);
+        Assert.Contains("args = [\"-NoProfile\", \"-NonInteractive\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"auth.ps1\"]", applied);
+        Assert.DoesNotContain("requires_openai_auth", applied);
         Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(applied));
     }
 
@@ -135,6 +138,66 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
+    public void Inspect_rejects_a_missing_provider_block_for_the_gateway_root()
+    {
+        var applied = CodexUserConfigEditor.Apply("", "catalog.json", 8317, "auth.ps1");
+        var lines = applied.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        var providerStart = lines.IndexOf("# BEGIN LLM Gateway Codex provider v1");
+        var providerEnd = lines.IndexOf("# END LLM Gateway Codex provider v1");
+        Assert.True(providerStart >= 0 && providerEnd > providerStart);
+        lines.RemoveRange(providerStart, providerEnd - providerStart + 1);
+        var missingProvider = string.Join("\n", lines);
+
+        Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(missingProvider));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(missingProvider, "catalog.json", 8317, "auth.ps1"));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ReadManagedGatewayPort(missingProvider));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Restore(missingProvider));
+    }
+
+    [Fact]
+    public void Inspect_rejects_a_provider_block_moved_before_the_managed_root()
+    {
+        var applied = CodexUserConfigEditor.Apply("", "catalog.json", 8317, "auth.ps1");
+        var lines = applied.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        var providerStart = lines.IndexOf("# BEGIN LLM Gateway Codex provider v1");
+        var providerEnd = lines.IndexOf("# END LLM Gateway Codex provider v1");
+        Assert.True(providerStart >= 0 && providerEnd > providerStart);
+        var providerBlock = lines.Skip(providerStart).Take(providerEnd - providerStart + 1).ToArray();
+        lines.RemoveRange(providerStart, providerBlock.Length);
+        var rootStart = lines.IndexOf("# BEGIN LLM Gateway Codex root settings v1");
+        Assert.True(rootStart >= 0);
+        lines.InsertRange(rootStart, providerBlock);
+        var movedProvider = string.Join("\n", lines);
+
+        Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(movedProvider));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(movedProvider, "catalog.json", 8317, "auth.ps1"));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ReadManagedGatewayPort(movedProvider));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Restore(movedProvider));
+    }
+
+    [Fact]
+    public void Apply_migrates_legacy_openai_redirect_hash_idempotently_and_restore_recovers_exact_original()
+    {
+        const string original = "# keep\nmodel_provider = \"openai\"\nopenai_base_url = \"http://127.0.0.1:8080/v1\"\nmodel = \"gpt-6-luna\"\n[features]\nx = true\n";
+        var current = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        var legacyOpenAiRedirect = ConvertToLegacyOpenAiRedirect(current, 8317);
+        var olderSaltedOpenAiRedirect = ConvertToLegacyOpenAiRedirect(current, 8317, saltRootHashWithOpenAi: true);
+
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(legacyOpenAiRedirect));
+        Assert.Equal(8317, CodexUserConfigEditor.ReadManagedGatewayPort(legacyOpenAiRedirect));
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(olderSaltedOpenAiRedirect));
+
+        var migrated = CodexUserConfigEditor.Apply(legacyOpenAiRedirect, "catalog.json", 8319, "auth.ps1");
+        Assert.Contains("model_provider = \"llm_gateway\"", migrated);
+        Assert.DoesNotContain("openai_base_url =", migrated);
+        Assert.Contains("base_url = \"http://127.0.0.1:8319/v1\"", migrated);
+        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(migrated));
+        Assert.Equal(8319, CodexUserConfigEditor.ReadManagedGatewayPort(migrated));
+        Assert.Equal(migrated, CodexUserConfigEditor.Apply(migrated, "catalog.json", 8319, "auth.ps1"));
+        Assert.Equal(original, CodexUserConfigEditor.Restore(migrated));
+    }
+
+    [Fact]
     public void Codex_can_change_selected_model_without_invalidating_gateway_routing_block()
     {
         const string original = "model = \"gpt-6-luna\"\n";
@@ -146,17 +209,17 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
-    public void Apply_replaces_an_existing_openai_base_url_and_restore_puts_it_back()
+    public void Apply_hides_an_existing_openai_base_url_and_restore_puts_it_back()
     {
         const string original = "model_provider = \"openai\"\nopenai_base_url = \"http://127.0.0.1:8080/v1\"\nmodel = \"gpt-6-luna\"\n";
 
         var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
-        Assert.Contains("openai_base_url = \"http://127.0.0.1:8317/v1\"", applied);
-        Assert.DoesNotContain("8080", applied);
+        Assert.Contains("model_provider = \"llm_gateway\"", applied);
+        Assert.Contains("base_url = \"http://127.0.0.1:8317/v1\"", applied);
+        Assert.DoesNotContain("openai_base_url =", applied);
 
         var restored = CodexUserConfigEditor.Restore(applied);
-        Assert.Contains("openai_base_url = \"http://127.0.0.1:8080/v1\"", restored);
-        Assert.DoesNotContain("8317", restored);
+        Assert.Equal(original, restored);
         Assert.Equal(CodexUserConfigStatus.NotApplied, CodexUserConfigEditor.Inspect(restored));
     }
 
@@ -197,10 +260,11 @@ public sealed class CodexUserConfigEditorTests
     public void Apply_and_restore_refuse_managed_value_edits()
     {
         var edited = CodexUserConfigEditor.Apply("", "catalog.json", 8317, "auth.ps1")
-            .Replace("openai_base_url = \"http://127.0.0.1:8317/v1\"", "openai_base_url = \"http://evil.example/v1\"", StringComparison.Ordinal);
+            .Replace("base_url = \"http://127.0.0.1:8317/v1\"", "base_url = \"http://evil.example/v1\"", StringComparison.Ordinal);
 
         Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(edited));
         Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Apply(edited, "catalog.json", 8317, "auth.ps1"));
+        Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.ReadManagedGatewayPort(edited));
         Assert.Throws<InvalidOperationException>(() => CodexUserConfigEditor.Restore(edited));
     }
 
@@ -298,9 +362,8 @@ public sealed class CodexUserConfigEditorTests
     [Fact]
     public void Restore_accepts_the_previous_root_and_provider_block_revision()
     {
-        // Exact shape written by the revision that used a dedicated
-        // llm_gateway provider: a two-key root block plus a credential table.
-        // Codex now rejects that table, so applying must remove it.
+        // Exact shape written by the earlier command-backed provider revision:
+        // a two-key root block plus a credential table.
         const string legacyCatalogLine = "model_catalog_json = \"C:\\\\Users\\\\Ada\\\\.codex\\\\models.json\"";
         const string legacyRootSettings =
             "model_provider = \"llm_gateway\"\n" + legacyCatalogLine;
@@ -340,13 +403,16 @@ public sealed class CodexUserConfigEditorTests
         Assert.DoesNotContain("BEGIN LLM Gateway", restored);
         Assert.DoesNotContain("model_providers.llm_gateway", restored);
 
-        // Upgrading the old integration must drop the provider table, because
-        // Codex refuses to load a configuration that overrides openai.
+        // Reapplying migrates the intact provider into the current managed
+        // block and remains idempotent; restore still recovers the old root.
         var upgraded = CodexUserConfigEditor.Apply(legacy, "catalog.json", 8319, "auth.ps1");
-        Assert.Contains("model_provider = \"openai\"", upgraded);
-        Assert.Contains("openai_base_url = \"http://127.0.0.1:8319/v1\"", upgraded);
-        Assert.DoesNotContain("[model_providers.", upgraded);
+        Assert.Contains("model_provider = \"llm_gateway\"", upgraded);
+        Assert.Contains("base_url = \"http://127.0.0.1:8319/v1\"", upgraded);
+        Assert.Contains("command = \"powershell.exe\"", upgraded);
+        Assert.DoesNotContain("requires_openai_auth", upgraded);
         Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(upgraded));
+        Assert.Equal(upgraded, CodexUserConfigEditor.Apply(upgraded, "catalog.json", 8319, "auth.ps1"));
+        Assert.Equal(restored, CodexUserConfigEditor.Restore(upgraded));
     }
 
     [Fact]
@@ -452,4 +518,35 @@ public sealed class CodexUserConfigEditorTests
 
     private static string Hash(string settings) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(settings)));
+
+    private static string ConvertToLegacyOpenAiRedirect(string current, int gatewayPort, bool saltRootHashWithOpenAi = false)
+    {
+        var lines = current.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        var providerStart = lines.IndexOf("# BEGIN LLM Gateway Codex provider v1");
+        var providerEnd = lines.IndexOf("# END LLM Gateway Codex provider v1");
+        if (providerStart < 0 || providerEnd <= providerStart)
+            throw new InvalidOperationException("The generated configuration has no managed provider block.");
+        lines.RemoveRange(providerStart, providerEnd - providerStart + 1);
+
+        var rootStart = lines.IndexOf("# BEGIN LLM Gateway Codex root settings v1");
+        var rootEnd = lines.IndexOf("# END LLM Gateway Codex root settings v1");
+        if (rootStart < 0 || rootEnd <= rootStart)
+            throw new InvalidOperationException("The generated configuration has no managed root block.");
+        var providerLine = lines.FindIndex(rootStart + 3, rootEnd - rootStart - 3,
+            line => line.StartsWith("model_provider = ", StringComparison.Ordinal));
+        var catalogLine = lines.FindIndex(rootStart + 3, rootEnd - rootStart - 3,
+            line => line.StartsWith("model_catalog_json = ", StringComparison.Ordinal));
+        if (providerLine < 0 || catalogLine < 0)
+            throw new InvalidOperationException("The generated root block is missing required settings.");
+        lines[providerLine] = "model_provider = \"openai\"";
+        lines.Insert(catalogLine + 1, "openai_base_url = \"http://127.0.0.1:" + gatewayPort + "/v1\"");
+
+        rootEnd++;
+        var settings = lines.Skip(rootStart + 3).Take(rootEnd - rootStart - 3).ToArray();
+        string[] hashInput = saltRootHashWithOpenAi
+            ? [.. settings, "openai"]
+            : settings.Where(static line => !line.StartsWith("model = ", StringComparison.Ordinal)).ToArray();
+        lines[rootStart + 2] = "# llm-gateway-root-sha256: " + Hash(string.Join("\n", hashInput));
+        return string.Join("\n", lines);
+    }
 }
