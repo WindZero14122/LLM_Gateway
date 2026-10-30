@@ -1,5 +1,15 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.0 元宝搜索内置供应商（2026-10-30）
+
+- 搜索中转新增 `SearchProviderKind.Yuanbao` 和 `YuanbaoSearchAdapter`，默认调用 `https://api.wsa.cloud.tencent.com/SearchPro`，使用现有加密 API Key 配置保存服务 API KEY 并通过 Bearer 鉴权。映射查询、Freshness、Site 与 `Response.Pages`；因极速版不接受 `Cnt`，结果数在本地截断并继续应用包含 / 排除域名过滤。无数据库 schema 迁移。
+- 源码提交 `f10abaf`（`feat(search): add Tencent Yuanbao provider`）已从 `codex/yuanbao-search` 快进合入 `main`。
+- 定向回归 3/3；main Release 全量 2202/2202；`eng/Validate-Project.ps1` 通过 0.67.0 / 0.67.0.0；完整解决方案 Release 构建 0 错误，仅既有 WMC1506，测试仍有 3 条既有 CS8602。测试使用模拟响应，未使用真实元宝密钥或调用真实上游。
+- x64 与 ARM64 自包含安装器通过版本、XBF/PRI、资源、运行时和 PE 架构校验，FileVersion 均为 0.67.0.0；仅构建，未安装或运行。
+- x64：`artifacts/LLMGateway-Setup-0.67.0-x64.exe`，66659506 字节，SHA-256 `423567413CD5722F80DCC03E50AF942ADB0E9ED1EC634630297282669FE323ED`。
+- ARM64：`artifacts/LLMGateway-Setup-0.67.0-arm64.exe`，61854554 字节，SHA-256 `F4E970767587F93ADBA8F21168802BEF4B3D02257562B23412008941F5AEE782`。
+- 哈希清单：`artifacts/LLMGateway-Setup-0.67.0-SHA256SUMS.txt`。真实元宝 API 连通性仍待使用配置好的密钥部署验收。
+
 ## 0.66.0 长任务便携上下文检查点（2026-10-30）
 
 - `lgw2` 分层记录约束、决策、完成/待办、证据与近期原文，继续读取 `lgw1`。多轮合并保留来源标注；标注不证明用户授权或实际执行。近期上下文为16条滚动窗口；其余最多64条/字段、单事实4096字符、JSON128KiB，超限拒绝创建而非静默裁剪。
