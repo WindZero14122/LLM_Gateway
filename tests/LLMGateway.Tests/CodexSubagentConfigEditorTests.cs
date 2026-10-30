@@ -145,29 +145,6 @@ public sealed class CodexSubagentConfigEditorTests
     }
 
     [Fact]
-    public void Restore_created_agents_table_preserves_the_trailing_gateway_provider_block()
-    {
-        var native = CodexSubagentConfigEditor.Apply(
-            "[features]\nweb_search = true\n",
-            new CodexSubagentTarget(false, "gpt-6-luna", "medium",
-                ModelFollowsMain: false, ReasoningFollowsMain: false));
-        var connected = CodexUserConfigEditor.Apply(native, "catalog.json", 8317, "auth.ps1");
-        var gatewaySelection = CodexSubagentConfigEditor.Apply(
-            connected,
-            new CodexSubagentTarget(false, "llmgw_id_model-a", "high",
-                ModelFollowsMain: false, ReasoningFollowsMain: false));
-
-        var withoutAgents = CodexSubagentConfigEditor.Restore(gatewaySelection);
-
-        Assert.DoesNotContain("[agents]", withoutAgents);
-        Assert.Contains("# BEGIN LLM Gateway Codex provider v1", withoutAgents);
-        Assert.Contains("# END LLM Gateway Codex provider v1", withoutAgents);
-        Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(withoutAgents));
-        Assert.Equal(8317, CodexUserConfigEditor.ReadManagedGatewayPort(withoutAgents));
-        Assert.Equal("[features]\nweb_search = true\n", CodexUserConfigEditor.Restore(withoutAgents));
-    }
-
-    [Fact]
     public void Restore_keeps_created_agents_table_if_user_added_other_settings()
     {
         var target = new CodexSubagentTarget(

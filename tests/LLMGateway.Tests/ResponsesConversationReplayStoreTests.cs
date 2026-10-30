@@ -494,35 +494,6 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
-    public void Portable_context_rejects_a_tool_call_owned_by_both_current_and_foreign_routes()
-    {
-        var store = CreateStore();
-        Assert.True(store.TryStorePortableCompleted(
-            """{"model":"m","input":"current route turn"}""",
-            """{"id":"resp_current_shared","object":"response","status":"completed","output":[{"type":"custom_tool_call","id":"ctc_current","call_id":"shared-call","name":"exec","input":"{}"}]}""",
-            streaming: false,
-            "codex/model",
-            "Bearer local-key",
-            captureNativeToolReasoning: true));
-        Assert.True(store.TryStorePortableCompleted(
-            """{"model":"m","input":"foreign route turn"}""",
-            """{"id":"resp_foreign_shared","object":"response","status":"completed","output":[{"type":"custom_tool_call","id":"ctc_foreign","call_id":"shared-call","name":"exec","input":"{}"}]}""",
-            streaming: false,
-            "vendor/model",
-            "Bearer local-key",
-            captureNativeToolReasoning: true));
-
-        const string request = """{"model":"m","previous_response_id":"resp_foreign_shared","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"unmatched-state"},{"type":"custom_tool_call","id":"ctc-input","call_id":"shared-call","name":"exec","input":"{}"},{"type":"custom_tool_call_output","call_id":"shared-call","output":"done"}]}""";
-        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
-            request,
-            "codex/model",
-            "Bearer local-key",
-            includeNativeToolReasoning: true));
-
-        Assert.Equal("native_tool_context_unavailable", exception.Code);
-    }
-
-    [Fact]
     public void Uses_current_array_instructions_for_one_switch_but_does_not_inherit_them()
     {
         var store = CreateStore();

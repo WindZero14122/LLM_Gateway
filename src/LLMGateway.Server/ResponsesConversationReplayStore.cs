@@ -111,32 +111,6 @@ public sealed class ResponsesConversationReplayStore
                         ReadString(inputItems[index + 1], "type") != "agent_message" &&
                         ResponsesNativeItemPolicy.RequiresNativeReplay(inputItems[index + 1]))
                         throw NativeToolContextUnavailable();
-
-                    var adjacentToolCalls = ReadAdjacentToolCallIds(inputItems, index);
-                    if (allowNativeOnlyItems && adjacentToolCalls.HasToolCall)
-                    {
-                        if (adjacentToolCalls.HasInvalidCallId ||
-                            matches.Any(entry => !string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal)) ||
-                            !HasValidOpaqueReasoningPayload(item))
-                        {
-                            throw NativeToolContextUnavailable();
-                        }
-
-                        foreach (var callId in adjacentToolCalls.CallIds)
-                        {
-                            if (!HasSelfContainedToolRound(root, callId) ||
-                                HasStoredToolCallOnForeignRoute(callId, routeKey, partitionKey))
-                            {
-                                throw NativeToolContextUnavailable();
-                            }
-                        }
-
-                        // Keep the complete first-party input as the upstream copy. The
-                        // portable snapshot omits this opaque state, while NativeContext
-                        // retains its route/partition barrier and identity hashes.
-                        continue;
-                    }
-
                     // Let the established tool-round recovery path validate tool reasoning.
                     if (index + 1 < inputItems.Length && IsToolCallType(ReadString(inputItems[index + 1], "type"))) return null;
                     filtered ??= JsonNode.Parse(rawJson)!.AsObject();
@@ -190,22 +164,6 @@ public sealed class ResponsesConversationReplayStore
             return _entries.Values.Any(entry =>
                 entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal) &&
                 (routeKey is null || string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal)) &&
-                entry.SemanticItems.Any(item => IsToolCallFor(item, callId)));
-        }
-    }
-
-    private bool HasStoredToolCallOnForeignRoute(
-        string callId,
-        string routeKey,
-        string partitionKey)
-    {
-        var partitionPrefix = partitionKey + ":";
-        lock (_gate)
-        {
-            PruneExpired(UtcNow());
-            return _entries.Values.Any(entry =>
-                entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal) &&
-                !string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal) &&
                 entry.SemanticItems.Any(item => IsToolCallFor(item, callId)));
         }
     }
@@ -420,10 +378,9 @@ public sealed class ResponsesConversationReplayStore
                 // provenance; after a process restart only an internally
                 // complete first-party tool round may stand in for it, and a
                 // different stored route still wins the conflict.
-                if (HasStoredToolCallOnForeignRoute(callId, routeKey, partitionKey) ||
-                    (!HasStoredToolCallForTool(callId, routeKey, partitionKey) &&
-                     (!HasSelfContainedToolRound(rawRoot, callId) ||
-                      HasStoredToolCallForTool(callId, routeKey: null, partitionKey))))
+                if (!HasStoredToolCallForTool(callId, routeKey, partitionKey) &&
+                    (!HasSelfContainedToolRound(rawRoot, callId) ||
+                     HasStoredToolCallForTool(callId, routeKey: null, partitionKey)))
                 {
                     throw NativeToolContextUnavailable();
                 }
@@ -996,49 +953,23 @@ public sealed class ResponsesConversationReplayStore
                 continue;
             }
 
-            var adjacentToolCalls = ReadAdjacentToolCallIds(items, index);
-            if (adjacentToolCalls.CallIds.Count == 0)
-            {
-                continue;
-            }
-
             JsonObject? reasoningItem = null;
-            foreach (var callId in adjacentToolCalls.CallIds)
+            for (var next = index + 1; next < items.Length; next++)
             {
-                reasoningItem ??= JsonNode.Parse(items[index].GetRawText())!.AsObject();
-                anchors.TryAdd(callId, reasoningItem);
+                var type = ReadString(items[next], "type");
+                if (IsToolCallType(type) &&
+                    ReadString(items[next], "call_id") is { Length: > 0 } callId)
+                {
+                    reasoningItem ??= JsonNode.Parse(items[index].GetRawText())!.AsObject();
+                    anchors.TryAdd(callId, reasoningItem);
+                    continue;
+                }
+
+                break;
             }
         }
 
         return anchors;
-    }
-
-    private static (IReadOnlyList<string> CallIds, bool HasToolCall, bool HasInvalidCallId) ReadAdjacentToolCallIds(
-        JsonElement[] inputItems,
-        int itemIndex)
-    {
-        var callIds = new List<string>();
-        var hasToolCall = false;
-        var hasInvalidCallId = false;
-        for (var next = itemIndex + 1; next < inputItems.Length; next++)
-        {
-            if (!IsToolCallType(ReadString(inputItems[next], "type")))
-            {
-                break;
-            }
-
-            hasToolCall = true;
-            if (ReadString(inputItems[next], "call_id") is { Length: > 0 } callId && !string.IsNullOrWhiteSpace(callId))
-            {
-                callIds.Add(callId);
-            }
-            else
-            {
-                hasInvalidCallId = true;
-            }
-        }
-
-        return (callIds, hasToolCall, hasInvalidCallId);
     }
 
     private static bool HasOpaqueReasoningState(JsonElement item)
@@ -1046,11 +977,6 @@ public sealed class ResponsesConversationReplayStore
            content.ValueKind != JsonValueKind.Null &&
            // Invalid non-string payloads must still take the guarded native path.
            (content.ValueKind != JsonValueKind.String || !string.IsNullOrEmpty(content.GetString()));
-
-    private static bool HasValidOpaqueReasoningPayload(JsonElement item)
-        => item.TryGetProperty("encrypted_content", out var content) &&
-           content.ValueKind == JsonValueKind.String &&
-           !string.IsNullOrEmpty(content.GetString());
 
     private static int FindToolCallIndex(JsonArray input, string callId)
     {

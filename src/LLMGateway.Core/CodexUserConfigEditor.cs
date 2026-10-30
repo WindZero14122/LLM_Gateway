@@ -7,8 +7,9 @@ namespace LLMGateway.Core;
 
 /// <summary>
 /// Reversible, line-preserving editor for the root Codex settings the Gateway
-/// integration owns, plus its dedicated Responses provider and command-backed
-/// local API-key credential.
+/// integration owns. Codex routes every provider through its built-in
+/// <c>openai</c> provider, whose endpoint the <c>openai_base_url</c> key
+/// redirects to the Gateway, so the user's ChatGPT login stays intact.
 /// </summary>
 public static class CodexUserConfigEditor
 {
@@ -27,11 +28,7 @@ public static class CodexUserConfigEditor
     private const string ModelSlot = SlotPrefix + "model";
     private const string ContextWindowSlot = SlotPrefix + "model_context_window";
     private const string AutoCompactSlot = SlotPrefix + "model_auto_compact_token_limit";
-    private const string ProviderId = "llm_gateway";
-    private const string LegacyProviderId = "openai";
-    private const string AuthCommand = "powershell.exe";
-    private const int AuthRefreshIntervalMilliseconds = 600_000;
-    private const int AuthTimeoutMilliseconds = 30_000;
+    private const string ProviderId = "openai";
 
     /// <summary>
     /// Root keys this integration owns. Each one is replaced while applied and
@@ -77,7 +74,6 @@ public static class CodexUserConfigEditor
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex TableHeader = new(@"^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex GatewayTable = new(@"^\s*\[\s*model_providers\s*\.\s*(?:llm_gateway|""llm_gateway""|'llm_gateway')\s*(?:\.\s*auth)?\s*\]\s*(?:#.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex ProviderBaseUrlSetting = new(@"^\s*base_url\s*=", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public static string Apply(
         string? configText,
@@ -92,10 +88,7 @@ public static class CodexUserConfigEditor
 
         var text = configText ?? string.Empty;
         var lines = Split(text, out var newline, out var finalNewline);
-        var initialBlocks = FindBlocks(lines);
-        ValidateManagedBlockOrder(initialBlocks.Root, initialBlocks.Provider);
-        var rootBlock = initialBlocks.Root;
-        var rootUsesGatewayProvider = rootBlock is not null && UsesGatewayProvider(lines, rootBlock);
+        var rootBlock = FindBlocks(lines).Root;
 
         string? priorRoot = null;
         string? selectedModel = null;
@@ -179,20 +172,14 @@ public static class CodexUserConfigEditor
                 lines[item.Index] = SlotByKey[item.Key];
         }
 
-        // Replace only our intact provider block. A Gateway root selector
-        // without its credential/provider block means the managed config was
-        // externally changed and must not be silently repaired.
+        // Earlier revisions added a dedicated provider table. The built-in
+        // openai provider cannot be overridden, so a stale table would make
+        // Codex refuse to load the configuration at all.
         var providerBlock = FindBlocks(lines).Provider;
         if (providerBlock is not null)
         {
-            if (rootBlock is null)
-                throw new InvalidOperationException("The managed Codex root settings must exist before updating the Gateway provider.");
             ValidateProviderBlock(lines, providerBlock);
             lines.RemoveRange(providerBlock.Start, providerBlock.Length);
-        }
-        else if (rootUsesGatewayProvider)
-        {
-            throw new InvalidOperationException("The managed Codex Gateway provider block is missing or externally changed.");
         }
         else if (ContainsGatewayTable(lines))
         {
@@ -206,10 +193,9 @@ public static class CodexUserConfigEditor
             selectedModelLine = "model = " + QuoteTomlString(catalogSlug);
         }
 
-        var rootLines = RenderRootBlock(priorRoot!, catalogPath, selectedModelLine, activeNativeContext);
+        var rootLines = RenderRootBlock(priorRoot!, catalogPath, gatewayPort, selectedModelLine, activeNativeContext);
         rootInsertIndex = Math.Clamp(rootInsertIndex, 0, FirstTableIndex(lines));
         lines.InsertRange(rootInsertIndex, rootLines);
-        lines.AddRange(RenderProviderBlock(gatewayPort, authScriptPath));
 
         var updated = Join(lines, newline, finalNewline);
         return gatewayCatalogJson is null ? updated : CodexSubagentConfigEditor.ReconcileCatalog(updated, gatewayCatalogJson);
@@ -220,14 +206,13 @@ public static class CodexUserConfigEditor
         ArgumentNullException.ThrowIfNull(configText);
         var lines = Split(configText, out var newline, out var finalNewline);
         var blocks = FindBlocks(lines);
-        ValidateManagedBlockOrder(blocks.Root, blocks.Provider);
         if (blocks.Root is null)
             throw new InvalidOperationException("The managed Codex root settings must exist before restoration.");
+        if (blocks.Provider is not null && blocks.Provider.Start <= blocks.Root.End)
+            throw new InvalidOperationException("The managed Codex blocks are out of order.");
 
         var providerWasAtEnd = blocks.Provider is not null && blocks.Provider.End == lines.Count - 1;
         var previousRoot = ValidateRootBlock(lines, blocks.Root);
-        if (UsesGatewayProvider(lines, blocks.Root) && blocks.Provider is null)
-            throw new InvalidOperationException("The managed Codex Gateway provider block is missing or externally changed.");
         if (blocks.Provider is not null) ValidateProviderBlock(lines, blocks.Provider);
         EnsureNoManagedSettingsOutsideBlock(lines, blocks.Root, DecodePreviousRoot(previousRoot));
         var previous = DecodePreviousRoot(previousRoot);
@@ -259,12 +244,9 @@ public static class CodexUserConfigEditor
         try
         {
             var blocks = FindBlocks(lines);
-            ValidateManagedBlockOrder(blocks.Root, blocks.Provider);
             if (blocks.Root is null && blocks.Provider is null) return CodexUserConfigStatus.NotApplied;
             if (blocks.Root is null) return CodexUserConfigStatus.Invalid;
             var previousRoot = ValidateRootBlock(lines, blocks.Root);
-            if (UsesGatewayProvider(lines, blocks.Root) && blocks.Provider is null)
-                throw new InvalidOperationException("The managed Codex Gateway provider block is missing or externally changed.");
             if (blocks.Provider is not null) ValidateProviderBlock(lines, blocks.Provider);
             EnsureNoManagedSettingsOutsideBlock(lines, blocks.Root, DecodePreviousRoot(previousRoot));
             ValidateRootSlots(lines, blocks.Root, DecodePreviousRoot(previousRoot));
@@ -304,67 +286,18 @@ public static class CodexUserConfigEditor
     {
         ArgumentNullException.ThrowIfNull(configText);
         var lines = Split(configText, out _, out _);
-        var blocks = FindBlocks(lines);
-        ValidateManagedBlockOrder(blocks.Root, blocks.Provider);
-        var root = blocks.Root ?? throw new InvalidOperationException("The managed Codex root settings must exist before refreshing the model selection.");
-        _ = ValidateRootBlock(lines, root);
-        if (UsesGatewayProvider(lines, root) && blocks.Provider is null)
-            throw new InvalidOperationException("The managed Codex Gateway provider block is missing or externally changed.");
-        if (blocks.Provider is { } managedProvider) ValidateProviderBlock(lines, managedProvider);
-        for (var index = root.Start + 3; index < root.End; index++)
+        var block = FindBlocks(lines).Root ?? throw new InvalidOperationException("The managed Codex root settings must exist before refreshing the model selection.");
+        _ = ValidateRootBlock(lines, block);
+        for (var index = block.Start + 3; index < block.End; index++)
         {
             if (!IsSettingLine(lines[index], "openai_base_url")) continue;
             var value = ReadTomlStringValue(lines[index], "openai_base_url");
-            if (TryReadGatewayPort(value, out var legacyPort)) return legacyPort;
-        }
-
-        if (blocks.Provider is { } provider)
-        {
-            ValidateProviderBlock(lines, provider);
-            var value = ReadProviderBaseUrl(lines, provider);
-            if (TryReadGatewayPort(value, out var providerPort)) return providerPort;
+            if (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+                uri.Scheme == Uri.UriSchemeHttp && uri.Host == "127.0.0.1" &&
+                uri.AbsolutePath == "/v1" && uri.Port is >= 1 and <= 65535)
+                return uri.Port;
         }
         throw new InvalidOperationException("The managed Codex Gateway URL is invalid.");
-    }
-
-    private static bool UsesGatewayProvider(IReadOnlyList<string> lines, Block root)
-    {
-        for (var index = root.Start + 3; index < root.End; index++)
-        {
-            if (IsSettingLine(lines[index], "model_provider"))
-                return string.Equals(ReadTomlStringValue(lines[index], "model_provider"), ProviderId, StringComparison.Ordinal);
-        }
-        return false;
-    }
-
-    private static void ValidateManagedBlockOrder(Block? root, Block? provider)
-    {
-        if (provider is { } providerBlock && (root is null || providerBlock.Start <= root.End))
-            throw new InvalidOperationException("The managed Codex blocks are out of order.");
-    }
-
-    private static bool TryReadGatewayPort(string? value, out int port)
-    {
-        if (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
-            uri.Scheme == Uri.UriSchemeHttp && uri.Host == "127.0.0.1" &&
-            uri.AbsolutePath == "/v1" && uri.Port is >= 1 and <= 65535)
-        {
-            port = uri.Port;
-            return true;
-        }
-        port = default;
-        return false;
-    }
-
-    private static string? ReadProviderBaseUrl(IReadOnlyList<string> lines, Block provider)
-    {
-        for (var index = provider.Start + 2; index < provider.End; index++)
-        {
-            var match = ProviderBaseUrlSetting.Match(lines[index]);
-            if (match.Success)
-                return ReadTomlStringLiteral(lines[index][match.Length..].TrimStart());
-        }
-        return null;
     }
 
     /// <summary>Reads the assigned or preserved root native context overrides.</summary>
@@ -651,6 +584,7 @@ public static class CodexUserConfigEditor
     private static List<string> RenderRootBlock(
         string previousBase64,
         string catalogPath,
+        int gatewayPort,
         string? selectedModelLine,
         IReadOnlyDictionary<string, string?>? nativeContext = null)
     {
@@ -658,6 +592,7 @@ public static class CodexUserConfigEditor
         {
             "model_provider = " + QuoteTomlString(ProviderId),
             "model_catalog_json = " + QuoteTomlString(catalogPath),
+            "openai_base_url = " + QuoteTomlString($"http://127.0.0.1:{gatewayPort}/v1"),
         };
         if (selectedModelLine is not null)
             settings.Add(selectedModelLine);
@@ -676,37 +611,9 @@ public static class CodexUserConfigEditor
         ];
     }
 
-    private static List<string> RenderProviderBlock(int gatewayPort, string authScriptPath)
-    {
-        var body = new List<string>
-        {
-            string.Empty,
-            "[model_providers.llm_gateway]",
-            "name = \"LLM Gateway\"",
-            "base_url = " + QuoteTomlString($"http://127.0.0.1:{gatewayPort}/v1"),
-            "wire_api = \"responses\"",
-            "[model_providers.llm_gateway.auth]",
-            "command = " + QuoteTomlString(AuthCommand),
-            "args = [" + string.Join(", ", BuildAuthArguments(authScriptPath).Select(QuoteTomlString)) + "]",
-            "refresh_interval_ms = " + AuthRefreshIntervalMilliseconds,
-            "timeout_ms = " + AuthTimeoutMilliseconds,
-        };
-        return [ProviderBegin, ProviderHashPrefix + HashLines(body), .. body, ProviderEnd];
-    }
-
-    private static string[] BuildAuthArguments(string authScriptPath) =>
-    [
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        authScriptPath,
-    ];
-
     private static bool IsCurrentRootShape(IReadOnlyList<string> settings)
     {
-        if (settings.Count < 2) return false;
+        if (settings.Count < 3) return false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var setting in settings)
         {
@@ -716,7 +623,7 @@ public static class CodexUserConfigEditor
             if (!ManagedRootKeySet.Contains(key) || !seen.Add(key)) return false;
         }
 
-        return seen.Contains("model_provider") && seen.Contains("model_catalog_json");
+        return seen.Contains("model_provider") && seen.Contains("model_catalog_json") && seen.Contains("openai_base_url");
     }
 
     private static string ValidateRootBlock(IReadOnlyList<string> lines, Block block)
@@ -762,7 +669,7 @@ public static class CodexUserConfigEditor
                    Encoding.ASCII.GetBytes(HashLines([.. settings, metadataBase64]))) ||
                CryptographicOperations.FixedTimeEquals(
                    Encoding.ASCII.GetBytes(recordedHash),
-                   Encoding.ASCII.GetBytes(HashLines([.. settings, LegacyProviderId])));
+                   Encoding.ASCII.GetBytes(HashLines([.. settings, ProviderId])));
     }
 
     private static void ValidateProviderBlock(IReadOnlyList<string> lines, Block block)
@@ -888,11 +795,7 @@ public static class CodexUserConfigEditor
     {
         var match = RootSetting.Match(line);
         if (!match.Success || NormalizeRootKey(match.Groups["key"].Value) != expectedKey) return null;
-        return ReadTomlStringLiteral(line[match.Length..].TrimStart());
-    }
-
-    private static string? ReadTomlStringLiteral(string value)
-    {
+        var value = line[(match.Length)..].TrimStart();
         if (value.Length < 2) return null;
         if (value[0] == '\'')
         {
