@@ -7,6 +7,12 @@
 - 组件化 WinUI 依赖移除未用 ONNX/DirectML，保持双架构自包含与禁用裁剪。
 - 隔离 Release 全量2172/2172、完整build零错误；x64独立profile主窗口/临时DB/TCP验证通过；迁移临时SQLite fixture通过。未运行安装器、迁移现场数据、调用真实模型上游或删除历史C盘目录。
 
+- 主目录 main 集成复验：Release 全量 2172/2172、完整解决方案构建 0 错误，版本门禁通过。源码提交 605b1f5 已快进合入 main。
+- 双架构自包含安装器通过版本、运行库、XBF/PRI、资源和 PE 架构门禁；FileVersion 均为 0.65.0.0，仅构建，未运行安装器。
+- x64：artifacts/LLMGateway-Setup-0.65.0-x64.exe，66594550 字节，SHA-256 A4CD21473606AEAE7E2C4082E5A549F51CB0C88C8960E62603E0C346FB1A9EF4。
+- arm64：artifacts/LLMGateway-Setup-0.65.0-arm64.exe，61799155 字节，SHA-256 232404B0794B4D2313C8BC17539FAEFFEC065A57A1F220671FDF4119F63F5CFF。
+- 哈希清单：artifacts/LLMGateway-Setup-0.65.0-SHA256SUMS.txt。现场数据与安装保持原样；ARM64 未在对应硬件启动，同负载内存对照及真实迁移仍待部署验收。
+
 ## 0.63.7（Codex 消息 ID 兼容）
 
 - 修复 GW-f47873358adb45f8a9e169d820cb72ce 对应第一方消息 ID 前缀错误：仅在 Codex 发送副本，将完整 message 的非空非法字符串 ID 稳定映射为 msg_ 加 SHA-256 前 32 位十六进制。合法 msg 前缀、缺失与损坏 ID、工具 call_id 和原生 opaque 项保持原有规则；system 角色与 ID 同时规范化。
