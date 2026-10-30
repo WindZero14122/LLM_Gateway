@@ -17,6 +17,41 @@ if ([string]::IsNullOrWhiteSpace($expectedVersion) -or [string]::IsNullOrWhiteSp
 [xml]$appProject = Get-Content (Join-Path $repo 'src\LLMGateway.App\LLMGateway.App.csproj')
 [xml]$serverProject = Get-Content (Join-Path $repo 'src\LLMGateway.Server\LLMGateway.Server.csproj')
 [xml]$packageManifest = Get-Content (Join-Path $repo 'src\LLMGateway.App\Package.appxmanifest')
+
+# The production app uses the WinUI component package rather than the full
+# Windows App SDK metapackage. Keep the remaining component versions aligned to
+# the versions selected by metapackage 2.3.1, and prevent AI/ML payloads from
+# re-entering the self-contained publish output unnoticed.
+$appSdkReferences = @{}
+foreach ($itemGroup in @($appProject.Project.ItemGroup)) {
+    foreach ($packageReference in @($itemGroup.PackageReference)) {
+        if ($null -eq $packageReference) { continue }
+        $packageId = [string]$packageReference.Include
+        if ($packageId.StartsWith('Microsoft.WindowsAppSDK', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $appSdkReferences[$packageId] = [string]$packageReference.Version
+        }
+    }
+}
+$expectedAppSdkReferences = [ordered]@{
+    'Microsoft.WindowsAppSDK.WinUI' = '2.3.0'
+    'Microsoft.WindowsAppSDK.Foundation' = '2.3.5'
+    'Microsoft.WindowsAppSDK.InteractiveExperiences' = '2.1.3'
+    'Microsoft.WindowsAppSDK.Runtime' = '2.3.1'
+}
+if ($appSdkReferences.ContainsKey('Microsoft.WindowsAppSDK')) {
+    throw 'The production app must not reference the full Microsoft.WindowsAppSDK metapackage; review the component-only publish gate before changing this.'
+}
+foreach ($packageId in $expectedAppSdkReferences.Keys) {
+    if (-not $appSdkReferences.ContainsKey($packageId) -or $appSdkReferences[$packageId] -ne $expectedAppSdkReferences[$packageId]) {
+        throw "The production app must reference $packageId $($expectedAppSdkReferences[$packageId]) to keep the Windows App SDK 2.3.1 component graph aligned."
+    }
+}
+foreach ($unusedComponent in @('Microsoft.WindowsAppSDK.AI', 'Microsoft.WindowsAppSDK.ML', 'Microsoft.WindowsAppSDK.Widgets', 'Microsoft.WindowsAppSDK.DWrite')) {
+    if ($appSdkReferences.ContainsKey($unusedComponent)) {
+        throw "The production app directly references unused Windows App SDK component $unusedComponent. Reassess its runtime payload before publishing."
+    }
+}
+
 $packageVersion = $packageManifest.Package.Identity.Version
 if ($packageVersion -ne $expectedFourPart) {
     throw "Package manifest version is $packageVersion, expected $expectedFourPart."
@@ -38,9 +73,14 @@ if ($PublishDirectory) {
     $pri = @($files | Where-Object Extension -eq '.pri')
     if ($xbf.Count -lt 3) { throw "Publish output contains only $($xbf.Count) XBF files; expected at least 3." }
     if ($pri.Count -lt 1) { throw 'Publish output does not contain a PRI file.' }
-    foreach ($requiredRuntimeFile in @('coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll')) {
+    foreach ($requiredRuntimeFile in @('coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'Microsoft.UI.Xaml.dll')) {
         if ($files.Name -notcontains $requiredRuntimeFile) {
             throw "Publish output is missing self-contained runtime file $requiredRuntimeFile."
+        }
+    }
+    foreach ($unusedMlRuntimeFile in @('onnxruntime.dll', 'DirectML.dll')) {
+        if ($files.Name -contains $unusedMlRuntimeFile) {
+            throw "Publish output unexpectedly contains unused Windows App SDK ML runtime file $unusedMlRuntimeFile. Reassess the component references before publishing."
         }
     }
     if ($files.Name -contains 'LLMGateway.Server.exe') { throw 'Publish output contains embedded server apphost.' }
@@ -81,7 +121,7 @@ if ($PublishDirectory) {
             throw ("Publish entry point architecture is 0x{0:X4}, expected 0x{1:X4} for {2}." -f $entryMachine, $expectedMachine, $Architecture)
         }
 
-        foreach ($requiredNativeFile in @('coreclr.dll', 'e_sqlite3.dll')) {
+        foreach ($requiredNativeFile in @('coreclr.dll', 'e_sqlite3.dll', 'Microsoft.UI.Xaml.dll')) {
             $nativeFile = $files | Where-Object Name -eq $requiredNativeFile | Select-Object -First 1
             if ($null -eq $nativeFile) { throw "Publish output is missing native file $requiredNativeFile." }
             $machine = Get-PeMachineType -Path $nativeFile.FullName

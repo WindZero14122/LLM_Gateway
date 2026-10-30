@@ -56,7 +56,16 @@ ArchitecturesInstallIn64BitMode={#InstallerArchitecture}
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加快捷方式："; Flags: unchecked
 
 [Files]
-Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#AppSource}\*"; Excludes: "*.pdb"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+Type: files; Name: "{app}\onnxruntime.dll"
+Type: files; Name: "{app}\DirectML.dll"
+Type: files; Name: "{app}\LLMGateway.pdb"
+Type: files; Name: "{app}\LLMGateway.Core.pdb"
+Type: files; Name: "{app}\LLMGateway.Infrastructure.pdb"
+Type: files; Name: "{app}\LLMGateway.Providers.pdb"
+Type: files; Name: "{app}\LLMGateway.Server.pdb"
 
 [Icons]
 Name: "{autoprograms}\LLM Gateway"; Filename: "{app}\LLMGateway.exe"; WorkingDir: "{app}"

@@ -199,6 +199,35 @@ public sealed class DeepSeekThinkingReplayTests : IAsyncLifetime
     }
 
     [Fact]
+    public void ReasoningCache_cleanup_releases_expired_entries()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var cache = new DeepSeekReasoningCache(10, 4096, () => now);
+        cache.Remember("provider", ["call"], "reasoning");
+
+        now = now.AddHours(2);
+
+        Assert.Equal(1, cache.CleanupExpiredEntries());
+        Assert.Null(cache.TryGetReasoning("provider", "call"));
+        Assert.Equal(0, cache.CurrentBytes);
+    }
+
+    [Fact]
+    public void ReasoningCache_evicts_oldest_entries_to_stay_within_total_byte_budget()
+    {
+        var cache = new DeepSeekReasoningCache(10, 100, () => DateTimeOffset.UtcNow);
+        cache.Remember("p", ["c1"], "reasoning");
+
+        Assert.Equal("reasoning", cache.TryGetReasoning("p", "c1"));
+
+        cache.Remember("p", ["c2"], "reasoning");
+
+        Assert.Null(cache.TryGetReasoning("p", "c1"));
+        Assert.Equal("reasoning", cache.TryGetReasoning("p", "c2"));
+        Assert.InRange(cache.CurrentBytes, 1, 100);
+    }
+
+    [Fact]
     public void ReasoningReader_collects_streaming_reasoning_and_tool_call_ids()
     {
         var reasoning = new StringBuilder();

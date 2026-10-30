@@ -30,6 +30,33 @@ public sealed class SqliteUsageLedgerTests : IDisposable
         => new(input, null, null, output, null, input + output);
 
     [Fact]
+    public async Task Home_snapshot_uses_one_read_for_summary_and_performance_and_keeps_unknown_values_null()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        await new SqliteGatewayConfigurationRepository(directories).InitializeAsync();
+        var recordReads = 0;
+        var ledger = new SqliteUsageLedger(directories, () => recordReads++);
+        var startedAt = DateTimeOffset.UtcNow;
+        await ledger.RecordAsync(CreateRecord("home-unknown", startedAt,
+            attempts:
+            [
+                new UsageAttempt("provider", "model", "upstream", 200, true, false,
+                    UsageTokens.Unknown, 180, 800)
+            ]));
+
+        var snapshot = await ledger.GetHomeSnapshotAsync(startedAt.AddHours(-24));
+
+        Assert.Equal(1, recordReads);
+        Assert.Equal(1, snapshot.Summary.RequestCount);
+        Assert.Null(snapshot.Summary.InputTokens);
+        Assert.Null(snapshot.Summary.OutputTokens);
+        Assert.Null(snapshot.Summary.EstimatedCost);
+        Assert.Equal(1, snapshot.Performance.Overall!.RequestCount);
+        Assert.Equal(180d, snapshot.Performance.Overall.AverageTimeToFirstTokenMilliseconds!.Value);
+        Assert.Null(snapshot.Performance.Overall.AverageOutputTokensPerSecond);
+    }
+
+    [Fact]
     public async Task Records_persist_across_new_instances()
     {
         var ledger = await CreateLedgerAsync(_temporaryRoot);

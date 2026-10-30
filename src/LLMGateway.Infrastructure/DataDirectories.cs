@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace LLMGateway.Infrastructure;
 
 /// <summary>
@@ -16,15 +18,18 @@ public interface IDataDirectoryProvider
 }
 
 /// <summary>
-/// Uses the current user's LocalApplicationData directory. The directory is
-/// created on construction and is never placed below the process working tree
-/// by default.
+/// Uses the installation's data directory for new installations. Existing
+/// LocalApplicationData data stays active until an explicit offline migration
+/// records a valid location marker.
 /// </summary>
 public class LocalAppDataDirectoryProvider : IDataDirectoryProvider
 {
     public const string DefaultApplicationName = "LLMGateway";
+    public const string DataDirectoryEnvironmentVariable = "LLMGATEWAY_DATA_DIRECTORY";
+    internal const string MigrationMarkerFileName = "data-directory-migration.json";
+    private const int MigrationMarkerSchemaVersion = 1;
 
-    private readonly string _directoryPath;
+    private string _directoryPath;
 
     /// <param name="applicationName">
     /// A single directory name. Path separators and rooted names are rejected.
@@ -36,6 +41,21 @@ public class LocalAppDataDirectoryProvider : IDataDirectoryProvider
     public LocalAppDataDirectoryProvider(
         string applicationName = DefaultApplicationName,
         string? dataDirectory = null)
+        : this(
+            applicationName,
+            dataDirectory,
+            AppContext.BaseDirectory,
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetEnvironmentVariable)
+    {
+    }
+
+    internal LocalAppDataDirectoryProvider(
+        string applicationName,
+        string? dataDirectory,
+        string applicationBaseDirectory,
+        string localApplicationDataDirectory,
+        Func<string, string?>? environmentVariableGetter = null)
     {
         if (string.IsNullOrWhiteSpace(applicationName))
         {
@@ -51,19 +71,172 @@ public class LocalAppDataDirectoryProvider : IDataDirectoryProvider
             throw new ArgumentException("Application name must be a single directory name.", nameof(applicationName));
         }
 
-        var root = string.IsNullOrWhiteSpace(dataDirectory)
-            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
-            : dataDirectory;
-
-        if (string.IsNullOrWhiteSpace(root))
+        if (string.IsNullOrWhiteSpace(dataDirectory))
         {
-            throw new InvalidOperationException("The user's local application data directory is unavailable.");
+            var configuredDirectory = environmentVariableGetter?.Invoke(DataDirectoryEnvironmentVariable);
+            if (!string.IsNullOrWhiteSpace(configuredDirectory))
+            {
+                if (!Path.IsPathFullyQualified(configuredDirectory))
+                {
+                    throw new ArgumentException(
+                        $"The {DataDirectoryEnvironmentVariable} environment variable must contain an absolute path.",
+                        DataDirectoryEnvironmentVariable);
+                }
+
+                _directoryPath = Path.GetFullPath(configuredDirectory);
+                Directory.CreateDirectory(_directoryPath);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(applicationBaseDirectory))
+            {
+                throw new ArgumentException("An application base directory is required.", nameof(applicationBaseDirectory));
+            }
+
+            _directoryPath = ResolveDefaultDirectory(
+                applicationName,
+                applicationBaseDirectory,
+                localApplicationDataDirectory);
+            // Do not fall back to a different (possibly empty) root when the
+            // install-local location is not writable. Report the real error.
+            Directory.CreateDirectory(_directoryPath);
+
+            return;
         }
 
-        root = Path.GetFullPath(root);
+        // Keep the explicit override's established meaning: it is the parent
+        // directory, with applicationName appended below it.
+        var root = Path.GetFullPath(dataDirectory);
         _directoryPath = Path.GetFullPath(Path.Combine(root, applicationName));
         Directory.CreateDirectory(_directoryPath);
     }
+
+    /// <summary>
+    /// Resolves the normal install-local location, preserving populated legacy
+    /// data unless a migration marker points to this exact install directory.
+    /// This overload is internal so path selection can be tested without touching
+    /// the current user's LocalApplicationData or the real installation folder.
+    /// </summary>
+    internal static string ResolveDefaultDirectory(
+        string applicationName,
+        string applicationBaseDirectory,
+        string localApplicationDataDirectory)
+    {
+        var installDataDirectory = Path.Combine(Path.GetFullPath(applicationBaseDirectory), "data");
+        var targetDirectory = string.Equals(applicationName, DefaultApplicationName, StringComparison.OrdinalIgnoreCase)
+            ? installDataDirectory
+            : Path.Combine(installDataDirectory, applicationName);
+        targetDirectory = Path.GetFullPath(targetDirectory);
+
+        var legacyDirectory = GetLegacyDirectory(applicationName, localApplicationDataDirectory);
+        if (legacyDirectory is null || !Directory.Exists(legacyDirectory))
+        {
+            return targetDirectory;
+        }
+
+        var markerPath = Path.Combine(legacyDirectory, MigrationMarkerFileName);
+        if (File.Exists(markerPath))
+        {
+            if (IsValidMigrationMarker(markerPath, targetDirectory))
+            {
+                return targetDirectory;
+            }
+
+            // The marker indicates a migration was attempted. Refuse to select
+            // either location silently if it is damaged or its destination is
+            // missing; the preserved source can be restored after repair.
+            throw new InvalidOperationException(
+                $"The data-directory migration marker at '{markerPath}' is invalid or its target is incomplete. Restore the migration target or remove the marker after verifying the legacy data before starting the Gateway.");
+        }
+
+        var legacyHasData = HasAnyFiles(legacyDirectory);
+        var targetHasData = HasAnyFiles(targetDirectory);
+        if (legacyHasData && targetHasData)
+        {
+            throw new InvalidOperationException(
+                $"Both legacy and install-local data directories contain files but no valid migration marker exists. Set {DataDirectoryEnvironmentVariable} to the verified authoritative absolute path before starting the Gateway.");
+        }
+
+        return legacyHasData ? legacyDirectory : targetDirectory;
+    }
+
+    private static string? GetLegacyDirectory(string applicationName, string localApplicationDataDirectory)
+        => string.IsNullOrWhiteSpace(localApplicationDataDirectory)
+            ? null
+            : Path.GetFullPath(Path.Combine(localApplicationDataDirectory, applicationName));
+
+    private static bool IsValidMigrationMarker(string markerPath, string expectedTargetDirectory)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(markerPath));
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("schemaVersion", out var version) ||
+                version.ValueKind != JsonValueKind.Number ||
+                version.GetInt32() != MigrationMarkerSchemaVersion ||
+                !root.TryGetProperty("targetDirectory", out var target) ||
+                target.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(target.GetString()))
+            {
+                return false;
+            }
+
+            var markerTarget = Path.GetFullPath(target.GetString()!);
+            var expected = Path.GetFullPath(expectedTargetDirectory);
+            return string.Equals(markerTarget, expected, GetPathComparison()) &&
+                Directory.Exists(expected) &&
+                File.Exists(Path.Combine(expected, "gateway.db"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasAnyFiles(string directory)
+    {
+        try
+        {
+            var pending = new Stack<string>();
+            pending.Push(directory);
+            while (pending.Count > 0)
+            {
+                foreach (var entry in Directory.EnumerateFileSystemEntries(pending.Pop()))
+                {
+                    var attributes = File.GetAttributes(entry);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        // Treat links conservatively as data, without following them.
+                        return true;
+                    }
+
+                    if ((attributes & FileAttributes.Directory) == 0)
+                    {
+                        return true;
+                    }
+
+                    pending.Push(entry);
+                }
+            }
+
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // The install-local target is intentionally absent for a first-run
+            // install. Other inspection failures remain conservative below.
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Inability to inspect legacy data must not select a new empty root.
+            return true;
+        }
+    }
+
+    private static StringComparison GetPathComparison()
+        => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     public string DirectoryPath => _directoryPath;
 
@@ -125,4 +298,13 @@ public sealed class DataDirectoryLocator : IDataDirectoryProvider
     public string DirectoryPath => _provider.DirectoryPath;
 
     public string GetFilePath(string relativePath) => _provider.GetFilePath(relativePath);
+}
+
+/// <summary>Shared default provider used by the desktop app and its embedded server.</summary>
+public static class GatewayDataDirectories
+{
+    private static readonly Lazy<IDataDirectoryProvider> DefaultProvider =
+        new(static () => new LocalAppDataDirectoryProvider());
+
+    public static IDataDirectoryProvider Default => DefaultProvider.Value;
 }

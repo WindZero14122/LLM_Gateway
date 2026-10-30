@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LLMGateway.Infrastructure;
 using LLMGateway.Server;
 
 namespace LLMGateway.Tests;
@@ -65,5 +66,38 @@ public sealed class DetailedBodyLoggerTests
         var result = DetailedBodyLogger.RedactVideoDataUrls(json);
 
         Assert.Equal(json, result);
+    }
+
+    [Fact]
+    public async Task Detailed_body_log_uses_the_injected_gateway_data_directory()
+    {
+        var temporaryRoot = Path.Combine(Path.GetTempPath(), "llmgw-body-log-tests", Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", temporaryRoot);
+        try
+        {
+            await DetailedBodyLogger.WriteAsync(
+                "public-model",
+                "provider",
+                "upstream-model",
+                "{\"request\":true}",
+                200,
+                false,
+                "{\"response\":true}",
+                CancellationToken.None,
+                directories);
+
+            var path = Path.Combine(directories.DirectoryPath, "request-bodies.log");
+            Assert.True(File.Exists(path));
+            var line = await File.ReadAllTextAsync(path);
+            Assert.Contains("public-model", line, StringComparison.Ordinal);
+            Assert.Contains("response", line, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(temporaryRoot))
+            {
+                Directory.Delete(temporaryRoot, recursive: true);
+            }
+        }
     }
 }

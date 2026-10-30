@@ -83,7 +83,7 @@ public sealed partial class InspirationWindow : Window
         AppWindow.Resize(new SizeInt32(520, 760));
         AppWindow.Closing += OnClosing;
 
-        var directories = new LocalAppDataDirectoryProvider();
+        var directories = GatewayDataDirectories.Default;
         _settingsRepository = new SqliteGatewayConfigurationRepository(directories);
         var inspirationRepository = new SqliteInspirationRepository(directories);
         _projectRepository = new SqliteInspirationProjectRepository(directories);

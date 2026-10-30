@@ -1160,10 +1160,24 @@ public static class ResponsesEndpoint
         capture.Delivery = new ResponsesDeliveryTracker(streaming);
         capture.ResponseStreaming = streaming;
         using var mirror = new MemoryStream();
+        string? mirroredPayload = null;
+        var mirroredPayloadLength = -1;
+        string GetMirroredPayload()
+        {
+            var currentLength = checked((int)mirror.Length);
+            if (mirroredPayload is null || mirroredPayloadLength != currentLength)
+            {
+                mirroredPayload = Encoding.UTF8.GetString(mirror.GetBuffer(), 0, currentLength);
+                mirroredPayloadLength = currentLength;
+            }
+
+            return mirroredPayload;
+        }
+
         void StoreCompletedReplay()
         {
             if (!capture.ReplayStored && capture.Delivery.Completed && !capture.Delivery.Failed)
-                capture.ReplayStored = capture.StoreCompletedReplay?.Invoke(Encoding.UTF8.GetString(mirror.ToArray()), streaming) ?? false;
+                capture.ReplayStored = capture.StoreCompletedReplay?.Invoke(GetMirroredPayload(), streaming) ?? false;
         }
         await using var mirroredBody = new MirroredWriteStream(context.Response.Body, mirror, capture.Delivery, streaming, StoreCompletedReplay);
         var fullyCopied = false;
@@ -1179,11 +1193,10 @@ public static class ResponsesEndpoint
         }
         finally
         {
-            var payload = mirror.ToArray();
-            if (fullyCopied) capture.Delivery.Finish(payload);
+            if (fullyCopied) capture.Delivery.Finish(GetMirroredPayload());
             if (fullyCopied) StoreCompletedReplay();
             capture.Tokens = capture.Delivery.Tokens;
-            capture.ResponsePayload = Encoding.UTF8.GetString(payload);
+            capture.ResponsePayload = GetMirroredPayload();
         }
     }
 

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 
@@ -21,10 +20,42 @@ namespace LLMGateway.Server;
 public sealed class DeepSeekReasoningCache
 {
     private const int MaxEntries = 4096;
+    private const long DefaultMaxBytes = 32L * 1024 * 1024;
+    private const int EstimatedEntryOverheadBytes = 64;
     private static readonly TimeSpan Ttl = TimeSpan.FromHours(2);
 
-    private readonly ConcurrentDictionary<string, (string Reasoning, DateTimeOffset ExpiresAtUtc)> _entries =
-        new(StringComparer.Ordinal);
+    private readonly object _gate = new();
+    private readonly Dictionary<string, CacheEntry> _entries = new(StringComparer.Ordinal);
+    private readonly int _maxEntries;
+    private readonly long _maxBytes;
+    private readonly Func<DateTimeOffset> _utcNow;
+    private long _currentBytes;
+    private long _nextSequence;
+
+    public DeepSeekReasoningCache()
+        : this(MaxEntries, DefaultMaxBytes, () => DateTimeOffset.UtcNow)
+    {
+    }
+
+    internal DeepSeekReasoningCache(int maxEntries, long maxBytes, Func<DateTimeOffset> utcNow)
+    {
+        if (maxEntries <= 0 || maxBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxEntries), "DeepSeek reasoning cache bounds must be positive.");
+        }
+
+        _maxEntries = maxEntries;
+        _maxBytes = maxBytes;
+        _utcNow = utcNow ?? throw new ArgumentNullException(nameof(utcNow));
+    }
+
+    internal long CurrentBytes
+    {
+        get
+        {
+            lock (_gate) return _currentBytes;
+        }
+    }
 
     /// <summary>记住一次上游回答里「tool_call id → reasoning_content」的对应关系。</summary>
     public void Remember(string? providerId, IEnumerable<string>? toolCallIds, string? reasoning)
@@ -35,22 +66,33 @@ public sealed class DeepSeekReasoningCache
         }
 
         var text = reasoning ?? string.Empty;
-        var expiresAtUtc = DateTimeOffset.UtcNow + Ttl;
-        var remembered = false;
-        foreach (var toolCallId in toolCallIds)
+        var expiresAtUtc = _utcNow() + Ttl;
+        lock (_gate)
         {
-            if (string.IsNullOrWhiteSpace(toolCallId))
+            foreach (var toolCallId in toolCallIds)
             {
-                continue;
+                if (string.IsNullOrWhiteSpace(toolCallId))
+                {
+                    continue;
+                }
+
+                var key = Key(providerId, toolCallId);
+                if (_entries.Remove(key, out var previous))
+                {
+                    _currentBytes -= previous.Bytes;
+                }
+
+                var bytes = EstimateEntryBytes(key, text);
+                if (bytes > _maxBytes)
+                {
+                    continue;
+                }
+
+                _entries[key] = new CacheEntry(text, expiresAtUtc, bytes, ++_nextSequence);
+                _currentBytes += bytes;
             }
 
-            _entries[Key(providerId, toolCallId)] = (text, expiresAtUtc);
-            remembered = true;
-        }
-
-        if (remembered)
-        {
-            PruneIfNeeded();
+            PruneExpiredAndEnforceBounds(_utcNow());
         }
     }
 
@@ -62,48 +104,71 @@ public sealed class DeepSeekReasoningCache
             return null;
         }
 
-        if (!_entries.TryGetValue(Key(providerId, toolCallId), out var entry))
+        var key = Key(providerId, toolCallId);
+        lock (_gate)
         {
-            return null;
-        }
+            if (!_entries.TryGetValue(key, out var entry))
+            {
+                return null;
+            }
 
-        if (entry.ExpiresAtUtc <= DateTimeOffset.UtcNow)
-        {
-            _entries.TryRemove(Key(providerId, toolCallId), out _);
-            return null;
-        }
+            if (entry.ExpiresAtUtc <= _utcNow())
+            {
+                Remove(key, entry);
+                return null;
+            }
 
-        return entry.Reasoning;
+            return entry.Reasoning;
+        }
     }
 
-    private void PruneIfNeeded()
+    internal int CleanupExpiredEntries()
     {
-        if (_entries.Count <= MaxEntries)
+        lock (_gate)
         {
-            return;
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        foreach (var pair in _entries)
-        {
-            if (pair.Value.ExpiresAtUtc <= now)
-            {
-                _entries.TryRemove(pair.Key, out _);
-            }
-        }
-
-        // 仍然超限时按过期时间淘汰最旧的一批，避免无界增长。
-        if (_entries.Count > MaxEntries)
-        {
-            foreach (var pair in _entries.OrderBy(static pair => pair.Value.ExpiresAtUtc).Take(_entries.Count - MaxEntries))
-            {
-                _entries.TryRemove(pair.Key, out _);
-            }
+            return PruneExpiredAndEnforceBounds(_utcNow());
         }
     }
+
+    private int PruneExpiredAndEnforceBounds(DateTimeOffset now)
+    {
+        var removed = 0;
+        foreach (var pair in _entries.Where(pair => pair.Value.ExpiresAtUtc <= now).ToArray())
+        {
+            Remove(pair.Key, pair.Value);
+            removed++;
+        }
+
+        if (_entries.Count > _maxEntries || _currentBytes > _maxBytes)
+        {
+            // Preserve the newest reasoning within both count and estimated managed-string byte budgets.
+            foreach (var pair in _entries.OrderBy(static pair => pair.Value.Sequence).ToArray())
+            {
+                if (_entries.Count <= _maxEntries && _currentBytes <= _maxBytes)
+                {
+                    break;
+                }
+
+                Remove(pair.Key, pair.Value);
+                removed++;
+            }
+        }
+
+        return removed;
+    }
+
+    private void Remove(string key, CacheEntry entry)
+    {
+        if (_entries.Remove(key)) _currentBytes -= entry.Bytes;
+    }
+
+    private static long EstimateEntryBytes(string key, string reasoning)
+        => checked(((long)key.Length + reasoning.Length) * sizeof(char) + EstimatedEntryOverheadBytes);
 
     private static string Key(string providerId, string toolCallId)
         => providerId.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + providerId + toolCallId.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + toolCallId;
+
+    private sealed record CacheEntry(string Reasoning, DateTimeOffset ExpiresAtUtc, long Bytes, long Sequence);
 }
 
 /// <summary>DeepSeek reasoning_content 回传的判定与请求改写（纯函数，便于单测）。</summary>

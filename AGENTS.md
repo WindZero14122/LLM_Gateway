@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.65.0 存储与性能优化（2026-10-30）
+
+- 新安装使用程序目录 data；旧数据保持原根，离线迁移工具位于 tools/Migrate-DataDirectory.ps1，显式绝对 LLMGATEWAY_DATA_DIRECTORY 优先。双根歧义、损坏标记拒绝启动。独立显式根使用 profile mutex。
+- 运行/MCP/详细请求/审计日志滚动限额，测试及打包暂存位于 artifacts；首页统计共享读取，Responses 减少复制，缓存定期过期清理及 DeepSeek 字节预算。
+- 组件化 WinUI 依赖移除未用 ONNX/DirectML，保持双架构自包含与禁用裁剪。
+- 隔离 Release 全量2172/2172、完整build零错误；x64独立profile主窗口/临时DB/TCP验证通过；迁移临时SQLite fixture通过。未运行安装器、迁移现场数据、调用真实模型上游或删除历史C盘目录。
+
 ## 0.63.7（Codex 消息 ID 兼容）
 
 - 修复 GW-f47873358adb45f8a9e169d820cb72ce 对应第一方消息 ID 前缀错误：仅在 Codex 发送副本，将完整 message 的非空非法字符串 ID 稳定映射为 msg_ 加 SHA-256 前 32 位十六进制。合法 msg 前缀、缺失与损坏 ID、工具 call_id 和原生 opaque 项保持原有规则；system 角色与 ID 同时规范化。

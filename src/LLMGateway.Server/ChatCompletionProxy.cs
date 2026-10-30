@@ -31,7 +31,8 @@ public sealed class ChatCompletionProxy(
     CodexChatCompletionsAdapter? codexChatCompletionsAdapter = null,
     ChatCompletionsResponsesAdapter? chatCompletionsResponsesAdapter = null,
     AntigravityChatCompletionsAdapter? antigravityChatCompletionsAdapter = null,
-    ChatCompletionsAnthropicMessagesAdapter? chatCompletionsAnthropicMessagesAdapter = null)
+    ChatCompletionsAnthropicMessagesAdapter? chatCompletionsAnthropicMessagesAdapter = null,
+    IDataDirectoryProvider? dataDirectories = null)
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
     private static readonly object UsageCaptureItemKey = new();
@@ -50,6 +51,9 @@ public sealed class ChatCompletionProxy(
     private readonly ChatCompletionsResponsesAdapter _chatCompletionsResponsesAdapter = chatCompletionsResponsesAdapter ?? throw new ArgumentNullException(nameof(chatCompletionsResponsesAdapter));
     private readonly AntigravityChatCompletionsAdapter _antigravityChatCompletionsAdapter = antigravityChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(antigravityChatCompletionsAdapter));
     private readonly ChatCompletionsAnthropicMessagesAdapter _chatCompletionsAnthropicMessagesAdapter = chatCompletionsAnthropicMessagesAdapter ?? new ChatCompletionsAnthropicMessagesAdapter(upstreamClient);
+    // Resolve the shared default only when a best-effort log is actually written.
+    // Constructor-only tests and non-logging paths must not inspect user data roots.
+    private readonly IDataDirectoryProvider? _dataDirectories = dataDirectories;
 
     public async Task ForwardAsync(HttpContext context)
         => await ForwardCoreAsync(context, null, null, null).ConfigureAwait(false);
@@ -229,7 +233,8 @@ public sealed class ChatCompletionProxy(
                     await DetailedBodyLogger.WriteAsync(
                         publicModelId, provider.Id, upstreamModelId, rawJson,
                         adapted.StatusCode, isStreaming, adapted.Body,
-                        context.RequestAborted).ConfigureAwait(false);
+                        context.RequestAborted,
+                        _dataDirectories).ConfigureAwait(false);
                 }
 
                 var adaptedStatus = adapted.StatusCode;
@@ -271,7 +276,8 @@ public sealed class ChatCompletionProxy(
                     await DetailedBodyLogger.WriteAsync(
                         publicModelId, provider.Id, upstreamModelId, rawJson,
                         adapted.StatusCode, isStreaming, adapted.Body,
-                        context.RequestAborted).ConfigureAwait(false);
+                        context.RequestAborted,
+                        _dataDirectories).ConfigureAwait(false);
                 }
 
                 await RecordUsageAsync(context, new UsageRecord(
@@ -319,7 +325,8 @@ public sealed class ChatCompletionProxy(
                     await DetailedBodyLogger.WriteAsync(
                         publicModelId, provider.Id, upstreamModelId, rawJson,
                         adapted.StatusCode, isStreaming, adapted.Body,
-                        context.RequestAborted).ConfigureAwait(false);
+                        context.RequestAborted,
+                        _dataDirectories).ConfigureAwait(false);
                 }
 
                 await RecordUsageAsync(context, new UsageRecord(
@@ -359,7 +366,8 @@ public sealed class ChatCompletionProxy(
                     await DetailedBodyLogger.WriteAsync(
                         publicModelId, provider.Id, upstreamModelId, rawJson,
                         adapted.StatusCode, isStreaming, adapted.Body,
-                        context.RequestAborted).ConfigureAwait(false);
+                        context.RequestAborted,
+                        _dataDirectories).ConfigureAwait(false);
                 }
 
                 await RecordUsageAsync(context, new UsageRecord(
@@ -420,7 +428,8 @@ public sealed class ChatCompletionProxy(
                 await DetailedBodyLogger.WriteAsync(
                     publicModelId, provider.Id, upstreamModelId, rawJson,
                     upstreamResponse.StatusCode, isStreaming, responseBody,
-                    context.RequestAborted).ConfigureAwait(false);
+                    context.RequestAborted,
+                    _dataDirectories).ConfigureAwait(false);
             }
 
             var finalStatus = upstreamResponse.IsSuccessStatusCode
@@ -553,13 +562,15 @@ public sealed class ChatCompletionProxy(
             providerTimeout?.Dispose();
         }
 
-        static void WriteDiagnostics(string tag, Exception exception)
+        void WriteDiagnostics(string tag, Exception exception)
         {
             try
             {
-                File.AppendAllText(
-                    Path.Combine(Path.GetTempPath(), "LLMGateway-app.log"),
-                    DateTimeOffset.UtcNow.ToString("O") + " " + tag + " -> " + exception + Environment.NewLine);
+                RollingFileLogger.AppendLine(
+                    _dataDirectories ?? GatewayDataDirectories.Default,
+                    "LLMGateway-app.log",
+                    DateTimeOffset.UtcNow.ToString("O") + " " + tag + " -> " + exception,
+                    maxFileBytes: 8 * 1024 * 1024);
             }
             catch
             {

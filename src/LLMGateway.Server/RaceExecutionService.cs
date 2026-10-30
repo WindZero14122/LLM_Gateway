@@ -25,7 +25,8 @@ public sealed class RaceExecutionService(
     TestConcurrencyGate concurrencyGate,
     GatewayRuntimeConfiguration? runtimeConfiguration = null,
     DeepSeekReasoningCache? deepSeekReasoningCache = null,
-    RaceCandidateTransport? candidateTransport = null)
+    RaceCandidateTransport? candidateTransport = null,
+    IDataDirectoryProvider? dataDirectories = null)
 {
     internal static readonly object UsageRecordedItemKey = new();
     private static readonly object StreamingOutputStartedKey = new();
@@ -40,6 +41,9 @@ public sealed class RaceExecutionService(
     private readonly GatewayRuntimeConfiguration? _runtimeConfiguration = runtimeConfiguration;
     private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
     private readonly RaceCandidateTransport? _candidateTransport = candidateTransport;
+    // Resolve the shared default inside the optional body-logging helper so
+    // ordinary race execution does not inspect a data root at construction.
+    private readonly IDataDirectoryProvider? _dataDirectories = dataDirectories;
 
     public async Task ForwardAsync(HttpContext context, ExposedModel raceModel, string rawJson, CapabilityRequirements requirements)
     {
@@ -147,7 +151,8 @@ public sealed class RaceExecutionService(
                         winner.Outcome.StatusCode,
                         true,
                         responseBody,
-                        context.RequestAborted).ConfigureAwait(false);
+                        context.RequestAborted,
+                        _dataDirectories).ConfigureAwait(false);
                 }
             }
             else
@@ -173,7 +178,8 @@ public sealed class RaceExecutionService(
                         winner.Outcome.StatusCode,
                         false,
                         winner.CompletedBody,
-                        context.RequestAborted).ConfigureAwait(false);
+                        context.RequestAborted,
+                        _dataDirectories).ConfigureAwait(false);
                 }
             }
 

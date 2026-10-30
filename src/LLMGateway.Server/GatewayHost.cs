@@ -72,8 +72,9 @@ public static class GatewayHost
             : listenUrl;
         builder.WebHost.UseUrls(effectiveListenUrl);
 
-        // 测试可注入临时数据目录；默认 %LOCALAPPDATA%\LLMGateway。
-        builder.Services.AddSingleton<IDataDirectoryProvider>(_ => dataDirectories ?? new LocalAppDataDirectoryProvider());
+        // Tests may inject an isolated data directory; desktop and server defaults
+        // share the same install-local/legacy-compatible provider.
+        builder.Services.AddSingleton<IDataDirectoryProvider>(_ => dataDirectories ?? GatewayDataDirectories.Default);
         builder.Services.AddSingleton<IReversibleSecretProtector, WindowsDpapiSecretProtector>();
         builder.Services.AddSingleton<JsonFileDevelopmentConfigurationStore>();
         builder.Services.AddSingleton<IDevelopmentConfigurationStore>(static services => services.GetRequiredService<JsonFileDevelopmentConfigurationStore>());
@@ -224,6 +225,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<ResponsesReplayStores>();
         // DeepSeek 思考模式 reasoning_content 回传兼容层：直连与竞投路径共用同一份推理缓存。
         builder.Services.AddSingleton<DeepSeekReasoningCache>();
+        builder.Services.AddHostedService<ReplayCacheCleanupService>();
         builder.Services.AddSingleton<IProviderCredentialResolver>(static services => services.GetRequiredService<GatewayRuntimeConfiguration>());
         builder.Services.AddHostedService<GatewayRuntimeInitializer>();
         builder.Services.AddHostedService<GatewayReloadWatcher>();
@@ -286,6 +288,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<LLMGateway.Core.Diagnostics.IDiagnosticStore>(services => new LLMGateway.Infrastructure.Diagnostics.FileDiagnosticStore(services.GetRequiredService<IDataDirectoryProvider>()));
         builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.DiagnosticCleanupService>();
         var app = builder.Build();
+        var logDirectories = app.Services.GetRequiredService<IDataDirectoryProvider>();
         app.UseMiddleware<LLMGateway.Server.Diagnostics.DiagnosticMiddleware>();
         // 请求级异常写文件，便于在 WinUI 进程内定位 500 根因。
         app.Use(async (context, next) =>
@@ -298,9 +301,11 @@ public static class GatewayHost
             {
                 try
                 {
-                    File.AppendAllText(
-                        Path.Combine(Path.GetTempPath(), "LLMGateway-app.log"),
-                        DateTimeOffset.UtcNow.ToString("O") + " HTTP " + context.Request.Method + " " + context.Request.Path + " -> " + exception + Environment.NewLine);
+                    RollingFileLogger.AppendLine(
+                        logDirectories,
+                        "LLMGateway-app.log",
+                        DateTimeOffset.UtcNow.ToString("O") + " HTTP " + context.Request.Method + " " + context.Request.Path + " -> " + exception,
+                        maxFileBytes: 8 * 1024 * 1024);
                 }
                 catch
                 {

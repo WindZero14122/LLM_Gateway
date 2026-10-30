@@ -40,7 +40,7 @@ namespace LLMGateway.App;
 /// </summary>
 public sealed partial class MainPage : Page
 {
-    private readonly IDataDirectoryProvider _dataDirectories = new LocalAppDataDirectoryProvider();
+    private readonly IDataDirectoryProvider _dataDirectories = GatewayDataDirectories.Default;
     private readonly IReversibleSecretProtector _secretProtector = new WindowsDpapiSecretProtector();
     private readonly ILocalApiKeyService _localApiKeyService = new LocalApiKeyService();
     private readonly SqliteGatewayConfigurationRepository _repository;
@@ -1672,8 +1672,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             await _repository.InitializeAsync();
             var snapshot = await _repository.LoadAsync();
             var lookbackFrom = DateTimeOffset.UtcNow.AddHours(-24);
-            var summary = await _usageLedger.GetSummaryAsync(lookbackFrom);
-            var performance = await _usageLedger.GetPerformanceSnapshotAsync(lookbackFrom);
+            var homeUsage = await _usageLedger.GetHomeSnapshotAsync(lookbackFrom);
+            var summary = homeUsage.Summary;
+            var performance = homeUsage.Performance;
             var recent = await _usageLedger.GetRecentAsync(20);
             if (version != _homeLoadVersion)
             {

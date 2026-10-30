@@ -1280,12 +1280,22 @@ public sealed class ResponsesConversationReplayStore
         return document;
     }
 
-    private void PruneExpired(DateTimeOffset now)
+    internal int CleanupExpiredEntries()
     {
+        lock (_gate)
+        {
+            return PruneExpired(UtcNow());
+        }
+    }
+
+    private int PruneExpired(DateTimeOffset now)
+    {
+        var removed = 0;
         foreach (var item in _entries.Values.Where(item => now - item.CreatedAt >= _ttl).ToArray())
         {
             _entries.Remove(item.CacheKey);
             _currentBytes -= item.Bytes;
+            removed++;
         }
 
         // Expiry can remove entries without naturally consuming the FIFO queue.
@@ -1294,6 +1304,8 @@ public sealed class ResponsesConversationReplayStore
         {
             CompactInsertionOrder();
         }
+
+        return removed;
     }
 
     private void CompactInsertionOrder()

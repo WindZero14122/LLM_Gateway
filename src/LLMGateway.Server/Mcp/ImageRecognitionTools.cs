@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
 using ModelContextProtocol.Server;
 
@@ -18,9 +19,11 @@ public sealed class ImageRecognitionTools(
     IUpstreamClient upstreamClient,
     IUsageLedger usageLedger,
     IHttpClientFactory httpClientFactory,
-    InternalModelExecutionService internalModelExecutionService)
+    InternalModelExecutionService internalModelExecutionService,
+    IDataDirectoryProvider? dataDirectories = null)
 {
     private const int DefaultMaxTokens = 512;
+    private readonly IDataDirectoryProvider? _dataDirectories = dataDirectories;
     private readonly InternalModelExecutionService _internalModelExecutionService = internalModelExecutionService
         ?? throw new ArgumentNullException(nameof(internalModelExecutionService));
 
@@ -266,14 +269,16 @@ public sealed class ImageRecognitionTools(
         return true;
     }
 
-    /// <summary>写 MCP 诊断日志（%TEMP%\mcp-debug.log），排查识图调用慢/失败用。</summary>
-    private static void WriteMcpDebug(string message)
+    /// <summary>写 MCP 诊断日志，排查识图调用慢/失败用。</summary>
+    private void WriteMcpDebug(string message)
     {
         try
         {
-            File.AppendAllText(
-                Path.Combine(Path.GetTempPath(), "mcp-debug.log"),
-                DateTimeOffset.UtcNow.ToString("O") + " " + message + Environment.NewLine);
+            RollingFileLogger.AppendLine(
+                _dataDirectories ?? GatewayDataDirectories.Default,
+                "mcp-debug.log",
+                DateTimeOffset.UtcNow.ToString("O") + " " + message,
+                maxFileBytes: 8 * 1024 * 1024);
         }
         catch
         {

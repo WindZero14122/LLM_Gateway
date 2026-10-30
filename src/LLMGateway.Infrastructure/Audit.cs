@@ -40,7 +40,6 @@ public sealed class JsonFileAuditSink : IAuditSink, IAuditWriter
     };
 
     private readonly string _filePath;
-    private readonly object _sync = new();
 
     public JsonFileAuditSink(string filePath)
     {
@@ -76,26 +75,11 @@ public sealed class JsonFileAuditSink : IAuditSink, IAuditWriter
         // Serialize the exact known event type. No caller-supplied payload or
         // dictionary can add prompt/body fields to the persisted line.
         var line = JsonSerializer.Serialize(auditEvent, SerializerOptions);
-        lock (_sync)
-        {
-            var directory = Path.GetDirectoryName(_filePath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            using var stream = new FileStream(
-                _filePath,
-                FileMode.Append,
-                FileAccess.Write,
-                FileShare.Read,
-                bufferSize: 4096,
-                options: FileOptions.WriteThrough);
-            using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            writer.WriteLine(line);
-            writer.Flush();
-            stream.Flush(flushToDisk: true);
-        }
+        RollingFileLogger.AppendLineToPath(
+            _filePath,
+            line,
+            maxFileBytes: 8 * 1024 * 1024,
+            flushToDisk: true);
     }
 
     private static void Validate(AuditEvent auditEvent)

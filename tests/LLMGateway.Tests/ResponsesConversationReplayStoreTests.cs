@@ -990,6 +990,28 @@ public sealed class ResponsesConversationReplayStoreTests
         => new(16, 1024 * 1024, 256 * 1024, 16, TimeSpan.FromHours(1), () => DateTimeOffset.UtcNow);
 
     [Fact]
+    public void Scheduled_cleanup_removes_expired_replay_entries_without_changing_the_ttl()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var store = new ResponsesConversationReplayStore(
+            16,
+            1024 * 1024,
+            256 * 1024,
+            16,
+            TimeSpan.FromHours(1),
+            () => now);
+        Assert.True(store.TryStoreCompleted(
+            """{"model":"m","input":"hello"}""",
+            Response("resp_expiring", "answer"),
+            streaming: false,
+            "provider/model"));
+
+        now = now.AddHours(1);
+
+        Assert.Equal(1, store.CleanupExpiredEntries());
+    }
+
+    [Fact]
     public void Portable_snapshots_keep_the_original_parent_edge_and_enforce_chain_limit()
     {
         var store = new ResponsesConversationReplayStore(16, 1024 * 1024, 256 * 1024, 3, TimeSpan.FromHours(1), () => DateTimeOffset.UtcNow);

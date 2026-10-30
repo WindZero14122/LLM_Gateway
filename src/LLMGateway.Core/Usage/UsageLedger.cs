@@ -86,6 +86,9 @@ public sealed record UsageSummary(
     public string CostCurrency => CurrencyExchangeRates.ReportingCurrency;
 }
 
+/// <summary>Summary and performance metrics from one usage-ledger read.</summary>
+public sealed record UsageHomeSnapshot(UsageSummary Summary, UsagePerformanceSnapshot Performance);
+
 /// <summary>Dimension used by grouped usage queries.</summary>
 public enum UsageGroupBy
 {
@@ -104,6 +107,10 @@ public sealed record UsageGroup(string Key, UsageSummary Summary);
 public interface IUsageLedger
 {
     Task RecordAsync(UsageRecord record, CancellationToken cancellationToken = default);
+
+    Task<UsageHomeSnapshot> GetHomeSnapshotAsync(
+        DateTimeOffset? from = null,
+        CancellationToken cancellationToken = default);
 
     Task<UsageSummary> GetSummaryAsync(
         DateTimeOffset? from = null,
@@ -144,6 +151,25 @@ public sealed class InMemoryUsageLedger : IUsageLedger
         }
 
         return Task.CompletedTask;
+    }
+
+    public Task<UsageHomeSnapshot> GetHomeSnapshotAsync(
+        DateTimeOffset? from = null,
+        CancellationToken cancellationToken = default)
+    {
+        UsageRecord[] records;
+        lock (_sync)
+        {
+            records = _records.ToArray();
+        }
+
+        var performanceRecords = from is { } start
+            ? records.Where(record => record.StartedAt >= start)
+            : records;
+
+        return Task.FromResult(new UsageHomeSnapshot(
+            UsageAggregator.Summarize(records, from),
+            UsagePerformanceAggregator.Aggregate(performanceRecords)));
     }
 
     public Task<UsageSummary> GetSummaryAsync(

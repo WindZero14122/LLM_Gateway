@@ -8,4 +8,9 @@ public sealed class ResponsesReplayStores
     public ResponsesConversationReplayStore RaceLegacy { get; } = new();
 
     public ResponsesConversationReplayStore Portable { get; } = new();
+
+    internal int CleanupExpiredEntries()
+        => DirectLegacy.CleanupExpiredEntries()
+           + RaceLegacy.CleanupExpiredEntries()
+           + Portable.CleanupExpiredEntries();
 }

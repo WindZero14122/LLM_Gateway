@@ -48,6 +48,13 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
         if (!streaming) ObserveJson(Encoding.UTF8.GetString(payload), null);
     }
 
+    internal void Finish(string payload)
+    {
+        // The endpoint already materializes this payload for replay and usage capture.
+        // Reuse it for non-streaming completion detection instead of decoding again.
+        if (!streaming) ObserveJson(payload, null);
+    }
+
     private void ProcessLine(string line)
     {
         if (line.Length == 0)

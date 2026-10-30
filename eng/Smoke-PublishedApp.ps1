@@ -1,0 +1,417 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$PublishDirectory,
+    [ValidateRange(20, 300)]
+    [int]$TimeoutSeconds = 90,
+    [ValidateRange(0, 65535)]
+    [int]$GatewayPort = 0,
+    [string]$SqliteCli,
+    [switch]$KeepSmokeFiles
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
+$artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
+$startupSmokeRoot = [System.IO.Path]::GetFullPath((Join-Path $artifactsRoot 'startup-smoke')).TrimEnd('\')
+
+function Assert-PathIsChildOf {
+    param([string]$Root, [string]$Candidate, [string]$Description)
+    $relativePath = [System.IO.Path]::GetRelativePath($Root, $Candidate)
+    if ([System.IO.Path]::IsPathRooted($relativePath) -or
+        $relativePath -eq '..' -or
+        $relativePath.StartsWith('..' + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::Ordinal) -or
+        $relativePath.StartsWith('..' + [System.IO.Path]::AltDirectorySeparatorChar, [System.StringComparison]::Ordinal)) {
+        throw "$Description must be below $Root; resolved path was $Candidate."
+    }
+}
+
+function Assert-DirectoryWithoutReparsePoint {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $item = Get-Item -LiteralPath $Path -Force
+    if (-not $item.PSIsContainer) { throw "Expected a directory at $Path." }
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing to use a reparse point in the startup smoke path: $Path"
+    }
+}
+
+function Test-LoopbackPortAvailable {
+    param([int]$Port)
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+    try {
+        $listener.Start()
+        return $true
+    } catch [System.Net.Sockets.SocketException] {
+        return $false
+    } finally {
+        $listener.Stop()
+    }
+}
+
+function Get-FreeLoopbackPort {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    try {
+        $listener.Start()
+        return ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+    } finally {
+        $listener.Stop()
+    }
+}
+
+function Test-LoopbackPortReady {
+    param([int]$Port)
+    $client = [System.Net.Sockets.TcpClient]::new()
+    try {
+        $pending = $client.BeginConnect([System.Net.IPAddress]::Loopback, $Port, $null, $null)
+        if (-not $pending.AsyncWaitHandle.WaitOne(300)) { return $false }
+        $client.EndConnect($pending)
+        return $true
+    } catch {
+        return $false
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Get-ProfileMutexName {
+    param([string]$DataDirectory)
+    if (-not [System.IO.Path]::IsPathFullyQualified($DataDirectory)) {
+        throw 'The smoke data directory must be absolute before checking its single-instance mutex.'
+    }
+    $fullPath = [System.IO.Path]::GetFullPath($DataDirectory)
+    $pathRoot = [System.IO.Path]::GetPathRoot($fullPath)
+    if ($fullPath.Length -gt $pathRoot.Length) {
+        $fullPath = $fullPath.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+    }
+    $identity = $fullPath.ToUpperInvariant()
+    $sha256 = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($identity))
+    $suffix = [System.Convert]::ToHexString($sha256).Substring(0, 16)
+    return "Local\LLMGateway.SingleInstance.Mutex.$suffix"
+}
+
+function Assert-ProfileMutexAvailable {
+    param([string]$Name)
+    $mutex = $null
+    try {
+        $mutex = [System.Threading.Mutex]::OpenExisting($Name)
+        throw "An LLM Gateway process already owns this startup smoke profile mutex ($Name)."
+    } catch [System.Threading.WaitHandleCannotBeOpenedException] {
+        # A fresh, unique profile has no existing instance.
+    } finally {
+        if ($null -ne $mutex) { $mutex.Dispose() }
+    }
+}
+
+function New-SmokeProcessStartInfo {
+    param(
+        [string]$Executable,
+        [string]$WorkingDirectory,
+        [hashtable]$Variables
+    )
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $Executable
+    $startInfo.WorkingDirectory = $WorkingDirectory
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $false
+    $childEnvironment = if ($startInfo.PSObject.Properties['Environment']) {
+        $startInfo.Environment
+    } else {
+        $startInfo.EnvironmentVariables
+    }
+    foreach ($name in $Variables.Keys) {
+        $childEnvironment[$name] = $Variables[$name]
+    }
+    return $startInfo
+}
+
+function Wait-ForMainWindowAndDatabase {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$DatabasePath,
+        [int]$Timeout
+    )
+    $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
+    $windowHandle = [IntPtr]::Zero
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $Process.Refresh()
+        if ($Process.HasExited) {
+            throw "The startup smoke process exited early with code $($Process.ExitCode). Its files are isolated under $smokeDirectory."
+        }
+        $windowHandle = $Process.MainWindowHandle
+        if ($windowHandle -ne [IntPtr]::Zero -and (Test-Path -LiteralPath $DatabasePath -PathType Leaf)) {
+            return $windowHandle
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "No main window and temporary database appeared within $Timeout seconds. Smoke root: $smokeDirectory"
+}
+
+function Stop-SmokeProcess {
+    param([System.Diagnostics.Process]$Process)
+    if ($null -eq $Process) { return }
+    $Process.Refresh()
+    if (-not $Process.HasExited) {
+        $smokePid = $Process.Id
+        $Process.Kill()
+        if (-not $Process.WaitForExit(10000)) {
+            throw "Could not stop smoke process PID $smokePid."
+        }
+        Write-Host "Stopped only the startup smoke process PID $smokePid."
+    }
+    $Process.Dispose()
+}
+
+function Invoke-SmokeSqlite {
+    param([string]$DatabasePath, [string]$Query)
+    $output = @(& $script:sqliteCliPath -batch -bail -noheader -cmd '.timeout 5000' $DatabasePath $Query 2>$null)
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+        throw "Temporary SQLite operation failed (exit $exitCode): $Query"
+    }
+    return ($output -join "`n").Trim()
+}
+
+if (-not (Test-Path -LiteralPath $artifactsRoot -PathType Container)) {
+    throw "Artifacts directory does not exist: $artifactsRoot"
+}
+Assert-DirectoryWithoutReparsePoint -Path $repo
+Assert-DirectoryWithoutReparsePoint -Path $artifactsRoot
+Assert-PathIsChildOf -Root $artifactsRoot -Candidate $startupSmokeRoot -Description 'Startup smoke root'
+if (Test-Path -LiteralPath $startupSmokeRoot) {
+    Assert-DirectoryWithoutReparsePoint -Path $startupSmokeRoot
+} else {
+    New-Item -ItemType Directory -Path $startupSmokeRoot -Force | Out-Null
+    Assert-DirectoryWithoutReparsePoint -Path $startupSmokeRoot
+}
+
+$publishPath = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $PublishDirectory).Path).TrimEnd('\')
+Assert-PathIsChildOf -Root $artifactsRoot -Candidate $publishPath -Description 'Published app directory'
+Assert-DirectoryWithoutReparsePoint -Path $publishPath
+$appExecutable = Join-Path $publishPath 'LLMGateway.exe'
+if (-not (Test-Path -LiteralPath $appExecutable -PathType Leaf)) {
+    throw "Published app entry point is missing: $appExecutable"
+}
+if (Test-Path -LiteralPath (Join-Path $publishPath 'data')) {
+    throw 'Published app directory already has a data folder; pass a clean publish output to the startup smoke.'
+}
+$expectedVersionProps = [xml](Get-Content -LiteralPath (Join-Path $repo 'Directory.Build.props') -Raw)
+$expectedFileVersion = [string]$expectedVersionProps.Project.PropertyGroup.ProductVersionFourPart
+$actualFileVersion = (Get-Item -LiteralPath $appExecutable).VersionInfo.FileVersion.Trim()
+if ($actualFileVersion -ne $expectedFileVersion) {
+    throw "Published app FileVersion is $actualFileVersion; expected current project version $expectedFileVersion."
+}
+$infrastructureAssembly = Join-Path $publishPath 'LLMGateway.Infrastructure.dll'
+if (-not (Test-Path -LiteralPath $infrastructureAssembly -PathType Leaf)) {
+    throw "Published infrastructure assembly is missing: $infrastructureAssembly"
+}
+$infrastructureBytes = [System.IO.File]::ReadAllBytes($infrastructureAssembly)
+$infrastructureText = [System.Text.Encoding]::Unicode.GetString($infrastructureBytes)
+if (-not $infrastructureText.Contains('LLMGATEWAY_DATA_DIRECTORY')) {
+    throw 'The published infrastructure assembly lacks the temporary data-root override. Refusing to launch because it could select the real LocalApplicationData database.'
+}
+$appAssembly = Join-Path $publishPath 'LLMGateway.dll'
+if (-not (Test-Path -LiteralPath $appAssembly -PathType Leaf)) {
+    throw "Published app assembly is missing: $appAssembly"
+}
+$appAssemblyMetadata = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($appAssembly))
+foreach ($requiredScopeMarker in @('GetObjectNames', 'DataDirectoryHashLength', 'HashData', 'ToHexString')) {
+    if (-not $appAssemblyMetadata.Contains($requiredScopeMarker)) {
+        throw "The published app assembly lacks profile-scoped single-instance marker $requiredScopeMarker. Rebuild before startup smoke."
+    }
+}
+if ([string]::IsNullOrWhiteSpace($SqliteCli)) {
+    $sqliteCommand = Get-Command 'sqlite3.exe' -ErrorAction SilentlyContinue
+    if ($null -eq $sqliteCommand) {
+        throw 'sqlite3.exe is required to seed a temporary Gateway.Port after the isolated bootstrap migration. Pass -SqliteCli with its exact path.'
+    }
+    $script:sqliteCliPath = $sqliteCommand.Source
+} else {
+    $script:sqliteCliPath = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $SqliteCli).Path)
+    if ([System.IO.Path]::GetFileName($script:sqliteCliPath) -ine 'sqlite3.exe') {
+        throw "The SQLite command must be sqlite3.exe: $script:sqliteCliPath"
+    }
+}
+if (-not (Test-Path -LiteralPath $script:sqliteCliPath -PathType Leaf)) {
+    throw "The SQLite command does not exist: $script:sqliteCliPath"
+}
+if ($GatewayPort -eq 0) { $GatewayPort = Get-FreeLoopbackPort }
+if (-not (Test-LoopbackPortAvailable -Port $GatewayPort)) {
+    throw "Loopback gateway port $GatewayPort is already in use. Choose another port with -GatewayPort."
+}
+
+$smokeName = "startup-$PID-$([Guid]::NewGuid().ToString('N'))"
+$smokeDirectory = [System.IO.Path]::GetFullPath((Join-Path $startupSmokeRoot $smokeName))
+$smokePrefix = $startupSmokeRoot + '\'
+if (-not $smokeDirectory.StartsWith($smokePrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+    [System.IO.Path]::GetFileName($smokeDirectory) -ne $smokeName -or
+    $smokeName -notmatch '^startup-\d+-[0-9a-f]{32}$') {
+    throw 'Refusing to create a smoke directory outside artifacts/startup-smoke.'
+}
+if (Test-Path -LiteralPath $smokeDirectory) {
+    throw "The unique startup smoke directory already exists: $smokeDirectory"
+}
+
+$smokePublishDirectory = Join-Path $smokeDirectory 'publish'
+$dataDirectory = Join-Path $smokeDirectory 'gateway-data'
+$profileMutexName = Get-ProfileMutexName -DataDirectory $dataDirectory
+Assert-ProfileMutexAvailable -Name $profileMutexName
+$profileDirectory = Join-Path $smokeDirectory 'profile'
+$localAppDataDirectory = Join-Path $profileDirectory 'AppData\Local'
+$roamingAppDataDirectory = Join-Path $profileDirectory 'AppData\Roaming'
+$codexHomeDirectory = Join-Path $smokeDirectory 'codex-home'
+$tempDirectory = Join-Path $smokeDirectory 'temp'
+$process = $null
+$smokeDirectoryCreated = $false
+$smokeProcessStopped = $true
+
+try {
+    New-Item -ItemType Directory -Path $smokeDirectory | Out-Null
+    $smokeDirectoryCreated = $true
+    New-Item -ItemType Directory -Path $smokePublishDirectory, $dataDirectory, $profileDirectory, $localAppDataDirectory, $roamingAppDataDirectory, $codexHomeDirectory, $tempDirectory | Out-Null
+
+    $sourceReparsePoint = Get-ChildItem -LiteralPath $publishPath -Force -Recurse -ErrorAction Stop |
+        Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 } |
+        Select-Object -First 1
+    if ($sourceReparsePoint) {
+        throw "Published app tree contains a reparse point and cannot be copied safely: $($sourceReparsePoint.FullName)"
+    }
+    foreach ($entry in Get-ChildItem -LiteralPath $publishPath -Force) {
+        Copy-Item -LiteralPath $entry.FullName -Destination $smokePublishDirectory -Recurse -Force
+    }
+
+    $smokeExecutable = Join-Path $smokePublishDirectory 'LLMGateway.exe'
+    if (-not (Test-Path -LiteralPath $smokeExecutable -PathType Leaf)) {
+        throw "Copied smoke app entry point is missing: $smokeExecutable"
+    }
+
+    $childVariables = @{
+        'LLMGATEWAY_DATA_DIRECTORY' = $dataDirectory
+        'USERPROFILE' = $profileDirectory
+        'LOCALAPPDATA' = $localAppDataDirectory
+        'APPDATA' = $roamingAppDataDirectory
+        'CODEX_HOME' = $codexHomeDirectory
+        'TEMP' = $tempDirectory
+        'TMP' = $tempDirectory
+        'NUGET_SCRATCH' = $tempDirectory
+    }
+    $databasePath = Join-Path $dataDirectory 'gateway.db'
+
+    # The first launch only runs EF migrations in this unique data root. It may
+    # fail to bind its default 8317 port; this phase proves no app-startup claim.
+    Assert-ProfileMutexAvailable -Name $profileMutexName
+    $bootstrapStartInfo = New-SmokeProcessStartInfo -Executable $smokeExecutable -WorkingDirectory $smokePublishDirectory -Variables $childVariables
+    $process = [System.Diagnostics.Process]::Start($bootstrapStartInfo)
+    if ($null -eq $process) { throw 'Process.Start did not return the smoke process.' }
+    Write-Host "Started isolated initialization-only bootstrap PID $($process.Id); its default-port result is not startup acceptance."
+    [void](Wait-ForMainWindowAndDatabase -Process $process -DatabasePath $databasePath -Timeout $TimeoutSeconds)
+
+    $migrationSourceRoot = Join-Path $repo 'src/LLMGateway.Infrastructure/Persistence/Migrations'
+    $expectedMigrationCount = @(
+        Get-ChildItem -LiteralPath $migrationSourceRoot -File -Filter '*.cs' |
+            Select-String -Pattern '^\s*\[Migration\('
+    ).Count
+    if ($expectedMigrationCount -lt 1) { throw "No EF migration declarations found under $migrationSourceRoot" }
+    $migrationDeadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $appliedMigrationCount = -1
+    while ([DateTime]::UtcNow -lt $migrationDeadline) {
+        $process.Refresh()
+        if ($process.HasExited) {
+            throw "The isolated bootstrap process exited before database migrations completed (exit $($process.ExitCode))."
+        }
+        try {
+            $appliedMigrationCount = [int](Invoke-SmokeSqlite -DatabasePath $databasePath -Query 'SELECT COUNT(*) FROM "__EFMigrationsHistory";')
+            if ($appliedMigrationCount -eq $expectedMigrationCount) { break }
+        } catch {
+            # The first process may still be applying migrations. Retry read-only.
+        }
+        Start-Sleep -Milliseconds 350
+    }
+    if ($appliedMigrationCount -ne $expectedMigrationCount) {
+        throw "Temporary SQLite migration count was $appliedMigrationCount; expected $expectedMigrationCount before port seeding."
+    }
+    Stop-SmokeProcess -Process $process
+    $process = $null
+    Write-Host "Initialization-only phase completed $appliedMigrationCount migrations in the unique temporary database."
+
+    $portSettingSql = "INSERT INTO app_settings (`"Key`", `"Value`", `"UpdatedAtUtc`") VALUES ('Gateway.Port', '$GatewayPort', datetime('now')) ON CONFLICT(`"Key`") DO UPDATE SET `"Value`"=excluded.`"Value`", `"UpdatedAtUtc`"=excluded.`"UpdatedAtUtc`";"
+    [void](Invoke-SmokeSqlite -DatabasePath $databasePath -Query $portSettingSql)
+    $storedGatewayPort = Invoke-SmokeSqlite -DatabasePath $databasePath -Query 'SELECT "Value" FROM app_settings WHERE "Key" = ''Gateway.Port'';'
+    if ($storedGatewayPort -ne [string]$GatewayPort) {
+        throw "Temporary database contains Gateway.Port '$storedGatewayPort', expected '$GatewayPort'."
+    }
+    Write-Host "Seeded only the isolated smoke database with Gateway.Port=$GatewayPort."
+
+    Assert-ProfileMutexAvailable -Name $profileMutexName
+    if (-not (Test-LoopbackPortAvailable -Port $GatewayPort)) {
+        throw "Loopback gateway port $GatewayPort became occupied before startup acceptance."
+    }
+    $acceptanceStartInfo = New-SmokeProcessStartInfo -Executable $smokeExecutable -WorkingDirectory $smokePublishDirectory -Variables $childVariables
+    $process = [System.Diagnostics.Process]::Start($acceptanceStartInfo)
+    if ($null -eq $process) { throw 'Process.Start did not return the startup acceptance process.' }
+    Write-Host "Started isolated startup acceptance PID $($process.Id) on temporary port $GatewayPort."
+
+    $windowHandle = Wait-ForMainWindowAndDatabase -Process $process -DatabasePath $databasePath -Timeout $TimeoutSeconds
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $gatewayReady = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $process.Refresh()
+        if ($process.HasExited) {
+            throw "The startup acceptance process exited early with code $($process.ExitCode). Smoke root: $smokeDirectory"
+        }
+        $gatewayReady = Test-LoopbackPortReady -Port $GatewayPort
+        if ($gatewayReady) { break }
+        Start-Sleep -Milliseconds 350
+    }
+    if ($windowHandle -eq [IntPtr]::Zero) { throw "No main window appeared within $TimeoutSeconds seconds. Smoke root: $smokeDirectory" }
+    if (-not $gatewayReady) { throw "Gateway port $GatewayPort did not accept a local connection within $TimeoutSeconds seconds." }
+
+    $databaseInfo = Get-Item -LiteralPath $databasePath
+    Write-Host "Startup smoke passed: PID $($process.Id), main window '$($process.MainWindowTitle)', isolated gateway port $GatewayPort, temporary database $databasePath ($($databaseInfo.Length) bytes)."
+} finally {
+    if ($null -ne $process) {
+        try {
+            $process.Refresh()
+            if (-not $process.HasExited) {
+                $smokePid = $process.Id
+                $process.Kill()
+                if (-not $process.WaitForExit(10000)) {
+                    throw "Could not stop smoke process PID $smokePid."
+                }
+                Write-Host "Stopped only the startup smoke process PID $smokePid."
+            }
+        } catch {
+            $smokeProcessStopped = $false
+            Write-Warning "Could not stop only the startup smoke process: $($_.Exception.Message)"
+        } finally {
+            $process.Dispose()
+        }
+    }
+
+    if (-not $smokeProcessStopped -and $smokeDirectoryCreated -and (Test-Path -LiteralPath $smokeDirectory)) {
+        Write-Warning "Startup smoke files retained because its process may still be running: $smokeDirectory"
+    } elseif ($KeepSmokeFiles -and $smokeDirectoryCreated -and (Test-Path -LiteralPath $smokeDirectory)) {
+        Write-Host "Startup smoke files retained at: $smokeDirectory"
+    } elseif ($smokeDirectoryCreated -and (Test-Path -LiteralPath $smokeDirectory)) {
+        try {
+            Assert-DirectoryWithoutReparsePoint -Path $artifactsRoot
+            Assert-DirectoryWithoutReparsePoint -Path $startupSmokeRoot
+            Assert-DirectoryWithoutReparsePoint -Path $smokeDirectory
+            $resolvedSmokeRoot = (Resolve-Path -LiteralPath $startupSmokeRoot).Path.TrimEnd('\')
+            $resolvedSmokeDirectory = (Resolve-Path -LiteralPath $smokeDirectory).Path.TrimEnd('\')
+            if (-not $resolvedSmokeDirectory.StartsWith(($resolvedSmokeRoot + '\'), [System.StringComparison]::OrdinalIgnoreCase) -or
+                [System.IO.Path]::GetFileName($resolvedSmokeDirectory) -ne $smokeName) {
+                throw "Resolved smoke path is outside the expected root: $resolvedSmokeDirectory"
+            }
+            $nestedReparsePoint = Get-ChildItem -LiteralPath $resolvedSmokeDirectory -Force -Recurse -ErrorAction Stop |
+                Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 } |
+                Select-Object -First 1
+            if ($nestedReparsePoint) {
+                throw "Smoke tree contains a reparse point: $($nestedReparsePoint.FullName)"
+            }
+            Remove-Item -LiteralPath $resolvedSmokeDirectory -Recurse -Force
+        } catch {
+            Write-Warning "Startup smoke cleanup skipped: $($_.Exception.Message)"
+        }
+    }
+}

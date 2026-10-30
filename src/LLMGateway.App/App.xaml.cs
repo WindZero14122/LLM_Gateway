@@ -29,8 +29,9 @@ public partial class App : Application
     private IntPtr _mainWindowHandle;
     private bool _isExiting;
     private readonly SemaphoreSlim _gatewayLock = new(1, 1);
+    private readonly IDataDirectoryProvider _dataDirectories = GatewayDataDirectories.Default;
     private readonly SqliteGatewayConfigurationRepository _configurationRepository =
-        new(new LocalAppDataDirectoryProvider());
+        new(GatewayDataDirectories.Default);
     private bool _gatewayPortLoaded;
 
     /// <summary>True once the in-process Kestrel gateway is listening.</summary>
@@ -380,7 +381,7 @@ public partial class App : Application
             }
 
             WriteDiagnosticLog($"Creating gateway host on port {GatewayPort}...");
-            host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(GatewayPort));
+            host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(GatewayPort), _dataDirectories);
             WriteDiagnosticLog("Starting gateway host...");
             // ASP.NET Core host 在 UI（STA）线程上创建/启动可能因
             // DispatcherQueueSynchronizationContext 卡住请求处理；挪到线程池执行。
@@ -434,8 +435,11 @@ public partial class App : Application
     {
         try
         {
-            var path = Path.Combine(Path.GetTempPath(), "LLMGateway-app.log");
-            File.AppendAllText(path, DateTimeOffset.UtcNow.ToString("O") + " " + message + Environment.NewLine);
+            RollingFileLogger.AppendLine(
+                GatewayDataDirectories.Default,
+                "LLMGateway-app.log",
+                DateTimeOffset.UtcNow.ToString("O") + " " + message,
+                maxFileBytes: 8 * 1024 * 1024);
         }
         catch
         {

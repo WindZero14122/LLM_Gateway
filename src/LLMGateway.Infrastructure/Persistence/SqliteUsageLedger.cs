@@ -14,12 +14,20 @@ public sealed class SqliteUsageLedger : IUsageLedger
 {
     private const int MaximumRecords = 10_000;
     private readonly DbContextOptions<GatewayDbContext> _options;
+    private readonly Action? _recordsRead;
 
     public SqliteUsageLedger(IDataDirectoryProvider dataDirectories)
+        : this(dataDirectories, recordsRead: null)
+    {
+    }
+
+    /// <summary>Optional read observer keeps single-read aggregation behavior directly testable.</summary>
+    internal SqliteUsageLedger(IDataDirectoryProvider dataDirectories, Action? recordsRead)
     {
         ArgumentNullException.ThrowIfNull(dataDirectories);
         var databasePath = dataDirectories.GetFilePath("gateway.db");
         _options = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite($"Data Source={databasePath}").Options;
+        _recordsRead = recordsRead;
     }
 
     public async Task RecordAsync(UsageRecord record, CancellationToken cancellationToken = default)
@@ -62,6 +70,17 @@ public sealed class SqliteUsageLedger : IUsageLedger
     {
         var records = await ReadRecordsAsync(from, null, cancellationToken).ConfigureAwait(false);
         return UsageAggregator.Summarize(records, from, providerId, providerModelId);
+    }
+
+    /// <summary>Reads the home summary and performance snapshot from one record set.</summary>
+    public async Task<UsageHomeSnapshot> GetHomeSnapshotAsync(
+        DateTimeOffset? from = null,
+        CancellationToken cancellationToken = default)
+    {
+        var records = await ReadRecordsAsync(from, null, cancellationToken).ConfigureAwait(false);
+        return new UsageHomeSnapshot(
+            UsageAggregator.Summarize(records, from),
+            UsagePerformanceAggregator.Aggregate(records));
     }
 
     public async Task<IReadOnlyList<UsageGroup>> GetGroupsAsync(
@@ -146,6 +165,7 @@ public sealed class SqliteUsageLedger : IUsageLedger
         CancellationToken cancellationToken,
         DateTimeOffset? until = null)
     {
+        _recordsRead?.Invoke();
         await using var db = new GatewayDbContext(_options);
         var requestQuery = db.LogicalRequests.AsNoTracking();
         if (from is { } fromValue)
