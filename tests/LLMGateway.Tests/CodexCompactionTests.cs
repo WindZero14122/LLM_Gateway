@@ -34,6 +34,22 @@ public sealed class CodexCompactionTests
         """;
 
     [Fact]
+    public void Recent_context_rolls_across_many_compactions_without_evicting_constraints()
+    {
+        var pin = new CodexCompactionText.CheckpointFact("Keep the API", "user", "active");
+        var state = new CodexCompactionText.PortableCheckpoint(2, [pin], [], [], [], [], []);
+        for (var turn = 0; turn < 100; turn++)
+        {
+            var current = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], []);
+            Assert.True(CodexCompactionText.TryMergePriorFacts(current, [state], [$"request {turn}"], out var next, out _));
+            state = next;
+        }
+        Assert.Equal(pin, Assert.Single(state.Constraints));
+        Assert.Equal(16, state.RecentContext.Count);
+        Assert.Equal("request 99", state.RecentContext[^1].Text);
+        Assert.DoesNotContain(state.RecentContext, fact => fact.Text == "request 0");
+    }
+    [Fact]
     public void IsCompactionTurn_recognizes_the_trigger_item()
     {
         Assert.True(CodexCompaction.IsCompactionTurn(CompactionTurn));
