@@ -18,6 +18,22 @@ namespace LLMGateway.Tests;
 
 public sealed class CommandCodeResponsesEndpointTests
 {
+    [Fact]
+    public async Task Third_party_responses_route_rejects_an_output_limit_that_consumes_its_context_window()
+    {
+        await using var fixture = await TestFixture.CreateAsync();
+        using var handler = new CapturingHandler([]);
+        using var factory = new FakeHttpClientFactory(handler);
+
+        var result = await fixture.SendAsync(factory, new InMemoryUsageLedger(), """
+            {"model":"commandcode-public","input":"continue","max_output_tokens":256000,"stream":false}
+            """);
+
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, result.StatusCode);
+        Assert.Contains(ResponsesContextBudgetAssessment.OverBudgetCode, result.Body, StringComparison.Ordinal);
+        Assert.Empty(handler.RequestBodies);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -110,7 +126,12 @@ public sealed class CommandCodeResponsesEndpointTests
 
         var compactionItem = Assert.Single(output.EnumerateArray());
         Assert.Equal("compaction", compactionItem.GetProperty("type").GetString());
-        Assert.StartsWith("lgw1:", compactionItem.GetProperty("encrypted_content").GetString(), StringComparison.Ordinal);
+        Assert.True(CodexCompactionText.TryDecodeCheckpoint(
+            compactionItem.GetProperty("encrypted_content").GetString(), out var checkpoint));
+        Assert.Contains(checkpoint.RecentContext, static fact =>
+            fact.Text == "Compacted task summary." && fact.SourceRole == "assistant" && fact.Status == "legacy_summary");
+        Assert.Contains(checkpoint.RecentContext, static fact =>
+            fact.Text == "history to summarize" && fact.SourceRole == "user" && fact.Status == "verbatim");
     }
 
     [Theory]

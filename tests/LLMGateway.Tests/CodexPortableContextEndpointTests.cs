@@ -18,6 +18,46 @@ namespace LLMGateway.Tests;
 public sealed class CodexPortableContextEndpointTests
 {
     [Fact]
+    public async Task First_party_context_budget_is_not_rejected_when_the_codex_normalizer_removes_it()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-first-party-context-budget-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Context budget tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0, ContextWindowTokens: 256_000));
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            var executor = new RecordingCodexExecutor(
+                """{"id":"resp-budget-first-party","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}""");
+
+            var result = await SendAsync(
+                """{"input":"continue","max_output_tokens":256000,"stream":false}""",
+                modelId, services, runtime, catalog, new InMemoryUsageLedger(), executor);
+
+            Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+            Assert.Single(executor.Requests);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
     public async Task Thread_title_marker_requires_both_compatible_context_and_the_title_prefix_setting()
     {
         var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-prefix-endpoint-" + Guid.NewGuid().ToString("N"));

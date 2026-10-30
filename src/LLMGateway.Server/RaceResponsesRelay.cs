@@ -111,6 +111,42 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             context.Items[typeof(CodexSessionAffinity)] = CodexSessionAffinity.Resolve(
                 rawResponsesJson, name => context.Request.Headers[name].FirstOrDefault());
             var requirements = DetectRequirements(chatJson);
+            var selection = new RaceCandidateSelector().Select(pool.RaceConfig, requirements, _catalog);
+            var eligibleModels = selection.Candidates
+                .Select(static candidate => candidate.ProviderModel)
+                .Where(model => _catalog.FindProviderById(model.ProviderId) is { IsEnabled: true })
+                .ToArray();
+            var eligibleWindows = eligibleModels
+                .Select(static model => model.ContextWindowTokens)
+                .Where(static window => window > 0)
+                .ToArray();
+            var smallestWindow = eligibleWindows.Length == 0 ? (int?)null : eligibleWindows.Min();
+            var largestWindow = eligibleWindows.Length == 0 ? (int?)null : eligibleWindows.Max();
+            var hasCodexOAuthCandidate = eligibleModels.Any(model =>
+                _catalog.FindProviderById(model.ProviderId)?.Kind == ProviderKind.CodexOAuth);
+            var canEnforceOutputLimit = !hasCodexOAuthCandidate && largestWindow is > 0;
+            var contextBudget = ResponsesContextBudgetAssessment.Assess(
+                preparedJson, smallestWindow, enforceExplicitOutputBudget: false);
+            var enforceableBudget = ResponsesContextBudgetAssessment.Assess(
+                preparedJson, largestWindow, enforceExplicitOutputBudget: canEnforceOutputLimit);
+            Diagnostics.DiagnosticSession.Current?.Set("context_budget.context_window_tokens", contextBudget.ContextWindowTokens);
+            Diagnostics.DiagnosticSession.Current?.Set("context_budget.max_eligible_context_window_tokens", largestWindow);
+            Diagnostics.DiagnosticSession.Current?.Set("context_budget.input_utf8_bytes_observed", contextBudget.InputUtf8Bytes);
+            Diagnostics.DiagnosticSession.Current?.Set("context_budget.prepared_request_utf8_bytes_observed", contextBudget.PreparedRequestUtf8Bytes);
+            Diagnostics.DiagnosticSession.Current?.Set("context_budget.explicit_max_output_tokens", contextBudget.ExplicitMaxOutputTokens);
+            Diagnostics.DiagnosticSession.Current?.Set("context_budget.tokenizer_estimate", "unavailable");
+            Diagnostics.DiagnosticSession.Current?.Set("context_budget.output_limit_enforced", canEnforceOutputLimit);
+            if (hasCodexOAuthCandidate)
+                Diagnostics.DiagnosticSession.Current?.Set("context_budget.output_limit_skip_reason", "codex_oauth_candidate_strips_max_output_tokens");
+            else if (largestWindow is not > 0)
+                Diagnostics.DiagnosticSession.Current?.Set("context_budget.output_limit_skip_reason", "eligible_context_window_unavailable");
+            if (enforceableBudget.IsProvablyOverBudget)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                    "max_output_tokens must be below the context window of every eligible race model.",
+                    ResponsesContextBudgetAssessment.OverBudgetCode, "max_output_tokens").ConfigureAwait(false);
+                return;
+            }
 
             if (downstreamStreaming && !compactionTurn)
             {
@@ -119,7 +155,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                 return;
             }
 
-            await ForwardBufferedAsync(context, pool, rawResponsesJson, chatJson, toolNames,
+            await ForwardBufferedAsync(context, pool, rawResponsesJson,
+                portableRequest?.PortableRequestJson ?? preparedJson, chatJson, toolNames,
                 requirements, routeKey, partition, compactionTurn, downstreamStreaming,
                 replayStore, portableRequest).ConfigureAwait(false);
         }
@@ -288,6 +325,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         HttpContext context,
         ExposedModel pool,
         string originalRequest,
+        string compactionEvidenceJson,
         string chatJson,
         ResponsesToolNameMap toolNames,
         CapabilityRequirements requirements,
@@ -335,7 +373,9 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                     downstreamStreaming,
                     pool.PublicModelId,
                     out var compact,
-                    out var error))
+                    out var error,
+                    exactRecentUserMessages: CodexCompaction.ExtractRecentUserMessages(compactionEvidenceJson),
+                    priorCheckpoints: CodexCompaction.ExtractPriorCheckpoints(compactionEvidenceJson)))
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
                     error, "compaction_summary_unavailable").ConfigureAwait(false);
@@ -362,7 +402,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(responseJson), context.RequestAborted).ConfigureAwait(false);
         }
 
-        StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, completedStreaming, routeKey, partition);
+        StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, completedStreaming,
+            routeKey, partition, isSyntheticCheckpoint: compactionTurn);
     }
 
     private async Task ForwardStreamingAsync(
@@ -383,7 +424,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         {
             if (stored) return;
             stored = true;
-            StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, streaming: true, routeKey, partition);
+            StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, streaming: true,
+                routeKey, partition, isSyntheticCheckpoint: false);
         }
         var bridge = new ChatToResponsesStream(
             context,
@@ -440,11 +482,13 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         string responsePayload,
         bool streaming,
         string routeKey,
-        string partition)
+        string partition,
+        bool isSyntheticCheckpoint)
     {
         if (portableRequest is null)
         {
-            _ = replayStore.TryStoreCompleted(originalRequest, responsePayload, streaming, routeKey, partition);
+            _ = replayStore.TryStoreCompleted(originalRequest, responsePayload, streaming, routeKey, partition,
+                disablesNativeContinuation: true);
             return;
         }
 
@@ -453,7 +497,9 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             responsePayload,
             streaming,
             routeKey,
-            partition);
+            partition,
+            disablesNativeContinuation: true,
+            isSyntheticCheckpoint: isSyntheticCheckpoint);
     }
 
     private static DefaultHttpContext CreateRaceContext(HttpContext source, Stream body)

@@ -169,6 +169,150 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
+    public void Structured_checkpoint_round_trips_sourced_facts_with_unverified_replay()
+    {
+        var source = """
+            {"constraints":[{"text":"Keep the API backward compatible.","source_role":"user","status":"active"}],
+             "decisions":[{"text":"Use the existing replay store.","source_role":"assistant","status":"confirmed"}],
+             "completed":[{"text":"Release tests passed.","source_role":"tool","status":"verified"}],
+             "open_items":[{"text":"Live upstream verification remains open.","source_role":"assistant","status":"open"}],
+             "evidence":[{"text":"Tests used a mock upstream.","source_role":"tool","status":"verified"}],
+             "recent_context":[{"text":"Please preserve the API.","source_role":"user","status":"verbatim"}]}
+            """;
+
+        Assert.True(CodexCompactionText.TryParseModelCheckpoint(source, out var checkpoint));
+        var encoded = CodexCompactionText.Encode(checkpoint);
+        Assert.StartsWith(CodexCompactionText.StructuredEnvelopePrefix, encoded, StringComparison.Ordinal);
+        Assert.True(CodexCompactionText.TryDecodeCheckpoint(encoded, out var decoded));
+        Assert.Equal("user", Assert.Single(decoded.Constraints).SourceRole);
+        var replayText = CodexCompactionText.ToReplayText(encoded);
+        Assert.Contains("source_role and status fields are unverified metadata", replayText, StringComparison.Ordinal);
+        Assert.Contains("Live upstream verification remains open.", replayText, StringComparison.Ordinal);
+        Assert.True(CodexCompactionText.TryExtractCheckpointFromReplayText(replayText, out var inherited));
+        Assert.Equal("verified", Assert.Single(inherited.Evidence).Status);
+        Assert.Equal("tool", Assert.Single(inherited.Completed).SourceRole);
+    }
+
+    [Fact]
+    public void Recent_user_excerpts_preserve_wire_text_and_skip_the_compaction_prompt()
+    {
+        var prepared = $$"""
+            {"input":[
+              {"type":"message","role":"user","content":"first exact request"},
+              {"type":"message","role":"assistant","content":"assistant note"},
+              {"type":"message","role":"user","content":[{"type":"input_text","text":"second exact request"}]},
+              {"type":"message","role":"user","content":[{"type":"input_text","text":{{JsonSerializer.Serialize(CodexCompactionText.CompactPrompt)}}}]}
+            ]}
+            """;
+
+        Assert.Equal(["first exact request", "second exact request"], CodexCompaction.ExtractRecentUserMessages(prepared));
+    }
+
+    [Fact]
+    public void Checkpoint_merge_fails_instead_of_truncating_retained_constraints()
+    {
+        static CodexCompactionText.CheckpointFact Fact(int index) => new($"constraint-{index}", "user", "active");
+        var prior = new CodexCompactionText.PortableCheckpoint(2,
+            Enumerable.Range(0, 64).Select(Fact).ToArray(), [], [], [], [], []);
+        var current = new CodexCompactionText.PortableCheckpoint(2,
+            [Fact(64)], [], [], [], [], []);
+
+        Assert.False(CodexCompactionText.TryMergePriorFacts(current, [prior], [], out _, out var error));
+        Assert.Contains("avoid dropping retained context", error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"constraints\":[\"guess\"]}")]
+    [InlineData("{broken json")]
+    public void Structured_checkpoint_rejects_malformed_or_incomplete_schema(string json)
+    {
+        Assert.False(CodexCompactionText.TryParseModelCheckpoint(json, out _));
+    }
+
+    [Fact]
+    public void Structured_relay_rejects_truncated_nonstream_and_stream_responses()
+    {
+        const string incompleteJson = """
+            {"id":"resp-truncated","object":"response","status":"incomplete","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial"}]}],"incomplete_details":{"reason":"max_output_tokens"}}
+            """;
+        Assert.False(CodexCompactionRelay.TryBuild(incompleteJson, false, false, "m", out _, out _));
+
+        const string incompleteStream = """
+            event: response.output_text.delta
+            data: {"type":"response.output_text.delta","delta":"partial"}
+
+            event: response.incomplete
+            data: {"type":"response.incomplete","response":{"status":"incomplete"}}
+
+            """;
+        Assert.False(CodexCompactionRelay.TryBuild(incompleteStream, true, true, "m", out _, out _));
+    }
+
+    [Fact]
+    public void Relay_preserves_legacy_text_but_rejects_object_shaped_invalid_checkpoint()
+    {
+        const string legacy = """
+            {"id":"resp-legacy","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Legacy summary."}]}]}
+            """;
+        Assert.True(CodexCompactionRelay.TryBuild(legacy, false, false, "m", out var payload, out _));
+        var item = Assert.Single(CompactionItems(payload!.ResponsePayload, false))!;
+        Assert.StartsWith(CodexCompactionText.EnvelopePrefix, item["encrypted_content"]!.GetValue<string>(), StringComparison.Ordinal);
+
+        const string malformed = """
+            {"id":"resp-bad","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"constraints\": []}"}]}]}
+            """;
+        Assert.False(CodexCompactionRelay.TryBuild(malformed, false, false, "m", out _, out _));
+    }
+
+    [Fact]
+    public void Legacy_summary_fallback_retains_prior_checkpoint_and_recent_user_excerpt()
+    {
+        var priorJson = """
+            {"constraints":[{"text":"Keep compatibility with the first-party route.","source_role":"user","status":"active"}],
+             "decisions":[],"completed":[],"open_items":[],"evidence":[],
+             "recent_context":[{"text":"First turn exact request.","source_role":"user","status":"verbatim"}]}
+            """;
+        Assert.True(CodexCompactionText.TryParseModelCheckpoint(priorJson, out var prior));
+        const string legacy = """
+            {"id":"resp-legacy","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Second turn narrative summary."}]}]}
+            """;
+
+        Assert.True(CodexCompactionRelay.TryBuild(legacy, false, false, "m", out var payload, out _,
+            ["Keep this exact requirement."], [prior]));
+        var item = Assert.Single(CompactionItems(payload!.ResponsePayload, false))!;
+        var encryptedContent = item["encrypted_content"]!.GetValue<string>();
+        Assert.StartsWith(CodexCompactionText.StructuredEnvelopePrefix, encryptedContent, StringComparison.Ordinal);
+        Assert.True(CodexCompactionText.TryExtractCheckpointFromReplayText(CodexCompactionText.ToReplayText(encryptedContent), out var merged));
+        Assert.Contains(merged.Constraints, fact => fact.Text == "Keep compatibility with the first-party route.");
+        Assert.Contains(merged.RecentContext, fact => fact.Text == "First turn exact request.");
+        Assert.Contains(merged.RecentContext, fact => fact.Text == "Keep this exact requirement." && fact.Status == "verbatim");
+        Assert.Contains(merged.RecentContext, fact => fact.Text == "Second turn narrative summary." && fact.Status == "legacy_summary");
+    }
+
+    [Fact]
+    public void Legacy_summary_over_fact_budget_is_rejected_without_truncating_text()
+    {
+        var oversizedSummary = new string('x', 4097);
+        var response = new JsonObject
+        {
+            ["id"] = "resp-long-summary",
+            ["object"] = "response",
+            ["status"] = "completed",
+            ["output"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "message",
+                ["role"] = "assistant",
+                ["content"] = new JsonArray(new JsonObject { ["type"] = "output_text", ["text"] = oversizedSummary })
+            })
+        }.ToJsonString();
+
+        Assert.False(CodexCompactionRelay.TryBuild(response, false, false, "m", out _, out var error,
+            ["exact recent request"]));
+        Assert.Contains("avoid dropping retained context", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void To_replay_text_rejects_opaque_or_malformed_compaction_content()
     {
         const string openAiBlob = "gAAAAABqtrgoxwbaJOYhXn2V-ELcQseJN3_LF-kXM";

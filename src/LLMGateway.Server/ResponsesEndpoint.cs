@@ -436,7 +436,8 @@ public static class ResponsesEndpoint
         }
         bool StorePortableReplay(string payload, bool streaming) => replayStore.TryStorePortableCompleted(
             portableRequest!, payload, streaming, routeKey, conversationPartition,
-            captureNativeToolReasoning: preserveNativeState, onRejected: SnapshotRejected);
+            captureNativeToolReasoning: preserveNativeState, onRejected: SnapshotRejected,
+            isSyntheticCheckpoint: isCompactionTurn, disablesNativeContinuation: isCompactionTurn);
         usageCapture.StoreCompletedReplay = (payload, streaming) => portableRequest is not null
             ? StorePortableReplay(payload, streaming)
             : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition,
@@ -476,6 +477,29 @@ public static class ResponsesEndpoint
             compactionUpstreamStreaming = provider.Kind == ProviderKind.CodexOAuth
                 ? requestWasStreaming || codexPortableCompaction
                 : false;
+        }
+
+        var canEnforceExplicitOutputBudget = provider.Kind != ProviderKind.CodexOAuth;
+        var contextBudget = ResponsesContextBudgetAssessment.Assess(
+            upstreamJson,
+            providerModel.ContextWindowTokens,
+            enforceExplicitOutputBudget: canEnforceExplicitOutputBudget);
+        Diagnostics.DiagnosticSession.Current?.Set("context_budget.context_window_tokens", contextBudget.ContextWindowTokens);
+        Diagnostics.DiagnosticSession.Current?.Set("context_budget.input_utf8_bytes_observed", contextBudget.InputUtf8Bytes);
+        Diagnostics.DiagnosticSession.Current?.Set("context_budget.prepared_request_utf8_bytes_observed", contextBudget.PreparedRequestUtf8Bytes);
+        Diagnostics.DiagnosticSession.Current?.Set("context_budget.explicit_max_output_tokens", contextBudget.ExplicitMaxOutputTokens);
+        Diagnostics.DiagnosticSession.Current?.Set("context_budget.output_limit_enforced", canEnforceExplicitOutputBudget);
+        Diagnostics.DiagnosticSession.Current?.Set("context_budget.tokenizer_estimate", "unavailable");
+        if (contextBudget.IsProvablyOverBudget)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                "max_output_tokens must leave room for input within the mapped model's advertised context window.",
+                ResponsesContextBudgetAssessment.OverBudgetCode, "max_output_tokens").ConfigureAwait(false);
+            return;
+        }
+
+        if (isCompactionTurn)
+        {
             originalResponseBody = context.Response.Body;
             compactionBuffer = new MemoryStream();
             context.Response.Body = compactionBuffer;
@@ -621,7 +645,9 @@ public static class ResponsesEndpoint
                         downstreamStreaming: requestWasStreaming,
                         publicModelId: modelId,
                         out compactPayload,
-                        out compactionError))
+                        out compactionError,
+                        exactRecentUserMessages: CodexCompaction.ExtractRecentUserMessages(portableRequest?.PortableRequestJson ?? upstreamJson),
+                        priorCheckpoints: CodexCompaction.ExtractPriorCheckpoints(portableRequest?.PortableRequestJson ?? upstreamJson)))
                     {
                         compactPayload = null;
                     }

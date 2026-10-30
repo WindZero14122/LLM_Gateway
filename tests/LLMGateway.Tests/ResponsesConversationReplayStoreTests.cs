@@ -563,15 +563,17 @@ public sealed class ResponsesConversationReplayStoreTests
         var store = new ResponsesConversationReplayStore(1, 1024, 1024, 8, TimeSpan.FromMinutes(5), () => now);
         var first = """{"model":"m","input":"one"}""";
         Assert.True(store.TryStoreCompleted(first, Response("resp_1", "one"), false, "p/m"));
-        var next = """{"model":"m","input":"two"}""";
-        Assert.True(store.TryStoreCompleted(next, Response("resp_2", "two"), false, "p/m"));
-        var evicted = Assert.Throws<ProtocolAdapterException>(() => store.PrepareRequest(
-            """{"model":"m","previous_response_id":"resp_1","input":"next"}""", "p/m", true));
-        Assert.Equal("previous_response_unavailable", evicted.Code);
+        Assert.False(store.TryStoreCompleted(
+            """{"model":"m","previous_response_id":"resp_1","input":"two"}""",
+            Response("resp_2", "two"), false, "p/m"));
+        var retained = store.PrepareRequest(
+            """{"model":"m","previous_response_id":"resp_1","input":"next"}""", "p/m", true);
+        Assert.Contains("one", retained, StringComparison.Ordinal);
+        Assert.DoesNotContain("two", retained, StringComparison.Ordinal);
 
         now += TimeSpan.FromMinutes(6);
         var expired = Assert.Throws<ProtocolAdapterException>(() => store.PrepareRequest(
-            """{"model":"m","previous_response_id":"resp_2","input":"next"}""", "p/m", true));
+            """{"model":"m","previous_response_id":"resp_1","input":"next"}""", "p/m", true));
         Assert.Equal("previous_response_unavailable", expired.Code);
     }
 
@@ -1012,7 +1014,7 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
-    public void Portable_snapshots_keep_the_original_parent_edge_and_enforce_chain_limit()
+    public void Portable_snapshots_fold_history_at_the_chain_limit_without_losing_semantic_items()
     {
         var store = new ResponsesConversationReplayStore(16, 1024 * 1024, 256 * 1024, 3, TimeSpan.FromHours(1), () => DateTimeOffset.UtcNow);
         var first = store.PreparePortableRequest("""{"model":"m","input":"one"}""", "codex/model", "key", false);
@@ -1027,10 +1029,13 @@ public sealed class ResponsesConversationReplayStoreTests
             Assert.True(store.TryStorePortableCompleted(current, Response($"resp-chain-{index}", $"answer {index}"), false, "vendor/model", "key"));
         }
 
-        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+        var folded = store.PreparePortableRequest(
             """{"model":"m","previous_response_id":"resp-chain-4","input":"overflow"}""",
-            "vendor/model", "key", false));
-        Assert.Equal("previous_response_unavailable", exception.Code);
+            "vendor/model", "key", false);
+        foreach (var marker in new[] { "one", "turn 2", "answer 2", "turn 3", "answer 3", "turn 4", "answer 4", "overflow" })
+        {
+            Assert.Contains(marker, folded.UpstreamRequestJson, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

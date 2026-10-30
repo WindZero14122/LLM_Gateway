@@ -51,7 +51,7 @@ internal static class ResponsesInputPortability
                                    contentValue.TryGetValue<string>(out var value)
                 ? value
                 : null;
-            if (encryptedContent?.StartsWith(CodexCompactionText.EnvelopePrefix, StringComparison.Ordinal) == true)
+            if (CodexCompactionText.IsGatewayEnvelope(encryptedContent))
             {
                 string replayText;
                 try
@@ -77,6 +77,14 @@ internal static class ResponsesInputPortability
                 };
                 changed = true;
                 continue;
+            }
+
+            if (encryptedContent?.StartsWith(CodexCompactionText.StructuredEnvelopePrefix, StringComparison.Ordinal) == true)
+            {
+                throw new ProtocolAdapterException(
+                    "invalid_compaction_envelope",
+                    "The Gateway checkpoint is malformed; restart the conversation or switch back to its source model.",
+                    "input");
             }
 
             if (!preserveNativeCompaction)

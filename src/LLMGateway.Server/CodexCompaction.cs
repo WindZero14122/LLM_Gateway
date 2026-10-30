@@ -24,6 +24,71 @@ namespace LLMGateway.Server;
 /// </summary>
 internal static class CodexCompaction
 {
+    internal static IReadOnlyList<string> ExtractRecentUserMessages(string preparedJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(preparedJson);
+            if (!document.RootElement.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array) return [];
+            var recent = new List<string>();
+            foreach (var item in input.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object ||
+                    ReadString(item, "role") != "user" ||
+                    ReadString(item, "type") is not ("message" or null) ||
+                    !item.TryGetProperty("content", out var content)) continue;
+                var text = content.ValueKind == JsonValueKind.String
+                    ? content.GetString()
+                    : content.ValueKind == JsonValueKind.Array
+                        ? string.Join("\n", content.EnumerateArray()
+                            .Where(static part => part.ValueKind == JsonValueKind.Object)
+                            .Select(static part => part.TryGetProperty("text", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null)
+                            .Where(static part => part is not null))
+                        : null;
+                if (string.IsNullOrWhiteSpace(text) || text.StartsWith(CodexCompactionText.SummaryPrefix, StringComparison.Ordinal) ||
+                    string.Equals(text.Trim(), CodexCompactionText.CompactPrompt, StringComparison.Ordinal) ||
+                    text.Contains(CodexCompactionText.ReplayMarkerPrefix, StringComparison.Ordinal)) continue;
+                recent.Add(text);
+            }
+            return recent.TakeLast(4).ToArray();
+        }
+        catch (JsonException) { return []; }
+    }
+
+    internal static IReadOnlyList<CodexCompactionText.PortableCheckpoint> ExtractPriorCheckpoints(string preparedJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(preparedJson);
+            if (!document.RootElement.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array) return [];
+            return input.EnumerateArray()
+                .Where(static item => item.ValueKind == JsonValueKind.Object && item.TryGetProperty("role", out var role) && role.ValueKind == JsonValueKind.String && role.GetString() == "user")
+                .SelectMany(static item => ExtractTextParts(item))
+                .Select(text => CodexCompactionText.TryExtractCheckpointFromReplayText(text, out var checkpoint) ? checkpoint : null)
+                .Where(static checkpoint => checkpoint is not null)
+                .Cast<CodexCompactionText.PortableCheckpoint>()
+                .ToArray();
+        }
+        catch (JsonException) { return []; }
+    }
+
+    private static IEnumerable<string> ExtractTextParts(JsonElement item)
+    {
+        if (!item.TryGetProperty("content", out var content)) yield break;
+        if (content.ValueKind == JsonValueKind.String)
+        {
+            yield return content.GetString() ?? string.Empty;
+            yield break;
+        }
+        if (content.ValueKind != JsonValueKind.Array) yield break;
+        foreach (var part in content.EnumerateArray())
+            if (part.ValueKind == JsonValueKind.Object && part.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
+                yield return text.GetString() ?? string.Empty;
+    }
+
+    private static string? ReadString(JsonElement element, string property)
+        => element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
     internal static bool IsCompactionTurn(string rawJson)
     {
         var result = IsCompactionTurnCore(rawJson);

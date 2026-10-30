@@ -22,8 +22,17 @@ internal static class CodexCompactionRelay
         bool downstreamStreaming,
         string publicModelId,
         out ReplayPayload payload,
-        out string errorMessage)
+        out string errorMessage,
+        IReadOnlyList<string>? exactRecentUserMessages = null,
+        IReadOnlyList<CodexCompactionText.PortableCheckpoint>? priorCheckpoints = null)
     {
+        if (!CodexCompaction.IsSuccessfulSummarizerResponse(upstreamResponseBody, upstreamStreaming))
+        {
+            payload = null!;
+            errorMessage = "The upstream model did not complete the compaction summary.";
+            return false;
+        }
+
         var summary = CodexCompaction.ExtractAssistantText(upstreamResponseBody, upstreamStreaming).Trim();
         if (summary.Length == 0)
         {
@@ -32,13 +41,53 @@ internal static class CodexCompactionRelay
             return false;
         }
 
+        var prior = priorCheckpoints?.ToArray() ?? [];
+        var recent = exactRecentUserMessages?.ToArray() ?? [];
+        string encodedCheckpoint;
+        if (CodexCompactionText.TryParseModelCheckpoint(summary, out var checkpoint))
+        {
+            if (!CodexCompactionText.TryMergePriorFacts(checkpoint, prior, recent, out checkpoint, out errorMessage))
+            {
+                payload = null!;
+                return false;
+            }
+            encodedCheckpoint = CodexCompactionText.Encode(checkpoint);
+        }
+        else if (LooksLikeStructuredJson(summary))
+        {
+            payload = null!;
+            errorMessage = "The upstream model did not return a valid structured context checkpoint.";
+            return false;
+        }
+        else
+        {
+            // Keep unstructured summarizers working, while carrying the new summary,
+            // previous typed facts, and raw recent messages forward as unverified facts.
+            if (prior.Length > 0 || recent.Length > 0)
+            {
+                var legacyCheckpoint = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [],
+                    [new CodexCompactionText.CheckpointFact(summary, "assistant", "legacy_summary")]);
+                if (!CodexCompactionText.TryMergePriorFacts(legacyCheckpoint, prior, recent, out var merged, out errorMessage))
+                {
+                    payload = null!;
+                    return false;
+                }
+                encodedCheckpoint = CodexCompactionText.Encode(merged);
+            }
+            else
+            {
+                // Compatibility path for legacy callers that do not provide replay context.
+                encodedCheckpoint = CodexCompactionText.Encode(summary);
+            }
+        }
+
         var responseId = "resp_compact_" + Guid.NewGuid().ToString("N");
         // Codex requires exactly one compaction item on the turn.
         var compactionItem = new JsonObject
         {
             ["type"] = "compaction",
             ["id"] = "cmp_" + Guid.NewGuid().ToString("N"),
-            ["encrypted_content"] = CodexCompactionText.Encode(summary),
+            ["encrypted_content"] = encodedCheckpoint,
         };
         var response = BuildResponseObject(responseId, publicModelId, compactionItem, upstreamResponseBody, upstreamStreaming);
 
@@ -53,6 +102,22 @@ internal static class CodexCompactionRelay
 
         errorMessage = string.Empty;
         return true;
+    }
+
+    private static bool LooksLikeStructuredJson(string text)
+    {
+        var trimmed = text.TrimStart();
+        if (!trimmed.StartsWith('{')) return false;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(text);
+            return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Malformed object-shaped JSON is not re-labeled as legacy narrative.
+            return true;
+        }
     }
 
     /// <summary>

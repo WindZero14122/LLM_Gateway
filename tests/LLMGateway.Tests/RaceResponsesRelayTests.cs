@@ -83,6 +83,59 @@ public sealed class RaceResponsesRelayTests
     }
 
     [Fact]
+    public async Task Same_pool_continuation_replays_history_instead_of_sending_only_the_raw_delta()
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("first answer")));
+        var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)]);
+        var first = NewContext("Bearer account-a");
+
+        await fixture.Relay.ForwardAsync(first, fixture.Pool, Request("first task"), portableContextEnabled: true);
+        using var firstResponse = JsonDocument.Parse(ReadBody(first));
+        var firstResponseId = firstResponse.RootElement.GetProperty("id").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(firstResponseId));
+
+        var continuation = JsonSerializer.Serialize(new
+        {
+            model = "race",
+            previous_response_id = firstResponseId,
+            input = "continue",
+            stream = false
+        });
+        var second = NewContext("Bearer account-a");
+        await fixture.Relay.ForwardAsync(second, fixture.Pool, continuation, portableContextEnabled: true);
+
+        Assert.Equal(StatusCodes.Status200OK, second.Response.StatusCode);
+        Assert.Equal(2, upstream.Requests.Count);
+        using var sent = JsonDocument.Parse(upstream.Requests[1].RawJson);
+        var messages = sent.RootElement.GetProperty("messages").GetRawText();
+        Assert.Contains("first task", messages, StringComparison.Ordinal);
+        Assert.Contains("first answer", messages, StringComparison.Ordinal);
+        Assert.Contains("continue", messages, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Output_budget_preflight_stays_open_when_an_eligible_first_party_race_member_strips_the_limit()
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("winner")));
+        var fixture = CreateFixture(upstream,
+            [Member("primary", RaceMemberStage.Competition), Member("codex", RaceMemberStage.Fallback)],
+            providerKind: id => id == "codex" ? ProviderKind.CodexOAuth : ProviderKind.OpenAiCompatibleApiKey);
+        var request = JsonSerializer.Serialize(new
+        {
+            model = "race",
+            input = "continue",
+            max_output_tokens = 256_000,
+            stream = false
+        });
+        var context = NewContext("Bearer account-a");
+
+        await fixture.Relay.ForwardAsync(context, fixture.Pool, request);
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Single(upstream.Requests);
+    }
+
+    [Fact]
     public async Task Failed_competition_uses_configured_fallback()
     {
         var upstream = new RecordingUpstreamClient((request, _) => Task.FromResult(
@@ -491,7 +544,9 @@ public sealed class RaceResponsesRelayTests
         var ledger = new InMemoryUsageLedger();
         var service = new RaceExecutionService(catalog, new TestCredentialResolver(), upstream,
             new MeaningfulOutputDetector(), new TestAuditSink(), ledger, new TestConcurrencyGate());
-        return new Fixture(new RaceResponsesRelay(catalog, service), ExposedModel.Race("race", "Race", new RaceModelConfig(members)), ledger, services);
+        var replayStores = new ResponsesReplayStores();
+        return new Fixture(new RaceResponsesRelay(catalog, service, replayStores),
+            ExposedModel.Race("race", "Race", new RaceModelConfig(members)), ledger, services, replayStores);
     }
 
     private static RaceModelMember Member(string modelId, RaceMemberStage stage, Capability? capability = null)
@@ -642,7 +697,8 @@ public sealed class RaceResponsesRelayTests
         RaceResponsesRelay Relay,
         ExposedModel Pool,
         InMemoryUsageLedger Ledger,
-        Action<IServiceCollection>? ConfigureServices = null);
+        Action<IServiceCollection>? ConfigureServices = null,
+        ResponsesReplayStores? ReplayStores = null);
 
     private sealed class FixedCodexAccounts(IEnumerable<OAuthAccount> accounts) : IOAuthCredentialRepository
     {
