@@ -1,5 +1,12 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.1 OpenCode Go free 请求头（2026-10-30）
+
+- 源码 58f5af5 已快进合入 main；只对 Go 的 -free 上游模型或 big-pickle 使用兼容 UA 与稳定 ses_ 标识。会话映射按供应商/端点隔离，不缓存认证或重放状态；未按凭据分区，轮换密钥保留亲和性。内存 10000 条、闲置 24 小时过期，重启后重建。
+- 隔离与 main Release 全量均 2227/2227；完整解决方案 Release 构建零错误，仅既有 WMC1506；版本门禁通过 0.67.1 / 0.67.1.0。未调用真实模型上游或修改真实配置。
+- x64 / ARM64 自包含安装器均通过版本、资源、运行库和 PE 架构门禁；仅构建未安装。x64：artifacts/LLMGateway-Setup-0.67.1-x64.exe，66640646 字节，SHA-256 17E6B8EC4FF1949B5F7CE2115E571DC5A4D890A844E86C9B3D6762DDEFE62656。
+- ARM64：artifacts/LLMGateway-Setup-0.67.1-arm64.exe，61830297 字节，SHA-256 705F385AF8127ED36B9444CE4DC39F9E7536A0D0352FC4D926E30EFCBCA4C8B6。哈希清单 artifacts/LLMGateway-Setup-0.67.1-SHA256SUMS.txt。真实 free 文本、工具、流式和压缩调用待部署验收。
+
 ## 0.67.0 元宝搜索内置供应商（2026-10-30）
 
 - 搜索中转新增 `SearchProviderKind.Yuanbao` 和 `YuanbaoSearchAdapter`，默认调用 `https://api.wsa.cloud.tencent.com/SearchPro`，使用现有加密 API Key 配置保存服务 API KEY 并通过 Bearer 鉴权。映射查询、Freshness、Site 与 `Response.Pages`；因极速版不接受 `Cnt`，结果数在本地截断并继续应用包含 / 排除域名过滤。无数据库 schema 迁移。
