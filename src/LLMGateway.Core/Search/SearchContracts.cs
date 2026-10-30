@@ -54,7 +54,8 @@ public enum SearchProviderKind
     Brave,
     SearXNG,
     CustomHttp,
-    Mcp
+    Mcp,
+    Yuanbao
 }
 
 /// <summary>

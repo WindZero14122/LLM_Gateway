@@ -8301,10 +8301,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private async Task ShowSearchProviderEditDialogAsync(StoredSearchProvider? existing)
     {
         var isNew = existing is null;
-        var nameBox = new TextBox { Header = "搜索源显示名称", Text = existing?.Name ?? "", PlaceholderText = "例如：百炼免费 WebSearch" };
+        var nameBox = new TextBox { Header = "搜索源显示名称", Text = existing?.Name ?? "", PlaceholderText = "例如：元宝搜索" };
         var kindCombo = new ComboBox { Header = "上游类型", HorizontalAlignment = HorizontalAlignment.Stretch };
-        var kinds = new[] { "Tavily", "Bailian", "Metaso", "Serper", "Brave", "SearXNG", "CustomHttp", "Mcp" };
-        var kindLabels = new[] { "Tavily Search API", "阿里云百炼 WebSearch", "秘塔 AI 搜索", "Serper (Google Search)", "Brave Search API", "SearXNG 自建引擎", "通用自定义 HTTP API", "外部 MCP 搜索服务" };
+        var kinds = new[] { "Tavily", "Bailian", "Metaso", "Yuanbao", "Serper", "Brave", "SearXNG", "CustomHttp", "Mcp" };
+        var kindLabels = new[] { "Tavily Search API", "阿里云百炼 WebSearch", "秘塔 AI 搜索", "腾讯元宝搜索", "Serper (Google Search)", "Brave Search API", "SearXNG 自建引擎", "通用自定义 HTTP API", "外部 MCP 搜索服务" };
         for (var i = 0; i < kinds.Length; i++)
         {
             kindCombo.Items.Add(new ComboBoxItem { Content = kindLabels[i], Tag = kinds[i] });
@@ -8321,6 +8321,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 "Tavily" => "https://api.tavily.com/search",
                 "Bailian" => "https://dashscope.aliyuncs.com/api/v1/apps/web-search/completion",
                 "Metaso" => "https://metaso.cn/api/v1/search",
+                "Yuanbao" => "https://api.wsa.cloud.tencent.com/SearchPro",
                 "Serper" => "https://google.serper.dev/search",
                 "Brave" => "https://api.search.brave.com/res/v1/web/search",
                 "SearXNG" => "http://127.0.0.1:8080/search",
@@ -9388,6 +9389,7 @@ public sealed class SearchProviderCard : System.ComponentModel.INotifyPropertyCh
         "Tavily" => "Tavily",
         "Bailian" => "百炼",
         "Metaso" => "秘塔",
+        "Yuanbao" => "元宝搜索",
         "Serper" => "Serper",
         "Brave" => "Brave",
         "SearXNG" => "SearXNG",

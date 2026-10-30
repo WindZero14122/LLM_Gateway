@@ -77,6 +77,8 @@ Codex 第三方 Chat/Responses 路由的远程压缩由网关向目标模型请�
 
 `/v1/search/messages` 的 Anthropic `max_uses` 用作最多尝试搜索源的调度提示，不会错误地限制每个上游返回的结果数量。搜索源支持优先级、配额轮换、权重、成本优先和竞速策略；每个源可配置每日、每月、总量及每分钟请求限制。
 
+搜索源支持腾讯元宝搜索。选择“腾讯元宝搜索”类型后，默认调用 `https://api.wsa.cloud.tencent.com/SearchPro`，并在 API Key / Token 中填写腾讯云控制台创建的元宝搜索服务 API KEY；网关通过 Bearer 鉴权接入 SearchPro。详见[服务 API KEY 接入说明](https://cloud.tencent.com/document/product/1806/130615)与[SearchPro API 文档](https://cloud.tencent.com/document/api/1806/121811)。
+
 ### Codex OAuth 配置
 
 正常使用不需要填写 OAuth 信息。在 WinUI「供应商」页点击右上角「GPT OAuth」，网关会创建或复用一个本机 GPT OAuth 账号供应商，使用内置的 OpenAI/Codex 授权地址、公开 client_id、PKCE、官方 scope 和 Codex Responses 参数打开系统浏览器；登录完成后通过本机 loopback 回调自动换取并 DPAPI 加密保存凭据。点击 OAuth 供应商卡片进入详情页后，可在详情页统一管理模型获取、手动添加、启用/停用、编辑和删除；列表卡片只保留账号状态、登录、账号管理和移除入口。OAuth 不要求填写 Base URL 或 API Key。详情页点击“获取模型”时，网关只为模型发现使用已保存的 OAuth access token 调用 OpenAI 官方 `GET https://api.openai.com/v1/models`；仅导入 `visibility == "list"` 的条目，以 `slug` 作为模型 ID、`display_name` 作为显示名称并保留服务端顺序。该目录请求与推理分离，GPT OAuth 推理路由未因此改变。账号身份优先从 ID token 解析，不要求额外的 User-info 端点。

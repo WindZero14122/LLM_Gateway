@@ -20,6 +20,7 @@ public static class SearchAdapterFactory
             SearchProviderKind.Serper => new SerperSearchAdapter(config.Id, apiKey, config.EndpointUrl, httpClient),
             SearchProviderKind.Brave => new BraveSearchAdapter(config.Id, apiKey, config.EndpointUrl, httpClient),
             SearchProviderKind.SearXNG => new SearXngSearchAdapter(config.Id, apiKey, config.EndpointUrl, httpClient),
+            SearchProviderKind.Yuanbao => new YuanbaoSearchAdapter(config.Id, apiKey, config.EndpointUrl, httpClient),
             SearchProviderKind.CustomHttp => new CustomHttpSearchAdapter(config.Id, apiKey, config.EndpointUrl, config.CustomJsonConfig, httpClient),
             SearchProviderKind.Mcp => new McpSearchUpstreamAdapter(config.Id, apiKey, config.EndpointUrl, config.CustomJsonConfig, httpClient),
             _ => throw new NotSupportedException($"Search provider kind '{config.Kind}' is not supported yet.")
