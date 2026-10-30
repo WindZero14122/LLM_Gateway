@@ -11,6 +11,11 @@ internal static class ProviderUpstreamRequestFactory
 {
     private const string OpenCodeClientName = "llm-gateway";
     private const string OpenCodeProjectId = "llm-gateway";
+    private const string OpenCodeGoFreeUserAgent = "opencode/1.19.5";
+    private static readonly System.Text.RegularExpressions.Regex OpenCodeUserAgentVersion = new(
+        @"^opencode/(?:latest/)?(?<version>\d+\.\d+\.\d+)(?:\s|/|$)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant |
+        System.Text.RegularExpressions.RegexOptions.Compiled);
 
     public static Uri ChatCompletionsEndpoint(Provider provider)
     {
@@ -173,12 +178,55 @@ internal static class ProviderUpstreamRequestFactory
         var sessionId = SafeHeaderValue(sessionIdOverride)
             ?? FirstHeader(incomingHeaders, "x-opencode-session", "x-session-affinity", "x-session-id", "x-conversation-id")
             ?? (rawJson is null ? null : CodexSessionAffinity.Resolve(rawJson, name => incomingHeaders?[name].FirstOrDefault()));
+
+        if (provider.Kind == ProviderKind.OpenCodeGoApiKey && IsGoFreeModel(rawJson))
+        {
+            headers["User-Agent"] = OpenCodeFreeUserAgent(incomingHeaders);
+            sessionId = OpenCodeGoFreeSessionIds.Get(provider.Id, provider.BaseUrl, sessionId, requestId);
+        }
+
         if (sessionId is not null)
         {
             headers["x-opencode-session"] = sessionId;
         }
 
         return headers;
+    }
+
+    private static bool IsGoFreeModel(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson)) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(rawJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (!document.RootElement.TryGetProperty("model", out var model) || model.ValueKind != JsonValueKind.String)
+                return false;
+            var id = model.GetString();
+            return id is not null && (id.EndsWith("-free", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(id, "big-pickle", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static string OpenCodeFreeUserAgent(IHeaderDictionary? incomingHeaders)
+    {
+        var userAgent = FirstHeader(incomingHeaders, "User-Agent");
+        return IsCompatibleOpenCodeUserAgent(userAgent)
+            ? userAgent!
+            : OpenCodeGoFreeUserAgent;
+    }
+
+    private static bool IsCompatibleOpenCodeUserAgent(string? userAgent)
+    {
+        if (string.IsNullOrWhiteSpace(userAgent)) return false;
+        var match = OpenCodeUserAgentVersion.Match(userAgent);
+        return match.Success &&
+            Version.TryParse(match.Groups["version"].Value, out var version) &&
+            version >= new Version(1, 17, 0);
     }
 
     private static string ProductUserAgent()
@@ -259,7 +307,7 @@ internal static class ProviderUpstreamRequestFactory
                 }
             }
         }
-        catch (JsonException)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
             // Invalid request JSON is handled by the request endpoint itself.
         }

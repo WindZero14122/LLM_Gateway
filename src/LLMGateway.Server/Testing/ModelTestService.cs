@@ -158,12 +158,13 @@ public sealed class ModelTestService(
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
-                if (statusCode == 429)
+                var providerFailure = OpenCodeAuthenticationFailure(provider, statusCode, body);
+                if (statusCode == 429 && providerFailure is null)
                 {
-                    return RateLimitedTest(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text, body, stopwatch.ElapsedMilliseconds);
+                    return RateLimitedTest(provider, stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text, body, stopwatch.ElapsedMilliseconds);
                 }
                 return ModelTestResult.Failed(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text,
-                    OpenCodeAuthenticationFailure(provider, statusCode) ?? $"请求失败：HTTP {statusCode}。",
+                    providerFailure ?? $"请求失败：HTTP {statusCode}。",
                     TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
@@ -282,12 +283,13 @@ public sealed class ModelTestService(
             var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
-                if (statusCode == 429)
+                var providerFailure = OpenCodeAuthenticationFailure(provider, statusCode, body);
+                if (statusCode == 429 && providerFailure is null)
                 {
-                    return RateLimitedTest(TestCapabilityKeys.ToolCalling, body, stopwatch.ElapsedMilliseconds);
+                    return RateLimitedTest(provider, TestCapabilityKeys.ToolCalling, body, stopwatch.ElapsedMilliseconds);
                 }
                 return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling,
-                    OpenCodeAuthenticationFailure(provider, statusCode) ?? $"请求失败：HTTP {statusCode}。",
+                    providerFailure ?? $"请求失败：HTTP {statusCode}。",
                     TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
@@ -409,34 +411,58 @@ public sealed class ModelTestService(
         return null;
     }
 
-    private static string? OpenCodeAuthenticationFailure(Provider provider, int statusCode)
+    internal static string? OpenCodeAuthenticationFailure(Provider provider, int statusCode, string body)
     {
-        if (statusCode is not (401 or 403) ||
-            provider.Kind is not (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey))
+        if (provider.Kind is not (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey))
         {
             return null;
         }
 
         var service = provider.Kind == ProviderKind.OpenCodeZenApiKey ? "Zen" : "Go";
-        return $"HTTP {statusCode}：OpenCode {service} 拒绝了 API Key。请从对应服务控制台复制专用密钥。";
+        var errorCode = ReadOpenCodeErrorCode(body);
+        if (statusCode == 426)
+        {
+            return $"HTTP 426：OpenCode {service} 上游要求更高版本的客户端标识，当前请求未通过兼容性检查。";
+        }
+
+        if (string.Equals(errorCode, "FreeTierError", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"HTTP {statusCode}：OpenCode {service} 免费层拒绝了此请求。上游可能要求特定客户端标识、会话格式或请求形态；这不代表 API Key 无效。";
+        }
+
+        if (statusCode != 429 && string.Equals(errorCode, "FreeUsageLimitError", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"HTTP {statusCode}：OpenCode {service} 免费用量或请求配额已受限，请稍后重试或检查服务状态；这不代表 API Key 无效。";
+        }
+
+        if (statusCode is 401 or 403)
+        {
+            return $"HTTP {statusCode}：OpenCode {service} 拒绝了 API Key。请从对应服务控制台复制专用密钥。";
+        }
+
+        return null;
     }
 
-    private static ModelTestResult RateLimitedTest(string capability, string body, long durationMilliseconds)
+    internal static ModelTestResult RateLimitedTest(Provider provider, string capability, string body, long durationMilliseconds)
     {
         var limit = "请求频率或 Token 配额";
         try
         {
             using var document = JsonDocument.Parse(body);
-            if (document.RootElement.ValueKind == JsonValueKind.Object &&
-                document.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
-                error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
             {
-                limit = code.GetString() switch
+                var code = ReadOpenCodeErrorCode(body);
+                if (code is not null)
                 {
-                    "RateLimitExceeded.EndpointTPMExceeded" => "每分钟 Token 配额（TPM）",
-                    "RateLimitExceeded.EndpointRPMExceeded" => "每分钟请求配额（RPM）",
-                    _ => limit
-                };
+                    limit = code switch
+                    {
+                        var value when string.Equals(value, "RateLimitExceeded.EndpointTPMExceeded", StringComparison.OrdinalIgnoreCase) => "每分钟 Token 配额（TPM）",
+                        var value when string.Equals(value, "RateLimitExceeded.EndpointRPMExceeded", StringComparison.OrdinalIgnoreCase) => "每分钟请求配额（RPM）",
+                        var value when provider.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey &&
+                                       string.Equals(value, "FreeUsageLimitError", StringComparison.OrdinalIgnoreCase) => "OpenCode 免费模型用量或请求配额",
+                        _ => limit
+                    };
+                }
             }
         }
         catch (JsonException)
@@ -447,6 +473,47 @@ public sealed class ModelTestService(
         return ModelTestResult.Inconclusive(capability,
             $"HTTP 429：上游{limit}受限。请稍后单独测试，或检查供应商控制台限额；不能据此判定模型不支持该能力。",
             TestSource.AutoTest, durationMilliseconds, "{\"httpStatus\":429,\"judge\":\"rate_limited\"}");
+    }
+
+    private static string? ReadOpenCodeErrorCode(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                if (TryGetStringProperty(document.RootElement, "type", out var rootType) ||
+                    TryGetStringProperty(document.RootElement, "code", out rootType))
+                {
+                    return rootType;
+                }
+
+                if (document.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+                    (TryGetStringProperty(error, "type", out var type) || TryGetStringProperty(error, "code", out type)))
+                {
+                    return type;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Only structured error identifiers affect classification; upstream text is not echoed.
+        }
+
+        return null;
+    }
+
+    private static bool TryGetStringProperty(JsonElement element, string name, out string value)
+    {
+        if (element.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(property.GetString()))
+        {
+            value = property.GetString()!;
+            return true;
+        }
+
+        value = string.Empty;
+        return false;
     }
 
     private static UpstreamProtocol GetUpstreamProtocol(Provider provider, ProviderModel model) =>
@@ -654,10 +721,16 @@ public sealed class ModelTestService(
             {
                 if (statusCode == 429)
                 {
-                    return RateLimitedTest(TestCapabilityKeys.Vision, body, stopwatch.ElapsedMilliseconds);
+                    var providerFailure = OpenCodeAuthenticationFailure(provider, statusCode, body);
+                    if (providerFailure is not null)
+                    {
+                        return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision, providerFailure,
+                            TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    }
+                    return RateLimitedTest(provider, TestCapabilityKeys.Vision, body, stopwatch.ElapsedMilliseconds);
                 }
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
-                    OpenCodeAuthenticationFailure(provider, statusCode) ?? $"HTTP {statusCode}：API 可能不接受图像输入。",
+                    OpenCodeAuthenticationFailure(provider, statusCode, body) ?? $"HTTP {statusCode}：API 可能不接受图像输入。",
                     TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
