@@ -1,5 +1,13 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.6 Responses 工具调用来源校验（2026-11-01）
+
+- 修正 Responses 累计历史的来源误归属：工具调用来源只从成功完成上游响应的 `output` 提取，不能由请求中的历史 `input` 建立。函数与自定义工具调用来源单独保存在 replay entry sidecar；历史折叠时继承并计入容量限制，压缩重置后的新 entry 不继承旧来源。
+- 已知其他路由实际生成的相同工具调用仍阻止不安全的第一方 reasoning 恢复；缓存没有来源冲突且请求本身含完整工具轮次时，保留已有重启后自包含恢复。没有数据库、API 或用户配置迁移。
+- 追溯码 `GW-67b39da7d2554e0b808093456f0b21ee` 的现场记录证明 0.67.4 请求在 `replay_prepare` 返回 409 且未发送上游，输入有 10 对自定义工具和 4 对函数调用，但没有记录具体拒绝分支。因此这次修复针对代码中确认的来源误归属缺陷；不能单凭现场诊断断定它是该次请求的唯一触发分支。
+- 定向 Responses replay 测试 40/40；Release 全量 2254/2254；完整解决方案 Release build 0 错误，仅既有 WMC1506；版本门禁通过 0.67.6 / 0.67.6.0。测试使用模拟响应和内存 replay store，未调用真实上游或修改用户配置、数据库。
+- x64 安装器：`artifacts/LLMGateway-Setup-0.67.6-x64.exe`，66,633,557 字节，SHA-256 `4BC2CA8BD8FF471BE93D8583937E5AC542B04DF75C25A0C1C9A56582186C7342`。ARM64：`artifacts/LLMGateway-Setup-0.67.6-arm64.exe`，61,860,165 字节，SHA-256 `1164E0C65FA60B0FDCB48D55E4446E5C3AAAA857019A5FF065EEB7E177EF6096`。FileVersion 均为 0.67.6.0，通过运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未安装或运行。清单为 `artifacts/LLMGateway-Setup-0.67.6-SHA256SUMS.txt`。
+
 ## 0.67.5 长检查点容量与安全重放（2026-11-01）
 
 - `lgw2` 与模型摘要保留 128 KiB UTF-8 JSON 上限；合并生成的 `lgw3` 使用 1 MiB 上限。编码、解码、重放 marker 提取与下一轮合并按前缀版本执行对应预算。

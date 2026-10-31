@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.67.6（Responses 工具调用 reasoning 来源校验）
+
+- 修正跨路由重放的来源归属：缓存仅从已完成上游响应的 `output` 记录函数与自定义工具调用来源，不再把其他请求携带的累计工具历史归属给当前响应路由。
+- 工具来源 sidecar 与 reasoning 附件分离；历史链折叠时保留来源，并计入现有 entry 容量、过期和认证分区约束。检查点重置不继承旧来源。
+- 保持不同路由的已知工具来源隔离；仅在缓存没有来源冲突且客户端提供完整工具轮次时，继续使用现有第一方自包含恢复规则。
+- 无数据库 schema、API 配置或用户配置变化。测试仅使用模拟响应和临时内存状态。
+- Responses 重放定向测试 40/40；Release 全量测试 2254/2254；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.6 / 0.67.6.0。
+- x64 安装器：`artifacts/LLMGateway-Setup-0.67.6-x64.exe`，66,633,557 字节，SHA-256 `4BC2CA8BD8FF471BE93D8583937E5AC542B04DF75C25A0C1C9A56582186C7342`。ARM64：`artifacts/LLMGateway-Setup-0.67.6-arm64.exe`，61,860,165 字节，SHA-256 `1164E0C65FA60B0FDCB48D55E4446E5C3AAAA857019A5FF065EEB7E177EF6096`。FileVersion 均为 0.67.6.0，自包含、资源与 PE 架构门禁通过，仅构建，未运行或安装；SHA-256 清单位于 `artifacts/LLMGateway-Setup-0.67.6-SHA256SUMS.txt`。
+
 ## 0.67.5（长检查点容量与安全重放）
 
 - 模型返回的压缩摘要和 `lgw2` 结构检查点保持 128 KiB UTF-8 JSON 上限；网关合并生成的 `lgw3` 检查点扩展到 1 MiB，并让编码、解码、重放 marker 提取和再次合并统一按格式版本使用对应上限。

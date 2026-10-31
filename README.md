@@ -1,10 +1,10 @@
 # LLM Gateway
 
-当前版本：`0.67.5`。模型摘要与 `lgw2` 检查点继续限制在 128 KiB UTF-8 JSON；合并生成的 `lgw3` 检查点单独允许最多 1 MiB。序列化保留安全 JSON 转义并避免 CJK 文本被不必要地展开，超限时不截断，返回明确错误与不含正文的分项诊断。
+当前版本：`0.67.6`。Responses 重放只根据已完成响应的输出记录工具调用来源，避免将跨路由携带的旧工具历史误认作当前路由产生；历史折叠仍保留来源隔离。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.67.5**。跨供应商会话、密文恢复与消息 ID 兼容规则继续保留。
+当前源码版本：**0.67.6**。跨供应商会话、密文恢复与消息 ID 兼容规则继续保留。
 
 ## 用户级技能管理
 
@@ -22,7 +22,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.67.5-x64.exe`（66,630,852 字节，SHA-256 `55C71184101CFDC88D9EA23D2CAFBC24B9BC052CB1340F5DA2802A11D61D5FA6`）与 `artifacts/LLMGateway-Setup-0.67.5-arm64.exe`（61,869,765 字节，SHA-256 `7F2314FC26C9E011A60FD5C79FCD0B2DE98380B27F5326AE6A4C9F89DB05DC26`）；哈希清单 `artifacts/LLMGateway-Setup-0.67.5-SHA256SUMS.txt`。两份 FileVersion 均为 0.67.5.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁。仅构建，未安装或运行。
+安装器：`artifacts/LLMGateway-Setup-0.67.6-x64.exe`（66,633,557 字节，SHA-256 `4BC2CA8BD8FF471BE93D8583937E5AC542B04DF75C25A0C1C9A56582186C7342`）与 `artifacts/LLMGateway-Setup-0.67.6-arm64.exe`（61,860,165 字节，SHA-256 `1164E0C65FA60B0FDCB48D55E4446E5C3AAAA857019A5FF065EEB7E177EF6096`）；哈希清单 `artifacts/LLMGateway-Setup-0.67.6-SHA256SUMS.txt`。两份 FileVersion 均为 0.67.6.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁。仅构建，未安装或运行。
 
 ## 核心原则
 

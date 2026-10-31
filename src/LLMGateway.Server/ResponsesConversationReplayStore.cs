@@ -162,7 +162,7 @@ public sealed class ResponsesConversationReplayStore
         }
     }
 
-    private bool HasStoredToolCallForTool(
+    private bool HasStoredOutputToolCallForRoute(
         string callId,
         string? routeKey,
         string partitionKey)
@@ -173,11 +173,9 @@ public sealed class ResponsesConversationReplayStore
             PruneExpired(UtcNow());
             return _entries.Values.Any(entry =>
                 entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal) &&
-                entry.SemanticItems.Any(item => IsToolCallFor(item, callId)) &&
-                (routeKey is null || string.Equals(entry.RouteKey, routeKey, StringComparison.Ordinal) ||
-                 entry.NativeReasoning.Any(attachment =>
-                     string.Equals(attachment.RouteKey, routeKey, StringComparison.Ordinal) &&
-                     attachment.CallIds.Contains(callId, StringComparer.Ordinal))));
+                entry.OutputToolCalls.Any(toolCall =>
+                    string.Equals(toolCall.CallId, callId, StringComparison.Ordinal) &&
+                    (routeKey is null || string.Equals(toolCall.RouteKey, routeKey, StringComparison.Ordinal))));
         }
     }
 
@@ -394,9 +392,9 @@ public sealed class ResponsesConversationReplayStore
                 // provenance; after a process restart only an internally
                 // complete first-party tool round may stand in for it, and a
                 // different stored route still wins the conflict.
-                if (!HasStoredToolCallForTool(callId, routeKey, partitionKey) &&
+                if (!HasStoredOutputToolCallForRoute(callId, routeKey, partitionKey) &&
                     (!HasSelfContainedToolRound(rawRoot, callId) ||
-                     HasStoredToolCallForTool(callId, routeKey: null, partitionKey)))
+                     HasStoredOutputToolCallForRoute(callId, routeKey: null, partitionKey)))
                 {
                     throw NativeToolContextUnavailable();
                 }
@@ -529,10 +527,13 @@ public sealed class ResponsesConversationReplayStore
             }
 
             var semanticItems = new JsonArray();
+            var isCompactionReset = IsCompactionResetResponse(response.Value);
             var nativeReasoning = captureNativeReasoning
                 ? ExtractNativeReasoningAttachments(response.Value, routeKey)
                 : Array.Empty<NativeReasoningAttachment>();
-            var isCompactionReset = IsCompactionResetResponse(response.Value);
+            var outputToolCalls = isCompactionReset
+                ? Array.Empty<OutputToolCallProvenance>()
+                : ExtractOutputToolCallProvenance(response.Value, routeKey);
             if (isSyntheticCheckpoint && !IsGatewayCheckpointResponse(response.Value))
             {
                 onRejected?.Invoke("invalid_response_snapshot", "output");
@@ -591,6 +592,8 @@ public sealed class ResponsesConversationReplayStore
                 }
                 nativeReasoning = history!.SelectMany(static entry => entry.NativeReasoning)
                     .Concat(nativeReasoning).ToArray();
+                outputToolCalls = history!.SelectMany(static entry => entry.OutputToolCalls)
+                    .Concat(outputToolCalls).Distinct().ToArray();
             }
             else if (!isCompactionReset && history is { Count: >= 1 } && history.Count >= _maxChainLength)
             {
@@ -611,6 +614,7 @@ public sealed class ResponsesConversationReplayStore
             {
                 SemanticItems = semanticItems,
                 NativeReasoning = nativeReasoning,
+                OutputToolCalls = outputToolCalls,
                 PortabilityBlocker = portabilityBlocker,
                 NativeItemIdentities = nativeItemIdentities
             });
@@ -638,7 +642,7 @@ public sealed class ResponsesConversationReplayStore
                 }
 
                 var effectiveParentKey = parentId is null ? null : CreateEntryKey(partitionKey, parentId);
-                var entry = new Entry(responseKey, effectiveParentKey, routeKey, semanticItems, nativeReasoning,
+                var entry = new Entry(responseKey, effectiveParentKey, routeKey, semanticItems, nativeReasoning, outputToolCalls,
                     portabilityBlocker, nativeItemIdentities, entryBytes, UtcNow(), isSyntheticCheckpoint,
                     disablesNativeContinuation || isSyntheticCheckpoint);
                 if (!EvictToBounds(entry))
@@ -1198,19 +1202,20 @@ public sealed class ResponsesConversationReplayStore
     private static bool IsToolSearchReplayItem(string? type) =>
         ResponsesReplayItemPolicy.IsToolSearchItem(type);
 
-    private static bool IsToolCallFor(JsonNode? item, string callId)
+    private static IReadOnlyList<OutputToolCallProvenance> ExtractOutputToolCallProvenance(JsonElement response, string routeKey)
     {
-        if (item is not JsonObject value ||
-            value["type"] is not JsonValue typeValue ||
-            !typeValue.TryGetValue<string>(out var type) ||
-            !IsToolCallType(type) ||
-            value["call_id"] is not JsonValue callIdValue ||
-            !callIdValue.TryGetValue<string>(out var storedCallId))
+        if (!response.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.Array)
         {
-            return false;
+            return Array.Empty<OutputToolCallProvenance>();
         }
 
-        return string.Equals(storedCallId, callId, StringComparison.Ordinal);
+        return output.EnumerateArray()
+            .Where(item => IsToolCallType(ReadString(item, "type")))
+            .Select(item => ReadString(item, "call_id"))
+            .Where(static callId => !string.IsNullOrWhiteSpace(callId))
+            .Select(callId => new OutputToolCallProvenance(callId!, routeKey))
+            .Distinct()
+            .ToArray();
     }
 
     private static bool IsToolCallType(string? type)
@@ -1574,6 +1579,7 @@ public sealed class ResponsesConversationReplayStore
         string RouteKey,
         JsonArray SemanticItems,
         IReadOnlyList<NativeReasoningAttachment> NativeReasoning,
+        IReadOnlyList<OutputToolCallProvenance> OutputToolCalls,
         ResponsesReplayBlocker? PortabilityBlocker,
         IReadOnlyList<NativeItemIdentity> NativeItemIdentities,
         int Bytes,
@@ -1582,6 +1588,7 @@ public sealed class ResponsesConversationReplayStore
         bool DisablesNativeContinuation);
 
     private sealed record NativeReasoningAttachment(IReadOnlyList<string> CallIds, JsonObject Item, string RouteKey);
+    private sealed record OutputToolCallProvenance(string CallId, string RouteKey);
     internal sealed record NativeItemIdentity(string RouteKey, string Hash);
 }
 

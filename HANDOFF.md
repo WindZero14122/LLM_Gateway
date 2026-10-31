@@ -1,5 +1,13 @@
 # LLM Gateway 开发交接文档
 
+## 2026-11-01 当前交接：0.67.6 Responses 工具调用来源校验
+
+- 基线 `origin/main@1cfd595`，隔离分支 `codex/tool-context-409`，工作树 `.worktrees/tool-context-409`。
+- 工具来源只从已完成响应的 `output` 建立；请求中重放的累计工具历史不再取得当前路由的来源归属。来源 sidecar 随缓存条目存储、折叠并计入现有 entry 字节上限；压缩重置的新 entry 不继承旧来源。认证分区、reasoning sidecar 和第一方完整轮次 fallback 保持。
+- 回归覆盖跨路由历史被动携带、真实异路由输出仍拒绝、以及折叠后来源仍保留。定向测试 40/40，Release 全量 2254/2254；完整 Release 解决方案构建 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.6 / 0.67.6.0。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.6-x64.exe`：66,633,557 字节，SHA-256 `4BC2CA8BD8FF471BE93D8583937E5AC542B04DF75C25A0C1C9A56582186C7342`；ARM64 `artifacts/LLMGateway-Setup-0.67.6-arm64.exe`：61,860,165 字节，SHA-256 `1164E0C65FA60B0FDCB48D55E4446E5C3AAAA857019A5FF065EEB7E177EF6096`。FileVersion 均为 0.67.6.0，仅构建，未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.6-SHA256SUMS.txt`。
+- 诊断记录 `GW-67b39da7d2554e0b808093456f0b21ee` 确认 replay prepare 409 且未发送上游，但未记录具体失败分支；当前改动修复相关来源误归属，仍需部署后的原会话真实验收。
+
 ## 2026-11-01 当前交接：0.67.5 长检查点容量与安全重放
 
 - 基线 `main@fae57db`，隔离分支 `codex/compaction-budget-0675`，工作树位于 `work-temp/compaction-budget-0675`。

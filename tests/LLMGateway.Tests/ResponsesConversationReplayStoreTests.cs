@@ -403,7 +403,7 @@ public sealed class ResponsesConversationReplayStoreTests
             streaming: false,
             "vendor/model",
             "Bearer local-key",
-            captureNativeToolReasoning: true));
+            captureNativeToolReasoning: false));
 
         const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"client-first-party-state"},{"type":"function_call","id":"client-fc1","call_id":"call-client","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-client","output":"done"}]}""";
         var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
@@ -413,6 +413,32 @@ public sealed class ResponsesConversationReplayStoreTests
             includeNativeToolReasoning: true));
 
         Assert.Equal("native_tool_context_unavailable", exception.Code);
+    }
+
+    [Fact]
+    public void Portable_context_does_not_assign_output_route_to_tool_calls_only_replayed_as_input()
+    {
+        var store = CreateStore();
+        const string carriedHistory = """{"model":"m","input":[{"type":"function_call","id":"fc-carried","call_id":"call-carried","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-carried","output":"done"}]}""";
+        const string completedResponse = """{"id":"resp_replayed_call","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}""";
+        Assert.True(store.TryStorePortableCompleted(
+            carriedHistory,
+            completedResponse,
+            streaming: false,
+            "vendor/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: false));
+
+        const string sourceRound = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"source-route-state"},{"type":"function_call","id":"fc-carried","call_id":"call-carried","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-carried","output":"done"}]}""";
+        var prepared = store.PreparePortableRequest(
+            sourceRound,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal("source-route-state", input[0].GetProperty("encrypted_content").GetString());
     }
 
     [Fact]
@@ -481,11 +507,51 @@ public sealed class ResponsesConversationReplayStoreTests
             streaming: false,
             "vendor/model",
             "Bearer local-key",
-            captureNativeToolReasoning: true));
+            captureNativeToolReasoning: false));
 
         const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"owned-state"},{"type":"custom_tool_call","id":"ctc1","call_id":"call-owned","name":"exec","input":"{}"},{"type":"custom_tool_call_output","call_id":"call-owned","output":"done"}]}""";
         var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
             request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true));
+
+        Assert.Equal("native_tool_context_unavailable", exception.Code);
+    }
+
+    [Fact]
+    public void Portable_context_keeps_output_tool_call_provenance_when_history_is_folded()
+    {
+        var store = new ResponsesConversationReplayStore(
+            16,
+            1024 * 1024,
+            256 * 1024,
+            2,
+            TimeSpan.FromHours(1),
+            () => DateTimeOffset.UtcNow);
+
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"find it"}""",
+            """{"id":"resp_fold_tool","object":"response","status":"completed","output":[{"type":"custom_tool_call","id":"ctc-fold","call_id":"call-fold","name":"exec","input":"{}"}]}""",
+            streaming: false,
+            "vendor/model",
+            "Bearer local-key"));
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","previous_response_id":"resp_fold_tool","input":"tool result follows"}""",
+            """{"id":"resp_fold_tool_result","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"received"}]}]}""",
+            streaming: false,
+            "vendor/model",
+            "Bearer local-key"));
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","previous_response_id":"resp_fold_tool_result","input":"continue"}""",
+            """{"id":"resp_fold_third","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"continued"}]}]}""",
+            streaming: false,
+            "vendor/model",
+            "Bearer local-key"));
+
+        const string sourceRound = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"folded-source-state"},{"type":"custom_tool_call","id":"ctc-fold","call_id":"call-fold","name":"exec","input":"{}"},{"type":"custom_tool_call_output","call_id":"call-fold","output":"done"}]}""";
+        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+            sourceRound,
             "codex/model",
             "Bearer local-key",
             includeNativeToolReasoning: true));
