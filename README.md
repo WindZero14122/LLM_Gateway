@@ -22,7 +22,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-0.67.4 安装器正在生成，验证后的路径、大小与 SHA-256 将在交付时补齐。
+安装器：`artifacts/LLMGateway-Setup-0.67.4-x64.exe`（66638201字节，SHA-256 `3518535D9AD745AE97942A65F139CE3AF2B2D68C4987574A2E85AD872ED5E9C5`）与 `artifacts/LLMGateway-Setup-0.67.4-arm64.exe`（61842283字节，SHA-256 `5E26B69FEDDFFC66BE819A8D5AD8B675D26329BF8BB4807AB5F601AC995AD188`）；哈希清单 `artifacts/LLMGateway-Setup-0.67.4-SHA256SUMS.txt`。两份FileVersion均为0.67.4.0，通过自包含运行时、XBF/PRI、资源和PE架构门禁。仅构建，未安装或运行。
 
 ## 核心原则
 
