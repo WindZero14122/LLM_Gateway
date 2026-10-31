@@ -7,9 +7,9 @@
 - 超限不裁剪；Responses 直连和竞争池返回 `compaction_checkpoint_too_large`，可选诊断只含阶段、分项字节数和条数。
 - 验证：定向回归 96/96；Release 全量 2252/2252；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.5 / 0.67.5.0。测试仅用模拟上游与临时数据；没有调用真实模型上游，也没有修改用户配置或数据库。
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.5-x64.exe`：66,630,852 字节，SHA-256 `55C71184101CFDC88D9EA23D2CAFBC24B9BC052CB1340F5DA2802A11D61D5FA6`；ARM64 `artifacts/LLMGateway-Setup-0.67.5-arm64.exe`：61,869,765 字节，SHA-256 `7F2314FC26C9E011A60FD5C79FCD0B2DE98380B27F5326AE6A4C9F89DB05DC26`。FileVersion 均为 0.67.5.0，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.5-SHA256SUMS.txt`。
-- 两份已验证安装器已从隔离 worktree 复制到主目录 `artifacts/`。0.67.3 与 0.67.4 的旧产物暂时保留；在源码提交推送并核对远端 SHA 后，再按保留规则清理 0.67.3。
+- 两份已验证安装器已从隔离 worktree 复制到主目录 `artifacts/`。推送并核对 `origin/main` 后，`LLMGateway-Setup-0.67.3-x64.exe`（66,603,685 字节，SHA-256 `C04ACFA3F67E1FE4DC0F9CE29196EA8E24EA6A0773D857CA56959AAF92C03FA4`）与 `LLMGateway-Setup-0.67.3-arm64.exe`（61,851,802 字节，SHA-256 `063C475F42F4F800034657740E08A2C08D031F1FF4BAFBCE1CC1217B9AE0B3DA`）已移入回收站。0.67.3 SHA-256 文本清单保留；artifacts 当前只保留 0.67.4 与 0.67.5 两个安装器版本族。
 - 源码提交 `1211f43 fix(codex): expand merged checkpoint capacity (0.67.5)` 已 fast-forward 合入 `main`。main 根目录复验 Release 全量 2252/2252、完整解决方案 build 0 错误（仅既有 WMC1506）、`eng/Validate-Project.ps1` 通过 0.67.5 / 0.67.5.0，安装器清单与本地文件 SHA-256 一致。
-- 推送 `origin/main` 和核对远端 SHA 待完成。推送成功后按项目规则保留 0.67.4 与 0.67.5 两个版本族，将 0.67.3 x64、ARM64 及其哈希清单移入回收站。
+- 源码与交接记录已推送 `origin/main`，远端指针已核验一致。当前本地与远端保留 0.67.4、0.67.5 两个安装器版本族，历史 0.67.3 SHA-256 文本清单继续保留。
 
 ## 2026-10-31 当前交接：0.67.4 压缩、续聊与额度诊断
 
