@@ -1,5 +1,15 @@
 # LLM Gateway 开发交接文档
 
+## 2026-11-01 当前交接：0.67.5 长检查点容量与安全重放
+
+- 基线 `main@fae57db`，隔离分支 `codex/compaction-budget-0675`，工作树位于 `work-temp/compaction-budget-0675`。
+- 计划与实现：模型摘要及 `lgw2` 仍为 128 KiB UTF-8 JSON，合并生成的 `lgw3` 为 1 MiB；JSON encoder 采用安全 Unicode allowlist，recent context 按最后出现位置去重。
+- 超限不裁剪；Responses 直连和竞争池返回 `compaction_checkpoint_too_large`，可选诊断只含阶段、分项字节数和条数。
+- 验证：定向回归 96/96；Release 全量 2252/2252；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.5 / 0.67.5.0。测试仅用模拟上游与临时数据；没有调用真实模型上游，也没有修改用户配置或数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.5-x64.exe`：66,630,852 字节，SHA-256 `55C71184101CFDC88D9EA23D2CAFBC24B9BC052CB1340F5DA2802A11D61D5FA6`；ARM64 `artifacts/LLMGateway-Setup-0.67.5-arm64.exe`：61,869,765 字节，SHA-256 `7F2314FC26C9E011A60FD5C79FCD0B2DE98380B27F5326AE6A4C9F89DB05DC26`。FileVersion 均为 0.67.5.0，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.5-SHA256SUMS.txt`。
+- 两份已验证安装器已从隔离 worktree 复制到主目录 `artifacts/`。0.67.3 与 0.67.4 的旧产物暂时保留；在源码提交推送并核对远端 SHA 后，再按保留规则清理 0.67.3。
+- 源码提交、main 集成与推送结果待追加。
+
 ## 2026-10-31 当前交接：0.67.4 压缩、续聊与额度诊断
 
 - 隔离分支：`codex/compact-recovery-final-0674`，基线 `fd178b1`。主目录仅有既有未跟踪 work-temp/；原有 `checkpoint-tls-recovery-0674` 工作树保留。

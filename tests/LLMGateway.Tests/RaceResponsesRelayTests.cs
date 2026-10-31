@@ -135,6 +135,37 @@ public sealed class RaceResponsesRelayTests
         Assert.Single(upstream.Requests);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Race_compaction_uses_the_same_typed_error_for_an_oversized_merged_checkpoint(bool streaming)
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("small summary")));
+        var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)]);
+        var context = NewContext("Bearer account-a");
+        const string sensitivePrefix = "RACE_CHECKPOINT_PRIVATE_TEXT_";
+        var recentText = sensitivePrefix + new string('x', CodexCompactionText.MaxMergedCheckpointJsonBytes);
+        var request = JsonSerializer.Serialize(new
+        {
+            model = "race",
+            input = new object[]
+            {
+                new { type = "message", role = "user", content = new[] { new { type = "input_text", text = recentText } } },
+                new { type = "compaction_trigger" }
+            },
+            stream = streaming
+        });
+
+        await fixture.Relay.ForwardAsync(context, fixture.Pool, request);
+
+        var response = ReadBody(context);
+        Assert.Equal(StatusCodes.Status502BadGateway, context.Response.StatusCode);
+        Assert.Contains("compaction_checkpoint_too_large", response, StringComparison.Ordinal);
+        Assert.DoesNotContain(sensitivePrefix, response, StringComparison.Ordinal);
+        Assert.DoesNotContain("small summary", response, StringComparison.Ordinal);
+        Assert.Single(upstream.Requests);
+    }
+
     [Fact]
     public async Task Failed_competition_uses_configured_fallback()
     {

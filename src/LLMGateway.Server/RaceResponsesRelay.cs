@@ -374,11 +374,14 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                     pool.PublicModelId,
                     out var compact,
                     out var error,
+                    out var errorCode,
+                    out var budgetDiagnostic,
                     exactRecentUserMessages: CodexCompaction.ExtractRecentUserMessages(compactionEvidenceJson),
                     priorCheckpoints: CodexCompaction.ExtractPriorCheckpoints(compactionEvidenceJson)))
             {
+                CodexCompactionRelay.CaptureBudgetDiagnostic(budgetDiagnostic);
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                    error, "compaction_summary_unavailable").ConfigureAwait(false);
+                    error, errorCode).ConfigureAwait(false);
                 return;
             }
 

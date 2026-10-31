@@ -630,6 +630,8 @@ public static class ResponsesEndpoint
                 // single compaction item Codex stores and replays later.
                 CodexCompactionRelay.ReplayPayload? compactPayload = null;
                 var compactionError = "The upstream model returned no compaction summary.";
+                var compactionErrorCode = "compaction_summary_unavailable";
+                CodexCompactionText.CheckpointBudgetDiagnostic? compactionBudgetDiagnostic = null;
                 var upstreamPayload = usageCapture.ResponsePayload ?? Encoding.UTF8.GetString(compactionBuffer.ToArray());
                 var upstreamStreaming = usageCapture.ResponseStreaming ?? false;
                 var upstreamStatusCode = context.Response.StatusCode;
@@ -646,10 +648,13 @@ public static class ResponsesEndpoint
                         publicModelId: modelId,
                         out compactPayload,
                         out compactionError,
+                        out compactionErrorCode,
+                        out compactionBudgetDiagnostic,
                         exactRecentUserMessages: CodexCompaction.ExtractRecentUserMessages(portableRequest?.PortableRequestJson ?? upstreamJson),
                         priorCheckpoints: CodexCompaction.ExtractPriorCheckpoints(portableRequest?.PortableRequestJson ?? upstreamJson)))
                     {
                         compactPayload = null;
+                        CodexCompactionRelay.CaptureBudgetDiagnostic(compactionBudgetDiagnostic);
                     }
                 }
 
@@ -681,7 +686,7 @@ public static class ResponsesEndpoint
                     }
 
                     await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                        compactionError, "compaction_summary_unavailable").ConfigureAwait(false);
+                        compactionError, compactionErrorCode).ConfigureAwait(false);
                     return;
                 }
 

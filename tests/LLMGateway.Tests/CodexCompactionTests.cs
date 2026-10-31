@@ -354,6 +354,150 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
+    public void Lgw3_checkpoints_above_128_kib_survive_decode_replay_and_recompression()
+    {
+        var prior = new CodexCompactionText.PortableCheckpoint(2,
+            [
+                new(new string('a', 70 * 1024), "user", "active"),
+                new(new string('b', 70 * 1024), "assistant", "confirmed"),
+            ], [], [], [], [], []);
+        var empty = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], []);
+
+        Assert.True(CodexCompactionText.TryMergeAndEncode(empty, [prior], [], out var encoded, out var error), error);
+        Assert.True(CodexCompactionText.TryDecodeMergedCheckpoint(encoded, out var decoded));
+        var replay = CodexCompactionText.ToReplayText(encoded);
+        Assert.True(CodexCompactionText.TryExtractCheckpointFromReplayText(replay, out var extracted));
+        Assert.True(CodexCompactionText.TryMergeAndEncode(empty, [extracted], ["continue after checkpoint"],
+            out var recompressed, out var recompressError), recompressError);
+
+        Assert.True(CodexCompactionText.TryDecodeMergedCheckpoint(recompressed, out var finalCheckpoint));
+        Assert.Equal(2, finalCheckpoint.Constraints.Count);
+        Assert.Equal(70 * 1024, finalCheckpoint.Constraints[0].Text.Length);
+        Assert.Equal("continue after checkpoint", Assert.Single(finalCheckpoint.RecentContext).Text);
+        Assert.True(Encoding.UTF8.GetByteCount(replay) > CodexCompactionText.MaxCheckpointJsonBytes);
+        Assert.True(Encoding.UTF8.GetByteCount(replay) < CodexCompactionText.MaxMergedCheckpointJsonBytes + 4096);
+        Assert.Equal("legacy lgw1 summary", CodexCompactionText.Decode(CodexCompactionText.Encode("legacy lgw1 summary")));
+    }
+
+    [Fact]
+    public void Merged_checkpoint_budget_accepts_exactly_one_mib_and_rejects_one_byte_over()
+    {
+        static CodexCompactionText.PortableCheckpoint WithText(string text)
+            => new(2, [new(text, "user", "active")], [], [], [], [], []);
+        static int JsonBytes(CodexCompactionText.PortableCheckpoint checkpoint)
+            => JsonSerializer.SerializeToUtf8Bytes(checkpoint, new JsonSerializerOptions(JsonSerializerDefaults.Web)).Length;
+
+        var oneCharacter = WithText("x");
+        var exactTextLength = CodexCompactionText.MaxMergedCheckpointJsonBytes - JsonBytes(oneCharacter) + 1;
+        var exact = WithText(new string('x', exactTextLength));
+        Assert.Equal(CodexCompactionText.MaxMergedCheckpointJsonBytes, JsonBytes(exact));
+
+        var empty = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], []);
+        Assert.True(CodexCompactionText.TryMergeAndEncode(exact, [], [], out var exactEnvelope, out var exactError), exactError);
+        Assert.True(CodexCompactionText.TryDecodeMergedCheckpoint(exactEnvelope, out var exactDecoded));
+        Assert.Equal(exactTextLength, Assert.Single(exactDecoded.Constraints).Text.Length);
+        Assert.True(CodexCompactionText.TryExtractCheckpointFromReplayText(
+            CodexCompactionText.ToReplayText(exactEnvelope), out var replayedExact));
+        Assert.True(CodexCompactionText.TryMergeAndEncode(empty, [replayedExact], [],
+            out var recompressedExact, out var recompressExactError), recompressExactError);
+        Assert.True(CodexCompactionText.TryDecodeMergedCheckpoint(recompressedExact, out var decodedRecompressed));
+        Assert.Equal(exactTextLength, Assert.Single(decodedRecompressed.Constraints).Text.Length);
+
+        var tooLarge = WithText(new string('x', exactTextLength + 1));
+        Assert.False(CodexCompactionText.TryMergeAndEncode(tooLarge, [], [],
+            out var rejectedEnvelope, out var error, out var diagnostic));
+        Assert.Empty(rejectedEnvelope);
+        Assert.Contains("exceeds the safe size limit", error, StringComparison.Ordinal);
+        Assert.NotNull(diagnostic);
+        Assert.Equal("checkpoint_merge", diagnostic.Stage);
+        Assert.Equal(CodexCompactionText.MaxMergedCheckpointJsonBytes + 1, diagnostic.JsonBytes);
+        Assert.Equal(CodexCompactionText.MaxMergedCheckpointJsonBytes, diagnostic.MaxJsonBytes);
+        Assert.Equal(1, diagnostic.Constraints!.Count);
+        Assert.DoesNotContain(new string('x', 20), JsonSerializer.Serialize(diagnostic), StringComparison.Ordinal);
+
+        Assert.Throws<ArgumentException>(() => CodexCompactionText.Encode(tooLarge));
+    }
+
+    [Fact]
+    public void Checkpoint_json_keeps_cjk_compact_and_escapes_html_sensitive_characters()
+    {
+        var sensitive = new string('汉', 30 * 1024) + " <tag>&'\" \\ slash\nline\ttab\0nul\u0001control";
+        var checkpoint = new CodexCompactionText.PortableCheckpoint(2,
+            [new(sensitive, "user", "active")], [], [], [], [], []);
+
+        var envelope = CodexCompactionText.Encode(checkpoint);
+        Assert.True(Convert.FromBase64String(envelope[CodexCompactionText.StructuredEnvelopePrefix.Length..]).Length <=
+            CodexCompactionText.MaxCheckpointJsonBytes);
+        Assert.True(CodexCompactionText.TryDecodeCheckpoint(envelope, out var decoded));
+        Assert.Equal(sensitive, Assert.Single(decoded.Constraints).Text);
+
+        var serialized = Encoding.UTF8.GetString(
+            Convert.FromBase64String(envelope[CodexCompactionText.StructuredEnvelopePrefix.Length..]));
+        Assert.Contains(sensitive[..100], serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain("\\u6c49", serialized, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<tag>", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain('\0', serialized);
+        Assert.Contains("\\n", serialized, StringComparison.Ordinal);
+        Assert.Contains("\\t", serialized, StringComparison.Ordinal);
+        Assert.Contains("\\u0001", serialized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Model_summary_over_128_kib_is_rejected_with_size_only_diagnostics()
+    {
+        var text = "MODEL_SUMMARY_PRIVATE_" + new string('x', CodexCompactionText.MaxCheckpointJsonBytes);
+        var modelJson = $$"""
+            {"constraints":[{"text":{{JsonSerializer.Serialize(text)}},"source_role":"user","status":"active"}],
+             "decisions":[],"completed":[],"open_items":[],"evidence":[],"recent_context":[]}
+            """;
+
+        Assert.False(CodexCompactionText.TryParseModelCheckpoint(modelJson, out _, out var diagnostic));
+        Assert.NotNull(diagnostic);
+        Assert.Equal("model_summary_parse", diagnostic.Stage);
+        Assert.True(diagnostic.JsonBytes > CodexCompactionText.MaxCheckpointJsonBytes);
+        Assert.Equal(CodexCompactionText.MaxCheckpointJsonBytes, diagnostic.MaxJsonBytes);
+        Assert.Null(diagnostic.Constraints);
+        Assert.DoesNotContain("MODEL_SUMMARY_PRIVATE", JsonSerializer.Serialize(diagnostic), StringComparison.Ordinal);
+
+        var response = JsonSerializer.Serialize(new
+        {
+            id = "resp_oversized_model_summary",
+            @object = "response",
+            status = "completed",
+            output = new[]
+            {
+                new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text } } }
+            }
+        });
+        Assert.False(CodexCompactionRelay.TryBuild(response, false, false, "m",
+            out _, out _, out var errorCode, out var relayDiagnostic));
+        Assert.Equal("compaction_checkpoint_too_large", errorCode);
+        Assert.Equal("model_summary_parse", relayDiagnostic!.Stage);
+    }
+
+    [Fact]
+    public void Recent_context_duplicate_moves_to_its_last_occurrence_before_window_trimming()
+    {
+        CodexCompactionText.CheckpointFact[] priorFacts =
+        [
+            new CodexCompactionText.CheckpointFact("duplicate request", "tool", "paraphrase"),
+            .. Enumerable.Range(0, 16).Select(index => new CodexCompactionText.CheckpointFact($"old-{index}", "assistant", "reported")),
+        ];
+        var prior = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], priorFacts);
+        var current = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], []);
+
+        Assert.True(CodexCompactionText.TryMergePriorFacts(current, [prior], ["duplicate request"],
+            out var merged, out var error), error);
+
+        Assert.Equal(16, merged.RecentContext.Count);
+        Assert.DoesNotContain(merged.RecentContext, fact => fact.Text == "old-0");
+        Assert.Equal("old-1", merged.RecentContext[0].Text);
+        var latest = Assert.Single(merged.RecentContext, fact => fact.Text == "duplicate request");
+        Assert.Equal(("user", "verbatim"), (latest.SourceRole, latest.Status));
+        Assert.Equal("duplicate request", merged.RecentContext[^1].Text);
+    }
+
+    [Fact]
     public void Replay_marker_rejects_a_payload_over_the_total_checkpoint_limit()
     {
         var text = CodexCompactionText.ReplayMarkerPrefix +

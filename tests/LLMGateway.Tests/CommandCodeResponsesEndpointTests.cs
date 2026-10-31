@@ -135,6 +135,39 @@ public sealed class CommandCodeResponsesEndpointTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Command_code_compaction_returns_a_typed_error_when_the_merged_checkpoint_exceeds_one_mib(bool streaming)
+    {
+        await using var fixture = await TestFixture.CreateAsync();
+        using var handler = new CapturingHandler(
+        [
+            """{"id":"resp-summary","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"small summary"}]}]}"""
+        ]);
+        using var factory = new FakeHttpClientFactory(handler);
+        const string sensitivePrefix = "CHECKPOINT_PRIVATE_TEXT_";
+        var recentText = sensitivePrefix + new string('x', CodexCompactionText.MaxMergedCheckpointJsonBytes);
+        var request = JsonSerializer.Serialize(new
+        {
+            model = "commandcode-public",
+            input = new object[]
+            {
+                new { type = "message", role = "user", content = new[] { new { type = "input_text", text = recentText } } },
+                new { type = "compaction_trigger" }
+            },
+            stream = streaming
+        });
+
+        var result = await fixture.SendAsync(factory, new InMemoryUsageLedger(), request);
+
+        Assert.Equal(StatusCodes.Status502BadGateway, result.StatusCode);
+        Assert.Contains("compaction_checkpoint_too_large", result.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(sensitivePrefix, result.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("small summary", result.Body, StringComparison.Ordinal);
+        Assert.Single(handler.RequestBodies);
+    }
+
+    [Theory]
     [InlineData(HttpStatusCode.BadRequest, false)]
     [InlineData(HttpStatusCode.BadRequest, true)]
     [InlineData(HttpStatusCode.InternalServerError, false)]

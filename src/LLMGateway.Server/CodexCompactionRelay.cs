@@ -25,7 +25,23 @@ internal static class CodexCompactionRelay
         out string errorMessage,
         IReadOnlyList<string>? exactRecentUserMessages = null,
         IReadOnlyList<CodexCompactionText.PortableCheckpoint>? priorCheckpoints = null)
+        => TryBuild(upstreamResponseBody, upstreamStreaming, downstreamStreaming, publicModelId,
+            out payload, out errorMessage, out _, out _, exactRecentUserMessages, priorCheckpoints);
+
+    internal static bool TryBuild(
+        string upstreamResponseBody,
+        bool upstreamStreaming,
+        bool downstreamStreaming,
+        string publicModelId,
+        out ReplayPayload payload,
+        out string errorMessage,
+        out string errorCode,
+        out CodexCompactionText.CheckpointBudgetDiagnostic? budgetDiagnostic,
+        IReadOnlyList<string>? exactRecentUserMessages = null,
+        IReadOnlyList<CodexCompactionText.PortableCheckpoint>? priorCheckpoints = null)
     {
+        errorCode = "compaction_summary_unavailable";
+        budgetDiagnostic = null;
         if (!CodexCompaction.IsSuccessfulSummarizerResponse(upstreamResponseBody, upstreamStreaming))
         {
             payload = null!;
@@ -41,14 +57,28 @@ internal static class CodexCompactionRelay
             return false;
         }
 
+        var summaryBytes = Encoding.UTF8.GetByteCount(summary);
+        if (summaryBytes > CodexCompactionText.MaxCheckpointJsonBytes)
+        {
+            payload = null!;
+            errorMessage = "The upstream compaction summary exceeds the safe size limit; no checkpoint was created.";
+            errorCode = "compaction_checkpoint_too_large";
+            budgetDiagnostic = new CodexCompactionText.CheckpointBudgetDiagnostic(
+                "model_summary_parse", summaryBytes, CodexCompactionText.MaxCheckpointJsonBytes,
+                null, null, null, null, null, null);
+            return false;
+        }
+
         var prior = priorCheckpoints?.ToArray() ?? [];
         var recent = exactRecentUserMessages?.ToArray() ?? [];
         string encodedCheckpoint;
-        if (CodexCompactionText.TryParseModelCheckpoint(summary, out var checkpoint))
+        if (CodexCompactionText.TryParseModelCheckpoint(summary, out var checkpoint, out budgetDiagnostic))
         {
-            if (!CodexCompactionText.TryMergeAndEncode(checkpoint, prior, recent, out encodedCheckpoint, out errorMessage))
+            if (!CodexCompactionText.TryMergeAndEncode(checkpoint, prior, recent,
+                    out encodedCheckpoint, out errorMessage, out budgetDiagnostic))
             {
                 payload = null!;
+                if (budgetDiagnostic is not null) errorCode = "compaction_checkpoint_too_large";
                 return false;
             }
         }
@@ -56,6 +86,7 @@ internal static class CodexCompactionRelay
         {
             payload = null!;
             errorMessage = "The upstream model did not return a valid structured context checkpoint.";
+            if (budgetDiagnostic is not null) errorCode = "compaction_checkpoint_too_large";
             return false;
         }
         else
@@ -66,9 +97,11 @@ internal static class CodexCompactionRelay
             {
                 var legacyCheckpoint = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [],
                     [new CodexCompactionText.CheckpointFact(summary, "assistant", "legacy_summary")]);
-                if (!CodexCompactionText.TryMergeAndEncode(legacyCheckpoint, prior, recent, out encodedCheckpoint, out errorMessage))
+                if (!CodexCompactionText.TryMergeAndEncode(legacyCheckpoint, prior, recent,
+                        out encodedCheckpoint, out errorMessage, out budgetDiagnostic))
                 {
                     payload = null!;
+                    if (budgetDiagnostic is not null) errorCode = "compaction_checkpoint_too_large";
                     return false;
                 }
             }
@@ -100,6 +133,40 @@ internal static class CodexCompactionRelay
 
         errorMessage = string.Empty;
         return true;
+    }
+
+    internal static void CaptureBudgetDiagnostic(CodexCompactionText.CheckpointBudgetDiagnostic? diagnostic)
+    {
+        if (diagnostic is null) return;
+        var session = Diagnostics.DiagnosticSession.Current;
+        if (session is null) return;
+
+        var failureStage = diagnostic.Stage switch
+        {
+            "checkpoint_merge" => "compaction_checkpoint_merge",
+            "model_summary_parse" => "compaction_model_summary",
+            _ => "compaction_checkpoint",
+        };
+        session.Fail(StatusCodes.Status502BadGateway, "compaction_checkpoint_too_large", failureStage);
+        session.Set("compaction_checkpoint.stage", diagnostic.Stage);
+        session.Set("compaction_checkpoint.json_utf8_bytes", diagnostic.JsonBytes);
+        session.Set("compaction_checkpoint.max_json_utf8_bytes", diagnostic.MaxJsonBytes);
+        CaptureSection(session, "constraints", diagnostic.Constraints);
+        CaptureSection(session, "decisions", diagnostic.Decisions);
+        CaptureSection(session, "completed", diagnostic.Completed);
+        CaptureSection(session, "open_items", diagnostic.OpenItems);
+        CaptureSection(session, "evidence", diagnostic.Evidence);
+        CaptureSection(session, "recent_context", diagnostic.RecentContext);
+    }
+
+    private static void CaptureSection(
+        Diagnostics.DiagnosticSession session,
+        string name,
+        CodexCompactionText.CheckpointSectionBudget? section)
+    {
+        if (section is null) return;
+        session.Set($"compaction_checkpoint.{name}.count", section.Count);
+        session.Set($"compaction_checkpoint.{name}.json_utf8_bytes", section.JsonBytes);
     }
 
     private static bool LooksLikeStructuredJson(string text)

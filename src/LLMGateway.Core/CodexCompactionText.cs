@@ -1,5 +1,7 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace LLMGateway.Core;
 
@@ -14,6 +16,7 @@ public static class CodexCompactionText
     public const string MergedReplayMarkerPrefix = "[[LLMGATEWAY_CHECKPOINT_V3]]";
     public const string MergedReplayMarkerSuffix = "[[/LLMGATEWAY_CHECKPOINT_V3]]";
     public const int MaxCheckpointJsonBytes = 128 * 1024;
+    public const int MaxMergedCheckpointJsonBytes = 1024 * 1024;
 
     public const string CompactPrompt = """
         You are performing a CONTEXT CHECKPOINT COMPACTION. Produce a compact JSON object with these arrays of sourced facts:
@@ -31,7 +34,12 @@ public static class CodexCompactionText
     public const string SummaryPrefix =
         "Another language model started to solve this problem and produced a context checkpoint. Tool state may no longer exist; verify it before relying on it. Use this checkpoint to continue the task:";
 
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    // Keep the JSON safe while avoiding the default HTML-safe escaping of CJK
+    // and other Unicode text, so the UTF-8 budget reflects the actual payload.
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
+    };
     private static readonly string[] CompactionItemTypes = ["compaction", "compaction_summary", "context_compaction"];
 
     public sealed record PortableCheckpoint(
@@ -44,6 +52,20 @@ public static class CodexCompactionText
         IReadOnlyList<CheckpointFact> RecentContext);
 
     public sealed record CheckpointFact(string Text, string SourceRole, string Status);
+
+    public sealed record CheckpointSectionBudget(int Count, int JsonBytes);
+
+    /// <summary>Sanitized size-only diagnostics; never contains checkpoint text.</summary>
+    public sealed record CheckpointBudgetDiagnostic(
+        string Stage,
+        int JsonBytes,
+        int MaxJsonBytes,
+        CheckpointSectionBudget? Constraints,
+        CheckpointSectionBudget? Decisions,
+        CheckpointSectionBudget? Completed,
+        CheckpointSectionBudget? OpenItems,
+        CheckpointSectionBudget? Evidence,
+        CheckpointSectionBudget? RecentContext);
 
     public static bool IsCompactionItemType(string? type) =>
         type is not null && CompactionItemTypes.Contains(type, StringComparer.OrdinalIgnoreCase);
@@ -66,7 +88,10 @@ public static class CodexCompactionText
     {
         var normalized = checkpoint with { Version = 2 };
         var bytes = JsonSerializer.SerializeToUtf8Bytes(normalized, JsonOptions);
-        if (bytes.Length > MaxCheckpointJsonBytes || normalized.Constraints is null || normalized.Decisions is null ||
+        var maximumBytes = envelopePrefix == MergedEnvelopePrefix
+            ? MaxMergedCheckpointJsonBytes
+            : MaxCheckpointJsonBytes;
+        if (bytes.Length > maximumBytes || normalized.Constraints is null || normalized.Decisions is null ||
             normalized.Completed is null || normalized.OpenItems is null || normalized.Evidence is null || normalized.RecentContext is null ||
             !AreValidFacts(normalized.Constraints) || !AreValidFacts(normalized.Decisions) ||
             !AreValidFacts(normalized.Completed) || !AreValidFacts(normalized.OpenItems) ||
@@ -112,7 +137,8 @@ public static class CodexCompactionText
         try
         {
             var bytes = Convert.FromBase64String(encryptedContent[prefix.Length..]);
-            return bytes.Length <= MaxCheckpointJsonBytes &&
+            var maximumBytes = merged ? MaxMergedCheckpointJsonBytes : MaxCheckpointJsonBytes;
+            return bytes.Length <= maximumBytes &&
                    TryDecodeCheckpointJson(
                        new UTF8Encoding(false, true).GetString(bytes),
                        out checkpoint);
@@ -122,9 +148,24 @@ public static class CodexCompactionText
 
     /// <summary>Accepts only the versioned summary schema returned by the compaction model.</summary>
     public static bool TryParseModelCheckpoint(string summary, out PortableCheckpoint checkpoint)
+        => TryParseModelCheckpoint(summary, out checkpoint, out _);
+
+    public static bool TryParseModelCheckpoint(
+        string summary,
+        out PortableCheckpoint checkpoint,
+        out CheckpointBudgetDiagnostic? budgetDiagnostic)
     {
         checkpoint = null!;
-        if (Encoding.UTF8.GetByteCount(summary) > MaxCheckpointJsonBytes) return false;
+        budgetDiagnostic = null;
+        ArgumentNullException.ThrowIfNull(summary);
+        var summaryBytes = Encoding.UTF8.GetByteCount(summary);
+        if (summaryBytes > MaxCheckpointJsonBytes)
+        {
+            budgetDiagnostic = new CheckpointBudgetDiagnostic(
+                "model_summary_parse", summaryBytes, MaxCheckpointJsonBytes,
+                null, null, null, null, null, null);
+            return false;
+        }
         try
         {
             using var document = JsonDocument.Parse(summary);
@@ -198,8 +239,11 @@ public static class CodexCompactionText
         if (index < 0) return false;
         var start = index + markerPrefix.Length;
         var end = text.IndexOf(markerSuffix, start, StringComparison.Ordinal);
+        var maximumBytes = markerPrefix == MergedReplayMarkerPrefix
+            ? MaxMergedCheckpointJsonBytes
+            : MaxCheckpointJsonBytes;
         if (end < start || text.IndexOf(markerSuffix, end + markerSuffix.Length, StringComparison.Ordinal) >= 0 ||
-            Encoding.UTF8.GetByteCount(text.AsSpan(start, end - start)) > MaxCheckpointJsonBytes) return false;
+            Encoding.UTF8.GetByteCount(text.AsSpan(start, end - start)) > maximumBytes) return false;
         return TryDecodeCheckpointJson(text[start..end], out checkpoint);
     }
 
@@ -210,8 +254,19 @@ public static class CodexCompactionText
         IEnumerable<string>? exactRecentUserMessages,
         out PortableCheckpoint merged,
         out string errorMessage)
+        => TryMergePriorFacts(current, priorCheckpoints, exactRecentUserMessages,
+            out merged, out errorMessage, out _);
+
+    public static bool TryMergePriorFacts(
+        PortableCheckpoint current,
+        IEnumerable<PortableCheckpoint>? priorCheckpoints,
+        IEnumerable<string>? exactRecentUserMessages,
+        out PortableCheckpoint merged,
+        out string errorMessage,
+        out CheckpointBudgetDiagnostic? budgetDiagnostic)
     {
         merged = null!;
+        budgetDiagnostic = null;
         var prior = priorCheckpoints?.ToArray() ?? [];
         if (!AreValidCheckpoint(current) || prior.Any(static checkpoint => !AreValidCheckpoint(checkpoint)))
         {
@@ -233,9 +288,8 @@ public static class CodexCompactionText
             .Select(static text => new CheckpointFact(text, "user", "verbatim"))
             .TakeLast(4).ToArray();
         var priorRecent = prior.SelectMany(static checkpoint => checkpoint.RecentContext);
-        var recent = priorRecent.Concat(current.RecentContext).Concat(excerpts)
-            .GroupBy(static fact => fact.Text, StringComparer.Ordinal)
-            .Select(static group => group.Last()).TakeLast(16).ToArray();
+        var recent = DeduplicateByLastOccurrence(priorRecent.Concat(current.RecentContext).Concat(excerpts))
+            .TakeLast(16).ToArray();
         var candidate = current with
         {
             Constraints = Merge(static checkpoint => checkpoint.Constraints, current.Constraints),
@@ -245,8 +299,11 @@ public static class CodexCompactionText
             Evidence = Merge(static checkpoint => checkpoint.Evidence, current.Evidence),
             RecentContext = recent
         };
-        if (JsonSerializer.SerializeToUtf8Bytes(candidate, JsonOptions).Length > MaxCheckpointJsonBytes)
+        var candidateBytes = JsonSerializer.SerializeToUtf8Bytes(candidate, JsonOptions).Length;
+        if (candidateBytes > MaxMergedCheckpointJsonBytes)
         {
+            budgetDiagnostic = CreateBudgetDiagnostic(candidate, "checkpoint_merge", candidateBytes,
+                MaxMergedCheckpointJsonBytes);
             errorMessage = "The merged context checkpoint exceeds the safe size limit; no checkpoint was created to avoid truncating retained context.";
             return false;
         }
@@ -261,13 +318,56 @@ public static class CodexCompactionText
         IEnumerable<string>? exactRecentUserMessages,
         out string encryptedContent,
         out string errorMessage)
+        => TryMergeAndEncode(current, priorCheckpoints, exactRecentUserMessages,
+            out encryptedContent, out errorMessage, out _);
+
+    public static bool TryMergeAndEncode(
+        PortableCheckpoint current,
+        IEnumerable<PortableCheckpoint>? priorCheckpoints,
+        IEnumerable<string>? exactRecentUserMessages,
+        out string encryptedContent,
+        out string errorMessage,
+        out CheckpointBudgetDiagnostic? budgetDiagnostic)
     {
         encryptedContent = string.Empty;
-        if (!TryMergePriorFacts(current, priorCheckpoints, exactRecentUserMessages, out var merged, out errorMessage))
+        if (!TryMergePriorFacts(current, priorCheckpoints, exactRecentUserMessages,
+                out var merged, out errorMessage, out budgetDiagnostic))
             return false;
         encryptedContent = EncodeStructured(merged, MergedEnvelopePrefix);
         return true;
     }
+
+    private static IReadOnlyList<CheckpointFact> DeduplicateByLastOccurrence(IEnumerable<CheckpointFact> facts)
+    {
+        var recentFirst = new List<CheckpointFact>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var fact in facts.Reverse())
+        {
+            if (seen.Add(fact.Text)) recentFirst.Add(fact);
+        }
+
+        recentFirst.Reverse();
+        return recentFirst;
+    }
+
+    private static CheckpointBudgetDiagnostic CreateBudgetDiagnostic(
+        PortableCheckpoint checkpoint,
+        string stage,
+        int totalJsonBytes,
+        int maxJsonBytes)
+        => new(
+            stage,
+            totalJsonBytes,
+            maxJsonBytes,
+            CreateSectionBudget(checkpoint.Constraints),
+            CreateSectionBudget(checkpoint.Decisions),
+            CreateSectionBudget(checkpoint.Completed),
+            CreateSectionBudget(checkpoint.OpenItems),
+            CreateSectionBudget(checkpoint.Evidence),
+            CreateSectionBudget(checkpoint.RecentContext));
+
+    private static CheckpointSectionBudget CreateSectionBudget(IReadOnlyList<CheckpointFact> facts)
+        => new(facts.Count, JsonSerializer.SerializeToUtf8Bytes(facts, JsonOptions).Length);
 
     private static bool TryReadArray(JsonElement root, string name, out IReadOnlyList<CheckpointFact> facts)
     {
