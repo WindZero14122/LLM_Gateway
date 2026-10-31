@@ -10,6 +10,7 @@
 - 无数据库 schema、API 配置或用户配置变化。测试仅使用模拟响应和临时内存状态。
 - Responses 重放定向测试 40/40；Release 全量测试 2254/2254；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.6 / 0.67.6.0。
 - x64 安装器：`artifacts/LLMGateway-Setup-0.67.6-x64.exe`，66,633,557 字节，SHA-256 `4BC2CA8BD8FF471BE93D8583937E5AC542B04DF75C25A0C1C9A56582186C7342`。ARM64：`artifacts/LLMGateway-Setup-0.67.6-arm64.exe`，61,860,165 字节，SHA-256 `1164E0C65FA60B0FDCB48D55E4446E5C3AAAA857019A5FF065EEB7E177EF6096`。FileVersion 均为 0.67.6.0，自包含、资源与 PE 架构门禁通过，仅构建，未运行或安装；SHA-256 清单位于 `artifacts/LLMGateway-Setup-0.67.6-SHA256SUMS.txt`。
+- 源码提交 `d823caa` 已 fast-forward 集成并推送到 `origin/main`。推送后将已核验的 0.67.4 x64/ARM64 安装器移入回收站；artifacts 保留 0.67.5 与 0.67.6 安装器，历史校验清单与构建日志保留。
 
 ## 0.67.5（长检查点容量与安全重放）
 

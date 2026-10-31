@@ -7,6 +7,7 @@
 - 追溯码 `GW-67b39da7d2554e0b808093456f0b21ee` 的现场记录证明 0.67.4 请求在 `replay_prepare` 返回 409 且未发送上游，输入有 10 对自定义工具和 4 对函数调用，但没有记录具体拒绝分支。因此这次修复针对代码中确认的来源误归属缺陷；不能单凭现场诊断断定它是该次请求的唯一触发分支。
 - 定向 Responses replay 测试 40/40；Release 全量 2254/2254；完整解决方案 Release build 0 错误，仅既有 WMC1506；版本门禁通过 0.67.6 / 0.67.6.0。测试使用模拟响应和内存 replay store，未调用真实上游或修改用户配置、数据库。
 - x64 安装器：`artifacts/LLMGateway-Setup-0.67.6-x64.exe`，66,633,557 字节，SHA-256 `4BC2CA8BD8FF471BE93D8583937E5AC542B04DF75C25A0C1C9A56582186C7342`。ARM64：`artifacts/LLMGateway-Setup-0.67.6-arm64.exe`，61,860,165 字节，SHA-256 `1164E0C65FA60B0FDCB48D55E4446E5C3AAAA857019A5FF065EEB7E177EF6096`。FileVersion 均为 0.67.6.0，通过运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未安装或运行。清单为 `artifacts/LLMGateway-Setup-0.67.6-SHA256SUMS.txt`。
+- 源码提交 `d823caa` 已 fast-forward 集成并推送到 `origin/main`。推送后核对并将 `LLMGateway-Setup-0.67.4-x64.exe`（66,638,201 字节，SHA-256 `3518535D9AD745AE97942A65F139CE3AF2B2D68C4987574A2E85AD872ED5E9C5`）与 `LLMGateway-Setup-0.67.4-arm64.exe`（61,842,283 字节，SHA-256 `5E26B69FEDDFFC66BE819A8D5AD8B675D26329BF8BB4807AB5F601AC995AD188`）移入回收站。当前 artifacts 保留 0.67.5 与 0.67.6 双架构安装器；旧校验清单和构建日志保留。
 
 ## 0.67.5 长检查点容量与安全重放（2026-11-01）
 

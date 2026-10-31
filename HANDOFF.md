@@ -7,6 +7,8 @@
 - 回归覆盖跨路由历史被动携带、真实异路由输出仍拒绝、以及折叠后来源仍保留。定向测试 40/40，Release 全量 2254/2254；完整 Release 解决方案构建 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.6 / 0.67.6.0。
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.6-x64.exe`：66,633,557 字节，SHA-256 `4BC2CA8BD8FF471BE93D8583937E5AC542B04DF75C25A0C1C9A56582186C7342`；ARM64 `artifacts/LLMGateway-Setup-0.67.6-arm64.exe`：61,860,165 字节，SHA-256 `1164E0C65FA60B0FDCB48D55E4446E5C3AAAA857019A5FF065EEB7E177EF6096`。FileVersion 均为 0.67.6.0，仅构建，未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.6-SHA256SUMS.txt`。
 - 诊断记录 `GW-67b39da7d2554e0b808093456f0b21ee` 确认 replay prepare 409 且未发送上游，但未记录具体失败分支；当前改动修复相关来源误归属，仍需部署后的原会话真实验收。
+- 源码提交 `d823caa` 已 fast-forward 集成并推送 `origin/main`；main 复验 Release 全量 2254/2254、完整构建 0 错误（仅既有 WMC1506）与 0.67.6 版本门禁。
+- 推送并核验新安装器存在后，0.67.4 x64（66,638,201 字节，SHA-256 `3518535D9AD745AE97942A65F139CE3AF2B2D68C4987574A2E85AD872ED5E9C5`）和 ARM64（61,842,283 字节，SHA-256 `5E26B69FEDDFFC66BE819A8D5AD8B675D26329BF8BB4807AB5F601AC995AD188`）已移入回收站。当前只保留 0.67.5、0.67.6 两版双架构 EXE；历史校验清单和构建日志保留。
 
 ## 2026-11-01 当前交接：0.67.5 长检查点容量与安全重放
 
