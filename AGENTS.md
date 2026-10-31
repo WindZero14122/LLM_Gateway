@@ -1273,3 +1273,8 @@ pwsh -File eng/Publish-App.ps1
 - 开工基线为 `codex/sidebar-files@25cad13`，工作区已有 0.59.2/0.59.3 与子代理等未提交/已暂存改动。本轮保留原索引及既有改动，不把其混入本任务提交。任务自身增量将独立留存为 `artifacts/codex-connection-0.60.0.patch`；提交/推送需先由原任务完成提交或明确授权整合这些重叠改动。未安装或覆盖现场版本，未调用真实上游。
 - 最终验证：1854/1854 全量、46/46 定向、60 项 WinUI；全解决方案 Release 0 错误，独立截图复核 ship。
 - x64 / ARM64 自包含安装器均仅构建、未安装或运行，通过版本、运行时、XBF/PRI、资源与原生 PE 架构门禁：`artifacts/LLMGateway-Setup-0.60.0-x64.exe`（82572180 字节，SHA-256 `302D99814E2C9D5FA28AD10E0D78E7BEF823AAD5CDA25414694614D902E19614`）；`artifacts/LLMGateway-Setup-0.60.0-arm64.exe`（77724858 字节，SHA-256 `47329BC4CFBB050ED51586A2CD1DB8941E9D163E1F007CBA79B4DC8A2A110327`）；FileVersion 均为 0.60.0.0。
+## 0.67.2 长任务检查点事实数量限制修复（2026-10-31）
+
+- 修复远程压缩合并检查点每类事实超过 64 条时返回 502 的问题：移除每数组条数硬上限，保留单条 4096 字符、来源/状态 32 字符和整份 JSON 128 KiB 上限；模型摘要与 replay marker 解析前也检查 UTF-8 字节上限。
+- 定向回归 33/33，Release 全量 2229/2229；完整解决方案 Release 构建 0 错误，仅既有 WMC1506。版本门禁通过 0.67.2 / 0.67.2.0。
+- x64 自包含安装器 66618237 字节，SHA-256 6C03472910B72C4912D8D396FFB825EE6F4569802C7E36E457AAEA1EBBA2C3B0；ARM64 为 61846007 字节，SHA-256 84FD350D848C49198D259A041D0A92D11DF7ACDC611D96F9F740491C1D186806。哈希清单 artifacts/LLMGateway-Setup-0.67.2-SHA256SUMS.txt。安装器仅构建，未安装或运行，未调用真实模型上游。

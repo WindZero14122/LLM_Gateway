@@ -2,6 +2,15 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.67.2（长任务检查点事实数量限制修复）
+
+- 修复远程压缩合并检查点超过每个事实数组 64 条时返回 502 的问题。长期任务中的有效约束、决策、完成项、待办和证据不再仅因数量超过 64 而被拒绝；总量仍受 128 KiB 序列化上限、单条 4096 字符及角色/状态长度约束。
+- 模型摘要和 replay marker 在解析前统一检查 128 KiB UTF-8 上限，避免放宽条数后引入超大 JSON 处理面。
+- 回归覆盖第 65 条短事实成功合并、单条超长和 replay marker 总量超限仍失败；未改变检查点 schema、来源标注或 rolling recent context 规则。
+- 交付验证：定向回归 33/33，Release 全量 2229/2229；完整解决方案构建 0 错误，仅既有 WMC1506。版本门禁通过 0.67.2 / 0.67.2.0。
+- x64：artifacts/LLMGateway-Setup-0.67.2-x64.exe，66618237 字节，SHA-256 6C03472910B72C4912D8D396FFB825EE6F4569802C7E36E457AAEA1EBBA2C3B0。
+- ARM64：artifacts/LLMGateway-Setup-0.67.2-arm64.exe，61846007 字节，SHA-256 84FD350D848C49198D259A041D0A92D11DF7ACDC611D96F9F740491C1D186806。哈希清单为 artifacts/LLMGateway-Setup-0.67.2-SHA256SUMS.txt；安装器仅构建，未安装或运行。
+
 ## 0.67.1（OpenCode Go 免费模型请求头）
 
 - Go 的上游模型 ID 为 -free 后缀或 big-pickle 时，生成兼容 User-Agent 与稳定 ses_ 会话标识；付费模型、Zen 与其他供应商保持原有请求头策略。

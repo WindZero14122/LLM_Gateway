@@ -225,7 +225,7 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
-    public void Checkpoint_merge_fails_instead_of_truncating_retained_constraints()
+    public void Checkpoint_merge_accepts_more_than_64_facts_within_the_total_size_limit()
     {
         static CodexCompactionText.CheckpointFact Fact(int index) => new($"constraint-{index}", "user", "active");
         var prior = new CodexCompactionText.PortableCheckpoint(2,
@@ -233,8 +233,33 @@ public sealed class CodexCompactionTests
         var current = new CodexCompactionText.PortableCheckpoint(2,
             [Fact(64)], [], [], [], [], []);
 
-        Assert.False(CodexCompactionText.TryMergePriorFacts(current, [prior], [], out _, out var error));
-        Assert.Contains("avoid dropping retained context", error, StringComparison.Ordinal);
+        Assert.True(CodexCompactionText.TryMergePriorFacts(current, [prior], [], out var merged, out var error));
+        Assert.Empty(error);
+        Assert.Equal(65, merged.Constraints.Count);
+        Assert.Equal(Fact(64), merged.Constraints[^1]);
+        Assert.True(CodexCompactionText.TryDecodeCheckpoint(CodexCompactionText.Encode(merged), out var decoded));
+        Assert.Equal(65, decoded.Constraints.Count);
+    }
+
+    [Fact]
+    public void Checkpoint_merge_still_rejects_a_single_oversized_fact()
+    {
+        var oversized = new CodexCompactionText.CheckpointFact(new string('x', 4097), "user", "active");
+        var current = new CodexCompactionText.PortableCheckpoint(2, [oversized], [], [], [], [], []);
+
+        Assert.False(CodexCompactionText.TryParseModelCheckpoint(JsonSerializer.Serialize(current), out _));
+        Assert.False(CodexCompactionText.TryMergePriorFacts(current, [], [], out _, out var error));
+        Assert.Contains("safe fact limit", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Replay_marker_rejects_a_payload_over_the_total_checkpoint_limit()
+    {
+        var text = CodexCompactionText.ReplayMarkerPrefix +
+            new string(' ', CodexCompactionText.MaxCheckpointJsonBytes + 1) +
+            CodexCompactionText.ReplayMarkerSuffix;
+
+        Assert.False(CodexCompactionText.TryExtractCheckpointFromReplayText(text, out _));
     }
 
     [Theory]

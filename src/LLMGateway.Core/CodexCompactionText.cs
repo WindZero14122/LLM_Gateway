@@ -94,6 +94,7 @@ public static class CodexCompactionText
     public static bool TryParseModelCheckpoint(string summary, out PortableCheckpoint checkpoint)
     {
         checkpoint = null!;
+        if (Encoding.UTF8.GetByteCount(summary) > MaxCheckpointJsonBytes) return false;
         try
         {
             using var document = JsonDocument.Parse(summary);
@@ -133,7 +134,7 @@ public static class CodexCompactionText
         if (index < 0) return false;
         var start = index + ReplayMarkerPrefix.Length;
         var end = text.LastIndexOf(ReplayMarkerSuffix, StringComparison.Ordinal);
-        if (end < start) return false;
+        if (end < start || Encoding.UTF8.GetByteCount(text.AsSpan(start, end - start)) > MaxCheckpointJsonBytes) return false;
         return TryDecodeCheckpointJson(text[start..end], out checkpoint);
     }
 
@@ -226,7 +227,7 @@ public static class CodexCompactionText
     }
 
     private static bool IsBoundedFacts(IReadOnlyList<CheckpointFact> facts) =>
-        facts.Count <= 64 && facts.All(static fact => fact is not null &&
+        facts.All(static fact => fact is not null &&
             !string.IsNullOrWhiteSpace(fact.Text) && fact.Text.Length <= 4096 &&
             !string.IsNullOrWhiteSpace(fact.SourceRole) && fact.SourceRole.Length <= 32 &&
             !string.IsNullOrWhiteSpace(fact.Status) && fact.Status.Length <= 32);
