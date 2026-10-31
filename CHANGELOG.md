@@ -7,6 +7,9 @@
 - 修复已经持久化的长用户原文在下一轮远程压缩时重新触发 4 KiB 单条事实限制的问题。模型摘要的 `lgw2` 仍严格限制每条事实 4096 字符；受控合并生成的 `lgw3` 才允许历史 user/verbatim 长原文在整份 128 KiB 上限内保存。模型自行报告的超长事实仍会被拒绝，V3 replay 文本也不会重新计作真实用户原文。
 - CommandCode 在请求头返回前遇到 TLS 握手期间的瞬时套接字重置、超时、网络重置或 TryAgain 时，沿用现有总发送预算补发一次；证书或认证失败、取消、已取得 HTTP 状态及返回头后的正文失败不重试。
 - 回归覆盖长用户原文首次写入与后续续压、模型伪造超长 recent_context 仍被拒绝、V2/V3 marker 的重复与混用被拒绝，以及 TLS 重置首次失败、第二次成功和连续失败停止在两次发送。
+- 交付验证：定向回归 57/57，main Release 全量 2238/2238；完整解决方案构建 0 错误，仅既有 WMC1506 与 3 条测试 CS8602。版本门禁通过 0.67.3 / 0.67.3.0。
+- x64：artifacts/LLMGateway-Setup-0.67.3-x64.exe，66603685 字节，SHA-256 C04ACFA3F67E1FE4DC0F9CE29196EA8E24EA6A0773D857CA56959AAF92C03FA4。
+- ARM64：artifacts/LLMGateway-Setup-0.67.3-arm64.exe，61851802 字节，SHA-256 063C475F42F4F800034657740E08A2C08D031F1FF4BAFBCE1CC1217B9AE0B3DA。哈希清单为 artifacts/LLMGateway-Setup-0.67.3-SHA256SUMS.txt；安装器仅构建，未安装或运行。
 
 ## 0.67.2（长任务检查点事实数量限制修复）
 

@@ -22,7 +22,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.67.3-x64.exe` 与 `artifacts/LLMGateway-Setup-0.67.3-arm64.exe`，哈希清单为 `artifacts/LLMGateway-Setup-0.67.3-SHA256SUMS.txt`。两份安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；FileVersion 均为 `0.67.3.0`，已通过自包含运行时、XBF/PRI、资源和 PE 架构门禁。安装器仅构建，未安装或运行；详细验证与哈希见 `CHANGELOG.md`。
+安装器：`artifacts/LLMGateway-Setup-0.67.3-x64.exe`（66,603,685 字节，SHA-256 `C04ACFA3F67E1FE4DC0F9CE29196EA8E24EA6A0773D857CA56959AAF92C03FA4`）与 `artifacts/LLMGateway-Setup-0.67.3-arm64.exe`（61,851,802 字节，SHA-256 `063C475F42F4F800034657740E08A2C08D031F1FF4BAFBCE1CC1217B9AE0B3DA`），哈希清单为 `artifacts/LLMGateway-Setup-0.67.3-SHA256SUMS.txt`。两份安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；FileVersion 均为 `0.67.3.0`，已通过自包含运行时、XBF/PRI、资源和 PE 架构门禁。安装器仅构建，未安装或运行。
 
 ## 核心原则
 

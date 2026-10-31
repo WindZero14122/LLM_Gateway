@@ -8,7 +8,7 @@
 - 分支：`codex/checkpoint-tls-recovery-0673`
 - 基线：`main@37a6ee9`（`docs(release): finalize 0.67.2 delivery`）
 - 当前版本源已提升为 `0.67.3` / `0.67.3.0`。
-- 当前有 14 个任务相关修改文件，尚未暂存、提交、合并、推送或构建安装器。
+- 修复提交 `c92932a` 已快进合入 `main`；两架构安装器和交付文档已生成，待最终推送。
 - 当前现场安装仍是 `D:\LLM Gateway\LLMGateway` 的 `0.67.2.0`，未部署本分支。
 
 ### 现场错误与证据
@@ -46,6 +46,8 @@
 - 版本门禁：`eng\Validate-Project.ps1` 通过 `0.67.3 / 0.67.3.0`。
 - 上述验证均使用本地测试、模拟传输和临时数据，未调用真实模型上游，未安装或运行安装器。
 - 独立审查发现的“模型可凭标签获得长文本额度”“merged 解码器接受 V2”“replay marker 非配对”均已修复并由新增回归覆盖。
+- 主目录 `main` 复验 Release 全量 2238/2238、完整构建 0 错误、版本门禁 0.67.3 / 0.67.3.0。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.3-x64.exe`，66603685 字节，SHA-256 `C04ACFA3F67E1FE4DC0F9CE29196EA8E24EA6A0773D857CA56959AAF92C03FA4`；ARM64 安装器 `artifacts/LLMGateway-Setup-0.67.3-arm64.exe`，61851802 字节，SHA-256 `063C475F42F4F800034657740E08A2C08D031F1FF4BAFBCE1CC1217B9AE0B3DA`。两份 FileVersion 均为 0.67.3.0，仅构建，未安装或运行。
 
 ### 必须继续完成
 
@@ -57,23 +59,15 @@
 
 2. 复核 `git diff --check` 与只包含以下任务文件的 diff，确认无密钥、Token、用户数据库或无关修改：
    `AGENTS.md`、`CHANGELOG.md`、`Directory.Build.props`、`README.md`、`docs/research/codex-portable-checkpoints-2026-10-30.md`、两个 App manifest、`CodexCompactionText.cs`、`CommandCodeRequestPolicy.cs`、`CodexCompactionRelay.cs`、`CodexCompaction.cs`、两个测试文件。
-3. 只暂存上述任务文件，使用现有提交风格提交，例如：
-
-   ```powershell
-   git commit -m "fix(codex): preserve long checkpoint text and recover tls handshakes"
-   ```
-
-4. 将本分支对应提交快进合并到 `main`，在主目录复跑 Release 全量、完整构建和 `Validate-Project.ps1`。不得顺带合并其他独立分支。
-5. 使用 `eng\Build-Installer.ps1` 生成 x64 / ARM64 自包含安装器，记录路径、大小、SHA-256 与 FileVersion；安装器默认只构建，不安装或运行。
-6. 更新 `CHANGELOG.md`、`README.md`、`AGENTS.md` 和 `HANDOFF.md` 的实际验证数量、安装器哈希及最终 commit SHA，再提交文档并推送 `main`。
-7. 推送后核对本地与 `origin/main` SHA；按仓库规则只保留当前与上一版本安装器，不删除来源不确定的文件。
+3. 提交并推送上述交付文档；推送后核对本地与 `origin/main` SHA。
+4. 按仓库规则只保留当前与上一版本安装器，不删除来源不确定的文件。
 
 ### 风险与未验收项
 
 - 现场诊断不保存正文，因此无法证明 `GW-ca7d...` 精确命中的是“历史长用户原文”还是“模型自行报告的超长事实”；当前修复是有代码证据的最小边界修复。
 - 真实 CommandCode TLS 故障不可在本地稳定复现；测试仅证明分类、重试次数和请求头前边界，部署后仍需观察新的追溯码与 `SecureConnectionError` 是否下降。
 - 未对真实长任务重新压缩、真实上游调用、安装器安装或现场程序重启做验收。
-- 工作区尚未提交或推送；本段状态须在实际安装器、推送与 SHA 核对完成后更新。
+- 源码提交已合并，交付文档与安装器待最终推送；远端 SHA 核对完成前仍需保留本段状态。
 
 更新时间：2026-10-29
 项目目录：E:\07Code\LLM gateway
