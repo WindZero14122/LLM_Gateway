@@ -9,7 +9,8 @@
 - 验证：定向回归 96/96，Release 全量 2252/2252；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.5 / 0.67.5.0。测试使用模拟上游和临时数据，未调用真实模型上游、未修改用户配置或数据库。
 - x64 安装器：`artifacts/LLMGateway-Setup-0.67.5-x64.exe`，66,630,852 字节，SHA-256 `55C71184101CFDC88D9EA23D2CAFBC24B9BC052CB1340F5DA2802A11D61D5FA6`。ARM64：`artifacts/LLMGateway-Setup-0.67.5-arm64.exe`，61,869,765 字节，SHA-256 `7F2314FC26C9E011A60FD5C79FCD0B2DE98380B27F5326AE6A4C9F89DB05DC26`。FileVersion 均为 0.67.5.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建，未安装或运行。
 - SHA-256 清单：`artifacts/LLMGateway-Setup-0.67.5-SHA256SUMS.txt`。目前双架构产物已复制到主目录 artifacts；0.67.4/0.67.3 保留至提交推送并核对远端 SHA。
-- 源码提交、main 集成和推送结果待完成。
+- 源码提交 `1211f43` 已 fast-forward 合入 main。main 集成复验 Release 全量 2252/2252、完整解决方案 build 0 错误（仅既有 WMC1506）、版本门禁通过；SHA256SUMS 与两份主目录安装器再次核验一致。
+- 推送 `origin/main` 与远端 SHA 核对待完成；核对通过后按保留规则清理旧于 0.67.4 的 0.67.3 双架构安装器及哈希清单。
 
 ## 0.67.4 长摘要、检查点续聊与额度错误诊断（2026-10-31）
 
