@@ -1,5 +1,80 @@
 # LLM Gateway 开发交接文档
 
+## 2026-10-31 当前交接：0.67.3 长任务续压与 TLS 恢复（待交付）
+
+### 工作区状态
+
+- 项目目录：`E:\07Code\LLM gateway`
+- 分支：`codex/checkpoint-tls-recovery-0673`
+- 基线：`main@37a6ee9`（`docs(release): finalize 0.67.2 delivery`）
+- 当前版本源已提升为 `0.67.3` / `0.67.3.0`。
+- 当前有 14 个任务相关修改文件，尚未暂存、提交、合并、推送或构建安装器。
+- 当前现场安装仍是 `D:\LLM Gateway\LLMGateway` 的 `0.67.2.0`，未部署本分支。
+
+### 现场错误与证据
+
+- `GW-55245af9a46c4865995609f7efed7012`：诊断记录为 `upstream_request_failed`，上游状态 0、耗时约 3502 ms、唯一传输尝试分类 `SecureConnectionError`。请求未取得 HTTP 响应，不能从脱敏诊断进一步区分证书、握手或连接重置；按代码现场判断是 TLS 握手期间的瞬时网络故障。
+- `GW-ca7d17eddc624db4ac95d9096c40eb50`：上游已返回 HTTP 200、耗时约 49337 ms，随后网关在本地合并/编码检查点时失败，最终改写为 502 `compaction_summary_unavailable`。诊断未保存正文，因此不能证明具体是哪一条事实；代码证据覆盖已持久化长用户原文再次压缩，以及模型报告超长事实两种路径。
+- 两个追溯码对应的诊断文件位于 `C:\Users\WindZero\AppData\Local\LLMGateway\diagnostics\`。诊断不保存请求正文、密钥、Token 或原始异常消息。
+
+### 已完成实现
+
+- `src/LLMGateway.Core/CodexCompactionText.cs`
+  - 模型生成的普通事实与 `lgw2` 摘要仍限制为每条 4096 字符，角色和状态限制为 32 字符。
+  - 最近四条真实 wire user 消息仍逐字保存，不裁剪。
+  - 受控合并通过 `TryMergeAndEncode` 原子生成 `lgw3`，只有该格式允许已持久化的 `user/verbatim` 长原文在整份 128 KiB 检查点上限内继续续压；普通 `Encode` 不接受超长事实。
+  - 模型自行填写 `user/verbatim` 但不在可信集合中的超长 `recent_context` 仍被拒绝。
+  - `TryDecodeMergedCheckpoint` 只接受 `lgw3`；V2/V3 replay marker 重复、混用或不成对时拒绝。V3 replay 文本不会重新进入真实 wire 用户消息集合。
+- `src/LLMGateway.Server/CodexCompactionRelay.cs`、`src/LLMGateway.Server/CodexCompaction.cs`
+  - relay 通过原子合并编码入口生成检查点；最近用户消息提取同时排除 V2 与 V3 replay 文本。
+- `src/LLMGateway.Providers/CommandCodeRequestPolicy.cs`
+  - 仅对请求头返回前的 `SecureConnectionError`，且内层存在 `ConnectionReset`、`ConnectionAborted`、`TimedOut`、`NetworkReset` 或 `TryAgain` 套接字证据时，允许第一次恢复发送。
+  - 证书/认证失败、取消、已取得 HTTP 状态、返回头后的正文失败、非 CommandCode 或关闭重试的请求均不重试；沿用现有总发送预算，最多再发一次。
+- 测试：
+  - `tests/LLMGateway.Tests/CodexCompactionTests.cs` 新增长用户原文首次写入、后续续压、伪造超长 recent context、V2/V3 混杂 marker 与 V3 来源隔离回归。
+  - `tests/LLMGateway.Tests/CommandCodeTransportRecoveryTests.cs` 新增 TLS 搭手重置首次失败后成功、连续失败停在两次、无套接字证据不重试等回归。
+- 文档与版本：
+  - 已修改 `Directory.Build.props`、两个 App manifest、`CHANGELOG.md`、`README.md`、`AGENTS.md` 和 `docs/research/codex-portable-checkpoints-2026-10-30.md`。
+  - `README.md` 已按计划写入 0.67.3 安装器路径，但安装器尚未实际生成；若最终不生成安装器，需要回退该段或保持明确未交付状态。
+  - `HANDOFF.md` 已更新本次分支的现场证据、改动边界、验证结果、继续步骤与剩余风险。
+
+### 已完成的验证
+
+- 定向回归：`57/57` 通过（`CodexCompactionTests` + `CommandCodeTransportRecoveryTests`）。
+- Release 全量：`2238/2238` 通过，0 失败、0 跳过；仅有测试文件既有的 3 条 `CS8602` 警告。
+- 完整解决方案 Release 构建：成功，`0` 错误，仅既有 `WMC1506` 与 3 条测试 `CS8602` 警告。
+- 版本门禁：`eng\Validate-Project.ps1` 通过 `0.67.3 / 0.67.3.0`。
+- 上述验证均使用本地测试、模拟传输和临时数据，未调用真实模型上游，未安装或运行安装器。
+- 独立审查发现的“模型可凭标签获得长文本额度”“merged 解码器接受 V2”“replay marker 非配对”均已修复并由新增回归覆盖。
+
+### 必须继续完成
+
+1. 在 `codex/checkpoint-tls-recovery-0673` 复跑最终定向回归：
+
+   ```powershell
+   dotnet test tests\LLMGateway.Tests\LLMGateway.Tests.csproj -c Release --no-restore --filter "FullyQualifiedName~CodexCompactionTests|FullyQualifiedName~CommandCodeTransportRecoveryTests" --logger "console;verbosity=minimal"
+   ```
+
+2. 复核 `git diff --check` 与只包含以下任务文件的 diff，确认无密钥、Token、用户数据库或无关修改：
+   `AGENTS.md`、`CHANGELOG.md`、`Directory.Build.props`、`README.md`、`docs/research/codex-portable-checkpoints-2026-10-30.md`、两个 App manifest、`CodexCompactionText.cs`、`CommandCodeRequestPolicy.cs`、`CodexCompactionRelay.cs`、`CodexCompaction.cs`、两个测试文件。
+3. 只暂存上述任务文件，使用现有提交风格提交，例如：
+
+   ```powershell
+   git commit -m "fix(codex): preserve long checkpoint text and recover tls handshakes"
+   ```
+
+4. 将本分支对应提交快进合并到 `main`，在主目录复跑 Release 全量、完整构建和 `Validate-Project.ps1`。不得顺带合并其他独立分支。
+5. 使用 `eng\Build-Installer.ps1` 生成 x64 / ARM64 自包含安装器，记录路径、大小、SHA-256 与 FileVersion；安装器默认只构建，不安装或运行。
+6. 更新 `CHANGELOG.md`、`README.md`、`AGENTS.md` 和 `HANDOFF.md` 的实际验证数量、安装器哈希及最终 commit SHA，再提交文档并推送 `main`。
+7. 推送后核对本地与 `origin/main` SHA；按仓库规则只保留当前与上一版本安装器，不删除来源不确定的文件。
+
+### 风险与未验收项
+
+- 现场诊断不保存正文，因此无法证明 `GW-ca7d...` 精确命中的是“历史长用户原文”还是“模型自行报告的超长事实”；当前修复是有代码证据的最小边界修复。
+- 真实 CommandCode TLS 故障不可在本地稳定复现；测试仅证明分类、重试次数和请求头前边界，部署后仍需观察新的追溯码与 `SecureConnectionError` 是否下降。
+- 未对真实长任务重新压缩、真实上游调用、安装器安装或现场程序重启做验收。
+- 工作区尚未提交或推送；本段状态须在实际安装器、推送与 SHA 核对完成后更新。
+
 更新时间：2026-10-29
 项目目录：E:\07Code\LLM gateway
 当前源码版本：**v0.63.6**（版本源：Directory.Build.props）

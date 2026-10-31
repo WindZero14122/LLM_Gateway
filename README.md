@@ -1,10 +1,10 @@
 # LLM Gateway
 
-当前版本：`0.67.2`。本版本修复长任务便携检查点在事实数量较多时被误拒绝的问题；原有单条事实与 128 KiB 总量限制继续生效。
+当前版本：`0.67.3`。本版本修复长任务续压时已持久化用户原文被单条事实限制误拒绝的问题，并为 CommandCode 的瞬时 TLS 握手失败增加一次受控恢复；模型生成的 `lgw2` 事实仍受单条限制，最长原文只由受控合并写入 `lgw3`，整份检查点仍受 128 KiB 总量限制。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.67.2**。跨供应商会话、密文恢复与消息 ID 兼容规则继续保留。
+当前源码版本：**0.67.3**。跨供应商会话、密文恢复与消息 ID 兼容规则继续保留。
 
 ## 用户级技能管理
 
@@ -22,7 +22,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.67.2-x64.exe` 与 `artifacts/LLMGateway-Setup-0.67.2-arm64.exe`，哈希清单为 `artifacts/LLMGateway-Setup-0.67.2-SHA256SUMS.txt`。两份安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；FileVersion 均为 `0.67.2.0`，已通过自包含运行时、XBF/PRI、资源和 PE 架构门禁。安装器仅构建，未安装或运行；详细验证与哈希见 `CHANGELOG.md`。
+安装器：`artifacts/LLMGateway-Setup-0.67.3-x64.exe` 与 `artifacts/LLMGateway-Setup-0.67.3-arm64.exe`，哈希清单为 `artifacts/LLMGateway-Setup-0.67.3-SHA256SUMS.txt`。两份安装包均使用随仓库固定版本的简体中文 Inno Setup 语言文件，不依赖开发机语言目录；FileVersion 均为 `0.67.3.0`，已通过自包含运行时、XBF/PRI、资源和 PE 架构门禁。安装器仅构建，未安装或运行；详细验证与哈希见 `CHANGELOG.md`。
 
 ## 核心原则
 

@@ -86,6 +86,83 @@ public sealed class CommandCodeTransportRecoveryTests
     }
 
     [Fact]
+    public async Task Repeated_tls_handshake_socket_reset_stops_after_two_sends()
+    {
+        var sends = 0;
+        using var client = new HttpClient(new Handler((_, _) =>
+        {
+            sends++;
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError,
+                "PRIVATE_ERROR_BODY",
+                new AuthenticationException("PRIVATE_TLS_DETAIL",
+                    new IOException("PRIVATE_IO", new SocketException((int)SocketError.ConnectionReset))));
+        }));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            new OpenAiCompatibleUpstreamClient(client).SendAsync(Request(new UpstreamAttemptCollector())));
+        Assert.Equal(2, sends);
+    }
+
+    [Fact]
+    public async Task Transient_tls_handshake_reset_recovers_before_headers()
+    {
+        var sends = 0;
+        using var client = new HttpClient(new Handler((_, _) =>
+        {
+            if (++sends == 1)
+            {
+                throw new HttpRequestException(HttpRequestError.SecureConnectionError,
+                    "PRIVATE_ERROR_BODY",
+                    new AuthenticationException("PRIVATE_TLS_DETAIL",
+                        new IOException("PRIVATE_IO", new SocketException((int)SocketError.ConnectionReset))));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }));
+        var collector = new UpstreamAttemptCollector();
+
+        using var response = await new OpenAiCompatibleUpstreamClient(client).SendAsync(Request(collector));
+
+        Assert.Equal((int)HttpStatusCode.OK, (int)response.StatusCode);
+        Assert.Equal(2, sends);
+        Assert.Collection(collector.Attempts,
+            attempt => Assert.Equal("SecureConnectionError", attempt.FailureReason),
+            attempt => Assert.Null(attempt.FailureReason));
+    }
+
+    [Fact]
+    public async Task Tls_authentication_failure_without_socket_evidence_does_not_retry()
+    {
+        var sends = 0;
+        using var client = new HttpClient(new Handler((_, _) =>
+        {
+            sends++;
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError,
+                "PRIVATE_ERROR_BODY",
+                new AuthenticationException("PRIVATE_CERT"));
+        }));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            new OpenAiCompatibleUpstreamClient(client).SendAsync(Request(new UpstreamAttemptCollector())));
+        Assert.Equal(1, sends);
+    }
+
+    [Fact]
+    public async Task Typed_tls_failure_without_socket_evidence_does_not_retry()
+    {
+        var sends = 0;
+        using var client = new HttpClient(new Handler((_, _) =>
+        {
+            sends++;
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError, "PRIVATE_ERROR_BODY");
+        }));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            new OpenAiCompatibleUpstreamClient(client).SendAsync(Request(new UpstreamAttemptCollector())));
+        Assert.Equal(1, sends);
+    }
+
+    [Fact]
     public void Wrapped_errors_use_enum_evidence_and_never_retry_authentication_or_cancellation()
     {
         var socket = new HttpRequestException("PRIVATE_ERROR_BODY", new IOException("PRIVATE_PATH", new SocketException((int)SocketError.ConnectionReset)));

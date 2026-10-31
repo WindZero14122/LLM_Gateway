@@ -47,7 +47,8 @@ internal static class CodexCompaction
                         : null;
                 if (string.IsNullOrWhiteSpace(text) || text.StartsWith(CodexCompactionText.SummaryPrefix, StringComparison.Ordinal) ||
                     string.Equals(text.Trim(), CodexCompactionText.CompactPrompt, StringComparison.Ordinal) ||
-                    text.Contains(CodexCompactionText.ReplayMarkerPrefix, StringComparison.Ordinal)) continue;
+                    text.Contains(CodexCompactionText.ReplayMarkerPrefix, StringComparison.Ordinal) ||
+                    text.Contains(CodexCompactionText.MergedReplayMarkerPrefix, StringComparison.Ordinal)) continue;
                 recent.Add(text);
             }
             return recent.TakeLast(4).ToArray();

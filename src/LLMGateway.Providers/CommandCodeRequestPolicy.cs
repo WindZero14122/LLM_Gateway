@@ -281,16 +281,19 @@ public static class CommandCodeRequestPolicy
 
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
-            if (current is OperationCanceledException or AuthenticationException or ArgumentException or InvalidOperationException ||
+            if (current is OperationCanceledException or ArgumentException or InvalidOperationException ||
                 current is HttpRequestException { StatusCode: not null }) return false;
             if (ReadHttpError(current) is { } error && error is not
-                (HttpRequestError.Unknown or HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded)) return false;
+                (HttpRequestError.Unknown or HttpRequestError.ConnectionError or
+                    HttpRequestError.SecureConnectionError or HttpRequestError.ResponseEnded) &&
+                !(error == HttpRequestError.SecureConnectionError && HasTransientTlsSocketEvidence(exception))) return false;
         }
 
         var reason = GetTransportFailureReason(exception);
         return reason is "ResponseEnded" or "ConnectionError" or
             "Socket_ConnectionReset" or "Socket_ConnectionAborted" or "Socket_TimedOut" or
             "Socket_NetworkReset" or "Socket_TryAgain" ||
+            reason == "SecureConnectionError" && attemptIndex == 1 && HasTransientTlsSocketEvidence(exception) ||
             reason == "Unknown" && attemptIndex == 1;
     }
 
@@ -312,6 +315,21 @@ public static class CommandCodeRequestPolicy
         if (httpError is not null and not HttpRequestError.Unknown) return httpError.Value.ToString();
         if (socketError is { } code) return "Socket_" + code;
         return httpError?.ToString() ?? exception.GetType().Name;
+    }
+
+    private static bool HasTransientTlsSocketEvidence(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SocketException socket && socket.SocketErrorCode is
+                SocketError.ConnectionReset or SocketError.ConnectionAborted or SocketError.TimedOut or
+                SocketError.NetworkReset or SocketError.TryAgain)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static HttpRequestError? ReadHttpError(Exception exception) => exception switch

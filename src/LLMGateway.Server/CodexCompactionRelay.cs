@@ -46,12 +46,11 @@ internal static class CodexCompactionRelay
         string encodedCheckpoint;
         if (CodexCompactionText.TryParseModelCheckpoint(summary, out var checkpoint))
         {
-            if (!CodexCompactionText.TryMergePriorFacts(checkpoint, prior, recent, out checkpoint, out errorMessage))
+            if (!CodexCompactionText.TryMergeAndEncode(checkpoint, prior, recent, out encodedCheckpoint, out errorMessage))
             {
                 payload = null!;
                 return false;
             }
-            encodedCheckpoint = CodexCompactionText.Encode(checkpoint);
         }
         else if (LooksLikeStructuredJson(summary))
         {
@@ -67,12 +66,11 @@ internal static class CodexCompactionRelay
             {
                 var legacyCheckpoint = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [],
                     [new CodexCompactionText.CheckpointFact(summary, "assistant", "legacy_summary")]);
-                if (!CodexCompactionText.TryMergePriorFacts(legacyCheckpoint, prior, recent, out var merged, out errorMessage))
+                if (!CodexCompactionText.TryMergeAndEncode(legacyCheckpoint, prior, recent, out encodedCheckpoint, out errorMessage))
                 {
                     payload = null!;
                     return false;
                 }
-                encodedCheckpoint = CodexCompactionText.Encode(merged);
             }
             else
             {
