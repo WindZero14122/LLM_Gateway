@@ -14,7 +14,6 @@ public static class CodexCompactionText
     public const string MergedReplayMarkerPrefix = "[[LLMGATEWAY_CHECKPOINT_V3]]";
     public const string MergedReplayMarkerSuffix = "[[/LLMGATEWAY_CHECKPOINT_V3]]";
     public const int MaxCheckpointJsonBytes = 128 * 1024;
-    public const int MaxStructuredFactCharacters = 4096;
 
     public const string CompactPrompt = """
         You are performing a CONTEXT CHECKPOINT COMPACTION. Produce a compact JSON object with these arrays of sourced facts:
@@ -60,25 +59,19 @@ public static class CodexCompactionText
     public static string Encode(PortableCheckpoint checkpoint)
     {
         ArgumentNullException.ThrowIfNull(checkpoint);
-        return EncodeStructured(checkpoint, StructuredEnvelopePrefix, allowPersistedVerbatim: false);
+        return EncodeStructured(checkpoint, StructuredEnvelopePrefix);
     }
 
-    private static string EncodeStructured(
-        PortableCheckpoint checkpoint,
-        string envelopePrefix,
-        bool allowPersistedVerbatim)
+    private static string EncodeStructured(PortableCheckpoint checkpoint, string envelopePrefix)
     {
         var normalized = checkpoint with { Version = 2 };
         var bytes = JsonSerializer.SerializeToUtf8Bytes(normalized, JsonOptions);
         if (bytes.Length > MaxCheckpointJsonBytes || normalized.Constraints is null || normalized.Decisions is null ||
             normalized.Completed is null || normalized.OpenItems is null || normalized.Evidence is null || normalized.RecentContext is null ||
-            !AreBoundedFacts(normalized.Constraints) || !AreBoundedFacts(normalized.Decisions) ||
-            !AreBoundedFacts(normalized.Completed) || !AreBoundedFacts(normalized.OpenItems) ||
-            !AreBoundedFacts(normalized.Evidence) ||
-            (allowPersistedVerbatim
-                ? !AreBoundedPersistedRecentFacts(normalized.RecentContext)
-                : !AreBoundedFacts(normalized.RecentContext)))
-            throw new ArgumentException("The structured checkpoint exceeds its validated size or fact limits.", nameof(checkpoint));
+            !AreValidFacts(normalized.Constraints) || !AreValidFacts(normalized.Decisions) ||
+            !AreValidFacts(normalized.Completed) || !AreValidFacts(normalized.OpenItems) ||
+            !AreValidFacts(normalized.Evidence) || !AreValidFacts(normalized.RecentContext))
+            throw new ArgumentException("The structured checkpoint exceeds its size limit or contains an invalid fact.", nameof(checkpoint));
         return envelopePrefix + Convert.ToBase64String(bytes);
     }
 
@@ -94,21 +87,19 @@ public static class CodexCompactionText
     }
 
     public static bool TryDecodeCheckpoint(string? encryptedContent, out PortableCheckpoint checkpoint) =>
-        TryDecodeCheckpoint(encryptedContent, allowPersistedVerbatim: false, out checkpoint, out _);
+        TryDecodeCheckpoint(encryptedContent, out checkpoint, out _);
 
     public static bool TryDecodeMergedCheckpoint(string? encryptedContent, out PortableCheckpoint checkpoint) =>
-        TryDecodeCheckpointCore(encryptedContent, allowPersistedVerbatim: true, requireMerged: true, out checkpoint, out _);
+        TryDecodeCheckpointCore(encryptedContent, requireMerged: true, out checkpoint, out _);
 
     private static bool TryDecodeCheckpoint(
         string? encryptedContent,
-        bool allowPersistedVerbatim,
         out PortableCheckpoint checkpoint,
         out bool merged)
-        => TryDecodeCheckpointCore(encryptedContent, allowPersistedVerbatim, requireMerged: false, out checkpoint, out merged);
+        => TryDecodeCheckpointCore(encryptedContent, requireMerged: false, out checkpoint, out merged);
 
     private static bool TryDecodeCheckpointCore(
         string? encryptedContent,
-        bool allowPersistedVerbatim,
         bool requireMerged,
         out PortableCheckpoint checkpoint,
         out bool merged)
@@ -124,7 +115,6 @@ public static class CodexCompactionText
             return bytes.Length <= MaxCheckpointJsonBytes &&
                    TryDecodeCheckpointJson(
                        new UTF8Encoding(false, true).GetString(bytes),
-                       merged && allowPersistedVerbatim,
                        out checkpoint);
         }
         catch (Exception exception) when (exception is FormatException or JsonException or DecoderFallbackException) { return false; }
@@ -147,9 +137,9 @@ public static class CodexCompactionText
                 !TryReadArray(root, "evidence", out var evidence) ||
                 !TryReadArray(root, "recent_context", out var recentContext)) return false;
 
-            if (!AreBoundedFacts(constraints) || !AreBoundedFacts(decisions) || !AreBoundedFacts(completed) ||
-                !AreBoundedFacts(openItems) || !AreBoundedFacts(evidence) ||
-                !AreBoundedFacts(recentContext)) return false;
+            if (!AreValidFacts(constraints) || !AreValidFacts(decisions) || !AreValidFacts(completed) ||
+                !AreValidFacts(openItems) || !AreValidFacts(evidence) ||
+                !AreValidFacts(recentContext)) return false;
 
             checkpoint = new PortableCheckpoint(2, constraints, decisions, completed, openItems, evidence, recentContext);
             return true;
@@ -159,7 +149,7 @@ public static class CodexCompactionText
 
     public static string ToReplayText(string? encryptedContent)
     {
-        if (TryDecodeCheckpoint(encryptedContent, allowPersistedVerbatim: true, out var checkpoint, out var merged))
+        if (TryDecodeCheckpoint(encryptedContent, out var checkpoint, out var merged))
         {
             var markerPrefix = merged ? MergedReplayMarkerPrefix : ReplayMarkerPrefix;
             var markerSuffix = merged ? MergedReplayMarkerSuffix : ReplayMarkerSuffix;
@@ -184,8 +174,8 @@ public static class CodexCompactionText
         if (structuredStart >= 0 && mergedStart >= 0)
             return false;
         return mergedStart >= 0
-            ? TryExtractMarkedCheckpoint(text, MergedReplayMarkerPrefix, MergedReplayMarkerSuffix, merged: true, out checkpoint)
-            : TryExtractMarkedCheckpoint(text, ReplayMarkerPrefix, ReplayMarkerSuffix, merged: false, out checkpoint);
+            ? TryExtractMarkedCheckpoint(text, MergedReplayMarkerPrefix, MergedReplayMarkerSuffix, out checkpoint)
+            : TryExtractMarkedCheckpoint(text, ReplayMarkerPrefix, ReplayMarkerSuffix, out checkpoint);
     }
 
     private static int CountOccurrences(string text, string value)
@@ -201,7 +191,6 @@ public static class CodexCompactionText
         string text,
         string markerPrefix,
         string markerSuffix,
-        bool merged,
         out PortableCheckpoint checkpoint)
     {
         checkpoint = null!;
@@ -211,7 +200,7 @@ public static class CodexCompactionText
         var end = text.IndexOf(markerSuffix, start, StringComparison.Ordinal);
         if (end < start || text.IndexOf(markerSuffix, end + markerSuffix.Length, StringComparison.Ordinal) >= 0 ||
             Encoding.UTF8.GetByteCount(text.AsSpan(start, end - start)) > MaxCheckpointJsonBytes) return false;
-        return TryDecodeCheckpointJson(text[start..end], merged, out checkpoint);
+        return TryDecodeCheckpointJson(text[start..end], out checkpoint);
     }
 
     /// <summary>Unions prior facts and exact recent user excerpts without trusting model prose to retain them.</summary>
@@ -224,10 +213,9 @@ public static class CodexCompactionText
     {
         merged = null!;
         var prior = priorCheckpoints?.ToArray() ?? [];
-        if (!AreBoundedModelCheckpoint(current) ||
-            prior.Any(static checkpoint => !AreBoundedPersistedCheckpoint(checkpoint)))
+        if (!AreValidCheckpoint(current) || prior.Any(static checkpoint => !AreValidCheckpoint(checkpoint)))
         {
-            errorMessage = "The merged context checkpoint exceeds the safe fact limit; no checkpoint was created to avoid dropping retained context.";
+            errorMessage = "The context checkpoint contains an invalid fact; no checkpoint was created.";
             return false;
         }
         IReadOnlyList<CheckpointFact> Merge(
@@ -245,7 +233,6 @@ public static class CodexCompactionText
             .Select(static text => new CheckpointFact(text, "user", "verbatim"))
             .TakeLast(4).ToArray();
         var priorRecent = prior.SelectMany(static checkpoint => checkpoint.RecentContext);
-        var trustedVerbatimTexts = GetTrustedVerbatimTexts(prior, exactRecentUserMessages);
         var recent = priorRecent.Concat(current.RecentContext).Concat(excerpts)
             .GroupBy(static fact => fact.Text, StringComparer.Ordinal)
             .Select(static group => group.Last()).TakeLast(16).ToArray();
@@ -258,13 +245,6 @@ public static class CodexCompactionText
             Evidence = Merge(static checkpoint => checkpoint.Evidence, current.Evidence),
             RecentContext = recent
         };
-        if (!AreBoundedFacts(candidate.Constraints) || !AreBoundedFacts(candidate.Decisions) ||
-            !AreBoundedFacts(candidate.Completed) || !AreBoundedFacts(candidate.OpenItems) ||
-            !AreBoundedFacts(candidate.Evidence) || !AreBoundedMergedRecentFacts(candidate.RecentContext, trustedVerbatimTexts))
-        {
-            errorMessage = "The merged context checkpoint exceeds the safe fact limit; no checkpoint was created to avoid dropping retained context.";
-            return false;
-        }
         if (JsonSerializer.SerializeToUtf8Bytes(candidate, JsonOptions).Length > MaxCheckpointJsonBytes)
         {
             errorMessage = "The merged context checkpoint exceeds the safe size limit; no checkpoint was created to avoid truncating retained context.";
@@ -285,7 +265,7 @@ public static class CodexCompactionText
         encryptedContent = string.Empty;
         if (!TryMergePriorFacts(current, priorCheckpoints, exactRecentUserMessages, out var merged, out errorMessage))
             return false;
-        encryptedContent = EncodeStructured(merged, MergedEnvelopePrefix, allowPersistedVerbatim: true);
+        encryptedContent = EncodeStructured(merged, MergedEnvelopePrefix);
         return true;
     }
 
@@ -307,7 +287,7 @@ public static class CodexCompactionText
         return true;
     }
 
-    private static bool TryDecodeCheckpointJson(string json, bool allowPersistedVerbatim, out PortableCheckpoint checkpoint)
+    private static bool TryDecodeCheckpointJson(string json, out PortableCheckpoint checkpoint)
     {
         checkpoint = null!;
         try
@@ -315,24 +295,16 @@ public static class CodexCompactionText
             var parsed = JsonSerializer.Deserialize<PortableCheckpoint>(json, JsonOptions);
             if (parsed is null || parsed.Version != 2 || parsed.Constraints is null || parsed.Decisions is null ||
                 parsed.Completed is null || parsed.OpenItems is null || parsed.Evidence is null || parsed.RecentContext is null ||
-                !AreBoundedFacts(parsed.Constraints) || !AreBoundedFacts(parsed.Decisions) || !AreBoundedFacts(parsed.Completed) ||
-                !AreBoundedFacts(parsed.OpenItems) || !AreBoundedFacts(parsed.Evidence) ||
-                (allowPersistedVerbatim
-                    ? !AreBoundedPersistedRecentFacts(parsed.RecentContext)
-                    : !AreBoundedFacts(parsed.RecentContext))) return false;
+                !AreValidFacts(parsed.Constraints) || !AreValidFacts(parsed.Decisions) || !AreValidFacts(parsed.Completed) ||
+                !AreValidFacts(parsed.OpenItems) || !AreValidFacts(parsed.Evidence) ||
+                !AreValidFacts(parsed.RecentContext)) return false;
             checkpoint = parsed;
             return true;
         }
         catch (JsonException) { return false; }
     }
 
-    private static bool AreBoundedModelCheckpoint(PortableCheckpoint checkpoint) =>
-        AreBoundedCheckpointCore(checkpoint, allowPersistedVerbatim: false);
-
-    private static bool AreBoundedPersistedCheckpoint(PortableCheckpoint checkpoint) =>
-        AreBoundedCheckpointCore(checkpoint, allowPersistedVerbatim: true);
-
-    private static bool AreBoundedCheckpointCore(PortableCheckpoint checkpoint, bool allowPersistedVerbatim) =>
+    private static bool AreValidCheckpoint(PortableCheckpoint checkpoint) =>
         checkpoint is not null &&
         checkpoint.Constraints is not null &&
         checkpoint.Decisions is not null &&
@@ -340,47 +312,22 @@ public static class CodexCompactionText
         checkpoint.OpenItems is not null &&
         checkpoint.Evidence is not null &&
         checkpoint.RecentContext is not null &&
-        AreBoundedFacts(checkpoint.Constraints) &&
-        AreBoundedFacts(checkpoint.Decisions) &&
-        AreBoundedFacts(checkpoint.Completed) &&
-        AreBoundedFacts(checkpoint.OpenItems) &&
-        AreBoundedFacts(checkpoint.Evidence) &&
-        (allowPersistedVerbatim
-            ? AreBoundedPersistedRecentFacts(checkpoint.RecentContext)
-            : AreBoundedFacts(checkpoint.RecentContext));
+        AreValidFacts(checkpoint.Constraints) &&
+        AreValidFacts(checkpoint.Decisions) &&
+        AreValidFacts(checkpoint.Completed) &&
+        AreValidFacts(checkpoint.OpenItems) &&
+        AreValidFacts(checkpoint.Evidence) &&
+        AreValidFacts(checkpoint.RecentContext);
 
-    private static bool AreBoundedMergedRecentFacts(
-        IReadOnlyList<CheckpointFact> facts,
-        IReadOnlySet<string> trustedVerbatimTexts) =>
-        facts.All(fact => IsBoundedFact(fact,
-            trustedVerbatimTexts.Contains(fact.Text)
-                ? MaxCheckpointJsonBytes
-                : MaxStructuredFactCharacters));
+    private static bool AreValidFacts(IReadOnlyList<CheckpointFact> facts) =>
+        facts.All(static fact => IsValidFact(fact));
 
-    private static bool AreBoundedPersistedRecentFacts(IReadOnlyList<CheckpointFact> facts) =>
-        facts.All(fact => IsBoundedFact(fact,
-            fact is { SourceRole: "user", Status: "verbatim" }
-                ? MaxCheckpointJsonBytes
-                : MaxStructuredFactCharacters));
-
-    private static IReadOnlySet<string> GetTrustedVerbatimTexts(
-        IEnumerable<PortableCheckpoint> priorCheckpoints,
-        IEnumerable<string>? exactRecentUserMessages) =>
-        priorCheckpoints.SelectMany(static checkpoint => checkpoint.RecentContext)
-            .Where(static fact => fact is { SourceRole: "user", Status: "verbatim" })
-            .Select(static fact => fact.Text)
-            .Concat((exactRecentUserMessages ?? []).Where(static text => !string.IsNullOrWhiteSpace(text)).TakeLast(4))
-            .ToHashSet(StringComparer.Ordinal);
-
-    // Persisted exact wire-user text is preserved verbatim. Only the merge path
-    // can grant the larger bound, and only after matching the external trusted set.
-
-    private static bool AreBoundedFacts(IReadOnlyList<CheckpointFact> facts) =>
-        facts.All(static fact => IsBoundedFact(fact, MaxStructuredFactCharacters));
-
-    private static bool IsBoundedFact(CheckpointFact fact, int maxCharacters) =>
+    // The serialized checkpoint's UTF-8 byte budget bounds text in every field.
+    // A second per-fact cutoff rejected otherwise valid legacy summaries and
+    // long facts. Source/status remain unverified metadata at every length.
+    private static bool IsValidFact(CheckpointFact fact) =>
         fact is not null &&
-        !string.IsNullOrWhiteSpace(fact.Text) && fact.Text.Length <= maxCharacters &&
+        !string.IsNullOrWhiteSpace(fact.Text) &&
         !string.IsNullOrWhiteSpace(fact.SourceRole) && fact.SourceRole.Length <= 32 &&
         !string.IsNullOrWhiteSpace(fact.Status) && fact.Status.Length <= 32;
 

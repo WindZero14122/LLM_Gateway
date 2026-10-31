@@ -243,9 +243,9 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
-    public void Checkpoint_merge_preserves_exact_recent_user_text_above_structured_fact_limit()
+    public void Checkpoint_merge_preserves_exact_recent_user_text_within_the_total_checkpoint_limit()
     {
-        var exact = new string('x', CodexCompactionText.MaxStructuredFactCharacters + 1);
+        var exact = new string('x', 4097);
         var current = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], []);
 
         Assert.True(CodexCompactionText.TryMergePriorFacts(current, [], [exact], out var merged, out var error));
@@ -265,25 +265,31 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
-    public void Checkpoint_merge_still_rejects_oversized_model_reported_recent_text()
+    public void Checkpoint_merge_accepts_model_reported_recent_text_above_the_old_per_fact_limit()
     {
         var oversized = new CodexCompactionText.CheckpointFact(
-            new string('x', CodexCompactionText.MaxStructuredFactCharacters + 1), "user", "verbatim");
+            new string('x', 4097), "user", "verbatim");
         var current = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], [oversized]);
+        var modelJson = $$"""
+            {"constraints":[],"decisions":[],"completed":[],"open_items":[],"evidence":[],
+             "recent_context":[{"text":{{JsonSerializer.Serialize(oversized.Text)}},"source_role":"user","status":"verbatim"}]}
+            """;
 
-        Assert.False(CodexCompactionText.TryParseModelCheckpoint(JsonSerializer.Serialize(current), out _));
-        Assert.Throws<ArgumentException>(() => CodexCompactionText.Encode(current));
-        Assert.False(CodexCompactionText.TryMergePriorFacts(current, [], [], out _, out var error));
-        Assert.Contains("safe fact limit", error, StringComparison.Ordinal);
+        Assert.True(CodexCompactionText.TryParseModelCheckpoint(modelJson, out var parsed));
+        Assert.Equal(oversized, Assert.Single(parsed.RecentContext));
+        Assert.True(CodexCompactionText.TryMergePriorFacts(current, [], [], out var merged, out var error));
+        Assert.Empty(error);
+        Assert.Equal(oversized, Assert.Single(merged.RecentContext));
         var forged = CodexCompactionText.StructuredEnvelopePrefix +
             Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(current));
-        Assert.False(CodexCompactionText.TryDecodeCheckpoint(forged, out _));
+        Assert.True(CodexCompactionText.TryDecodeCheckpoint(forged, out var decoded));
+        Assert.Equal(oversized, Assert.Single(decoded.RecentContext));
     }
 
     [Fact]
     public void Checkpoint_merge_preserves_verified_long_user_text_on_a_later_compaction()
     {
-        var exact = new string('x', CodexCompactionText.MaxStructuredFactCharacters + 1);
+        var exact = new string('x', 4097);
         var current = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], []);
 
         Assert.True(CodexCompactionText.TryMergePriorFacts(current, [], [exact], out var first, out var firstError));
@@ -299,14 +305,52 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
-    public void Checkpoint_merge_still_rejects_a_single_oversized_fact()
+    public void Lgw3_checkpoint_survives_replay_extraction_and_a_second_compaction()
+    {
+        var exact = new string('x', 4097);
+        var empty = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], []);
+
+        Assert.True(CodexCompactionText.TryMergeAndEncode(empty, [], [exact], out var firstEnvelope, out var firstError));
+        Assert.Empty(firstError);
+        Assert.True(CodexCompactionText.TryExtractCheckpointFromReplayText(
+            CodexCompactionText.ToReplayText(firstEnvelope), out var prior));
+
+        Assert.True(CodexCompactionText.TryMergeAndEncode(empty, [prior], [], out var secondEnvelope, out var secondError));
+        Assert.Empty(secondError);
+        Assert.True(CodexCompactionText.TryDecodeMergedCheckpoint(secondEnvelope, out var second));
+        Assert.Equal(exact, Assert.Single(second.RecentContext).Text);
+    }
+
+    [Fact]
+    public void Checkpoint_merge_accepts_long_non_recent_facts_within_the_total_limit()
     {
         var oversized = new CodexCompactionText.CheckpointFact(new string('x', 4097), "user", "active");
         var current = new CodexCompactionText.PortableCheckpoint(2, [oversized], [], [], [], [], []);
+        var modelJson = $$"""
+            {"constraints":[{"text":{{JsonSerializer.Serialize(oversized.Text)}},"source_role":"user","status":"active"}],
+             "decisions":[],"completed":[],"open_items":[],"evidence":[],"recent_context":[]}
+            """;
 
-        Assert.False(CodexCompactionText.TryParseModelCheckpoint(JsonSerializer.Serialize(current), out _));
-        Assert.False(CodexCompactionText.TryMergePriorFacts(current, [], [], out _, out var error));
-        Assert.Contains("safe fact limit", error, StringComparison.Ordinal);
+        Assert.True(CodexCompactionText.TryParseModelCheckpoint(modelJson, out var parsed));
+        Assert.Equal(oversized, Assert.Single(parsed.Constraints));
+        Assert.True(CodexCompactionText.TryMergeAndEncode(current, [], [], out var encoded, out var error));
+        Assert.Empty(error);
+        Assert.True(CodexCompactionText.TryDecodeMergedCheckpoint(encoded, out var decoded));
+        Assert.Equal(oversized, Assert.Single(decoded.Constraints));
+    }
+
+    [Fact]
+    public void Checkpoint_merge_preserves_a_large_non_recent_fact_across_replay()
+    {
+        var large = new CodexCompactionText.CheckpointFact(new string('x', 64 * 1024), "tool", "verified");
+        var current = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [large], []);
+
+        Assert.True(CodexCompactionText.TryMergeAndEncode(current, [], ["next request"], out var encoded, out var error));
+        Assert.Empty(error);
+        Assert.True(CodexCompactionText.TryExtractCheckpointFromReplayText(
+            CodexCompactionText.ToReplayText(encoded), out var replayed));
+        Assert.Equal(large, Assert.Single(replayed.Evidence));
+        Assert.Equal("next request", Assert.Single(replayed.RecentContext).Text);
     }
 
     [Fact]
@@ -418,7 +462,7 @@ public sealed class CodexCompactionTests
     }
 
     [Fact]
-    public void Legacy_summary_over_fact_budget_is_rejected_without_truncating_text()
+    public void Legacy_summary_above_the_old_fact_budget_is_preserved()
     {
         var oversizedSummary = new string('x', 4097);
         var response = new JsonObject
@@ -434,9 +478,12 @@ public sealed class CodexCompactionTests
             })
         }.ToJsonString();
 
-        Assert.False(CodexCompactionRelay.TryBuild(response, false, false, "m", out _, out var error,
+        Assert.True(CodexCompactionRelay.TryBuild(response, false, false, "m", out var payload, out var error,
             ["exact recent request"]));
-        Assert.Contains("avoid dropping retained context", error, StringComparison.Ordinal);
+        Assert.Empty(error);
+        var item = Assert.Single(CompactionItems(payload!.ResponsePayload, false))!;
+        Assert.True(CodexCompactionText.TryDecodeMergedCheckpoint(item["encrypted_content"]!.GetValue<string>(), out var checkpoint));
+        Assert.Contains(checkpoint.RecentContext, fact => fact is { Status: "legacy_summary", Text: var text } && text == oversizedSummary);
     }
 
     [Fact]

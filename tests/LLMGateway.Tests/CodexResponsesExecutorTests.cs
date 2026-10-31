@@ -1,9 +1,12 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.Diagnostics;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Server;
+using LLMGateway.Server.Diagnostics;
 using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Tests;
@@ -319,7 +322,12 @@ public sealed class CodexResponsesExecutorTests
     public async Task Quota_protection_blocks_request_when_remaining_percent_below_3_percent()
     {
         var tokens = new FakeTokens();
-        var client = new CodexResponsesClient(new HttpClient(new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+        var sends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            sends++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        })),
             CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
         var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
             DateTimeOffset.UtcNow,
@@ -329,19 +337,57 @@ public sealed class CodexResponsesExecutorTests
             null,
             null));
         var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+        var capture = new CodexExecutionCapture();
+        var (context, store, session, output) = DiagnosticResponseTests.Fixture("/v1/responses", 409, "application/json");
+        var previousDiagnostic = DiagnosticExecution.Current;
+        DiagnosticExecution.Current = session;
+        try
+        {
+            using var response = await executor.ExecuteAsync(
+                new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+                "a",
+                "{\"model\":\"m\"}",
+                streaming: false,
+                useFastMode: false,
+                allowTransportRetry: true,
+                executionCapture: capture,
+                sessionId: null);
 
-        using var response = await executor.ExecuteAsync(
-            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
-            "a",
-            "{\"model\":\"m\"}",
-            false);
+            Assert.Equal(HttpStatusCode.Conflict, (HttpStatusCode)response.StatusCode);
+            Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal("codex_quota_protection_blocked", capture.FailureReason);
+            var body = await response.Content.ReadAsStringAsync();
+            using (var document = JsonDocument.Parse(body))
+            {
+                var error = document.RootElement.GetProperty("error");
+                Assert.Equal("codex_quota_protection_blocked", error.GetProperty("code").GetString());
+                Assert.Equal("quota_protection_error", error.GetProperty("type").GetString());
+                Assert.Contains("OpenAI account 5-hour quota remaining is 2.5% (below the configured 3% safety threshold)", error.GetProperty("message").GetString());
+                Assert.Contains("automatically blocked to prevent account exhaustion", error.GetProperty("message").GetString());
+            }
+            Assert.Equal(0, tokens.AcquireCount);
+            Assert.Equal(0, sends);
 
-        Assert.Equal(HttpStatusCode.Conflict, (HttpStatusCode)response.StatusCode);
-        Assert.Equal("text/plain", response.Content.Headers.ContentType?.MediaType);
-        var body = await response.Content.ReadAsStringAsync();
-        Assert.Contains("OpenAI account 5-hour quota remaining is 2.5% (below the configured 3% safety threshold)", body);
-        Assert.Contains("automatically blocked to prevent account exhaustion", body);
-        Assert.Equal(0, tokens.AcquireCount);
+            context.Response.StatusCode = response.StatusCode;
+            context.Response.ContentType = response.Content.Headers.ContentType?.ToString();
+            await using var diagnosticStream = new DiagnosticResponseStream(output, context, session);
+            await diagnosticStream.WriteAsync(Encoding.UTF8.GetBytes(body));
+            await diagnosticStream.CompleteAsync();
+
+            using var normalized = JsonDocument.Parse(output.ToArray());
+            Assert.Equal("codex_quota_protection_blocked", normalized.RootElement.GetProperty("error").GetProperty("code").GetString());
+            Assert.Contains(session.TraceId, normalized.RootElement.GetProperty("error").GetProperty("message").GetString());
+            var record = Assert.Single(store.Records);
+            Assert.Equal("quota_protection", record.FailureStage);
+            Assert.Equal("codex_quota_protection_blocked", record.ErrorCode);
+            Assert.Equal("5-hour", record.Configuration["quota_protection.window"]);
+            Assert.Equal("2.5", record.Configuration["quota_protection.remaining_percent"]);
+            Assert.Equal("3", record.Configuration["quota_protection.threshold_percent"]);
+        }
+        finally
+        {
+            DiagnosticExecution.Current = previousDiagnostic;
+        }
     }
 
     [Fact]

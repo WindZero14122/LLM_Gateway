@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Server.Diagnostics;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
 using Microsoft.Extensions.Logging;
@@ -152,9 +154,24 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             {
                 var windowName = decision.WindowName ?? "quota";
                 var errorMessage = $"OpenAI account {windowName} quota remaining is {decision.RemainingPercent:0.#}% (below the configured {CodexQuotaProtectionSettings.FormatThreshold(decision.ThresholdPercent ?? 0m)}% safety threshold). Upstream requests are automatically blocked to prevent account exhaustion from disabling the send button.";
+                const string errorCode = "codex_quota_protection_blocked";
+                executionCapture?.FailureReason = errorCode;
+                var diagnostic = DiagnosticSession.Current;
+                diagnostic?.Set("quota_protection.window", windowName);
+                diagnostic?.Set("quota_protection.remaining_percent", decision.RemainingPercent);
+                diagnostic?.Set("quota_protection.threshold_percent", decision.ThresholdPercent);
+                diagnostic?.Fail((int)HttpStatusCode.Conflict, errorCode, "quota_protection");
                 var message = new HttpResponseMessage(HttpStatusCode.Conflict)
                 {
-                    Content = new StringContent(errorMessage, System.Text.Encoding.UTF8, "text/plain")
+                    Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        error = new
+                        {
+                            message = errorMessage,
+                            type = "quota_protection_error",
+                            code = errorCode
+                        }
+                    }), System.Text.Encoding.UTF8, "application/json")
                 };
                 return new UpstreamResponse(message);
             }

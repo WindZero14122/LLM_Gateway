@@ -1001,7 +1001,8 @@ public sealed class ResponsesConversationReplayStore
         if (!IsCompactionResetResponse(response)) return false;
         var encryptedContent = ReadString(response.GetProperty("output")[0], "encrypted_content");
         return CodexCompactionText.Decode(encryptedContent) is not null ||
-               CodexCompactionText.TryDecodeCheckpoint(encryptedContent, out _);
+               CodexCompactionText.TryDecodeCheckpoint(encryptedContent, out _) ||
+               CodexCompactionText.TryDecodeMergedCheckpoint(encryptedContent, out _);
     }
 
     private static HashSet<string> ReadToolCallOutputIds(JsonArray input)

@@ -293,7 +293,8 @@ public static class CommandCodeRequestPolicy
         return reason is "ResponseEnded" or "ConnectionError" or
             "Socket_ConnectionReset" or "Socket_ConnectionAborted" or "Socket_TimedOut" or
             "Socket_NetworkReset" or "Socket_TryAgain" ||
-            reason == "SecureConnectionError" && attemptIndex == 1 && HasTransientTlsSocketEvidence(exception) ||
+            reason == "SecureConnectionError" && attemptIndex == 1 &&
+                IsRecoverableTlsHandshakeFailure(exception) ||
             reason == "Unknown" && attemptIndex == 1;
     }
 
@@ -330,6 +331,21 @@ public static class CommandCodeRequestPolicy
         }
 
         return false;
+    }
+
+    private static bool IsRecoverableTlsHandshakeFailure(Exception exception)
+    {
+        if (HasTransientTlsSocketEvidence(exception)) return true;
+
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is AuthenticationException or IOException) return false;
+        }
+
+        // A typed handshake failure without deeper evidence gets one pre-header
+        // recovery attempt. Explicit authentication and I/O failures without
+        // transient socket evidence stay non-retryable.
+        return true;
     }
 
     private static HttpRequestError? ReadHttpError(Exception exception) => exception switch

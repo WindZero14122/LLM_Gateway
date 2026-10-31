@@ -40,6 +40,49 @@ public sealed class ReplayLongTaskTests
     }
 
     [Fact]
+    public void Long_lgw3_checkpoint_is_stored_and_replayed_after_compaction()
+    {
+        var store = CreateStore(maxChainLength: 8);
+        var exact = new string('x', 4097);
+        var empty = new CodexCompactionText.PortableCheckpoint(2, [], [], [], [], [], []);
+        Assert.True(CodexCompactionText.TryMergeAndEncode(empty, [], [exact], out var envelope, out var error));
+        Assert.Empty(error);
+        var response = JsonSerializer.Serialize(new
+        {
+            id = "resp_compact_long_checkpoint",
+            @object = "response",
+            status = "completed",
+            output = new[]
+            {
+                new { type = "compaction", id = "cmp_long", encrypted_content = envelope }
+            }
+        });
+
+        var initialContext = store.PreparePortableRequest(
+            """{"model":"codex-model","input":"older transcript"}""",
+            "codex/model",
+            "auth-partition",
+            includeNativeToolReasoning: false);
+        Assert.True(store.TryStorePortableCompleted(
+            initialContext,
+            response,
+            streaming: false,
+            "codex/model",
+            conversationPartition: "auth-partition",
+            isSyntheticCheckpoint: true));
+
+        var prepared = store.PreparePortableRequest(
+            """{"model":"codex-model","previous_response_id":"resp_compact_long_checkpoint","input":"continue"}""",
+            "codex/model",
+            "auth-partition",
+            includeNativeToolReasoning: false,
+            preserveNativeIfSameRoute: true);
+
+        Assert.Contains(exact, prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("previous_response_id", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Active_history_refreshes_ancestor_ttl_across_model_switches()
     {
         var now = DateTimeOffset.Parse("2026-10-30T00:00:00Z");

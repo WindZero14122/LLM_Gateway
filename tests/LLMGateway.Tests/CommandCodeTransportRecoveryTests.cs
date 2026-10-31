@@ -148,7 +148,7 @@ public sealed class CommandCodeTransportRecoveryTests
     }
 
     [Fact]
-    public async Task Typed_tls_failure_without_socket_evidence_does_not_retry()
+    public async Task Repeated_typed_tls_failure_without_socket_evidence_stops_after_two_sends()
     {
         var sends = 0;
         using var client = new HttpClient(new Handler((_, _) =>
@@ -159,7 +159,43 @@ public sealed class CommandCodeTransportRecoveryTests
 
         await Assert.ThrowsAsync<HttpRequestException>(() =>
             new OpenAiCompatibleUpstreamClient(client).SendAsync(Request(new UpstreamAttemptCollector())));
-        Assert.Equal(1, sends);
+        Assert.Equal(2, sends);
+    }
+
+    [Fact]
+    public void Permanent_tls_evidence_does_not_retry()
+    {
+        var protocolFailure = new HttpRequestException(HttpRequestError.SecureConnectionError,
+            "PRIVATE_ERROR_BODY", new IOException("PRIVATE_TLS_DETAIL"));
+        var certificateFailure = new HttpRequestException(HttpRequestError.SecureConnectionError,
+            "PRIVATE_ERROR_BODY", new AuthenticationException("PRIVATE_CERT"));
+
+        Assert.False(CommandCodeRequestPolicy.ShouldRetryTransport(protocolFailure, 1));
+        Assert.False(CommandCodeRequestPolicy.ShouldRetryTransport(certificateFailure, 1));
+    }
+
+    [Fact]
+    public async Task Typed_tls_failure_without_socket_evidence_recovers_once_before_headers()
+    {
+        var sends = 0;
+        using var client = new HttpClient(new Handler((_, _) =>
+        {
+            if (++sends == 1)
+            {
+                throw new HttpRequestException(HttpRequestError.SecureConnectionError, "PRIVATE_ERROR_BODY");
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }));
+        var collector = new UpstreamAttemptCollector();
+
+        using var response = await new OpenAiCompatibleUpstreamClient(client).SendAsync(Request(collector));
+
+        Assert.Equal((int)HttpStatusCode.OK, (int)response.StatusCode);
+        Assert.Equal(2, sends);
+        Assert.Collection(collector.Attempts,
+            attempt => Assert.Equal("SecureConnectionError", attempt.FailureReason),
+            attempt => Assert.Null(attempt.FailureReason));
     }
 
     [Fact]
@@ -174,6 +210,10 @@ public sealed class CommandCodeTransportRecoveryTests
         var auth = new HttpRequestException("PRIVATE_ERROR_BODY", new AuthenticationException("PRIVATE_CERT"));
         Assert.Equal("SecureConnectionError", CommandCodeRequestPolicy.GetTransportFailureReason(auth));
         Assert.False(CommandCodeRequestPolicy.ShouldRetryTransport(auth, 1));
+        var typedTls = new HttpRequestException(HttpRequestError.SecureConnectionError, "PRIVATE_ERROR_BODY");
+        Assert.Equal("SecureConnectionError", CommandCodeRequestPolicy.GetTransportFailureReason(typedTls));
+        Assert.True(CommandCodeRequestPolicy.ShouldRetryTransport(typedTls, 1));
+        Assert.False(CommandCodeRequestPolicy.ShouldRetryTransport(typedTls, 2));
         var cancelled = new HttpRequestException("PRIVATE_ERROR_BODY", new OperationCanceledException());
         Assert.Equal("cancelled", CommandCodeRequestPolicy.GetTransportFailureReason(cancelled));
         Assert.False(CommandCodeRequestPolicy.ShouldRetryTransport(cancelled, 1));

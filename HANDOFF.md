@@ -1,5 +1,16 @@
 # LLM Gateway 开发交接文档
 
+## 2026-10-31 当前交接：0.67.4 压缩、续聊与额度诊断
+
+- 隔离分支：`codex/compact-recovery-final-0674`，基线 `fd178b1`。主目录仅有既有未跟踪 work-temp/；原有 `checkpoint-tls-recovery-0674` 工作树保留。
+- 修复：删除单事实 4096 字符文本门槛，保留整份128KiB UTF-8 JSON和角色/状态32字符限制；长摘要、普通事实和原文可在总预算内往返。长 lgw3 可被检查点存储识别，合成 ID 仍禁止原生续接。
+- CommandCode 无深入失败证据的响应头前 SecureConnectionError 可补发一次。明确认证/I/O失败无瞬时socket证据时仍拒绝；已有瞬时socket策略、总发送预算和证书校验保留。
+- Codex额度保护仍409，但返回 `codex_quota_protection_blocked` 和 `quota_protection_error`，诊断标识本地阶段及额度窗口/余量/阈值，不再只显示通用upstream_error。
+- 现场证据与解释边界见 `docs/research/compact-recovery-2026-10-31.md`。尤其 GW-3a1b... 无事故额度快照，不能证明精确额度；TLS诊断只保存分类，不能证明具体内层异常。
+- 新回归对0.67.3源码有8项失败；修复后定向67/67，全量Release2243/2243。额度回归首轮有一个测试断言误以为trace_id为JSON字段，已按产品既有message追加追溯码的格式修正并通过全量。
+- 未运行安装器、未修改真实配置或数据库、未调用真实模型上游。安装器与main集成结果在完成后记入本版交付记录。
+- 隔离完整解决方案Release构建0错误，仅既有WMC1506；版本门禁0.67.4 / 0.67.4.0通过。
+
 ## 2026-10-31 当前交接：0.67.3 长任务续压与 TLS 恢复（待交付）
 
 ### 工作区状态
