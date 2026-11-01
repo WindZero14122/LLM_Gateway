@@ -56,13 +56,18 @@ Assert-ArtifactContains -Path $ServerAssemblyPath -RequiredStrings @(
     'TryWriteMarkedThreadTitleAsync',
     'ClassifyThreadTitleRequest',
     'TryMarkStreamWithResult',
+    'CreateFallbackResponse',
+    'AllowThreadTitleQuotaFallback',
+    'gateway.session_title_metadata_source',
+    'local_quota_fallback',
     'ResolveThreadTitleAsync',
     'CodexInternalModelRouteResolver'
 )
 
 Assert-ArtifactContains -Path $CoreAssemblyPath -RequiredStrings @(
     'CodexInternalModels',
-    'IsThreadTitleModel'
+    'IsThreadTitleModel',
+    'CurrentThreadTitle'
 )
 
 Assert-ArtifactContains -Path $AppAssemblyPath -RequiredStrings @(

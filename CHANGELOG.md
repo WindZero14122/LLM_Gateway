@@ -9,6 +9,14 @@
 - 定向 Responses 测试 16/16；Release 全量测试 2256/2256；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.7 / 0.67.7.0。测试使用合成输入和内存 replay store，未调用真实上游或修改用户配置、数据库。
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.7-x64.exe`：66,648,717 字节，SHA-256 `3387E824E2EF151400F4EA884C9EB1000DCCDF841FB64512EC5BDA2E97823218`；ARM64 `artifacts/LLMGateway-Setup-0.67.7-arm64.exe`：61,866,839 字节，SHA-256 `282B8C64FD181622E5A9D0EC53A061FAE82829B0B5027666FDCD735E508DDEBC`。两份 FileVersion 均为 0.67.7.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
 
+## 0.67.8（Codex 自动标题标记与额度回退）
+
+- 隐藏标题模型路由同时识别 `gpt-5.6-luna` 和当前观察到的 `gpt-6-luna`，保留显式映射优先与 Codex OAuth 账号身份校验。
+- 对明确的 Codex 额度保护拦截，仅在已识别标题请求且 `G:` 功能已启用时，返回符合 JSON 或 Responses SSE 格式的本地 `G:新会话` 标题。其他 409、认证、路由和传输错误继续按原样失败。
+- 标题请求不写入 Responses replay 历史。诊断保存元数据来源、设置门控、改写结果和响应来源；成功标题诊断只记录状态，不保存标题或请求正文。
+- 标题、诊断与额度保护定向测试通过；Release 全量测试 2265/2265。完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.8 / 0.67.8.0；x64 与 ARM64 标题功能产物检查均通过。测试使用合成请求和临时数据，未调用真实模型上游、未修改用户配置或数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.8-x64.exe`：66,644,550 字节，SHA-256 `99B835103DBF5268A5A3F4FABE5E33DE4957779EE0A0AF71A44AD51887406B6C`；ARM64 `artifacts/LLMGateway-Setup-0.67.8-arm64.exe`：61,853,672 字节，SHA-256 `DC3A51B3BF38911FA00856C69A975166EEF9E9DBFD8BD35FFBBA9974D4BC6898`。FileVersion 均为 0.67.8.0，均通过自包含运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未运行或安装。清单位于 `artifacts/LLMGateway-Setup-0.67.8-SHA256SUMS.txt`。
+
 ## 0.67.6（Responses 工具调用 reasoning 来源校验）
 
 - 修正跨路由重放的来源归属：缓存仅从已完成上游响应的 `output` 记录函数与自定义工具调用来源，不再把其他请求携带的累计工具历史归属给当前响应路由。

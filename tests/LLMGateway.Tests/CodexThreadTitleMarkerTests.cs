@@ -17,6 +17,43 @@ public sealed class CodexThreadTitleMarkerTests
     }
 
     [Fact]
+    public void Classifies_title_metadata_origin_without_exposing_its_value()
+    {
+        const string body = """{"client_metadata":{"x-codex-turn-metadata":"{\"thread_source\":\"thread_title\"}"}}""";
+        const string metadata = """{"thread_source":"thread_title"}""";
+
+        Assert.Equal(CodexThreadTitleMarker.MarkResult.Marked,
+            CodexThreadTitleMarker.ClassifyThreadTitleRequest(body, null, out var bodySource));
+        Assert.Equal(CodexThreadTitleMarker.MetadataSource.Body, bodySource);
+        Assert.Equal(CodexThreadTitleMarker.MarkResult.Marked,
+            CodexThreadTitleMarker.ClassifyThreadTitleRequest(body, metadata, out var bothSource));
+        Assert.Equal(CodexThreadTitleMarker.MetadataSource.Both, bothSource);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Builds_codex_compatible_local_quota_fallback_that_can_be_marked(bool streaming)
+    {
+        var response = CodexThreadTitleMarker.CreateFallbackResponse(streaming);
+
+        if (streaming)
+        {
+            Assert.Equal(CodexThreadTitleMarker.MarkResult.Marked,
+                CodexThreadTitleMarker.TryMarkStreamWithResult(response, out var marked));
+            Assert.Contains("G:新会话", marked, StringComparison.Ordinal);
+            Assert.Contains("response.completed", marked, StringComparison.Ordinal);
+            Assert.EndsWith("data: [DONE]\n\n", marked, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(CodexThreadTitleMarker.MarkResult.Marked,
+                CodexThreadTitleMarker.TryMarkJsonWithResult(response, out var marked));
+            Assert.Contains("G:新会话", marked, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void Recognizes_a_valid_title_metadata_header_and_rejects_conflicts()
     {
         const string titleMetadata = """{"request_kind":"turn","thread_source":"thread_title"}""";

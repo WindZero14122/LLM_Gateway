@@ -60,7 +60,11 @@ public sealed class DiagnosticMiddleware(RequestDelegate next)
             if (context.Response.StatusCode >= 400) session.Fail(context.Response.StatusCode);
             if (session.SawStream && !session.SawTerminal && !session.Failed)
                 session.Fail(context.RequestAborted.IsCancellationRequested ? 499 : 502, "stream_ended_without_terminal", "downstream_delivery");
-            if (session.Failed) await session.SaveAsync(refresh: true).ConfigureAwait(false);
+            if (session.ShouldPersist)
+            {
+                session.FinalizeThreadTitleObservation();
+                await session.SaveAsync(refresh: true).ConfigureAwait(false);
+            }
             context.Response.Body = original;
             DiagnosticExecution.Current = previous;
         }

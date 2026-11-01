@@ -77,6 +77,27 @@ public sealed class CodexInternalModelRouteResolverTests
             (await resolver.ResolveThreadTitleAsync(disabledCodex, null)).Status);
     }
 
+    [Fact]
+    public async Task Title_route_preserves_the_current_hidden_title_model()
+    {
+        var catalog = CreateCatalog(("codex-provider", true));
+        var resolver = new CodexInternalModelRouteResolver(new FakeCredentials(
+            new OAuthAccount("stored-account", "codex-provider", OAuthProviderKind.Codex,
+                "Codex account", null, "subject-1", true, OAuthAccountState.Ready,
+                DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null,
+                """{"chatgptAccountId":"chatgpt-1"}"""),
+            credentialAvailable: true));
+
+        var result = await resolver.ResolveThreadTitleAsync(
+            catalog,
+            CodexInternalModels.CurrentThreadTitle,
+            new CodexClientToken("chatgpt-1", "subject-1", null, DateTimeOffset.UtcNow.AddMinutes(5)));
+
+        Assert.Equal(CodexInternalRouteStatus.Available, result.Status);
+        Assert.Equal(CodexInternalModels.CurrentThreadTitle, result.Route!.ProviderModel.ModelId);
+        Assert.Equal(CodexInternalModels.CurrentThreadTitle, result.Route.ExposedModel.DirectMapping!.ResolveModelId(result.Route.ProviderModel));
+    }
+
     private static GatewayCatalog CreateCatalog(params (string Id, bool Enabled)[] providers)
     {
         var catalog = new GatewayCatalog();
