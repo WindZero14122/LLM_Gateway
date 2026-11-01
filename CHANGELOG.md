@@ -2,6 +2,16 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.67.10（侧边栏灵感页顶端卡片刷新与重置滚动视口优化）
+
+- 修复侧边栏灵感主视图与归档视图在内容加载或刷新后，顶端显示的卡片被 WinUI 3 原生滚动锚定推进导致视觉首项错位为第二张卡片的问题：
+  - 新增 EnsureListViewScrollToTop 视口智能复位保障机制；在列表数据源同步完成时，若用户位于顶端浏览区（视口垂直偏移量小于 36 像素）或触发了显式重置标志，自动调度至低优先级渲染队列并平滑复位 ScrollViewer.ChangeView 与 ListView.ScrollIntoView 到第 0 项卡片；
+  - 在灵感新建保存（SaveCurrentAsync）、切换工作区（SwitchWorkspaceAsync）、从编辑器返回（ReturnFromEditorAsync）及从归档返回列表（NavigateToPrimaryPageAsync）等显式用户操作时，主动标记 _shouldScrollToTopAfterLoad，确保新增或切入的主视图顶端卡片始终完整展现在列表最顶部。
+- 自动化测试与质量门禁：
+  - 定向单元测试与全量 LLMGateway.Tests 2260/2260 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.67.10 / 0.67.10.0。测试使用模拟数据，未调用真实模型上游或修改用户真实数据库与配置。
+- x64 安装器 rtifacts/LLMGateway-Setup-0.67.10-x64.exe：66,660,865 字节，SHA-256 3B4C51FC8FB642B01716B78E180506804FA384168081718B7EB0776954131135；ARM64 rtifacts/LLMGateway-Setup-0.67.10-arm64.exe：61,870,961 字节，SHA-256 E1AE0F97D2808EB655CBAEA7373276F9B3EC085CEF0151B795D632E7E87C3DF5。两份 FileVersion 均为 0.67.10.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 rtifacts/LLMGateway-Setup-0.67.10-SHA256SUMS.txt。
+
 ## 0.67.9（Codex连接子代理模型选择器与模型上下文分类分档优化）
 
 - 分类优化连接页面中关于 Codex 子代理模型选择器和模型上下文的设定：

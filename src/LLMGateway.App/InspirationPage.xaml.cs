@@ -77,6 +77,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private string? _preferredReviewModel;
     private string _currentWorkspaceId = InspirationWorkspace.Local;
     private ImageCopyToastController? _imageCopyToast;
+    private bool _shouldScrollToTopAfterLoad;
 
     public event Action<bool>? AlwaysOnTopChanged;
     public event Action<SidebarPageLevel>? PageLevelChanged;
@@ -144,6 +145,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             ArchiveView.Visibility = Visibility.Collapsed;
             MainView.Visibility = Visibility.Visible;
             NotifyPageLevelChanged();
+            _shouldScrollToTopAfterLoad = true;
             await LoadItemsAsync();
             return;
         }
@@ -306,6 +308,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         EditView.Visibility = Visibility.Collapsed;
         MergeView.Visibility = Visibility.Collapsed;
         NotifyPageLevelChanged();
+        _shouldScrollToTopAfterLoad = true;
         Refresh();
         return true;
     }
@@ -598,6 +601,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             if (version != Volatile.Read(ref _loadVersion)) return;
             SynchronizeCards(_cards, InspirationCardSortPolicy.Sort(all.Where(static item => item.ArchivedAtUtc is null)));
             SynchronizeCards(_archivedCards, InspirationCardSortPolicy.Sort(all.Where(static item => item.ArchivedAtUtc is not null)));
+            EnsureListViewScrollToTop();
             var activeIds = _cards.Select(static card => card.Item.Id).ToHashSet(StringComparer.Ordinal);
             _mergeSelectedItemIds.RemoveWhere(id => !activeIds.Contains(id));
             UpdateMergeSelectionBindings();
@@ -922,6 +926,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 autoReviewPersistenceWarning = await PersistAutoReviewRequestsAsync();
             }
             ContentBox.Text = string.Empty;
+            _shouldScrollToTopAfterLoad = true;
             await LoadItemsAsync();
             if (FooterAutoReviewSwitch.IsOn)
                 _ = ReviewItemAsync(created.WorkspaceId, savedId, autoTriggered: true);
@@ -1083,6 +1088,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         ResetEditor();
         MainView.Visibility = Visibility.Visible;
         EditView.Visibility = Visibility.Collapsed;
+        _shouldScrollToTopAfterLoad = true;
         await LoadItemsAsync();
     }
 
@@ -2381,6 +2387,42 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         string FileName,
         string? FilePath,
         byte[]? ImageBytes);
+
+    private void EnsureListViewScrollToTop()
+    {
+        var forceScroll = _shouldScrollToTopAfterLoad;
+        _shouldScrollToTopAfterLoad = false;
+        var targetList = _showArchived ? ArchivedItemsListView : ItemsListView;
+        var cardCount = _showArchived ? _archivedCards.Count : _cards.Count;
+        if (cardCount == 0) return;
+        var scrollViewer = FindVisualChildScrollViewer(targetList);
+        var isNearTop = scrollViewer is null || scrollViewer.VerticalOffset < 36.0;
+        if (forceScroll || isNearTop)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                var currentList = _showArchived ? ArchivedItemsListView : ItemsListView;
+                var currentCards = _showArchived ? _archivedCards : _cards;
+                if (currentCards.Count == 0) return;
+                var sv = FindVisualChildScrollViewer(currentList);
+                sv?.ChangeView(null, 0, null, disableAnimation: true);
+                currentList.ScrollIntoView(currentCards[0]);
+            });
+        }
+    }
+
+    private static ScrollViewer? FindVisualChildScrollViewer(DependencyObject? root)
+    {
+        if (root is null) return null;
+        if (root is ScrollViewer sv) return sv;
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (FindVisualChildScrollViewer(child) is { } found) return found;
+        }
+        return null;
+    }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern short GetKeyState(int virtualKey);
