@@ -4,7 +4,7 @@
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.67.8**。跨供应商会话、密文恢复与消息 ID 兼容规则继续保留。
+当前源码版本：**0.67.9**。跨供应商会话、密文恢复与消息 ID 兼容规则继续保留。
 
 ## 用户级技能管理
 
@@ -22,7 +22,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.67.8-x64.exe`（66,661,754 字节，SHA-256 `CCE4FC13398F5088CB49343EA145AE50706268EF9BE904C95E1C1326525B1F9A`）与 `artifacts/LLMGateway-Setup-0.67.8-arm64.exe`（61,853,146 字节，SHA-256 `3A9F90137D961FAB1099991B630EFA62FCCD7D94E42A56A83534475EE2D20CC2`）；哈希清单 `artifacts/LLMGateway-Setup-0.67.8-SHA256SUMS.txt``。FileVersion 均为 0.67.7.0；仅构建，未安装或运行。
+安装器：`artifacts/LLMGateway-Setup-0.67.9-x64.exe`（66,648,183 字节，SHA-256 `EE72EC6CDCE2D4D2E919B1BA21E6601AB128CB7E8E7EE97D3B5EA4448B83A003`）与 `artifacts/LLMGateway-Setup-0.67.9-arm64.exe`（61,835,726 字节，SHA-256 `BEA8AC538C71A46D17466744779E30BBF3B02B9D3BC33456FD45D08CE2CD7074`）；哈希清单 `artifacts/LLMGateway-Setup-0.67.9-SHA256SUMS.txt`。FileVersion 均为 0.67.9.0；仅构建，未安装或运行。
 
 ## 核心原则
 

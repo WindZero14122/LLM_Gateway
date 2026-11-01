@@ -33,14 +33,16 @@ public sealed class CodexSubagentConfigurationCoordinator(
                         ReasoningFollowsMain = inspection.ReasoningFollowsMain,
                         TargetPublicModelId = inspection.ManagedModelSlug,
                         ReasoningEffort = inspection.ManagedReasoningEffort,
-                        NativeModelSlug = inspection.PriorModel
+                        NativeModelSlug = inspection.PriorModel,
+                        NativeReasoningEffort = inspection.PriorReasoningEffort
                     };
                 }
                 else
                 {
                     Options = Options with
                     {
-                        NativeModelSlug = inspection.ExistingModel
+                        NativeModelSlug = inspection.ExistingModel,
+                        NativeReasoningEffort = inspection.ExistingReasoningEffort
                     };
                 }
             }
@@ -57,16 +59,20 @@ public sealed class CodexSubagentConfigurationCoordinator(
                 // unselectable. Keep that preference visible and require an
                 // explicit save instead of discarding it during load.
                 ValidateStoredShape(stored);
-                if (stored.NativeModelSlug is null)
+                if (stored.NativeModelSlug is null || stored.NativeReasoningEffort is null)
                 {
                     var inspection = integration.GetSubagentStatus().Inspection;
                     var nativeSlug = inspection.Status == CodexSubagentConfigStatus.Applied
                         ? inspection.PriorModel
                         : inspection.ExistingModel;
-                    if (!string.IsNullOrWhiteSpace(nativeSlug))
+                    var nativeEffort = inspection.Status == CodexSubagentConfigStatus.Applied
+                        ? inspection.PriorReasoningEffort
+                        : inspection.ExistingReasoningEffort;
+                    stored = stored with
                     {
-                        stored = stored with { NativeModelSlug = nativeSlug };
-                    }
+                        NativeModelSlug = stored.NativeModelSlug ?? (string.IsNullOrWhiteSpace(nativeSlug) ? null : nativeSlug),
+                        NativeReasoningEffort = stored.NativeReasoningEffort ?? (string.IsNullOrWhiteSpace(nativeEffort) ? null : nativeEffort)
+                    };
                 }
                 Options = stored;
             }
@@ -183,7 +189,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
                     selection.ReasoningEffort,
                     options.EffectiveModelFollowsMain,
                     options.EffectiveReasoningFollowsMain,
-                    NativeModelSlug: options.NativeModelSlug));
+                    NativeModelSlug: options.NativeModelSlug,
+                    NativeReasoningEffort: options.NativeReasoningEffort));
             }
             else
             {
@@ -193,7 +200,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
                     selection.ReasoningEffort,
                     options.EffectiveModelFollowsMain,
                     options.EffectiveReasoningFollowsMain,
-                    NativeModelSlug: options.NativeModelSlug),
+                    NativeModelSlug: options.NativeModelSlug,
+                    NativeReasoningEffort: options.NativeReasoningEffort),
                     requireGatewayCatalog: false,
                     requireFirstPartyCatalog: true);
             }
@@ -209,7 +217,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
                 options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,
                 options.EffectiveModelFollowsMain,
                 options.EffectiveReasoningFollowsMain,
-                NativeModelSlug: options.NativeModelSlug));
+                NativeModelSlug: options.NativeModelSlug,
+                NativeReasoningEffort: options.NativeReasoningEffort));
             await PersistAsync(options with
             {
                 Revision = Options.Revision + 1,
@@ -296,14 +305,15 @@ public sealed class CodexSubagentConfigurationCoordinator(
     private static CodexSubagentSelection ToSelection(CodexSubagentOptions options)
     {
         if (options.EffectiveModelFollowsMain && options.EffectiveReasoningFollowsMain)
-            return CodexSubagentSelection.FollowMain with { NativeModelSlug = options.NativeModelSlug };
+            return CodexSubagentSelection.FollowMain with { NativeModelSlug = options.NativeModelSlug, NativeReasoningEffort = options.NativeReasoningEffort };
         if (options.EffectiveModelFollowsMain)
             return new CodexSubagentSelection(CodexSubagentSelectionKind.Model,
                 ReasoningEffort: options.ReasoningEffort,
                 FollowMainModel: true,
                 FollowMainReasoning: false,
                 ModelSource: options.ModelSource,
-                NativeModelSlug: options.NativeModelSlug);
+                NativeModelSlug: options.NativeModelSlug,
+                NativeReasoningEffort: options.NativeReasoningEffort);
         if (options.ModelSource == CodexSubagentModelSource.Native)
             return new CodexSubagentSelection(CodexSubagentSelectionKind.NativeModel,
                 options.TargetPublicModelId,
@@ -318,7 +328,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
             FollowMainModel: false,
             FollowMainReasoning: options.EffectiveReasoningFollowsMain,
             ModelSource: options.ModelSource,
-            NativeModelSlug: options.NativeModelSlug);
+                NativeModelSlug: options.NativeModelSlug,
+                NativeReasoningEffort: options.NativeReasoningEffort);
     }
 
     private static void ValidateCatalogEffort(CodexSubagentSelection selection, string catalogJson)

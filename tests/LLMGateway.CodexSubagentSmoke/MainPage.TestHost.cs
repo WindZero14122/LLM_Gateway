@@ -24,6 +24,7 @@ public sealed partial class MainPage
     private ToggleSwitch CodexUnifiedContextSwitch => CodexConnectionView.CodexUnifiedContextSwitch;
     private ComboBox CodexUnifiedContextComboBox => CodexConnectionView.CodexUnifiedContextComboBox;
     private ComboBox CodexNativeSubagentModelComboBox => CodexConnectionView.CodexNativeSubagentModelComboBox;
+    private ComboBox CodexNativeSubagentReasoningEffortComboBox => CodexConnectionView.CodexNativeSubagentReasoningEffortComboBox;
     private ComboBox CodexSubagentModeComboBox => CodexConnectionView.CodexSubagentModeComboBox;
     private ComboBox CodexSubagentModelComboBox => CodexConnectionView.CodexSubagentModelComboBox;
     private ComboBox CodexSubagentReasoningEffortComboBox => CodexConnectionView.CodexSubagentReasoningEffortComboBox;
@@ -44,6 +45,8 @@ public sealed partial class MainPage
         _dataDirectories = dataDirectories;
         _codexIntegrationManager = new CodexIntegrationManager(() => profileDirectory);
         CodexNativeSubagentModelComboBox.SelectionChanged += CodexNativeSubagentModelComboBox_SelectionChanged;
+        CodexNativeSubagentReasoningEffortComboBox.SelectionChanged += CodexNativeSubagentReasoningEffortComboBox_SelectionChanged;
+        CodexNativeContextComboBox.SelectionChanged += CodexNativeContextComboBox_SelectionChanged;
         CodexSubagentModeComboBox.SelectionChanged += CodexSubagentModeComboBox_SelectionChanged;
         CodexSubagentModelComboBox.SelectionChanged += CodexSubagentModelComboBox_SelectionChanged;
         CodexSubagentReasoningEffortComboBox.SelectionChanged += CodexSubagentReasoningEffortComboBox_SelectionChanged;
@@ -71,7 +74,7 @@ public sealed partial class MainPage
         await RefreshCodexSubagentStatusAsync();
     }
 
-    private NumberBox CodexNativeContextWindowBox => CodexConnectionView.CodexNativeContextWindowBox;
+    private ComboBox CodexNativeContextComboBox => CodexConnectionView.CodexNativeContextComboBox;
     private TextBlock CodexNativeContextStatusText => CodexConnectionView.CodexNativeContextStatusText;
     private Button CodexNativeContextApplyButton => CodexConnectionView.CodexNativeContextApplyButton;
     private Button CodexNativeContextRemoveButton => CodexConnectionView.CodexNativeContextRemoveButton;

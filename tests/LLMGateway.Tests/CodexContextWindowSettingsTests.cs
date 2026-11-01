@@ -16,10 +16,10 @@ public sealed class CodexContextWindowSettingsTests
     [Fact]
     public void Options_reuse_editor_tiers_from_128k_through_1024k()
     {
-        Assert.Equal(new[] { 128_000, 200_000, 256_000, 273_000, 372_000, 400_000, 512_000, 1_024_000 },
+        Assert.Equal(new[] { 256_000, 272_000, 300_000, 400_000, 512_000, 1_024_000 },
             CodexContextWindowSettings.Options.Select(static option => option.TokenCount));
         Assert.All(CodexContextWindowSettings.Options,
-            option => Assert.Same(ModelContextWindowTiers.Options.Single(tier => tier.TokenCount == option.TokenCount), option));
+            option => Assert.Same(ModelContextWindowTiers.CodexStandardTiers.Single(tier => tier.TokenCount == option.TokenCount), option));
     }
 
     [Theory]
@@ -41,9 +41,9 @@ public sealed class CodexContextWindowSettingsTests
     }
 
     [Theory]
-    [InlineData("128000", 128_000)]
-    [InlineData("273000", 273_000)]
-    [InlineData("372000", 372_000)]
+    [InlineData("256000", 256_000)]
+    [InlineData("272000", 272_000)]
+    [InlineData("300000", 300_000)]
     [InlineData("1024000", 1_024_000)]
     [InlineData(null, 400_000)]
     [InlineData("", 400_000)]
@@ -70,7 +70,7 @@ public sealed class CodexContextWindowSettingsTests
     [InlineData(false, 400_000, 1_024_000, 1_024_000)]
     [InlineData(true, 400_000, 1_024_000, 400_000)]
     [InlineData(true, 400_000, 32_000, 32_000)]
-    [InlineData(true, 273_000, 512_000, 273_000)]
+    [InlineData(true, 272_000, 512_000, 272_000)]
     [InlineData(true, 1_024_000, 512_000, 512_000)]
     public void Resolve_caps_large_windows_and_preserves_smaller_model_limits(bool enabled, int selected, int actual, int expected)
         => Assert.Equal(expected, new CodexContextWindowSettings(enabled, selected).Resolve(actual));

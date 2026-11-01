@@ -270,9 +270,15 @@ public partial class App : Application
 
     private static void SelectEffort(CodexConnectionPanel panel, string value)
     {
+        var nativeItem = panel.CodexNativeSubagentReasoningEffortComboBox.Items.Cast<ComboBoxItem>()
+            .FirstOrDefault(candidate => string.Equals(candidate.Tag?.ToString(), value, StringComparison.Ordinal));
+        if (nativeItem is not null)
+            panel.CodexNativeSubagentReasoningEffortComboBox.SelectedItem = nativeItem;
+
         var item = panel.CodexSubagentReasoningEffortComboBox.Items.Cast<ComboBoxItem>()
-            .Single(candidate => string.Equals(candidate.Tag?.ToString(), value, StringComparison.Ordinal));
-        panel.CodexSubagentReasoningEffortComboBox.SelectedItem = item;
+            .FirstOrDefault(candidate => string.Equals(candidate.Tag?.ToString(), value, StringComparison.Ordinal));
+        if (item is not null)
+            panel.CodexSubagentReasoningEffortComboBox.SelectedItem = item;
     }
 
     private static void SelectMode(CodexConnectionPanel panel, string mode)

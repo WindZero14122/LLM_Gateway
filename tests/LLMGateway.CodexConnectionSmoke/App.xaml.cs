@@ -63,10 +63,10 @@ public partial class App : Application
             Check(!panel.CodexUnifiedContextSwitch.IsOn, "统一上下文默认关闭");
             Check(!panel.CodexUnifiedContextComboBox.IsEnabled, "默认声明上限选择器禁用");
             Check(SelectedTokens(panel) == 400_000, "默认声明上限400k");
-            var expected = ModelContextWindowTiers.Options.Where(tier => tier.TokenCount is >= 128_000 and <= 1_024_000).ToArray();
+            var expected = CodexContextWindowSettings.Options.ToArray();
             var actual = panel.CodexUnifiedContextComboBox.Items.Cast<ComboBoxItem>().ToArray();
-            Check(actual.Select(item => (int)item.Tag).SequenceEqual(expected.Select(tier => tier.TokenCount)), "选项严格复用128k至1024k档位及顺序");
-            Check(actual.Select(item => item.Content.ToString()).SequenceEqual(expected.Select(tier => tier.Label)), "选项标签复用ModelContextWindowTiers");
+            Check(actual.Select(item => (int)item.Tag).SequenceEqual(expected.Select(tier => tier.TokenCount)), "选项严格复用256k至1024k标准档位及顺序");
+            Check(actual.Select(item => item.Content.ToString()).SequenceEqual(expected.Select(tier => tier.Label)), "选项标签复用CodexContextWindowSettings");
 
             Toggle(panel.CodexUnifiedContextSwitch);
             Check(panel.CodexUnifiedContextSwitch.IsOn && panel.CodexUnifiedContextComboBox.IsEnabled, "AutomationToggle开启后启用下拉");
@@ -111,8 +111,9 @@ public partial class App : Application
             {
                 panel.CodexIntegrationApplyButton, panel.CodexIntegrationRestoreButton,
                 panel.CodexPortableContextSwitch, panel.CodexSessionTitlePrefixSwitch,
+                panel.CodexNativeContextComboBox, panel.CodexNativeSubagentModelComboBox, panel.CodexNativeSubagentReasoningEffortComboBox,
                 panel.CodexUnifiedContextSwitch, panel.CodexUnifiedContextComboBox,
-                panel.CodexSubagentModelComboBox,
+                panel.CodexSubagentModeComboBox, panel.CodexSubagentModelComboBox,
                 panel.CodexSubagentReasoningEffortComboBox,
                 panel.CodexQuotaProtectionSwitch,
                 panel.CodexQuotaProtectionFiveHourThresholdBox, panel.CodexQuotaProtectionWeeklyThresholdBox

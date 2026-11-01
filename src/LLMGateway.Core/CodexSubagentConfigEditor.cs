@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -21,7 +21,8 @@ public sealed record CodexSubagentTarget(
     string? ReasoningEffort = null,
     bool? ModelFollowsMain = null,
     bool? ReasoningFollowsMain = null,
-    string? NativeModelSlug = null)
+    string? NativeModelSlug = null,
+    string? NativeReasoningEffort = null)
 {
     public bool FollowMainModel => ModelFollowsMain ?? (FollowMainAgent || string.IsNullOrWhiteSpace(ModelSlug));
         // Omitting effort means Codex uses the model default. Only a model that
@@ -104,7 +105,9 @@ public static class CodexSubagentConfigEditor
                 target.NativeModelSlug is not null
                     ? (string.IsNullOrWhiteSpace(target.NativeModelSlug) ? null : $"default_subagent_model = \"{target.NativeModelSlug}\"")
                     : null,
-                null,
+                target.NativeReasoningEffort is not null
+                    ? (string.IsNullOrWhiteSpace(target.NativeReasoningEffort) || target.NativeReasoningEffort is "auto" or "follow-main" ? null : $"default_subagent_reasoning_effort = \"{target.NativeReasoningEffort}\"")
+                    : null,
                 CreatedAgentsTable: true);
             var initialPreviousBase64 = EncodePrevious(initialPrevious);
             var initialBlock = RenderManagedBlock(initialPreviousBase64, target);
@@ -127,14 +130,17 @@ public static class CodexSubagentConfigEditor
         {
             resolvedPreviousBase64 = ValidateSubagentBlock(lines, existingBlock.Start, existingBlock.End);
             EnsureNoSubagentSettingsOutsideBlock(lines, tableIndex + 1, tableEnd, existingBlock.Start, existingBlock.End);
-            if (target.NativeModelSlug is not null)
+            if (target.NativeModelSlug is not null || target.NativeReasoningEffort is not null)
             {
                 var prev = DecodePrevious(resolvedPreviousBase64);
                 resolvedPreviousBase64 = EncodePrevious(prev with
                 {
-                    DefaultSubagentModelLine = string.IsNullOrWhiteSpace(target.NativeModelSlug)
-                        ? null
-                        : $"default_subagent_model = \"{target.NativeModelSlug}\""
+                    DefaultSubagentModelLine = target.NativeModelSlug is not null
+                        ? (string.IsNullOrWhiteSpace(target.NativeModelSlug) ? null : $"default_subagent_model = \"{target.NativeModelSlug}\"")
+                        : prev.DefaultSubagentModelLine,
+                    DefaultSubagentReasoningEffortLine = target.NativeReasoningEffort is not null
+                        ? (string.IsNullOrWhiteSpace(target.NativeReasoningEffort) || target.NativeReasoningEffort is "auto" or "follow-main" ? null : $"default_subagent_reasoning_effort = \"{target.NativeReasoningEffort}\"")
+                        : prev.DefaultSubagentReasoningEffortLine
                 });
             }
             lines.RemoveRange(existingBlock.Start, existingBlock.Length);
@@ -160,7 +166,9 @@ public static class CodexSubagentConfigEditor
                 target.NativeModelSlug is not null
                     ? (string.IsNullOrWhiteSpace(target.NativeModelSlug) ? null : $"default_subagent_model = \"{target.NativeModelSlug}\"")
                     : modelSetting?.Line,
-                effortSetting?.Line,
+                target.NativeReasoningEffort is not null
+                    ? (string.IsNullOrWhiteSpace(target.NativeReasoningEffort) || target.NativeReasoningEffort is "auto" or "follow-main" ? null : $"default_subagent_reasoning_effort = \"{target.NativeReasoningEffort}\"")
+                    : effortSetting?.Line,
                 CreatedAgentsTable: false);
             resolvedPreviousBase64 = EncodePrevious(previous);
 

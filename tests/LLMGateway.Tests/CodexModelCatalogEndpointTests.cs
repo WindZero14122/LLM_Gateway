@@ -403,17 +403,17 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(new CodexContextWindowSettings(), original);
 
         await repository.SetAppSettingAsync(CodexContextWindowSettings.EnabledSettingKey, "true");
-        await repository.SetAppSettingAsync(CodexContextWindowSettings.TokenCountSettingKey, "273000");
+        await repository.SetAppSettingAsync(CodexContextWindowSettings.TokenCountSettingKey, "272000");
         Assert.Same(original, runtime.CodexContextWindowSettings);
         await runtime.ReloadAsync();
         var enabled = runtime.CodexContextWindowSettings;
-        Assert.Equal(new CodexContextWindowSettings(true, 273_000), enabled);
+        Assert.Equal(new CodexContextWindowSettings(true, 272_000), enabled);
         Assert.Equal(new CodexContextWindowSettings(), original);
 
         await repository.SetAppSettingAsync(CodexContextWindowSettings.EnabledSettingKey, "false");
         await runtime.ReloadAsync();
-        Assert.Equal(new CodexContextWindowSettings(false, 273_000), runtime.CodexContextWindowSettings);
-        Assert.Equal(new CodexContextWindowSettings(true, 273_000), enabled);
+        Assert.Equal(new CodexContextWindowSettings(false, 272_000), runtime.CodexContextWindowSettings);
+        Assert.Equal(new CodexContextWindowSettings(true, 272_000), enabled);
 
         await repository.SetAppSettingAsync(CodexContextWindowSettings.EnabledSettingKey, "True");
         await repository.SetAppSettingAsync(CodexContextWindowSettings.TokenCountSettingKey, "99999999999999");
@@ -423,8 +423,8 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
 
     [Theory]
     [InlineData(false, 400_000)]
-    [InlineData(true, 128_000)]
-    [InlineData(true, 273_000)]
+    [InlineData(true, 256_000)]
+    [InlineData(true, 272_000)]
     [InlineData(true, 400_000)]
     [InlineData(true, 1_024_000)]
     public async Task Unified_context_declarations_cover_direct_race_and_oauth_without_mutating_model_metadata(bool enabled, int selected)

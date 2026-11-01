@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 
 namespace LLMGateway.Core;
 
@@ -14,8 +14,7 @@ public sealed record CodexContextWindowSettings(bool Enabled = false, int TokenC
         EnabledSettingKey, TokenCountSettingKey
     ];
 
-    public static IReadOnlyList<ModelContextWindowTier> Options { get; } = Array.AsReadOnly(
-        ModelContextWindowTiers.Options.Where(static option => option.TokenCount is >= 128_000 and <= 1_024_000).ToArray());
+    public static IReadOnlyList<ModelContextWindowTier> Options => ModelContextWindowTiers.CodexStandardTiers;
 
     public static CodexContextWindowSettings FromSettings(IReadOnlyDictionary<string, string?> values)
     {

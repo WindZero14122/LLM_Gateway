@@ -1,5 +1,43 @@
 # LLM Gateway 开发交接文档
 
+## 2026-11-01 当前交接：0.67.9 Codex连接子代理模型选择器与模型上下文分类分档优化
+
+- 分类优化连接页面中关于 Codex 子代理模型选择器和模型上下文的设定：
+  1. 未连接 Codex 时（原生离线模式）：
+     - 子代理模型选择器仅允许选择第一方模型（或跟随主代理），配置直接写入 Codex 原生 config.toml 的 [agents].default_subagent_model，确保脱离网关时 Codex 子代理依然能独立正常运行；
+     - 独立提供原生子代理思考强度下拉选择控件（default_subagent_reasoning_effort）；
+     - 模型上下文编辑弃用数值输入框，改用标准化下拉选择菜单，按 256k, 272k, 300k, 400k, 512k, 1024k 六档分档，未连接时直接写入 model_context_window，其作用范围由 Codex 原生机制同时覆盖主代理和子代理模型。
+  2. 网关连接 Codex 时（网关接管模式）：
+     - 子代理模型选择器允许使用网关向下游暴露的所有模型（包括网关暴露直连、竞争池、第一方以及跟随主代理）；
+     - 统一上下文长度编辑同样使用 256k, 272k, 300k, 400k, 512k, 1024k 下拉菜单分档；当开启统一上下文长度时，网关在模型目录中向 Codex 声明的所有主代理与子代理模型均统一应用该档位；当未开启统一上下文长度时，主代理和子代理模型按照网关内各模型配置标记的上下文长度分别向 Codex 声明。
+- 架构与持久化：
+  - 更新 ModelContextWindowTiers 与 CodexContextWindowSettings，收敛标准分档为 256k, 272k, 300k, 400k, 512k, 1024k，默认档位更新为 400k，同时对历史/自定义非标准上下文保留弹性显示兼容；
+  - 在 CodexSubagentOptions、CodexSubagentTarget 及 restore 元数据中持久化 NativeReasoningEffort 与 NativeModelSlug，实现离线配置直接写入与接管状态下的完整状态保留与恢复。
+- 自动化测试与质量门禁：
+  - 定向单元测试与全量 LLMGateway.Tests 2260/2260 全量测试通过；
+  - CodexConnectionSmoke 61/61、CodexSubagentSmoke 38/38 自动化 WinUI UI 烟雾测试全部通过，8 张响应式与多主题真机视觉截图无裁剪、无重叠；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.67.9 / 0.67.9.0。
+- x64 安装器 rtifacts/LLMGateway-Setup-0.67.9-x64.exe：66,648,183 字节，SHA-256 EE72EC6CDCE2D4D2E919B1BA21E6601AB128CB7E8E7EE97D3B5EA4448B83A003；ARM64 rtifacts/LLMGateway-Setup-0.67.9-arm64.exe：61,835,726 字节，SHA-256 BEA8AC538C71A46D17466744779E30BBF3B02B9D3BC33456FD45D08CE2CD7074。两份 FileVersion 均为 0.67.9.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 rtifacts/LLMGateway-Setup-0.67.9-SHA256SUMS.txt。
+
+## 0.67.9（Codex连接子代理模型选择器与模型上下文分类分档优化）
+
+- 分类优化连接页面中关于 Codex 子代理模型选择器和模型上下文的设定：
+  1. 未连接 Codex 时（原生离线模式）：
+     - 子代理模型选择器仅允许选择第一方模型（或跟随主代理），配置直接写入 Codex 原生 `config.toml` 的 `[agents].default_subagent_model`，确保脱离网关时 Codex 子代理依然能独立正常运行；
+     - 独立提供原生子代理思考强度下拉选择控件（`default_subagent_reasoning_effort`）；
+     - 模型上下文编辑弃用数值输入框，改用标准化下拉选择菜单，按 256k, 272k, 300k, 400k, 512k, 1024k 六档分档，未连接时直接写入 `model_context_window`，其作用范围由 Codex 原生机制同时覆盖主代理和子代理模型。
+  2. 网关连接 Codex 时（网关接管模式）：
+     - 子代理模型选择器允许使用网关向下游暴露的所有模型（包括网关暴露直连、竞争池、第一方以及跟随主代理）；
+     - 统一上下文长度编辑同样使用 256k, 272k, 300k, 400k, 512k, 1024k 下拉菜单分档；当开启统一上下文长度时，网关在模型目录中向 Codex 声明的所有主代理与子代理模型均统一应用该档位；当未开启统一上下文长度时，主代理和子代理模型按照网关内各模型配置标记的上下文长度分别向 Codex 声明。
+- 架构与持久化：
+  - 更新 `ModelContextWindowTiers` 与 `CodexContextWindowSettings`，收敛标准分档为 `256k, 272k, 300k, 400k, 512k, 1024k`，默认档位更新为 400k，同时对历史/自定义非标准上下文保留弹性显示兼容；
+  - 在 `CodexSubagentOptions`、`CodexSubagentTarget` 及 restore 元数据中持久化 `NativeReasoningEffort` 与 `NativeModelSlug`，实现离线配置直接写入与接管状态下的完整状态保留与恢复。
+- 自动化测试与质量门禁：
+  - 定向单元测试与全量 LLMGateway.Tests 2260/2260 全量测试通过；
+  - CodexConnectionSmoke 61/61、CodexSubagentSmoke 38/38 自动化 WinUI UI 烟雾测试全部通过，8 张响应式与多主题真机视觉截图无裁剪、无重叠；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.9 / 0.67.9.0。测试使用合成输入与模拟数据，未调用真实模型上游或修改用户配置、数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.9-x64.exe`：66,648,183 字节，SHA-256 `EE72EC6CDCE2D4D2E919B1BA21E6601AB128CB7E8E7EE97D3B5EA4448B83A003`；ARM64 `artifacts/LLMGateway-Setup-0.67.9-arm64.exe`：61,835,726 字节，SHA-256 `BEA8AC538C71A46D17466744779E30BBF3B02B9D3BC33456FD45D08CE2CD7074`。两份 FileVersion 均为 0.67.9.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.9-SHA256SUMS.txt`。
+
 ## 2026-11-01 当前交接：0.67.8 子代理模型选择双下拉框与展示名称简化
 
 - 基线 `origin/main@4be45a5`，隔离分支 `codex/subagent-dropdown-names`，工作树 `.worktrees/subagent-dropdown-names`。

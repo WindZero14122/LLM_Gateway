@@ -1,4 +1,4 @@
-namespace LLMGateway.Core;
+﻿namespace LLMGateway.Core;
 
 public static class CodexSubagentSettingKeys
 {
@@ -38,7 +38,8 @@ public sealed record CodexSubagentSelection(
     bool FollowMainModel = false,
     bool FollowMainReasoning = false,
     CodexSubagentModelSource ModelSource = CodexSubagentModelSource.Gateway,
-    string? NativeModelSlug = null)
+    string? NativeModelSlug = null,
+    string? NativeReasoningEffort = null)
 {
     public static CodexSubagentSelection Preserve { get; } = new(CodexSubagentSelectionKind.Preserve);
     public static CodexSubagentSelection Native { get; } = new(CodexSubagentSelectionKind.Native);
@@ -80,7 +81,8 @@ public sealed record CodexSubagentOptions(
     bool? ModelFollowsMain = null,
     bool? ReasoningFollowsMain = null,
     CodexSubagentModelSource ModelSource = CodexSubagentModelSource.Gateway,
-    string? NativeModelSlug = null)
+    string? NativeModelSlug = null,
+    string? NativeReasoningEffort = null)
 {
     public bool EffectiveModelFollowsMain => ModelFollowsMain ?? FollowMainAgent;
     public bool EffectiveReasoningFollowsMain => ReasoningFollowsMain ?? FollowMainAgent;
@@ -98,5 +100,6 @@ public sealed record CodexSubagentOptions(
         ModelFollowsMain: true,
         ReasoningFollowsMain: true,
         ModelSource: CodexSubagentModelSource.Native,
-        NativeModelSlug: null);
+        NativeModelSlug: null,
+        NativeReasoningEffort: null);
 }

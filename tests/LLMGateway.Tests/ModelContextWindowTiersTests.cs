@@ -9,14 +9,16 @@ public sealed class ModelContextWindowTiersTests
     {
         Assert.Equal(256_000, ModelContextWindowTiers.DefaultTokenCount);
         Assert.Equal(
-            new[] { 4_000, 8_000, 16_000, 32_000, 128_000, 200_000, 256_000, 273_000, 372_000, 400_000, 512_000, 1_024_000 },
+            new[] { 4_000, 8_000, 16_000, 32_000, 128_000, 200_000, 256_000, 272_000, 273_000, 300_000, 372_000, 400_000, 512_000, 1_024_000 },
             ModelContextWindowTiers.Options.Select(static option => option.TokenCount));
     }
 
     [Theory]
     [InlineData(4_000)]
     [InlineData(128_000)]
+    [InlineData(272_000)]
     [InlineData(273_000)]
+    [InlineData(300_000)]
     [InlineData(1_024_000)]
     public void Normalize_preserves_supported_context_sizes(int value)
         => Assert.Equal(value, ModelContextWindowTiers.Normalize(value));
