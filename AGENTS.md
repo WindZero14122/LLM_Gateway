@@ -1,5 +1,16 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.11 灵感合并后对应灵感自动进入在审状态（2026-11-01）
+
+- 优化灵感合并流程：当用户勾选多条灵感并在需求合并视图中由模型成功生成合并后的需求提示词后，自动将被合并的目标灵感置为“在审”（IsReviewing = true）状态并静默刷新列表：
+  - 核心接口扩展：在 `IInspirationRepository` 和 `SqliteInspirationRepository` 中新增高效、原子的批量状态更新方法 `SetReviewingBatchAsync(workspaceId, ids, isReviewing)`，通过单次数据库写操作批量流式更新指定未归档记录的 `IsReviewing` 与 `UpdatedAtUtc`，并保证操作幂等性（已有在审状态项与归档项安全跳过）；
+  - 视图协同与状态呈现：在 `InspirationPage.xaml.cs` 的 `GenerateMergePromptAsync` 成功产出合并 Markdown 后，自动执行批量标记并重新加载灵感列表；当用户返回主视图时，被合并灵感将依照 `InspirationCardSortPolicy` 立即自动置顶并渲染在审高亮边框与徽标，右下角状态栏亦补充“对应灵感已进入在审状态”明确反馈；
+  - 容错保护：标记在审过程采用非侵入式包裹，数据库状态同步异常不会阻断合并提示词的展示与复制操作。
+- 自动化测试与质量门禁：
+  - 定向单元测试与全量 LLMGateway.Tests 2261/2261 全量测试通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.11 / 0.67.11.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.11-x64.exe`：66,655,139 字节，SHA-256 `F27D1486518A76A522E8AEF9F418F1C73741E3CC1201457643B90B38FC025528`；ARM64 `artifacts/LLMGateway-Setup-0.67.11-arm64.exe`：61,877,372 字节，SHA-256 `34E36CF5BED1B460D1439A88EC85EF44CD517E46EC06D5678699C39730744D86`。两份 FileVersion 均为 0.67.11.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.11-SHA256SUMS.txt`。
+
 ## 0.67.10 侧边栏灵感页顶端卡片刷新与重置滚动视口优化（2026-11-01）
 
 - 修复侧边栏灵感主视图与归档视图在内容加载或刷新后，顶端显示的卡片被 WinUI 3 原生滚动锚定推进导致视觉首项错位为第二张卡片的问题：

@@ -165,6 +165,12 @@ public interface IInspirationRepository
         bool isReviewing,
         CancellationToken cancellationToken = default);
 
+    Task<int> SetReviewingBatchAsync(
+        string workspaceId,
+        IEnumerable<string> ids,
+        bool isReviewing,
+        CancellationToken cancellationToken = default);
+
     Task<InspirationItem?> SetPriorityForUnmodifiedItemAsync(
         string workspaceId,
         string id,

@@ -178,6 +178,33 @@ public sealed class SqliteInspirationRepository : IInspirationRepository
         return await GetAsync(workspaceId, id, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<int> SetReviewingBatchAsync(
+        string workspaceId,
+        IEnumerable<string> ids,
+        bool isReviewing,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateWorkspace(workspaceId);
+        ArgumentNullException.ThrowIfNull(ids);
+        var targetIds = ids
+            .Where(static id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (targetIds.Length == 0) return 0;
+
+        await using var db = new GatewayDbContext(_options);
+        var updatedAtUtc = DateTime.UtcNow;
+        return await db.InspirationItems
+            .Where(item => item.WorkspaceId == workspaceId &&
+                           item.ArchivedAtUtc == null &&
+                           item.IsReviewing != isReviewing &&
+                           targetIds.Contains(item.Id))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(item => item.IsReviewing, isReviewing)
+                .SetProperty(item => item.UpdatedAtUtc, updatedAtUtc), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task<InspirationItem?> SetPriorityForUnmodifiedItemAsync(
         string workspaceId,
         string id,

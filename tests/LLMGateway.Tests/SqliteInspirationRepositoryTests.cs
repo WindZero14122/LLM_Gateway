@@ -341,6 +341,56 @@ public sealed class SqliteInspirationRepositoryTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => tool.CreateInspirationAsync("Invalid priority", priority: "P9"));
     }
 
+    [Fact]
+    public async Task SetReviewingBatchAsync_updates_active_items_idempotently_and_skips_archived()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _root);
+        var repository = new SqliteInspirationRepository(directories);
+        await repository.InitializeAsync();
+
+        var item1 = await repository.CreateAsync(InspirationWorkspace.Local, "Item 1", "Body 1");
+        var item2 = await repository.CreateAsync(InspirationWorkspace.Local, "Item 2", "Body 2");
+        var item3 = await repository.CreateAsync(InspirationWorkspace.Local, "Item 3", "Body 3");
+        var otherWorkspaceItem = await repository.CreateAsync("other-workspace", "Item Other", "Body Other");
+
+        await repository.UpdateAsync(InspirationWorkspace.Local, item2.Id, item2.Title, item2.Body, item2.Priority, isReviewing: true);
+        await repository.ArchiveAsync(InspirationWorkspace.Local, item3.Id);
+
+        var updatedCount = await repository.SetReviewingBatchAsync(
+            InspirationWorkspace.Local,
+            [item1.Id, item2.Id, item3.Id, otherWorkspaceItem.Id, "non-existent-id"],
+            isReviewing: true);
+
+        Assert.Equal(1, updatedCount);
+
+        var refreshed1 = await repository.GetAsync(InspirationWorkspace.Local, item1.Id);
+        var refreshed2 = await repository.GetAsync(InspirationWorkspace.Local, item2.Id);
+        var refreshed3 = (await repository.ListAsync(InspirationWorkspace.Local, includeArchived: true)).Single(i => i.Id == item3.Id);
+        var refreshedOther = await repository.GetAsync("other-workspace", otherWorkspaceItem.Id);
+
+        Assert.True(refreshed1!.IsReviewing);
+        Assert.True(refreshed2!.IsReviewing);
+        Assert.False(refreshed3.IsReviewing);
+        Assert.False(refreshedOther!.IsReviewing);
+
+        var secondRunCount = await repository.SetReviewingBatchAsync(
+            InspirationWorkspace.Local,
+            [item1.Id, item2.Id],
+            isReviewing: true);
+        Assert.Equal(0, secondRunCount);
+
+        var unsetCount = await repository.SetReviewingBatchAsync(
+            InspirationWorkspace.Local,
+            [item1.Id, item2.Id],
+            isReviewing: false);
+        Assert.Equal(2, unsetCount);
+
+        var refreshedUnset1 = await repository.GetAsync(InspirationWorkspace.Local, item1.Id);
+        var refreshedUnset2 = await repository.GetAsync(InspirationWorkspace.Local, item2.Id);
+        Assert.False(refreshedUnset1!.IsReviewing);
+        Assert.False(refreshedUnset2!.IsReviewing);
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

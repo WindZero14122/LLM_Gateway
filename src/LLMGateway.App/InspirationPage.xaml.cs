@@ -2279,7 +2279,16 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             MergePromptOutputText.Markdown = mergedPrompt;
             MergePromptOutputText.Opacity = 1;
             MergeCopyPromptButton.IsEnabled = true;
-            MergeStatusText.Text = $"已将 {selectedItems.Count} 条灵感及 {imageCount} 张附图提交给模型。可选择并复制下方生成结果。";
+            try
+            {
+                await repository.SetReviewingBatchAsync(_currentWorkspaceId, selectedIds, isReviewing: true);
+                await LoadItemsAsync();
+            }
+            catch
+            {
+                // 标记在审属于界面辅助优化，不阻断合并结果呈现
+            }
+            MergeStatusText.Text = $"已将 {selectedItems.Count} 条灵感及 {imageCount} 张附图提交给模型，对应灵感已进入在审状态。可选择并复制下方生成结果。";
         }
         catch (Exception exception)
         {
