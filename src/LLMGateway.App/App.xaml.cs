@@ -152,7 +152,12 @@ public partial class App : Application
         var appWindow = _window.AppWindow;
         appWindow.Closing += OnAppWindowClosing;
         _window.Closed += OnWindowClosed;
-        _window.Activate();
+
+        var isSilent = AutoStartManager.IsSilentLaunch(Environment.GetCommandLineArgs());
+        if (!isSilent)
+        {
+            _window.Activate();
+        }
 
         // 极端竞态：激活请求先于窗口创建到达。窗口就绪后补一次恢复。
         if (_pendingActivate)
@@ -163,6 +168,11 @@ public partial class App : Application
 
         _ = StartGatewayAsync();
         CreateTrayIcon();
+
+        if (isSilent)
+        {
+            HideToTray();
+        }
     }
 
     private void OnSecondInstanceActivation()
@@ -286,41 +296,9 @@ public partial class App : Application
     }
 
     /// <summary>设置或清除开机自启动（HKCU Run 键）。</summary>
-    public static bool SetAutoStart(bool enabled)
+    public static bool SetAutoStart(bool enabled, bool silent = false)
     {
-        try
-        {
-            const string runKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-            using var key = enabled
-                ? Microsoft.Win32.Registry.CurrentUser.CreateSubKey(runKeyPath, writable: true)
-                : Microsoft.Win32.Registry.CurrentUser.OpenSubKey(runKeyPath, writable: true);
-            if (key is null)
-            {
-                return !enabled;
-            }
-
-            var exePath = Environment.ProcessPath ?? string.Empty;
-            if (enabled)
-            {
-                if (string.IsNullOrWhiteSpace(exePath))
-                {
-                    return false;
-                }
-
-                key.SetValue("LLMGateway", "\"" + exePath + "\"");
-            }
-            else
-            {
-                key.DeleteValue("LLMGateway", throwOnMissingValue: false);
-            }
-
-            return true;
-        }
-        catch (Exception exception)
-        {
-            WriteDiagnosticLog("Auto-start registry update failed: " + exception);
-            return false;
-        }
+        return AutoStartManager.SetAutoStart(enabled, silent, WriteDiagnosticLog);
     }
 
     private async void ExitApp()

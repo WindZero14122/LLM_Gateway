@@ -917,13 +917,18 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 CloseToTraySwitch.IsOn = closeToTrayEnabled;
                 App.CloseToTrayEnabled = closeToTrayEnabled;
                 var autoStart = await _repository.GetAppSettingAsync("AutoStart");
-                AutoStartSwitch.IsOn = string.Equals(autoStart, "true", StringComparison.OrdinalIgnoreCase);
+                var autoStartEnabled = string.Equals(autoStart, "true", StringComparison.OrdinalIgnoreCase);
+                AutoStartSwitch.IsOn = autoStartEnabled;
+                var autoStartSilent = await _repository.GetAppSettingAsync("AutoStartSilent");
+                var autoStartSilentEnabled = string.Equals(autoStartSilent, "true", StringComparison.OrdinalIgnoreCase);
+                AutoStartSilentSwitch.IsOn = autoStartSilentEnabled;
+                AutoStartSilentSwitch.IsEnabled = autoStartEnabled;
                 if (AutoStartSwitch.IsOn)
                 {
                     // 自愈迁移：v0.8.8 起 exe 改名为 LLMGateway.exe，旧 Run 键值仍指向
-                    // LLMGateway.App.exe（已随发布清理删除）。重写为当前 exe 路径，
+                    // LLMGateway.App.exe（已随发布清理删除）。重写为当前 exe 路径与静默参数，
                     // 失败仅记录不阻断启动（用户下次切换开关时可再修复）。
-                    App.SetAutoStart(true);
+                    App.SetAutoStart(true, AutoStartSilentSwitch.IsOn);
                 }
 
             }
@@ -7709,10 +7714,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             var requested = AutoStartSwitch.IsOn;
             var previous = !requested;
-            if (!App.SetAutoStart(requested))
+            var silent = AutoStartSilentSwitch.IsOn;
+            AutoStartSilentSwitch.IsEnabled = requested;
+            if (!App.SetAutoStart(requested, silent))
             {
                 _updatingWindowSettings = true;
                 AutoStartSwitch.IsOn = previous;
+                AutoStartSilentSwitch.IsEnabled = previous;
                 _updatingWindowSettings = false;
                 await ShowMessageAsync("未能保存设置", "无法更新 Windows 开机自启动注册表项，请检查当前用户权限后重试。", null);
                 return;
@@ -7725,7 +7733,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             catch
             {
                 // Keep the registry and the persisted UI setting consistent if the database write fails.
-                App.SetAutoStart(previous);
+                App.SetAutoStart(previous, silent);
                 throw;
             }
         }
@@ -7733,8 +7741,54 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             _updatingWindowSettings = true;
             AutoStartSwitch.IsOn = !AutoStartSwitch.IsOn;
+            AutoStartSilentSwitch.IsEnabled = AutoStartSwitch.IsOn;
             _updatingWindowSettings = false;
             await ShowMessageAsync("未能保存设置", "开机自启动设置未保存，请重试。", exception);
+        }
+    }
+
+    private async void AutoStartSilentSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingWindowSettings)
+        {
+            return;
+        }
+
+        try
+        {
+            var requested = AutoStartSilentSwitch.IsOn;
+            var previous = !requested;
+            if (AutoStartSwitch.IsOn)
+            {
+                if (!App.SetAutoStart(true, requested))
+                {
+                    _updatingWindowSettings = true;
+                    AutoStartSilentSwitch.IsOn = previous;
+                    _updatingWindowSettings = false;
+                    await ShowMessageAsync("未能保存设置", "无法更新 Windows 开机自启动注册表项，请检查当前用户权限后重试。", null);
+                    return;
+                }
+            }
+
+            try
+            {
+                await _repository.SetAppSettingAsync("AutoStartSilent", requested ? "true" : "false");
+            }
+            catch
+            {
+                if (AutoStartSwitch.IsOn)
+                {
+                    App.SetAutoStart(true, previous);
+                }
+                throw;
+            }
+        }
+        catch (Exception exception)
+        {
+            _updatingWindowSettings = true;
+            AutoStartSilentSwitch.IsOn = !AutoStartSilentSwitch.IsOn;
+            _updatingWindowSettings = false;
+            await ShowMessageAsync("未能保存设置", "开机静默启动设置未保存，请重试。", exception);
         }
     }
 

@@ -1,5 +1,17 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.12 网关开机自启动支持静默到托盘运行（2026-11-01）
+
+- 新增开机自启动静默运行功能选项：
+  - 核心逻辑抽象与参数支持：新增 `AutoStartManager`（位于 `src/LLMGateway.App/AutoStartManager.cs`），集中处理 Windows 开机自启动注册表项读写格式化及命令行参数判断；支持在写入 HKCU Run 键时附加 `--silent` 参数（格式形如 `"LLMGateway.exe" --silent`），并兼容 `-silent` 与 `/silent` 大小写不敏感识别；
+  - 启动生命周期管理：在 `App.xaml.cs` 中，启动时若检测到入参包含静默标志，不主动调用 `_window.Activate()` 抢焦弹窗，而是完成窗口基础设施、托盘图标（`CreateTrayIcon`）及内嵌网关服务（`StartGatewayAsync`）初始化后直接调度 `HideToTray()`，使程序安静常驻在 Windows 系统托盘；若用户后续手动双击应用、第二实例拉起或双击托盘图标，均平滑唤醒并前台呈现主窗口；
+  - 视图配置与联动体验：在主页“设置”->“窗口与启动”卡片中，在“开机自动启动”下方新增子选项“开机时静默启动到托盘”（`AutoStartSilentSwitch`）；未开启自启动时该开关禁用；开启自启动时支持独立勾选，配置持久化至 SQLite `app_settings` 表中的 `AutoStartSilent` 项，并与注册表 Run 键实时联动。
+- 自动化测试与质量门禁：
+  - 新增 `AutoStartManagerTests`（13 项测试），覆盖参数解析、命令行格式化及各种边界情况；
+  - 全量 LLMGateway.Tests 2274/2274 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.12 / 0.67.12.0。测试使用模拟数据，未调用真实模型上游或修改用户真实数据库与配置。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.12-x64.exe`：66,654,387 字节，SHA-256 `EEC2A6615BDA1162B8B703BB5DF4FABF9FD0FB3ACF89659EB44DDF7CB137AEB2`；ARM64 `artifacts/LLMGateway-Setup-0.67.12-arm64.exe`：61,869,488 字节，SHA-256 `78AF5BC27C79E5D48F0ADA208E45879501A59C72A9559C1BD2EB3E9C2E6F2F61`。两份 FileVersion 均为 0.67.12.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.12-SHA256SUMS.txt`。
+
 ## 0.67.11 灵感合并后对应灵感自动进入在审状态（2026-11-01）
 
 - 优化灵感合并流程：当用户勾选多条灵感并在需求合并视图中由模型成功生成合并后的需求提示词后，自动将被合并的目标灵感置为“在审”（IsReviewing = true）状态并静默刷新列表：
