@@ -7,6 +7,7 @@
 - 在第一方原生重放资格与来源验证通过后，语义重建会把当前输入中的密文 `agent_message` 按位置附加到上游副本。便携快照继续排除密文并携带 blocker；工具 reasoning 仍通过来源附件、成功输出调用来源和自包含轮次校验。其他路由的相同原生项、第三方密文重放、跨路由 reasoning 继续拒绝。
 - 诊断只新增脱敏的原生密文代理消息数量。无数据库、API 或用户配置迁移。
 - 定向 Responses 测试 16/16；Release 全量 2256/2256；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.7 / 0.67.7.0。
+- 源码修复提交为 `efe0236`（`fix(codex): preserve encrypted agent messages on native replay (0.67.7)`）。
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.7-x64.exe`：66,645,095 字节，SHA-256 `85FEE92632376FBB06321AF1C207E55A32B922D91C5C183F61C4434BCAC3DE63`；ARM64 `artifacts/LLMGateway-Setup-0.67.7-arm64.exe`：61,855,604 字节，SHA-256 `043570B5A8303651297870D906A6568657F256287B53F56CEB921304B939DF1C`。FileVersion 均为 0.67.7.0，已通过资源、运行时和 PE 架构门禁，仅构建，未安装或运行。清单为 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
 
 ## 2026-11-01 当前交接：0.67.5 长检查点容量与安全重放
