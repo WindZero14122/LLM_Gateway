@@ -9,6 +9,7 @@
 - 定向 Responses 测试 16/16；Release 全量 2256/2256；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.7 / 0.67.7.0。
 - 源码修复提交为 `efe0236`（`fix(codex): preserve encrypted agent messages on native replay (0.67.7)`）。
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.7-x64.exe`：66,648,717 字节，SHA-256 `3387E824E2EF151400F4EA884C9EB1000DCCDF841FB64512EC5BDA2E97823218`；ARM64 `artifacts/LLMGateway-Setup-0.67.7-arm64.exe`：61,866,839 字节，SHA-256 `282B8C64FD181622E5A9D0EC53A061FAE82829B0B5027666FDCD735E508DDEBC`。FileVersion 均为 0.67.7.0，已通过资源、运行时和 PE 架构门禁，仅构建，未安装或运行。清单为 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
+- main 推送并核验 0.67.7 双架构产物后，已把 0.67.5 x64（66,630,852 字节，SHA-256 `55C71184101CFDC88D9EA23D2CAFBC24B9BC052CB1340F5DA2802A11D61D5FA6`）与 ARM64（61,869,765 字节，SHA-256 `7F2314FC26C9E011A60FD5C79FCD0B2DE98380B27F5326AE6A4C9F89DB05DC26`）安装器移入回收站。当前只保留 0.67.6、0.67.7 双架构 EXE；历史校验清单继续保留。
 
 ## 2026-11-01 当前交接：0.67.5 长检查点容量与安全重放
 
