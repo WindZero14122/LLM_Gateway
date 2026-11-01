@@ -7,7 +7,7 @@
 - 修正第一方 Responses 混合历史重建时，工具 reasoning 需要恢复会让密文 `agent_message` 一并触发 409 的问题。满足原有原生路由资格和来源校验后，密文消息按原输入顺序附加到上游副本。
 - 密文仍不写入便携历史；来源路由不匹配、跨路由工具 reasoning、未知或过期历史及第三方路由仍按现有规则拒绝。诊断新增只记录本次原生密文代理消息数量的计数。
 - 定向 Responses 测试 16/16；Release 全量测试 2256/2256；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.7 / 0.67.7.0。测试使用合成输入和内存 replay store，未调用真实上游或修改用户配置、数据库。
-- x64 安装器 `artifacts/LLMGateway-Setup-0.67.7-x64.exe`：66,645,095 字节，SHA-256 `85FEE92632376FBB06321AF1C207E55A32B922D91C5C183F61C4434BCAC3DE63`；ARM64 `artifacts/LLMGateway-Setup-0.67.7-arm64.exe`：61,855,604 字节，SHA-256 `043570B5A8303651297870D906A6568657F256287B53F56CEB921304B939DF1C`。两份 FileVersion 均为 0.67.7.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.7-x64.exe`：66,648,717 字节，SHA-256 `3387E824E2EF151400F4EA884C9EB1000DCCDF841FB64512EC5BDA2E97823218`；ARM64 `artifacts/LLMGateway-Setup-0.67.7-arm64.exe`：61,866,839 字节，SHA-256 `282B8C64FD181622E5A9D0EC53A061FAE82829B0B5027666FDCD735E508DDEBC`。两份 FileVersion 均为 0.67.7.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
 
 ## 0.67.6（Responses 工具调用 reasoning 来源校验）
 

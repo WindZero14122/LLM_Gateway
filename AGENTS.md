@@ -8,7 +8,7 @@
 - 追溯码 `GW-9467d29bc81449a2bfbd550adef205bd` 对应网关 0.67.4 直接 CodexOAuth / gpt-6.1-sol，87 项输入中有 4 条 `agent_message` 和 1 个加密内容块；在 `replay_prepare` 的 `input[86].type` 返回 409，未发送上游。现场没有保存具体 reasoning 内容和 replay 缓存状态，故不能断言单一触发分支。
 - 定向 Responses replay 测试 16/16；Release 全量 2256/2256；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.7 / 0.67.7.0。测试只使用合成输入和内存 replay store，未调用真实模型上游或修改用户配置、数据库。
 - 源码修复提交为 `efe0236`（`fix(codex): preserve encrypted agent messages on native replay (0.67.7)`）。
-- x64 安装器：`artifacts/LLMGateway-Setup-0.67.7-x64.exe`，66,645,095 字节，SHA-256 `85FEE92632376FBB06321AF1C207E55A32B922D91C5C183F61C4434BCAC3DE63`。ARM64：`artifacts/LLMGateway-Setup-0.67.7-arm64.exe`，61,855,604 字节，SHA-256 `043570B5A8303651297870D906A6568657F256287B53F56CEB921304B939DF1C`。FileVersion 均为 0.67.7.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未安装或运行。清单为 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
+- x64 安装器：`artifacts/LLMGateway-Setup-0.67.7-x64.exe`，66,648,717 字节，SHA-256 `3387E824E2EF151400F4EA884C9EB1000DCCDF841FB64512EC5BDA2E97823218`。ARM64：`artifacts/LLMGateway-Setup-0.67.7-arm64.exe`，61,866,839 字节，SHA-256 `282B8C64FD181622E5A9D0EC53A061FAE82829B0B5027666FDCD735E508DDEBC`。FileVersion 均为 0.67.7.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未安装或运行。清单为 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
 
 ## 0.67.6 Responses 工具调用来源校验（2026-11-01）
 
