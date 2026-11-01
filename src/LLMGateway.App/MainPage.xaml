@@ -1132,6 +1132,7 @@
                                 <TextBlock Text="窗口与启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <ToggleSwitch x:Name="CloseToTraySwitch" Header="关闭窗口后最小化到系统托盘保持运行（默认开启）" Toggled="CloseToTraySwitch_Toggled" />
                                 <ToggleSwitch x:Name="AutoStartSwitch" Header="开机自动启动" Toggled="AutoStartSwitch_Toggled" />
+                                <ToggleSwitch x:Name="AutoStartSilentSwitch" Header="开机时静默启动到托盘" Toggled="AutoStartSilentSwitch_Toggled" Margin="24,0,0,0" />
                                 <TextBlock Text="关闭托盘常驻后，点窗口关闭按钮会直接退出程序；开机自启动通过当前用户注册表 Run 键实现。" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>

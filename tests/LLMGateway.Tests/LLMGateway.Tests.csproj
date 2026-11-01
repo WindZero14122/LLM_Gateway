@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\LLMGateway.App\CodexIntegrationManager.cs" Link="Codex\CodexIntegrationManager.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\AutoStartManager.cs" Link="App\AutoStartManager.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SingleInstanceGuard.cs" Link="App\SingleInstanceGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexModelCatalogSyncService.cs" Link="Codex\CodexModelCatalogSyncService.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexSubagentModelCatalog.cs" Link="Codex\CodexSubagentModelCatalog.cs" />
