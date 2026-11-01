@@ -246,6 +246,58 @@ public sealed class ResponsesAgentMessageReplayTests
     }
 
     [Fact]
+    public void Encrypted_agent_message_survives_native_rebuild_without_entering_portable_history()
+    {
+        const string encrypted = """{"type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"input_text","text":"Message handoff."},{"type":"encrypted_content","encrypted_content":"private-agent-payload"}]}""";
+        const string request = """{"model":"m","instructions":"Keep the task context.","input":[{"type":"reasoning","id":"rs1","encrypted_content":"self-contained-reasoning"},{"type":"function_call","call_id":"call-1","name":"inspect","arguments":"{}"},{"type":"function_call_output","call_id":"call-1","output":"done"},{"type":"message","role":"assistant","content":"After the tool."},""" + encrypted + "]}";
+
+        var prepared = new ResponsesConversationReplayStore().PreparePortableRequest(
+            request,
+            "codex/model",
+            "key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true,
+            allowNativeOnlyItems: true);
+
+        Assert.False(prepared.IsPortable);
+        Assert.Equal(1, prepared.NativeAgentMessageCount);
+        Assert.DoesNotContain("private-agent-payload", prepared.PortableRequestJson, StringComparison.Ordinal);
+        Assert.Contains("private-agent-payload", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input").EnumerateArray().ToArray();
+        Assert.Equal("message", input[0].GetProperty("type").GetString());
+        Assert.Equal("reasoning", input[1].GetProperty("type").GetString());
+        Assert.Equal("function_call", input[2].GetProperty("type").GetString());
+        Assert.Equal("function_call_output", input[3].GetProperty("type").GetString());
+        Assert.Equal("message", input[4].GetProperty("type").GetString());
+        Assert.Equal("agent_message", input[5].GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void Encrypted_agent_message_does_not_bypass_cross_route_tool_reasoning_provenance()
+    {
+        var store = new ResponsesConversationReplayStore();
+        const string priorRequest = """{"model":"m","input":"prior"}""";
+        const string priorResponse = """{"id":"resp-other-route","object":"response","status":"completed","output":[{"type":"function_call","call_id":"call-conflict","name":"inspect","arguments":"{}"}]}""";
+        Assert.True(store.TryStoreCompleted(priorRequest, priorResponse, false, "vendor/model", "key"));
+
+        const string agent = """{"type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"encrypted_content","encrypted_content":"private-agent-payload"}]}""";
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"rs-conflict","encrypted_content":"other-route-reasoning"},{"type":"function_call","call_id":"call-conflict","name":"inspect","arguments":"{}"},{"type":"function_call_output","call_id":"call-conflict","output":"done"},""" + agent + "]}";
+
+        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true,
+            allowNativeOnlyItems: true));
+
+        Assert.Equal("native_tool_context_unavailable", exception.Code);
+        Assert.DoesNotContain("private-agent-payload", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Switched_route_keeps_agent_message_prefix_stable_across_three_requests()
     {
         var store = new ResponsesConversationReplayStore();

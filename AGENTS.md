@@ -1,5 +1,14 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.7 第一方密文代理消息重放（2026-11-01）
+
+- 修正第一方 Responses 混合历史重建中，工具 reasoning 需要恢复时把同一请求的密文 `agent_message` 一起判为不可移植并返回 409 的问题。仅当现有原生路由资格成立且原生项来源验证通过，才将当前请求中的完整密文代理消息按语义输入位置附加到上游副本。
+- 密文不进入便携快照或语义 replay entry；entry 继续携带不可移植 blocker，`IsPortable=false`。工具 reasoning 继续使用现有 reasoning 附件、成功响应 `output` 中的工具调用来源和完整工具轮次校验。已知异路由原生项、缺失/过期历史、跨路由 blocker、第三方或竞争池密文仍拒绝。预先扫描原生项身份，防止 reasoning 恢复提前退出时漏过来源冲突检查。
+- 诊断只增加 `replay.native_agent_message_count` 计数，不记录正文、密文或参数。无数据库、API、配置迁移。
+- 追溯码 `GW-9467d29bc81449a2bfbd550adef205bd` 对应网关 0.67.4 直接 CodexOAuth / gpt-6.1-sol，87 项输入中有 4 条 `agent_message` 和 1 个加密内容块；在 `replay_prepare` 的 `input[86].type` 返回 409，未发送上游。现场没有保存具体 reasoning 内容和 replay 缓存状态，故不能断言单一触发分支。
+- 定向 Responses replay 测试 16/16；Release 全量 2256/2256；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.7 / 0.67.7.0。测试只使用合成输入和内存 replay store，未调用真实模型上游或修改用户配置、数据库。
+- x64 安装器：`artifacts/LLMGateway-Setup-0.67.7-x64.exe`，66,645,095 字节，SHA-256 `85FEE92632376FBB06321AF1C207E55A32B922D91C5C183F61C4434BCAC3DE63`。ARM64：`artifacts/LLMGateway-Setup-0.67.7-arm64.exe`，61,855,604 字节，SHA-256 `043570B5A8303651297870D906A6568657F256287B53F56CEB921304B939DF1C`。FileVersion 均为 0.67.7.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未安装或运行。清单为 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
+
 ## 0.67.6 Responses 工具调用来源校验（2026-11-01）
 
 - 修正 Responses 累计历史的来源误归属：工具调用来源只从成功完成上游响应的 `output` 提取，不能由请求中的历史 `input` 建立。函数与自定义工具调用来源单独保存在 replay entry sidecar；历史折叠时继承并计入容量限制，压缩重置后的新 entry 不继承旧来源。

@@ -403,6 +403,10 @@ public static class ResponsesEndpoint
             return;
         }
 
+        if (portableRequest?.NativeAgentMessageCount is > 0)
+            Diagnostics.DiagnosticSession.Current?.Set(
+                "replay.native_agent_message_count",
+                portableRequest.NativeAgentMessageCount);
         Diagnostics.DiagnosticSession.Current?.CaptureRequest(preparedJson, "replay_prepared");
         // Replay can add media from previous_response_id even when the new turn is text-only.
         // Inspect the prepared upstream input after validating history and credentials.

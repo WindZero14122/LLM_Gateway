@@ -1,14 +1,13 @@
 # LLM Gateway 开发交接文档
 
-## 2026-11-01 当前交接：0.67.6 Responses 工具调用来源校验
+## 2026-11-01 当前交接：0.67.7 第一方密文代理消息重放
 
-- 基线 `origin/main@1cfd595`，隔离分支 `codex/tool-context-409`，工作树 `.worktrees/tool-context-409`。
-- 工具来源只从已完成响应的 `output` 建立；请求中重放的累计工具历史不再取得当前路由的来源归属。来源 sidecar 随缓存条目存储、折叠并计入现有 entry 字节上限；压缩重置的新 entry 不继承旧来源。认证分区、reasoning sidecar 和第一方完整轮次 fallback 保持。
-- 回归覆盖跨路由历史被动携带、真实异路由输出仍拒绝、以及折叠后来源仍保留。定向测试 40/40，Release 全量 2254/2254；完整 Release 解决方案构建 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.6 / 0.67.6.0。
-- x64 安装器 `artifacts/LLMGateway-Setup-0.67.6-x64.exe`：66,633,557 字节，SHA-256 `4BC2CA8BD8FF471BE93D8583937E5AC542B04DF75C25A0C1C9A56582186C7342`；ARM64 `artifacts/LLMGateway-Setup-0.67.6-arm64.exe`：61,860,165 字节，SHA-256 `1164E0C65FA60B0FDCB48D55E4446E5C3AAAA857019A5FF065EEB7E177EF6096`。FileVersion 均为 0.67.6.0，仅构建，未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.6-SHA256SUMS.txt`。
-- 诊断记录 `GW-67b39da7d2554e0b808093456f0b21ee` 确认 replay prepare 409 且未发送上游，但未记录具体失败分支；当前改动修复相关来源误归属，仍需部署后的原会话真实验收。
-- 源码提交 `d823caa` 已 fast-forward 集成并推送 `origin/main`；main 复验 Release 全量 2254/2254、完整构建 0 错误（仅既有 WMC1506）与 0.67.6 版本门禁。
-- 推送并核验新安装器存在后，0.67.4 x64（66,638,201 字节，SHA-256 `3518535D9AD745AE97942A65F139CE3AF2B2D68C4987574A2E85AD872ED5E9C5`）和 ARM64（61,842,283 字节，SHA-256 `5E26B69FEDDFFC66BE819A8D5AD8B675D26329BF8BB4807AB5F601AC995AD188`）已移入回收站。当前只保留 0.67.5、0.67.6 两版双架构 EXE；历史校验清单和构建日志保留。
+- 基线 `origin/main@4be45a5`，隔离分支 `codex/agent-message-native-recovery`，工作树 `.worktrees/agent-message-native-recovery`。
+- 追溯码 `GW-9467d29bc81449a2bfbd550adef205bd` 显示 0.67.4 直接路由为 CodexOAuth / gpt-6.1-sol，在 `replay_prepare` 因 `input[86].type` 产生 409，未发送上游。输入有 87 项、4 条 `agent_message`、1 个密文块。现场没有记录具体 reasoning 内容或 replay 缓存状态，因此不能确定唯一触发分支。
+- 在第一方原生重放资格与来源验证通过后，语义重建会把当前输入中的密文 `agent_message` 按位置附加到上游副本。便携快照继续排除密文并携带 blocker；工具 reasoning 仍通过来源附件、成功输出调用来源和自包含轮次校验。其他路由的相同原生项、第三方密文重放、跨路由 reasoning 继续拒绝。
+- 诊断只新增脱敏的原生密文代理消息数量。无数据库、API 或用户配置迁移。
+- 定向 Responses 测试 16/16；Release 全量 2256/2256；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.7 / 0.67.7.0。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.7-x64.exe`：66,645,095 字节，SHA-256 `85FEE92632376FBB06321AF1C207E55A32B922D91C5C183F61C4434BCAC3DE63`；ARM64 `artifacts/LLMGateway-Setup-0.67.7-arm64.exe`：61,855,604 字节，SHA-256 `043570B5A8303651297870D906A6568657F256287B53F56CEB921304B939DF1C`。FileVersion 均为 0.67.7.0，已通过资源、运行时和 PE 架构门禁，仅构建，未安装或运行。清单为 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
 
 ## 2026-11-01 当前交接：0.67.5 长检查点容量与安全重放
 

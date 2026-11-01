@@ -298,6 +298,17 @@ public sealed class ResponsesConversationReplayStore
         var nativeRouteEligible = preserveNativeIfSameRoute &&
             (history.Count == 0 || string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal));
         var blockers = allowNativeOnlyItems && nativeRouteEligible ? new List<ResponsesReplayBlocker>() : null;
+        var nativeAgentMessages = blockers is null ? null : new List<NativeOnlyInputItem>();
+        var nativeAgentMessageBlockers = blockers is null
+            ? null
+            : new HashSet<ResponsesReplayBlocker>(ReferenceEqualityComparer.Instance);
+        if (allowNativeOnlyItems && nativeRouteEligible)
+        {
+            // Check every opaque identity before any branch can fall back to a
+            // semantic rebuild. PrepareNativeFullInput may stop early when it
+            // encounters reasoning that needs the established recovery path.
+            ValidateNativeInput(rawRoot, routeKey, partitionKey);
+        }
         var expandedInput = new JsonArray();
         foreach (var entry in history)
         {
@@ -317,7 +328,8 @@ public sealed class ResponsesConversationReplayStore
                 .Where(value => !string.Equals(ReadString(value.item, "type"), "reasoning", StringComparison.OrdinalIgnoreCase))
                 .Select(value => value.index).ToArray()
             : null;
-        AppendConversationInput(root, expandedInput, blockers, sourceInputIndices);
+        AppendConversationInput(root, expandedInput, blockers, sourceInputIndices,
+            nativeAgentMessages, nativeAgentMessageBlockers);
         _ = ResponsesInputPortability.NormalizeInput(
             expandedInput,
             preserveNativeCompaction: false,
@@ -333,6 +345,7 @@ public sealed class ResponsesConversationReplayStore
         {
             PortabilityBlocker = blockers?.FirstOrDefault(),
             AllowNativeOnlyItems = allowNativeOnlyItems,
+            NativeAgentMessageCount = nativeAgentMessages?.Count ?? 0,
             PreviousResponseId = previousId,
             NativeItemIdentities = history.SelectMany(entry => entry.NativeItemIdentities)
                 .Concat(ExtractNativeItemIdentities(rawRoot, "input").Select(identity => new NativeItemIdentity(routeKey, identity)))
@@ -345,7 +358,6 @@ public sealed class ResponsesConversationReplayStore
             var nativeUpstreamJson = ResponsesAgentMessagePortability.NormalizeRequest(
                 ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true),
                 preserveNativeAgentMessages: allowNativeOnlyItems);
-            if (allowNativeOnlyItems) ValidateNativeInput(rawRoot, routeKey, partitionKey);
             return NativeContext(nativeUpstreamJson);
         }
         if (preserveNativeIfSameRoute && history.Count == 0 &&
@@ -353,7 +365,9 @@ public sealed class ResponsesConversationReplayStore
             return NativeContext(nativeFullInput);
 
         // A partial semantic transcript must never masquerade as a complete portable request.
-        if (blockers?.FirstOrDefault() is { } nativeBlocker) throw nativeBlocker.ToException();
+        var unhandledNativeBlocker = blockers?.FirstOrDefault(blocker =>
+            nativeAgentMessageBlockers?.Contains(blocker) != true);
+        if (unhandledNativeBlocker is not null) throw unhandledNativeBlocker.ToException();
 
         // Instructions are request-scoped. Keep them out of the portable snapshot
         // and add them back only to this request's upstream copy.
@@ -362,16 +376,12 @@ public sealed class ResponsesConversationReplayStore
         var currentInstructionItems = ReadCurrentInstructionItems(root);
         InsertInstructionItems(upstreamInput, currentInstructionItems, 0);
         InsertCurrentAdditionalTools(root, upstreamRequest, 0);
+        InsertNativeAgentMessages(upstreamInput, nativeAgentMessages,
+            upstreamInput.Count - expandedInput.Count);
         var pendingToolCalls = ReadToolCallOutputIds(upstreamInput);
         if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
         {
-            return new PreparedResponsesContext(portableJson,
-                allowNativeOnlyItems ? upstreamRequest.ToJsonString() :
-                    ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(upstreamRequest.ToJsonString()))
-            {
-                AllowNativeOnlyItems = allowNativeOnlyItems,
-                PreviousResponseId = previousId
-            };
+            return NativeContext(upstreamRequest.ToJsonString());
         }
 
         var rawReasoningAnchors = ReadReasoningAnchors(rawRoot);
@@ -432,13 +442,7 @@ public sealed class ResponsesConversationReplayStore
             upstreamInput.Insert(callIndex, attachment.Item.DeepClone());
         }
 
-        return new PreparedResponsesContext(portableJson,
-            allowNativeOnlyItems ? upstreamRequest.ToJsonString() :
-                ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(upstreamRequest.ToJsonString()))
-        {
-            AllowNativeOnlyItems = allowNativeOnlyItems,
-            PreviousResponseId = previousId
-        };
+        return NativeContext(upstreamRequest.ToJsonString());
     }
 
     /// <summary>
@@ -756,7 +760,10 @@ public sealed class ResponsesConversationReplayStore
     }
 
     private static void AppendConversationInput(JsonElement root, JsonArray target,
-        List<ResponsesReplayBlocker>? nativeBlockers = null, IReadOnlyList<int>? sourceInputIndices = null)
+        List<ResponsesReplayBlocker>? nativeBlockers = null,
+        IReadOnlyList<int>? sourceInputIndices = null,
+        List<NativeOnlyInputItem>? nativeAgentMessages = null,
+        HashSet<ResponsesReplayBlocker>? nativeAgentMessageBlockers = null)
     {
         if (!root.TryGetProperty("input", out var input))
         {
@@ -800,6 +807,13 @@ public sealed class ResponsesConversationReplayStore
                 var blocker = new ResponsesReplayBlocker(ResponsesNativeItemPolicy.DescribeType(type), $"input[{sourceIndex}].type");
                 if (nativeBlockers is null) throw blocker.ToException();
                 nativeBlockers.Add(blocker);
+                if (type == "agent_message" && nativeAgentMessages is not null)
+                {
+                    nativeAgentMessages.Add(new NativeOnlyInputItem(
+                        target.Count,
+                        JsonNode.Parse(item.GetRawText())!.AsObject()));
+                    nativeAgentMessageBlockers?.Add(blocker);
+                }
                 continue;
             }
             if (type == "agent_message")
@@ -848,6 +862,22 @@ public sealed class ResponsesConversationReplayStore
         var items = new JsonArray();
         AppendCurrentInstructions(root, items);
         return items;
+    }
+
+    private static void InsertNativeAgentMessages(
+        JsonArray target,
+        IReadOnlyList<NativeOnlyInputItem>? nativeAgentMessages,
+        int prefixCount)
+    {
+        if (nativeAgentMessages is null || nativeAgentMessages.Count == 0) return;
+
+        var insertedCount = 0;
+        foreach (var nativeItem in nativeAgentMessages)
+        {
+            var index = Math.Clamp(prefixCount + nativeItem.InsertionIndex + insertedCount, 0, target.Count);
+            target.Insert(index, nativeItem.Item.DeepClone());
+            insertedCount++;
+        }
     }
 
     private static void InsertCurrentAdditionalTools(JsonElement root, JsonObject request, int index)
@@ -1589,6 +1619,7 @@ public sealed class ResponsesConversationReplayStore
 
     private sealed record NativeReasoningAttachment(IReadOnlyList<string> CallIds, JsonObject Item, string RouteKey);
     private sealed record OutputToolCallProvenance(string CallId, string RouteKey);
+    private sealed record NativeOnlyInputItem(int InsertionIndex, JsonObject Item);
     internal sealed record NativeItemIdentity(string RouteKey, string Hash);
 }
 
@@ -1598,6 +1629,7 @@ public sealed record PreparedResponsesContext(string PortableRequestJson, string
     public bool IsPortable => PortabilityBlocker is null;
     internal string? PreviousResponseId { get; init; }
     internal bool AllowNativeOnlyItems { get; init; }
+    internal int NativeAgentMessageCount { get; init; }
     internal IReadOnlyList<ResponsesConversationReplayStore.NativeItemIdentity> NativeItemIdentities { get; init; } = [];
 }
 

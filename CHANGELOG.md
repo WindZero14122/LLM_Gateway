@@ -2,6 +2,13 @@
 
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
+## 0.67.7（第一方密文代理消息重放）
+
+- 修正第一方 Responses 混合历史重建时，工具 reasoning 需要恢复会让密文 `agent_message` 一并触发 409 的问题。满足原有原生路由资格和来源校验后，密文消息按原输入顺序附加到上游副本。
+- 密文仍不写入便携历史；来源路由不匹配、跨路由工具 reasoning、未知或过期历史及第三方路由仍按现有规则拒绝。诊断新增只记录本次原生密文代理消息数量的计数。
+- 定向 Responses 测试 16/16；Release 全量测试 2256/2256；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.7 / 0.67.7.0。测试使用合成输入和内存 replay store，未调用真实上游或修改用户配置、数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.7-x64.exe`：66,645,095 字节，SHA-256 `85FEE92632376FBB06321AF1C207E55A32B922D91C5C183F61C4434BCAC3DE63`；ARM64 `artifacts/LLMGateway-Setup-0.67.7-arm64.exe`：61,855,604 字节，SHA-256 `043570B5A8303651297870D906A6568657F256287B53F56CEB921304B939DF1C`。两份 FileVersion 均为 0.67.7.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.7-SHA256SUMS.txt`。
+
 ## 0.67.6（Responses 工具调用 reasoning 来源校验）
 
 - 修正跨路由重放的来源归属：缓存仅从已完成上游响应的 `output` 记录函数与自定义工具调用来源，不再把其他请求携带的累计工具历史归属给当前响应路由。
