@@ -265,6 +265,21 @@ public sealed class InspirationContentTests
         Assert.Equal(new[] { "A", "a" }, sorted.Select(static item => item.Id));
     }
 
+    [Fact]
+    public void Card_sort_archived_orders_by_newest_archived_timestamp()
+    {
+        var now = new DateTime(2026, 9, 24, 10, 0, 0, DateTimeKind.Utc);
+        var itemOld = CreateItem("item-old", InspirationReviewState.None, archivedAt: now.AddHours(-3), createdAt: now.AddDays(-1));
+        var itemMid = CreateItem("item-mid", InspirationReviewState.None, archivedAt: now.AddHours(-1), createdAt: now.AddDays(-2));
+        var itemNew = CreateItem("item-new", InspirationReviewState.None, archivedAt: now, createdAt: now.AddDays(-3));
+        var itemFallback = CreateItem("item-fallback", InspirationReviewState.None, archivedAt: null, createdAt: now.AddHours(-2));
+
+        var sorted = InspirationCardSortPolicy.SortArchived([itemOld, itemNew, itemFallback, itemMid]);
+
+        Assert.Equal(new[] { "item-new", "item-mid", "item-fallback", "item-old" },
+            sorted.Select(static item => item.Id));
+    }
+
     private static InspirationItem CreateItem(
         string id,
         InspirationReviewState state,

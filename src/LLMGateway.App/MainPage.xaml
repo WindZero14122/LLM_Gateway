@@ -305,7 +305,7 @@
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Spacing="0">
-                                                    <TextBlock Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap">
+                                                    <TextBlock x:Name="QuotaReferenceHeaderTextBlock" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap">
                                                         <Run Text="限额参考" />
                                                         <Run x:Name="QuotaReferenceUpdatedRun" FontWeight="Normal" FontSize="12" />
                                                     </TextBlock>

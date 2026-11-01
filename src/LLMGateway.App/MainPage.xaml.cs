@@ -367,6 +367,10 @@ public MainPage()
     private async void QuotaRefreshTimer_Tick(object? sender, object e)
     {
         // 只在供应商详情可见时刷新；离开详情由 Back/Delete 停表，这里是兜底。
+        if (IsProviderDetailVisible() && _lastQuotaFetchedAtUtc is { } lastFetched)
+        {
+            SetQuotaReferenceUpdatedTime(lastFetched, DateTimeOffset.UtcNow);
+        }
         if (IsProviderDetailVisible() && _currentProvider is { } provider)
         {
             if (provider.Kind == ProviderKind.CodexOAuth)
@@ -3243,6 +3247,23 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
            ProviderDetailPanel.Visibility == Visibility.Visible &&
            _currentProvider is not null;
 
+    private DateTimeOffset? _lastQuotaFetchedAtUtc;
+
+    private void SetQuotaReferenceUpdatedTime(DateTimeOffset? fetchedAt, DateTimeOffset now)
+    {
+        _lastQuotaFetchedAtUtc = fetchedAt;
+        if (fetchedAt is { } timestamp)
+        {
+            QuotaReferenceUpdatedRun.Text = ProviderQuotaText.UpdatedAtRelative(timestamp, now);
+            ToolTipService.SetToolTip(QuotaReferenceHeaderTextBlock, ProviderQuotaText.UpdatedAt(timestamp));
+        }
+        else
+        {
+            QuotaReferenceUpdatedRun.Text = string.Empty;
+            ToolTipService.SetToolTip(QuotaReferenceHeaderTextBlock, null);
+        }
+    }
+
     private async Task RefreshVisibleProviderQuotaAsync(bool restoreCachedOAuth)
     {
         var provider = _currentProvider;
@@ -3899,7 +3920,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 _antigravityOAuthQuotaScopeKey = expectedScopeKey;
                 AntigravityQuotaReferenceView.Apply(
                     OAuthQuotaReferencePresentation.Empty("Antigravity", "正在读取账号额度…"), DateTimeOffset.UtcNow, showHeader: false);
-                QuotaReferenceUpdatedRun.Text = string.Empty;
+                SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
             }
 
             var snapshot = await FetchAntigravityOAuthQuotaSnapshotAsync(provider, account, expectedScopeKey, "/admin/oauth/antigravity/usage");
@@ -4035,7 +4056,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             OAuthQuotaReferencePresentation.FromAntigravity(_currentProvider?.Name ?? "Antigravity", snapshot),
             DateTimeOffset.UtcNow,
             showHeader: false);
-        QuotaReferenceUpdatedRun.Text = ProviderQuotaText.UpdatedAt(snapshot.FetchedAtUtc);
+        SetQuotaReferenceUpdatedTime(snapshot.FetchedAtUtc, DateTimeOffset.UtcNow);
         SetQuotaStatus(string.Empty);
     }
 
@@ -4072,7 +4093,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             _antigravityOAuthQuotaScopeKey = expectedScopeKey;
             AntigravityQuotaReferenceView.Apply(
                 OAuthQuotaReferencePresentation.Empty(provider.Name, "额度未知"), DateTimeOffset.UtcNow, showHeader: false);
-            QuotaReferenceUpdatedRun.Text = string.Empty;
+            SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
             SetQuotaStatus("Antigravity 账号额度暂时无法获取：" + code);
             return;
         }
@@ -4473,7 +4494,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             snapshot.LimitId,
             creditsText,
             "账号实时额度已获取");
-        QuotaReferenceUpdatedRun.Text = ProviderQuotaText.UpdatedAt(snapshot.FetchedAtUtc);
+        SetQuotaReferenceUpdatedTime(snapshot.FetchedAtUtc, DateTimeOffset.UtcNow);
         SetQuotaStatus(string.Empty);
     }
 
@@ -4486,7 +4507,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ClearOAuthQuotaEstimateTitles();
         QuotaOAuthMetaText.Text = string.Empty;
         QuotaOAuthEstimateText.Text = string.Empty;
-        QuotaReferenceUpdatedRun.Text = string.Empty;
+        SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
         SetQuotaStatus(string.Empty);
         QuotaRefreshButton.IsEnabled = true;
         QuotaOAuthRefreshButton.IsEnabled = true;
@@ -4930,7 +4951,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         QuotaWeekBody.Visibility = isCodexOAuth || (!isAntigravityOAuth && QuotaWeekToggle.IsOn) ? Visibility.Visible : Visibility.Collapsed;
         AntigravityQuotaReferenceView.Apply(
             OAuthQuotaReferencePresentation.Empty(provider.Name, "尚未获取额度"), DateTimeOffset.UtcNow, showHeader: false);
-        QuotaReferenceUpdatedRun.Text = string.Empty;
+        SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
 
         _quotaAutoSavePending = false;
         _quotaAutoSaveTimer.Stop();
@@ -5139,7 +5160,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var workingReference = BuildQuotaReferenceFromEditor();
         if (!workingReference.Enabled)
         {
-            QuotaReferenceUpdatedRun.Text = string.Empty;
+            SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
             SetQuotaStatus(string.Empty);
             return;
         }
@@ -5339,7 +5360,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             QuotaMonthBaselineText.Text = monthly.BaselineText;
         }
 
-        QuotaReferenceUpdatedRun.Text = ProviderQuotaText.UpdatedAt(now);
+        SetQuotaReferenceUpdatedTime(now, now);
         SetQuotaStatus(string.Empty);
     }
 

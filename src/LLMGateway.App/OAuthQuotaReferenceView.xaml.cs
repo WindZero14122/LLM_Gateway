@@ -47,9 +47,16 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
         }
 
         HeaderText.Visibility = _showHeader ? Visibility.Visible : Visibility.Collapsed;
-        HeaderText.Text = presentation.FetchedAtUtc is { } fetchedAt
-            ? presentation.Title + " " + ProviderQuotaText.UpdatedAt(fetchedAt)
-            : presentation.Title;
+        if (presentation.FetchedAtUtc is { } fetchedAt)
+        {
+            HeaderText.Text = presentation.Title + " " + ProviderQuotaText.UpdatedAtRelative(fetchedAt, _now);
+            ToolTipService.SetToolTip(HeaderText, presentation.Title + " " + ProviderQuotaText.UpdatedAt(fetchedAt));
+        }
+        else
+        {
+            HeaderText.Text = presentation.Title;
+            ToolTipService.SetToolTip(HeaderText, null);
+        }
 
         foreach (var group in presentation.Groups)
         {

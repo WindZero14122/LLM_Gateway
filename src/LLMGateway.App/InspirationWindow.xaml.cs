@@ -34,6 +34,7 @@ public sealed partial class InspirationWindow : Window
     private Task _initializationTask = Task.CompletedTask;
     private long _projectMenuRequestVersion;
     private bool _windowClosed;
+    private readonly DispatcherQueueTimer _boundsDebounceTimer;
 
     public ObservableCollection<ProjectPickerCard> ProjectCards => _projectCards;
 
@@ -93,7 +94,15 @@ public sealed partial class InspirationWindow : Window
             new SidebarCostDataSource(directories, static () =>
                 Application.Current is App app ? (app.GatewayRunning, app.GatewayPort) : (false, 8317)));
         Activated += (_, _) => UpdatePageActivation();
-        AppWindow.Changed += (_, _) => UpdatePageActivation();
+        _boundsDebounceTimer = DispatcherQueue.CreateTimer();
+        _boundsDebounceTimer.Interval = TimeSpan.FromMilliseconds(500);
+        _boundsDebounceTimer.IsRepeating = false;
+        _boundsDebounceTimer.Tick += (_, _) =>
+        {
+            _boundsDebounceTimer.Stop();
+            _ = PersistWindowSettingsAsync();
+        };
+        AppWindow.Changed += OnAppWindowChanged;
         Closed += (_, _) =>
         {
             _windowClosed = true;
@@ -381,6 +390,82 @@ public sealed partial class InspirationWindow : Window
         }
         ToolTipService.SetToolTip(PageNavigationButton, label);
         AutomationProperties.SetName(PageNavigationButton, label);
+    }
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        UpdatePageActivation();
+        if (!_windowClosed && !_allowClose && AppWindow.IsVisible && (args.DidPositionChange || args.DidSizeChange))
+        {
+            _boundsDebounceTimer.Stop();
+            _boundsDebounceTimer.Start();
+        }
+    }
+
+    private async void CustomizeWindowSizeButton_Click(object sender, RoutedEventArgs e)
+    {
+        HideProjectPicker();
+        var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
+        var currentWidth = (int)Math.Round(AppWindow.Size.Width / scale);
+        var currentHeight = (int)Math.Round(AppWindow.Size.Height / scale);
+
+        var widthBox = new NumberBox
+        {
+            Header = "宽度 (px)",
+            Value = currentWidth,
+            Minimum = 320,
+            Maximum = 3840,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline
+        };
+        var heightBox = new NumberBox
+        {
+            Header = "高度 (px)",
+            Value = currentHeight,
+            Minimum = 480,
+            Maximum = 2160,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline
+        };
+
+        var presetStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 8) };
+        void AddPreset(string label, int w, int h)
+        {
+            var btn = new Button { Content = label, Padding = new Thickness(8, 4, 8, 4) };
+            btn.Click += (_, _) => { widthBox.Value = w; heightBox.Value = h; };
+            presetStack.Children.Add(btn);
+        }
+        AddPreset("紧凑 (380×600)", 380, 600);
+        AddPreset("标准 (520×760)", 520, 760);
+        AddPreset("扩展 (680×820)", 680, 820);
+
+        var content = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock { Text = "快捷预设：", Opacity = 0.8, FontSize = 12 },
+                presetStack,
+                widthBox,
+                heightBox
+            }
+        };
+
+        var dialog = new ContentDialog
+        {
+            Title = "自定义侧边栏尺寸",
+            Content = content,
+            PrimaryButtonText = "应用",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = PageContent.XamlRoot
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var targetW = (int)Math.Clamp(Math.Round(widthBox.Value * scale), 320 * scale, 3840 * scale);
+            var targetH = (int)Math.Clamp(Math.Round(heightBox.Value * scale), 480 * scale, 2160 * scale);
+            AppWindow.Resize(new SizeInt32(targetW, targetH));
+            await PersistWindowSettingsAsync();
+        }
     }
 
     private void OpenMainWindowButton_Click(object sender, RoutedEventArgs e)

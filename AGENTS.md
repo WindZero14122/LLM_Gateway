@@ -1,5 +1,20 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.13 灵感归档时间倒序、侧边栏尺寸与位置记忆及自定义、OAuth 刷新相对时间（2026-11-02）
+
+- 灵感归档页面排序：
+  - 在 `InspirationCardSortPolicy` 中新增 `SortArchived`，将已归档灵感卡片依据 `ArchivedAtUtc ?? CreatedAtUtc` 进行降序排列（若归档时间一致则回退至 `CreatedAtUtc` 降序和 `Id` 序），确保最新归档项呈现在归档列表最上方，最早归档项位于最下方；
+  - `InspirationPage.xaml.cs` 中 `_archivedCards` 的数据同步无缝切换为 `SortArchived`，保持与未归档活跃灵感卡片各自独立的排序职责与状态呈现。
+- 侧边栏尺寸与位置记忆及自定义尺寸支持：
+  - 自动记忆增强：在 `InspirationWindow.xaml.cs` 中引入 500ms 延迟的 `_boundsDebounceTimer` 防抖计时器，监听 `AppWindow.Changed`（位置或尺寸变更）事件，平滑落库至 `Inspiration.WindowBounds`，使运行时任意调整后的窗口位置与尺寸均能可靠记忆，不再仅依赖窗体关闭时持久化；
+  - 支持用户显式自定义尺寸：在侧边栏右上角菜单中新增“调整侧边栏尺寸”选项（`CustomizeWindowSizeButton_Click`），提供带输入验证的宽度与高度微调输入框（`NumberBox`，支持 DPI Scale 自适应）以及紧凑 (380×600)、标准 (520×760)、扩展 (680×820) 快捷预设，点击应用后实时重设窗口大小并保存配置。
+- OAuth 供应商刷新时间相对时间显示：
+  - 在 `ProviderQuotaText` 中实现健壮的时间差相对格式化算法 `RelativeTime` 与 `UpdatedAtRelative`（包含刚刚、xx秒前、xx分钟前、xx小时前、xx天前以及超过30天后回退至 yyyy-MM-dd 日期）；
+  - 在主程序 OAuth 供应商详情页（`MainPage.xaml` 与 `MainPage.xaml.cs`）以及侧边栏额度卡片（`OAuthQuotaReferenceView.xaml.cs`）中将具体日期时间显示升级为“（更新于 xx前）”，同时在标题 TextBlock 上悬停展示完整绝对时间 ToolTip，且随激活状态下的时钟与刷新计时器周期自然流转。
+- 自动化测试与质量门禁：
+  - 新增归档时间倒序单元测试 `Card_sort_archived_orders_by_newest_archived_timestamp` 与相对时间跨度全覆盖测试 `Relative_time_formats_various_ranges_accurately`，全量 LLMGateway.Tests 2286/2286 测试全部通过；
+  - 完整 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.13 / 0.67.13.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.13-x64.exe`：66,702,128 字节，SHA-256 `D73DEC0AEFCE155BE4DBCA050DF535EA4CEB2EDA98BEAC34BCA9F60F3FF2B724`；ARM64 `artifacts/LLMGateway-Setup-0.67.13-arm64.exe`：61,896,758 字节，SHA-256 `6263215875A17D45C6BC1124564A7BCE377DD972438BE75661A83ADA43D4BCB3`。两份 FileVersion 均为 0.67.13.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.13-SHA256SUMS.txt`。
 ## 0.67.12 网关开机自启动支持静默到托盘运行（2026-11-01）
 
 - 新增开机自启动静默运行功能选项：

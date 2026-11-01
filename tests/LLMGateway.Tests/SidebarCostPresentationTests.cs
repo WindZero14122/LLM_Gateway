@@ -33,6 +33,33 @@ public sealed class SidebarCostPresentationTests
         foreach (var index in new[] { 3, 6, 7 }) Assert.Equal("—", metrics[index].Value);
     }
 
+    [Theory]
+    [InlineData(10, "刚刚")]
+    [InlineData(29, "刚刚")]
+    [InlineData(30, "30秒前")]
+    [InlineData(59, "59秒前")]
+    [InlineData(60, "1分钟前")]
+    [InlineData(3599, "59分钟前")]
+    [InlineData(3600, "1小时前")]
+    [InlineData(86399, "23小时前")]
+    [InlineData(86400, "1天前")]
+    [InlineData(2591999, "29天前")]
+    public void Relative_time_formats_various_ranges_accurately(int elapsedSeconds, string expected)
+    {
+        var now = new DateTimeOffset(2026, 11, 1, 12, 0, 0, TimeSpan.Zero);
+        var timestamp = now.AddSeconds(-elapsedSeconds);
+        Assert.Equal(expected, ProviderQuotaText.RelativeTime(timestamp, now));
+        Assert.Equal("（更新于 " + expected + "）", ProviderQuotaText.UpdatedAtRelative(timestamp, now));
+    }
+
+    [Fact]
+    public void Relative_time_falls_back_to_date_when_older_than_30_days()
+    {
+        var now = new DateTimeOffset(2026, 11, 1, 12, 0, 0, TimeSpan.Zero);
+        var timestamp = now.AddDays(-31);
+        Assert.Equal(timestamp.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.CurrentCulture), ProviderQuotaText.RelativeTime(timestamp, now));
+    }
+
     [Fact]
     public void Provider_quota_percent_always_uses_one_decimal_place()
     {

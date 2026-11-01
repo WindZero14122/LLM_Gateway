@@ -45,6 +45,10 @@
                         PointerEntered="ProjectPickerBorder_PointerEntered"
                         PointerExited="ProjectPickerBorder_PointerExited">
                     <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="8">
+                        <Button Content="调整侧边栏尺寸" Click="CustomizeWindowSizeButton_Click"
+                                HorizontalAlignment="Stretch"
+                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
                         <Button Content="打开主窗口" Click="OpenMainWindowButton_Click"
                                 HorizontalAlignment="Stretch"
                                 Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"

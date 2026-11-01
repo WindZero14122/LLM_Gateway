@@ -29,8 +29,22 @@ internal static class ProviderQuotaText
             : fallback;
     }
 
+    internal static string RelativeTime(DateTimeOffset timestamp, DateTimeOffset now)
+    {
+        var elapsed = now - timestamp;
+        if (elapsed < TimeSpan.FromSeconds(30)) return "刚刚";
+        if (elapsed < TimeSpan.FromMinutes(1)) return Math.Max(1, (int)elapsed.TotalSeconds) + "秒前";
+        if (elapsed < TimeSpan.FromHours(1)) return Math.Max(1, (int)elapsed.TotalMinutes) + "分钟前";
+        if (elapsed < TimeSpan.FromDays(1)) return Math.Max(1, (int)elapsed.TotalHours) + "小时前";
+        if (elapsed < TimeSpan.FromDays(30)) return Math.Max(1, (int)elapsed.TotalDays) + "天前";
+        return timestamp.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.CurrentCulture);
+    }
+
+    internal static string UpdatedAtRelative(DateTimeOffset fetchedAt, DateTimeOffset now)
+        => "（更新于 " + RelativeTime(fetchedAt, now) + "）";
+
     internal static string UpdatedAt(DateTimeOffset fetchedAt)
-        => $"（更新时间：{fetchedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture)}）";
+        => "（更新时间：" + fetchedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture) + "）";
 
     internal static string ResetCountdown(DateTimeOffset resetAt, DateTimeOffset now)
     {

@@ -600,7 +600,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             var all = await repository.ListAsync(_currentWorkspaceId, includeArchived: true);
             if (version != Volatile.Read(ref _loadVersion)) return;
             SynchronizeCards(_cards, InspirationCardSortPolicy.Sort(all.Where(static item => item.ArchivedAtUtc is null)));
-            SynchronizeCards(_archivedCards, InspirationCardSortPolicy.Sort(all.Where(static item => item.ArchivedAtUtc is not null)));
+            SynchronizeCards(_archivedCards, InspirationCardSortPolicy.SortArchived(all.Where(static item => item.ArchivedAtUtc is not null)));
             EnsureListViewScrollToTop();
             var activeIds = _cards.Select(static card => card.Item.Id).ToHashSet(StringComparer.Ordinal);
             _mergeSelectedItemIds.RemoveWhere(id => !activeIds.Contains(id));
