@@ -23,6 +23,7 @@ public sealed partial class MainPage
     private TextBlock CodexIntegrationStatusText => CodexConnectionView.CodexIntegrationStatusText;
     private ToggleSwitch CodexUnifiedContextSwitch => CodexConnectionView.CodexUnifiedContextSwitch;
     private ComboBox CodexUnifiedContextComboBox => CodexConnectionView.CodexUnifiedContextComboBox;
+    private ComboBox CodexNativeSubagentModelComboBox => CodexConnectionView.CodexNativeSubagentModelComboBox;
     private ComboBox CodexSubagentModeComboBox => CodexConnectionView.CodexSubagentModeComboBox;
     private ComboBox CodexSubagentModelComboBox => CodexConnectionView.CodexSubagentModelComboBox;
     private ComboBox CodexSubagentReasoningEffortComboBox => CodexConnectionView.CodexSubagentReasoningEffortComboBox;
@@ -42,6 +43,7 @@ public sealed partial class MainPage
         _repository = repository;
         _dataDirectories = dataDirectories;
         _codexIntegrationManager = new CodexIntegrationManager(() => profileDirectory);
+        CodexNativeSubagentModelComboBox.SelectionChanged += CodexNativeSubagentModelComboBox_SelectionChanged;
         CodexSubagentModeComboBox.SelectionChanged += CodexSubagentModeComboBox_SelectionChanged;
         CodexSubagentModelComboBox.SelectionChanged += CodexSubagentModelComboBox_SelectionChanged;
         CodexSubagentReasoningEffortComboBox.SelectionChanged += CodexSubagentReasoningEffortComboBox_SelectionChanged;
@@ -141,7 +143,7 @@ public sealed partial class MainPage
 
     public async Task ConnectForTestAsync(string catalogJson)
     {
-        var choice = ReadCodexSubagentSelection();
+        var choice = ReadCodexSubagentSelection(forGatewayConnection: true);
         await SubagentConfiguration.ApplyIntegrationAsync("dpapi:v1:AQIDBA==", catalogJson, 8317, connect: true, requested: choice);
         RefreshCodexConnectionBadge();
         SetCodexIntegrationBusy(false);

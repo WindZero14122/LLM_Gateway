@@ -75,13 +75,14 @@
                 </StackPanel>
             </Grid>
             <StackPanel x:Name="CodexSubagentControlsPanel" x:FieldModifier="public" Spacing="12">
-                <ComboBox x:Name="CodexSubagentModeComboBox" x:FieldModifier="public" Header="配置模式" HorizontalAlignment="Stretch" AutomationProperties.Name="子代理配置模式" AutomationProperties.AutomationId="CodexSubagentModeComboBox">
+                <ComboBox x:Name="CodexNativeSubagentModelComboBox" x:FieldModifier="public" Header="Codex 原生子代理设置" HorizontalAlignment="Stretch" AutomationProperties.Name="Codex 原生子代理设置" AutomationProperties.AutomationId="CodexNativeSubagentModelComboBox" />
+                <ComboBox x:Name="CodexSubagentModeComboBox" x:FieldModifier="public" Header="网关子代理配置模式" HorizontalAlignment="Stretch" AutomationProperties.Name="子代理配置模式" AutomationProperties.AutomationId="CodexSubagentModeComboBox">
                     <ComboBoxItem Content="所有配置追随主代理" Tag="follow-all" />
                     <ComboBoxItem Content="仅模型追随主代理" Tag="follow-model" />
                     <ComboBoxItem Content="自定义模型与思考强度" Tag="custom" />
                 </ComboBox>
                 <Grid x:Name="SubagentFields" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="16" RowSpacing="12">
-                    <ComboBox x:Name="CodexSubagentModelComboBox" x:FieldModifier="public" Header="默认模型" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexSubagentModelComboBox" />
+                    <ComboBox x:Name="CodexSubagentModelComboBox" x:FieldModifier="public" Header="网关连接Codex后子代理" HorizontalAlignment="Stretch" AutomationProperties.Name="网关连接Codex后子代理" AutomationProperties.AutomationId="CodexSubagentModelComboBox" />
                     <ComboBox x:Name="CodexSubagentReasoningEffortComboBox" x:FieldModifier="public" Grid.Column="1" Header="思考强度" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexSubagentReasoningEffortComboBox" />
                 </Grid>
                 <TextBlock Text="加速设置：跟随主会话（Codex 子代理不提供独立加速配置）" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />

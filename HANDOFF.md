@@ -1,5 +1,17 @@
 # LLM Gateway 开发交接文档
 
+## 2026-11-01 当前交接：0.67.8 子代理模型选择双下拉框与展示名称简化
+
+- 基线 `origin/main@4be45a5`，隔离分支 `codex/subagent-dropdown-names`，工作树 `.worktrees/subagent-dropdown-names`。
+- 简化连接页面中子代理模型选择下拉菜单列表项模型名称重复啰唆的问题，统一按“供应商/模型名称”格式展示（第一方模型展示为 `OpenAI/{DisplayName}`，普通直连为 `{Provider.Name}/{Model.DisplayName}`，暴露直连为 `{Provider.Name}/{Row.DisplayName}`，暴露竞争池为 `竞争池/{Row.DisplayName}`，消除 `Flash (Flash)` 或 `GPT-6.1-Sol (OpenAI 账号/GPT-6.1-Sol)` 等冗余括号重复）。
+- 拆分子代理模型选择控件为两个独立下拉框：
+  1. `CodexNativeSubagentModelComboBox`（Codex 原生子代理设置），仅允许选择第一方模型或跟随主代理模型，对应未连接时的离线原生配置与断开恢复基准；
+  2. `CodexSubagentModelComboBox`（网关连接Codex后子代理），提供网关连接后应用的子代理模型配置（包含网关暴露模型、直连模型、竞争池与跟随主代理）。
+- 在 `CodexSubagentOptions`、`CodexSubagentTarget` 与 restore 元数据中持久化 `NativeModelSlug`，实现连接与断开/恢复时双向平滑保留原生子代理偏好。
+- 在 `CodexIntegrationManager` 文件原子替换中加入短暂文件占用退避重试，提升 Windows 防病毒/索引服务干扰下的保存鲁棒性。
+- 定向单元测试 4/4；Release 全量 2258/2258；CodexSubagentSmoke UI 烟雾测试 38/38 全部通过；完整解决方案 Release build 0 错误，仅既有 WMC1506；`eng/Validate-Project.ps1` 通过 0.67.8 / 0.67.8.0。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.8-x64.exe`：66,661,754 字节，SHA-256 `CCE4FC13398F5088CB49343EA145AE50706268EF9BE904C95E1C1326525B1F9A`；ARM64 `artifacts/LLMGateway-Setup-0.67.8-arm64.exe`：61,853,146 字节，SHA-256 `3A9F90137D961FAB1099991B630EFA62FCCD7D94E42A56A83534475EE2D20CC2`。FileVersion 均为 0.67.8.0，已通过资源、运行时和 PE 架构门禁，仅构建，未安装或运行。清单为 `artifacts/LLMGateway-Setup-0.67.8-SHA256SUMS.txt`。
+
 ## 2026-11-01 当前交接：0.67.7 第一方密文代理消息重放
 
 - 基线 `origin/main@4be45a5`，隔离分支 `codex/agent-message-native-recovery`，工作树 `.worktrees/agent-message-native-recovery`。

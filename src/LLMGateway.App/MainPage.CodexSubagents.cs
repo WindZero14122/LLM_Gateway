@@ -88,7 +88,8 @@ public sealed partial class MainPage
             catch (InvalidOperationException) { /* Display the missing choice rather than substituting a model. */ }
         }
         SetSubagentMode(GetSubagentMode(preference));
-        PopulateSubagentModelChoices(preference);
+        PopulateNativeSubagentModelChoices(preference.NativeModelSlug);
+        PopulateGatewaySubagentModelChoices(preference);
     }
 
     private static string GetSubagentMode(CodexSubagentOptions preference) =>
@@ -110,7 +111,43 @@ public sealed partial class MainPage
         finally { _loadingSubagentSettings = false; }
     }
 
-    private void PopulateSubagentModelChoices(CodexSubagentOptions preference)
+    private void PopulateNativeSubagentModelChoices(string? selectedSlug)
+    {
+        CodexNativeSubagentModelComboBox.Items.Clear();
+        var followMainItem = new ComboBoxItem
+        {
+            Content = "跟随主代理模型",
+            Tag = new SubagentModelItem("跟随主代理模型", null, null, [],
+                Source: CodexSubagentModelSource.Native, FollowModel: true)
+        };
+        CodexNativeSubagentModelComboBox.Items.Add(followMainItem);
+        ComboBoxItem? selectedItem = string.IsNullOrWhiteSpace(selectedSlug) ? followMainItem : null;
+
+        foreach (var native in _nativeSubagentModels)
+        {
+            var item = CreateNativeSubagentItem(native, selectedSlug);
+            CodexNativeSubagentModelComboBox.Items.Add(item);
+            if (string.Equals(native.Slug, selectedSlug, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedItem = item;
+            }
+        }
+
+        if (selectedItem is null && !string.IsNullOrWhiteSpace(selectedSlug))
+        {
+            selectedItem = new ComboBoxItem
+            {
+                Content = $"不可用：{selectedSlug}",
+                Tag = new SubagentModelItem("不可用", selectedSlug, selectedSlug, [],
+                    Source: CodexSubagentModelSource.Native, IsAvailable: false)
+            };
+            CodexNativeSubagentModelComboBox.Items.Add(selectedItem);
+        }
+
+        CodexNativeSubagentModelComboBox.SelectedItem = selectedItem ?? followMainItem;
+    }
+
+    private void PopulateGatewaySubagentModelChoices(CodexSubagentOptions preference)
     {
         if (IsFollowModelMode)
         {
@@ -119,31 +156,26 @@ public sealed partial class MainPage
             {
                 Content = "跟随主代理模型",
                 Tag = new SubagentModelItem("跟随主代理模型", null, null, [],
-                    IsAvailable: true, FollowModel: true, FollowReasoning: IsFollowReasoningMode)
+                    IsAvailable: true, FollowModel: true, FollowReasoning: IsFollowReasoningMode,
+                    Source: CodexSubagentModelSource.Gateway)
             };
             CodexSubagentModelComboBox.Items.Add(item);
             CodexSubagentModelComboBox.SelectedItem = item;
             UpdateSubagentReasoningEffortOptions(preference.ReasoningEffort);
             return;
         }
+
         CodexSubagentModelComboBox.Items.Clear();
         ComboBoxItem? selectedItem = null;
-        foreach (var native in _nativeSubagentModels)
-        {
-            var nativeItem = CreateNativeSubagentItem(native, preference);
-            CodexSubagentModelComboBox.Items.Add(nativeItem);
-            if (!preference.EffectiveModelFollowsMain &&
-                preference.ModelSource == CodexSubagentModelSource.Native &&
-                string.Equals(native.Slug, preference.TargetPublicModelId, StringComparison.Ordinal))
-                selectedItem = nativeItem;
-        }
-        if (_codexIntegrationManager.GetStatus().IsApplied && _snapshot is not null)
+
+        if (_snapshot is not null)
         {
             foreach (var candidate in CodexSubagentModelCatalog.Build(_snapshot))
             {
+                var label = candidate.EffectiveDisplayLabel;
                 var item = new ComboBoxItem
                 {
-                    Content = $"{candidate.DisplayName} ({candidate.PublicModelId})",
+                    Content = label,
                     Tag = new SubagentModelItem(candidate.DisplayName, candidate.PublicModelId,
                         candidate.CatalogSlug, candidate.ReasoningEfforts,
                         Source: CodexSubagentModelSource.Gateway,
@@ -165,7 +197,7 @@ public sealed partial class MainPage
             {
                 Content = preferred is null ? "跟随主代理模型" : $"不可用：{preferred}",
                 Tag = new SubagentModelItem("不可用", preferred, null, [],
-                    Source: preference.ModelSource, ExposedId: preference.TargetExposedModelId,
+                    Source: CodexSubagentModelSource.Gateway, ExposedId: preference.TargetExposedModelId,
                     ProviderModelId: preference.TargetProviderModelId, IsAvailable: false,
                     FollowModel: preference.EffectiveModelFollowsMain,
                     FollowReasoning: preference.EffectiveReasoningFollowsMain)
@@ -192,7 +224,7 @@ public sealed partial class MainPage
 
     private static ComboBoxItem CreateNativeSubagentItem(
         CodexNativeModel native,
-        CodexSubagentOptions preference)
+        string? selectedSlug)
     {
         var efforts = native.ReasoningEfforts
             .Select(static effort => Enum.TryParse<ReasoningEffort>(effort, ignoreCase: true, out var parsed)
@@ -203,11 +235,9 @@ public sealed partial class MainPage
             .ToArray();
         return new ComboBoxItem
         {
-            Content = $"{native.DisplayName} ({native.Slug}) [第一方]",
+            Content = $"OpenAI/{native.DisplayName}",
             Tag = new SubagentModelItem(native.DisplayName, native.Slug, native.Slug, efforts,
-                Source: CodexSubagentModelSource.Native,
-                FollowModel: preference.EffectiveModelFollowsMain,
-                FollowReasoning: preference.EffectiveReasoningFollowsMain)
+                Source: CodexSubagentModelSource.Native)
         };
     }
 
@@ -252,12 +282,11 @@ public sealed partial class MainPage
         UpdateCodexSubagentAvailability();
     }
 
-    private CodexSubagentOptions ReadCodexSubagentSelection()
+    private CodexSubagentOptions ReadCodexSubagentSelection(bool forGatewayConnection = false)
     {
-        if ((CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is not SubagentModelItem { IsAvailable: true } model)
-            throw new InvalidOperationException("所选子代理模型或思考强度不可用，请重新选择。");
-        if (!IsFollowModelMode && string.IsNullOrWhiteSpace(model.ModelId))
-            throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
+        var nativeItem = (CodexNativeSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag as SubagentModelItem;
+        var nativeSlug = nativeItem?.ModelId;
+
         var effort = CodexSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem;
         // Follow-main deliberately disables the effort control, including its items.
         if (!IsFollowReasoningMode && effort is not { IsEnabled: true })
@@ -267,25 +296,96 @@ public sealed partial class MainPage
         var selectedEffort = followsReasoning || Equals(effort?.Tag, "auto") ? null : effort?.Tag as string;
         if (followsModel && !followsReasoning && selectedEffort is null)
             throw new InvalidOperationException("自定义思考模式必须选择明确的思考强度。");
-        return SubagentConfiguration.Options with
+
+        var connection = _codexIntegrationManager.GetStatus();
+
+        if (followsModel)
         {
-            FollowMainAgent = followsModel && followsReasoning,
-            ModelFollowsMain = followsModel,
-            ReasoningFollowsMain = followsReasoning,
-            TargetExposedModelId = followsModel ? null : model.ExposedId,
-            TargetProviderModelId = followsModel ? null : model.ProviderModelId,
-            TargetPublicModelId = followsModel ? null : model.ModelId,
-            ReasoningEffort = selectedEffort,
-            ModelSource = followsModel ? CodexSubagentModelSource.Native : model.Source
-        };
+            return SubagentConfiguration.Options with
+            {
+                FollowMainAgent = followsModel && followsReasoning,
+                ModelFollowsMain = followsModel,
+                ReasoningFollowsMain = followsReasoning,
+                TargetExposedModelId = null,
+                TargetProviderModelId = null,
+                TargetPublicModelId = null,
+                ReasoningEffort = selectedEffort,
+                ModelSource = CodexSubagentModelSource.Native,
+                NativeModelSlug = nativeSlug
+            };
+        }
+
+        var isConnectedOrConnecting = connection.IsApplied || forGatewayConnection;
+
+        if (isConnectedOrConnecting)
+        {
+            if (SubagentConfiguration.Options.ModelSource == CodexSubagentModelSource.Native &&
+                (CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is not SubagentModelItem { Source: CodexSubagentModelSource.Gateway, IsAvailable: true })
+            {
+                if (string.IsNullOrWhiteSpace(nativeSlug))
+                    throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
+
+                return SubagentConfiguration.Options with
+                {
+                    FollowMainAgent = false,
+                    ModelFollowsMain = false,
+                    ReasoningFollowsMain = followsReasoning,
+                    TargetExposedModelId = null,
+                    TargetProviderModelId = null,
+                    TargetPublicModelId = nativeSlug,
+                    ReasoningEffort = selectedEffort,
+                    ModelSource = CodexSubagentModelSource.Native,
+                    NativeModelSlug = nativeSlug
+                };
+            }
+
+            if ((CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is not SubagentModelItem { IsAvailable: true } model)
+                throw new InvalidOperationException("所选子代理模型或思考强度不可用，请重新选择。");
+            if (string.IsNullOrWhiteSpace(model.ModelId))
+                throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
+
+            return SubagentConfiguration.Options with
+            {
+                FollowMainAgent = false,
+                ModelFollowsMain = false,
+                ReasoningFollowsMain = followsReasoning,
+                TargetExposedModelId = model.ExposedId,
+                TargetProviderModelId = model.ProviderModelId,
+                TargetPublicModelId = model.ModelId,
+                ReasoningEffort = selectedEffort,
+                ModelSource = model.Source,
+                NativeModelSlug = nativeSlug
+            };
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(nativeSlug))
+                throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
+
+            return SubagentConfiguration.Options with
+            {
+                FollowMainAgent = false,
+                ModelFollowsMain = false,
+                ReasoningFollowsMain = followsReasoning,
+                TargetExposedModelId = null,
+                TargetProviderModelId = null,
+                TargetPublicModelId = nativeSlug,
+                ReasoningEffort = selectedEffort,
+                ModelSource = CodexSubagentModelSource.Native,
+                NativeModelSlug = nativeSlug
+            };
+        }
     }
 
     private void RefreshCodexSubagentModelListIfLoaded()
     {
         if (_loadingSubagentSettings || !SubagentConfiguration.IsLoaded) return;
+        var nativeItem = (CodexNativeSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag as SubagentModelItem;
+        var nativeSlug = nativeItem?.ModelId;
         if (CodexSubagentModelComboBox.SelectedItem is ComboBoxItem { Tag: SubagentModelItem model })
         {
             var effort = (CodexSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
+            var connection = _codexIntegrationManager.GetStatus();
             _subagentDraft = SubagentConfiguration.Options with
             {
                 FollowMainAgent = IsFollowModelMode && IsFollowReasoningMode,
@@ -295,7 +395,8 @@ public sealed partial class MainPage
                 TargetProviderModelId = IsFollowModelMode ? null : model.ProviderModelId,
                 TargetPublicModelId = IsFollowModelMode ? null : model.ModelId,
                 ReasoningEffort = IsFollowReasoningMode || effort == "auto" ? null : effort,
-                ModelSource = IsFollowModelMode ? CodexSubagentModelSource.Native : model.Source
+                ModelSource = connection.IsApplied ? CodexSubagentModelSource.Gateway : CodexSubagentModelSource.Native,
+                NativeModelSlug = nativeSlug
             };
         }
         _loadingSubagentSettings = true;
@@ -333,6 +434,7 @@ public sealed partial class MainPage
         var subagent = _codexIntegrationManager.GetSubagentStatus();
         var editable = !_codexIntegrationBusy && !_savingCodexUnifiedContext && !_loadingSubagentSettings &&
             SubagentConfiguration.IsLoaded;
+        CodexNativeSubagentModelComboBox.IsEnabled = editable;
         CodexSubagentModeComboBox.IsEnabled = editable;
         CodexSubagentModelComboBox.IsEnabled = editable && !IsFollowModelMode;
         CodexSubagentReasoningEffortComboBox.IsEnabled = editable && !IsFollowReasoningMode;
@@ -342,6 +444,13 @@ public sealed partial class MainPage
         CodexSubagentApplyButton.Visibility = _subagentAutoSaveFailed
             ? Microsoft.UI.Xaml.Visibility.Visible
             : Microsoft.UI.Xaml.Visibility.Collapsed;
+    }
+
+    private void CodexNativeSubagentModelComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingSubagentSettings) return;
+        UpdateCodexSubagentAvailability();
+        ScheduleCodexSubagentAutoSave();
     }
 
     private void CodexSubagentModelComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -376,7 +485,8 @@ public sealed partial class MainPage
                 {
                     Content = "跟随主代理模型",
                     Tag = new SubagentModelItem("跟随主代理模型", null, null, [],
-                        IsAvailable: true, FollowModel: true, FollowReasoning: IsFollowReasoningMode)
+                        IsAvailable: true, FollowModel: true, FollowReasoning: IsFollowReasoningMode,
+                        Source: CodexSubagentModelSource.Gateway)
                 };
                 CodexSubagentModelComboBox.Items.Add(item);
                 CodexSubagentModelComboBox.SelectedItem = item;
@@ -384,10 +494,11 @@ public sealed partial class MainPage
             else if (CodexSubagentModelComboBox.Items.Count == 0 ||
                      (CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is SubagentModelItem { FollowModel: true })
             {
-                PopulateSubagentModelChoices(SubagentConfiguration.Options with
+                PopulateGatewaySubagentModelChoices(SubagentConfiguration.Options with
                 {
                     ModelFollowsMain = false,
-                    ReasoningFollowsMain = IsFollowReasoningMode
+                    ReasoningFollowsMain = IsFollowReasoningMode,
+                    ModelSource = CodexSubagentModelSource.Gateway
                 });
             }
             UpdateSubagentReasoningEffortOptions(SubagentConfiguration.Options.ReasoningEffort);
@@ -511,7 +622,7 @@ public sealed partial class MainPage
             if (automatic)
             {
                 _subagentAutoSaveFailed = true;
-                CodexSubagentStatusText.Text = "子代理配置未能自动保存；请检查模型目录与配置后重试。";
+                CodexSubagentStatusText.Text = $"子代理配置未能自动保存；{exception.Message}";
                 CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
                 CodexSubagentApplyButton.IsEnabled = true;
             }

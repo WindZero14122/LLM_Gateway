@@ -38,6 +38,42 @@ public sealed class CodexSubagentModelCatalogTests
             item.ProviderModelId == "race-a" && item.PublicModelId == "Provider One/Race A");
         Assert.Contains(candidates, item => item.Kind == CodexSubagentCandidateKind.GatewayDirect &&
             item.ProviderModelId == "race-b" && item.PublicModelId == "Provider Two/Race B");
+
+        var exposed = candidates.Single(item => item.ExposedModelId == "exposed");
+        Assert.Equal("Provider One/exposed", exposed.EffectiveDisplayLabel);
+
+        var race = candidates.Single(item => item.ExposedModelId == "race-pool");
+        Assert.Equal("竞争池/race-pool", race.EffectiveDisplayLabel);
+
+        var direct = candidates.Single(item => item.ProviderModelId == "direct-model");
+        Assert.Equal("Provider One/Direct", direct.EffectiveDisplayLabel);
+    }
+
+    [Fact]
+    public void Display_label_formats_as_provider_slash_model_name_without_redundancy()
+    {
+        var snapshot = Snapshot(
+            [Provider("p1", "OpenAI 账号"), Provider("p2", "DeepSeek")],
+            [
+                Model("m1", "p1", "GPT-6.1-Sol", [ReasoningEffort.High]),
+                Model("m2", "p2", "Flash", [ReasoningEffort.Low])
+            ],
+            [
+                Direct("exp-1", "m1"),
+                Race("race-flash", "pool")
+            ],
+            [Pool("pool", Member("m2"))]);
+
+        var candidates = CodexSubagentModelCatalog.Build(snapshot);
+
+        var directExposed = candidates.Single(item => item.ExposedModelId == "exp-1");
+        Assert.Equal("OpenAI 账号/exp-1", directExposed.EffectiveDisplayLabel);
+
+        var raceExposed = candidates.Single(item => item.ExposedModelId == "race-flash");
+        Assert.Equal("竞争池/race-flash", raceExposed.EffectiveDisplayLabel);
+
+        var directModel = candidates.Single(item => item.ProviderModelId == "m1" && item.Kind == CodexSubagentCandidateKind.GatewayDirect);
+        Assert.Equal("OpenAI 账号/GPT-6.1-Sol", directModel.EffectiveDisplayLabel);
     }
 
     [Fact]

@@ -524,14 +524,16 @@ catch {
             return CodexSubagentConfigEditor.Apply(configText, new CodexSubagentTarget(
                 FollowMainAgent: true,
                 ModelFollowsMain: true,
-                ReasoningFollowsMain: true));
+                ReasoningFollowsMain: true,
+                NativeModelSlug: selection.NativeModelSlug));
 
         if (selection.ModelSlug is null && selection.FollowMainModel && !selection.FollowMainReasoning)
             return CodexSubagentConfigEditor.Apply(configText, new CodexSubagentTarget(
                 FollowMainAgent: false,
                 ReasoningEffort: selection.ReasoningEffort,
                 ModelFollowsMain: true,
-                ReasoningFollowsMain: false));
+                ReasoningFollowsMain: false,
+                NativeModelSlug: selection.NativeModelSlug));
 
         if (selection.Kind is not (CodexSubagentSelectionKind.Model or CodexSubagentSelectionKind.NativeModel) ||
             string.IsNullOrWhiteSpace(selection.ModelSlug))
@@ -545,7 +547,8 @@ catch {
                 ModelSlug: slug,
                 ReasoningEffort: selection.ReasoningEffort,
                 ModelFollowsMain: selection.FollowMainModel,
-                ReasoningFollowsMain: selection.FollowMainReasoning));
+                ReasoningFollowsMain: selection.FollowMainReasoning,
+                NativeModelSlug: selection.NativeModelSlug));
     }
 
     private static string ResolveSubagentModelSlug(CodexSubagentSelection selection, string catalogJson)
@@ -659,7 +662,7 @@ catch {
                 writer.Flush();
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporaryPath, path, overwrite: true);
+            MoveWithRetry(temporaryPath, path);
         }
         finally
         {
@@ -701,7 +704,7 @@ catch {
                     throw new InvalidOperationException("Codex config.toml changed while the integration was being prepared; no configuration was replaced.");
             }
 
-            File.Move(temporaryPath, path, overwrite: true);
+            MoveWithRetry(temporaryPath, path);
         }
         finally
         {
@@ -709,6 +712,23 @@ catch {
         }
     }
 
+
+    private static void MoveWithRetry(string source, string destination)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            try
+            {
+                File.Move(source, destination, overwrite: true);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 9) throw;
+                Thread.Sleep(30 * (attempt + 1));
+            }
+        }
+    }
     private sealed record IntegrationPaths(
         string ProfileDirectory,
         string ConfigPath,

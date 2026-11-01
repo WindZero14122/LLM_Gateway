@@ -452,7 +452,7 @@ public sealed partial class MainPage
         {
             if (!SubagentConfiguration.IsLoaded)
                 throw new InvalidOperationException("无法读取子代理偏好；请修复已保存的配置后重试。");
-            if (useCurrentSubagentSelection) requested = ReadCodexSubagentSelection();
+            if (useCurrentSubagentSelection) requested = ReadCodexSubagentSelection(forGatewayConnection: true);
         }
         catch (Exception exception)
         {

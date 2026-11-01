@@ -457,4 +457,28 @@ public sealed class CodexSubagentConfigEditorTests
         var inspection = CodexSubagentConfigEditor.Inspect(corrupted);
         Assert.Equal(CodexSubagentConfigStatus.Invalid, inspection.Status);
     }
+
+    [Fact]
+    public void Apply_with_native_model_slug_updates_restore_target_when_reapplied()
+    {
+        var target1 = new CodexSubagentTarget(
+            FollowMainAgent: false,
+            ModelSlug: "gateway-model",
+            ReasoningEffort: "high");
+
+        var applied1 = CodexSubagentConfigEditor.Apply(RealisticConfigWithAgents, target1);
+        Assert.Equal("gpt-6-luna", CodexSubagentConfigEditor.Inspect(applied1).PriorModel);
+
+        var target2 = new CodexSubagentTarget(
+            FollowMainAgent: false,
+            ModelSlug: "gateway-model",
+            ReasoningEffort: "high",
+            NativeModelSlug: "gpt-6-sol");
+
+        var applied2 = CodexSubagentConfigEditor.Apply(applied1, target2);
+        Assert.Equal("gpt-6-sol", CodexSubagentConfigEditor.Inspect(applied2).PriorModel);
+
+        var restored = CodexSubagentConfigEditor.Restore(applied2);
+        Assert.Contains("default_subagent_model = \"gpt-6-sol\"", restored);
+    }
 }

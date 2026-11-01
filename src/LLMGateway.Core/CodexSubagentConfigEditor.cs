@@ -20,7 +20,8 @@ public sealed record CodexSubagentTarget(
     string? ModelSlug = null,
     string? ReasoningEffort = null,
     bool? ModelFollowsMain = null,
-    bool? ReasoningFollowsMain = null)
+    bool? ReasoningFollowsMain = null,
+    string? NativeModelSlug = null)
 {
     public bool FollowMainModel => ModelFollowsMain ?? (FollowMainAgent || string.IsNullOrWhiteSpace(ModelSlug));
         // Omitting effort means Codex uses the model default. Only a model that
@@ -99,7 +100,12 @@ public static class CodexSubagentConfigEditor
 
         if (tableIndices.Count == 0)
         {
-            var initialPrevious = new PreviousSubagentSettings(null, null, CreatedAgentsTable: true);
+            var initialPrevious = new PreviousSubagentSettings(
+                target.NativeModelSlug is not null
+                    ? (string.IsNullOrWhiteSpace(target.NativeModelSlug) ? null : $"default_subagent_model = \"{target.NativeModelSlug}\"")
+                    : null,
+                null,
+                CreatedAgentsTable: true);
             var initialPreviousBase64 = EncodePrevious(initialPrevious);
             var initialBlock = RenderManagedBlock(initialPreviousBase64, target);
 
@@ -121,6 +127,16 @@ public static class CodexSubagentConfigEditor
         {
             resolvedPreviousBase64 = ValidateSubagentBlock(lines, existingBlock.Start, existingBlock.End);
             EnsureNoSubagentSettingsOutsideBlock(lines, tableIndex + 1, tableEnd, existingBlock.Start, existingBlock.End);
+            if (target.NativeModelSlug is not null)
+            {
+                var prev = DecodePrevious(resolvedPreviousBase64);
+                resolvedPreviousBase64 = EncodePrevious(prev with
+                {
+                    DefaultSubagentModelLine = string.IsNullOrWhiteSpace(target.NativeModelSlug)
+                        ? null
+                        : $"default_subagent_model = \"{target.NativeModelSlug}\""
+                });
+            }
             lines.RemoveRange(existingBlock.Start, existingBlock.Length);
             tableEnd -= existingBlock.Length;
         }
@@ -141,7 +157,9 @@ public static class CodexSubagentConfigEditor
             var effortSetting = settings.FirstOrDefault(static s => s.Key == "default_subagent_reasoning_effort");
 
             var previous = new PreviousSubagentSettings(
-                modelSetting?.Line,
+                target.NativeModelSlug is not null
+                    ? (string.IsNullOrWhiteSpace(target.NativeModelSlug) ? null : $"default_subagent_model = \"{target.NativeModelSlug}\"")
+                    : modelSetting?.Line,
                 effortSetting?.Line,
                 CreatedAgentsTable: false);
             resolvedPreviousBase64 = EncodePrevious(previous);
@@ -149,6 +167,11 @@ public static class CodexSubagentConfigEditor
             if (modelSetting is not null)
             {
                 lines[modelSetting.Index] = ModelSlot;
+            }
+            else if (target.NativeModelSlug is not null && !string.IsNullOrWhiteSpace(target.NativeModelSlug))
+            {
+                lines.Insert(tableIndex + 1, ModelSlot);
+                tableEnd++;
             }
             if (effortSetting is not null)
             {
@@ -189,6 +212,7 @@ public static class CodexSubagentConfigEditor
         tableEnd -= block.Length;
 
         var slots = FindSubagentSlotIndices(lines, tableIndex + 1, tableEnd);
+        var restoredModelSlot = false;
         for (var i = slots.Count - 1; i >= 0; i--)
         {
             var idx = slots[i];
@@ -196,7 +220,10 @@ public static class CodexSubagentConfigEditor
             if (slotLine == ModelSlot)
             {
                 if (previous.DefaultSubagentModelLine is not null)
+                {
                     lines[idx] = previous.DefaultSubagentModelLine;
+                    restoredModelSlot = true;
+                }
                 else
                     lines.RemoveAt(idx);
             }
@@ -207,6 +234,11 @@ public static class CodexSubagentConfigEditor
                 else
                     lines.RemoveAt(idx);
             }
+        }
+
+        if (previous.DefaultSubagentModelLine is not null && !restoredModelSlot)
+        {
+            lines.Insert(tableIndex + 1, previous.DefaultSubagentModelLine);
         }
 
         if (previous.CreatedAgentsTable)

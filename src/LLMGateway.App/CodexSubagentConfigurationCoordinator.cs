@@ -32,7 +32,15 @@ public sealed class CodexSubagentConfigurationCoordinator(
                         ModelFollowsMain = inspection.ModelFollowsMain,
                         ReasoningFollowsMain = inspection.ReasoningFollowsMain,
                         TargetPublicModelId = inspection.ManagedModelSlug,
-                        ReasoningEffort = inspection.ManagedReasoningEffort
+                        ReasoningEffort = inspection.ManagedReasoningEffort,
+                        NativeModelSlug = inspection.PriorModel
+                    };
+                }
+                else
+                {
+                    Options = Options with
+                    {
+                        NativeModelSlug = inspection.ExistingModel
                     };
                 }
             }
@@ -49,6 +57,17 @@ public sealed class CodexSubagentConfigurationCoordinator(
                 // unselectable. Keep that preference visible and require an
                 // explicit save instead of discarding it during load.
                 ValidateStoredShape(stored);
+                if (stored.NativeModelSlug is null)
+                {
+                    var inspection = integration.GetSubagentStatus().Inspection;
+                    var nativeSlug = inspection.Status == CodexSubagentConfigStatus.Applied
+                        ? inspection.PriorModel
+                        : inspection.ExistingModel;
+                    if (!string.IsNullOrWhiteSpace(nativeSlug))
+                    {
+                        stored = stored with { NativeModelSlug = nativeSlug };
+                    }
+                }
                 Options = stored;
             }
             PreferenceSavePending = false;
@@ -163,7 +182,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
                     selection.ModelSlug,
                     selection.ReasoningEffort,
                     options.EffectiveModelFollowsMain,
-                    options.EffectiveReasoningFollowsMain));
+                    options.EffectiveReasoningFollowsMain,
+                    NativeModelSlug: options.NativeModelSlug));
             }
             else
             {
@@ -172,7 +192,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
                     selection.ModelSlug,
                     selection.ReasoningEffort,
                     options.EffectiveModelFollowsMain,
-                    options.EffectiveReasoningFollowsMain),
+                    options.EffectiveReasoningFollowsMain,
+                    NativeModelSlug: options.NativeModelSlug),
                     requireGatewayCatalog: false,
                     requireFirstPartyCatalog: true);
             }
@@ -187,7 +208,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
                 options.TargetPublicModelId,
                 options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,
                 options.EffectiveModelFollowsMain,
-                options.EffectiveReasoningFollowsMain));
+                options.EffectiveReasoningFollowsMain,
+                NativeModelSlug: options.NativeModelSlug));
             await PersistAsync(options with
             {
                 Revision = Options.Revision + 1,
@@ -274,26 +296,29 @@ public sealed class CodexSubagentConfigurationCoordinator(
     private static CodexSubagentSelection ToSelection(CodexSubagentOptions options)
     {
         if (options.EffectiveModelFollowsMain && options.EffectiveReasoningFollowsMain)
-            return CodexSubagentSelection.FollowMain;
+            return CodexSubagentSelection.FollowMain with { NativeModelSlug = options.NativeModelSlug };
         if (options.EffectiveModelFollowsMain)
             return new CodexSubagentSelection(CodexSubagentSelectionKind.Model,
                 ReasoningEffort: options.ReasoningEffort,
                 FollowMainModel: true,
                 FollowMainReasoning: false,
-                ModelSource: options.ModelSource);
+                ModelSource: options.ModelSource,
+                NativeModelSlug: options.NativeModelSlug);
         if (options.ModelSource == CodexSubagentModelSource.Native)
             return new CodexSubagentSelection(CodexSubagentSelectionKind.NativeModel,
                 options.TargetPublicModelId,
                 options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,
                 FollowMainModel: false,
                 FollowMainReasoning: options.EffectiveReasoningFollowsMain,
-                ModelSource: CodexSubagentModelSource.Native);
+                ModelSource: CodexSubagentModelSource.Native,
+                NativeModelSlug: options.NativeModelSlug);
         return new CodexSubagentSelection(CodexSubagentSelectionKind.Model,
             CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId),
             options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,
             FollowMainModel: false,
             FollowMainReasoning: options.EffectiveReasoningFollowsMain,
-            ModelSource: options.ModelSource);
+            ModelSource: options.ModelSource,
+            NativeModelSlug: options.NativeModelSlug);
     }
 
     private static void ValidateCatalogEffort(CodexSubagentSelection selection, string catalogJson)
@@ -319,7 +344,7 @@ public sealed class CodexSubagentConfigurationCoordinator(
             (levels.ValueKind != JsonValueKind.Array || !levels.EnumerateArray().Any(level =>
                 level.ValueKind == JsonValueKind.Object && level.TryGetProperty("effort", out var effort) &&
                 effort.ValueKind == JsonValueKind.String && effort.GetString() == selection.ReasoningEffort)))
-            throw new InvalidOperationException("The selected subagent reasoning effort is no longer supported; select another effort.");
+            throw new InvalidOperationException($"The selected subagent reasoning effort is no longer supported; select another effort. (slug={slug}, kind={selection.Kind}, effort={selection.ReasoningEffort}, model={model.GetRawText()})");
     }
 
     private static string? ResolveCatalogSelectionSlug(string selectedModel, string catalogJson)

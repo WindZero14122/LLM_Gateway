@@ -37,7 +37,8 @@ public sealed record CodexSubagentSelection(
     string? ReasoningEffort = null,
     bool FollowMainModel = false,
     bool FollowMainReasoning = false,
-    CodexSubagentModelSource ModelSource = CodexSubagentModelSource.Gateway)
+    CodexSubagentModelSource ModelSource = CodexSubagentModelSource.Gateway,
+    string? NativeModelSlug = null)
 {
     public static CodexSubagentSelection Preserve { get; } = new(CodexSubagentSelectionKind.Preserve);
     public static CodexSubagentSelection Native { get; } = new(CodexSubagentSelectionKind.Native);
@@ -78,7 +79,8 @@ public sealed record CodexSubagentOptions(
     DateTimeOffset? LastVerifiedAt,
     bool? ModelFollowsMain = null,
     bool? ReasoningFollowsMain = null,
-    CodexSubagentModelSource ModelSource = CodexSubagentModelSource.Gateway)
+    CodexSubagentModelSource ModelSource = CodexSubagentModelSource.Gateway,
+    string? NativeModelSlug = null)
 {
     public bool EffectiveModelFollowsMain => ModelFollowsMain ?? FollowMainAgent;
     public bool EffectiveReasoningFollowsMain => ReasoningFollowsMain ?? FollowMainAgent;
@@ -95,5 +97,6 @@ public sealed record CodexSubagentOptions(
         LastVerifiedAt: null,
         ModelFollowsMain: true,
         ReasoningFollowsMain: true,
-        ModelSource: CodexSubagentModelSource.Native);
+        ModelSource: CodexSubagentModelSource.Native,
+        NativeModelSlug: null);
 }

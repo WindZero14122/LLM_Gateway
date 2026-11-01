@@ -18,7 +18,11 @@ public sealed record CodexSubagentModelCandidate(
     CodexSubagentCandidateKind Kind,
     string? ExposedModelId,
     string? ProviderModelId,
-    IReadOnlyList<ReasoningEffort> ReasoningEfforts);
+    IReadOnlyList<ReasoningEffort> ReasoningEfforts,
+    string? DisplayLabel = null)
+{
+    public string EffectiveDisplayLabel => string.IsNullOrWhiteSpace(DisplayLabel) ? DisplayName : DisplayLabel;
+}
 
 /// <summary>Builds the connected subagent picker from every model Codex can route.</summary>
 public static class CodexSubagentModelCatalog
@@ -44,6 +48,10 @@ public static class CodexSubagentModelCatalog
             {
                 if (row.DirectProviderModelId is not { } directId || !models.TryGetValue(directId, out var direct))
                     continue;
+                var provider = providers[direct.ProviderId];
+                var label = row.DisplayName.Contains('/')
+                    ? row.DisplayName
+                    : $"{provider.Name}/{row.DisplayName}";
                 result.Add(new(
                     row.DisplayName,
                     row.PublicModelId,
@@ -51,7 +59,8 @@ public static class CodexSubagentModelCatalog
                     CodexSubagentCandidateKind.GatewayExposed,
                     row.Id,
                     directId,
-                    ResolveEfforts(direct)));
+                    ResolveEfforts(direct),
+                    DisplayLabel: label));
                 continue;
             }
 
@@ -77,6 +86,9 @@ public static class CodexSubagentModelCatalog
                 }
 
                 if (efforts is null) continue;
+                var label = row.DisplayName.Contains('/')
+                    ? row.DisplayName
+                    : $"竞争池/{row.DisplayName}";
                 result.Add(new(
                     row.DisplayName,
                     row.PublicModelId,
@@ -84,7 +96,8 @@ public static class CodexSubagentModelCatalog
                     CodexSubagentCandidateKind.GatewayRace,
                     row.Id,
                     null,
-                    efforts));
+                    efforts,
+                    DisplayLabel: label));
             }
         }
 
@@ -115,7 +128,8 @@ public static class CodexSubagentModelCatalog
                 CodexSubagentCandidateKind.GatewayDirect,
                 null,
                 model.Id,
-                ResolveEfforts(model)));
+                ResolveEfforts(model),
+                DisplayLabel: publicId));
         }
 
         return result.AsReadOnly();

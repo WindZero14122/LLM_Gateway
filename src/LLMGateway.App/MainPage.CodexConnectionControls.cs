@@ -10,6 +10,7 @@ public sealed partial class MainPage
         CodexNativeContextWindowBox.IsEnabled = false;
         CodexNativeContextApplyButton.IsEnabled = false;
         CodexNativeContextRemoveButton.IsEnabled = false;
+        CodexNativeSubagentModelComboBox.IsEnabled = false;
         CodexSubagentModeComboBox.IsEnabled = false;
         CodexSubagentModelComboBox.IsEnabled = false;
         CodexSubagentReasoningEffortComboBox.IsEnabled = false;
@@ -25,6 +26,7 @@ public sealed partial class MainPage
         CodexQuotaProtectionWeeklyThresholdBox.ValueChanged += CodexQuotaProtectionThreshold_ValueChanged;
         CodexNativeContextApplyButton.Click += CodexNativeContextApplyButton_Click;
         CodexNativeContextRemoveButton.Click += CodexNativeContextRemoveButton_Click;
+        CodexNativeSubagentModelComboBox.SelectionChanged += CodexNativeSubagentModelComboBox_SelectionChanged;
         CodexSubagentModeComboBox.SelectionChanged += CodexSubagentModeComboBox_SelectionChanged;
         CodexSubagentModelComboBox.SelectionChanged += CodexSubagentModelComboBox_SelectionChanged;
         CodexSubagentReasoningEffortComboBox.SelectionChanged += CodexSubagentReasoningEffortComboBox_SelectionChanged;
@@ -50,6 +52,7 @@ public sealed partial class MainPage
     private Button CodexNativeContextRemoveButton => CodexConnectionView.CodexNativeContextRemoveButton;
     private TextBlock CodexNativeContextStatusText => CodexConnectionView.CodexNativeContextStatusText;
     private StackPanel CodexSubagentControlsPanel => CodexConnectionView.CodexSubagentControlsPanel;
+    private ComboBox CodexNativeSubagentModelComboBox => CodexConnectionView.CodexNativeSubagentModelComboBox;
     private ComboBox CodexSubagentModeComboBox => CodexConnectionView.CodexSubagentModeComboBox;
     private ComboBox CodexSubagentModelComboBox => CodexConnectionView.CodexSubagentModelComboBox;
     private ComboBox CodexSubagentReasoningEffortComboBox => CodexConnectionView.CodexSubagentReasoningEffortComboBox;

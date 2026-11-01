@@ -112,16 +112,16 @@ public partial class App : Application
             await UntilAsync(() => panel.IsLoaded && panel.XamlRoot is not null, "真实连接面板载入");
             await host.InitializeForTestAsync();
             SelectMode(panel, "custom");
-            await UntilAsync(() => panel.CodexSubagentModelComboBox.Items.Count >= 2,
+            await UntilAsync(() => panel.CodexNativeSubagentModelComboBox.Items.Count >= 2,
                 "第一方模型目录载入: " + host.ModelComboStateForTest());
 
-            Check(panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>().Any(item =>
-                item.Content?.ToString()?.Contains("[第一方]", StringComparison.Ordinal) == true),
-                "未连接时子代理模型来源包含第一方模型");
-            Check(panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>().All(item =>
+            Check(panel.CodexNativeSubagentModelComboBox.Items.Cast<ComboBoxItem>().Any(item =>
+                item.Content?.ToString()?.Contains("OpenAI/GPT-6 Luna", StringComparison.Ordinal) == true),
+                "未连接时原生子代理下拉菜单包含第一方模型");
+            Check(panel.CodexNativeSubagentModelComboBox.Items.Cast<ComboBoxItem>().All(item =>
                 item.Content?.ToString()?.Contains("Direct Upstream", StringComparison.Ordinal) != true &&
                 item.Content?.ToString()?.Contains("Race Pool", StringComparison.Ordinal) != true),
-                "未连接时下拉菜单不接受网关普通直连或竞争池模型");
+                "未连接时原生子代理下拉菜单只能选择第一方模型");
 
             SelectMode(panel, "follow-model");
             await host.FlushAutoSaveForTestAsync();
@@ -191,7 +191,7 @@ public partial class App : Application
             SelectEffort(panel, "high");
             await host.RefreshIntegrationForTestAsync(CatalogJson);
             CheckManagedSelection(profile, PublicA, StableA, "high", "自动刷新使用saved偏好而非未保存draft");
-            Check(SelectedModel(panel).StartsWith("Model B", StringComparison.Ordinal), "自动刷新保留界面draft供用户保存");
+            Check(SelectedModel(panel).Contains("Model B", StringComparison.Ordinal), "自动刷新保留界面draft供用户保存");
 
             SelectModel(panel, "Model A");
             SelectEffort(panel, "high");
@@ -246,16 +246,26 @@ public partial class App : Application
     }
 
     private static string SelectedModel(CodexConnectionPanel panel)
-        => ((ComboBoxItem)panel.CodexSubagentModelComboBox.SelectedItem).Content?.ToString() ?? string.Empty;
+        => ((ComboBoxItem)panel.CodexSubagentModelComboBox.SelectedItem)?.Content?.ToString()
+           ?? ((ComboBoxItem)panel.CodexNativeSubagentModelComboBox.SelectedItem)?.Content?.ToString()
+           ?? string.Empty;
 
     private static void SelectModel(CodexConnectionPanel panel, string label)
     {
-        var item = panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>()
-            .SingleOrDefault(candidate => candidate.Content?.ToString()?.StartsWith(label, StringComparison.Ordinal) == true)
+        var nativeItem = panel.CodexNativeSubagentModelComboBox.Items.Cast<ComboBoxItem>()
+            .FirstOrDefault(candidate => candidate.Content?.ToString()?.Contains(label, StringComparison.Ordinal) == true);
+        if (nativeItem is not null)
+        {
+            panel.CodexNativeSubagentModelComboBox.SelectedItem = nativeItem;
+            return;
+        }
+
+        var gatewayItem = panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>()
+            .FirstOrDefault(candidate => candidate.Content?.ToString()?.Contains(label, StringComparison.Ordinal) == true)
             ?? throw new InvalidOperationException($"Model choice '{label}' not found. Choices: " +
                 string.Join(" | ", panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>()
                     .Select(static candidate => candidate.Content?.ToString() ?? "null")));
-        panel.CodexSubagentModelComboBox.SelectedItem = item;
+        panel.CodexSubagentModelComboBox.SelectedItem = gatewayItem;
     }
 
     private static void SelectEffort(CodexConnectionPanel panel, string value)
@@ -285,14 +295,16 @@ public partial class App : Application
 
     private void CheckSubagentChoicesInclude(CodexConnectionPanel panel)
     {
-        var choices = panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>()
+        var nativeChoices = panel.CodexNativeSubagentModelComboBox.Items.Cast<ComboBoxItem>()
             .Select(static item => item.Content?.ToString() ?? string.Empty).ToArray();
-        if (!choices.Any(choice => choice.Contains("[第一方]", StringComparison.Ordinal)) ||
-            !choices.Any(choice => choice.Contains("Direct Upstream", StringComparison.Ordinal)) ||
-            !choices.Any(choice => choice.Contains("Race Pool", StringComparison.Ordinal)))
+        var gatewayChoices = panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>()
+            .Select(static item => item.Content?.ToString() ?? string.Empty).ToArray();
+        if (!nativeChoices.Any(choice => choice.Contains("OpenAI/GPT-6 Luna", StringComparison.Ordinal)) ||
+            !gatewayChoices.Any(choice => choice.Contains("Direct Upstream", StringComparison.Ordinal) || choice.Contains("Model A", StringComparison.Ordinal)) ||
+            !gatewayChoices.Any(choice => choice.Contains("Race Pool", StringComparison.Ordinal)))
             throw new InvalidOperationException(
-                "Subagent choices were incomplete: " + string.Join(" | ", choices));
-        _checks.Add("连接后下拉菜单同时包含第一方、普通直连和竞争池模型");
+                "Subagent choices were incomplete: Native: " + string.Join(" | ", nativeChoices) + " Gateway: " + string.Join(" | ", gatewayChoices));
+        _checks.Add("连接后原生与网关下拉菜单分别包含第一方模型与网关模型");
     }
 
     private async Task InvokeSaveAndWaitAsync(CodexConnectionPanel panel, MainPage host, SqliteGatewayConfigurationRepository repository)
