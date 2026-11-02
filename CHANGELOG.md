@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.67.15（明文代理消息跨路由重放修复）
+
+- 明文 agent_message 不再登记或匹配原生来源身份，避免相同消息 ID 跨第一方模型时误报 native_item_source_mismatch；继续验证消息格式。
+- 保留密文代理消息、原生工具、reasoning 和认证分区的现有来源保护；无需配置或数据库迁移。
+- 新增 93 项历史中 input[23] 明文消息的请求/响应来源及 previous_response_id 回归覆盖。
+
+
 版本号由根目录 `Directory.Build.props` 统一提供，App 与 Server 共享同一版本源。小修改递增补丁号 `A.B.X`；重大功能或协议升级递增次版本号并归零补丁号 `A.X.0`。
 
 ## 0.67.10（侧边栏灵感页顶端卡片刷新与重置滚动视口优化）

@@ -9,6 +9,32 @@ public sealed class ResponsesAgentMessageReplayTests
 {
     private const string AgentMessage = """{"type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"input_text","text":"Inspect the repository."}]}""";
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Plain_agent_id_is_portable_across_native_routes(bool fromOutput, bool withPrevious)
+    {
+        var store = new ResponsesConversationReplayStore();
+        var item = AgentMessage.Replace("\"type\":\"agent_message\"", "\"id\":\"agent-shared\",\"type\":\"agent_message\"");
+        var initial = fromOutput ? """{"model":"m","input":"start"}""" : $$"""{"model":"m","input":[{{item}}]}""";
+        var first = store.PreparePortableRequest(initial, "codex/a", "key", true, true, true);
+        var response = $$"""{"id":"plain-a","object":"response","status":"completed","output":[{{(fromOutput ? item : "")}}]}""";
+        Assert.True(store.TryStorePortableCompleted(first, response, false, "codex/a", "key"));
+        var prefix = withPrevious ? "\"previous_response_id\":\"plain-a\"," : "";
+        // Match the incident's input[23] in a full 93-item history.
+        var items = Enumerable.Range(0, 93).Select(i => i == 23 ? item : """{"role":"user","content":"fixture"}""");
+        var request = "{\"model\":\"m\"," + prefix + "\"input\":[" + string.Join(",", items) + "]}";
+        var next = store.PreparePortableRequest(request, "codex/b", "key", true, true, true);
+        Assert.True(next.IsPortable);
+        Assert.Contains("Inspect the repository.", next.UpstreamRequestJson);
+        Assert.Contains("agent:planner", next.PortableRequestJson);
+        Assert.Contains("agent:executor", next.PortableRequestJson);
+        Assert.True(store.TryStorePortableCompleted(next, """{"id":"plain-b","object":"response","status":"completed","output":[]}""", false, "codex/b", "key"));
+        Assert.True(store.PreparePortableRequest(request, "codex/a", "key", true, true, true).IsPortable);
+    }
+
     [Fact]
     public void Portable_request_converts_plaintext_agent_message_and_first_party_keeps_native_item()
     {

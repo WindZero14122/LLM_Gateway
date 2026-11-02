@@ -82,6 +82,11 @@ internal static class ResponsesNativeItemPolicy
     {
         var type = ReadString(item, "type");
         if (!IsNativeTool(type)) yield break;
+        // Plain agent messages are portable text, even when they carry an ID
+        // observed on another route. Validate before excluding their identity.
+        if (type == "agent_message" &&
+            ResponsesAgentMessagePortability.TryCreatePortable(item, "input") is not null)
+            yield break;
         type = type!.ToLowerInvariant();
         if (ReadString(item, "id") is { Length: > 0 } id)
             yield return Hash("item:" + type + ":" + id);

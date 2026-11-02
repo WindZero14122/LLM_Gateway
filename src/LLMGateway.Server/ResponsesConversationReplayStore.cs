@@ -948,6 +948,11 @@ public sealed class ResponsesConversationReplayStore
                 nativeBlockers.Add(blocker);
                 continue;
             }
+            if (type == "agent_message")
+            {
+                target.Add(ResponsesAgentMessagePortability.TryCreatePortable(item, $"output[{outputIndex}]")!);
+                continue;
+            }
             if (CodexCompactionText.IsCompactionItemType(type))
             {
                 // Gateway envelopes become text on the next route preparation;
