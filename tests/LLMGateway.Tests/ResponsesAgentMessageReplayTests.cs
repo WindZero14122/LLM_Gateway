@@ -9,6 +9,61 @@ public sealed class ResponsesAgentMessageReplayTests
 {
     private const string AgentMessage = """{"type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"input_text","text":"Inspect the repository."}]}""";
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cross_route_plaintext_identity_uses_portable_history_but_same_route_stays_native(bool titleRequest)
+    {
+        const string item = """{"id":"agent-source-id","type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"input_text","text":"Inspect the repository."}]}""";
+        var request = $$"""{"model":"m","input":[{"role":"user","content":"Before"},{{item}},{"role":"user","content":"After"}]}""";
+        var store = new ResponsesConversationReplayStore();
+        var source = store.PreparePortableRequest(request, "codex/source", "key", true, true, allowNativeOnlyItems: true);
+        Assert.True(store.TryStorePortableCompleted(source,
+            """{"id":"resp-source","object":"response","status":"completed","output":[]}""", false, "codex/source", "key"));
+        Assert.True(store.TryStorePortableCompleted("""{"model":"m","input":"Target history"}""",
+            """{"id":"resp-target","object":"response","status":"completed","output":[]}""", false, "codex/target", "key"));
+        var targetRequest = titleRequest
+            ? request.Replace("\"model\":\"m\"", "\"model\":\"gpt-6-luna\",\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"thread_source\\\":\\\"thread_title\\\"}\"}")
+            : request;
+        var target = store.PreparePortableRequest(targetRequest, "codex/target", "key", true, true, allowNativeOnlyItems: true);
+        using var upstream = JsonDocument.Parse(target.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal(3, input.GetArrayLength());
+        Assert.Equal("Before", input[0].GetProperty("content").GetString());
+        AssertPortableAgentMessage(input[1]);
+        Assert.Equal("After", input[2].GetProperty("content").GetString());
+        Assert.DoesNotContain("agent-source-id", target.UpstreamRequestJson);
+        Assert.True(target.IsPortable);
+        var withPrevious = targetRequest.Replace("\"input\":", "\"previous_response_id\":\"resp-target\",\"input\":");
+        var rebuilt = store.PreparePortableRequest(withPrevious, "codex/target", "key", true, true, allowNativeOnlyItems: true);
+        Assert.DoesNotContain("agent-source-id", rebuilt.UpstreamRequestJson);
+        Assert.DoesNotContain("previous_response_id", rebuilt.UpstreamRequestJson);
+        Assert.Contains("Target history", rebuilt.UpstreamRequestJson);
+        var sameRoute = store.PreparePortableRequest(request, "codex/source", "key", true, true, allowNativeOnlyItems: true);
+        Assert.Contains("agent-source-id", sameRoute.UpstreamRequestJson);
+        var separatePartition = store.PreparePortableRequest(request, "codex/target", "other-key", true, true, allowNativeOnlyItems: true);
+        Assert.Contains("agent-source-id", separatePartition.UpstreamRequestJson);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Portable_agent_conflict_does_not_hide_later_encrypted_conflict(bool includeCleartextHeader)
+    {
+        var plain = AgentMessage.Replace("{\"type\":\"agent_message\"", "{\"id\":\"plain-source\",\"type\":\"agent_message\"");
+        var header = includeCleartextHeader ? """{"type":"input_text","text":"Header is not the task body."},""" : "";
+        var encrypted = $$"""{"type":"agent_message","author":"/root","recipient":"/root/worker","content":[{{header}}{"type":"encrypted_content","encrypted_content":"private-source-task"}]}""";
+        var request = $$"""{"model":"m","input":[{{plain}},{{encrypted}}]}""";
+        var store = new ResponsesConversationReplayStore();
+        var source = store.PreparePortableRequest(request, "source", "key", true, true, allowNativeOnlyItems: true);
+        Assert.True(store.TryStorePortableCompleted(source,
+            """{"id":"resp-mixed","object":"response","status":"completed","output":[]}""", false, "source", "key"));
+        var error = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+            request, "target", "key", true, true, allowNativeOnlyItems: true));
+        Assert.Equal("native_item_source_mismatch", error.Code);
+        Assert.DoesNotContain("private-source-task", error.Message);
+    }
+
     [Fact]
     public void Portable_request_converts_plaintext_agent_message_and_first_party_keeps_native_item()
     {

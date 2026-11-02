@@ -21,6 +21,41 @@ namespace LLMGateway.Tests;
 public sealed class ResponsesAgentMessageEndpointTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Title_request_with_cross_route_plaintext_agent_message_reaches_codex_executor(bool streaming)
+    {
+        await using var fixture = await Fixture.StartCodexAsync(portable: true);
+        var model = fixture.Services.GetRequiredService<GatewayCatalog>().GetEnabledModels()
+            .Single(model => model.DisplayName == "Codex").PublicModelId;
+        const string item = """{"id":"agent-from-source","type":"agent_message","author":"agent:planner","recipient":"agent:executor","content":[{"type":"input_text","text":"Inspect the project."}]}""";
+        var request = JsonSerializer.Serialize(new
+        {
+            model, input = new[] { JsonNode.Parse(item) }, stream = streaming,
+            client_metadata = new Dictionary<string, string>
+            {
+                ["x-codex-turn-metadata"] = """{"thread_source":"thread_title"}"""
+            }
+        });
+        var store = fixture.Services.GetRequiredService<ResponsesReplayStores>().Portable;
+        var source = store.PreparePortableRequest(request, "different-source-route", "Bearer " + Fixture.ApiKey, true, true, allowNativeOnlyItems: true);
+        Assert.True(store.TryStorePortableCompleted(source, Completed("resp-source-title"), streaming: false,
+            "different-source-route", "Bearer " + Fixture.ApiKey));
+        var executor = new RecordingCodexExecutor(Completed("resp-target-title"));
+        var result = await fixture.SendAsync(request, executor);
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        var sent = Assert.Single(executor.Requests);
+        Assert.DoesNotContain("agent-from-source", sent);
+        using var json = JsonDocument.Parse(sent);
+        var message = Assert.Single(json.RootElement.GetProperty("input").EnumerateArray());
+        Assert.Equal("message", message.GetProperty("type").GetString());
+        var text = message.GetProperty("content")[0].GetProperty("text").GetString();
+        Assert.Contains("agent:planner", text);
+        Assert.Contains("agent:executor", text);
+        Assert.Contains("Inspect the project.", text);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -129,7 +164,7 @@ public sealed class ResponsesAgentMessageEndpointTests
 
     private sealed class Fixture : IAsyncDisposable
     {
-        private const string ApiKey = "sk-agent-message-test";
+        public const string ApiKey = "sk-agent-message-test";
         private readonly string _root = Path.Combine(Path.GetTempPath(), "llmgateway-agent-message-endpoint-" + Guid.NewGuid().ToString("N"));
         private WebApplication? _upstream;
         private WebApplication? _gateway;

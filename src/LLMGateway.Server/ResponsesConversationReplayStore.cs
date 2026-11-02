@@ -302,12 +302,13 @@ public sealed class ResponsesConversationReplayStore
         var nativeAgentMessageBlockers = blockers is null
             ? null
             : new HashSet<ResponsesReplayBlocker>(ReferenceEqualityComparer.Instance);
+        var requiresPortableReplay = false;
         if (allowNativeOnlyItems && nativeRouteEligible)
         {
             // Check every opaque identity before any branch can fall back to a
             // semantic rebuild. PrepareNativeFullInput may stop early when it
             // encounters reasoning that needs the established recovery path.
-            ValidateNativeInput(rawRoot, routeKey, partitionKey);
+            requiresPortableReplay = ValidateNativeInput(rawRoot, routeKey, partitionKey);
         }
         var expandedInput = new JsonArray();
         foreach (var entry in history)
@@ -352,7 +353,7 @@ public sealed class ResponsesConversationReplayStore
                 .Distinct().ToArray()
         };
 
-        if (preserveNativeIfSameRoute && history.Count > 0 && !history[^1].DisablesNativeContinuation &&
+        if (!requiresPortableReplay && preserveNativeIfSameRoute && history.Count > 0 && !history[^1].DisablesNativeContinuation &&
             string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
         {
             var nativeUpstreamJson = ResponsesAgentMessagePortability.NormalizeRequest(
@@ -360,7 +361,7 @@ public sealed class ResponsesConversationReplayStore
                 preserveNativeAgentMessages: allowNativeOnlyItems);
             return NativeContext(nativeUpstreamJson);
         }
-        if (preserveNativeIfSameRoute && history.Count == 0 &&
+        if (!requiresPortableReplay && preserveNativeIfSameRoute && history.Count == 0 &&
             PrepareNativeFullInput(rawJson, rawRoot, routeKey, partitionKey, allowNativeOnlyItems) is { } nativeFullInput)
             return NativeContext(nativeFullInput);
 
@@ -1550,9 +1551,10 @@ public sealed class ResponsesConversationReplayStore
             $"input[{index}].type",
             ResponsesNativeItemPolicy.DescribeType(type));
 
-    private void ValidateNativeInput(JsonElement root, string routeKey, string partitionKey)
+    private bool ValidateNativeInput(JsonElement root, string routeKey, string partitionKey)
     {
-        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array) return;
+        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array) return false;
+        var requiresPortableReplay = false;
         var index = 0;
         foreach (var item in input.EnumerateArray())
         {
@@ -1563,10 +1565,20 @@ public sealed class ResponsesConversationReplayStore
                 lock (_gate)
                 {
                     PruneExpired(UtcNow());
+                    // Portable items (including plaintext agent messages) may come from
+                    // another route. Force semantic replay instead of forwarding native
+                    // IDs through either the full-input or previous-response shortcut.
+                    // Keep scanning so a later opaque item cannot bypass provenance checks.
                     if (_entries.Values.Any(entry => entry.CacheKey.StartsWith(partitionKey + ":", StringComparison.Ordinal) &&
                             entry.NativeItemIdentities.Any(identity => !string.Equals(identity.RouteKey, routeKey, StringComparison.Ordinal) &&
                                 identities.Contains(identity.Hash, StringComparer.Ordinal))))
                     {
+                        if (!ResponsesNativeItemPolicy.RequiresNativeReplay(item))
+                        {
+                            requiresPortableReplay = true;
+                            index++;
+                            continue;
+                        }
                         var itemType = ResponsesNativeItemPolicy.DescribeType(ReadString(item, "type"));
                         throw new ProtocolAdapterException("native_item_source_mismatch",
                             $"The native Responses item '{itemType}' at input[{index}] belongs to a different route.", $"input[{index}]", itemType);
@@ -1575,6 +1587,7 @@ public sealed class ResponsesConversationReplayStore
             }
             index++;
         }
+        return requiresPortableReplay;
     }
 
     private static IReadOnlyList<string> ExtractNativeItemIdentities(JsonElement root, string property)
