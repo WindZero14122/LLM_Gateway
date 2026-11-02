@@ -935,6 +935,19 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     App.SetAutoStart(true, AutoStartSilentSwitch.IsOn);
                 }
 
+                var boundsJson = await _repository.GetAppSettingAsync("Inspiration.WindowBounds");
+                if (!string.IsNullOrWhiteSpace(boundsJson))
+                {
+                    try
+                    {
+                        using var doc = System.Text.Json.JsonDocument.Parse(boundsJson);
+                        if (doc.RootElement.TryGetProperty("Width", out var wProp) && wProp.TryGetInt32(out var wVal))
+                            SidebarWidthBox.Value = Math.Clamp(wVal, 320, 3840);
+                        if (doc.RootElement.TryGetProperty("Height", out var hProp) && hProp.TryGetInt32(out var hVal))
+                            SidebarHeightBox.Value = Math.Clamp(hVal, 480, 2160);
+                    }
+                    catch { }
+                }
             }
             finally
             {
@@ -7810,6 +7823,64 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             AutoStartSilentSwitch.IsOn = !AutoStartSilentSwitch.IsOn;
             _updatingWindowSettings = false;
             await ShowMessageAsync("未能保存设置", "开机静默启动设置未保存，请重试。", exception);
+        }
+    }
+
+    private void SidebarPresetCompact_Click(object sender, RoutedEventArgs e)
+    {
+        SidebarWidthBox.Value = 380;
+        SidebarHeightBox.Value = 600;
+        _ = ApplySidebarDimensionsAsync(380, 600);
+    }
+
+    private void SidebarPresetStandard_Click(object sender, RoutedEventArgs e)
+    {
+        SidebarWidthBox.Value = 520;
+        SidebarHeightBox.Value = 760;
+        _ = ApplySidebarDimensionsAsync(520, 760);
+    }
+
+    private void SidebarPresetExtended_Click(object sender, RoutedEventArgs e)
+    {
+        SidebarWidthBox.Value = 680;
+        SidebarHeightBox.Value = 820;
+        _ = ApplySidebarDimensionsAsync(680, 820);
+    }
+
+    private async void ApplySidebarSizeButton_Click(object sender, RoutedEventArgs e)
+    {
+        var w = (int)Math.Clamp(Math.Round(SidebarWidthBox.Value), 320, 3840);
+        var h = (int)Math.Clamp(Math.Round(SidebarHeightBox.Value), 480, 2160);
+        await ApplySidebarDimensionsAsync(w, h);
+        await ShowMessageAsync("已应用尺寸", $"外置侧边栏尺寸已设置为 {w}×{h} 像素。", null);
+    }
+
+    private async Task ApplySidebarDimensionsAsync(int width, int height)
+    {
+        try
+        {
+            var existingJson = await _repository.GetAppSettingAsync("Inspiration.WindowBounds");
+            int x = 100, y = 100;
+            if (!string.IsNullOrWhiteSpace(existingJson))
+            {
+                try
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(existingJson);
+                    if (doc.RootElement.TryGetProperty("X", out var xProp) && xProp.TryGetInt32(out var xVal)) x = xVal;
+                    if (doc.RootElement.TryGetProperty("Y", out var yProp) && yProp.TryGetInt32(out var yVal)) y = yVal;
+                }
+                catch { }
+            }
+            var boundsObj = new { X = x, Y = y, Width = width, Height = height };
+            await _repository.SetAppSettingAsync("Inspiration.WindowBounds", System.Text.Json.JsonSerializer.Serialize(boundsObj));
+            if (Application.Current is App app)
+            {
+                await app.TryResizeInspirationWindowAsync(width, height);
+            }
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存侧边栏尺寸", exception.Message, exception);
         }
     }
 

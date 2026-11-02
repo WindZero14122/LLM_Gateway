@@ -213,6 +213,14 @@ public partial class App : Application
     }
 
     /// <summary>Opens or restores the independent floating Inspiration window.</summary>
+    public async Task TryResizeInspirationWindowAsync(int widthDip, int heightDip)
+    {
+        if (_inspirationWindow is { } window)
+        {
+            await window.ApplyCustomDimensionsAsync(widthDip, heightDip);
+        }
+    }
+
     public void ShowInspirationWindow()
     {
         var mainWindow = _window;

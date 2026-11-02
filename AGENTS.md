@@ -1,5 +1,18 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.14 外置侧边栏尺寸与位置设置整合至主窗口设置页（2026-11-02）
+
+- 侧边栏弹出菜单精简化与解耦：
+  - 移除侧边栏右上角项目弹出菜单（`ProjectPickerPopup`）中临时放置的“调整侧边栏尺寸”按钮，消除了与“打开主窗口”按钮在缺省 `Grid.Row` 时引起的物理重叠与视觉遮挡，恢复侧边栏菜单纯粹的项目管理与主窗口导航体验；
+  - 在 `InspirationWindow.xaml.cs` 中保留并提炼公共接口 `ApplyCustomDimensionsAsync(int widthDip, int heightDip)`，由外部通过应用层统一调度，解耦界面交互与窗口行为。
+- 主窗口设置页新增外置侧边栏尺寸与位置配置：
+  - 在主程序“设置”->“窗口与启动”卡片内新增“外置侧边栏尺寸与位置记忆”专属分区；
+  - 提供一键应用快捷预设（紧凑 380×600、标准 520×760、扩展 680×820）以及宽度/高度精确数值微调框（`NumberBox`，按 DPI 缩放换算物理像素）；
+  - 通过 `App.xaml.cs` 中的 `TryResizeInspirationWindowAsync` 与 SQLite `Inspiration.WindowBounds` 联动，实现已打开的侧边栏窗口实时无缝平滑重置尺寸，并同步持久化；未打开时下一次启动直接继承生效。
+- 自动化测试与质量门禁：
+  - 全量 LLMGateway.Tests 2286/2286 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.14 / 0.67.14.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.14-x64.exe`：66,693,665 字节，SHA-256 `A6C4F1FC58C6355CEFBE4D6E7B9BFF5524BFCA42C8779883C802738E847392D4`；ARM64 `artifacts/LLMGateway-Setup-0.67.14-arm64.exe`：61,878,918 字节，SHA-256 `4C1387DC7BC392BA8A646588AFCFD23AFEE254A01B34EC4DFF630F9249514E04`。两份 FileVersion 均为 0.67.14.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.14-SHA256SUMS.txt`。
 ## 0.67.13 灵感归档时间倒序、侧边栏尺寸与位置记忆及自定义、OAuth 刷新相对时间（2026-11-02）
 
 - 灵感归档页面排序：
