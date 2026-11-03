@@ -53,6 +53,8 @@ function Assert-ArtifactContains {
 
 Assert-ArtifactContains -Path $ServerAssemblyPath -RequiredStrings @(
     'CodexThreadTitleMarker',
+    'SupportsQuotaFallback',
+    'SerializeTitleObservation',
     'TryWriteMarkedThreadTitleAsync',
     'ClassifyThreadTitleRequest',
     'TryMarkStreamWithResult',
