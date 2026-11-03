@@ -1,5 +1,16 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.17 灵感卡片在审按钮常规状态外观与原生质感统一（2026-11-03）
+
+- 解决常规状态下灵感卡片“在审”按钮外观发虚问题：
+  - 根因消除：彻底移除常规状态（未在审）下硬编码的灰泥色实心背景（NeutralBackground = Brush(64, 68, 74)）与暗淡灰白文字（NeutralForeground = Brush(220, 224, 230)），避免暗色卡片上产生边缘模糊、对比度低下及覆盖系统 VisualState 交互反馈的视觉缺陷；
+  - 视图双态化解耦：在 InspirationPage.xaml 中将“在审”按钮解耦为常规状态（未在审）与高亮状态（在审中）双态按钮，通过 InspirationCardViewModel 的 ReviewingInactiveVisibility 与 ReviewingActiveVisibility 进行互斥显隐；
+  - 常规未在审状态完全回归 WinUI 3 原生默认按钮样式（DefaultButtonStyle），与相邻的“复制”和“归档”按钮实现 100% 像素级质感统一（通透半透明控件背景、高对比度白色文字、1px 细微反光轮廓线及悬停/按压动态响应，天然适应浅色/深色主题）；
+  - 激活在审状态保留鲜明醒目的强调蓝背景（ReviewingBorder = Brush(58, 132, 255)）与纯白文字胶囊高亮，保持强辨识度；事件处理与数据持久化逻辑完全复用。
+- 自动化测试与质量门禁：
+  - 新增 InspirationCardPresentationTests（2 项测试），全量 LLMGateway.Tests 2292/2292 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.67.17 / 0.67.17.0。测试使用模拟数据，未调用真实模型上游或修改用户真实数据库与配置。
+- x64 安装器 rtifacts/LLMGateway-Setup-0.67.17-x64.exe：66,659,477 字节，SHA-256 42D01390C8D4A82814D006A549B7BEF932C68AFF2DB42378EA1E054789801C5C；ARM64 rtifacts/LLMGateway-Setup-0.67.17-arm64.exe：61,885,930 字节，SHA-256 32ED43F5C719815DFB39103A63601CB88B2ADB717A999B1F0CCBDC2E81AFE6C4。两份 FileVersion 均为 0.67.17.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 rtifacts/LLMGateway-Setup-0.67.17-SHA256SUMS.txt。
 ## 0.67.16 侧边栏 Antigravity 供应商额度参考移除组内模型文字（2026-11-03）
 
 - 侧边栏成本视图 Antigravity 额度参考卡片精简：
@@ -1445,3 +1456,4 @@ pwsh -File eng/Publish-App.ps1
 - 开工基线为 `codex/sidebar-files@25cad13`，工作区已有 0.59.2/0.59.3 与子代理等未提交/已暂存改动。本轮保留原索引及既有改动，不把其混入本任务提交。任务自身增量将独立留存为 `artifacts/codex-connection-0.60.0.patch`；提交/推送需先由原任务完成提交或明确授权整合这些重叠改动。未安装或覆盖现场版本，未调用真实上游。
 - 最终验证：1854/1854 全量、46/46 定向、60 项 WinUI；全解决方案 Release 0 错误，独立截图复核 ship。
 - x64 / ARM64 自包含安装器均仅构建、未安装或运行，通过版本、运行时、XBF/PRI、资源与原生 PE 架构门禁：`artifacts/LLMGateway-Setup-0.60.0-x64.exe`（82572180 字节，SHA-256 `302D99814E2C9D5FA28AD10E0D78E7BEF823AAD5CDA25414694614D902E19614`）；`artifacts/LLMGateway-Setup-0.60.0-arm64.exe`（77724858 字节，SHA-256 `47329BC4CFBB050ED51586A2CD1DB8941E9D163E1F007CBA79B4DC8A2A110327`）；FileVersion 均为 0.60.0.0。
+

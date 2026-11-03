@@ -37,7 +37,8 @@
     <Compile Include="..\..\src\LLMGateway.App\LocalSkillStore.cs" Link="Skills\LocalSkillStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarHeaderState.cs" Link="Sidebar\SidebarHeaderState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarPageContracts.cs" Link="Sidebar\SidebarPageContracts.cs" />
-    <Compile Include="..\..\src\LLMGateway.App\AttachmentTapGate.cs" Link="Inspiration\AttachmentTapGate.cs" />
+        <Compile Include="..\..\src\LLMGateway.App\AttachmentTapGate.cs" Link="Inspiration\AttachmentTapGate.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\InspirationCardPresentation.cs" Link="Inspiration\InspirationCardPresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\Markdown\ReviewMarkdownDocument.cs" Link="Markdown\ReviewMarkdownDocument.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProviderQuotaText.cs" Link="Sidebar\ProviderQuotaText.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaReferencePresentation.cs" Link="Sidebar\OAuthQuotaReferencePresentation.cs" />
@@ -58,3 +59,4 @@
   </ItemGroup>
 
 </Project>
+

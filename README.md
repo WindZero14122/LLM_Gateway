@@ -1,10 +1,10 @@
 # LLM Gateway
 
-当前版本：`0.67.16`。侧边栏 Antigravity 额度参考隐藏组内模型文案，优化紧凑布局垂直空间。
+当前版本：`0.67.17`。灵感卡片在审按钮双态化，常规状态使用系统默认外观彻底消除发虚。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.67.16**。侧边栏额度参考与主程序详情页解耦分组描述显隐控制。
+当前源码版本：**0.67.17**。灵感卡片在审按钮常规状态与复制/归档保持一致原生质感。
 
 ## 用户级技能管理
 
@@ -135,3 +135,4 @@ pwsh -File eng/Build-Installer.ps1 -Architecture arm64
 - MCP 视频/音频识别。
 - 真实 OpenAI 账号登录、刷新、Responses 上游与额度验收；浏览器 PKCE 管理 API、「GPT OAuth」本机账号入口和内置 Codex OAuth 参数已完成，但尚未在本机进行生产账号登录与额度验收。
 - Direct 模型的隐式自动 Failover、Round Robin 或最低成本路由。
+

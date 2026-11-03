@@ -2500,8 +2500,10 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
         InspirationPriority.P3 => P3Foreground,
         _ => NeutralForeground
     };
-    public SolidColorBrush ReviewingBackground => Item.IsReviewing ? ReviewingBorder : NeutralBackground;
-    public SolidColorBrush ReviewingForeground => Item.IsReviewing ? Brush(255, 255, 255) : NeutralForeground;
+    public Visibility ReviewingInactiveVisibility => Item.IsReviewing ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility ReviewingActiveVisibility => Item.IsReviewing ? Visibility.Visible : Visibility.Collapsed;
+    public SolidColorBrush ReviewingBackground => ReviewingBorder;
+    public SolidColorBrush ReviewingForeground => Brush(255, 255, 255);
 
     public void SetMergeSelectionState(bool selectionVisible, bool selected)
     {
@@ -2555,6 +2557,8 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(PriorityForeground));
         OnPropertyChanged(nameof(ReviewingBackground));
         OnPropertyChanged(nameof(ReviewingForeground));
+        OnPropertyChanged(nameof(ReviewingInactiveVisibility));
+        OnPropertyChanged(nameof(ReviewingActiveVisibility));
     }
 
     private static SolidColorBrush Brush(byte red, byte green, byte blue)

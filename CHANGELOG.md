@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.67.17（灵感卡片在审按钮常规状态外观与原生质感统一）
+
+- 解决常规状态下灵感卡片“在审”按钮外观发虚问题：
+  - 将灵感卡片底部的“在审”按钮解耦为常规状态（未在审）与激活状态（在审中）双态按钮结构，依据 Item.IsReviewing 条件显隐；
+  - 常规未在审状态彻底移除硬编码的灰泥色实心背景（NeutralBackground）与低对比度文字（NeutralForeground），回归 WinUI 3 原生默认按钮样式（DefaultButtonStyle），与相邻的“复制”和“归档”按钮保持一致的通透半透明微底、清晰轮廓高光边框和锐利文字，并完整保留 Hover 与 Pressed 交互反馈；
+  - 激活在审状态保留醒目的强调蓝背景（ReviewingBorder）与纯白高亮字胶囊样式，保持操作明确性与状态辨识度。
+
 ## 0.67.16（侧边栏 Antigravity 额度参考组内模型文案精简）
 
 - 侧边栏成本页 Antigravity 供应商额度参考卡片隐藏“组内模型：...”说明文字，精简分组头部垂直空间；主程序供应商详情页仍保留完整模型组说明。
@@ -2968,3 +2975,4 @@ esponse.completed 事件写入客户端后才确认成功。
 - 交付形态：zip 双 exe → All-in-One 单 exe（网关内嵌 App 进程，双击即用）
 - 模型测试闪退：`ConfigureAwait(false)` 后线程池建对话框 → 移除
 - 自定义图标（PIL 自绘 ICO/PNG 全套 + ApplicationIcon）
+

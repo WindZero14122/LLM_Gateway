@@ -65,6 +65,11 @@
                             <Button Content="复制" Tag="{x:Bind Item, Mode=OneWay}" Click="CopyButton_Click"
                                     Padding="4,1" MinHeight="24" FontSize="11" />
                             <Button Content="在审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewingButton_Click"
+                                    Visibility="{x:Bind ReviewingInactiveVisibility, Mode=OneWay}"
+                                    IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
+                                    Padding="4,1" MinHeight="24" FontSize="11" />
+                            <Button Content="在审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewingButton_Click"
+                                    Visibility="{x:Bind ReviewingActiveVisibility, Mode=OneWay}"
                                     Background="{x:Bind ReviewingBackground, Mode=OneWay}"
                                     Foreground="{x:Bind ReviewingForeground, Mode=OneWay}"
                                     IsEnabled="{x:Bind Item.IsActive, Mode=OneWay}"
