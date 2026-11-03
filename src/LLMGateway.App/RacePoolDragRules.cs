@@ -28,6 +28,15 @@ public readonly record struct RacePoolDropValidation(bool IsValid, RacePoolDropR
 
 public static class RacePoolDragRules
 {
+    public static double PreviewOffset(int sourceIndex, int targetIndex, int itemIndex, double sourceHeight)
+    {
+        if (sourceIndex < 0 || targetIndex < 0 || itemIndex < 0 || !double.IsFinite(sourceHeight) || sourceHeight <= 0)
+            return 0;
+        if (sourceIndex < targetIndex && itemIndex > sourceIndex && itemIndex <= targetIndex) return -sourceHeight;
+        if (sourceIndex > targetIndex && itemIndex >= targetIndex && itemIndex < sourceIndex) return sourceHeight;
+        return 0;
+    }
+
     public static bool IsMatchingStage(RaceMemberStage source, RaceMemberStage target) => source == target;
 
     public static RacePoolDropValidation ValidateDrop(

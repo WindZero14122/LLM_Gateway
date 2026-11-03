@@ -17,6 +17,7 @@
                     IsSettingsVisible="False"
                     OpenPaneLength="170"
                     PaneDisplayMode="Left"
+                    AllowDrop="True" DragOver="NavItem_DragOver" Drop="NavItem_Drop"
                     SelectionChanged="NavigationView_SelectionChanged">
         <NavigationView.MenuItems>
             <NavigationViewItem x:Name="NavItemInspiration" Content="外置侧边栏" Icon="Edit" Tag="inspiration" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
@@ -219,12 +220,11 @@
                             <ListView x:Name="ProviderList"
                                       HorizontalAlignment="Stretch"
                                       ItemsSource="{x:Bind Providers}"
+                                      ContainerContentChanging="ProviderSort_ContainerContentChanging"
                                       IsItemClickEnabled="True"
                                       ItemClick="ProviderList_ItemClick"
-                                      CanDragItems="True"
-                                      CanReorderItems="True"
-                                      AllowDrop="True"
-                                      DragItemsCompleted="ProviderList_DragItemsCompleted"
+                                      CanDragItems="False"
+                                      CanReorderItems="False"
                                       SelectionMode="None"
                                       MinHeight="120">
                                 <ListView.Resources>
@@ -237,7 +237,11 @@
                                         <DataTemplate x:DataType="local:ProviderCard">
                                             <Border Padding="14" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}">
                                                 <StackPanel Spacing="4" MinWidth="0">
-                                                    <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="20" FontWeight="Bold" />
+                                                    <Grid ColumnSpacing="8">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                        <Button Content="&#xE76F;" FontFamily="Segoe MDL2 Assets" Padding="8" AutomationProperties.Name="拖动排序" ToolTipService.ToolTip="拖动排序" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded" />
+                                                        <TextBlock Grid.Column="1" Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
+                                                    </Grid>
                                                     <TextBlock Text="{x:Bind SetupStatus}" Visibility="{x:Bind SetupStatusVisibility}" Opacity="0.72" FontSize="12" TextWrapping="Wrap" />
                                                     <Grid ColumnSpacing="12" Margin="0,6,0,0">
                                                         <Grid.ColumnDefinitions>
@@ -499,17 +503,20 @@
                                     <ListView x:Name="ProviderModelList"
                                               HorizontalAlignment="Stretch"
                                               ItemsSource="{x:Bind ProviderModels}"
-                                              CanDragItems="True"
-                                              CanReorderItems="True"
-                                              AllowDrop="True"
-                                              DragItemsCompleted="ProviderModelList_DragItemsCompleted"
+                                              ContainerContentChanging="ProviderSort_ContainerContentChanging"
+                                              CanDragItems="False"
+                                              CanReorderItems="False"
                                               SelectionMode="None"
                                               MinHeight="120">
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="local:ProviderModelCard">
                                                 <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}" Tapped="ProviderModelCard_Tapped">
                                                     <StackPanel Spacing="4" MinWidth="0">
-                                                            <TextBlock Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                            <Grid ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                <Button Content="&#xE76F;" FontFamily="Segoe MDL2 Assets" Padding="8" AutomationProperties.Name="拖动排序" ToolTipService.ToolTip="拖动排序" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded" />
+                                                                <TextBlock Grid.Column="1" Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            </Grid>
                                                             <TextBlock Text="{x:Bind PriceText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <Grid ColumnSpacing="8" Margin="0,4,0,0">
