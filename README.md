@@ -1,10 +1,10 @@
 # LLM Gateway
 
-当前版本：`0.67.21`。补齐 Codex 标题模型路由、受限额度回退与标题处理观察日志。
+当前版本：`0.67.22`。补齐 Codex 标题模型路由、受限额度回退与标题处理观察日志。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.67.21**。已确认的标题任务支持 G: 标记；额度回退要求兼容的 title/description schema。开启诊断时，title-observations.ndjson 记录处理结果，不保存正文。真实 Codex 标题验收尚待部署。
+当前源码版本：**0.67.22**。已确认的标题任务支持 G: 标记；额度回退要求兼容的 title/description schema。开启诊断时，title-observations.ndjson 记录处理结果，不保存正文。真实 Codex 标题验收尚待部署。
 
 ## 用户级技能管理
 
