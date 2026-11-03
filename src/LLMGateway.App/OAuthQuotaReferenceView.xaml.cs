@@ -11,6 +11,20 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
     private OAuthQuotaReferencePresentation? _presentation;
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
     private bool _showHeader = true;
+    private bool _showGroupDescription = true;
+
+    public bool ShowGroupDescription
+    {
+        get => _showGroupDescription;
+        set
+        {
+            if (_showGroupDescription != value)
+            {
+                _showGroupDescription = value;
+                Render();
+            }
+        }
+    }
 
     public OAuthQuotaReferenceView()
     {
@@ -18,11 +32,15 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
         ActualThemeChanged += (_, _) => Render();
     }
 
-    internal void Apply(OAuthQuotaReferencePresentation presentation, DateTimeOffset now, bool showHeader = true)
+    internal void Apply(OAuthQuotaReferencePresentation presentation, DateTimeOffset now, bool showHeader = true, bool? showGroupDescription = null)
     {
         _presentation = presentation;
         _now = now;
         _showHeader = showHeader;
+        if (showGroupDescription is { } showDescription)
+        {
+            _showGroupDescription = showDescription;
+        }
         Render();
     }
 
@@ -70,7 +88,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
                     TextWrapping = TextWrapping.Wrap
                 });
             }
-            if (!string.IsNullOrWhiteSpace(group.Description))
+            if (_showGroupDescription && !string.IsNullOrWhiteSpace(group.Description))
             {
                 groupPanel.Children.Add(new TextBlock
                 {

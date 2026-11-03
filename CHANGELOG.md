@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.67.16（侧边栏 Antigravity 额度参考组内模型文案精简）
+
+- 侧边栏成本页 Antigravity 供应商额度参考卡片隐藏“组内模型：...”说明文字，精简分组头部垂直空间；主程序供应商详情页仍保留完整模型组说明。
+- `OAuthQuotaReferenceView` 新增 `ShowGroupDescription` 属性并在 `Apply` 中支持按宿主容器独立配置分组说明显隐，默认开启，侧边栏额度卡片（`SidebarCostQuotaCard`）显式设置为禁用。
+
 ## 0.67.15（明文代理消息跨路由重放修复）
 
 - 明文 agent_message 不再登记或匹配原生来源身份，避免相同消息 ID 跨第一方模型时误报 native_item_source_mismatch；继续验证消息格式。

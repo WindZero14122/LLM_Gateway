@@ -1,5 +1,16 @@
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.16 侧边栏 Antigravity 供应商额度参考移除组内模型文字（2026-11-03）
+
+- 侧边栏成本视图 Antigravity 额度参考卡片精简：
+  - 移除侧边栏成本页 Antigravity 供应商额度参考中的“组内模型：...”文字行，消除紧凑侧栏中不必要的垂直堆叠，使额度圆环紧随模型组标题呈现；
+  - 在通用视图组件 `OAuthQuotaReferenceView` 中引入 `ShowGroupDescription` 属性与 `Apply(..., bool? showGroupDescription = null)` 机制，默认保持 `true`；
+  - 在侧边栏宿主卡片 `SidebarCostQuotaCard` 中将 `ShowGroupDescription` 设为 `false`，实现侧边栏隐藏而主程序供应商设置页（`MainPage`）保留完整模型组成员信息的解耦设计。
+- 自动化测试与质量门禁：
+  - 全量 LLMGateway.Tests 2290/2290 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.16 / 0.67.16.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.16-x64.exe`：66,688,753 字节，SHA-256 `A95522C0B9DA329BC41D146959E7801D0AF18DEAB55B87BA6D63908688179F76`；ARM64 `artifacts/LLMGateway-Setup-0.67.16-arm64.exe`：61,875,820 字节，SHA-256 `2329CE0EDCE3ECDED8D4FBAC559FC32883281D5870D4B47C6118F8E8D98FB985`。两份 FileVersion 均为 0.67.16.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.16-SHA256SUMS.txt`。
+
 ## 0.67.15（明文代理消息跨路由重放修复）
 
 - 明文 agent_message 不再登记或匹配原生来源身份，避免相同消息 ID 跨第一方模型时误报 native_item_source_mismatch；继续验证消息格式。

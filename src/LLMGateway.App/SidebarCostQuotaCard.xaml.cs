@@ -11,7 +11,11 @@ public sealed partial class SidebarCostQuotaCard : UserControl
     private SidebarQuotaProvider? _provider;
     internal bool HasSnapshot => _snapshot is not null;
 
-    public SidebarCostQuotaCard() => InitializeComponent();
+    public SidebarCostQuotaCard()
+    {
+        InitializeComponent();
+        QuotaReference.ShowGroupDescription = false;
+    }
 
     internal void SetProvider(SidebarQuotaProvider provider)
     {
@@ -22,7 +26,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
         }
         _provider = provider;
         if (!HasSnapshot)
-            QuotaReference.Apply(OAuthQuotaReferencePresentation.Empty(provider.Name, "尚未获取额度"), DateTimeOffset.UtcNow);
+            QuotaReference.Apply(OAuthQuotaReferencePresentation.Empty(provider.Name, "尚未获取额度"), DateTimeOffset.UtcNow, showGroupDescription: false);
     }
 
     internal void ApplySnapshot(SidebarQuotaSnapshot snapshot, DateTimeOffset now)
@@ -34,7 +38,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             { Antigravity: { } antigravity } => OAuthQuotaReferencePresentation.FromAntigravity(_provider?.Name ?? "Gemini OAuth", antigravity),
             _ => OAuthQuotaReferencePresentation.Empty(_provider?.Name ?? "额度", "尚未获取额度")
         };
-        QuotaReference.Apply(_presentation, now);
+        QuotaReference.Apply(_presentation, now, showGroupDescription: false);
     }
 
     internal void UpdateCountdowns(DateTimeOffset now)
@@ -47,6 +51,6 @@ public sealed partial class SidebarCostQuotaCard : UserControl
         _presentation = _presentation is { } presentation
             ? presentation with { Status = status }
             : OAuthQuotaReferencePresentation.Empty(title, status);
-        QuotaReference.Apply(_presentation, attemptedAt);
+        QuotaReference.Apply(_presentation, attemptedAt, showGroupDescription: false);
     }
 }
