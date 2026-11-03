@@ -379,16 +379,47 @@ public sealed class ResponsesConversationReplayStore
         InsertNativeAgentMessages(upstreamInput, nativeAgentMessages,
             upstreamInput.Count - expandedInput.Count);
         var pendingToolCalls = ReadToolCallOutputIds(upstreamInput);
-        if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
+        if (!includeNativeToolReasoning)
         {
             return NativeContext(upstreamRequest.ToJsonString());
         }
 
         var rawReasoningAnchors = ReadReasoningAnchors(rawRoot);
+        // A completed tool round is portable even when its native reasoning is
+        // owned by another route. Apply this to both full and delta histories.
+        var portableForeignCalls = new HashSet<string>(StringComparer.Ordinal);
+        using var expandedDocument = JsonDocument.Parse(upstreamRequest.ToJsonString());
+        var expandedCallIds = upstreamInput.OfType<JsonObject>()
+            .Where(item => IsToolCallType(item["type"]?.GetValue<string>()))
+            .Select(item => item["call_id"]?.GetValue<string>()).OfType<string>();
+        foreach (var callId in pendingToolCalls.Concat(rawReasoningAnchors.Keys).Concat(expandedCallIds).Distinct(StringComparer.Ordinal))
+        {
+            if (!HasStoredOutputToolCallForRoute(callId, routeKey: null, partitionKey) ||
+                HasStoredOutputToolCallForRoute(callId, routeKey, partitionKey)) continue;
+            if (blockers?.Count > 0)
+                throw NativeToolContextUnavailable("foreign_round_native_barrier");
+            if (!HasSelfContainedToolRound(expandedDocument.RootElement, callId))
+                throw NativeToolContextUnavailable("foreign_round_incomplete");
+            if (rawReasoningAnchors.TryGetValue(callId, out var groupReasoning))
+            {
+                foreach (var member in rawReasoningAnchors.Where(pair => ReferenceEquals(pair.Value, groupReasoning)))
+                {
+                    if (!HasSelfContainedToolRound(expandedDocument.RootElement, member.Key))
+                        throw NativeToolContextUnavailable("foreign_group_incomplete");
+                    if (HasStoredOutputToolCallForRoute(member.Key, routeKey, partitionKey))
+                        throw NativeToolContextUnavailable("reasoning_group_source_conflict");
+                    portableForeignCalls.Add(member.Key);
+                }
+            }
+            portableForeignCalls.Add(callId);
+        }
+        if (portableForeignCalls.Count > 0)
+            Diagnostics.DiagnosticSession.Current?.Set("replay.portable_foreign_tool_count", portableForeignCalls.Count);
         var restoredAttachments = new HashSet<NativeReasoningAttachment>(ReferenceEqualityComparer.Instance);
         var restoredRawReasoning = new HashSet<JsonObject>(ReferenceEqualityComparer.Instance);
         foreach (var callId in pendingToolCalls)
         {
+            if (portableForeignCalls.Contains(callId)) continue;
             var attachment = FindNativeReasoning(callId, routeKey, partitionKey);
             if (attachment is null)
             {
@@ -1131,6 +1162,7 @@ public sealed class ResponsesConversationReplayStore
         var functionOutputIndex = -1;
         var customCallIndex = -1;
         var customOutputIndex = -1;
+        var matchingItems = 0;
         var index = 0;
         foreach (var item in input.EnumerateArray())
         {
@@ -1146,11 +1178,12 @@ public sealed class ResponsesConversationReplayStore
             else if (string.Equals(type, "function_call_output", StringComparison.Ordinal)) functionOutputIndex = index;
             else if (string.Equals(type, "custom_tool_call", StringComparison.Ordinal)) customCallIndex = index;
             else if (string.Equals(type, "custom_tool_call_output", StringComparison.Ordinal)) customOutputIndex = index;
+            if (IsToolCallType(type) || IsToolCallOutputType(type)) matchingItems++;
             index++;
         }
 
-        return (functionCallIndex >= 0 && functionOutputIndex > functionCallIndex) ||
-               (customCallIndex >= 0 && customOutputIndex > customCallIndex);
+        return matchingItems == 2 && ((functionCallIndex >= 0 && functionOutputIndex > functionCallIndex) ||
+               (customCallIndex >= 0 && customOutputIndex > customCallIndex));
     }
 
     private static IReadOnlyList<NativeReasoningAttachment> ExtractNativeReasoningAttachments(JsonElement response, string routeKey)
@@ -1546,8 +1579,11 @@ public sealed class ResponsesConversationReplayStore
     private static ProtocolAdapterException PreviousResponseUnavailable()
         => new("previous_response_unavailable", "The previous Responses context is missing, expired, or exceeds replay limits. Start a new conversation or retry before its history is evicted.", "previous_response_id");
 
-    private static ProtocolAdapterException NativeToolContextUnavailable()
-        => new("native_tool_context_unavailable", "The original first-party reasoning state for this tool call is unavailable on the selected route. Retry from its source model or start a new conversation.", "input");
+    private static ProtocolAdapterException NativeToolContextUnavailable(string reason = "native_reasoning_unavailable")
+    {
+        Diagnostics.DiagnosticSession.Current?.Set("replay.reject.reason", reason);
+        return new("native_tool_context_unavailable", "The original first-party reasoning state for this tool call is unavailable on the selected route. Retry from its source model or start a new conversation.", "input");
+    }
 
     private static ProtocolAdapterException UnsupportedInputItem(string? type, int index)
         => new("unsupported_conversation_replay",

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server;
@@ -7,6 +8,56 @@ namespace LLMGateway.Tests;
 
 public sealed class ResponsesConversationReplayStoreTests
 {
+    [Theory]
+    [InlineData("function_call", "function_call_output", "arguments")]
+    [InlineData("custom_tool_call", "custom_tool_call_output", "input")]
+    public void Foreign_full_and_delta_rounds_have_equivalent_portable_history(string callType, string outputType, string argumentKey)
+    {
+        var store = CreateStore();
+        var call = new JsonObject { ["type"] = callType, ["id"] = "fc", ["call_id"] = "c", ["name"] = "lookup", [argumentKey] = "{}" };
+        var reasoning = new JsonObject { ["type"] = "reasoning", ["id"] = "r", ["encrypted_content"] = "foreign-secret" };
+        var response = new JsonObject { ["id"] = "source", ["object"] = "response", ["status"] = "completed", ["output"] = new JsonArray(reasoning.DeepClone(), call.DeepClone()) };
+        Assert.True(store.TryStorePortableCompleted("{\"input\":[]}", response.ToJsonString(), false, "source-route", "partition", true));
+        var result = new JsonObject { ["type"] = outputType, ["call_id"] = "c", ["output"] = "done" };
+        var full = new JsonObject { ["input"] = new JsonArray(reasoning, call, result.DeepClone()) };
+        var delta = new JsonObject { ["previous_response_id"] = "source", ["input"] = new JsonArray(result) };
+        var fullPrepared = store.PreparePortableRequest(full.ToJsonString(), "target-route", "partition", true, true, true);
+        var deltaPrepared = store.PreparePortableRequest(delta.ToJsonString(), "target-route", "partition", true, true, true);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(fullPrepared.UpstreamRequestJson)!["input"], JsonNode.Parse(deltaPrepared.UpstreamRequestJson)!["input"]));
+        Assert.DoesNotContain("foreign-secret", fullPrepared.UpstreamRequestJson);
+        Assert.DoesNotContain("foreign-secret", fullPrepared.PortableRequestJson);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(",{\"type\":\"custom_tool_call_output\",\"call_id\":\"c\",\"output\":\"wrong type\"}")]
+    public void Foreign_round_requires_a_matching_result(string suffix)
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted("{\"input\":[]}", "{\"id\":\"source\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"lookup\",\"arguments\":\"{}\"}]}", false, "source-route", "partition", true));
+        var request = "{\"input\":[{\"type\":\"reasoning\",\"encrypted_content\":\"foreign-secret\"},{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"lookup\",\"arguments\":\"{}\"}" + suffix + "]}";
+        Assert.Equal("native_tool_context_unavailable", Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(request, "target-route", "partition", true, true, true)).Code);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Shared_foreign_reasoning_is_never_restored_for_an_uncached_parallel_member(bool complete)
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted("{\"input\":[]}", "{\"id\":\"source\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"call_id\":\"a\",\"name\":\"lookup\",\"arguments\":\"{}\"}]}", false, "source-route", "partition", true));
+        var input = new JsonArray(new JsonObject { ["type"] = "reasoning", ["encrypted_content"] = "foreign-secret" });
+        foreach (var id in new[] { "a", "b" })
+            input.Add(new JsonObject { ["type"] = "function_call", ["call_id"] = id, ["name"] = "lookup", ["arguments"] = "{}" });
+        input.Add(new JsonObject { ["type"] = "function_call_output", ["call_id"] = "a", ["output"] = "done" });
+        if (complete) input.Add(new JsonObject { ["type"] = "function_call_output", ["call_id"] = "b", ["output"] = "done" });
+        var request = new JsonObject { ["input"] = input }.ToJsonString();
+        if (complete)
+            Assert.DoesNotContain("foreign-secret", store.PreparePortableRequest(request, "target-route", "partition", true, true, true).UpstreamRequestJson);
+        else
+            Assert.Equal("native_tool_context_unavailable", Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(request, "target-route", "partition", true, true, true)).Code);
+    }
+
     [Fact]
     public void Replays_tool_call_and_result_when_conversation_switches_to_chat_model()
     {
@@ -394,7 +445,7 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
-    public void Portable_context_rejects_client_reasoning_when_only_another_route_owns_the_tool_call()
+    public void Portable_context_replays_complete_foreign_function_round_without_reasoning()
     {
         var store = CreateStore();
         Assert.True(store.TryStorePortableCompleted(
@@ -406,13 +457,14 @@ public sealed class ResponsesConversationReplayStoreTests
             captureNativeToolReasoning: false));
 
         const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"client-first-party-state"},{"type":"function_call","id":"client-fc1","call_id":"call-client","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-client","output":"done"}]}""";
-        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+        var prepared = store.PreparePortableRequest(
             request,
             "codex/model",
             "Bearer local-key",
-            includeNativeToolReasoning: true));
+            includeNativeToolReasoning: true);
 
-        Assert.Equal("native_tool_context_unavailable", exception.Code);
+        Assert.DoesNotContain("encrypted_content", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.Contains("call_id", prepared.UpstreamRequestJson, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -498,7 +550,7 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
-    public void Portable_context_still_rejects_a_self_contained_round_owned_by_another_stored_route()
+    public void Portable_context_replays_complete_foreign_custom_round_without_reasoning()
     {
         var store = CreateStore();
         Assert.True(store.TryStorePortableCompleted(
@@ -510,13 +562,14 @@ public sealed class ResponsesConversationReplayStoreTests
             captureNativeToolReasoning: false));
 
         const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"owned-state"},{"type":"custom_tool_call","id":"ctc1","call_id":"call-owned","name":"exec","input":"{}"},{"type":"custom_tool_call_output","call_id":"call-owned","output":"done"}]}""";
-        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+        var prepared = store.PreparePortableRequest(
             request,
             "codex/model",
             "Bearer local-key",
-            includeNativeToolReasoning: true));
+            includeNativeToolReasoning: true);
 
-        Assert.Equal("native_tool_context_unavailable", exception.Code);
+        Assert.DoesNotContain("encrypted_content", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.Contains("call_id", prepared.UpstreamRequestJson, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -550,13 +603,14 @@ public sealed class ResponsesConversationReplayStoreTests
             "Bearer local-key"));
 
         const string sourceRound = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"folded-source-state"},{"type":"custom_tool_call","id":"ctc-fold","call_id":"call-fold","name":"exec","input":"{}"},{"type":"custom_tool_call_output","call_id":"call-fold","output":"done"}]}""";
-        var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+        var prepared = store.PreparePortableRequest(
             sourceRound,
             "codex/model",
             "Bearer local-key",
-            includeNativeToolReasoning: true));
+            includeNativeToolReasoning: true);
 
-        Assert.Equal("native_tool_context_unavailable", exception.Code);
+        Assert.DoesNotContain("encrypted_content", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.Contains("call_id", prepared.UpstreamRequestJson, StringComparison.Ordinal);
     }
 
     [Fact]
