@@ -167,9 +167,8 @@ public sealed partial class RacePoolView : UserControl
     {
         var grid = FindNamedGrid(root, "MemberRowGrid");
         var text = FindNamedStackPanel(root, "MemberTextPanel");
-        var handle = FindNamedButton(root, "MemberDragHandle");
         var remove = FindNamedButton(root, "MemberRemoveButton");
-        if (grid is null || text is null || handle is null || remove is null)
+        if (grid is null || text is null || remove is null)
             return;
 
         var narrow = width < 360;
@@ -179,15 +178,10 @@ public sealed partial class RacePoolView : UserControl
             Grid.SetRowSpan(text, 1);
             Grid.SetColumn(text, 0);
             Grid.SetColumnSpan(text, 3);
-            Grid.SetRow(handle, 1);
-            Grid.SetRowSpan(handle, 1);
-            Grid.SetColumn(handle, 1);
-            Grid.SetColumnSpan(handle, 1);
             Grid.SetRow(remove, 1);
             Grid.SetRowSpan(remove, 1);
             Grid.SetColumn(remove, 2);
             Grid.SetColumnSpan(remove, 1);
-            handle.HorizontalAlignment = HorizontalAlignment.Center;
             remove.HorizontalAlignment = HorizontalAlignment.Center;
         }
         else
@@ -196,15 +190,10 @@ public sealed partial class RacePoolView : UserControl
             Grid.SetRowSpan(text, 2);
             Grid.SetColumn(text, 0);
             Grid.SetColumnSpan(text, 1);
-            Grid.SetRow(handle, 0);
-            Grid.SetRowSpan(handle, 2);
-            Grid.SetColumn(handle, 1);
-            Grid.SetColumnSpan(handle, 1);
             Grid.SetRow(remove, 0);
             Grid.SetRowSpan(remove, 2);
             Grid.SetColumn(remove, 2);
             Grid.SetColumnSpan(remove, 1);
-            handle.HorizontalAlignment = HorizontalAlignment.Center;
             remove.HorizontalAlignment = HorizontalAlignment.Center;
         }
     }
@@ -278,6 +267,7 @@ public sealed partial class RacePoolView : UserControl
             return;
         }
 
+        if (!CardDragHitTest.CanStart(e.OriginalSource as DependencyObject, handle)) return;
         var point = e.GetCurrentPoint(handle);
         if (!point.Properties.IsLeftButtonPressed || handle is not FrameworkElement element)
         {
@@ -298,7 +288,7 @@ public sealed partial class RacePoolView : UserControl
             return;
         }
 
-        var sourceElement = FindCardElement(handle) ?? element;
+        var sourceElement = element;
         var anchor = e.GetCurrentPoint(sourceElement).Position;
         var pointerPosition = e.GetCurrentPoint(DragRoot).Position;
         var origin = sourceElement.TransformToVisual(DragRoot).TransformPoint(new Windows.Foundation.Point(0, 0));
@@ -306,22 +296,7 @@ public sealed partial class RacePoolView : UserControl
             pointerPosition, sourceElement, handle, e.Pointer, token, DragRoot.ActualWidth, DragRoot.ActualHeight);
         _dragSession = session;
 
-        _releasingCapture = true;
-        if (handle.PointerCaptures.Any(captured => captured.PointerId == e.Pointer.PointerId))
-        {
-            handle.ReleasePointerCapture(e.Pointer);
-        }
-        _releasingCapture = false;
-        if (!DragRoot.CapturePointer(e.Pointer))
-        {
-            WriteDiagnostic($"capture-failed kind={kind} pointer={e.Pointer.PointerId}");
-            ClearDragState(token);
-            e.Handled = true;
-            return;
-        }
-
-        WriteDiagnostic($"pressed kind={kind} pointer={e.Pointer.PointerId} anchor={anchor.X:0.##},{anchor.Y:0.##}");
-        e.Handled = true;
+        WriteDiagnostic($"pressed kind={kind} pointer={e.Pointer.PointerId}");
     }
 
     private void DragRoot_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -338,6 +313,7 @@ public sealed partial class RacePoolView : UserControl
         if (_sessionState.Phase == RacePoolDragSessionPhase.Pressed &&
             _sessionState.TryBeginDragging(session.Token, deltaX, deltaY, DragThreshold))
         {
+            if (!DragRoot.CapturePointer(e.Pointer)) { ClearDragState(session.Token); return; }
             session.SourceElement.Opacity = 0;
             DragPreviewTitle.Text = session.Item switch
             {
@@ -392,7 +368,8 @@ public sealed partial class RacePoolView : UserControl
         }
 
         var point = e.GetCurrentPoint(DragRoot).Position;
-        if (_sessionState.Phase == RacePoolDragSessionPhase.Dragging && _sessionState.TryBeginSaving(session.Token))
+        var wasDragging = _sessionState.Phase == RacePoolDragSessionPhase.Dragging;
+        if (wasDragging && _sessionState.TryBeginSaving(session.Token))
         {
             ReleaseRootCapture(session);
             _ = SaveDropAsync(session, point);
@@ -401,7 +378,7 @@ public sealed partial class RacePoolView : UserControl
         {
             ClearDragState(session.Token);
         }
-        e.Handled = true;
+        if (wasDragging) e.Handled = true;
     }
 
     private void DragRoot_PointerCanceled(object sender, PointerRoutedEventArgs e)

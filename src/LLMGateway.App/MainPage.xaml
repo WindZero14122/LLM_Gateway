@@ -235,12 +235,11 @@
                                     </ListView.Resources>
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="local:ProviderCard">
-                                            <Border Padding="14" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}">
+                                            <Border Padding="14" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
                                                 <StackPanel Spacing="4" MinWidth="0">
                                                     <Grid ColumnSpacing="8">
-                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                        <Button Content="&#xE76F;" FontFamily="Segoe MDL2 Assets" Padding="8" AutomationProperties.Name="拖动排序" ToolTipService.ToolTip="拖动排序" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded" />
-                                                        <TextBlock Grid.Column="1" Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
                                                     </Grid>
                                                     <TextBlock Text="{x:Bind SetupStatus}" Visibility="{x:Bind SetupStatusVisibility}" Opacity="0.72" FontSize="12" TextWrapping="Wrap" />
                                                     <Grid ColumnSpacing="12" Margin="0,6,0,0">
@@ -510,12 +509,11 @@
                                               MinHeight="120">
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="local:ProviderModelCard">
-                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}" Tapped="ProviderModelCard_Tapped">
+                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
                                                     <StackPanel Spacing="4" MinWidth="0">
                                                             <Grid ColumnSpacing="8">
-                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                                <Button Content="&#xE76F;" FontFamily="Segoe MDL2 Assets" Padding="8" AutomationProperties.Name="拖动排序" ToolTipService.ToolTip="拖动排序" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded" />
-                                                                <TextBlock Grid.Column="1" Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                                             </Grid>
                                                             <TextBlock Text="{x:Bind PriceText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />

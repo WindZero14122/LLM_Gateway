@@ -98,6 +98,7 @@ public sealed partial class MainPage
     {
         if (_providerSort is not null || _providerSortSaving || handle is not FrameworkElement element ||
             !e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed) return;
+        if (!CardDragHitTest.CanStart(e.OriginalSource as DependencyObject, handle)) return;
         var item = element.DataContext;
         var list = item switch { ProviderCard => ProviderList, ProviderModelCard => ProviderModelList, _ => null };
         if (list is null || item is null || list.ContainerFromItem(item) is not FrameworkElement source) { TraceProviderSort("press-invalid-source"); return; }
@@ -106,13 +107,7 @@ public sealed partial class MainPage
             if (node is ScrollViewer viewer && viewer.ScrollableHeight > 0) { scroller = viewer; break; }
         var session = new ProviderSortSession(list, item, handle, e.Pointer, source, e.GetCurrentPoint(this).Position, scroller);
         _providerSort = session;
-        _providerReleasingCapture = true;
-        if (handle.PointerCaptures.Any(captured => captured.PointerId == e.Pointer.PointerId))
-            handle.ReleasePointerCapture(e.Pointer);
-        _providerReleasingCapture = false;
-        if (!CapturePointer(e.Pointer)) { TraceProviderSort("capture-failed"); _providerSort = null; return; }
         TraceProviderSort("pressed");
-        e.Handled = true;
     }
 
     private void ProviderSort_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -124,6 +119,7 @@ public sealed partial class MainPage
         var dy = point.Y - session.Press.Y;
         if (!session.Dragging && dx * dx + dy * dy >= 64)
         {
+            if (!CapturePointer(e.Pointer)) { CancelProviderReorder(); return; }
             session.Dragging = true;
             TraceProviderSort("dragging");
             session.Source.Opacity = 0;
@@ -191,7 +187,7 @@ public sealed partial class MainPage
         var shouldSave = session.Dragging && target is not null && sourceIndex >= 0 && sourceIndex != target;
         TraceProviderSort($"released source={sourceIndex} target={target} save={shouldSave}");
         CancelProviderReorder();
-        e.Handled = true;
+        if (session.Dragging) e.Handled = true;
         if (!shouldSave || target is null) return;
         _providerSortSaving = true;
         try
