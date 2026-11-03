@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure.Persistence;
 
@@ -321,7 +321,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
                 FollowMainModel: false,
                 FollowMainReasoning: options.EffectiveReasoningFollowsMain,
                 ModelSource: CodexSubagentModelSource.Native,
-                NativeModelSlug: options.NativeModelSlug);
+                NativeModelSlug: options.NativeModelSlug,
+                NativeReasoningEffort: options.NativeReasoningEffort);
         return new CodexSubagentSelection(CodexSubagentSelectionKind.Model,
             CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId),
             options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,

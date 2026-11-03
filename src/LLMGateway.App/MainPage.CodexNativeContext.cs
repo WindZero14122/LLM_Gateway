@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -53,7 +53,7 @@ public sealed partial class MainPage
         // Add custom option if the file had an unlisted token value
         var custom = new ComboBoxItem
         {
-            Content = $"自定义 ({modelContextWindow.Value:N0} tokens)",
+            Content = $"自定义 {modelContextWindow.Value:N0} tokens",
             Tag = modelContextWindow.Value
         };
         CodexNativeContextComboBox.Items.Add(custom);

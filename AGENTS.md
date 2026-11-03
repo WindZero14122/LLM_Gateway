@@ -1,5 +1,20 @@
-# LLM Gateway — Agent 交接文档（AGENTS.md）
+﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.67.18 原生上下文文案精简、思考强度标准排序与子代理保存修复（2026-11-04）
+
+- 精简原生上下文容量下拉菜单文案：
+  - 移除 CodexNativeContextComboBox 选项中的 (xxx tokens) 括号及其内容，统一呈现为简洁分档短标签（256k, 272k, 300k, 400k, 512k, 1024k），首项精简为“未设置”，消除界面冗余；
+- 思考强度下拉菜单标准层级排序：
+  - 在 UpdateNativeSubagentReasoningEffortOptions 与 UpdateSubagentReasoningEffortOptions 中引入标准分档层级排序 GetReasoningEffortTierOrder，严格按照 Low -> Medium -> High -> Xhigh -> Max 升序排列，消除底层英文字母字典序错乱；
+- 彻底解耦并修复子代理模型与思考强度保存及加载机制：
+  - 彻底解耦原生离线子代理配置与网关接管子代理配置的读取与判断，防止因网关默认 ollow-all 模式篡改原生模型的保存与回显；
+  - 移除两套思考强度控件间的交叉赋值污染；
+  - 补齐 PopulateSubagentModelComboBox 载入时原生思考强度下拉框初始化调用 UpdateNativeSubagentReasoningEffortOptions(preference.NativeReasoningEffort)；
+  - 补齐 ToSelection 中 Native 模型来源丢失的 NativeReasoningEffort 传递，并在 CodexSubagentConfigEditor 中健全原生思考强度的 EffortSlot 恢复支持。
+- 自动化测试与质量门禁：
+  - 新增 3 项定向单元测试，全量 LLMGateway.Tests 2295/2295 测试全部通过；
+  - CodexSubagentSmoke 38/38、CodexConnectionSmoke 61/61 自动化 UI 烟雾测试全部通过；
+  - ng/Validate-Project.ps1 校验通过 0.67.18 / 0.67.18.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
 ## 0.67.17 灵感卡片在审按钮常规状态外观与原生质感统一（2026-11-03）
 
 - 解决常规状态下灵感卡片“在审”按钮外观发虚问题：

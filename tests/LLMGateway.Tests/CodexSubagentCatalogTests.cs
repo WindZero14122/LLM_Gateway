@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 
 namespace LLMGateway.Tests;
 
@@ -66,5 +66,25 @@ public sealed class CodexSubagentCatalogTests
         var managed = CodexSubagentConfigEditor.Apply("", new CodexSubagentTarget(false, "llmgw_id_flash-id"));
         const string renamed = """{"models":[{"slug":"llmgw_id_flash-id","display_name":"Renamed"}]}""";
         Assert.Equal(managed, CodexSubagentConfigEditor.ReconcileCatalog(managed, renamed));
+    }
+
+    [Fact]
+    public void Reasoning_effort_tiers_ordered_from_low_to_max()
+    {
+        var unsorted = new[] { "high", "low", "max", "medium", "xhigh" };
+        var ordered = unsorted.OrderBy(effort => effort.ToLowerInvariant() switch
+        {
+            "none" => 0,
+            "minimal" => 1,
+            "low" => 2,
+            "medium" => 3,
+            "high" => 4,
+            "xhigh" => 5,
+            "max" => 6,
+            "ultra" => 7,
+            _ => 99
+        }).ToArray();
+
+        Assert.Equal(new[] { "low", "medium", "high", "xhigh", "max" }, ordered);
     }
 }

@@ -481,4 +481,28 @@ public sealed class CodexSubagentConfigEditorTests
         var restored = CodexSubagentConfigEditor.Restore(applied2);
         Assert.Contains("default_subagent_model = \"gpt-6-sol\"", restored);
     }
+
+    [Fact]
+    public void Apply_with_native_reasoning_effort_inserts_effort_slot_and_restores()
+    {
+        var configWithoutEffort = """
+            [agents]
+            max_concurrency = 4
+            default_subagent_model = "gpt-6-luna"
+            """;
+
+        var target = new CodexSubagentTarget(
+            FollowMainAgent: false,
+            ModelSlug: "gateway-model",
+            ReasoningEffort: "high",
+            NativeModelSlug: "gpt-6-luna",
+            NativeReasoningEffort: "medium");
+
+        var applied = CodexSubagentConfigEditor.Apply(configWithoutEffort, target);
+        var inspection = CodexSubagentConfigEditor.Inspect(applied);
+        Assert.Equal("medium", inspection.PriorReasoningEffort);
+
+        var restored = CodexSubagentConfigEditor.Restore(applied);
+        Assert.Contains("default_subagent_reasoning_effort = \"medium\"", restored);
+    }
 }

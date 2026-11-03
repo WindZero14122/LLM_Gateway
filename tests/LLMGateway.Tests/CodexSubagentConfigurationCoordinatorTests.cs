@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using LLMGateway.App;
@@ -482,5 +482,38 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
                 throw exception.InnerException;
             }
         }
+    }
+
+    [Fact]
+    public async Task Native_subagent_custom_model_and_effort_preserved_across_save_and_reload()
+    {
+        await InitializeAsync();
+        var coordinator = await CreateCoordinatorAsync();
+
+        var choice = new CodexSubagentOptions(
+            Revision: 1,
+            Enabled: true,
+            FollowMainAgent: false,
+            TargetExposedModelId: null,
+            TargetProviderModelId: null,
+            TargetPublicModelId: "gpt-6-luna",
+            ReasoningEffort: "high",
+            LastAppliedAt: null,
+            LastVerifiedAt: null,
+            ModelFollowsMain: false,
+            ReasoningFollowsMain: false,
+            ModelSource: CodexSubagentModelSource.Native,
+            NativeModelSlug: "gpt-6-luna",
+            NativeReasoningEffort: "high");
+
+        await coordinator.SaveAsync(choice);
+
+        var loaded = await CreateCoordinatorAsync();
+        Assert.False(loaded.Options.EffectiveModelFollowsMain);
+        Assert.False(loaded.Options.EffectiveReasoningFollowsMain);
+        Assert.Equal("gpt-6-luna", loaded.Options.NativeModelSlug);
+        Assert.Equal("high", loaded.Options.NativeReasoningEffort);
+        Assert.Equal("gpt-6-luna", loaded.Options.TargetPublicModelId);
+        Assert.Equal("high", loaded.Options.ReasoningEffort);
     }
 }

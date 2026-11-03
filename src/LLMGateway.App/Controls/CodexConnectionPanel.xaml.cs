@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -14,14 +14,14 @@ public sealed partial class CodexConnectionPanel : UserControl
         // Populate Native context tiers
         CodexNativeContextComboBox.Items.Add(new ComboBoxItem
         {
-            Content = "未设置（使用 Codex 默认）",
+            Content = "未设置",
             Tag = 0
         });
         foreach (var tier in CodexContextWindowSettings.Options)
         {
             CodexNativeContextComboBox.Items.Add(new ComboBoxItem
             {
-                Content = $"{tier.Label} ({tier.TokenCount:N0} tokens)",
+                Content = tier.Label,
                 Tag = tier.TokenCount
             });
         }

@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.UI.Xaml;
@@ -89,6 +89,7 @@ public sealed partial class MainPage
         }
         SetSubagentMode(GetSubagentMode(preference));
         PopulateNativeSubagentModelChoices(preference.NativeModelSlug);
+        UpdateNativeSubagentReasoningEffortOptions(preference.NativeReasoningEffort);
         PopulateGatewaySubagentModelChoices(preference);
     }
 
@@ -147,6 +148,18 @@ public sealed partial class MainPage
         CodexNativeSubagentModelComboBox.SelectedItem = selectedItem ?? followMainItem;
     }
 
+    private static int GetReasoningEffortTierOrder(string effort) => effort.ToLowerInvariant() switch
+    {
+        "none" => 0,
+        "minimal" => 1,
+        "low" => 2,
+        "medium" => 3,
+        "high" => 4,
+        "xhigh" => 5,
+        "max" => 6,
+        "ultra" => 7,
+        _ => 99
+    };
     private void UpdateNativeSubagentReasoningEffortOptions(string? preferredEffort = null)
     {
         CodexNativeSubagentReasoningEffortComboBox.Items.Clear();
@@ -164,7 +177,7 @@ public sealed partial class MainPage
             ? supported.Select(effort => effort.ToString().ToLowerInvariant()).ToArray()
             : new[] { "low", "medium", "high", "xhigh", "max" };
 
-        foreach (var effort in efforts.Distinct(StringComparer.Ordinal))
+        foreach (var effort in efforts.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(GetReasoningEffortTierOrder))
         {
             var item = new ComboBoxItem { Content = effort, Tag = effort };
             CodexNativeSubagentReasoningEffortComboBox.Items.Add(item);
@@ -300,11 +313,11 @@ public sealed partial class MainPage
             var efforts = model?.ReasoningEfforts is { Count: > 0 } supported
                 ? supported.Select(effort => effort.ToString().ToLowerInvariant()).ToArray()
                 : new[] { "low", "medium", "high", "xhigh", "max" };
-            foreach (var effort in efforts.Distinct(StringComparer.Ordinal))
+            foreach (var effort in efforts.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(GetReasoningEffortTierOrder))
             {
                 var item = new ComboBoxItem { Content = effort, Tag = effort };
                 CodexSubagentReasoningEffortComboBox.Items.Add(item);
-                if (string.Equals(preferredEffort, effort, StringComparison.Ordinal)) selected = item;
+                if (string.Equals(preferredEffort, effort, StringComparison.OrdinalIgnoreCase)) selected = item;
             }
             if (preferredEffort is not null && ReferenceEquals(selected, automatic))
             {
@@ -333,12 +346,13 @@ public sealed partial class MainPage
         var effort = CodexSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem;
         var selectedEffort = IsFollowReasoningMode || Equals(effort?.Tag, "auto") ? null : effort?.Tag as string;
 
+        var connection = _codexIntegrationManager.GetStatus();
+        var isConnectedOrConnecting = connection.IsApplied || forGatewayConnection;
+
         var offlineEffort = nativeEffort ?? selectedEffort;
         var followsModel = IsFollowModelMode || nativeItem?.FollowModel == true;
         var followsReasoning = IsFollowReasoningMode || nativeEffortTag == "follow-main";
-
-        var connection = _codexIntegrationManager.GetStatus();
-        var isConnectedOrConnecting = connection.IsApplied || forGatewayConnection;
+        var resolvedNativeEffort = nativeEffortTag ?? (nativeEffortTag == "follow-main" ? "follow-main" : "auto");
 
         if (!isConnectedOrConnecting)
         {
@@ -353,7 +367,7 @@ public sealed partial class MainPage
                 ReasoningEffort = followsReasoning ? null : offlineEffort,
                 ModelSource = CodexSubagentModelSource.Native,
                 NativeModelSlug = nativeSlug,
-                NativeReasoningEffort = followsReasoning ? "follow-main" : (offlineEffort ?? "auto")
+                NativeReasoningEffort = resolvedNativeEffort
             };
         }
 
@@ -376,51 +390,12 @@ public sealed partial class MainPage
                 ReasoningEffort = selectedEffort,
                 ModelSource = CodexSubagentModelSource.Native,
                 NativeModelSlug = nativeSlug,
-                NativeReasoningEffort = nativeEffortTag
+                NativeReasoningEffort = resolvedNativeEffort
             };
         }
 
-        if (isConnectedOrConnecting)
-        {
-            if (SubagentConfiguration.Options.ModelSource == CodexSubagentModelSource.Native &&
-                (CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is not SubagentModelItem { Source: CodexSubagentModelSource.Gateway, IsAvailable: true })
-            {
-                if (string.IsNullOrWhiteSpace(nativeSlug))
-                    throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
-
-                return SubagentConfiguration.Options with
-                {
-                    FollowMainAgent = false,
-                    ModelFollowsMain = false,
-                    ReasoningFollowsMain = followsReasoning,
-                    TargetExposedModelId = null,
-                    TargetProviderModelId = null,
-                    TargetPublicModelId = nativeSlug,
-                    ReasoningEffort = selectedEffort,
-                    ModelSource = CodexSubagentModelSource.Native,
-                    NativeModelSlug = nativeSlug
-                };
-            }
-
-            if ((CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is not SubagentModelItem { IsAvailable: true } model)
-                throw new InvalidOperationException("所选子代理模型或思考强度不可用，请重新选择。");
-            if (string.IsNullOrWhiteSpace(model.ModelId))
-                throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
-
-            return SubagentConfiguration.Options with
-            {
-                FollowMainAgent = false,
-                ModelFollowsMain = false,
-                ReasoningFollowsMain = followsReasoning,
-                TargetExposedModelId = model.ExposedId,
-                TargetProviderModelId = model.ProviderModelId,
-                TargetPublicModelId = model.ModelId,
-                ReasoningEffort = selectedEffort,
-                ModelSource = model.Source,
-                NativeModelSlug = nativeSlug
-            };
-        }
-        else
+        if (SubagentConfiguration.Options.ModelSource == CodexSubagentModelSource.Native &&
+            (CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is not SubagentModelItem { Source: CodexSubagentModelSource.Gateway, IsAvailable: true })
         {
             if (string.IsNullOrWhiteSpace(nativeSlug))
                 throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
@@ -429,15 +404,35 @@ public sealed partial class MainPage
             {
                 FollowMainAgent = false,
                 ModelFollowsMain = false,
-                ReasoningFollowsMain = followsReasoning,
+                ReasoningFollowsMain = IsFollowReasoningMode,
                 TargetExposedModelId = null,
                 TargetProviderModelId = null,
                 TargetPublicModelId = nativeSlug,
                 ReasoningEffort = selectedEffort,
                 ModelSource = CodexSubagentModelSource.Native,
-                NativeModelSlug = nativeSlug
+                NativeModelSlug = nativeSlug,
+                NativeReasoningEffort = resolvedNativeEffort
             };
         }
+
+        if ((CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is not SubagentModelItem { IsAvailable: true } model)
+            throw new InvalidOperationException("所选子代理模型或思考强度不可用，请重新选择。");
+        if (string.IsNullOrWhiteSpace(model.ModelId))
+            throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
+
+        return SubagentConfiguration.Options with
+        {
+            FollowMainAgent = false,
+            ModelFollowsMain = false,
+            ReasoningFollowsMain = IsFollowReasoningMode,
+            TargetExposedModelId = model.ExposedId,
+            TargetProviderModelId = model.ProviderModelId,
+            TargetPublicModelId = model.ModelId,
+            ReasoningEffort = selectedEffort,
+            ModelSource = model.Source,
+            NativeModelSlug = nativeSlug,
+            NativeReasoningEffort = resolvedNativeEffort
+        };
     }
 
     private void RefreshCodexSubagentModelListIfLoaded()
@@ -524,14 +519,13 @@ public sealed partial class MainPage
     {
         if (_loadingSubagentSettings) return;
         var selectedTag = (CodexNativeSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
-        if (selectedTag is not null)
+        if (selectedTag is not ("follow-main" or null) && IsFollowReasoningMode)
         {
-            var matching = CodexSubagentReasoningEffortComboBox.Items.Cast<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(item.Tag as string, selectedTag, StringComparison.OrdinalIgnoreCase));
-            if (matching is not null && !ReferenceEquals(CodexSubagentReasoningEffortComboBox.SelectedItem, matching))
-            {
-                CodexSubagentReasoningEffortComboBox.SelectedItem = matching;
-            }
+            SetSubagentMode(IsFollowModelMode ? "follow-model" : "custom");
+        }
+        else if (selectedTag == "follow-main" && !IsFollowReasoningMode && IsFollowModelMode)
+        {
+            SetSubagentMode("follow-all");
         }
         UpdateCodexSubagentAvailability();
         ScheduleCodexSubagentAutoSave();
@@ -550,16 +544,6 @@ public sealed partial class MainPage
     private void CodexSubagentReasoningEffortComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loadingSubagentSettings) return;
-        var selectedTag = (CodexSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
-        if (selectedTag is not null)
-        {
-            var matching = CodexNativeSubagentReasoningEffortComboBox.Items.Cast<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(item.Tag as string, selectedTag, StringComparison.OrdinalIgnoreCase));
-            if (matching is not null && !ReferenceEquals(CodexNativeSubagentReasoningEffortComboBox.SelectedItem, matching))
-            {
-                CodexNativeSubagentReasoningEffortComboBox.SelectedItem = matching;
-            }
-        }
         UpdateCodexSubagentAvailability();
         ScheduleCodexSubagentAutoSave();
     }

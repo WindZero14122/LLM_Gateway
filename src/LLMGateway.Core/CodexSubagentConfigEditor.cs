@@ -185,6 +185,11 @@ public static class CodexSubagentConfigEditor
             {
                 lines[effortSetting.Index] = EffortSlot;
             }
+            else if (target.NativeReasoningEffort is not null && !string.IsNullOrWhiteSpace(target.NativeReasoningEffort) && target.NativeReasoningEffort is not ("auto" or "follow-main"))
+            {
+                lines.Insert(tableIndex + 1, EffortSlot);
+                tableEnd++;
+            }
         }
 
         var newManagedBlock = RenderManagedBlock(resolvedPreviousBase64, target);
