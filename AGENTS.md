@@ -15,6 +15,7 @@
   - 新增 3 项定向单元测试，全量 LLMGateway.Tests 2295/2295 测试全部通过；
   - CodexSubagentSmoke 38/38、CodexConnectionSmoke 61/61 自动化 UI 烟雾测试全部通过；
   - ng/Validate-Project.ps1 校验通过 0.67.18 / 0.67.18.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.18-x64.exe`：66,658,501 字节，SHA-256 `F19945D78A9F879997A5FEDE4DFC4E9264359DEC2DF2BFE20B95250E9E0209E5`；ARM64 `artifacts/LLMGateway-Setup-0.67.18-arm64.exe`：61,879,697 字节，SHA-256 `4348405426A659516DF91875B32491D331737950A0A537C2AA39F3C8C7C863D3`。两份 FileVersion 均为 0.67.18.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.18-SHA256SUMS.txt`。
 ## 0.67.17 灵感卡片在审按钮常规状态外观与原生质感统一（2026-11-03）
 
 - 解决常规状态下灵感卡片“在审”按钮外观发虚问题：
