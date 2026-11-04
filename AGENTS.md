@@ -1,4 +1,14 @@
-﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
+# LLM Gateway — Agent 交接文档（AGENTS.md）
+
+## 0.67.24 侧边栏成本页卡片标题置于数值上方（2026-11-04）
+
+- 侧边栏成本页卡片布局优化：
+  - 将 `SidebarCostPage.xaml` 中的 8 项指标卡片（总量、成本、缓存、命中率、输入、输出、速度、成功率）在 `StackPanel` 内的排列顺序由数值在上标题在下调整为标题在上数值在下；
+  - 与主窗口指标卡片视觉层级统一，保留原有点阵布局、自适应字体、样式和 ToolTip 交互；
+  - 新增 `Sidebar_cost_page_xaml_places_metric_labels_above_values` 自动化 XAML 布局校验测试。
+- 自动化测试与质量门禁：
+  - 新增 1 项定向单元测试，全量 LLMGateway.Tests 2330/2330 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.24 / 0.67.24.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
 
 ## 0.67.23 原生上下文文案精简、思考强度标准排序与子代理保存修复（2026-11-04）
 

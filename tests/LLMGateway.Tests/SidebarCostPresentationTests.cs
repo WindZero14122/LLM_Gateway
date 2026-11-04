@@ -344,6 +344,58 @@ public sealed class SidebarCostPresentationTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => source.RefreshQuotaAsync(provider, CancellationToken.None));
     }
 
+    [Fact]
+    public void Sidebar_cost_page_xaml_places_metric_labels_above_values()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var xamlPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarCostPage.xaml");
+        Assert.True(File.Exists(xamlPath), $"File not found: {xamlPath}");
+
+        var doc = System.Xml.Linq.XDocument.Load(xamlPath);
+        var ns = doc.Root!.Name.Namespace;
+        var metricsGrid = doc.Descendants(ns + "Grid")
+            .FirstOrDefault(g => (string?)g.Attribute(System.Xml.Linq.XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml")) == "MetricsGrid");
+        Assert.NotNull(metricsGrid);
+
+        var borders = metricsGrid.Elements(ns + "Border").ToList();
+        Assert.Equal(8, borders.Count);
+
+        var expectedLabels = new[] { "总量", "成本", "缓存", "命中率", "输入", "输出", "速度", "成功率" };
+        var expectedValueNames = new[] { "TotalValue", "CostValue", "CacheValue", "HitValue", "InputValue", "OutputValue", "SpeedValue", "SuccessValue" };
+
+        for (var i = 0; i < borders.Count; i++)
+        {
+            var stackPanel = borders[i].Element(ns + "StackPanel");
+            Assert.NotNull(stackPanel);
+            var children = stackPanel.Elements(ns + "TextBlock").ToList();
+            Assert.Equal(2, children.Count);
+
+            // First child must be the label (title)
+            Assert.Equal(expectedLabels[i], (string?)children[0].Attribute("Text"));
+            Assert.Equal("{StaticResource CostLabelStyle}", (string?)children[0].Attribute("Style"));
+
+            // Second child must be the value
+            Assert.Equal(expectedValueNames[i], (string?)children[1].Attribute(System.Xml.Linq.XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml")));
+            Assert.Equal("{StaticResource CostValueStyle}", (string?)children[1].Attribute("Style"));
+        }
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var current = AppContext.BaseDirectory;
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (File.Exists(Path.Combine(current, "LLMGateway.slnx")) || Directory.Exists(Path.Combine(current, ".git")))
+            {
+                return current;
+            }
+            var parent = Directory.GetParent(current);
+            if (parent is null) break;
+            current = parent.FullName;
+        }
+        throw new InvalidOperationException("Repository root not found from " + AppContext.BaseDirectory);
+    }
+
     private sealed class MissingDirectories : IDataDirectoryProvider
     {
         public string DirectoryPath { get; } = Path.Combine(Path.GetTempPath(), "LLMGateway.NoAccess", Guid.NewGuid().ToString("N"));

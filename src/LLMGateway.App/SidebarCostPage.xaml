@@ -32,28 +32,28 @@
             <Grid x:Name="MetricsGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto"
                   ColumnSpacing="8" RowSpacing="8">
                 <Border Style="{StaticResource CostCardStyle}">
-                    <StackPanel Spacing="5"><TextBlock x:Name="TotalValue" Text="—" Style="{StaticResource CostValueStyle}" /><TextBlock Text="总量" Style="{StaticResource CostLabelStyle}" /></StackPanel>
+                    <StackPanel Spacing="5"><TextBlock Text="总量" Style="{StaticResource CostLabelStyle}" /><TextBlock x:Name="TotalValue" Text="—" Style="{StaticResource CostValueStyle}" /></StackPanel>
                 </Border>
                 <Border x:Name="CostCard" Grid.Column="1" Style="{StaticResource CostCardStyle}">
-                    <StackPanel Spacing="5"><TextBlock x:Name="CostValue" Text="—" Style="{StaticResource CostValueStyle}" /><TextBlock Text="成本" Style="{StaticResource CostLabelStyle}" /></StackPanel>
+                    <StackPanel Spacing="5"><TextBlock Text="成本" Style="{StaticResource CostLabelStyle}" /><TextBlock x:Name="CostValue" Text="—" Style="{StaticResource CostValueStyle}" /></StackPanel>
                 </Border>
                 <Border Grid.Row="1" Style="{StaticResource CostCardStyle}">
-                    <StackPanel Spacing="5"><TextBlock x:Name="CacheValue" Text="—" Style="{StaticResource CostValueStyle}" /><TextBlock Text="缓存" Style="{StaticResource CostLabelStyle}" /></StackPanel>
+                    <StackPanel Spacing="5"><TextBlock Text="缓存" Style="{StaticResource CostLabelStyle}" /><TextBlock x:Name="CacheValue" Text="—" Style="{StaticResource CostValueStyle}" /></StackPanel>
                 </Border>
                 <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource CostCardStyle}">
-                    <StackPanel Spacing="5"><TextBlock x:Name="HitValue" Text="—" Style="{StaticResource CostValueStyle}" /><TextBlock Text="命中率" Style="{StaticResource CostLabelStyle}" /></StackPanel>
+                    <StackPanel Spacing="5"><TextBlock Text="命中率" Style="{StaticResource CostLabelStyle}" /><TextBlock x:Name="HitValue" Text="—" Style="{StaticResource CostValueStyle}" /></StackPanel>
                 </Border>
                 <Border Grid.Row="2" Style="{StaticResource CostCardStyle}">
-                    <StackPanel Spacing="5"><TextBlock x:Name="InputValue" Text="—" Style="{StaticResource CostValueStyle}" /><TextBlock Text="输入" Style="{StaticResource CostLabelStyle}" /></StackPanel>
+                    <StackPanel Spacing="5"><TextBlock Text="输入" Style="{StaticResource CostLabelStyle}" /><TextBlock x:Name="InputValue" Text="—" Style="{StaticResource CostValueStyle}" /></StackPanel>
                 </Border>
                 <Border Grid.Row="2" Grid.Column="1" Style="{StaticResource CostCardStyle}">
-                    <StackPanel Spacing="5"><TextBlock x:Name="OutputValue" Text="—" Style="{StaticResource CostValueStyle}" /><TextBlock Text="输出" Style="{StaticResource CostLabelStyle}" /></StackPanel>
+                    <StackPanel Spacing="5"><TextBlock Text="输出" Style="{StaticResource CostLabelStyle}" /><TextBlock x:Name="OutputValue" Text="—" Style="{StaticResource CostValueStyle}" /></StackPanel>
                 </Border>
                 <Border Grid.Row="3" Style="{StaticResource CostCardStyle}">
-                    <StackPanel Spacing="5"><TextBlock x:Name="SpeedValue" Text="—" Style="{StaticResource CostValueStyle}" /><TextBlock Text="速度" Style="{StaticResource CostLabelStyle}" /></StackPanel>
+                    <StackPanel Spacing="5"><TextBlock Text="速度" Style="{StaticResource CostLabelStyle}" /><TextBlock x:Name="SpeedValue" Text="—" Style="{StaticResource CostValueStyle}" /></StackPanel>
                 </Border>
                 <Border Grid.Row="3" Grid.Column="1" Style="{StaticResource CostCardStyle}">
-                    <StackPanel Spacing="5"><TextBlock x:Name="SuccessValue" Text="—" Style="{StaticResource CostValueStyle}" /><TextBlock Text="成功率" Style="{StaticResource CostLabelStyle}" /></StackPanel>
+                    <StackPanel Spacing="5"><TextBlock Text="成功率" Style="{StaticResource CostLabelStyle}" /><TextBlock x:Name="SuccessValue" Text="—" Style="{StaticResource CostValueStyle}" /></StackPanel>
                 </Border>
             </Grid>
             <Border Style="{StaticResource CostCardStyle}">
