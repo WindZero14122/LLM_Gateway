@@ -1,5 +1,13 @@
 ﻿# Changelog
 
+## 0.67.26（侧边栏文件页支持直接双击运行 exe 可执行程序）
+
+- 侧边栏文件页支持直接双击运行 exe：
+  - 交互解耦与单击视觉反馈：在 `SidebarFilesPage.xaml.cs` 的 `FileTree_ItemInvoked` 中对 `.exe` 文件做特殊处理，单击时不将其切换折叠进预览页，而是保留树形视图、选中对应节点并在状态栏提示“可执行程序：{Name}（双击直接运行）”；
+  - 双击与回车运行绑定：在 `FileTree` 以及条目数据模板 `Grid` 上分别绑定 `DoubleTapped` 路由事件处理器（`FileItem_DoubleTapped` 与 `FileTree_DoubleTapped`），并在 `KeyDown` 中支持键盘 Enter 键触发，双击或回车时调用 `RunExecutableEntryAsync` 启动程序；
+  - 原生安全调用封装：在 `ProjectFileShellService` 中实现 `RunExecutableAsync`，通过 `ProjectFileAccessPolicy.IsExecutableFile` 策略校验扩展名必须为 `.exe`，利用 `ProcessStartInfo`（配置 `UseShellExecute = true` 并自动将工作目录设为程序所在目录）拉起独立进程，妥善捕获并处理 UAC 提权取消（错误代码 1223）与进程启动异常；
+  - 右键菜单与预览联动：在 `ProjectFileContextMenu` 中为 `.exe` 文件将默认的“打开”动态升级为可用的“运行”操作；在预览界面（`PreviewOpenButton`）同步适配“运行程序”支持；文件信息弹窗显示运行支持状态。
+
 ## 0.67.25（优先级决策模型支持选择普通 LLM 与设置面板条件联动体验重构）
 
 - 优先级决策设置面板交互与条件联动重构：
@@ -10,7 +18,8 @@
 - 优先级决策模型与评审模型解耦：
   - 核心配置扩展：在 InspirationPriorityDecisionSettings 中新增 InternalModelId 可空配置项，并在反序列化与规整化（Normalize()）中保持向后兼容（留空自动回退为跟随评审模型）；
   - 设置界面适配：在“优先级决策模型”卡片中新增“网关决策模型”下拉选择菜单（InspirationPriorityInternalModelCombo），预置“跟随上方评审模型（默认）”并动态枚举网关已启用的全部可用内部模型，支持独立指定普通 LLM 担任决策模型；
-  - 提示词工程约束：在 InspirationReviewPromptBuilder.BuildPriority 中强化角色系统提示，将普通语言模型改造成高确定性决策器，引导输出包含 priority（P0~P3）与可选 eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown 代码围栏与冗余对话；
+  - 提示词工程约束：在 InspirationReviewPromptBuilder.BuildPriority 中强化角色系统提示，将普通语言模型改造成高确定性决策器，引导输出包含 priority（P0~P3）与可选 
+eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown 代码围栏与冗余对话；
   - 鲁棒解析与附图降级防护：在 InspirationReviewAnswerParser 中实现 ParsePriorityLlm，自适应代码块剥离、标准 JSON 字段提取、混合文本内嵌 JSON 块匹配及文本兜底识别；在 InspirationPage.xaml.cs 中实现调度逻辑，并在选定的普通决策模型不支持视觉且遇 400 报错时自动进行纯文本降级重试。
 ## 0.67.24（侧边栏成本页卡片标题置于数值上方）
 

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Windows.Storage;
 using Windows.System;
 
@@ -70,6 +71,36 @@ public sealed class ProjectFileShellService
         catch (Exception exception)
         {
             return "定位文件失败：" + exception.Message;
+        }
+    }
+
+    public Task<string?> RunExecutableAsync(string fullPath, string name)
+    {
+        if (!ProjectFileAccessPolicy.IsExecutableFile(name))
+            return Task.FromResult<string?>("该文件类型不是可直接运行的程序。");
+
+        if (!File.Exists(fullPath))
+            return Task.FromResult<string?>("文件不存在，可能已被移动或删除。");
+
+        try
+        {
+            var workingDirectory = Path.GetDirectoryName(fullPath);
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = fullPath,
+                WorkingDirectory = string.IsNullOrEmpty(workingDirectory) ? string.Empty : workingDirectory,
+                UseShellExecute = true
+            };
+            using var process = Process.Start(startInfo);
+            return Task.FromResult<string?>(null);
+        }
+        catch (System.ComponentModel.Win32Exception win32Exception) when (win32Exception.NativeErrorCode == 1223)
+        {
+            return Task.FromResult<string?>("已取消运行。");
+        }
+        catch (Exception exception)
+        {
+            return Task.FromResult<string?>("运行程序失败：" + exception.Message);
         }
     }
 }

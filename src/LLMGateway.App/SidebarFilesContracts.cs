@@ -233,6 +233,12 @@ public static class ProjectFileAccessPolicy
 
     public static bool IsImageFile(string name) => ImageExtensions.Contains(Path.GetExtension(name));
 
+    public static bool IsExecutableFile(string name)
+    {
+        var extension = Path.GetExtension(name);
+        return extension.Equals(".exe", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool CanOpenExternally(string name)
     {
         var extension = Path.GetExtension(name);

@@ -5,6 +5,19 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.67.26 侧边栏文件页支持直接双击运行 exe 可执行程序（2026-11-05）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.26-x64.exe`：66,734,879 字节，SHA-256 `FC49DD8F09DA481D8A0AE7F6496BAA2FD2A2C10D86A620D7DE083753E0CB5383`；ARM64 `artifacts/LLMGateway-Setup-0.67.26-arm64.exe`：61,928,506 字节，SHA-256 `7E1BF6D9F01D71787875247A1508B080D703E042428C71A07C1703B545166D1E`。两份 FileVersion 均为 0.67.26.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.26-SHA256SUMS.txt`。
+
+- 侧边栏文件页支持直接双击运行 exe：
+  - 交互解耦与单击视觉反馈：在 `SidebarFilesPage.xaml.cs` 的 `FileTree_ItemInvoked` 中识别 `ProjectFileAccessPolicy.IsExecutableFile`，单击时不再折叠文件树进入预览面板，而是选中对应节点并在状态栏提示“可执行程序：{Name}（双击直接运行）”，为双击运行留出连续操作上下文；
+  - 双击与回车运行绑定：在 `FileTree` 以及条目数据模板 `Grid` 上分别绑定 `DoubleTapped` 路由事件（`FileItem_DoubleTapped` 与 `FileTree_DoubleTapped`），并在 `KeyDown` 中支持键盘 Enter 键触发，双击或回车时调用 `RunExecutableEntryAsync` 启动程序；
+  - 原生安全调用封装：在 `ProjectFileShellService` 中实现 `RunExecutableAsync`，严格限定只有 `.exe` 文件允许直接拉起，利用 `ProcessStartInfo`（设置 `UseShellExecute = true` 且工作目录设为程序所在目录）启动外部程序，妥善处理 UAC 用户取消（错误代码 1223）与异常状态回显；
+  - 右键菜单与预览联动：在 `ProjectFileContextMenu` 中为 `.exe` 文件将禁用的“打开”动态升级为启用的“运行”操作；在预览界面（`PreviewOpenButton`）同步适配“运行程序”支持；文件信息弹窗显示运行支持状态。
+- 自动化测试与质量门禁：
+  - 新增 11 项定向单元测试，全量 LLMGateway.Tests 2352/2352 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.26 / 0.67.26.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+
 ## 0.67.25 优先级决策模型支持选择普通 LLM 与设置面板条件联动体验重构（2026-11-05）
 
 - 优先级决策设置面板交互与条件联动重构：
@@ -15,7 +28,8 @@
 - 优先级决策模型与评审模型解耦：
   - 核心配置扩展：在 InspirationPriorityDecisionSettings 中新增 InternalModelId 可空配置项，并在反序列化与规整化（Normalize()）中保持向后兼容（留空自动回退为跟随评审模型）；
   - 设置界面适配：在“优先级决策模型”卡片中新增“网关决策模型”下拉选择菜单（InspirationPriorityInternalModelCombo），预置“跟随上方评审模型（默认）”并动态枚举网关已启用的全部可用内部模型，支持独立指定普通 LLM 担任决策模型；
-  - 提示词工程约束：在 InspirationReviewPromptBuilder.BuildPriority 中强化角色系统提示，将普通语言模型改造成高确定性决策器，引导输出包含 priority（P0~P3）与可选 eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown 代码围栏与冗余对话；
+  - 提示词工程约束：在 InspirationReviewPromptBuilder.BuildPriority 中强化角色系统提示，将普通语言模型改造成高确定性决策器，引导输出包含 priority（P0~P3）与可选 
+eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown 代码围栏与冗余对话；
   - 鲁棒解析与附图降级防护：在 InspirationReviewAnswerParser 中实现 ParsePriorityLlm，自适应代码块剥离、标准 JSON 字段提取、混合文本内嵌 JSON 块匹配及文本兜底识别；在 InspirationPage.xaml.cs 中实现调度逻辑，并在选定的普通决策模型不支持视觉且遇 400 报错时自动进行纯文本降级重试。
 - 自动化测试与质量门禁：
   - 新增 11 项定向单元测试，全量 LLMGateway.Tests 2341/2341 测试全部通过；

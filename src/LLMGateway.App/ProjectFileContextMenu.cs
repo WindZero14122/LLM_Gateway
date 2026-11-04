@@ -89,16 +89,21 @@ public static class ProjectFileContextMenu
 
     private static IReadOnlyList<ProjectFileMenuItem> BuildFileMenu(ProjectFileEntry entry)
     {
+        var isExecutable = ProjectFileAccessPolicy.IsExecutableFile(entry.Name);
         var canOpenExternally = ProjectFileAccessPolicy.CanOpenExternally(entry.Name);
         // Preview support mirrors LocalProjectFileSource.ReadPreview: markdown,
         // text and image files have an in-app surface, everything else does not.
         var canPreview = ProjectFileAccessPolicy.IsMarkdownFile(entry.Name) ||
                          ProjectFileAccessPolicy.IsTextFile(entry.Name) ||
                          ProjectFileAccessPolicy.IsImageFile(entry.Name);
+        var openLabel = isExecutable ? "运行" : "打开";
+        var canOpen = isExecutable || canOpenExternally;
+        var openDisabledReason = canOpen ? null : OpenNotAllowedReason;
+
         return new[]
         {
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Open, "打开", ProjectFileVisuals.OpenGlyph,
-                canOpenExternally, canOpenExternally ? null : OpenNotAllowedReason),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Open, openLabel, ProjectFileVisuals.OpenGlyph,
+                canOpen, openDisabledReason),
             new ProjectFileMenuItem(ProjectFileMenuCommand.Preview, "预览", ProjectFileVisuals.ViewGlyph,
                 canPreview, canPreview ? null : NoPreviewReason),
             new ProjectFileMenuItem(ProjectFileMenuCommand.Reveal, "在资源管理器中定位",

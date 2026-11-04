@@ -70,6 +70,19 @@ public sealed class ProjectFileAccessPolicyTests : IDisposable
     public void External_open_policy_blocks_scripts_executables_and_unknown_types(string name, bool expected) =>
         Assert.Equal(expected, ProjectFileAccessPolicy.CanOpenExternally(name));
 
+    [Theory]
+    [InlineData("app.exe", true)]
+    [InlineData("TOOL.EXE", true)]
+    [InlineData("setup.exe", true)]
+    [InlineData("script.bat", false)]
+    [InlineData("script.cmd", false)]
+    [InlineData("script.ps1", false)]
+    [InlineData("readme.md", false)]
+    [InlineData("library.dll", false)]
+    [InlineData("noextension", false)]
+    public void Executable_classification_is_limited_to_exe_files(string name, bool expected) =>
+        Assert.Equal(expected, ProjectFileAccessPolicy.IsExecutableFile(name));
+
     [Fact]
     public void Markdown_and_text_classification_is_extension_based()
     {

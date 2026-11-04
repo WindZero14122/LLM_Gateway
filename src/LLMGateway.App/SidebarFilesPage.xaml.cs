@@ -1,3 +1,4 @@
+using Windows.System;
 using LLMGateway.Core.Inspirations;
 using LLMGateway.App.Markdown;
 using Microsoft.UI.Xaml;
@@ -396,7 +397,10 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                 await ShowPreviewAsync(entry);
                 break;
             case ProjectFileMenuCommand.Open:
-                await OpenEntryExternallyAsync(entry, openContainingFolder: false);
+                if (ProjectFileAccessPolicy.IsExecutableFile(entry.Name))
+                    await RunExecutableEntryAsync(entry);
+                else
+                    await OpenEntryExternallyAsync(entry, openContainingFolder: false);
                 break;
             case ProjectFileMenuCommand.Reveal:
                 await RevealEntryAsync(entry);
@@ -452,7 +456,76 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             return;
         }
         if (node.Entry.Kind == ProjectFileEntryKind.Directory) return;
+        if (ProjectFileAccessPolicy.IsExecutableFile(node.Entry.Name))
+        {
+            if (args.InvokedItem is TreeViewNode invokedTreeNode)
+            {
+                FileTree.SelectedNode = invokedTreeNode;
+            }
+            ShowStatus($"可执行程序：{node.Entry.Name}（双击直接运行）", InfoBarSeverity.Informational);
+            return;
+        }
         await ShowPreviewAsync(node.Entry);
+    }
+
+    private async void FileItem_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TreeViewNode { Content: ProjectFileNode node } })
+        {
+            if (node.Entry.Kind == ProjectFileEntryKind.File &&
+                ProjectFileAccessPolicy.IsExecutableFile(node.Entry.Name))
+            {
+                e.Handled = true;
+                await RunExecutableEntryAsync(node.Entry);
+            }
+        }
+    }
+
+    private async void FileTree_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (e.Handled) return;
+        var item = FindAncestor<TreeViewItem>(e.OriginalSource as DependencyObject);
+        if (item is null) return;
+        var treeNode = FileTree.NodeFromContainer(item);
+        if (treeNode?.Content is not ProjectFileNode node) return;
+
+        if (node.Entry.Kind == ProjectFileEntryKind.File &&
+            ProjectFileAccessPolicy.IsExecutableFile(node.Entry.Name))
+        {
+            e.Handled = true;
+            await RunExecutableEntryAsync(node.Entry);
+        }
+    }
+
+    private async void FileTree_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            if (FileTree.SelectedNode?.Content is ProjectFileNode node &&
+                node.Entry.Kind == ProjectFileEntryKind.File &&
+                ProjectFileAccessPolicy.IsExecutableFile(node.Entry.Name))
+            {
+                e.Handled = true;
+                await RunExecutableEntryAsync(node.Entry);
+            }
+        }
+    }
+
+    private async Task RunExecutableEntryAsync(ProjectFileEntry entry)
+    {
+        if (_shell is null) return;
+        var fullPath = TryResolveFullPath(entry);
+        if (fullPath is null) return;
+
+        var error = await _shell.RunExecutableAsync(fullPath, entry.Name);
+        if (error is not null)
+        {
+            ShowStatus(error, InfoBarSeverity.Warning);
+        }
+        else
+        {
+            ShowStatus($"已启动程序：{entry.Name}", InfoBarSeverity.Success);
+        }
     }
 
     private TreeViewNode CreateTreeNode(ProjectFileEntry entry)
@@ -568,7 +641,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         PreviewProgress.IsActive = true;
         PreviewProgress.Visibility = Visibility.Visible;
         HidePreviewContent();
-        PreviewOpenButton.IsEnabled = ProjectFileAccessPolicy.CanOpenExternally(entry.Name);
+        var isExe = ProjectFileAccessPolicy.IsExecutableFile(entry.Name);
+        PreviewOpenButton.IsEnabled = isExe || ProjectFileAccessPolicy.CanOpenExternally(entry.Name);
+        PreviewOpenButtonText.Text = isExe ? "运行程序" : "系统打开";
 
         try
         {
@@ -740,6 +815,11 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
             error = await _shell.OpenFolderAsync(directory);
         }
+        else if (ProjectFileAccessPolicy.IsExecutableFile(entry.Name))
+        {
+            await RunExecutableEntryAsync(entry);
+            return;
+        }
         else
         {
             error = await _shell.OpenFileAsync(fullPath, entry.Name);
@@ -860,7 +940,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         if (entry.Length is { } length) lines.Add("大小：" + ProjectFileVisuals.FormatFileSize(length) + $"（{length:N0} 字节）");
         if (entry.LastWriteTimeUtc is { } modified)
             lines.Add("修改时间：" + modified.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture));
-        lines.Add("系统打开：" + (ProjectFileAccessPolicy.CanOpenExternally(entry.Name) ? "允许" : "不允许（可复制路径或在资源管理器中定位）"));
+        lines.Add("运行/打开：" + (ProjectFileAccessPolicy.IsExecutableFile(entry.Name) ? "允许（支持直接双击运行）" : (ProjectFileAccessPolicy.CanOpenExternally(entry.Name) ? "允许" : "不允许（可复制路径或在资源管理器中定位）")));
         if (!string.IsNullOrWhiteSpace(entry.Status)) lines.Add("状态：" + entry.Status);
 
         var dialog = new ContentDialog

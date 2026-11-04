@@ -69,13 +69,28 @@ public sealed class ProjectFileContextMenuTests
     [Theory]
     [InlineData("build.ps1")]
     [InlineData("deploy.bat")]
-    [InlineData("setup.exe")]
+    [InlineData("installer.msi")]
     public void Shell_blocked_types_disable_open_but_keep_reveal_and_copy(string name)
     {
         var items = ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None);
         var open = Item(items, ProjectFileMenuCommand.Open);
         Assert.False(open.IsEnabled);
         Assert.False(string.IsNullOrWhiteSpace(open.DisabledReason));
+        Assert.True(Item(items, ProjectFileMenuCommand.Reveal).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.CopyFullPath).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
+    }
+
+    [Theory]
+    [InlineData("setup.exe")]
+    [InlineData("APP.EXE")]
+    public void Executable_files_offer_run_command_in_context_menu(string name)
+    {
+        var items = ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None);
+        var open = Item(items, ProjectFileMenuCommand.Open);
+        Assert.True(open.IsEnabled);
+        Assert.Equal("运行", open.Text);
+        Assert.Null(open.DisabledReason);
         Assert.True(Item(items, ProjectFileMenuCommand.Reveal).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.CopyFullPath).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
