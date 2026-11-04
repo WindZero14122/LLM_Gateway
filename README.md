@@ -1,10 +1,10 @@
-# LLM Gateway
+﻿# LLM Gateway
 
-当前版本：`0.67.24`。侧边栏成本页卡片标题置于数值上方，统一指标卡片视觉层级。
+当前版本：`0.67.25`。灵感优先级决策模型支持选择普通网关 LLM，并通过结构化提示词改造成高确定性决策器。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.67.24**。侧边栏成本页 8 项统计卡片标题调整至数值上方，界面视觉层级更直观清晰。
+当前源码版本：**0.67.25**。灵感优先级决策模型支持独立选择普通 LLM，配合提示词约束与自适应解析实现决策解耦。
 
 ## 用户级技能管理
 
@@ -22,7 +22,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：`artifacts/LLMGateway-Setup-0.67.24-x64.exe`（66,706,086 字节，SHA-256 `23E892E9B456DF80CA8367F5C1F607DDAEE88BC3FB3F8B412DB030F22A23950F`）与 `artifacts/LLMGateway-Setup-0.67.24-arm64.exe`（61,890,480 字节，SHA-256 `D6E4B00BBA24728796C6CD4CA51CC45278DE46361D13CDAE8DA46FCA4252BC22`）；哈希清单 `artifacts/LLMGateway-Setup-0.67.24-SHA256SUMS.txt`。FileVersion 均为 0.67.24.0；仅构建，未安装或运行。
+安装器：`artifacts/LLMGateway-Setup-0.67.25-x64.exe`（66,723,554 字节，SHA-256 `DDB166B7C828BE9EE0FF223FA444DCBC43CF45835B09B84E699BE8372ABA941B`）与 `artifacts/LLMGateway-Setup-0.67.25-arm64.exe`（61,931,834 字节，SHA-256 `C731289757F725DECFC5CA7342F2E6B7BCE0BBF388990D850B41AF9FFC64D08D`）；哈希清单 `artifacts/LLMGateway-Setup-0.67.25-SHA256SUMS.txt`。FileVersion 均为 0.67.25.0；仅构建，未安装或运行。
 
 ## 核心原则
 

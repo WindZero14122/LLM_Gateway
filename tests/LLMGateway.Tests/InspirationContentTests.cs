@@ -153,6 +153,35 @@ public sealed class InspirationContentTests
         Assert.NotNull(parsed.Error);
     }
 
+    [Theory]
+    [InlineData("{\"priority\":\"P0\"}", InspirationPriority.P0)]
+    [InlineData("{\"priority\":\"P1\",\"reason\":\"核心功能\"}", InspirationPriority.P1)]
+    [InlineData("`json\n{\"priority\":\"P2\",\"reason\":\"常规需求\"}\n`", InspirationPriority.P2)]
+    [InlineData("{\"suggested_priority\":\"P3\"}", InspirationPriority.P3)]
+    [InlineData("根据评审分析，当前需求的优先级裁决如下：{\"priority\":\"P1\"}，请按计划实施。", InspirationPriority.P1)]
+    [InlineData("P0 属于阻断性问题", InspirationPriority.P0)]
+    public void Llm_priority_parser_robustly_extracts_priority(string answer, InspirationPriority expected)
+    {
+        var parsed = InspirationReviewAnswerParser.ParsePriorityLlm(answer);
+
+        Assert.True(parsed.IsValid, parsed.Error);
+        Assert.Equal(expected, parsed.Priority);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("无法给出优先级判定，缺少必要信息")]
+    [InlineData("{\"priority\":\"P5\"}")]
+    public void Llm_priority_parser_rejects_invalid_priority_outputs(string answer)
+    {
+        var parsed = InspirationReviewAnswerParser.ParsePriorityLlm(answer);
+
+        Assert.False(parsed.IsValid);
+        Assert.Null(parsed.Priority);
+        Assert.NotNull(parsed.Error);
+    }
+
     [Fact]
     public void Clipboard_html_keeps_text_and_all_images_in_one_rich_text_payload()
     {

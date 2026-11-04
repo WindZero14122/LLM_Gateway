@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
@@ -1442,6 +1442,61 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private void PopulateInspirationPriorityInternalModelCombo(string? selectedModelId)
+    {
+        InspirationPriorityInternalModelCombo.Items.Clear();
+        InspirationPriorityInternalModelCombo.Items.Add(new ComboBoxItem
+        {
+            Content = "跟随上方评审模型（默认）",
+            Tag = string.Empty
+        });
+
+        var snapshot = _snapshot;
+        if (snapshot is not null)
+        {
+            var modelIds = BuildInternalModelCatalog(snapshot)
+                .GetInternalModels()
+                .Where(model => IsAvailableInternalModel(model, snapshot))
+                .Select(static model => model.PublicModelId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(static id => id, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            foreach (var id in modelIds)
+            {
+                InspirationPriorityInternalModelCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = id,
+                    Tag = id
+                });
+            }
+
+            var isAvailable = !string.IsNullOrWhiteSpace(selectedModelId) &&
+                              modelIds.Contains(selectedModelId, StringComparer.OrdinalIgnoreCase);
+
+            if (!string.IsNullOrWhiteSpace(selectedModelId) && !isAvailable)
+            {
+                InspirationPriorityInternalModelCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = selectedModelId + "（当前不可用）",
+                    Tag = selectedModelId,
+                    IsEnabled = false
+                });
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(selectedModelId))
+        {
+            InspirationPriorityInternalModelCombo.SelectedIndex = 0;
+        }
+        else
+        {
+            var matched = InspirationPriorityInternalModelCombo.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), selectedModelId, StringComparison.OrdinalIgnoreCase));
+            InspirationPriorityInternalModelCombo.SelectedItem = matched ?? InspirationPriorityInternalModelCombo.Items[0];
+        }
+    }
+
     private async Task LoadInspirationPrioritySettingsAsync()
     {
         try
@@ -1466,6 +1521,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             InspirationPriorityEngineCombo.SelectedItem = InspirationPriorityEngineCombo.Items
                 .OfType<ComboBoxItem>()
                 .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), settings.Engine.ToString(), StringComparison.Ordinal));
+            
+            // 填充并选中网关内部决策模型
+            PopulateInspirationPriorityInternalModelCombo(settings.InternalModelId);
+
             OpenAiDecisionModelTextBox.Text = settings.OpenAiModel;
             TypeSafeDecisionModelTextBox.Text = settings.TypeSafeModel;
             OpenAiDecisionKeyBox.Password = string.Empty;
@@ -1475,12 +1534,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             InspirationPriorityAutoApplySwitch.IsOn = settings.AutoApply;
             InspirationPriorityConfidenceThresholdNumberBox.Value = settings.MinimumConfidence;
             InspirationPrioritySettingsHint.Text = settings.Engine == InspirationPriorityDecisionEngine.InternalModel
-                ? "优先级将由上方评审模型单独判断。"
+                ? (string.IsNullOrWhiteSpace(settings.InternalModelId)
+                    ? "优先级将由上方评审模型单独判断。"
+                    : $"优先级将由普通网关模型「{settings.InternalModelId}」裁决。")
                 : "已保存决策引擎设置；密钥不会回显到页面。";
         }
         catch (Exception exception)
         {
             InspirationPriorityEngineCombo.SelectedIndex = 0;
+            PopulateInspirationPriorityInternalModelCombo(null);
             OpenAiDecisionModelTextBox.Text = InspirationPriorityDecisionSettings.DefaultOpenAiModel;
             TypeSafeDecisionModelTextBox.Text = InspirationPriorityDecisionSettings.DefaultTypeSafeModel;
             OpenAiDecisionKeyBox.Password = string.Empty;
@@ -1546,6 +1608,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 : string.IsNullOrWhiteSpace(TypeSafeDecisionKeyBox.Password)
                     ? existing.TypeSafeApiKeyProtected
                     : _secretProtector.Protect(TypeSafeDecisionKeyBox.Password.Trim());
+            var selectedInternalModelTag = (InspirationPriorityInternalModelCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+            var internalModelId = string.IsNullOrWhiteSpace(selectedInternalModelTag) ? null : selectedInternalModelTag.Trim();
+
             var settings = new InspirationPriorityDecisionSettings(
                 engine,
                 openAiKey,
@@ -1553,7 +1618,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 typeSafeKey,
                 TypeSafeDecisionModelTextBox.Text,
                 InspirationPriorityAutoApplySwitch.IsOn,
-                InspirationPriorityConfidenceThresholdNumberBox.Value).Normalize();
+                InspirationPriorityConfidenceThresholdNumberBox.Value,
+                internalModelId).Normalize();
             await _repository.SetAppSettingAsync(
                 InspirationPriorityDecisionSettings.SettingKey,
                 JsonSerializer.Serialize(settings));
@@ -1563,7 +1629,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ClearOpenAiDecisionKeySwitch.IsOn = false;
             ClearTypeSafeDecisionKeySwitch.IsOn = false;
             InspirationPrioritySettingsHint.Text = engine == InspirationPriorityDecisionEngine.InternalModel
-                ? "已保存。优先级将由网关内部模型判断。"
+                ? (string.IsNullOrWhiteSpace(internalModelId)
+                    ? "已保存。优先级将由上方评审模型单独判断。"
+                    : $"已保存。优先级将由普通网关模型「{internalModelId}」裁决。")
                 : "已保存。API 密钥已使用 Windows DPAPI 加密；当前配置仅保存优先级建议，除非启用自动应用。";
         }
         catch (Exception exception)

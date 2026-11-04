@@ -31,6 +31,84 @@ public static class InspirationReviewAnswerParser
         @"(?m)^##\s+(可行性|实施注意|优化提示词)\s*$",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    private static readonly Regex PriorityJsonPattern = new(
+        @"\{[^{}]*""(?:priority|suggested_priority)""\s*:\s*""(P[0-3])""[^{}]*\}",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex PriorityPlainPattern = new(
+        @"\b(P[0-3])\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Robust priority parser designed for general-purpose LLM outputs.
+    /// Handles markdown fences, extra fields (such as 'reason'), and extracts valid priorities.
+    /// </summary>
+    public static InspirationPriorityValidation ParsePriorityLlm(string answer)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        var trimmed = answer.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+            return new(false, null, "优先级结果为空。");
+
+        // 1. 剥离 Markdown 代码块
+        var candidate = trimmed;
+        if (candidate.StartsWith("`", StringComparison.Ordinal))
+        {
+            var newline = candidate.IndexOf('\n');
+            var endFence = candidate.LastIndexOf("`", StringComparison.Ordinal);
+            if (newline >= 0 && endFence > newline)
+                candidate = candidate[(newline + 1)..endFence].Trim();
+        }
+
+        // 2. 尝试标准 JSON 对象解析
+        try
+        {
+            using var document = JsonDocument.Parse(candidate);
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                var priorityElem = root.TryGetProperty("priority", out var p)
+                    ? p
+                    : root.TryGetProperty("suggested_priority", out var sp)
+                        ? sp
+                        : default;
+
+                if (priorityElem.ValueKind == JsonValueKind.String)
+                {
+                    var text = priorityElem.GetString()?.Trim();
+                    if (text is not null && Enum.TryParse<InspirationPriority>(text, ignoreCase: true, out var priority) && Enum.IsDefined(priority))
+                    {
+                        return new(true, priority, null);
+                    }
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // 继续向下尝试正则与局部提取
+        }
+
+        // 3. 尝试从混合文本中匹配嵌入的 JSON 块
+        var jsonMatch = PriorityJsonPattern.Match(trimmed);
+        if (jsonMatch.Success)
+        {
+            var matchedText = jsonMatch.Groups[1].Value.Trim();
+            if (Enum.TryParse<InspirationPriority>(matchedText, ignoreCase: true, out var matchedPriority) && Enum.IsDefined(matchedPriority))
+                return new(true, matchedPriority, null);
+        }
+
+        // 4. 尝试提取明显的单项优先级标识
+        var plainMatch = PriorityPlainPattern.Match(trimmed);
+        if (plainMatch.Success)
+        {
+            var matchedText = plainMatch.Groups[1].Value.Trim();
+            if (Enum.TryParse<InspirationPriority>(matchedText, ignoreCase: true, out var matchedPriority) && Enum.IsDefined(matchedPriority))
+                return new(true, matchedPriority, null);
+        }
+
+        return new(false, null, "未能从普通模型的输出中识别出有效的 P0、P1、P2 或 P3 优先级。");
+    }
+
     public static InspirationPriorityValidation ParsePriorityStrict(string answer)
     {
         ArgumentNullException.ThrowIfNull(answer);

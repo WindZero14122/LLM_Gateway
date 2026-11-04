@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using LLMGateway.Core.Inspirations;
 
 namespace LLMGateway.Tests;
@@ -165,6 +165,22 @@ public sealed class InspirationPriorityDecisionRequestBuilderTests
     {
         Assert.Equal(expected, InspirationPriorityDecisionSettingsRecoveryPolicy.CanReplaceMalformedSettings(
             openAiKey, clearOpenAiKey, typeSafeKey, clearTypeSafeKey));
+    }
+
+    [Fact]
+    public void Settings_normalization_handles_internal_model_id()
+    {
+        var settingsWithBlank = InspirationPriorityDecisionSettings.Default with
+        {
+            InternalModelId = "   "
+        };
+        Assert.Null(settingsWithBlank.Normalize().InternalModelId);
+
+        var settingsWithModel = InspirationPriorityDecisionSettings.Default with
+        {
+            InternalModelId = "  custom-llm-model  "
+        };
+        Assert.Equal("custom-llm-model", settingsWithModel.Normalize().InternalModelId);
     }
 
     [Fact]

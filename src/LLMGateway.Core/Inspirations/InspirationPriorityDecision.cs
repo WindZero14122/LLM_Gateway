@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace LLMGateway.Core.Inspirations;
@@ -18,7 +18,8 @@ public sealed record InspirationPriorityDecisionSettings(
     string? TypeSafeApiKeyProtected,
     string TypeSafeModel,
     bool AutoApply,
-    double MinimumConfidence)
+    double MinimumConfidence,
+    string? InternalModelId = null)
 {
     public const string SettingKey = "Inspiration.PriorityDecision";
     public const string DefaultOpenAiModel = "gpt-6-luna";
@@ -31,7 +32,8 @@ public sealed record InspirationPriorityDecisionSettings(
         null,
         DefaultTypeSafeModel,
         false,
-        0.9);
+        0.9,
+        null);
 
     public InspirationPriorityDecisionSettings Normalize()
         => this with
@@ -40,7 +42,8 @@ public sealed record InspirationPriorityDecisionSettings(
             TypeSafeModel = string.IsNullOrWhiteSpace(TypeSafeModel) ? DefaultTypeSafeModel : TypeSafeModel.Trim(),
             MinimumConfidence = double.IsFinite(MinimumConfidence)
                 ? Math.Clamp(MinimumConfidence, 0, 1)
-                : Default.MinimumConfidence
+                : Default.MinimumConfidence,
+            InternalModelId = string.IsNullOrWhiteSpace(InternalModelId) ? null : InternalModelId.Trim()
         };
 }
 

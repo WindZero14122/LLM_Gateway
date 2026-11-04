@@ -1,4 +1,4 @@
-using LLMGateway.Core.Inspirations;
+﻿using LLMGateway.Core.Inspirations;
 using LLMGateway.App.Markdown;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
@@ -1591,20 +1591,37 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             InspirationPriorityDecisionResult decision;
             if (prioritySettings.Engine == InspirationPriorityDecisionEngine.InternalModel)
             {
+                var targetDecisionModelId = !string.IsNullOrWhiteSpace(prioritySettings.InternalModelId)
+                    ? prioritySettings.InternalModelId.Trim()
+                    : modelId;
+
                 var priorityPrompt = InspirationReviewPromptBuilder.BuildPriority(
                     original.Title, original.Body, projectContext?.ContextText);
+
                 var priorityRequestBody = InspirationReviewRequestBuilder.BuildPriorityJson(
-                    modelId, priorityPrompt.SystemPrompt, priorityPrompt.UserPrompt, reviewImages);
+                    targetDecisionModelId, priorityPrompt.SystemPrompt, priorityPrompt.UserPrompt, reviewImages);
                 var priorityExecution = await app.ExecuteInternalModelAsync(
                     priorityRequestBody, $"inspiration-priority-{id}-{Guid.NewGuid():N}");
+
+                // 如果包含附图但目标模型不支持视觉导致 400，进行文本降级重试
+                if (!priorityExecution.IsSuccessStatusCode && reviewImages.Count > 0 &&
+                    priorityExecution.StatusCode == StatusCodes.Status400BadRequest)
+                {
+                    priorityRequestBody = InspirationReviewRequestBuilder.BuildPriorityJson(
+                        targetDecisionModelId, priorityPrompt.SystemPrompt, priorityPrompt.UserPrompt, Array.Empty<InspirationReviewImage>());
+                    priorityExecution = await app.ExecuteInternalModelAsync(
+                        priorityRequestBody, $"inspiration-priority-fallback-{id}-{Guid.NewGuid():N}");
+                }
+
                 if (!priorityExecution.IsSuccessStatusCode)
                     throw new HttpRequestException($"优先级评审返回 HTTP {priorityExecution.StatusCode}: {Truncate(priorityExecution.Body, 700)}");
 
-                var priorityValidation = InspirationReviewAnswerParser.ParsePriorityStrict(ReadChatAnswer(priorityExecution.Body));
+                var priorityRawAnswer = ReadChatAnswer(priorityExecution.Body);
+                var priorityValidation = InspirationReviewAnswerParser.ParsePriorityLlm(priorityRawAnswer);
                 if (!priorityValidation.IsValid || priorityValidation.Priority is not { } internalPriority)
                     throw new InvalidDataException("优先级评审输出格式不符合要求：" + priorityValidation.Error);
                 decision = new InspirationPriorityDecisionResult(
-                    internalPriority, "internal_model", modelId, null, null, null, null);
+                    internalPriority, "internal_model", targetDecisionModelId, null, null, null, null);
             }
             else
             {

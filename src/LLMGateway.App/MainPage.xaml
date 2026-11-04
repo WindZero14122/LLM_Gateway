@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8" ?>
+﻿<?xml version="1.0" encoding="utf-8" ?>
 <Page
     x:Class="LLMGateway.App.MainPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -629,6 +629,10 @@
                                     <ComboBoxItem Content="OpenAI Decisions" Tag="OpenAiDecisions" />
                                     <ComboBoxItem Content="TypeSafe System One / Jev" Tag="TypeSafeSystemOne" />
                                 </ComboBox>
+                                <ComboBox x:Name="InspirationPriorityInternalModelCombo"
+                                          Header="网关决策模型"
+                                          PlaceholderText="跟随上方评审模型（默认）"
+                                          HorizontalAlignment="Stretch" MinWidth="0" />
                                 <TextBox x:Name="OpenAiDecisionModelTextBox" Header="OpenAI Decisions 模型"
                                          PlaceholderText="gpt-6-luna" />
                                 <PasswordBox x:Name="OpenAiDecisionKeyBox" Header="OpenAI API Key"

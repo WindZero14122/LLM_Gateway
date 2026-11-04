@@ -1,4 +1,12 @@
-# Changelog
+﻿# Changelog
+
+## 0.67.25（优先级决策模型支持选择普通 LLM 并通过提示词约束改造）
+
+- 优先级决策模型与评审模型解耦：
+  - 核心配置扩展：在 InspirationPriorityDecisionSettings 中新增 InternalModelId 可空配置项，并在反序列化与规整化（Normalize()）中保持向后兼容（留空自动回退为跟随评审模型）；
+  - 设置界面适配：在 MainPage.xaml 的“优先级决策模型”卡片中新增“网关决策模型”下拉选择菜单（InspirationPriorityInternalModelCombo），预置“跟随上方评审模型（默认）”并动态枚举网关已启用的全部可用内部模型，支持独立指定普通 LLM 担任决策模型；
+  - 提示词工程约束：在 InspirationReviewPromptBuilder.BuildPriority 中强化角色系统提示，将普通语言模型改造成高确定性决策器，引导输出包含 priority（P0~P3）与可选 eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown 代码围栏与冗余对话；
+  - 鲁棒解析与附图降级防护：在 InspirationReviewAnswerParser 中实现 ParsePriorityLlm，自适应代码块剥离、标准 JSON 字段提取、混合文本内嵌 JSON 块匹配及文本兜底识别；在 InspirationPage.xaml.cs 中实现调度逻辑，并在选定的普通决策模型不支持视觉且遇 400 报错时自动进行纯文本降级重试。
 
 ## 0.67.24（侧边栏成本页卡片标题置于数值上方）
 
