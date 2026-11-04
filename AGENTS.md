@@ -15,6 +15,7 @@
   - 新增 3 项定向单元测试，全量 LLMGateway.Tests 2329/2329 测试全部通过；
   - CodexSubagentSmoke 38/38、CodexConnectionSmoke 61/61 自动化 UI 烟雾测试全部通过；
   - ng/Validate-Project.ps1 校验通过 0.67.23 / 0.67.23.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.23-x64.exe`：66,694,506 字节，SHA-256 `8E59478D5FEDA0C51C51515B6F3B316CF2CA08AFF10092D65C296002262815A7`；ARM64 `artifacts/LLMGateway-Setup-0.67.23-arm64.exe`：61,902,742 字节，SHA-256 `9F5C7290BB20CD137CF46AC4DE16A58A404A76E6B3CB97EF02F03B8C49A1E402`。两份 FileVersion 均为 0.67.23.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.23-SHA256SUMS.txt`。
 # 0.67.21 Codex 标题处理修复
 
 ## 0.67.22 完整工具历史跨路由恢复与来源冲突保护（2026-11-03）
