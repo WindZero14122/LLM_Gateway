@@ -10,6 +10,8 @@
   - 新增 1 项定向单元测试，全量 LLMGateway.Tests 2330/2330 测试全部通过；
   - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.24 / 0.67.24.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
 
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.24-x64.exe`：66,706,086 字节，SHA-256 `23E892E9B456DF80CA8367F5C1F607DDAEE88BC3FB3F8B412DB030F22A23950F`；ARM64 `artifacts/LLMGateway-Setup-0.67.24-arm64.exe`：61,890,480 字节，SHA-256 `D6E4B00BBA24728796C6CD4CA51CC45278DE46361D13CDAE8DA46FCA4252BC22`。两份 FileVersion 均为 0.67.24.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.24-SHA256SUMS.txt`。
+
 ## 0.67.23 原生上下文文案精简、思考强度标准排序与子代理保存修复（2026-11-04）
 
 - 精简原生上下文容量下拉菜单文案：
