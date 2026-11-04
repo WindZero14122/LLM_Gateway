@@ -624,34 +624,106 @@
                                 <TextBlock Text="优先级决策模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                 <TextBlock Text="正文完成后会单独请求优先级。可沿用网关内部模型，或接入原生决策 API；原生 API 默认只保存建议。"
                                            Opacity="0.68" TextWrapping="Wrap" />
-                                <ComboBox x:Name="InspirationPriorityEngineCombo" Header="优先级引擎" MinWidth="0">
-                                    <ComboBoxItem Content="网关内部模型" Tag="InternalModel" />
-                                    <ComboBoxItem Content="OpenAI Decisions" Tag="OpenAiDecisions" />
-                                    <ComboBoxItem Content="TypeSafe System One / Jev" Tag="TypeSafeSystemOne" />
-                                </ComboBox>
-                                <ComboBox x:Name="InspirationPriorityInternalModelCombo"
-                                          Header="网关决策模型"
-                                          PlaceholderText="跟随上方评审模型（默认）"
-                                          HorizontalAlignment="Stretch" MinWidth="0" />
-                                <TextBox x:Name="OpenAiDecisionModelTextBox" Header="OpenAI Decisions 模型"
-                                         PlaceholderText="gpt-6-luna" />
-                                <PasswordBox x:Name="OpenAiDecisionKeyBox" Header="OpenAI API Key"
-                                             PlaceholderText="留空保留已保存的密钥" />
-                                <ToggleSwitch x:Name="ClearOpenAiDecisionKeySwitch" Header="清除已保存的 OpenAI API Key" />
-                                <TextBox x:Name="TypeSafeDecisionModelTextBox" Header="TypeSafe System One 模型"
-                                         PlaceholderText="jev-latest" />
-                                <PasswordBox x:Name="TypeSafeDecisionKeyBox" Header="TypeSafe API Key"
-                                             PlaceholderText="留空保留已保存的密钥" />
-                                <ToggleSwitch x:Name="ClearTypeSafeDecisionKeySwitch" Header="清除已保存的 TypeSafe API Key" />
-                                <ToggleSwitch x:Name="InspirationPriorityAutoApplySwitch" Header="自动应用原生决策结果" />
-                                <NumberBox x:Name="InspirationPriorityConfidenceThresholdNumberBox"
-                                           Header="自动应用最低置信度（低于此值需人工确认）"
-                                           Minimum="0" Maximum="1" SmallChange="0.05"
-                                           SpinButtonPlacementMode="Compact" Value="0.9" />
-                                <TextBlock Text="置信度和概率是模型输出信号，未按本地历史评审校准；初始建议保持自动应用关闭。Jev 附图输入当前标注为实验功能，因此该引擎遇到附图会明确报错并保留正文。"
-                                           Opacity="0.68" TextWrapping="Wrap" />
-                                <Button x:Name="SaveInspirationPrioritySettingsButton" Content="保存优先级设置"
-                                        HorizontalAlignment="Left" Click="SaveInspirationPrioritySettingsButton_Click" />
+                                <ComboBox x:Name="InspirationPriorityEngineCombo"
+                                          Header="优先级引擎"
+                                          SelectionChanged="InspirationPriorityEngineCombo_SelectionChanged"
+                                          HorizontalAlignment="Left"
+                                          MinWidth="220" />
+
+                                <!-- 引擎配置卡片：根据所选引擎动态切换专属选项 -->
+                                <Border Padding="14" CornerRadius="8"
+                                        Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        MaxWidth="680"
+                                        HorizontalAlignment="Left">
+                                    <StackPanel Spacing="12">
+                                        <!-- 分区 1：网关内部模型 -->
+                                        <StackPanel x:Name="InspirationPriorityInternalPanel" Spacing="8">
+                                            <ComboBox x:Name="InspirationPriorityInternalModelCombo"
+                                                      Header="网关决策模型"
+                                                      PlaceholderText="跟随上方评审模型（默认）"
+                                                      HorizontalAlignment="Stretch" />
+                                            <TextBlock Text="支持选择任意网关普通 LLM。网关将通过角色与思维链提示词约束，将其改造成高确定性的 P0~P3 需求决策器。"
+                                                       Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                        </StackPanel>
+
+                                        <!-- 分区 2：OpenAI Decisions -->
+                                        <StackPanel x:Name="InspirationPriorityOpenAiPanel" Spacing="10" Visibility="Collapsed">
+                                            <TextBox x:Name="OpenAiDecisionModelTextBox"
+                                                     Header="OpenAI Decisions 模型"
+                                                     PlaceholderText="gpt-6-luna"
+                                                     HorizontalAlignment="Stretch" />
+                                            <StackPanel Spacing="4">
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <PasswordBox x:Name="OpenAiDecisionKeyBox"
+                                                                 Header="OpenAI API Key"
+                                                                 PlaceholderText="留空保留已保存的密钥"
+                                                                 HorizontalAlignment="Stretch" />
+                                                    <Button x:Name="ClearOpenAiKeyButton"
+                                                            Content="清除密钥"
+                                                            VerticalAlignment="Bottom"
+                                                            Grid.Column="1"
+                                                            Click="ClearOpenAiKeyButton_Click" />
+                                                </Grid>
+                                                <TextBlock x:Name="OpenAiKeyStatusText"
+                                                           Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <!-- 分区 3：TypeSafe System One / Jev -->
+                                        <StackPanel x:Name="InspirationPriorityTypeSafePanel" Spacing="10" Visibility="Collapsed">
+                                            <TextBox x:Name="TypeSafeDecisionModelTextBox"
+                                                     Header="TypeSafe System One 模型"
+                                                     PlaceholderText="jev-latest"
+                                                     HorizontalAlignment="Stretch" />
+                                            <StackPanel Spacing="4">
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <PasswordBox x:Name="TypeSafeDecisionKeyBox"
+                                                                 Header="TypeSafe API Key"
+                                                                 PlaceholderText="留空保留已保存的密钥"
+                                                                 HorizontalAlignment="Stretch" />
+                                                    <Button x:Name="ClearTypeSafeKeyButton"
+                                                            Content="清除密钥"
+                                                            VerticalAlignment="Bottom"
+                                                            Grid.Column="1"
+                                                            Click="ClearTypeSafeKeyButton_Click" />
+                                                </Grid>
+                                                <TextBlock x:Name="TypeSafeKeyStatusText"
+                                                           Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <TextBlock Text="注意：Jev 附图输入当前标注为实验功能，遇到附图时该引擎会明确报错并保留正文。"
+                                                       Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                        </StackPanel>
+
+                                        <!-- 分区 4：原生 API 自动应用策略（仅对带统计置信度的外部原生决策引擎生效） -->
+                                        <StackPanel x:Name="InspirationPriorityNativePolicyPanel" Spacing="8" Visibility="Collapsed">
+                                            <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
+                                            <ToggleSwitch x:Name="InspirationPriorityAutoApplySwitch"
+                                                          Header="自动应用原生决策结果" />
+                                            <NumberBox x:Name="InspirationPriorityConfidenceThresholdNumberBox"
+                                                       Header="自动应用最低置信度（低于此值需人工确认）"
+                                                       Minimum="0" Maximum="1" SmallChange="0.05"
+                                                       SpinButtonPlacementMode="Compact" Value="0.9"
+                                                       HorizontalAlignment="Left" MinWidth="180" />
+                                            <TextBlock Text="置信度和概率分布是原生决策模型输出的量化信号；低于阈值时将自动转入人工确认。"
+                                                       Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <Button x:Name="SaveInspirationPrioritySettingsButton"
+                                        Content="保存优先级设置"
+                                        HorizontalAlignment="Left"
+                                        Click="SaveInspirationPrioritySettingsButton_Click" />
                                 <TextBlock x:Name="InspirationPrioritySettingsHint" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>

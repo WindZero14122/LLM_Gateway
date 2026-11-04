@@ -65,6 +65,8 @@ public sealed partial class MainPage : Page
     private bool _updatingWindowSettings;
     private bool _updatingVisionModel;
     private bool _updatingInspirationReviewModel;
+    private bool _clearOpenAiDecisionKeyRequested;
+    private bool _clearTypeSafeDecisionKeyRequested;
     private bool _updatingMicrosoftToDoTaskList;
     private bool _hasMicrosoftToDoCredentials;
     private bool _microsoftToDoLoginInProgress;
@@ -1442,6 +1444,54 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private void PopulateInspirationPriorityEngineCombo(InspirationPriorityDecisionEngine selectedEngine)
+    {
+        InspirationPriorityEngineCombo.Items.Clear();
+        InspirationPriorityEngineCombo.Items.Add(new ComboBoxItem { Content = "网关内部模型", Tag = "InternalModel" });
+        InspirationPriorityEngineCombo.Items.Add(new ComboBoxItem { Content = "OpenAI Decisions", Tag = "OpenAiDecisions" });
+        InspirationPriorityEngineCombo.Items.Add(new ComboBoxItem { Content = "TypeSafe System One / Jev", Tag = "TypeSafeSystemOne" });
+
+        var matched = InspirationPriorityEngineCombo.Items.OfType<ComboBoxItem>()
+            .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), selectedEngine.ToString(), StringComparison.Ordinal));
+        InspirationPriorityEngineCombo.SelectedItem = matched ?? InspirationPriorityEngineCombo.Items[0];
+        UpdateInspirationPriorityPanelsVisibility(selectedEngine);
+    }
+
+    private void UpdateInspirationPriorityPanelsVisibility(InspirationPriorityDecisionEngine engine)
+    {
+        var isInternal = engine == InspirationPriorityDecisionEngine.InternalModel;
+        var isOpenAi = engine == InspirationPriorityDecisionEngine.OpenAiDecisions;
+        var isTypeSafe = engine == InspirationPriorityDecisionEngine.TypeSafeSystemOne;
+
+        InspirationPriorityInternalPanel.Visibility = isInternal ? Visibility.Visible : Visibility.Collapsed;
+        InspirationPriorityOpenAiPanel.Visibility = isOpenAi ? Visibility.Visible : Visibility.Collapsed;
+        InspirationPriorityTypeSafePanel.Visibility = isTypeSafe ? Visibility.Visible : Visibility.Collapsed;
+        InspirationPriorityNativePolicyPanel.Visibility = (isOpenAi || isTypeSafe) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void InspirationPriorityEngineCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (InspirationPriorityEngineCombo.SelectedItem is ComboBoxItem { Tag: string engineName } &&
+            Enum.TryParse<InspirationPriorityDecisionEngine>(engineName, ignoreCase: false, out var engine))
+        {
+            UpdateInspirationPriorityPanelsVisibility(engine);
+        }
+    }
+
+    private void ClearOpenAiKeyButton_Click(object sender, RoutedEventArgs e)
+    {
+        _clearOpenAiDecisionKeyRequested = true;
+        OpenAiDecisionKeyBox.Password = string.Empty;
+        OpenAiKeyStatusText.Text = "将在保存时清除已保存的 OpenAI API Key。";
+    }
+
+    private void ClearTypeSafeKeyButton_Click(object sender, RoutedEventArgs e)
+    {
+        _clearTypeSafeDecisionKeyRequested = true;
+        TypeSafeDecisionKeyBox.Password = string.Empty;
+        TypeSafeKeyStatusText.Text = "将在保存时清除已保存的 TypeSafe API Key。";
+    }
+
     private void PopulateInspirationPriorityInternalModelCombo(string? selectedModelId)
     {
         InspirationPriorityInternalModelCombo.Items.Clear();
@@ -1518,19 +1568,23 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 throw new InvalidDataException("保存的优先级引擎无效。");
             settings = settings.Normalize();
 
-            InspirationPriorityEngineCombo.SelectedItem = InspirationPriorityEngineCombo.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), settings.Engine.ToString(), StringComparison.Ordinal));
-            
-            // 填充并选中网关内部决策模型
+            PopulateInspirationPriorityEngineCombo(settings.Engine);
             PopulateInspirationPriorityInternalModelCombo(settings.InternalModelId);
 
             OpenAiDecisionModelTextBox.Text = settings.OpenAiModel;
             TypeSafeDecisionModelTextBox.Text = settings.TypeSafeModel;
             OpenAiDecisionKeyBox.Password = string.Empty;
             TypeSafeDecisionKeyBox.Password = string.Empty;
-            ClearOpenAiDecisionKeySwitch.IsOn = false;
-            ClearTypeSafeDecisionKeySwitch.IsOn = false;
+            _clearOpenAiDecisionKeyRequested = false;
+            _clearTypeSafeDecisionKeyRequested = false;
+
+            OpenAiKeyStatusText.Text = string.IsNullOrWhiteSpace(settings.OpenAiApiKeyProtected)
+                ? "当前状态：未配置 API Key"
+                : "当前状态：● 已配置加密密钥（留空保留）";
+            TypeSafeKeyStatusText.Text = string.IsNullOrWhiteSpace(settings.TypeSafeApiKeyProtected)
+                ? "当前状态：未配置 API Key"
+                : "当前状态：● 已配置加密密钥（留空保留）";
+
             InspirationPriorityAutoApplySwitch.IsOn = settings.AutoApply;
             InspirationPriorityConfidenceThresholdNumberBox.Value = settings.MinimumConfidence;
             InspirationPrioritySettingsHint.Text = settings.Engine == InspirationPriorityDecisionEngine.InternalModel
@@ -1541,18 +1595,20 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (Exception exception)
         {
-            InspirationPriorityEngineCombo.SelectedIndex = 0;
+            PopulateInspirationPriorityEngineCombo(InspirationPriorityDecisionEngine.InternalModel);
             PopulateInspirationPriorityInternalModelCombo(null);
             OpenAiDecisionModelTextBox.Text = InspirationPriorityDecisionSettings.DefaultOpenAiModel;
             TypeSafeDecisionModelTextBox.Text = InspirationPriorityDecisionSettings.DefaultTypeSafeModel;
             OpenAiDecisionKeyBox.Password = string.Empty;
             TypeSafeDecisionKeyBox.Password = string.Empty;
-            ClearOpenAiDecisionKeySwitch.IsOn = false;
-            ClearTypeSafeDecisionKeySwitch.IsOn = false;
+            _clearOpenAiDecisionKeyRequested = false;
+            _clearTypeSafeDecisionKeyRequested = false;
+            OpenAiKeyStatusText.Text = "当前状态：未配置 API Key";
+            TypeSafeKeyStatusText.Text = "当前状态：未配置 API Key";
             InspirationPriorityAutoApplySwitch.IsOn = false;
             InspirationPriorityConfidenceThresholdNumberBox.Value = InspirationPriorityDecisionSettings.Default.MinimumConfidence;
             InspirationPrioritySettingsHint.Text = exception is InvalidDataException { InnerException: JsonException }
-                ? "已保存的优先级设置 JSON 损坏。为避免丢失旧密钥，修复时请重新输入 OpenAI 与 TypeSafe 密钥，或分别勾选明确清除；其他设置可照常调整。"
+                ? "已保存的优先级设置 JSON 损坏。为避免丢失旧密钥，修复时请重新输入 OpenAI 与 TypeSafe 密钥，或点击清除按钮明确清除；其他设置可照常调整。"
                 : "无法读取已保存的优先级设置；请检查本机数据库后重试。";
             Debug.WriteLine($"读取灵感优先级设置失败：{exception}");
         }
@@ -1587,23 +1643,23 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 {
                     if (!InspirationPriorityDecisionSettingsRecoveryPolicy.CanReplaceMalformedSettings(
                             OpenAiDecisionKeyBox.Password,
-                            ClearOpenAiDecisionKeySwitch.IsOn,
+                            _clearOpenAiDecisionKeyRequested,
                             TypeSafeDecisionKeyBox.Password,
-                            ClearTypeSafeDecisionKeySwitch.IsOn))
+                            _clearTypeSafeDecisionKeyRequested))
                     {
                         InspirationPrioritySettingsHint.Text =
-                            "保存内容损坏。为避免静默丢失旧密钥，请重新输入 OpenAI 和 TypeSafe 密钥，或分别勾选明确清除后再保存。";
+                            "保存内容损坏。为避免静默丢失旧密钥，请重新输入 OpenAI 和 TypeSafe 密钥，或点击清除按钮后再保存。";
                         return;
                     }
                     existing = InspirationPriorityDecisionSettings.Default;
                 }
             }
-            var openAiKey = ClearOpenAiDecisionKeySwitch.IsOn
+            var openAiKey = _clearOpenAiDecisionKeyRequested
                 ? null
                 : string.IsNullOrWhiteSpace(OpenAiDecisionKeyBox.Password)
                     ? existing.OpenAiApiKeyProtected
                     : _secretProtector.Protect(OpenAiDecisionKeyBox.Password.Trim());
-            var typeSafeKey = ClearTypeSafeDecisionKeySwitch.IsOn
+            var typeSafeKey = _clearTypeSafeDecisionKeyRequested
                 ? null
                 : string.IsNullOrWhiteSpace(TypeSafeDecisionKeyBox.Password)
                     ? existing.TypeSafeApiKeyProtected
@@ -1626,8 +1682,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             OpenAiDecisionKeyBox.Password = string.Empty;
             TypeSafeDecisionKeyBox.Password = string.Empty;
-            ClearOpenAiDecisionKeySwitch.IsOn = false;
-            ClearTypeSafeDecisionKeySwitch.IsOn = false;
+            _clearOpenAiDecisionKeyRequested = false;
+            _clearTypeSafeDecisionKeyRequested = false;
+
+            OpenAiKeyStatusText.Text = string.IsNullOrWhiteSpace(settings.OpenAiApiKeyProtected)
+                ? "当前状态：未配置 API Key"
+                : "当前状态：● 已配置加密密钥（留空保留）";
+            TypeSafeKeyStatusText.Text = string.IsNullOrWhiteSpace(settings.TypeSafeApiKeyProtected)
+                ? "当前状态：未配置 API Key"
+                : "当前状态：● 已配置加密密钥（留空保留）";
+
             InspirationPrioritySettingsHint.Text = engine == InspirationPriorityDecisionEngine.InternalModel
                 ? (string.IsNullOrWhiteSpace(internalModelId)
                     ? "已保存。优先级将由上方评审模型单独判断。"

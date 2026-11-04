@@ -5,18 +5,22 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
-## 0.67.25 优先级决策模型支持选择普通 LLM 并通过提示词约束改造（2026-11-04）
+## 0.67.25 优先级决策模型支持选择普通 LLM 与设置面板条件联动体验重构（2026-11-05）
 
-- 优先级决策模型与正文评审模型解耦：
-  - 在 InspirationPriorityDecisionSettings 中新增 InternalModelId 可空配置项，并在反序列化与规整化（Normalize()）中保持向后兼容（留空自动回退为跟随评审模型）；
-  - 设置界面适配：在 MainPage.xaml 的“优先级决策模型”卡片中新增“网关决策模型”下拉选择菜单（InspirationPriorityInternalModelCombo），预置“跟随上方评审模型（默认）”并动态枚举网关已启用的全部可用内部模型，支持独立指定普通 LLM 担任决策模型；
+- 优先级决策设置面板交互与条件联动重构：
+  - 引擎配置条件显隐与视觉降噪：在 MainPage.xaml 中引入基于当前所选引擎的条件显隐联动逻辑（InspirationPriorityInternalPanel、InspirationPriorityOpenAiPanel、InspirationPriorityTypeSafePanel 及 InspirationPriorityNativePolicyPanel），隐藏无关引擎的输入表单与说明；
+  - 移除瞬态开关交互缺陷：彻底移除反直觉的“清除 API Key”开关（ToggleSwitch），替换为直观的密钥保存状态指示徽标文本（● 已配置加密密钥 / 未配置）与紧凑的“清除密钥”操作按钮（Button），明确动作意图与持久化回显；
+  - 原生策略专属性归位：将“自动应用原生决策结果”与“置信度阈值”收敛至原生 API 专属子面板，仅在选择 OpenAI Decisions 或 TypeSafe 时显现，消除在普通网关模型下的概念混淆；
+  - 页面排版约束：收敛引擎配置卡片与输入控件宽度（MaxWidth="680" / MinWidth="220"），消除宽屏通栏拉伸失焦问题。
+- 优先级决策模型与评审模型解耦：
+  - 核心配置扩展：在 InspirationPriorityDecisionSettings 中新增 InternalModelId 可空配置项，并在反序列化与规整化（Normalize()）中保持向后兼容（留空自动回退为跟随评审模型）；
+  - 设置界面适配：在“优先级决策模型”卡片中新增“网关决策模型”下拉选择菜单（InspirationPriorityInternalModelCombo），预置“跟随上方评审模型（默认）”并动态枚举网关已启用的全部可用内部模型，支持独立指定普通 LLM 担任决策模型；
   - 提示词工程约束：在 InspirationReviewPromptBuilder.BuildPriority 中强化角色系统提示，将普通语言模型改造成高确定性决策器，引导输出包含 priority（P0~P3）与可选 eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown 代码围栏与冗余对话；
   - 鲁棒解析与附图降级防护：在 InspirationReviewAnswerParser 中实现 ParsePriorityLlm，自适应代码块剥离、标准 JSON 字段提取、混合文本内嵌 JSON 块匹配及文本兜底识别；在 InspirationPage.xaml.cs 中实现调度逻辑，并在选定的普通决策模型不支持视觉且遇 400 报错时自动进行纯文本降级重试。
 - 自动化测试与质量门禁：
-  - 新增 11 项定向单元测试（覆盖代码块剥离、附带理由、混合文本内嵌 JSON、文本兜底、无效输入及配置模型规整化），全量 LLMGateway.Tests 2341/2341 测试全部通过；
+  - 新增 11 项定向单元测试，全量 LLMGateway.Tests 2341/2341 测试全部通过；
   - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.67.25 / 0.67.25.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
-- x64 安装器 rtifacts/LLMGateway-Setup-0.67.25-x64.exe：66,723,554 字节，SHA-256 DDB166B7C828BE9EE0FF223FA444DCBC43CF45835B09B84E699BE8372ABA941B；ARM64 rtifacts/LLMGateway-Setup-0.67.25-arm64.exe：61,931,834 字节，SHA-256 C731289757F725DECFC5CA7342F2E6B7BCE0BBF388990D850B41AF9FFC64D08D。两份 FileVersion 均为 0.67.25.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 rtifacts/LLMGateway-Setup-0.67.25-SHA256SUMS.txt。
-
+- x64 安装器 rtifacts/LLMGateway-Setup-0.67.25-x64.exe：66,726,766 字节，SHA-256 847A96AA8B7B2D138AFB02D18A7D0AD4969F9EE38CAC9C379CB0EA7310AFADE0；ARM64 rtifacts/LLMGateway-Setup-0.67.25-arm64.exe：61,929,617 字节，SHA-256 9228F16D76B74708994E0270E7AC231BD71A640FC84C14F40115AB0BC9C04731。两份 FileVersion 均为 0.67.25.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 rtifacts/LLMGateway-Setup-0.67.25-SHA256SUMS.txt。
 ## 0.67.24 侧边栏成本页卡片标题置于数值上方（2026-11-04）
 
 - 侧边栏成本页卡片布局优化：
