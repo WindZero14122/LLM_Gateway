@@ -24,9 +24,14 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
     private int _status;
     private bool _truncated;
     private bool _saveAttempted;
+    private bool _threadTitleObserved;
     public string TraceId { get; } = "GW-" + Guid.NewGuid().ToString("N");
     public bool Failed { get; private set; }
     public bool Saved { get; private set; }
+    public bool ShouldPersist
+    {
+        get { lock (_sync) return Failed || _threadTitleObserved; }
+    }
     public bool SawTerminal { get; set; }
     public bool SawStream { get; set; }
 
@@ -59,6 +64,42 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             "invalid_protocol_parameter" or "invalid_compaction_envelope"
             ? StatusCodes.Status400BadRequest
             : StatusCodes.Status409Conflict;
+
+    public void RecordThreadTitle(string metadataSource, string gate, string result)
+    {
+        lock (_sync)
+        {
+            _threadTitleObserved = true;
+            Set("gateway.session_title_metadata_source", metadataSource);
+            Set("gateway.session_title_gate", gate);
+            Set("gateway.session_title_mark_result", result);
+        }
+    }
+
+    public void SetThreadTitleResult(string result)
+    {
+        lock (_sync)
+        {
+            if (!_threadTitleObserved) return;
+            Set("gateway.session_title_mark_result", result);
+        }
+    }
+
+    internal string? SerializeTitleObservation()
+    {
+        lock (_sync)
+        {
+            if (!_threadTitleObserved) return null;
+            var fields = _configuration.Where(pair => pair.Key.StartsWith("gateway.session_title_", StringComparison.Ordinal) ||
+                pair.Key is "downstream.model" or "downstream.stream" or "quota_protection.remaining_percent" or "quota_protection.threshold_percent")
+                .ToDictionary(pair => pair.Key, pair => pair.Value);
+            return JsonSerializer.Serialize(new { TraceId, RequestId = context.TraceIdentifier,
+                RecordedAtUtc = DateTimeOffset.UtcNow, StatusCode = context.Response.StatusCode,
+                GatewayVersion = typeof(GatewayHost).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
+                Configuration = fields });
+        }
+    }
+
     public void Set(string name, object? value)
     {
         lock (_sync)
@@ -315,10 +356,11 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             if (!Failed) return false;
             if (_saveAttempted && !refresh) return Saved;
             _saveAttempted = true;
-            record = new(TraceId, context.TraceIdentifier, _started, _failedAt ?? DateTimeOffset.UtcNow,
+            var recordedAt = _failedAt ?? DateTimeOffset.UtcNow;
+            record = new(TraceId, context.TraceIdentifier, _started, recordedAt,
                 typeof(GatewayHost).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "unknown",
-                Safe(context.Request.Method), SafePath(context.Request.Path.Value), _status, _failureStage, _errorCode,
-                "Error content omitted; use the error code, effective configuration and attempt outcomes.",
+                Safe(context.Request.Method), SafePath(context.Request.Path.Value), Failed ? _status : context.Response.StatusCode, _failureStage, _errorCode,
+                Failed ? "Error content omitted; use the error code, effective configuration and attempt outcomes." : "Title processing outcome recorded; response content omitted.",
                 new Dictionary<string, string>(_configuration), _attempts.ToArray(), _truncated);
         }
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));

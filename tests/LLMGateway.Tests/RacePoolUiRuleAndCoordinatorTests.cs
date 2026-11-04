@@ -6,6 +6,17 @@ namespace LLMGateway.Tests;
 
 public sealed class RacePoolUiRuleAndCoordinatorTests
 {
+    [Theory]
+    [InlineData(0, 2, 1, 120, -120)]
+    [InlineData(0, 2, 2, 120, -120)]
+    [InlineData(0, 2, 3, 120, 0)]
+    [InlineData(2, 0, 0, 80, 80)]
+    [InlineData(2, 0, 1, 80, 80)]
+    [InlineData(2, 0, 2, 80, 0)]
+    [InlineData(1, 1, 0, 100, 0)]
+    public void Preview_shifts_only_crossed_items_by_source_height(int from, int to, int index, double height, double expected)
+        => Assert.Equal(expected, RacePoolDragRules.PreviewOffset(from, to, index, height));
+
     [Fact]
     public void Member_drop_requires_same_pool_stage_and_complete_unique_known_order()
     {

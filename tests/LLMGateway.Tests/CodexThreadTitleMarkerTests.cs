@@ -5,6 +5,18 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexThreadTitleMarkerTests
 {
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(",\"required\":[\"title\",\"description\",\"unknown\"]", false)]
+    [InlineData(",\"oneOf\":[]", false)]
+    public void Quota_fallback_requires_supported_schema(string extra, bool expected)
+    {
+        var request = "{\"text\":{\"format\":{\"type\":\"json_schema\",\"schema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"}}" + extra + "}}}}";
+        Assert.Equal(expected, CodexThreadTitleMarker.SupportsQuotaFallback(request));
+        Assert.False(CodexThreadTitleMarker.SupportsQuotaFallback("{}"));
+        Assert.False(CodexThreadTitleMarker.SupportsQuotaFallback(request.Replace("\"type\":\"string\"", "\"type\":\"string\",\"maxLength\":1")));
+    }
+
     [Fact]
     public void Recognizes_only_the_codex_thread_title_metadata()
     {
@@ -14,6 +26,43 @@ public sealed class CodexThreadTitleMarkerTests
             """{"model":"m","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"user\"}"}}"""));
         Assert.False(CodexThreadTitleMarker.IsThreadTitleRequest(
             """{"model":"m","client_metadata":{"x-codex-turn-metadata":"not-json"}}"""));
+    }
+
+    [Fact]
+    public void Classifies_title_metadata_origin_without_exposing_its_value()
+    {
+        const string body = """{"client_metadata":{"x-codex-turn-metadata":"{\"thread_source\":\"thread_title\"}"}}""";
+        const string metadata = """{"thread_source":"thread_title"}""";
+
+        Assert.Equal(CodexThreadTitleMarker.MarkResult.Marked,
+            CodexThreadTitleMarker.ClassifyThreadTitleRequest(body, null, out var bodySource));
+        Assert.Equal(CodexThreadTitleMarker.MetadataSource.Body, bodySource);
+        Assert.Equal(CodexThreadTitleMarker.MarkResult.Marked,
+            CodexThreadTitleMarker.ClassifyThreadTitleRequest(body, metadata, out var bothSource));
+        Assert.Equal(CodexThreadTitleMarker.MetadataSource.Both, bothSource);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Builds_codex_compatible_local_quota_fallback_that_can_be_marked(bool streaming)
+    {
+        var response = CodexThreadTitleMarker.CreateFallbackResponse(streaming);
+
+        if (streaming)
+        {
+            Assert.Equal(CodexThreadTitleMarker.MarkResult.Marked,
+                CodexThreadTitleMarker.TryMarkStreamWithResult(response, out var marked));
+            Assert.Contains("G:新会话", marked, StringComparison.Ordinal);
+            Assert.Contains("response.completed", marked, StringComparison.Ordinal);
+            Assert.EndsWith("data: [DONE]\n\n", marked, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(CodexThreadTitleMarker.MarkResult.Marked,
+                CodexThreadTitleMarker.TryMarkJsonWithResult(response, out var marked));
+            Assert.Contains("G:新会话", marked, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

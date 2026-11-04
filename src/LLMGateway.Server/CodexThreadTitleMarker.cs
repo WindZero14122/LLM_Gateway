@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using LLMGateway.Core;
 
 namespace LLMGateway.Server;
 
@@ -32,6 +33,15 @@ internal static class CodexThreadTitleMarker
         ConflictingTitleText,
         InvalidTitleJson,
         UpstreamNotCompleted
+    }
+
+    internal enum MetadataSource
+    {
+        None,
+        Body,
+        Header,
+        Both,
+        Conflict
     }
 
     internal static bool IsThreadTitleRequest(string rawJson)
@@ -69,7 +79,14 @@ internal static class CodexThreadTitleMarker
     }
 
     internal static MarkResult ClassifyThreadTitleRequest(string rawJson, string? requestMetadata)
+        => ClassifyThreadTitleRequest(rawJson, requestMetadata, out _);
+
+    internal static MarkResult ClassifyThreadTitleRequest(
+        string rawJson,
+        string? requestMetadata,
+        out MetadataSource metadataSource)
     {
+        metadataSource = MetadataSource.None;
         string? bodySource = null;
         string? headerSource = null;
         try
@@ -89,17 +106,184 @@ internal static class CodexThreadTitleMarker
             return MarkResult.InvalidTitleJson;
         }
 
-        TryReadThreadSource(requestMetadata, out headerSource);
+        var bodyPresent = bodySource is not null;
+        var headerPresent = TryReadThreadSource(requestMetadata, out headerSource);
         if (bodySource is not null && headerSource is not null &&
             !string.Equals(bodySource, headerSource, StringComparison.Ordinal))
         {
+            metadataSource = MetadataSource.Conflict;
             return MarkResult.MetadataConflict;
         }
+
+        metadataSource = (bodyPresent, headerPresent) switch
+        {
+            (true, true) => MetadataSource.Both,
+            (true, false) => MetadataSource.Body,
+            (false, true) => MetadataSource.Header,
+            _ => MetadataSource.None
+        };
 
         return string.Equals(bodySource, ThreadTitleSource, StringComparison.Ordinal) ||
                string.Equals(headerSource, ThreadTitleSource, StringComparison.Ordinal)
             ? MarkResult.Marked
             : MarkResult.NotTitleRequest;
+    }
+
+    internal static bool SupportsQuotaFallback(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("text", out var text) ||
+                !text.TryGetProperty("format", out var format) ||
+                !format.TryGetProperty("schema", out var schema)) return false;
+            if (format.GetProperty("type").GetString() != "json_schema" ||
+                schema.GetProperty("type").GetString() != "object") return false;
+            var properties = schema.GetProperty("properties");
+            foreach (var field in new[] { "title", "description" })
+            {
+                if (!properties.TryGetProperty(field, out var property) ||
+                    property.GetProperty("type").GetString() != "string") return false;
+                // Support only the observed string constraints; do not claim arbitrary schema compliance.
+                foreach (var constraint in property.EnumerateObject())
+                    if (constraint.Name is not ("type" or "minLength" or "maxLength" or "description" or "title")) return false;
+                var length = field == "title" ? "G:新会话".Length : "新建会话".Length;
+                if (property.TryGetProperty("minLength", out var min) && min.GetInt32() > length) return false;
+                if (property.TryGetProperty("maxLength", out var max) && max.GetInt32() < length) return false;
+            }
+            if (schema.TryGetProperty("additionalProperties", out var additional) && additional.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
+            foreach (var constraint in schema.EnumerateObject())
+                if (constraint.Name is not ("type" or "properties" or "required" or "additionalProperties" or "$schema" or "description" or "title")) return false;
+            if (schema.TryGetProperty("required", out var required))
+                foreach (var field in required.EnumerateArray())
+                    if (field.GetString() is not ("title" or "description")) return false;
+            return true;
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException) { return false; }
+    }
+
+    internal static string CreateFallbackResponse(bool streaming, string modelId = CodexInternalModels.CurrentThreadTitle)
+    {
+        const string titleText = "{\"title\":\"新会话\",\"description\":\"新建会话\"}";
+        var responseId = "resp_title_" + Guid.NewGuid().ToString("N");
+        var itemId = "msg_title_" + Guid.NewGuid().ToString("N");
+        var part = new JsonObject
+        {
+            ["type"] = "output_text",
+            ["text"] = titleText
+        };
+        var message = new JsonObject
+        {
+            ["id"] = itemId,
+            ["type"] = "message",
+            ["role"] = "assistant",
+            ["status"] = "completed",
+            ["content"] = new JsonArray(part.DeepClone())
+        };
+        var response = new JsonObject
+        {
+            ["id"] = responseId,
+            ["object"] = "response",
+            ["created_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["model"] = modelId,
+            ["status"] = "completed",
+            ["output"] = new JsonArray(message.DeepClone())
+        };
+
+        if (!streaming)
+        {
+            return response.ToJsonString(SerializerOptions);
+        }
+
+        var inProgressMessage = message.DeepClone().AsObject();
+        inProgressMessage["status"] = "in_progress";
+        inProgressMessage["content"] = new JsonArray(new JsonObject
+        {
+            ["type"] = "output_text",
+            ["text"] = string.Empty
+        });
+        var created = new JsonObject
+        {
+            ["type"] = "response.created",
+            ["response"] = new JsonObject
+            {
+                ["id"] = responseId,
+                ["object"] = "response",
+                ["created_at"] = response["created_at"]!.DeepClone(),
+                ["model"] = modelId,
+                ["status"] = "in_progress",
+                ["output"] = new JsonArray()
+            }
+        };
+        var events = new[]
+        {
+            created,
+            new JsonObject
+            {
+                ["type"] = "response.in_progress",
+                ["response"] = new JsonObject
+                {
+                    ["id"] = responseId,
+                    ["object"] = "response",
+                    ["created_at"] = response["created_at"]!.DeepClone(),
+                    ["model"] = modelId,
+                    ["status"] = "in_progress",
+                    ["output"] = new JsonArray()
+                }
+            },
+            new JsonObject
+            {
+                ["type"] = "response.output_item.added",
+                ["output_index"] = 0,
+                ["item"] = inProgressMessage
+            },
+            new JsonObject
+            {
+                ["type"] = "response.content_part.added",
+                ["item_id"] = itemId,
+                ["output_index"] = 0,
+                ["content_index"] = 0,
+                ["part"] = new JsonObject { ["type"] = "output_text", ["text"] = string.Empty }
+            },
+            new JsonObject
+            {
+                ["type"] = "response.output_text.delta",
+                ["item_id"] = itemId,
+                ["output_index"] = 0,
+                ["content_index"] = 0,
+                ["delta"] = titleText
+            },
+            new JsonObject
+            {
+                ["type"] = "response.output_text.done",
+                ["item_id"] = itemId,
+                ["output_index"] = 0,
+                ["content_index"] = 0,
+                ["text"] = titleText
+            },
+            new JsonObject
+            {
+                ["type"] = "response.content_part.done",
+                ["item_id"] = itemId,
+                ["output_index"] = 0,
+                ["content_index"] = 0,
+                ["part"] = new JsonObject { ["type"] = "output_text", ["text"] = titleText }
+            },
+            new JsonObject
+            {
+                ["type"] = "response.output_item.done",
+                ["output_index"] = 0,
+                ["item"] = message.DeepClone()
+            },
+            new JsonObject
+            {
+                ["type"] = "response.completed",
+                ["response"] = response.DeepClone()
+            }
+        };
+
+        return string.Concat(events.Select(static item => "data: " + item.ToJsonString(SerializerOptions) + "\n\n")) + "data: [DONE]\n\n";
     }
 
     internal static bool TryMarkJson(string responseJson, out string markedJson)

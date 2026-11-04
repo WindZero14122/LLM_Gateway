@@ -1,0 +1,245 @@
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
+
+namespace LLMGateway.App;
+
+public sealed partial class MainPage
+{
+    private readonly Dictionary<UIElement, PointerEventHandler> _providerSortHandles = new();
+    private readonly DispatcherTimer _providerSortScroll = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private ProviderSortSession? _providerSort;
+    private bool _providerSortSaving;
+    private bool _providerReleasingCapture;
+
+    private void ApplyProviderCardOrder(string? serialized)
+    {
+        if (string.IsNullOrWhiteSpace(serialized)) return;
+        try
+        {
+            var ids = System.Text.Json.JsonSerializer.Deserialize<string[]>(serialized);
+            if (ids is null) return;
+            var rank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in ids)
+                if (!string.IsNullOrWhiteSpace(id) && !rank.ContainsKey(id)) rank.Add(id, rank.Count);
+            var ordered = Providers.Select((card, index) => (card, index))
+                .OrderBy(x => rank.TryGetValue(x.card.Source.Id, out var position) ? position : int.MaxValue)
+                .ThenBy(x => x.index).Select(x => x.card).ToArray();
+            for (var index = 0; index < ordered.Length; index++)
+            {
+                var current = Providers.IndexOf(ordered[index]);
+                if (current != index) Providers.Move(current, index);
+            }
+        }
+        catch (System.Text.Json.JsonException) { }
+    }
+
+    private static void TraceProviderSort(string message)
+    {
+        var path = Environment.GetEnvironmentVariable("RACE_POOL_DRAG_DIAGNOSTICS");
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try { File.AppendAllText(path, $"provider-sort {message}{Environment.NewLine}"); }
+        catch (Exception) { }
+    }
+
+    private sealed class ProviderSortSession(ListView list, object item, UIElement handle, Pointer pointer, FrameworkElement source, Windows.Foundation.Point press, ScrollViewer? scroller)
+    {
+        public ListView List { get; } = list;
+        public object Item { get; } = item;
+        public UIElement Handle { get; } = handle;
+        public Pointer Pointer { get; } = pointer;
+        public FrameworkElement Source { get; } = source;
+        public double SourceOpacity { get; } = source.Opacity;
+        public Windows.Foundation.Point Press { get; } = press;
+        public ScrollViewer? Scroller { get; } = scroller;
+        public Windows.Foundation.Point ScrollPoint { get; set; }
+        public bool Dragging { get; set; }
+        public int? TargetIndex { get; set; }
+        public ReorderPreviewAnimator Preview { get; } = new();
+        public Popup? Popup { get; set; }
+    }
+
+    private void InitializeProviderReordering()
+    {
+        AddHandler(PointerMovedEvent, new PointerEventHandler(ProviderSort_PointerMoved), true);
+        AddHandler(PointerReleasedEvent, new PointerEventHandler(ProviderSort_PointerReleased), true);
+        AddHandler(PointerCanceledEvent, new PointerEventHandler(ProviderSort_PointerCanceled), true);
+        AddHandler(PointerCaptureLostEvent, new PointerEventHandler(ProviderSort_PointerCaptureLost), true);
+        AddHandler(KeyDownEvent, new KeyEventHandler(ProviderSort_KeyDown), true);
+        _providerSortScroll.Tick += ProviderSort_ScrollTick;
+    }
+
+    private void ProviderSortHandle_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not UIElement handle || _providerSortHandles.ContainsKey(handle)) return;
+        PointerEventHandler pressed = (_, args) => ProviderSort_Press(handle, args);
+        _providerSortHandles.Add(handle, pressed);
+        handle.AddHandler(PointerPressedEvent, pressed, true);
+    }
+
+    private void ProviderSortHandle_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not UIElement handle || !_providerSortHandles.Remove(handle, out var pressed)) return;
+        handle.RemoveHandler(PointerPressedEvent, pressed);
+        if (_providerSort is { } session && ReferenceEquals(session.Handle, handle)) CancelProviderReorder();
+    }
+
+    private void ProviderSort_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue && args.ItemContainer is FrameworkElement recycled)
+            _providerSort?.Preview.Release(recycled);
+    }
+
+    private void ProviderSort_Press(UIElement handle, PointerRoutedEventArgs e)
+    {
+        if (_providerSort is not null || _providerSortSaving || handle is not FrameworkElement element ||
+            !e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed) return;
+        if (!CardDragHitTest.CanStart(e.OriginalSource as DependencyObject, handle)) return;
+        var item = element.DataContext;
+        var list = item switch { ProviderCard => ProviderList, ProviderModelCard => ProviderModelList, _ => null };
+        if (list is null || item is null || list.ContainerFromItem(item) is not FrameworkElement source) { TraceProviderSort("press-invalid-source"); return; }
+        ScrollViewer? scroller = null;
+        for (DependencyObject? node = VisualTreeHelper.GetParent(list); node is not null; node = VisualTreeHelper.GetParent(node))
+            if (node is ScrollViewer viewer && viewer.ScrollableHeight > 0) { scroller = viewer; break; }
+        var session = new ProviderSortSession(list, item, handle, e.Pointer, source, e.GetCurrentPoint(this).Position, scroller);
+        _providerSort = session;
+        TraceProviderSort("pressed");
+    }
+
+    private void ProviderSort_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_providerSort is not { } session || session.Pointer.PointerId != e.Pointer.PointerId ||
+            !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        var point = e.GetCurrentPoint(this).Position;
+        var dx = point.X - session.Press.X;
+        var dy = point.Y - session.Press.Y;
+        if (!session.Dragging && dx * dx + dy * dy >= 64)
+        {
+            if (!CapturePointer(e.Pointer)) { CancelProviderReorder(); return; }
+            session.Dragging = true;
+            TraceProviderSort("dragging");
+            session.Source.Opacity = 0;
+            var label = session.Item switch { ProviderCard card => card.Name, ProviderModelCard card => card.DisplayName, _ => "" };
+            session.Popup = new Popup { XamlRoot = XamlRoot, IsHitTestVisible = false,
+                Child = new Border { Padding = new Thickness(12, 6, 12, 6), CornerRadius = new CornerRadius(6),
+                    Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
+                    BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"], BorderThickness = new Thickness(1),
+                    Child = new TextBlock { Text = label, MaxWidth = 400, TextWrapping = TextWrapping.Wrap } } };
+            session.Popup.IsOpen = true;
+        }
+        if (!session.Dragging) return;
+        if (session.Scroller is { } viewer) session.ScrollPoint = e.GetCurrentPoint(viewer).Position;
+        UpdateProviderSort(session, point, e.GetCurrentPoint(null).Position);
+        if (!_providerSortScroll.IsEnabled) _providerSortScroll.Start();
+        e.Handled = true;
+    }
+
+    private void UpdateProviderSort(ProviderSortSession session, Windows.Foundation.Point pagePoint, Windows.Foundation.Point rootPoint)
+    {
+        if (session.Popup is { } popup) { popup.HorizontalOffset = rootPoint.X + 12; popup.VerticalOffset = rootPoint.Y + 12; }
+        var listPoint = TransformToVisual(session.List).TransformPoint(pagePoint);
+        var sourceIndex = session.List.Items.IndexOf(session.Item);
+        var target = -1;
+        if (sourceIndex >= 0 && listPoint.X >= 0 && listPoint.X <= session.List.ActualWidth &&
+            listPoint.Y >= 0 && listPoint.Y <= session.List.ActualHeight)
+        {
+            var insertion = 0;
+            for (var i = 0; i < session.List.Items.Count; i++)
+            {
+                if (session.List.ContainerFromIndex(i) is not FrameworkElement container) continue;
+                var top = container.TransformToVisual(session.List).TransformPoint(new Windows.Foundation.Point(0, 0)).Y
+                    - session.Preview.CurrentOffset(container);
+                if (listPoint.Y < top + container.ActualHeight / 2) { insertion = i; break; }
+                insertion = i + 1;
+            }
+            target = Math.Clamp(insertion > sourceIndex ? insertion - 1 : insertion, 0, session.List.Items.Count - 1);
+        }
+        session.TargetIndex = target < 0 ? null : target;
+        for (var i = 0; i < session.List.Items.Count; i++)
+        {
+            if (session.List.ContainerFromIndex(i) is not FrameworkElement container || i == sourceIndex) continue;
+            session.Preview.SetOffset(container, target < 0 ? 0 : RacePoolDragRules.PreviewOffset(sourceIndex, target, i, session.Source.ActualHeight));
+        }
+    }
+
+    private void ProviderSort_ScrollTick(object? sender, object e)
+    {
+        if (_providerSort is not { Dragging: true } session || session.Scroller is not { } viewer) { _providerSortScroll.Stop(); return; }
+        var point = session.ScrollPoint;
+        if (point.X < 0 || point.X > viewer.ActualWidth) return;
+        var page = viewer.TransformToVisual(this).TransformPoint(point);
+        var root = viewer.TransformToVisual(null).TransformPoint(point);
+        UpdateProviderSort(session, page, root);
+        var delta = point.Y is >= 0 and < 48 ? -16 : point.Y <= viewer.ActualHeight && point.Y > viewer.ActualHeight - 48 ? 16 : 0;
+        if (delta != 0) viewer.ChangeView(null, Math.Clamp(viewer.VerticalOffset + delta, 0, viewer.ScrollableHeight), null, true);
+    }
+
+    private async void ProviderSort_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_providerSort is not { } session || session.Pointer.PointerId != e.Pointer.PointerId) return;
+        if (session.Dragging) UpdateProviderSort(session, e.GetCurrentPoint(this).Position, e.GetCurrentPoint(null).Position);
+        var sourceIndex = session.List.Items.IndexOf(session.Item);
+        var target = session.TargetIndex;
+        var shouldSave = session.Dragging && target is not null && sourceIndex >= 0 && sourceIndex != target;
+        TraceProviderSort($"released source={sourceIndex} target={target} save={shouldSave}");
+        CancelProviderReorder();
+        if (session.Dragging) e.Handled = true;
+        if (!shouldSave || target is null) return;
+        _providerSortSaving = true;
+        try
+        {
+            if (session.Item is ProviderCard)
+            {
+                Providers.Move(sourceIndex, target.Value);
+                await _repository.ReorderProviderCardsAsync(Providers.Select(card => card.Source.Id).ToArray(),
+                    Providers.Where(card => card.IsPersisted).Select(card => card.Source.Id).ToArray());
+                foreach (var (card, index) in Providers.Select(static (card, index) => (card, index))) card.ApplySortOrder(index * 10);
+            }
+            else
+            {
+                ProviderModels.Move(sourceIndex, target.Value);
+                var providerId = ((ProviderModelCard)session.Item).Source.ProviderId;
+                await _repository.ReorderProviderModelsAsync(providerId, ProviderModels.Select(card => card.Source.Id).ToArray());
+                foreach (var (card, index) in ProviderModels.Select(static (card, index) => (card, index))) card.ApplySortOrder(index * 10);
+            }
+            _snapshot = await _repository.LoadAsync();
+            RequestGatewayReload();
+        }
+        catch (Exception exception)
+        {
+            await ReloadAsync();
+            await ShowMessageAsync("未能保存排序", "排序没有完整保存，请检查当前顺序后重试。", exception);
+        }
+        finally { _providerSortSaving = false; }
+    }
+
+    private void ProviderSort_PointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (_providerSort?.Pointer.PointerId == e.Pointer.PointerId) CancelProviderReorder();
+    }
+    private void ProviderSort_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_providerReleasingCapture && _providerSort?.Pointer.PointerId == e.Pointer.PointerId) CancelProviderReorder();
+    }
+    private void ProviderSort_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape && _providerSort is not null) { TraceProviderSort("cancel-escape"); CancelProviderReorder(); e.Handled = true; }
+    }
+    private void CancelProviderReorder()
+    {
+        var session = _providerSort;
+        if (session is null) return;
+        _providerSort = null;
+        _providerSortScroll.Stop();
+        session.Preview.Restore();
+        session.Source.Opacity = session.SourceOpacity;
+        if (session.Popup is { } popup) popup.IsOpen = false;
+        _providerReleasingCapture = true;
+        ReleasePointerCapture(session.Pointer);
+        _providerReleasingCapture = false;
+    }
+}

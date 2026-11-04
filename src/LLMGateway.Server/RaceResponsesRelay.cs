@@ -24,7 +24,12 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
     private readonly RaceExecutionService _raceService = raceService ?? throw new ArgumentNullException(nameof(raceService));
     private readonly ResponsesReplayStores _replayStores = replayStores ?? new ResponsesReplayStores();
 
-    public async Task ForwardAsync(HttpContext context, ExposedModel pool, string rawResponsesJson, bool portableContextEnabled = false)
+    public async Task ForwardAsync(
+        HttpContext context,
+        ExposedModel pool,
+        string rawResponsesJson,
+        bool portableContextEnabled = false,
+        bool storeCompletedReplay = true)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(pool);
@@ -151,14 +156,14 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             if (downstreamStreaming && !compactionTurn)
             {
                 await ForwardStreamingAsync(context, pool, rawResponsesJson, chatJson, toolNames,
-                    requirements, routeKey, partition, replayStore, portableRequest).ConfigureAwait(false);
+                    requirements, routeKey, partition, replayStore, portableRequest, storeCompletedReplay).ConfigureAwait(false);
                 return;
             }
 
             await ForwardBufferedAsync(context, pool, rawResponsesJson,
                 portableRequest?.PortableRequestJson ?? preparedJson, chatJson, toolNames,
                 requirements, routeKey, partition, compactionTurn, downstreamStreaming,
-                replayStore, portableRequest).ConfigureAwait(false);
+                replayStore, portableRequest, storeCompletedReplay).ConfigureAwait(false);
         }
         catch (ProtocolAdapterException exception)
         {
@@ -334,7 +339,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         bool compactionTurn,
         bool downstreamStreaming,
         ResponsesConversationReplayStore replayStore,
-        PreparedResponsesContext? portableRequest)
+        PreparedResponsesContext? portableRequest,
+        bool storeCompletedReplay)
     {
         await using var body = new BoundedMemoryStream(MaxBodyBytes);
         var synthetic = CreateRaceContext(context, body);
@@ -405,8 +411,11 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(responseJson), context.RequestAborted).ConfigureAwait(false);
         }
 
-        StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, completedStreaming,
-            routeKey, partition, isSyntheticCheckpoint: compactionTurn);
+        if (storeCompletedReplay)
+        {
+            StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, completedStreaming,
+                routeKey, partition, isSyntheticCheckpoint: compactionTurn);
+        }
     }
 
     private async Task ForwardStreamingAsync(
@@ -419,7 +428,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         string routeKey,
         string partition,
         ResponsesConversationReplayStore replayStore,
-        PreparedResponsesContext? portableRequest)
+        PreparedResponsesContext? portableRequest,
+        bool storeCompletedReplay)
     {
         var synthetic = CreateRaceContext(context, Stream.Null);
         var stored = false;
@@ -427,8 +437,11 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         {
             if (stored) return;
             stored = true;
-            StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, streaming: true,
-                routeKey, partition, isSyntheticCheckpoint: false);
+            if (storeCompletedReplay)
+            {
+                StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, streaming: true,
+                    routeKey, partition, isSyntheticCheckpoint: false);
+            }
         }
         var bridge = new ChatToResponsesStream(
             context,

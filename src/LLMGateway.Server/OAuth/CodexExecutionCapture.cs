@@ -14,6 +14,7 @@ public sealed class CodexExecutionCapture
     public bool ProtocolFailed { get; internal set; }
     public UpstreamAttemptCollector Attempts { get; } = new();
     public string? FailureReason { get; internal set; }
+    public bool AllowThreadTitleQuotaFallback { get; internal set; }
 
     internal void UpdateTokens(UsageTokens latest)
     {

@@ -111,7 +111,7 @@ public sealed class ResponsesConversationReplayStore
                     if (allowNativeOnlyItems && index + 1 < inputItems.Length &&
                         ReadString(inputItems[index + 1], "type") != "agent_message" &&
                         ResponsesNativeItemPolicy.RequiresNativeReplay(inputItems[index + 1]))
-                        throw NativeToolContextUnavailable();
+                        throw NativeToolContextUnavailable("native_reasoning_unverified");
                     // Let the established tool-round recovery path validate tool reasoning.
                     if (index + 1 < inputItems.Length && IsToolCallType(ReadString(inputItems[index + 1], "type"))) return null;
                     filtered ??= JsonNode.Parse(rawJson)!.AsObject();
@@ -162,21 +162,25 @@ public sealed class ResponsesConversationReplayStore
         }
     }
 
-    private bool HasStoredOutputToolCallForRoute(
-        string callId,
-        string? routeKey,
-        string partitionKey)
+    private enum ToolCallSource { Unknown, SelectedRoute, ForeignRoute, Conflict }
+
+    private Dictionary<string, ToolCallSource> ReadToolCallSources(IEnumerable<string> callIds, string routeKey, string partitionKey)
     {
-        var partitionPrefix = partitionKey + ":";
+        var result = callIds.Distinct(StringComparer.Ordinal).ToDictionary(id => id, _ => ToolCallSource.Unknown, StringComparer.Ordinal);
         lock (_gate)
         {
             PruneExpired(UtcNow());
-            return _entries.Values.Any(entry =>
-                entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal) &&
-                entry.OutputToolCalls.Any(toolCall =>
-                    string.Equals(toolCall.CallId, callId, StringComparison.Ordinal) &&
-                    (routeKey is null || string.Equals(toolCall.RouteKey, routeKey, StringComparison.Ordinal))));
+            foreach (var call in _entries.Values.Where(entry => entry.CacheKey.StartsWith(partitionKey + ":", StringComparison.Ordinal))
+                         .SelectMany(entry => entry.OutputToolCalls))
+            {
+                if (!result.TryGetValue(call.CallId, out var prior)) continue;
+                var source = call.RouteKey == routeKey ? ToolCallSource.SelectedRoute : ToolCallSource.ForeignRoute;
+                result[call.CallId] = prior == ToolCallSource.Unknown || prior == source ? source : ToolCallSource.Conflict;
+            }
         }
+        if (result.Values.Contains(ToolCallSource.Conflict))
+            throw NativeToolContextUnavailable("tool_source_conflict", "Conflict");
+        return result;
     }
 
     /// <summary>
@@ -295,6 +299,12 @@ public sealed class ResponsesConversationReplayStore
         var history = previousId is { Length: > 0 }
             ? ReadHistory(previousId, partitionKey)
             : [];
+        var hasForeignInputCalls = false;
+        // Check output provenance before either native fast path can return.
+        if (includeNativeToolReasoning && rawRoot.TryGetProperty("input", out var sourceItems) && sourceItems.ValueKind == JsonValueKind.Array)
+            hasForeignInputCalls = ReadToolCallSources(sourceItems.EnumerateArray()
+                .Where(item => IsToolCallType(ReadString(item, "type")) || IsToolCallOutputType(ReadString(item, "type")))
+                .Select(item => ReadString(item, "call_id")).OfType<string>(), routeKey, partitionKey).Values.Contains(ToolCallSource.ForeignRoute);
         var nativeRouteEligible = preserveNativeIfSameRoute &&
             (history.Count == 0 || string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal));
         var blockers = allowNativeOnlyItems && nativeRouteEligible ? new List<ResponsesReplayBlocker>() : null;
@@ -352,7 +362,7 @@ public sealed class ResponsesConversationReplayStore
                 .Distinct().ToArray()
         };
 
-        if (preserveNativeIfSameRoute && history.Count > 0 && !history[^1].DisablesNativeContinuation &&
+        if (preserveNativeIfSameRoute && !hasForeignInputCalls && history.Count > 0 && !history[^1].DisablesNativeContinuation &&
             string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
         {
             var nativeUpstreamJson = ResponsesAgentMessagePortability.NormalizeRequest(
@@ -360,7 +370,7 @@ public sealed class ResponsesConversationReplayStore
                 preserveNativeAgentMessages: allowNativeOnlyItems);
             return NativeContext(nativeUpstreamJson);
         }
-        if (preserveNativeIfSameRoute && history.Count == 0 &&
+        if (preserveNativeIfSameRoute && !hasForeignInputCalls && history.Count == 0 &&
             PrepareNativeFullInput(rawJson, rawRoot, routeKey, partitionKey, allowNativeOnlyItems) is { } nativeFullInput)
             return NativeContext(nativeFullInput);
 
@@ -379,16 +389,47 @@ public sealed class ResponsesConversationReplayStore
         InsertNativeAgentMessages(upstreamInput, nativeAgentMessages,
             upstreamInput.Count - expandedInput.Count);
         var pendingToolCalls = ReadToolCallOutputIds(upstreamInput);
-        if (!includeNativeToolReasoning || pendingToolCalls.Count == 0)
+        if (!includeNativeToolReasoning)
         {
             return NativeContext(upstreamRequest.ToJsonString());
         }
 
         var rawReasoningAnchors = ReadReasoningAnchors(rawRoot);
+        // A completed tool round is portable even when its native reasoning is
+        // owned by another route. Apply this to both full and delta histories.
+        var portableForeignCalls = new HashSet<string>(StringComparer.Ordinal);
+        using var expandedDocument = JsonDocument.Parse(upstreamRequest.ToJsonString());
+        var expandedCallIds = upstreamInput.OfType<JsonObject>()
+            .Where(item => IsToolCallType(item["type"]?.GetValue<string>()))
+            .Select(item => item["call_id"]?.GetValue<string>()).OfType<string>();
+        var sources = ReadToolCallSources(pendingToolCalls.Concat(rawReasoningAnchors.Keys).Concat(expandedCallIds), routeKey, partitionKey);
+        foreach (var callId in sources.Keys)
+        {
+            if (sources[callId] != ToolCallSource.ForeignRoute) continue;
+            if (blockers?.Count > 0)
+                throw NativeToolContextUnavailable("foreign_round_native_barrier");
+            if (!HasSelfContainedToolRound(expandedDocument.RootElement, callId))
+                throw NativeToolContextUnavailable("foreign_round_incomplete", "ForeignRoute");
+            if (rawReasoningAnchors.TryGetValue(callId, out var groupReasoning))
+            {
+                foreach (var member in rawReasoningAnchors.Where(pair => ReferenceEquals(pair.Value, groupReasoning)))
+                {
+                    if (!HasSelfContainedToolRound(expandedDocument.RootElement, member.Key))
+                        throw NativeToolContextUnavailable("foreign_group_incomplete", "ForeignRoute");
+                    if (sources.GetValueOrDefault(member.Key) == ToolCallSource.SelectedRoute)
+                        throw NativeToolContextUnavailable("reasoning_group_source_conflict");
+                    portableForeignCalls.Add(member.Key);
+                }
+            }
+            portableForeignCalls.Add(callId);
+        }
+        if (portableForeignCalls.Count > 0)
+            Diagnostics.DiagnosticSession.Current?.Set("replay.portable_foreign_tool_count", portableForeignCalls.Count);
         var restoredAttachments = new HashSet<NativeReasoningAttachment>(ReferenceEqualityComparer.Instance);
         var restoredRawReasoning = new HashSet<JsonObject>(ReferenceEqualityComparer.Instance);
         foreach (var callId in pendingToolCalls)
         {
+            if (portableForeignCalls.Contains(callId)) continue;
             var attachment = FindNativeReasoning(callId, routeKey, partitionKey);
             if (attachment is null)
             {
@@ -402,11 +443,9 @@ public sealed class ResponsesConversationReplayStore
                 // provenance; after a process restart only an internally
                 // complete first-party tool round may stand in for it, and a
                 // different stored route still wins the conflict.
-                if (!HasStoredOutputToolCallForRoute(callId, routeKey, partitionKey) &&
-                    (!HasSelfContainedToolRound(rawRoot, callId) ||
-                     HasStoredOutputToolCallForRoute(callId, routeKey: null, partitionKey)))
+                if (sources[callId] != ToolCallSource.SelectedRoute && !HasSelfContainedToolRound(rawRoot, callId))
                 {
-                    throw NativeToolContextUnavailable();
+                    throw NativeToolContextUnavailable("native_reasoning_unverified");
                 }
 
                 if (!restoredRawReasoning.Add(rawReasoning))
@@ -417,7 +456,7 @@ public sealed class ResponsesConversationReplayStore
                 var rawCallIndex = FindToolCallIndex(upstreamInput, callId);
                 if (rawCallIndex < 0)
                 {
-                    throw NativeToolContextUnavailable();
+                    throw NativeToolContextUnavailable("tool_call_missing_from_replay");
                 }
 
                 upstreamInput.Insert(rawCallIndex, rawReasoning.DeepClone());
@@ -436,7 +475,7 @@ public sealed class ResponsesConversationReplayStore
                 .Min();
             if (callIndex < 0)
             {
-                throw NativeToolContextUnavailable();
+                throw NativeToolContextUnavailable("tool_call_missing_from_replay");
             }
 
             upstreamInput.Insert(callIndex, attachment.Item.DeepClone());
@@ -1131,6 +1170,7 @@ public sealed class ResponsesConversationReplayStore
         var functionOutputIndex = -1;
         var customCallIndex = -1;
         var customOutputIndex = -1;
+        var matchingItems = 0;
         var index = 0;
         foreach (var item in input.EnumerateArray())
         {
@@ -1146,11 +1186,12 @@ public sealed class ResponsesConversationReplayStore
             else if (string.Equals(type, "function_call_output", StringComparison.Ordinal)) functionOutputIndex = index;
             else if (string.Equals(type, "custom_tool_call", StringComparison.Ordinal)) customCallIndex = index;
             else if (string.Equals(type, "custom_tool_call_output", StringComparison.Ordinal)) customOutputIndex = index;
+            if (IsToolCallType(type) || IsToolCallOutputType(type)) matchingItems++;
             index++;
         }
 
-        return (functionCallIndex >= 0 && functionOutputIndex > functionCallIndex) ||
-               (customCallIndex >= 0 && customOutputIndex > customCallIndex);
+        return matchingItems == 2 && ((functionCallIndex >= 0 && functionOutputIndex > functionCallIndex) ||
+               (customCallIndex >= 0 && customOutputIndex > customCallIndex));
     }
 
     private static IReadOnlyList<NativeReasoningAttachment> ExtractNativeReasoningAttachments(JsonElement response, string routeKey)
@@ -1546,8 +1587,12 @@ public sealed class ResponsesConversationReplayStore
     private static ProtocolAdapterException PreviousResponseUnavailable()
         => new("previous_response_unavailable", "The previous Responses context is missing, expired, or exceeds replay limits. Start a new conversation or retry before its history is evicted.", "previous_response_id");
 
-    private static ProtocolAdapterException NativeToolContextUnavailable()
-        => new("native_tool_context_unavailable", "The original first-party reasoning state for this tool call is unavailable on the selected route. Retry from its source model or start a new conversation.", "input");
+    private static ProtocolAdapterException NativeToolContextUnavailable(string reason, string source = "Unknown")
+    {
+        Diagnostics.DiagnosticSession.Current?.Set("replay.reject.reason", reason);
+        Diagnostics.DiagnosticSession.Current?.Set("replay.reject.tool_source", source);
+        return new("native_tool_context_unavailable", "The original first-party reasoning state for this tool call is unavailable on the selected route. Retry from its source model or start a new conversation.", "input");
+    }
 
     private static ProtocolAdapterException UnsupportedInputItem(string? type, int index)
         => new("unsupported_conversation_replay",

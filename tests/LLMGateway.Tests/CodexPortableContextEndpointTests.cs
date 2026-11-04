@@ -17,6 +17,113 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexPortableContextEndpointTests
 {
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task Thread_title_uses_a_marked_local_fallback_only_for_quota_protection(bool streaming, bool supportedSchema)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-quota-fallback-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Title quota fallback tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            var body = streaming
+                ? """{"stream":true,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}"""
+                : """{"stream":false,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}""";
+
+            var requestNode = JsonNode.Parse(body)!.AsObject();
+            requestNode["text"] = JsonNode.Parse("""{"format":{"type":"json_schema","schema":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"}},"required":["title","description"],"additionalProperties":false}}}""");
+            if (!supportedSchema) requestNode["text"]!["format"]!["schema"]!["required"]!.AsArray().Add("unknown");
+            body = requestNode.ToJsonString();
+            var response = await SendAsync(body, modelId, services, runtime, catalog,
+                new InMemoryUsageLedger(), new QuotaBlockingCodexExecutor());
+
+            if (!supportedSchema)
+            {
+                Assert.Equal(409, response.StatusCode);
+                Assert.DoesNotContain("G:新会话", response.Body);
+                return;
+            }
+            Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
+            Assert.Contains("G:新会话", response.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("codex_quota_protection_blocked", response.Body, StringComparison.Ordinal);
+            Assert.Equal(streaming, response.ContentType?.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase) == true);
+            if (streaming)
+            {
+                Assert.Contains("response.completed", response.Body, StringComparison.Ordinal);
+                Assert.Contains("data: [DONE]", response.Body, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Equal("G:新会话", JsonNode.Parse(ReadAssistantText(response.Body))!["title"]!.GetValue<string>());
+                Assert.Equal("新建会话", JsonNode.Parse(ReadAssistantText(response.Body))!["description"]!.GetValue<string>());
+            }
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Thread_title_does_not_convert_an_unclassified_conflict_to_a_fallback()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-unknown-conflict-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Title conflict tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            const string request = """{"stream":false,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}""";
+            const string error = """{"error":{"code":"other_conflict","message":"keep this error"}}""";
+
+            var response = await SendAsync(request, modelId, services, runtime, catalog,
+                new InMemoryUsageLedger(), new FailingCodexExecutor(HttpStatusCode.Conflict, error));
+
+            Assert.Equal(StatusCodes.Status409Conflict, response.StatusCode);
+            Assert.Equal(error, response.Body);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
     [Fact]
     public async Task First_party_context_budget_is_not_rejected_when_the_codex_normalizer_removes_it()
     {
@@ -479,7 +586,90 @@ public sealed class CodexPortableContextEndpointTests
         }
     }
 
-    private static async Task<(int StatusCode, string Body)> SendAsync(
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Foreign_encrypted_tool_history_reaches_first_party_without_source_reasoning(bool streaming)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-summary-replay-endpoint-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Summary replay endpoint tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            var stores = services.GetRequiredService<ResponsesReplayStores>();
+
+            var history = JsonNode.Parse("""[{"type":"reasoning","id":"fixture-r","encrypted_content":"foreign-secret"},{"type":"function_call","call_id":"fixture-call","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"fixture-call","output":"done"}]""")!.AsArray();
+            const string promptCacheKey = "stable-summary-history-prefix";
+            var vendorRequest = new JsonObject
+            {
+                ["model"] = "vendor/flash",
+                ["prompt_cache_key"] = promptCacheKey,
+                ["input"] = history.DeepClone()
+            };
+            var preparedVendor = stores.Portable.PreparePortableRequest(
+                vendorRequest.ToJsonString(), "vendor/flash", "Bearer sk-portable-test", false);
+            Assert.True(stores.Portable.TryStorePortableCompleted(
+                preparedVendor, new JsonObject { ["object"] = "response", ["id"] = "resp-vendor-summary-history", ["status"] = "completed", ["output"] = new JsonArray(history[0]!.DeepClone(), history[1]!.DeepClone()) }.ToJsonString(), false, "vendor/flash", "Bearer sk-portable-test", true));
+
+            var request = new JsonObject
+            {
+                ["stream"] = streaming,
+                ["prompt_cache_key"] = promptCacheKey,
+                ["input"] = history.DeepClone()
+            };
+            var nativeResponse = streaming
+                ? "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-native-summary-history\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"native answer\"}]}]}}\n\n"
+                : """{"id":"resp-native-summary-history","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"native answer"}]}]}""";
+            var executor = new RecordingCodexExecutor(nativeResponse);
+            var response = await SendAsync(request.ToJsonString(), modelId, services, runtime, catalog,
+                new InMemoryUsageLedger(), executor);
+
+            Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
+            Assert.Single(executor.Requests);
+            Assert.Equal(streaming, executor.StreamingRequests[0]);
+            using var upstream = JsonDocument.Parse(executor.Requests[0]);
+            var upstreamRoot = upstream.RootElement;
+            Assert.Equal(promptCacheKey, upstreamRoot.GetProperty("prompt_cache_key").GetString());
+            var upstreamInput = upstreamRoot.GetProperty("input");
+            Assert.Equal(1, upstreamInput.EnumerateArray().Count(item => item.GetProperty("type").GetString() == "function_call"));
+            Assert.Equal(1, upstreamInput.EnumerateArray().Count(item => item.GetProperty("type").GetString() == "function_call_output"));
+            Assert.DoesNotContain("foreign-secret", upstreamInput.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain("vendor summary", upstreamInput.GetRawText(), StringComparison.Ordinal);
+
+            var portable = stores.Portable.PreparePortableRequest(
+                """{"model":"vendor/flash","previous_response_id":"resp-native-summary-history","input":"continue"}""",
+                "vendor/flash", "Bearer sk-portable-test", false);
+            Assert.DoesNotContain("foreign-secret", portable.UpstreamRequestJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("vendor summary", portable.UpstreamRequestJson, StringComparison.Ordinal);
+            using var portableDocument = JsonDocument.Parse(portable.UpstreamRequestJson);
+            Assert.Equal(1, portableDocument.RootElement.GetProperty("input")
+                .EnumerateArray().Count(item => item.GetProperty("type").GetString() == "function_call"));
+            Assert.Equal(1, portableDocument.RootElement.GetProperty("input")
+                .EnumerateArray().Count(item => item.GetProperty("type").GetString() == "function_call_output"));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    private static async Task<(int StatusCode, string Body, string? ContentType)> SendAsync(
         string requestBody,
         string modelId,
         IServiceProvider services,
@@ -523,7 +713,7 @@ public sealed class CodexPortableContextEndpointTests
             services.GetRequiredService<AntigravityResponsesAdapter>(),
             internalRouteResolver: internalRouteResolver);
 
-        return (context.Response.StatusCode, Encoding.UTF8.GetString(responseBody.ToArray()));
+        return (context.Response.StatusCode, Encoding.UTF8.GetString(responseBody.ToArray()), context.Response.ContentType);
     }
 
     private static string ReadAssistantText(string responseBody)
@@ -583,6 +773,27 @@ public sealed class CodexPortableContextEndpointTests
             {
                 Content = new StringContent(responseBody, Encoding.UTF8, "application/json")
             });
+    }
+
+    private sealed class QuotaBlockingCodexExecutor : ICodexResponsesExecutor
+    {
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("The quota test requires the execution capture.");
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
+            CancellationToken cancellationToken = default)
+        {
+            Assert.NotNull(executionCapture);
+            executionCapture!.FailureReason = "codex_quota_protection_blocked";
+            var error = """{"error":{"type":"quota_protection_error","code":"codex_quota_protection_blocked","message":"blocked by quota protection"}}""";
+            var response = new HttpResponseMessage(HttpStatusCode.Conflict)
+            {
+                Content = new StringContent(error, Encoding.UTF8, "application/json")
+            };
+            return Task.FromResult(new UpstreamResponse(response));
+        }
     }
     private sealed class FakeAccounts : IOAuthCredentialRepository
     {

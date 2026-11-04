@@ -63,6 +63,53 @@ public interface IStoredGatewayConfigurationRepository
 /// <summary>SQLite-backed configuration store. Provider credentials arrive already DPAPI-protected.</summary>
 public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigurationRepository
 {
+    public const string ProviderCardOrderSettingKey = "Provider.CardOrder";
+
+    public async Task ReorderProviderCardsAsync(IReadOnlyList<string> visibleIds, IReadOnlyList<string> persistedIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(visibleIds);
+        ArgumentNullException.ThrowIfNull(persistedIds);
+        if (visibleIds.Any(string.IsNullOrWhiteSpace) || visibleIds.Distinct(StringComparer.OrdinalIgnoreCase).Count() != visibleIds.Count)
+            throw new ArgumentException("Provider order must contain unique nonempty IDs.", nameof(visibleIds));
+        if (persistedIds.Any(string.IsNullOrWhiteSpace) || persistedIds.Distinct(StringComparer.OrdinalIgnoreCase).Count() != persistedIds.Count)
+            throw new ArgumentException("Persisted provider IDs must be unique and nonempty.", nameof(persistedIds));
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await db.Providers.ToListAsync(cancellationToken).ConfigureAwait(false);
+        var indexById = visibleIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index, StringComparer.OrdinalIgnoreCase);
+        var persisted = new HashSet<string>(persistedIds, StringComparer.OrdinalIgnoreCase);
+        var current = rows.Where(row => row.Id is not ("provider-builtin-sensenova" or "provider-builtin-sensenova-legacy"))
+            .Select(row => row.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!persisted.SetEquals(current) || persisted.Any(id => !indexById.ContainsKey(id)))
+            throw new InvalidOperationException("The provider list changed while sorting.");
+        // Retired providers may intentionally be hidden. Preserve their existing order.
+        foreach (var row in rows)
+            if (indexById.TryGetValue(row.Id, out var index)) row.SortOrder = checked(index * 10);
+        var setting = await db.AppSettings.FindAsync([ProviderCardOrderSettingKey], cancellationToken).ConfigureAwait(false)
+            ?? new AppSettingRow { Key = ProviderCardOrderSettingKey };
+        setting.Value = System.Text.Json.JsonSerializer.Serialize(visibleIds);
+        setting.UpdatedAtUtc = DateTime.UtcNow;
+        if (db.Entry(setting).State == EntityState.Detached) db.AppSettings.Add(setting);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task ReorderProviderModelsAsync(string providerId, IReadOnlyList<string> modelIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        ArgumentNullException.ThrowIfNull(modelIds);
+        if (modelIds.Any(string.IsNullOrWhiteSpace) || modelIds.Distinct(StringComparer.OrdinalIgnoreCase).Count() != modelIds.Count)
+            throw new ArgumentException("Model order must contain unique nonempty IDs.", nameof(modelIds));
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await db.ProviderModels.Where(row => row.ProviderId == providerId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var indexById = modelIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index, StringComparer.OrdinalIgnoreCase);
+        if (rows.Count != modelIds.Count || rows.Any(row => !indexById.ContainsKey(row.Id)))
+            throw new InvalidOperationException("The provider's model list changed while sorting.");
+        foreach (var row in rows) row.SortOrder = checked(indexById[row.Id] * 10);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
     private const string BuiltInAntigravityOAuthProviderId = "provider-builtin-antigravity-oauth";
     private const string LegacyAntigravityOAuthProviderName = "Antigravity OAuth";
     private const string GeminiOAuthProviderName = "Gemini OAuth";

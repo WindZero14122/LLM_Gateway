@@ -166,6 +166,7 @@ public MainPage()
         _oauthQuotaHistoryStore = new SqliteCodexOAuthQuotaHistoryStore(_dataDirectories);
         _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
+        InitializeProviderReordering();
         InitializeCodexConnectionControls();
         RacePoolViewControl.EditRequested += RacePoolView_EditRequested;
         RacePoolViewControl.AddMembersRequested += RacePoolView_AddMembersRequested;
@@ -344,6 +345,7 @@ public MainPage()
 
     private async void Page_Unloaded(object sender, RoutedEventArgs e)
     {
+        CancelProviderReorder();
         _homeRefreshTimer.Stop();
         _gatewayInfoBarHideTimer.Stop();
         _quotaRefreshTimer.Stop();
@@ -671,6 +673,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private NavigationViewItem? _navPressItem;
     private Windows.Foundation.Point _navPressPosition;
     private bool _navDragStarted;
+    private int? _navPreviewIndex;
+    private readonly ReorderPreviewAnimator _navPreview = new();
 
     // NavigationView 内部容器会吞掉 CanDrag 的拖拽手势（v0.8.9~0.8.11 实测拖不动），
     // 这里手动检测按下后的位移阈值，再通过 StartDragAsync 编程式启动 OLE 拖拽；
@@ -721,7 +725,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         finally
         {
+            ClearNavDragPreview();
+            _draggingNavItem = null;
             _navPressItem = null;
+            _navDragStarted = false;
         }
     }
 
@@ -737,34 +744,65 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private void NavItem_DragOver(object sender, DragEventArgs e)
     {
-        // 只有真正拖动其他项时才接受放置；点击导航不受影响。
-        if (_draggingNavItem is not null && !ReferenceEquals(sender, _draggingNavItem))
+        if (_draggingNavItem is not { } dragged)
+            return;
+        var items = RootNavView.MenuItems;
+        var from = items.IndexOf(dragged);
+        var point = e.GetPosition(RootNavView);
+        var insertion = 0;
+        var found = false;
+        for (var i = 0; i < items.Count; i++)
         {
-            e.AcceptedOperation = DataPackageOperation.Move;
+            if (items[i] is not NavigationViewItem item || item.ActualHeight <= 0) continue;
+            var origin = item.TransformToVisual(RootNavView).TransformPoint(new Windows.Foundation.Point(0, 0));
+            origin.Y -= _navPreview.CurrentOffset(item);
+            if (point.X < origin.X || point.X > origin.X + item.ActualWidth) continue;
+            if (point.Y >= origin.Y && point.Y <= origin.Y + item.ActualHeight) found = true;
+            if (point.Y >= origin.Y + item.ActualHeight / 2) insertion = i + 1;
         }
+        if (!found || from < 0)
+        {
+            ClearNavDragPreview();
+            return;
+        }
+        var to = Math.Clamp(insertion > from ? insertion - 1 : insertion, 0, items.Count - 1);
+        e.AcceptedOperation = DataPackageOperation.Move;
+        e.Handled = true;
+        _navPreviewIndex = to;
+        dragged.Opacity = 0;
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (items[i] is not NavigationViewItem item || ReferenceEquals(item, dragged))
+                continue;
+            var offset = RacePoolDragRules.PreviewOffset(from, to, i, dragged.ActualHeight);
+            _navPreview.SetOffset(item, offset);
+        }
+    }
+
+    private void ClearNavDragPreview()
+    {
+        _navPreview.Restore();
+        if (_draggingNavItem is { } dragged) dragged.Opacity = 1;
+        _navPreviewIndex = null;
     }
 
     private async void NavItem_Drop(object sender, DragEventArgs e)
     {
-        if (_draggingNavItem is not { } dragged ||
-            sender is not NavigationViewItem target ||
-            ReferenceEquals(dragged, target))
-        {
+        if (_draggingNavItem is not { } dragged || _navPreviewIndex is not { } toIndex)
             return;
-        }
-
         var items = RootNavView.MenuItems;
         var fromIndex = items.IndexOf(dragged);
-        var toIndex = items.IndexOf(target);
-        if (fromIndex < 0 || toIndex < 0)
-        {
+        if (fromIndex < 0 || toIndex < 0 || toIndex >= items.Count)
             return;
-        }
-
+        e.Handled = true;
+        ClearNavDragPreview();
+        _draggingNavItem = null;
+        if (fromIndex == toIndex)
+            return;
+        var selected = RootNavView.SelectedItem;
         items.RemoveAt(fromIndex);
         items.Insert(toIndex, dragged);
-        _draggingNavItem = null;
-
+        if (selected is not null && items.Contains(selected)) RootNavView.SelectedItem = selected;
         try
         {
             await SaveNavOrderAsync();
@@ -863,6 +901,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     Providers.Add(new ProviderCard(provider, isPersisted: false, hasConfiguredApiKey: false));
                 }
             }
+
+            ApplyProviderCardOrder(await _repository.GetAppSettingAsync(SqliteGatewayConfigurationRepository.ProviderCardOrderSettingKey));
 
             // 若当前停留在供应商详情页，同步刷新编辑表单与模型列表。
             if (_currentProvider is not null)
@@ -5495,23 +5535,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private async void ProviderList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
-    {
-        try
-        {
-            foreach (var (card, index) in Providers.Select(static (card, index) => (card, index)))
-            {
-                await _repository.UpsertProviderAsync(card.Source with { SortOrder = index * 10 });
-            }
-
-            await AfterSaveAsync();
-        }
-        catch (Exception exception)
-        {
-            await ShowMessageAsync("未能保存排序", "供应商排序没有保存，请重试。", exception);
-        }
-    }
-
     // ---------- 供应商测试 ----------
 
     private async void ProviderTest_Click(object sender, RoutedEventArgs e)
@@ -6791,37 +6814,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
         };
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
-    }
-
-    private async void ProviderModelList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
-    {
-        try
-        {
-            if (_snapshot is null)
-            {
-                return;
-            }
-
-            // 详情页内模型列表只属于当前供应商，直接重写其排序。
-            var providerId = _currentProviderId.Length > 0 ? _currentProviderId : ProviderModels.FirstOrDefault()?.Source.ProviderId;
-            if (providerId is null)
-            {
-                return;
-            }
-
-            var index = 0;
-            foreach (var card in ProviderModels.Where(card => card.Source.ProviderId == providerId))
-            {
-                await _repository.UpsertProviderModelAsync(card.Source with { SortOrder = index * 10 });
-                index++;
-            }
-
-            await AfterSaveAsync();
-        }
-        catch (Exception exception)
-        {
-            await ShowMessageAsync("未能保存排序", "模型排序没有保存，请重试。", exception);
-        }
     }
 
     // ---------- 映射模型（Direct / Auto Fast） ----------
@@ -9245,6 +9237,8 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
+    internal void ApplySortOrder(int sortOrder) => _source = _source with { SortOrder = sortOrder };
+
     /// <summary>开关切换后更新状态并通知视觉绑定（卡片变红/恢复），不重建集合。</summary>
     public void ApplyEnabled(bool enabled)
     {
@@ -9302,6 +9296,8 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     }
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    internal void ApplySortOrder(int sortOrder) => _source = _source with { SortOrder = sortOrder };
 
     /// <summary>开关切换后更新状态并通知视觉绑定（卡片变红/恢复），不重建集合。</summary>
     public void ApplyEnabled(bool enabled)

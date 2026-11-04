@@ -18,6 +18,10 @@ public sealed partial class RacePoolView : UserControl
     private readonly RacePoolDragSessionState _sessionState = new();
     private DragSession? _dragSession;
     private bool _releasingCapture;
+    private readonly DispatcherTimer _dragScrollTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private Windows.Foundation.Point _lastDragPoint;
+    private ScrollViewer? _dragScrollViewer;
+    private Windows.Foundation.Point _dragScrollPoint;
 
     private static readonly string? DiagnosticsPath = Environment.GetEnvironmentVariable("RACE_POOL_DRAG_DIAGNOSTICS");
 
@@ -41,6 +45,7 @@ public sealed partial class RacePoolView : UserControl
     public RacePoolView()
     {
         InitializeComponent();
+        _dragScrollTimer.Tick += DragScrollTimer_Tick;
         Unloaded += RacePoolView_Unloaded;
         KeyDown += RacePoolView_KeyDown;
         SizeChanged += RacePoolView_SizeChanged;
@@ -56,6 +61,7 @@ public sealed partial class RacePoolView : UserControl
     public void SetItems(IEnumerable<RacePoolCard> items)
     {
         ArgumentNullException.ThrowIfNull(items);
+        ClearDragState();
         Items.Clear();
         foreach (var item in items)
             Items.Add(item);
@@ -106,6 +112,7 @@ public sealed partial class RacePoolView : UserControl
 
     private void PoolList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
+        if (args.InRecycleQueue && args.ItemContainer is FrameworkElement recycled) _dragSession?.Preview.Release(recycled);
         if (args.InRecycleQueue || args.ItemContainer is null)
             return;
         ApplyContainerLayout(args.ItemContainer, ActualWidth);
@@ -125,6 +132,7 @@ public sealed partial class RacePoolView : UserControl
 
     private void MemberList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
+        if (args.InRecycleQueue && args.ItemContainer is FrameworkElement recycled) _dragSession?.Preview.Release(recycled);
         if (args.InRecycleQueue || args.ItemContainer is null)
             return;
         ApplyMemberLayout(args.ItemContainer, sender.ActualWidth);
@@ -159,9 +167,8 @@ public sealed partial class RacePoolView : UserControl
     {
         var grid = FindNamedGrid(root, "MemberRowGrid");
         var text = FindNamedStackPanel(root, "MemberTextPanel");
-        var handle = FindNamedButton(root, "MemberDragHandle");
         var remove = FindNamedButton(root, "MemberRemoveButton");
-        if (grid is null || text is null || handle is null || remove is null)
+        if (grid is null || text is null || remove is null)
             return;
 
         var narrow = width < 360;
@@ -171,15 +178,10 @@ public sealed partial class RacePoolView : UserControl
             Grid.SetRowSpan(text, 1);
             Grid.SetColumn(text, 0);
             Grid.SetColumnSpan(text, 3);
-            Grid.SetRow(handle, 1);
-            Grid.SetRowSpan(handle, 1);
-            Grid.SetColumn(handle, 1);
-            Grid.SetColumnSpan(handle, 1);
             Grid.SetRow(remove, 1);
             Grid.SetRowSpan(remove, 1);
             Grid.SetColumn(remove, 2);
             Grid.SetColumnSpan(remove, 1);
-            handle.HorizontalAlignment = HorizontalAlignment.Center;
             remove.HorizontalAlignment = HorizontalAlignment.Center;
         }
         else
@@ -188,15 +190,10 @@ public sealed partial class RacePoolView : UserControl
             Grid.SetRowSpan(text, 2);
             Grid.SetColumn(text, 0);
             Grid.SetColumnSpan(text, 1);
-            Grid.SetRow(handle, 0);
-            Grid.SetRowSpan(handle, 2);
-            Grid.SetColumn(handle, 1);
-            Grid.SetColumnSpan(handle, 1);
             Grid.SetRow(remove, 0);
             Grid.SetRowSpan(remove, 2);
             Grid.SetColumn(remove, 2);
             Grid.SetColumnSpan(remove, 1);
-            handle.HorizontalAlignment = HorizontalAlignment.Center;
             remove.HorizontalAlignment = HorizontalAlignment.Center;
         }
     }
@@ -270,6 +267,7 @@ public sealed partial class RacePoolView : UserControl
             return;
         }
 
+        if (!CardDragHitTest.CanStart(e.OriginalSource as DependencyObject, handle)) return;
         var point = e.GetCurrentPoint(handle);
         if (!point.Properties.IsLeftButtonPressed || handle is not FrameworkElement element)
         {
@@ -290,7 +288,7 @@ public sealed partial class RacePoolView : UserControl
             return;
         }
 
-        var sourceElement = FindCardElement(handle) ?? element;
+        var sourceElement = element;
         var anchor = e.GetCurrentPoint(sourceElement).Position;
         var pointerPosition = e.GetCurrentPoint(DragRoot).Position;
         var origin = sourceElement.TransformToVisual(DragRoot).TransformPoint(new Windows.Foundation.Point(0, 0));
@@ -298,22 +296,7 @@ public sealed partial class RacePoolView : UserControl
             pointerPosition, sourceElement, handle, e.Pointer, token, DragRoot.ActualWidth, DragRoot.ActualHeight);
         _dragSession = session;
 
-        _releasingCapture = true;
-        if (handle.PointerCaptures.Any(captured => captured.PointerId == e.Pointer.PointerId))
-        {
-            handle.ReleasePointerCapture(e.Pointer);
-        }
-        _releasingCapture = false;
-        if (!DragRoot.CapturePointer(e.Pointer))
-        {
-            WriteDiagnostic($"capture-failed kind={kind} pointer={e.Pointer.PointerId}");
-            ClearDragState(token);
-            e.Handled = true;
-            return;
-        }
-
-        WriteDiagnostic($"pressed kind={kind} pointer={e.Pointer.PointerId} anchor={anchor.X:0.##},{anchor.Y:0.##}");
-        e.Handled = true;
+        WriteDiagnostic($"pressed kind={kind} pointer={e.Pointer.PointerId}");
     }
 
     private void DragRoot_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -330,7 +313,8 @@ public sealed partial class RacePoolView : UserControl
         if (_sessionState.Phase == RacePoolDragSessionPhase.Pressed &&
             _sessionState.TryBeginDragging(session.Token, deltaX, deltaY, DragThreshold))
         {
-            session.SourceElement.Opacity = 0.38;
+            if (!DragRoot.CapturePointer(e.Pointer)) { ClearDragState(session.Token); return; }
+            session.SourceElement.Opacity = 0;
             DragPreviewTitle.Text = session.Item switch
             {
                 RacePoolCard pool => pool.PublicModelId,
@@ -344,10 +328,36 @@ public sealed partial class RacePoolView : UserControl
 
         if (_sessionState.Phase == RacePoolDragSessionPhase.Dragging)
         {
+            _lastDragPoint = current;
+            if (_dragScrollViewer is null)
+                for (DependencyObject? node = VisualTreeHelper.GetParent(this); node is not null; node = VisualTreeHelper.GetParent(node))
+                    if (node is ScrollViewer scroll && scroll.ScrollableHeight > 0) { _dragScrollViewer = scroll; break; }
+            if (_dragScrollViewer is { } viewer) _dragScrollPoint = e.GetCurrentPoint(viewer).Position;
+            if (!_dragScrollTimer.IsEnabled) _dragScrollTimer.Start();
             PositionPreview(session, current);
             UpdateTarget(session, current);
+            UpdateReorderPreview(session, current);
             e.Handled = true;
         }
+    }
+
+    private void DragScrollTimer_Tick(object? sender, object e)
+    {
+        if (_dragSession is not { } session || _sessionState.Phase != RacePoolDragSessionPhase.Dragging)
+        {
+            _dragScrollTimer.Stop();
+            return;
+        }
+        if (_dragScrollViewer is not { } viewer) return;
+        var point = _dragScrollPoint;
+        if (point.X < 0 || point.X > viewer.ActualWidth) return;
+        _lastDragPoint = viewer.TransformToVisual(DragRoot).TransformPoint(point);
+        PositionPreview(session, _lastDragPoint);
+        UpdateTarget(session, _lastDragPoint);
+        UpdateReorderPreview(session, _lastDragPoint);
+        var delta = point.Y < 48 && point.Y >= 0 ? -16 : point.Y > viewer.ActualHeight - 48 && point.Y <= viewer.ActualHeight ? 16 : 0;
+        if (delta == 0) return;
+        viewer.ChangeView(null, Math.Clamp(viewer.VerticalOffset + delta, 0, viewer.ScrollableHeight), null, true);
     }
 
     private void DragRoot_PointerReleased(object sender, PointerRoutedEventArgs e)
@@ -358,7 +368,8 @@ public sealed partial class RacePoolView : UserControl
         }
 
         var point = e.GetCurrentPoint(DragRoot).Position;
-        if (_sessionState.Phase == RacePoolDragSessionPhase.Dragging && _sessionState.TryBeginSaving(session.Token))
+        var wasDragging = _sessionState.Phase == RacePoolDragSessionPhase.Dragging;
+        if (wasDragging && _sessionState.TryBeginSaving(session.Token))
         {
             ReleaseRootCapture(session);
             _ = SaveDropAsync(session, point);
@@ -367,7 +378,7 @@ public sealed partial class RacePoolView : UserControl
         {
             ClearDragState(session.Token);
         }
-        e.Handled = true;
+        if (wasDragging) e.Handled = true;
     }
 
     private void DragRoot_PointerCanceled(object sender, PointerRoutedEventArgs e)
@@ -445,6 +456,35 @@ public sealed partial class RacePoolView : UserControl
         {
             session.TargetIndex = AdjustInsertionIndex(memberSourceIndex, InsertionIndex(targetList, memberPoint));
         }
+    }
+
+    private void UpdateReorderPreview(DragSession session, Windows.Foundation.Point rootPoint)
+    {
+        ListView? list = session.Kind == DragItemKind.Pool
+            ? PoolList
+            : session.SourceGroup is { } group ? FindMemberListAt(rootPoint, session.SourcePoolId, group) : null;
+        var sourceIndex = list?.Items.IndexOf(session.Item) ?? -1;
+        var targetIndex = session.TargetIndex;
+        var source = sourceIndex >= 0 ? list!.ContainerFromIndex(sourceIndex) as FrameworkElement : null;
+        var height = source?.ActualHeight ?? 0;
+        var active = new HashSet<FrameworkElement>();
+        if (list is not null && sourceIndex >= 0 && targetIndex is { } target && height > 0)
+        {
+            for (var index = 0; index < list.Items.Count; index++)
+            {
+                if (list.ContainerFromIndex(index) is not FrameworkElement container || index == sourceIndex)
+                    continue;
+                var offset = RacePoolDragRules.PreviewOffset(sourceIndex, target, index, height);
+                if (offset == 0)
+                    continue;
+                active.Add(container);
+                session.Preview.SetOffset(container, offset);
+            }
+        }
+        for (var index = 0; list is not null && index < list.Items.Count; index++)
+            if (list.ContainerFromIndex(index) is FrameworkElement element && !active.Contains(element))
+                session.Preview.SetOffset(element, 0);
+        if (list is null) session.Preview.Restore();
     }
 
     private async Task SaveDropAsync(DragSession session, Windows.Foundation.Point rootPoint)
@@ -599,27 +639,20 @@ public sealed partial class RacePoolView : UserControl
         }
     }
 
-    private static int InsertionIndex(ListView list, Windows.Foundation.Point point)
+    private int InsertionIndex(ListView list, Windows.Foundation.Point point)
     {
-        var bounds = new List<RacePoolItemBounds>(list.Items.Count);
+        var lastVisibleIndex = -1;
         for (var index = 0; index < list.Items.Count; index++)
         {
             if (list.ContainerFromIndex(index) is not FrameworkElement container)
-            {
                 continue;
-            }
-
             var origin = container.TransformToVisual(list).TransformPoint(new Windows.Foundation.Point(0, 0));
-            var id = list.Items[index] switch
-            {
-                RacePoolCard pool => pool.Pool.Id,
-                RaceMemberCard member => member.Source.Id,
-                _ => index.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            };
-            bounds.Add(new RacePoolItemBounds(id, origin.Y, origin.Y + container.ActualHeight));
+            origin.Y -= _dragSession?.Preview.CurrentOffset(container) ?? 0;
+            if (point.Y < origin.Y + container.ActualHeight / 2)
+                return index;
+            lastVisibleIndex = index;
         }
-
-        return RacePoolDragRules.GetInsertionIndex(point.Y, bounds);
+        return lastVisibleIndex < 0 ? 0 : lastVisibleIndex + 1;
     }
 
     private static int AdjustInsertionIndex(int sourceIndex, int insertionIndex)
@@ -737,6 +770,9 @@ public sealed partial class RacePoolView : UserControl
 
     private void ResetDragVisual(DragSession session)
     {
+        session.Preview.Restore();
+        _dragScrollTimer.Stop();
+        _dragScrollViewer = null;
         session.SourceElement.Opacity = session.SourceOpacity;
         DragPreviewLayer.Visibility = Visibility.Collapsed;
         session.TargetIndex = null;
@@ -790,6 +826,7 @@ public sealed partial class RacePoolView : UserControl
         public double RootHeight { get; } = rootHeight;
         public double SourceOpacity { get; } = sourceElement.Opacity;
         public int? TargetIndex { get; set; }
+        public ReorderPreviewAnimator Preview { get; } = new();
 
         public static DragSession From(object item, DragItemKind kind, Windows.Foundation.Point anchor,
             Windows.Foundation.Point anchorInRoot, Windows.Foundation.Point pressPosition, FrameworkElement sourceElement, UIElement handle,

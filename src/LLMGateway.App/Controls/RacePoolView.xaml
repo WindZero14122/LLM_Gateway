@@ -32,25 +32,13 @@
                             Background="{x:Bind CardBackground, Mode=OneWay}"
                             HorizontalAlignment="Stretch"
                             Tag="{x:Bind}"
-                            Tapped="PoolCard_Tapped">
+                            Tapped="PoolCard_Tapped" Loaded="DragHandle_Loaded" Unloaded="DragHandle_Unloaded">
                         <StackPanel Spacing="10">
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <Button x:Name="PoolDragHandle"
-                                        Grid.Column="0"
-                                        Content="&#xE76F;"
-                                        FontFamily="Segoe MDL2 Assets"
-                                        Padding="8"
-                                        VerticalAlignment="Center"
-                                        AutomationProperties.Name="拖动排序"
-                                        ToolTipService.ToolTip="拖动排序"
-                                        Loaded="DragHandle_Loaded"
-                                        Unloaded="DragHandle_Unloaded"
-                                        Visibility="Visible" />
-                                <TextBlock Grid.Column="1" Text="{x:Bind PublicModelId}"
+                                <TextBlock Text="{x:Bind PublicModelId}"
                                            Style="{ThemeResource BodyStrongTextBlockStyle}"
                                            TextWrapping="Wrap"
                                            VerticalAlignment="Center" />
@@ -82,7 +70,7 @@
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="local:RaceMemberCard">
                                             <Border x:Name="MemberCardBorder" Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
-                                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="DragHandle_Loaded" Unloaded="DragHandle_Unloaded">
                                                 <Grid x:Name="MemberRowGrid" ColumnSpacing="6" RowSpacing="4">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*" />
@@ -93,13 +81,6 @@
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
-                                                    <Button x:Name="MemberDragHandle" Grid.RowSpan="2" Grid.Column="1" Content="&#xE76F;"
-                                                            FontFamily="Segoe MDL2 Assets" Padding="6"
-                                                            VerticalAlignment="Center" AutomationProperties.Name="拖动排序"
-                                                            ToolTipService.ToolTip="拖动排序"
-                                                            Loaded="DragHandle_Loaded"
-                                                            Unloaded="DragHandle_Unloaded"
-                                                            />
                                                     <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="0" Spacing="2" VerticalAlignment="Center" MinWidth="0">
                                                         <TextBlock Text="{x:Bind Label}" Style="{ThemeResource BodyTextBlockStyle}"
                                                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
@@ -145,7 +126,7 @@
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="local:RaceMemberCard">
                                             <Border x:Name="MemberCardBorder" Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
-                                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="DragHandle_Loaded" Unloaded="DragHandle_Unloaded">
                                                 <Grid x:Name="MemberRowGrid" ColumnSpacing="6" RowSpacing="4">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*" />
@@ -156,13 +137,6 @@
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
-                                                    <Button x:Name="MemberDragHandle" Grid.RowSpan="2" Grid.Column="1" Content="&#xE76F;"
-                                                            FontFamily="Segoe MDL2 Assets" Padding="6"
-                                                            VerticalAlignment="Center" AutomationProperties.Name="拖动排序"
-                                                            ToolTipService.ToolTip="拖动排序"
-                                                            Loaded="DragHandle_Loaded"
-                                                            Unloaded="DragHandle_Unloaded"
-                                                            />
                                                     <StackPanel x:Name="MemberTextPanel" Grid.RowSpan="2" Grid.Column="0" Spacing="2" VerticalAlignment="Center" MinWidth="0">
                                                         <TextBlock Text="{x:Bind Label}" Style="{ThemeResource BodyTextBlockStyle}"
                                                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />

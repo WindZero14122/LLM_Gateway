@@ -31,8 +31,20 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
         GatewayCatalog catalog,
         CodexClientToken? clientToken,
         CancellationToken cancellationToken = default)
+        => await ResolveThreadTitleAsync(catalog, CodexInternalModels.ThreadTitle, clientToken, cancellationToken).ConfigureAwait(false);
+
+    public async Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveThreadTitleAsync(
+        GatewayCatalog catalog,
+        string modelId,
+        CodexClientToken? clientToken,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(catalog);
+        if (!CodexInternalModels.IsThreadTitleModel(modelId))
+        {
+            return (CodexInternalRouteStatus.NotAvailable, null);
+        }
+
         var providers = catalog.GetEnabledModels()
             .Where(static exposed => exposed.DirectMapping is { IsEnabled: true } && exposed.IsEnabled)
             .Select(exposed => catalog.FindById(exposed.DirectMapping!.ProviderModelId))
@@ -100,7 +112,6 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
             return (CodexInternalRouteStatus.AccountUnavailable, null);
         }
 
-        const string modelId = CodexInternalModels.ThreadTitle;
         var routeModelId = $"codex-internal:thread-title:{selectedProvider.Id}";
         var syntheticModel = new ProviderModel(
             routeModelId,

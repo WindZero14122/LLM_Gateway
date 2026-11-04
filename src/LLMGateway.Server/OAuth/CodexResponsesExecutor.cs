@@ -160,7 +160,14 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                 diagnostic?.Set("quota_protection.window", windowName);
                 diagnostic?.Set("quota_protection.remaining_percent", decision.RemainingPercent);
                 diagnostic?.Set("quota_protection.threshold_percent", decision.ThresholdPercent);
-                diagnostic?.Fail((int)HttpStatusCode.Conflict, errorCode, "quota_protection");
+                if (executionCapture?.AllowThreadTitleQuotaFallback == true)
+                {
+                    diagnostic?.Set("gateway.session_title_quota_fallback", "eligible");
+                }
+                else
+                {
+                    diagnostic?.Fail((int)HttpStatusCode.Conflict, errorCode, "quota_protection");
+                }
                 var message = new HttpResponseMessage(HttpStatusCode.Conflict)
                 {
                     Content = new StringContent(JsonSerializer.Serialize(new
