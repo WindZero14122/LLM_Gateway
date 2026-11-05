@@ -521,10 +521,6 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         {
             ShowStatus(error, InfoBarSeverity.Warning);
         }
-        else
-        {
-            ShowStatus($"已启动程序：{entry.Name}", InfoBarSeverity.Success);
-        }
     }
 
     private TreeViewNode CreateTreeNode(ProjectFileEntry entry)

@@ -5,6 +5,17 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.67.28 侧边栏文件页运行 exe 彻底移除成功提示条（2026-11-05）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.28-x64.exe`：66,725,876 字节，SHA-256 `214C6F24FA2C5D3413094E95CA96289C661D20FFF09D58EC73CA3D832045190E`；ARM64 `artifacts/LLMGateway-Setup-0.67.28-arm64.exe`：61,910,672 字节，SHA-256 `6A97AFC055DF16ABCC02D806459A04405FECC675F001997722A7DF71B6497836`。两份 FileVersion 均为 0.67.28.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.28-SHA256SUMS.txt`。
+
+- 侧边栏文件页静默运行优化：
+  - 移除 `SidebarFilesPage.xaml.cs` 的 `RunExecutableEntryAsync` 中成功启动程序时弹出的 `已启动程序：{entry.Name}` 绿色状态条；
+  - 整体运行交互与 Windows 原生资源管理器保持完全一致的静默无干扰体验，正常启动外部应用不展示任何多余提示条，仅在发生异常或无法启动时报告错误。
+- 自动化测试与质量门禁：
+  - 全量 LLMGateway.Tests 2352/2352 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.28 / 0.67.28.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+
 ## 0.67.27 侧边栏文件页单击 exe 消除顶部状态栏气泡提示（2026-11-05）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.27-x64.exe`：66,733,796 字节，SHA-256 `FF66041B6EABBE2D6C8E2FC8F88C611FA3C994E739E7B2AE4CB1985A3F7E994B`；ARM64 `artifacts/LLMGateway-Setup-0.67.27-arm64.exe`：61,900,379 字节，SHA-256 `CB55B6B669B497A846410F1ED3B07064BDAED10AABF483BF79F028374124CC21`。两份 FileVersion 均为 0.67.27.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.27-SHA256SUMS.txt`。
