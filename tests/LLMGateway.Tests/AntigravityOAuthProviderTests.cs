@@ -117,6 +117,16 @@ public sealed class AntigravityOAuthProviderTests
             {
                 Assert.Equal("gemini-2.5-pro", model.UpstreamModelId);
                 Assert.Equal("Gemini 2.5 Pro", model.DisplayName);
+            },
+            model =>
+            {
+                Assert.Equal("gemini-4-flash", model.UpstreamModelId);
+                Assert.Equal("Gemini 4 Flash", model.DisplayName);
+            },
+            model =>
+            {
+                Assert.Equal("gemini-4-pro", model.UpstreamModelId);
+                Assert.Equal("Gemini 4 Pro", model.DisplayName);
             });
         Assert.Contains("old-refresh", calls[0].Body);
         Assert.Contains("scope-test", calls[0].Body);
@@ -155,6 +165,33 @@ public sealed class AntigravityOAuthProviderTests
         using var onboard = JsonDocument.Parse(calls[1].Body);
         Assert.Equal("free-tier", onboard.RootElement.GetProperty("tier_id").GetString());
         Assert.Equal("ANTIGRAVITY", onboard.RootElement.GetProperty("metadata").GetProperty("ide_type").GetString());
+    }
+
+
+    [Fact]
+    public async Task Model_discovery_includes_gemini_4_presets_and_preserves_custom_upstream_metadata()
+    {
+        var handler = new StubHandler(_ => Task.FromResult(Json("""
+            {
+              "models": {
+                "gemini-4-pro": { "displayName": "Custom Gemini 4 Pro From Upstream" }
+              }
+            }
+            """)));
+        var client = new AntigravityOAuthClient(new HttpClient(handler), TestOptions());
+
+        var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
+            "account-1", null, "access-token", new Dictionary<string, string> { ["projectId"] = "project-1" }));
+
+        var byId = models.ToDictionary(model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase);
+        Assert.True(byId.ContainsKey("gemini-4-pro"));
+        Assert.Equal("Custom Gemini 4 Pro From Upstream", byId["gemini-4-pro"].DisplayName);
+
+        Assert.True(byId.ContainsKey("gemini-4-flash"));
+        Assert.Equal("Gemini 4 Flash", byId["gemini-4-flash"].DisplayName);
+
+        Assert.True(byId.ContainsKey("gemini-2.5-pro"));
+        Assert.True(byId.ContainsKey("gemini-2.5-flash"));
     }
 
     private static AntigravityOAuthProvider CreateProvider(HttpMessageHandler handler, IOAuthLoginTransactionStore store)

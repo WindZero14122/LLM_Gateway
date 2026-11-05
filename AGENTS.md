@@ -5,6 +5,18 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.31-x64.exe`：66,717,016 字节，SHA-256 `90C004786A2DFE36DFB20F2939D8D98D617B624AC20BC023361B16CAC689F90D`；ARM64 `artifacts/LLMGateway-Setup-0.67.31-arm64.exe`：61,928,829 字节，SHA-256 `A83A601E02191F5CCB52A83CFF6D32DEC85B0D0FB0453EDF0C09C4D83BAC509D`。两份 FileVersion 均为 0.67.31.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.31-SHA256SUMS.txt`。
+
+- 解决 Antigravity（Gemini OAuth）上游未下发 Gemini 4 导致目录缺失模型的问题：
+  - 在 `AntigravityOAuthClient` 中预置官方验证的已知模型集合 `DefaultKnownModels`（包含 `gemini-4-pro`、`gemini-4-flash`、`gemini-2.5-pro` 与 `gemini-2.5-flash`）；
+  - 在 `ParseModels` 动态目录解析后执行不区分大小写的去重合并：当 Google Cloud Code Assist 上游服务端未主动列出新一代模型时自动补全兜底，上游下发时优先保留上游官方最新元数据；
+  - 在 `ModelCatalogPresets` 中完善 `gemini-4-pro` 与 `gemini-4-flash` 的架构元数据与参数信息预置。
+- 自动化测试与质量门禁：
+  - 新增定向单元测试覆盖 Gemini 4 预置补全及上游自定义元数据优先策略，全量 LLMGateway.Tests 2361/2361 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.31 / 0.67.31.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+
 ## 0.67.30 灵感附图双击复制手势修复与卡片详情点击解耦（2026-11-05）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.30-x64.exe`：66,718,178 字节，SHA-256 `A0F466086696D66D033236CD0D49F1B095DE7731F1B53540EEE79FE26AD53477`；ARM64 `artifacts/LLMGateway-Setup-0.67.30-arm64.exe`：61,930,036 字节，SHA-256 `97433E39CB1E4D6E879F0E1ABF46B4E8F686E34560D66D852E0944ABA843EB5C`。两份 FileVersion 均为 0.67.30.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.30-SHA256SUMS.txt`。

@@ -246,7 +246,20 @@ public sealed class AntigravityOAuthClient
         }
     }
 
-    private static IReadOnlyList<DiscoveredOAuthModel> ParseModels(string body)
+    /// <summary>
+    /// Well-known core models available via Google Cloud Code Assist / Antigravity OAuth.
+    /// When upstream model discovery returns an empty list or omits newly released model IDs
+    /// such as Gemini 4, these presets ensure that the client can discover and select them.
+    /// </summary>
+    public static readonly IReadOnlyList<DiscoveredOAuthModel> DefaultKnownModels = new DiscoveredOAuthModel[]
+    {
+        new("gemini-4-pro", "Gemini 4 Pro", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
+        new("gemini-4-flash", "Gemini 4 Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
+        new("gemini-2.5-pro", "Gemini 2.5 Pro", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
+        new("gemini-2.5-flash", "Gemini 2.5 Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}")
+    };
+
+    private static IReadOnlyList<DiscoveredOAuthModel> ParseModels(string body, bool includeKnownDefaults = true)
     {
         using var document = ParseJson(body, "antigravity_models_invalid", "Antigravity returned an invalid model catalog.");
         var root = document.RootElement;
@@ -281,6 +294,16 @@ public sealed class AntigravityOAuthClient
             foreach (var item in models.EnumerateArray())
             {
                 AddModel(discovered, null, item);
+            }
+        }
+        if (includeKnownDefaults)
+        {
+            foreach (var defaultModel in DefaultKnownModels)
+            {
+                if (!discovered.ContainsKey(defaultModel.UpstreamModelId))
+                {
+                    discovered[defaultModel.UpstreamModelId] = defaultModel;
+                }
             }
         }
         return discovered.Values.OrderBy(static model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase).ToArray();
