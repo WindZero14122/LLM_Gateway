@@ -462,7 +462,6 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             {
                 FileTree.SelectedNode = invokedTreeNode;
             }
-            ShowStatus($"可执行程序：{node.Entry.Name}（双击直接运行）", InfoBarSeverity.Informational);
             return;
         }
         await ShowPreviewAsync(node.Entry);
