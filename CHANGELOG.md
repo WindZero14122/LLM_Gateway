@@ -1,5 +1,16 @@
 ﻿# Changelog
 
+## 0.67.30（灵感附图双击复制手势修复与卡片详情点击解耦）
+
+- 彻底解耦灵感卡片点击与附图手势交互边界：
+  - 在 `InspirationPage.xaml.cs` 的 `InspirationCard_Tapped` 中增加 `IsInsideAttachmentPreview` 防御拦截，当点击源位于附图预览区域或附图控制器作用树内时立即退出，彻底杜绝点击图片误触发卡片单击进入灵感详情（`BeginEditAsync`）；
+  - 在 `InspirationCardPresentation` 中新增 `IsAttachmentPreviewTarget` 统一判定策略，集中收敛附图容器元素名、Tag 与控制器关联规则；
+  - 在 `InspirationPage.xaml` 中为附图缩略图容器 `AttachmentPreviewGrid` 补充显式 `Background="Transparent"` 与 `IsDoubleTapEnabled="True"`，消除 Hit Testing 穿透与圆角区域漏击风险；
+- 修复附图手势控制器生命周期与持久可用性：
+  - 在 `AttachmentImageInteraction.cs` 的 `AttachmentGestureController` 中解耦 `OnUnloaded` 与 `Dispose`：父容器 Visibility 折叠隐藏或列表滚动离屏时仅执行 `ClearPending()` 取消悬挂定时器与未完成点击，不再解绑事件或置位销毁，使卡片切回前台后手势持续就绪；
+  - 引入 `ConditionalWeakTable` 弱引用映射集中管理元素控制器绑定，提供 `IsAttached` 识别并安全处理复用替换；
+  - 优化 `AttachmentPreview_Loaded` 绑定时序，移除对 `Attachments` 数据即时就绪的脆弱门禁，确保视觉元素挂载时始终初始化手势控制器，并在手势发生时动态解析实时附件目标。
+
 ## 0.67.29（网关连接后子代理模型保存与回退修复）
 
 - 网关子代理模型保存与离线配置彻底解耦：

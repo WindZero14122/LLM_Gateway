@@ -47,6 +47,8 @@ internal sealed class AttachmentGestureController : IDisposable
         _element.Unloaded += OnUnloaded;
     }
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, AttachmentGestureController> _attachedMap = new();
+
     public static AttachmentGestureController Attach(
         FrameworkElement element,
         DispatcherQueue dispatcherQueue,
@@ -59,8 +61,20 @@ internal sealed class AttachmentGestureController : IDisposable
         ArgumentNullException.ThrowIfNull(previewAsync);
         ArgumentNullException.ThrowIfNull(copyAsync);
         ArgumentNullException.ThrowIfNull(onError);
-        return new AttachmentGestureController(element, dispatcherQueue, previewAsync, copyAsync, onError);
+
+        if (_attachedMap.TryGetValue(element, out var existing))
+        {
+            existing.Dispose();
+            _attachedMap.Remove(element);
+        }
+
+        var controller = new AttachmentGestureController(element, dispatcherQueue, previewAsync, copyAsync, onError);
+        _attachedMap.Add(element, controller);
+        return controller;
     }
+
+    public static bool IsAttached(FrameworkElement element)
+        => _attachedMap.TryGetValue(element, out _);
 
     private void OnTapped(object sender, TappedRoutedEventArgs e)
     {
@@ -145,7 +159,16 @@ internal sealed class AttachmentGestureController : IDisposable
         }
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e) => Dispose();
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        // When a parent container (such as MainView) is temporarily collapsed,
+        // or an item is recycled in a virtualized ListView, Unloaded can fire.
+        // We must stop any in-flight preview timer and clear pending tap state,
+        // but DO NOT unsubscribe gesture handlers or mark as disposed so gestures
+        // remain active when the element becomes visible again without relying
+        // on a re-fired Loaded event.
+        ClearPending();
+    }
 
     public static void CancelPendingForPage() => _pendingController?.ClearPending();
 
@@ -178,6 +201,7 @@ internal sealed class AttachmentGestureController : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _attachedMap.Remove(_element);
         ClearPending();
         _timer.Tick -= OnTimerTick;
         _element.Tapped -= OnTapped;

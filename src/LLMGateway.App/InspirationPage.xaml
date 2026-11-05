@@ -35,9 +35,10 @@
                         <TextBlock Text="{x:Bind Item.DisplayTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold"
                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2" />
                     </StackPanel>
-                    <Grid Grid.Row="0" Grid.Column="1" Width="64" Height="64" VerticalAlignment="Top"
+                    <Grid x:Name="AttachmentPreviewGrid" Grid.Row="0" Grid.Column="1" Width="64" Height="64" VerticalAlignment="Top"
+                          Background="Transparent"
                           Visibility="{x:Bind AttachmentPreviewVisibility, Mode=OneWay}"
-                          Tag="{x:Bind Item, Mode=OneWay}" IsTapEnabled="True"
+                          Tag="{x:Bind Item, Mode=OneWay}" IsTapEnabled="True" IsDoubleTapEnabled="True"
                           Loaded="AttachmentPreview_Loaded">
                         <Border CornerRadius="7" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">

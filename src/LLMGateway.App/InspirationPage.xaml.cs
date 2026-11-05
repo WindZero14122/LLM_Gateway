@@ -949,6 +949,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         if (sender is not Border card || card.Tag is not InspirationItem item || item.ArchivedAtUtc is not null)
             return;
         if (IsInsideButton(e.OriginalSource as DependencyObject, card)) return;
+        if (IsInsideAttachmentPreview(e.OriginalSource as DependencyObject, card)) return;
         await BeginEditAsync(item);
     }
 
@@ -1231,14 +1232,16 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     private void AttachmentPreview_Loaded(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement element || element.Tag is not InspirationItem item || _directories is null)
+        if (sender is not FrameworkElement element)
             return;
-        var attachment = item.Attachments.FirstOrDefault();
-        if (attachment is null) return;
 
         AttachImageGesture(element, () =>
         {
-            var currentAttachment = (element.Tag as InspirationItem)?.Attachments.FirstOrDefault()
+            if (_directories is null)
+                throw new InvalidOperationException("灵感目录未就绪。");
+            var item = element.Tag as InspirationItem
+                ?? throw new InvalidOperationException("当前灵感数据未就绪。");
+            var currentAttachment = item.Attachments.FirstOrDefault()
                 ?? throw new InvalidOperationException("当前灵感没有可查看的附图。");
             return CreateGestureTarget(currentAttachment);
         });
@@ -1349,6 +1352,22 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     {
         for (var current = source; current is not null && !ReferenceEquals(current, root); current = VisualTreeHelper.GetParent(current))
             if (current is ButtonBase) return true;
+        return false;
+    }
+
+    private static bool IsInsideAttachmentPreview(DependencyObject? source, DependencyObject root)
+    {
+        for (var current = source; current is not null && !ReferenceEquals(current, root); current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is FrameworkElement fe &&
+                InspirationCardPresentation.IsAttachmentPreviewTarget(
+                    fe.Name,
+                    fe.Tag,
+                    AttachmentGestureController.IsAttached(fe)))
+            {
+                return true;
+            }
+        }
         return false;
     }
 

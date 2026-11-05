@@ -5,6 +5,24 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.67.30 灵感附图双击复制手势修复与卡片详情点击解耦（2026-11-05）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.30-x64.exe`：66,718,178 字节，SHA-256 `A0F466086696D66D033236CD0D49F1B095DE7731F1B53540EEE79FE26AD53477`；ARM64 `artifacts/LLMGateway-Setup-0.67.30-arm64.exe`：61,930,036 字节，SHA-256 `97433E39CB1E4D6E879F0E1ABF46B4E8F686E34560D66D852E0944ABA843EB5C`。两份 FileVersion 均为 0.67.30.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.30-SHA256SUMS.txt`。
+
+- 彻底解耦灵感卡片点击与附图手势交互边界：
+  - 在 `InspirationPage.xaml.cs` 的 `InspirationCard_Tapped` 中增加 `IsInsideAttachmentPreview` 防御拦截，当点击源位于附图预览区域或附图控制器作用树内时立即退出，彻底杜绝点击图片误触发卡片单击进入灵感详情（`BeginEditAsync`）；
+  - 在 `InspirationCardPresentation` 中新增 `IsAttachmentPreviewTarget` 统一判定策略，集中收敛附图容器元素名、Tag 与控制器关联规则；
+  - 在 `InspirationPage.xaml` 中为附图缩略图容器 `AttachmentPreviewGrid` 补充显式 `Background="Transparent"` 与 `IsDoubleTapEnabled="True"`，消除 Hit Testing 穿透与圆角区域漏击风险；
+- 修复附图手势控制器生命周期与持久可用性：
+  - 在 `AttachmentImageInteraction.cs` 的 `AttachmentGestureController` 中解耦 `OnUnloaded` 与 `Dispose`：父容器 Visibility 折叠隐藏或列表滚动离屏时仅执行 `ClearPending()` 取消悬挂定时器与未完成点击，不再解绑事件或置位销毁，使卡片切回前台后手势持续就绪；
+  - 引入 `ConditionalWeakTable` 弱引用映射集中管理元素控制器绑定，提供 `IsAttached` 识别并安全处理复用替换；
+  - 优化 `AttachmentPreview_Loaded` 绑定时序，移除对 `Attachments` 数据即时就绪的脆弱门禁，确保视觉元素挂载时始终初始化手势控制器，并在手势发生时动态解析实时附件目标。
+
+- 自动化测试与质量门禁：
+  - 新增 7 项定向单元测试，全量 LLMGateway.Tests 2360/2360 测试全部通过；
+  - CodexSubagentSmoke 42/42、CodexConnectionSmoke 61/61 自动化 UI 烟雾测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.30 / 0.67.30.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+
 ## 0.67.29 网关连接后子代理模型指定保存与回退修复（2026-11-05）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.29-x64.exe`：66,716,914 字节，SHA-256 `7895FC22EF444AF5B6FF5C83E9C2C74CA66EA460ADD2F49B08020A0413F6464F`；ARM64 `artifacts/LLMGateway-Setup-0.67.29-arm64.exe`：61,931,613 字节，SHA-256 `92D0CA21692B96C658F6046BF9C5843FB5660237DB28B634AC18B848A3D16275`。两份 FileVersion 均为 0.67.29.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.29-SHA256SUMS.txt`。
@@ -71,7 +89,7 @@ eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown �
   - 鲁棒解析与附图降级防护：在 InspirationReviewAnswerParser 中实现 ParsePriorityLlm，自适应代码块剥离、标准 JSON 字段提取、混合文本内嵌 JSON 块匹配及文本兜底识别；在 InspirationPage.xaml.cs 中实现调度逻辑，并在选定的普通决策模型不支持视觉且遇 400 报错时自动进行纯文本降级重试。
 - 自动化测试与质量门禁：
   - 新增 11 项定向单元测试，全量 LLMGateway.Tests 2341/2341 测试全部通过；
-  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.67.25 / 0.67.25.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.25 / 0.67.25.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
 - x64 安装器 rtifacts/LLMGateway-Setup-0.67.25-x64.exe：66,726,766 字节，SHA-256 847A96AA8B7B2D138AFB02D18A7D0AD4969F9EE38CAC9C379CB0EA7310AFADE0；ARM64 rtifacts/LLMGateway-Setup-0.67.25-arm64.exe：61,929,617 字节，SHA-256 9228F16D76B74708994E0270E7AC231BD71A640FC84C14F40115AB0BC9C04731。两份 FileVersion 均为 0.67.25.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 rtifacts/LLMGateway-Setup-0.67.25-SHA256SUMS.txt。
 ## 0.67.24 侧边栏成本页卡片标题置于数值上方（2026-11-04）
 
@@ -99,7 +117,7 @@ eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown �
 - 自动化测试与质量门禁：
   - 新增 3 项定向单元测试，全量 LLMGateway.Tests 2329/2329 测试全部通过；
   - CodexSubagentSmoke 38/38、CodexConnectionSmoke 61/61 自动化 UI 烟雾测试全部通过；
-  - ng/Validate-Project.ps1 校验通过 0.67.23 / 0.67.23.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+  - `eng/Validate-Project.ps1` 校验通过 0.67.23 / 0.67.23.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.23-x64.exe`：66,694,506 字节，SHA-256 `8E59478D5FEDA0C51C51515B6F3B316CF2CA08AFF10092D65C296002262815A7`；ARM64 `artifacts/LLMGateway-Setup-0.67.23-arm64.exe`：61,902,742 字节，SHA-256 `9F5C7290BB20CD137CF46AC4DE16A58A404A76E6B3CB97EF02F03B8C49A1E402`。两份 FileVersion 均为 0.67.23.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.23-SHA256SUMS.txt`。
 # 0.67.21 Codex 标题处理修复
 
@@ -147,7 +165,7 @@ eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown �
   - 激活在审状态保留鲜明醒目的强调蓝背景（ReviewingBorder = Brush(58, 132, 255)）与纯白文字胶囊高亮，保持强辨识度；事件处理与数据持久化逻辑完全复用。
 - 自动化测试与质量门禁：
   - 新增 InspirationCardPresentationTests（2 项测试），全量 LLMGateway.Tests 2292/2292 测试全部通过；
-  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.67.17 / 0.67.17.0。测试使用模拟数据，未调用真实模型上游或修改用户真实数据库与配置。
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.17 / 0.67.17.0。测试使用模拟数据，未调用真实模型上游或修改用户真实数据库与配置。
 - x64 安装器 rtifacts/LLMGateway-Setup-0.67.17-x64.exe：66,659,477 字节，SHA-256 42D01390C8D4A82814D006A549B7BEF932C68AFF2DB42378EA1E054789801C5C；ARM64 rtifacts/LLMGateway-Setup-0.67.17-arm64.exe：61,885,930 字节，SHA-256 32ED43F5C719815DFB39103A63601CB88B2ADB717A999B1F0CCBDC2E81AFE6C4。两份 FileVersion 均为 0.67.17.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 rtifacts/LLMGateway-Setup-0.67.17-SHA256SUMS.txt。
 ## 0.67.16 侧边栏 Antigravity 供应商额度参考移除组内模型文字（2026-11-03）
 
@@ -226,7 +244,7 @@ eason（简要裁决理由）的标准 JSON 结构，并明确禁止 Markdown �
   - 在灵感新建保存（SaveCurrentAsync）、切换工作区（SwitchWorkspaceAsync）、从编辑器返回（ReturnFromEditorAsync）及从归档返回列表（NavigateToPrimaryPageAsync）等显式用户操作时，主动标记 _shouldScrollToTopAfterLoad，确保新增或切入的主视图顶端卡片始终完整展现在列表最顶部。
 - 自动化测试与质量门禁：
   - 定向单元测试与全量 LLMGateway.Tests 2260/2260 测试全部通过；
-  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.67.10 / 0.67.10.0。测试使用模拟数据，未调用真实模型上游或修改用户真实数据库与配置。
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.10 / 0.67.10.0。测试使用模拟数据，未调用真实模型上游或修改用户真实数据库与配置。
 - x64 安装器 rtifacts/LLMGateway-Setup-0.67.10-x64.exe：66,660,865 字节，SHA-256 3B4C51FC8FB642B01716B78E180506804FA384168081718B7EB0776954131135；ARM64 rtifacts/LLMGateway-Setup-0.67.10-arm64.exe：61,870,961 字节，SHA-256 E1AE0F97D2808EB655CBAEA7373276F9B3EC085CEF0151B795D632E7E87C3DF5。两份 FileVersion 均为 0.67.10.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 rtifacts/LLMGateway-Setup-0.67.10-SHA256SUMS.txt。
 
 ## 0.67.9（Codex连接子代理模型选择器与模型上下文分类分档优化）
