@@ -253,8 +253,8 @@ public sealed class AntigravityOAuthClient
     /// </summary>
     public static readonly IReadOnlyList<DiscoveredOAuthModel> DefaultKnownModels = new DiscoveredOAuthModel[]
     {
-        new("gemini-4-pro", "Gemini 4 Pro", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("gemini-4-flash", "Gemini 4 Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
+        new("gemini-4-argon", "Gemini 4 Argon", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
+        new("gemini-4-carbon", "Gemini 4 Carbon", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("gemini-2.5-pro", "Gemini 2.5 Pro", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("gemini-2.5-flash", "Gemini 2.5 Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}")
     };

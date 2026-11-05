@@ -120,13 +120,13 @@ public sealed class AntigravityOAuthProviderTests
             },
             model =>
             {
-                Assert.Equal("gemini-4-flash", model.UpstreamModelId);
-                Assert.Equal("Gemini 4 Flash", model.DisplayName);
+                Assert.Equal("gemini-4-argon", model.UpstreamModelId);
+                Assert.Equal("Gemini 4 Argon", model.DisplayName);
             },
             model =>
             {
-                Assert.Equal("gemini-4-pro", model.UpstreamModelId);
-                Assert.Equal("Gemini 4 Pro", model.DisplayName);
+                Assert.Equal("gemini-4-carbon", model.UpstreamModelId);
+                Assert.Equal("Gemini 4 Carbon", model.DisplayName);
             });
         Assert.Contains("old-refresh", calls[0].Body);
         Assert.Contains("scope-test", calls[0].Body);
@@ -174,7 +174,7 @@ public sealed class AntigravityOAuthProviderTests
         var handler = new StubHandler(_ => Task.FromResult(Json("""
             {
               "models": {
-                "gemini-4-pro": { "displayName": "Custom Gemini 4 Pro From Upstream" }
+                "gemini-4-carbon": { "displayName": "Custom Gemini 4 Carbon From Upstream" }
               }
             }
             """)));
@@ -184,11 +184,11 @@ public sealed class AntigravityOAuthProviderTests
             "account-1", null, "access-token", new Dictionary<string, string> { ["projectId"] = "project-1" }));
 
         var byId = models.ToDictionary(model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase);
-        Assert.True(byId.ContainsKey("gemini-4-pro"));
-        Assert.Equal("Custom Gemini 4 Pro From Upstream", byId["gemini-4-pro"].DisplayName);
+        Assert.True(byId.ContainsKey("gemini-4-carbon"));
+        Assert.Equal("Custom Gemini 4 Carbon From Upstream", byId["gemini-4-carbon"].DisplayName);
 
-        Assert.True(byId.ContainsKey("gemini-4-flash"));
-        Assert.Equal("Gemini 4 Flash", byId["gemini-4-flash"].DisplayName);
+        Assert.True(byId.ContainsKey("gemini-4-argon"));
+        Assert.Equal("Gemini 4 Argon", byId["gemini-4-argon"].DisplayName);
 
         Assert.True(byId.ContainsKey("gemini-2.5-pro"));
         Assert.True(byId.ContainsKey("gemini-2.5-flash"));
