@@ -179,6 +179,17 @@ public partial class App : Application
             await InvokeSaveAndWaitAsync(panel, host, repository);
             CheckManagedSelection(profile, PublicA, StableA, "high", "已连接保存网关Model A高思考并更新config与SQLite");
 
+            panel.CodexNativeSubagentModelComboBox.SelectedIndex = 0;
+            SelectModel(panel, "Model B");
+            SelectEffort(panel, "medium");
+            await InvokeSaveAndWaitAsync(panel, host, repository);
+            CheckManagedSelection(profile, PublicB, StableB, "medium", "原生下拉跟随主代理时自定义网关子代理正常保存不被覆盖");
+
+            SelectModel(panel, "Model A");
+            SelectEffort(panel, "high");
+            await InvokeSaveAndWaitAsync(panel, host, repository);
+            CheckManagedSelection(profile, PublicA, StableA, "high", "切回Model A以供后续Restore测试");
+
             await host.RestoreForTestAsync();
             Check(!host.IntegrationStatusForTest().IsApplied, "整体Restore还原Codex主配置");
             saved = await ReadOptionsAsync(repository);

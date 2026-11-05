@@ -265,13 +265,23 @@ public sealed partial class MainPage
         CodexSubagentModelCandidate candidate,
         CodexSubagentOptions preference)
     {
+        if (string.IsNullOrWhiteSpace(preference.TargetExposedModelId) && !string.IsNullOrWhiteSpace(preference.TargetProviderModelId))
+        {
+            return candidate.ExposedModelId is null &&
+                string.Equals(candidate.ProviderModelId, preference.TargetProviderModelId, StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrWhiteSpace(preference.TargetPublicModelId) ||
+                 string.Equals(candidate.PublicModelId, preference.TargetPublicModelId, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(candidate.CatalogSlug, preference.TargetPublicModelId, StringComparison.Ordinal));
+        }
+
         // An exposed row has a stable identity. Provider IDs are shared when
         // several public rows map to the same upstream model, so they must not
         // select a different row after the saved exposed row disappears.
         if (!string.IsNullOrWhiteSpace(preference.TargetExposedModelId))
             return string.Equals(candidate.ExposedModelId, preference.TargetExposedModelId, StringComparison.OrdinalIgnoreCase);
         if (!string.IsNullOrWhiteSpace(preference.TargetProviderModelId))
-            return string.Equals(candidate.ProviderModelId, preference.TargetProviderModelId, StringComparison.OrdinalIgnoreCase);
+            return candidate.ExposedModelId is null &&
+                string.Equals(candidate.ProviderModelId, preference.TargetProviderModelId, StringComparison.OrdinalIgnoreCase);
         return string.Equals(candidate.PublicModelId, preference.TargetPublicModelId, StringComparison.Ordinal);
     }
 
@@ -342,6 +352,7 @@ public sealed partial class MainPage
         var nativeEffortItem = CodexNativeSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem;
         var nativeEffortTag = nativeEffortItem?.Tag as string;
         var nativeEffort = nativeEffortTag is "follow-main" or "auto" or null ? null : nativeEffortTag;
+        var resolvedNativeEffort = nativeEffortTag ?? (nativeEffortTag == "follow-main" ? "follow-main" : "auto");
 
         var effort = CodexSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem;
         var selectedEffort = IsFollowReasoningMode || Equals(effort?.Tag, "auto") ? null : effort?.Tag as string;
@@ -349,46 +360,45 @@ public sealed partial class MainPage
         var connection = _codexIntegrationManager.GetStatus();
         var isConnectedOrConnecting = connection.IsApplied || forGatewayConnection;
 
-        var offlineEffort = nativeEffort ?? selectedEffort;
-        var followsModel = IsFollowModelMode || nativeItem?.FollowModel == true;
-        var followsReasoning = IsFollowReasoningMode || nativeEffortTag == "follow-main";
-        var resolvedNativeEffort = nativeEffortTag ?? (nativeEffortTag == "follow-main" ? "follow-main" : "auto");
-
         if (!isConnectedOrConnecting)
         {
+            var offlineFollowsModel = IsFollowModelMode || nativeItem?.FollowModel == true;
+            var offlineFollowsReasoning = IsFollowReasoningMode || nativeEffortTag == "follow-main";
+            var offlineEffort = nativeEffort ?? selectedEffort;
             return SubagentConfiguration.Options with
             {
-                FollowMainAgent = followsModel && followsReasoning,
-                ModelFollowsMain = followsModel,
-                ReasoningFollowsMain = followsReasoning,
+                FollowMainAgent = offlineFollowsModel && offlineFollowsReasoning,
+                ModelFollowsMain = offlineFollowsModel,
+                ReasoningFollowsMain = offlineFollowsReasoning,
                 TargetExposedModelId = null,
                 TargetProviderModelId = null,
-                TargetPublicModelId = followsModel ? null : nativeSlug,
-                ReasoningEffort = followsReasoning ? null : offlineEffort,
+                TargetPublicModelId = offlineFollowsModel ? null : nativeSlug,
+                ReasoningEffort = offlineFollowsReasoning ? null : offlineEffort,
                 ModelSource = CodexSubagentModelSource.Native,
                 NativeModelSlug = nativeSlug,
                 NativeReasoningEffort = resolvedNativeEffort
             };
         }
 
+        // When connected or connecting to Gateway:
         // Follow-main deliberately disables the effort control, including its items.
         if (!IsFollowReasoningMode && effort is not { IsEnabled: true })
             throw new InvalidOperationException("所选思考强度不可用，请重新选择。");
         if (IsFollowModelMode && !IsFollowReasoningMode && selectedEffort is null)
             throw new InvalidOperationException("自定义思考模式必须选择明确的思考强度。");
 
-        if (followsModel)
+        if (IsFollowModelMode)
         {
             return SubagentConfiguration.Options with
             {
-                FollowMainAgent = followsModel && followsReasoning,
-                ModelFollowsMain = followsModel,
-                ReasoningFollowsMain = followsReasoning,
+                FollowMainAgent = IsFollowModelMode && IsFollowReasoningMode,
+                ModelFollowsMain = true,
+                ReasoningFollowsMain = IsFollowReasoningMode,
                 TargetExposedModelId = null,
                 TargetProviderModelId = null,
                 TargetPublicModelId = null,
                 ReasoningEffort = selectedEffort,
-                ModelSource = CodexSubagentModelSource.Native,
+                ModelSource = CodexSubagentModelSource.Gateway,
                 NativeModelSlug = nativeSlug,
                 NativeReasoningEffort = resolvedNativeEffort
             };
@@ -440,6 +450,9 @@ public sealed partial class MainPage
         if (_loadingSubagentSettings || !SubagentConfiguration.IsLoaded) return;
         var nativeItem = (CodexNativeSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag as SubagentModelItem;
         var nativeSlug = nativeItem?.ModelId;
+        var nativeEffortItem = CodexNativeSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem;
+        var nativeEffortTag = nativeEffortItem?.Tag as string;
+        var resolvedNativeEffort = nativeEffortTag ?? (nativeEffortTag == "follow-main" ? "follow-main" : "auto");
         if (CodexSubagentModelComboBox.SelectedItem is ComboBoxItem { Tag: SubagentModelItem model })
         {
             var effort = (CodexSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
@@ -454,7 +467,8 @@ public sealed partial class MainPage
                 TargetPublicModelId = IsFollowModelMode ? null : model.ModelId,
                 ReasoningEffort = IsFollowReasoningMode || effort == "auto" ? null : effort,
                 ModelSource = connection.IsApplied ? CodexSubagentModelSource.Gateway : CodexSubagentModelSource.Native,
-                NativeModelSlug = nativeSlug
+                NativeModelSlug = nativeSlug,
+                NativeReasoningEffort = resolvedNativeEffort
             };
         }
         _loadingSubagentSettings = true;
@@ -534,6 +548,16 @@ public sealed partial class MainPage
     private void CodexSubagentModelComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loadingSubagentSettings) return;
+        var selectedItem = CodexSubagentModelComboBox.SelectedItem as ComboBoxItem;
+        if (selectedItem?.Tag is SubagentModelItem { IsAvailable: true })
+        {
+            var unavailableItem = CodexSubagentModelComboBox.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(item => item.Tag is SubagentModelItem { IsAvailable: false });
+            if (unavailableItem is not null)
+            {
+                CodexSubagentModelComboBox.Items.Remove(unavailableItem);
+            }
+        }
         _loadingSubagentSettings = true;
         try { UpdateSubagentReasoningEffortOptions(); }
         finally { _loadingSubagentSettings = false; }

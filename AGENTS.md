@@ -5,6 +5,22 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.67.29 网关连接后子代理模型指定保存与回退修复（2026-11-05）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.29-x64.exe`：66,716,914 字节，SHA-256 `7895FC22EF444AF5B6FF5C83E9C2C74CA66EA460ADD2F49B08020A0413F6464F`；ARM64 `artifacts/LLMGateway-Setup-0.67.29-arm64.exe`：61,931,613 字节，SHA-256 `92D0CA21692B96C658F6046BF9C5843FB5660237DB28B634AC18B848A3D16275`。两份 FileVersion 均为 0.67.29.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.29-SHA256SUMS.txt`。
+
+- 网关子代理模型保存与离线配置彻底解耦：
+  - 修复 `MainPage.CodexSubagents.cs` 中 `ReadCodexSubagentSelection` 在网关连接状态下因原生离线控件（`CodexNativeSubagentModelComboBox` 默认项“跟随主代理模型”）污染导致 `followsModel` 恒为 `true`、进而截断并清空所选网关子代理模型的严重缺陷；
+  - 明确连接态与离线态边界：离线态由原生控件推导；连接态完全由“子代理配置模式”（`IsFollowModelMode` / `IsFollowReasoningMode`）与“网关连接Codex后子代理”下拉选择决定，原生控件仅作为离线恢复锚点；
+  - 当在“网关连接Codex后子代理”下拉框选中有效模型时，自动清理旧的“不可用：xxx”条目，消除视觉噪音与误导。
+- 完整支持直连供应商模型担任子代理与重启恢复：
+  - 在 `CodexSubagentConfigurationCoordinator.cs` 的 `ReconcileManagedDiskState` 与 `SelectionMatchesManagedSlug` 中引入 `CodexSubagentModelCatalog.Build(snapshot)`，对齐由 `config.toml` 读取的 managedSlug 时覆盖 `snapshot.ExposedModels` 与直连 `ProviderModels`（如 Gemini 3.8 Flash 等直连模型），确保正确归属为 `Gateway` 来源并恢复元数据；
+  - 完善 `CandidateMatchesPreference` 与 `LoadAsync` 中的 `gatewayBacked` 判定，使直接供应商模型能被精确定位，消除重启后误退回 Native 并追加“不可用：gpt-6-luna”的死循环。
+- 自动化测试与质量门禁：
+  - 新增定向单元测试 `Connected_save_and_reconcile_direct_provider_model_preserves_gateway_source` 并强化 UI 烟雾测试（原生下拉跟随主代理时自定义网关子代理正常保存不被覆盖），全量 LLMGateway.Tests 2353/2353 测试全部通过；
+  - CodexSubagentSmoke 42/42、CodexConnectionSmoke 61/61 自动化 UI 烟雾测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.67.29 / 0.67.29.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+
 ## 0.67.28 侧边栏文件页运行 exe 彻底移除成功提示条（2026-11-05）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.28-x64.exe`：66,725,876 字节，SHA-256 `214C6F24FA2C5D3413094E95CA96289C661D20FFF09D58EC73CA3D832045190E`；ARM64 `artifacts/LLMGateway-Setup-0.67.28-arm64.exe`：61,910,672 字节，SHA-256 `6A97AFC055DF16ABCC02D806459A04405FECC675F001997722A7DF71B6497836`。两份 FileVersion 均为 0.67.28.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.28-SHA256SUMS.txt`。

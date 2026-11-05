@@ -40,6 +40,66 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task Connected_save_and_reconcile_direct_provider_model_preserves_gateway_source()
+    {
+        await InitializeAsync();
+        await _repository.UpsertProviderAsync(new StoredProvider(
+            "gemini-oauth", "Gemini OAuth", "https://example.test/v1", new WindowsDpapiSecretProtector().Protect("fixture-key"), true, 0));
+        await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "gemini-3.8-flash", "gemini-oauth", "gemini-3.8-flash", "Gemini 3.8 Flash (High)",
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+            true, 0,
+            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts([ReasoningEffort.High])));
+
+        var coordinator = await CreateCoordinatorAsync();
+        var directChoice = new CodexSubagentOptions(
+            Revision: 1,
+            Enabled: true,
+            FollowMainAgent: false,
+            TargetExposedModelId: null,
+            TargetProviderModelId: "gemini-3.8-flash",
+            TargetPublicModelId: "Gemini OAuth/Gemini 3.8 Flash (High)",
+            ReasoningEffort: "high",
+            LastAppliedAt: null,
+            LastVerifiedAt: null,
+            ModelFollowsMain: false,
+            ReasoningFollowsMain: false,
+            ModelSource: CodexSubagentModelSource.Gateway,
+            NativeModelSlug: "gpt-6-luna",
+            NativeReasoningEffort: "high");
+
+        var catalog = JsonSerializer.Serialize(new
+        {
+            models = new[]
+            {
+                new
+                {
+                    slug = CodexModelIdAlias.ToSlug("Gemini OAuth/Gemini 3.8 Flash (High)"),
+                    supported_reasoning_levels = new[] { new { effort = "high" } }
+                }
+            }
+        });
+
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, catalog, GatewayPort, connect: true, directChoice);
+
+        var status = _integration.GetSubagentStatus().Inspection;
+        Assert.Equal(CodexSubagentConfigStatus.Applied, status.Status);
+        Assert.Equal(CodexModelIdAlias.ToSlug("Gemini OAuth/Gemini 3.8 Flash (High)"), status.ManagedModelSlug);
+        Assert.Equal("high", status.ManagedReasoningEffort);
+        Assert.Equal(CodexSubagentModelSource.Gateway, coordinator.Options.ModelSource);
+        Assert.Equal("Gemini OAuth/Gemini 3.8 Flash (High)", coordinator.Options.TargetPublicModelId);
+        Assert.Equal("gemini-3.8-flash", coordinator.Options.TargetProviderModelId);
+
+        // Reload coordinator and verify that ReconcileManagedDiskState correctly resolves the direct provider candidate
+        var reloadedCoordinator = await CreateCoordinatorAsync();
+        Assert.Equal(CodexSubagentModelSource.Gateway, reloadedCoordinator.Options.ModelSource);
+        Assert.Equal("Gemini OAuth/Gemini 3.8 Flash (High)", reloadedCoordinator.Options.TargetPublicModelId);
+        Assert.Equal("gemini-3.8-flash", reloadedCoordinator.Options.TargetProviderModelId);
+        Assert.False(reloadedCoordinator.PreferenceSavePending);
+    }
+
+    [Fact]
     public void Resolve_preference_matches_implicit_direct_candidate_not_shared_exposed_row()
     {
         var snapshot = new StoredGatewaySnapshot(

@@ -113,7 +113,10 @@ public sealed class CodexSubagentConfigurationCoordinator(
                         var gatewayBacked = Options.ModelSource == CodexSubagentModelSource.Gateway ||
                             snapshot.ExposedModels.Any(model => legacy
                                 ? string.Equals(model.PublicModelId, Options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase)
-                                : string.Equals(model.Id, Options.TargetExposedModelId, StringComparison.OrdinalIgnoreCase));
+                                : string.Equals(model.Id, Options.TargetExposedModelId, StringComparison.OrdinalIgnoreCase)) ||
+                            snapshot.ProviderModels.Any(model =>
+                                string.Equals(model.Id, Options.TargetProviderModelId, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(model.DisplayName, Options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase));
                         normalized = gatewayBacked ? imported : Options;
                     }
                     var expected = ToSelection(normalized);
@@ -277,6 +280,15 @@ public sealed class CodexSubagentConfigurationCoordinator(
         CodexSubagentModelCandidate candidate,
         CodexSubagentOptions options)
     {
+        if (string.IsNullOrWhiteSpace(options.TargetExposedModelId) && !string.IsNullOrWhiteSpace(options.TargetProviderModelId))
+        {
+            return candidate.ExposedModelId is null &&
+                string.Equals(candidate.ProviderModelId, options.TargetProviderModelId, StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrWhiteSpace(options.TargetPublicModelId) ||
+                 string.Equals(candidate.PublicModelId, options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(candidate.CatalogSlug, options.TargetPublicModelId, StringComparison.Ordinal));
+        }
+
         // Older releases wrote the public ID into both fields. Only those records
         // may fall back to a public name; a deleted persistent ID must stay missing.
         var legacy = string.IsNullOrWhiteSpace(options.TargetExposedModelId) ||
@@ -416,24 +428,26 @@ public sealed class CodexSubagentConfigurationCoordinator(
         }
 
         var managedSlug = managed.ManagedModelSlug;
+        var candidates = CodexSubagentModelCatalog.Build(snapshot);
         var matches = string.IsNullOrWhiteSpace(managedSlug)
             ? []
-            : snapshot.ExposedModels.Where(model => model.Enabled && (
-                string.Equals(CodexModelIdAlias.ToCatalogSlug(model.PublicModelId, model.Id), managedSlug, StringComparison.Ordinal) ||
-                string.Equals(CodexModelIdAlias.ToStableSlug(model.Id), managedSlug, StringComparison.Ordinal) ||
-                string.Equals(CodexModelIdAlias.ToSlug(model.PublicModelId), managedSlug, StringComparison.Ordinal)))
+            : candidates.Where(c =>
+                string.Equals(c.CatalogSlug, managedSlug, StringComparison.Ordinal) ||
+                string.Equals(c.PublicModelId, managedSlug, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(c.ExposedModelId) && string.Equals(CodexModelIdAlias.ToStableSlug(c.ExposedModelId), managedSlug, StringComparison.Ordinal)) ||
+                string.Equals(CodexModelIdAlias.ToSlug(c.PublicModelId), managedSlug, StringComparison.Ordinal))
                 .Take(2).ToArray();
         if (matches.Length == 1)
         {
-            var model = matches[0];
+            var candidate = matches[0];
             return options with
             {
                 FollowMainAgent = false,
                 ModelFollowsMain = false,
                 ReasoningFollowsMain = managed.ReasoningFollowsMain,
-                TargetExposedModelId = model.Id,
-                TargetProviderModelId = null,
-                TargetPublicModelId = model.PublicModelId,
+                TargetExposedModelId = candidate.ExposedModelId,
+                TargetProviderModelId = candidate.ProviderModelId,
+                TargetPublicModelId = candidate.PublicModelId,
                 ReasoningEffort = managed.ManagedReasoningEffort,
                 ModelSource = CodexSubagentModelSource.Gateway,
             };
@@ -463,7 +477,13 @@ public sealed class CodexSubagentConfigurationCoordinator(
             return true;
         if (!CodexModelIdAlias.IsStableSlug(selectionSlug) ||
             !CodexModelIdAlias.TryExtractStableId(selectionSlug, out var stableId))
-            return false;
+        {
+            var candidates = CodexSubagentModelCatalog.Build(snapshot);
+            return candidates.Any(candidate =>
+                (string.Equals(candidate.CatalogSlug, selectionSlug, StringComparison.Ordinal) ||
+                 string.Equals(candidate.PublicModelId, selectionSlug, StringComparison.OrdinalIgnoreCase)) &&
+                string.Equals(candidate.CatalogSlug, managedSlug, StringComparison.Ordinal));
+        }
         return snapshot.ExposedModels.Any(model => model.Enabled &&
             string.Equals(model.Id, stableId, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(CodexModelIdAlias.ToCatalogSlug(model.PublicModelId, model.Id),

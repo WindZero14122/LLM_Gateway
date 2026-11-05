@@ -1,5 +1,15 @@
 ﻿# Changelog
 
+## 0.67.29（网关连接后子代理模型保存与回退修复）
+
+- 网关子代理模型保存与离线配置彻底解耦：
+  - 修复 `MainPage.CodexSubagents.cs` 中 `ReadCodexSubagentSelection` 在网关连接状态下错误读取原生离线控件 `CodexNativeSubagentModelComboBox` 的“跟随主代理模型”状态导致 `followsModel` 始终为 `true`、进而抹除用户所选网关模型并清空保存项的严重缺陷；
+  - 明确状态职责边界：仅在未连接网关时由原生控件推导离线子代理策略；网关已连接时严格依据“子代理配置模式”（`IsFollowModelMode` / `IsFollowReasoningMode`）与“网关连接Codex后子代理”下拉项读取，原生控件仅作为断开网关时的回退锚点；
+  - 优化模型变更交互：当用户在下拉菜单中重新选择可用网关模型时，自动从列表中剔除“不可用：xxx”瞬态条目，避免脏数据残留；
+- 完整支持直连供应商模型担任子代理与重启恢复：
+  - 在 `CodexSubagentConfigurationCoordinator.cs` 的 `ReconcileManagedDiskState` 与 `SelectionMatchesManagedSlug` 中使用全量候选目录 `CodexSubagentModelCatalog.Build(snapshot)` 取代仅检查 `snapshot.ExposedModels`，使直连供应商模型（如 Gemini OAuth 等 ProviderModels）在读取 `config.toml` 对齐时能正确被识别为 `Gateway` 来源并保留；
+  - 完善 `CandidateMatchesPreference`，在 `TargetExposedModelId` 为空但 `TargetProviderModelId` 明确时精准匹配直连供应商候选，消除重启或同步后被误判降级为 Native 并显示“不可用：gpt-6-luna”的死循环。
+
 ## 0.67.28（侧边栏文件页运行 exe 彻底移除成功提示条）
 
 - 侧边栏文件页静默运行体验优化：
