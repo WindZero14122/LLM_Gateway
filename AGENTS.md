@@ -10,6 +10,8 @@
 - 普通供应商、Codex OAuth 与 Antigravity OAuth 的批量及单模型测试详情新增可展开、可复制的原始请求 JSON 和上游返回文本。
 - 在实际上游传输边界采集正文；每段展示最多 8192 个字符，超长内容标记截断；原始正文仅保留在当前测试结果中，不写入 SQLite 测试记录。
 - 全量 LLMGateway.Tests 2362/2362 通过；完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；版本门禁通过 0.67.32 / 0.67.32.0。测试使用模拟上游，没有修改用户配置或数据库。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.32-x64.exe`：66,718,321 字节，SHA-256 `5C6326620E0C97A93694C7FAB808AC0C463BA07ABB00BA0DE4E36D93A69AE054`；ARM64 `artifacts/LLMGateway-Setup-0.67.32-arm64.exe`：61,934,990 字节，SHA-256 `453AFEB4CD5CDC946313267BE56FC13EDA7EF1D506DB7B286EE4678176C1A219`。两份 FileVersion 均为 0.67.32.0，通过安装包构建和资源/PE 架构门禁，仅构建，未安装或运行。
+- OpenList 上传因服务器不允许读取当前本地路径而失败（`OPENLIST_LOCAL_UPLOAD_ROOTS` 未包含本工作树）；两份安装器保留在本地产物目录，未上传校验清单。
 
 ## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06）
 
