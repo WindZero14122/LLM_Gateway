@@ -1,4 +1,4 @@
-using LLMGateway.Infrastructure.Persistence;
+﻿using LLMGateway.Infrastructure.Persistence;
 using System.Security.Cryptography;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
@@ -21,8 +21,6 @@ public sealed partial class MainPage
     private bool _codexIntegrationBusy;
     private bool _updatingCodexPortableContext;
     private bool _savingCodexPortableContext;
-    private bool _updatingCodexSessionTitlePrefix;
-    private bool _savingCodexSessionTitlePrefix;
     private bool _updatingCodexQuotaProtection;
     private bool _savingCodexQuotaProtection;
     private bool _codexQuotaProtectionSavePending;
@@ -35,7 +33,6 @@ public sealed partial class MainPage
         {
             var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey).ConfigureAwait(true);
             CodexPortableContextSwitch.IsOn = string.Equals(value, "true", StringComparison.Ordinal);
-            await LoadCodexSessionTitlePrefixSettingAsync().ConfigureAwait(true);
             await LoadCodexUnifiedContextSettingAsync().ConfigureAwait(true);
         }
         finally
@@ -60,7 +57,6 @@ public sealed partial class MainPage
             await _repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, requested ? "true" : "false")
                 .ConfigureAwait(true);
             await AfterSaveAsync();
-            RefreshCodexSessionTitlePrefixAvailability();
         }
         catch (Exception exception)
         {
@@ -80,86 +76,9 @@ public sealed partial class MainPage
         {
             _savingCodexPortableContext = false;
             toggle.IsEnabled = true;
-            RefreshCodexSessionTitlePrefixAvailability();
         }
     }
 
-    private async Task LoadCodexSessionTitlePrefixSettingAsync()
-    {
-        _updatingCodexSessionTitlePrefix = true;
-        try
-        {
-            var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey).ConfigureAwait(true);
-            CodexSessionTitlePrefixSwitch.IsOn = string.Equals(value, "true", StringComparison.Ordinal);
-            RefreshCodexSessionTitlePrefixAvailability();
-        }
-        finally
-        {
-            _updatingCodexSessionTitlePrefix = false;
-        }
-    }
-
-    private async void CodexSessionTitlePrefixSwitch_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_updatingCodexSessionTitlePrefix || _savingCodexSessionTitlePrefix || sender is not ToggleSwitch toggle)
-        {
-            return;
-        }
-
-        var requested = toggle.IsOn;
-        _savingCodexSessionTitlePrefix = true;
-        toggle.IsEnabled = false;
-        try
-        {
-            await _repository.SetAppSettingAsync(
-                GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey,
-                requested ? "true" : "false").ConfigureAwait(true);
-            await AfterSaveAsync();
-        }
-        catch (Exception exception)
-        {
-            _updatingCodexSessionTitlePrefix = true;
-            try
-            {
-                toggle.IsOn = !requested;
-            }
-            finally
-            {
-                _updatingCodexSessionTitlePrefix = false;
-            }
-
-            await ShowMessageAsync("未能保存设置", "会话标题标记设置未保存，请重试。", exception);
-        }
-        finally
-        {
-            _savingCodexSessionTitlePrefix = false;
-            RefreshCodexSessionTitlePrefixAvailability();
-        }
-    }
-
-    private void RefreshCodexSessionTitlePrefixAvailability()
-    {
-        if (CodexSessionTitlePrefixSwitch is null || CodexSessionTitlePrefixDescriptionText is null)
-        {
-            return;
-        }
-
-        var integration = _codexIntegrationManager.GetStatus();
-        var portableContextEnabled = CodexPortableContextSwitch.IsOn;
-        var canConfigure = integration.IsApplied && integration.SupportFilesPresent &&
-                           integration.ConfigStatus != CodexUserConfigStatus.Invalid &&
-                           portableContextEnabled && !_savingCodexSessionTitlePrefix;
-        CodexSessionTitlePrefixSwitch.IsEnabled = canConfigure;
-        CodexSessionTitlePrefixDescriptionText.Text = integration.ConfigStatus == CodexUserConfigStatus.Invalid
-            ? "Codex 配置存在冲突，修复配置后才能启用标题标记。"
-            : !integration.IsApplied
-                ? "连接 Codex 后可用；当前设置会保留。"
-                : !integration.SupportFilesPresent
-                    ? "Codex 集成文件不完整，重新同步模型目录后才能启用标题标记。"
-                    : portableContextEnabled
-                        ? "为之后自动生成的兼容会话标题添加 “G:” 前缀；手动重命名和已有会话不会追溯。"
-                        : "开启“跨模型上下文兼容”后可用；当前设置会保留。";
-    }
 
     private async Task LoadCodexQuotaProtectionSettingAsync()
     {
@@ -294,7 +213,6 @@ public sealed partial class MainPage
             CodexUserConfigStatus.Applied => "config.toml 中仍存在网关集成，但目录、脚本或加密密钥文件缺失/已改变。为避免覆盖人工修改，当前不会刷新配置。",
             _ => "尚未连接 Codex。连接会在 Codex 配置中新增受校验的管理区，并先备份原配置。"
         };
-        RefreshCodexSessionTitlePrefixAvailability();
         SetCodexIntegrationBusy(_codexIntegrationBusy);
     }
 

@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml.Controls;
+﻿using Microsoft.UI.Xaml.Controls;
 
 namespace LLMGateway.App;
 
@@ -21,7 +21,6 @@ public sealed partial class MainPage
         CodexIntegrationApplyButton.Click += CodexIntegrationApplyButton_Click;
         CodexIntegrationRestoreButton.Click += CodexIntegrationRestoreButton_Click;
         CodexPortableContextSwitch.Toggled += CodexPortableContextSwitch_Toggled;
-        CodexSessionTitlePrefixSwitch.Toggled += CodexSessionTitlePrefixSwitch_Toggled;
         CodexQuotaProtectionSwitch.Toggled += CodexQuotaProtectionSwitch_Toggled;
         CodexQuotaProtectionFiveHourThresholdBox.ValueChanged += CodexQuotaProtectionThreshold_ValueChanged;
         CodexQuotaProtectionWeeklyThresholdBox.ValueChanged += CodexQuotaProtectionThreshold_ValueChanged;
@@ -43,8 +42,6 @@ public sealed partial class MainPage
     private Button CodexIntegrationRestoreButton => CodexConnectionView.CodexIntegrationRestoreButton;
     private TextBlock CodexIntegrationStatusText => CodexConnectionView.CodexIntegrationStatusText;
     private ToggleSwitch CodexPortableContextSwitch => CodexConnectionView.CodexPortableContextSwitch;
-    private TextBlock CodexSessionTitlePrefixDescriptionText => CodexConnectionView.CodexSessionTitlePrefixDescriptionText;
-    private ToggleSwitch CodexSessionTitlePrefixSwitch => CodexConnectionView.CodexSessionTitlePrefixSwitch;
     private ToggleSwitch CodexUnifiedContextSwitch => CodexConnectionView.CodexUnifiedContextSwitch;
     private ComboBox CodexUnifiedContextComboBox => CodexConnectionView.CodexUnifiedContextComboBox;
     private TextBlock CodexUnifiedContextStatusText => CodexConnectionView.CodexUnifiedContextStatusText;

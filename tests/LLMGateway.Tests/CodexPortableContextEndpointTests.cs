@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -17,113 +17,6 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexPortableContextEndpointTests
 {
-    [Theory]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    public async Task Thread_title_uses_a_marked_local_fallback_only_for_quota_protection(bool streaming, bool supportedSchema)
-    {
-        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-quota-fallback-" + Guid.NewGuid().ToString("N"));
-        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
-        var repository = new SqliteGatewayConfigurationRepository(directories);
-        await repository.InitializeAsync();
-        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
-            "local", "Title quota fallback tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
-        await repository.UpsertProviderAsync(new StoredProvider(
-            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
-        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
-        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
-        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
-
-        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
-        try
-        {
-            var services = app.Services;
-            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
-            await runtime.ReloadAsync();
-            var catalog = services.GetRequiredService<GatewayCatalog>();
-            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
-            var body = streaming
-                ? """{"stream":true,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}"""
-                : """{"stream":false,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}""";
-
-            var requestNode = JsonNode.Parse(body)!.AsObject();
-            requestNode["text"] = JsonNode.Parse("""{"format":{"type":"json_schema","schema":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"}},"required":["title","description"],"additionalProperties":false}}}""");
-            if (!supportedSchema) requestNode["text"]!["format"]!["schema"]!["required"]!.AsArray().Add("unknown");
-            body = requestNode.ToJsonString();
-            var response = await SendAsync(body, modelId, services, runtime, catalog,
-                new InMemoryUsageLedger(), new QuotaBlockingCodexExecutor());
-
-            if (!supportedSchema)
-            {
-                Assert.Equal(409, response.StatusCode);
-                Assert.DoesNotContain("G:新会话", response.Body);
-                return;
-            }
-            Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
-            Assert.Contains("G:新会话", response.Body, StringComparison.Ordinal);
-            Assert.DoesNotContain("codex_quota_protection_blocked", response.Body, StringComparison.Ordinal);
-            Assert.Equal(streaming, response.ContentType?.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase) == true);
-            if (streaming)
-            {
-                Assert.Contains("response.completed", response.Body, StringComparison.Ordinal);
-                Assert.Contains("data: [DONE]", response.Body, StringComparison.Ordinal);
-            }
-            else
-            {
-                Assert.Equal("G:新会话", JsonNode.Parse(ReadAssistantText(response.Body))!["title"]!.GetValue<string>());
-                Assert.Equal("新建会话", JsonNode.Parse(ReadAssistantText(response.Body))!["description"]!.GetValue<string>());
-            }
-        }
-        finally
-        {
-            await app.DisposeAsync();
-            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
-            catch (IOException) { }
-        }
-    }
-
-    [Fact]
-    public async Task Thread_title_does_not_convert_an_unclassified_conflict_to_a_fallback()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-unknown-conflict-" + Guid.NewGuid().ToString("N"));
-        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
-        var repository = new SqliteGatewayConfigurationRepository(directories);
-        await repository.InitializeAsync();
-        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
-            "local", "Title conflict tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
-        await repository.UpsertProviderAsync(new StoredProvider(
-            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
-        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
-        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
-        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
-
-        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
-        try
-        {
-            var services = app.Services;
-            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
-            await runtime.ReloadAsync();
-            var catalog = services.GetRequiredService<GatewayCatalog>();
-            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
-            const string request = """{"stream":false,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}""";
-            const string error = """{"error":{"code":"other_conflict","message":"keep this error"}}""";
-
-            var response = await SendAsync(request, modelId, services, runtime, catalog,
-                new InMemoryUsageLedger(), new FailingCodexExecutor(HttpStatusCode.Conflict, error));
-
-            Assert.Equal(StatusCodes.Status409Conflict, response.StatusCode);
-            Assert.Equal(error, response.Body);
-        }
-        finally
-        {
-            await app.DisposeAsync();
-            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
-            catch (IOException) { }
-        }
-    }
-
     [Fact]
     public async Task First_party_context_budget_is_not_rejected_when_the_codex_normalizer_removes_it()
     {
@@ -165,9 +58,9 @@ public sealed class CodexPortableContextEndpointTests
     }
 
     [Fact]
-    public async Task Thread_title_marker_requires_both_compatible_context_and_the_title_prefix_setting()
+    public async Task Thread_title_request_passes_through_without_prefix_marker()
     {
-        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-prefix-endpoint-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-passthrough-endpoint-" + Guid.NewGuid().ToString("N"));
         var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
         var repository = new SqliteGatewayConfigurationRepository(directories);
         await repository.InitializeAsync();
@@ -187,7 +80,7 @@ public sealed class CodexPortableContextEndpointTests
             var catalog = services.GetRequiredService<GatewayCatalog>();
             var modelId = catalog.GetEnabledModels().Single().PublicModelId;
             var ledger = new InMemoryUsageLedger();
-            const string titleText = "{\"title\":\"修复登录超时\"}";
+            const string titleText = """{"title":"修复登录超时"}""";
             var titleResponse = $$"""
                 {"id":"resp-title","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":{{JsonSerializer.Serialize(titleText)}}}]}]}
                 """;
@@ -195,114 +88,11 @@ public sealed class CodexPortableContextEndpointTests
                 {"stream":false,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}
                 """;
 
-            var unmarked = await SendAsync(titleRequest, modelId, services, runtime, catalog, ledger,
+            var response = await SendAsync(titleRequest, modelId, services, runtime, catalog, ledger,
                 new RecordingCodexExecutor(titleResponse));
-            Assert.Equal(StatusCodes.Status200OK, unmarked.StatusCode);
-            Assert.Equal(titleText, ReadAssistantText(unmarked.Body));
-
-            await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
-            await runtime.ReloadAsync();
-            var marked = await SendAsync(titleRequest, modelId, services, runtime, catalog, ledger,
-                new RecordingCodexExecutor(titleResponse));
-            Assert.Equal(StatusCodes.Status200OK, marked.StatusCode);
-            Assert.Equal("{\"title\":\"G:修复登录超时\"}", ReadAssistantText(marked.Body));
-
-            const string ordinaryRequest = """
-                {"stream":false,"input":"ordinary","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"user\"}"}}
-                """;
-            var ordinary = await SendAsync(ordinaryRequest, modelId, services, runtime, catalog, ledger,
-                new RecordingCodexExecutor(titleResponse));
-            Assert.Equal(titleText, ReadAssistantText(ordinary.Body));
-        }
-        finally
-        {
-            await app.DisposeAsync();
-            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
-            catch (IOException) { }
-        }
-    }
-
-    [Fact]
-    public async Task Thread_title_marker_restores_the_client_response_stream_for_upstream_errors()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-error-endpoint-" + Guid.NewGuid().ToString("N"));
-        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
-        var repository = new SqliteGatewayConfigurationRepository(directories);
-        await repository.InitializeAsync();
-        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
-            "local", "Title error tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
-        await repository.UpsertProviderAsync(new StoredProvider(
-            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
-        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
-        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
-        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
-
-        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
-        try
-        {
-            var services = app.Services;
-            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
-            await runtime.ReloadAsync();
-            var catalog = services.GetRequiredService<GatewayCatalog>();
-            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
-            const string errorBody = """{"error":{"message":"title rejected","code":"bad_request"}}""";
-            const string titleRequest = """
-                {"stream":false,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}
-                """;
-
-            var response = await SendAsync(titleRequest, modelId, services, runtime, catalog, new InMemoryUsageLedger(),
-                new FailingCodexExecutor(HttpStatusCode.BadRequest, errorBody));
-
-            Assert.Equal(StatusCodes.Status400BadRequest, response.StatusCode);
-            Assert.Equal(errorBody, response.Body);
-        }
-        finally
-        {
-            await app.DisposeAsync();
-            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
-            catch (IOException) { }
-        }
-    }
-
-    [Fact]
-    public async Task Thread_title_marker_uses_completed_item_when_terminal_output_is_empty()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "llmgateway-title-stream-endpoint-" + Guid.NewGuid().ToString("N"));
-        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
-        var repository = new SqliteGatewayConfigurationRepository(directories);
-        await repository.InitializeAsync();
-        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
-            "local", "Title stream tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
-        await repository.UpsertProviderAsync(new StoredProvider(
-            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
-        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
-        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
-        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
-
-        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
-        try
-        {
-            var services = app.Services;
-            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
-            await runtime.ReloadAsync();
-            var catalog = services.GetRequiredService<GatewayCatalog>();
-            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
-            const string titleText = "{\"title\":\"fix stream\",\"description\":\"searchable\"}";
-            var stream = "event: response.output_text.delta\n" +
-                $"data: {{\"type\":\"response.output_text.delta\",\"item_id\":\"msg_title\",\"delta\":{JsonSerializer.Serialize(titleText)}}}\n\n" +
-                "event: response.output_item.done\n" +
-                $"data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"msg_title\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"output_text\",\"text\":{JsonSerializer.Serialize(titleText)}}}]}}}}\n\n" +
-                "event: response.completed\n" +
-                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp\",\"status\":\"completed\",\"output\":[]}}\n\n";
-            const string request = """{"stream":true,"input":"title prompt","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\",\"thread_source\":\"thread_title\"}"}}""";
-
-            var response = await SendAsync(request, modelId, services, runtime, catalog,
-                new InMemoryUsageLedger(), new RecordingCodexExecutor(stream));
-
             Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
-            Assert.Contains("G:fix stream", response.Body, StringComparison.Ordinal);
-            Assert.Contains("searchable", response.Body, StringComparison.Ordinal);
-            Assert.Contains("event: response.output_text.delta", response.Body, StringComparison.Ordinal);
+            Assert.Equal(titleText, ReadAssistantText(response.Body));
+            Assert.DoesNotContain("G:", ReadAssistantText(response.Body));
         }
         finally
         {
@@ -327,7 +117,6 @@ public sealed class CodexPortableContextEndpointTests
         await repository.UpsertProviderModelAsync(new StoredProviderModel(
             "codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
         await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
-        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.SessionTitlePrefixSettingKey, "true");
 
         var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
         try
@@ -349,7 +138,7 @@ public sealed class CodexPortableContextEndpointTests
                 new CodexInternalModelRouteResolver(new FakeAccounts()));
 
             Assert.Equal(StatusCodes.Status200OK, hidden.StatusCode);
-            Assert.Equal("{\"title\":\"G:native route\"}", ReadAssistantText(hidden.Body));
+            Assert.Equal("{\"title\":\"native route\"}", ReadAssistantText(hidden.Body));
             var hiddenRequest = Assert.Single(hiddenExecutor.Requests);
             Assert.Equal(CodexInternalModels.ThreadTitle,
                 JsonDocument.Parse(hiddenRequest).RootElement.GetProperty("model").GetString());
@@ -373,7 +162,7 @@ public sealed class CodexPortableContextEndpointTests
                 new CodexInternalModelRouteResolver(new MissingCredentialAccounts()));
 
             Assert.Equal(StatusCodes.Status200OK, explicitRoute.StatusCode);
-            Assert.Equal("{\"title\":\"G:native route\"}", ReadAssistantText(explicitRoute.Body));
+            Assert.Equal("{\"title\":\"native route\"}", ReadAssistantText(explicitRoute.Body));
             Assert.Equal("gpt-test",
                 JsonDocument.Parse(Assert.Single(explicitExecutor.Requests)).RootElement.GetProperty("model").GetString());
             Assert.Equal("codex-oauth", Assert.Single(explicitExecutor.Providers).Id);

@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using LLMGateway.Core.Diagnostics;
 using LLMGateway.Server.Diagnostics;
@@ -8,26 +8,6 @@ namespace LLMGateway.Tests;
 
 public sealed class DiagnosticResponseTests
 {
-    [Fact]
-    public async Task Successful_title_marker_outcome_is_saved_without_response_text()
-    {
-        var (context, store, session, _) = Fixture("/v1/responses", 200, "application/json");
-        session.RecordThreadTitle("body_and_header", "enabled", "pending");
-        session.SetThreadTitleResult("marked");
-        session.Set("gateway.session_title_response_path", "upstream");
-        session.Set("private.body", "PRIVATE_TITLE");
-
-        Assert.False(session.Failed);
-        Assert.True(session.ShouldPersist);
-        Assert.False(await session.SaveAsync());
-        Assert.Empty(store.Records);
-        var observation = session.SerializeTitleObservation()!;
-        Assert.Contains("marked", observation);
-        Assert.DoesNotContain("PRIVATE_TITLE", observation);
-        Assert.Equal(200, context.Response.StatusCode);
-
-    }
-
     [Theory]
     [InlineData("/v1/responses", 429, "{\"error\":{\"message\":\"rate limited\",\"code\":\"rate_limit\",\"type\":\"rate_limit_error\",\"param\":null},\"extra\":1}")]
     [InlineData("/v1/messages", 400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad request\"}}")]

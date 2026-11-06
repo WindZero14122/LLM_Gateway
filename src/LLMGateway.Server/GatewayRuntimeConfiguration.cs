@@ -30,7 +30,6 @@ public sealed class GatewayRuntimeConfiguration(
     public bool DiagnosticsEnabled { get { lock (_sync) return _diagnosticsEnabled; } }
 
     public const string PortableContextSettingKey = "Codex.PortableContextEnabled";
-    public const string SessionTitlePrefixSettingKey = "Codex.SessionTitlePrefixEnabled";
     public const string QuotaProtectionSettingKey = "Codex.QuotaProtectionEnabled";
     public const string QuotaProtectionFiveHourThresholdSettingKey = "Codex.QuotaProtection.FiveHourThresholdPercent";
     public const string QuotaProtectionWeeklyThresholdSettingKey = "Codex.QuotaProtection.WeeklyThresholdPercent";
@@ -58,7 +57,6 @@ public sealed class GatewayRuntimeConfiguration(
     private IReadOnlyList<string> _thinkingReplayHosts = Array.Empty<string>();
     private bool _acceptCodexClientToken;
     private bool _portableContextEnabled;
-    private bool _sessionTitlePrefixEnabled;
     private CodexContextWindowSettings _codexContextWindowSettings = new();
     private CodexQuotaProtectionSettings _quotaProtection = CodexQuotaProtectionSettings.Default;
 
@@ -221,7 +219,6 @@ public sealed class GatewayRuntimeConfiguration(
         var thinkingReplayHostsSetting = await _repository.GetAppSettingAsync("Upstream.ThinkingReplayHosts", cancellationToken).ConfigureAwait(false);
         var codexClientTokenSetting = await _repository.GetAppSettingAsync("Codex.AcceptClientToken", cancellationToken).ConfigureAwait(false);
         var portableContextSetting = await _repository.GetAppSettingAsync(PortableContextSettingKey, cancellationToken).ConfigureAwait(false);
-        var sessionTitlePrefixSetting = await _repository.GetAppSettingAsync(SessionTitlePrefixSettingKey, cancellationToken).ConfigureAwait(false);
         var contextWindowValues = await _repository.GetAppSettingsAsync(CodexContextWindowSettings.SettingKeys, cancellationToken).ConfigureAwait(false);
         var contextWindowSettings = CodexContextWindowSettings.FromSettings(contextWindowValues);
         var quotaProtectionSetting = await _repository.GetAppSettingAsync(QuotaProtectionSettingKey, cancellationToken).ConfigureAwait(false);
@@ -324,7 +321,6 @@ public sealed class GatewayRuntimeConfiguration(
             // instead of a Local API Key when openai_base_url points here.
             _acceptCodexClientToken = string.Equals(codexClientTokenSetting, "true", StringComparison.OrdinalIgnoreCase);
             _portableContextEnabled = string.Equals(portableContextSetting, "true", StringComparison.Ordinal);
-            _sessionTitlePrefixEnabled = string.Equals(sessionTitlePrefixSetting, "true", StringComparison.Ordinal);
             _codexContextWindowSettings = contextWindowSettings;
             _quotaProtection = quotaProtection;
         }
@@ -380,18 +376,6 @@ public sealed class GatewayRuntimeConfiguration(
             lock (_sync)
             {
                 return _portableContextEnabled;
-            }
-        }
-    }
-
-    /// <summary>Whether Codex thread-title responses receive the local G: marker.</summary>
-    public bool SessionTitlePrefixEnabled
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _sessionTitlePrefixEnabled;
             }
         }
     }

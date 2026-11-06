@@ -1,5 +1,13 @@
 ﻿# Changelog
 
+## 0.67.32（彻底移除会话标题 G: 标记功能）
+
+- 彻底移除新会话标题添加 G: 标记功能及相关逻辑：
+  - 界面与设置解耦：移除 CodexConnectionPanel.xaml 中“会话标题标记”开关（CodexSessionTitlePrefixSwitch）与说明，清理主窗口集成代码中的加载、保存和可用性刷新逻辑；
+  - 运行时配置清理：移除 GatewayRuntimeConfiguration 中的 SessionTitlePrefixSettingKey 和 SessionTitlePrefixEnabled，清理中间件中的配置快照导出；
+  - 服务端拦截与改写移除：移除 CodexThreadTitleMarker.cs（及其针对 SSE 流式、JSON 正文的标记注入和回退逻辑），删除 Responses 端点中的标题响应缓冲截断；
+  - 协议分类器收敛：新增简洁的 CodexThreadTitleRequest 静态分类器，仅用于识别隐藏标题请求并提供正确的原生模型路由与非会话轮次回放排除，不再侵入修改上游标题内容。
+
 ## 0.67.31（Antigravity OAuth 支持获取与选择 Gemini 4 模型）
 
 - 解决 Antigravity（Gemini OAuth）上游未下发 Gemini 4 导致目录缺失模型的问题：

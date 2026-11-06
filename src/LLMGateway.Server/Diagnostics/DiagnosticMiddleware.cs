@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.IO.Compression;
@@ -30,7 +30,6 @@ public sealed class DiagnosticMiddleware(RequestDelegate next)
             return Task.CompletedTask;
         });
         session.Set("gateway.portable_context_enabled", runtime.PortableContextEnabled);
-        session.Set("gateway.session_title_prefix_enabled", runtime.SessionTitlePrefixEnabled);
         session.Set("gateway.quota_protection_enabled", runtime.QuotaProtectionEnabled);
         session.Set("gateway.detailed_body_logging_enabled", runtime.DetailedRequestLoggingEnabled);
         try
@@ -63,16 +62,6 @@ public sealed class DiagnosticMiddleware(RequestDelegate next)
             if (session.Failed)
             {
                 await session.SaveAsync(refresh: true).ConfigureAwait(false);
-            }
-            if (session.SerializeTitleObservation() is { } observation &&
-                context.RequestServices.GetService<LLMGateway.Infrastructure.IDataDirectoryProvider>() is { } directories)
-            {
-                try
-                {
-                    await LLMGateway.Infrastructure.RollingFileLogger.AppendLineAsync(directories,
-                        "title-observations.ndjson", observation, 1024 * 1024).ConfigureAwait(false);
-                }
-                catch (Exception) { /* Observation storage cannot change delivery. */ }
             }
             context.Response.Body = original;
             DiagnosticExecution.Current = previous;

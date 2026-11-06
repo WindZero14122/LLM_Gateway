@@ -1,4 +1,4 @@
-using System.Net.Http.Headers;
+﻿using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text;
@@ -93,7 +93,6 @@ public static class ResponsesEndpoint
         var startedAt = DateTimeOffset.UtcNow;
         var requestId = context.TraceIdentifier;
         var portableContextEnabled = runtime.PortableContextEnabled;
-        var sessionTitlePrefixPreference = runtime.SessionTitlePrefixEnabled;
         var publicModelId = "unknown_model";
         var requestWasStreaming = false;
         var upstreamResponseTooLarge = false;
@@ -138,9 +137,7 @@ public static class ResponsesEndpoint
 
         Diagnostics.DiagnosticSession.Current?.CaptureRequest(rawJson, "downstream");
         string modelId;
-        var markThreadTitle = false;
         var isThreadTitleRequest = false;
-        var titleMetadataSource = CodexThreadTitleMarker.MetadataSource.None;
         try
         {
             using var document = JsonDocument.Parse(rawJson);
@@ -155,50 +152,12 @@ public static class ResponsesEndpoint
             publicModelId = modelId;
             requestWasStreaming = document.RootElement.TryGetProperty("stream", out var streamElement) &&
                                   streamElement.ValueKind == JsonValueKind.True;
-            var threadTitleRequestResult = CodexThreadTitleMarker.ClassifyThreadTitleRequest(
+            isThreadTitleRequest = CodexThreadTitleRequest.IsThreadTitleRequest(
                 rawJson,
-                context.Request.Headers["x-codex-turn-metadata"].FirstOrDefault(),
-                out titleMetadataSource);
-            isThreadTitleRequest = threadTitleRequestResult == CodexThreadTitleMarker.MarkResult.Marked;
-            var isCompactionRequest = CodexCompaction.IsCompactionTurn(rawJson);
-            markThreadTitle = portableContextEnabled &&
-                              sessionTitlePrefixPreference &&
-                              !isCompactionRequest &&
-                              isThreadTitleRequest;
+                context.Request.Headers["x-codex-turn-metadata"].FirstOrDefault());
             Diagnostics.DiagnosticSession.Current?.Set(
                 "gateway.session_title_request_detected",
                 isThreadTitleRequest);
-            if (isThreadTitleRequest || threadTitleRequestResult == CodexThreadTitleMarker.MarkResult.MetadataConflict ||
-                CodexInternalModels.IsThreadTitleModel(modelId) ||
-                (document.RootElement.TryGetProperty("text", out var titleText) &&
-                 titleText.TryGetProperty("format", out var titleFormat) &&
-                 titleFormat.TryGetProperty("schema", out var titleSchema) &&
-                 titleSchema.TryGetProperty("properties", out var titleProperties) &&
-                 titleProperties.TryGetProperty("title", out _) && titleProperties.TryGetProperty("description", out _)))
-            {
-                var gate = !portableContextEnabled ? "disabled_portable_context"
-                    : !sessionTitlePrefixPreference ? "disabled_prefix_setting"
-                    : isCompactionRequest ? "compaction_turn"
-                    : "enabled";
-                var initialResult = threadTitleRequestResult == CodexThreadTitleMarker.MarkResult.MetadataConflict
-                    ? CodexThreadTitleMarker.DiagnosticResultCode(threadTitleRequestResult)
-                    : !isThreadTitleRequest ? "not_title_request" : gate == "enabled" ? "pending" : gate;
-                Diagnostics.DiagnosticSession.Current?.RecordThreadTitle(
-                    MetadataSourceCode(titleMetadataSource), gate, initialResult);
-                var bodyMetadata = document.RootElement.TryGetProperty("client_metadata", out var clientMetadata) &&
-                    clientMetadata.ValueKind == JsonValueKind.Object &&
-                    clientMetadata.TryGetProperty("x-codex-turn-metadata", out var encodedMetadata) &&
-                    encodedMetadata.ValueKind == JsonValueKind.String ? encodedMetadata.GetString() : null;
-                Diagnostics.DiagnosticSession.Current?.Set("gateway.session_title_body_metadata", DescribeTitleMetadata(bodyMetadata));
-                Diagnostics.DiagnosticSession.Current?.Set("gateway.session_title_header_metadata", DescribeTitleMetadata(context.Request.Headers["x-codex-turn-metadata"].FirstOrDefault()));
-
-            }
-            if (threadTitleRequestResult == CodexThreadTitleMarker.MarkResult.MetadataConflict)
-            {
-                Diagnostics.DiagnosticSession.Current?.Set(
-                    "gateway.session_title_mark_result",
-                    CodexThreadTitleMarker.DiagnosticResultCode(threadTitleRequestResult));
-            }
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
@@ -232,7 +191,6 @@ public static class ResponsesEndpoint
                 context.RequestAborted).ConfigureAwait(false);
             if (resolution.Status != CodexInternalRouteStatus.Available || resolution.Route is null)
             {
-                Diagnostics.DiagnosticSession.Current?.SetThreadTitleResult("native_route_unavailable");
                 var (statusCode, errorCode) = resolution.Status switch
                 {
                     CodexInternalRouteStatus.Ambiguous => (StatusCodes.Status409Conflict, "internal_model_route_ambiguous"),
@@ -261,40 +219,11 @@ public static class ResponsesEndpoint
         // persisting the canonical exposed ID in the usage ledger.
         publicModelId = exposedModel.PublicModelId;
 
-        Stream? titleOriginalResponseBody = null;
-        MemoryStream? titleResponseBuffer = null;
-
         if (exposedModel.IsRace)
         {
-            if (markThreadTitle)
-            {
-                titleOriginalResponseBody = context.Response.Body;
-                titleResponseBuffer = new MemoryStream();
-                context.Response.Body = titleResponseBuffer;
-            }
-
-            try
-            {
-                await context.RequestServices.GetRequiredService<RaceResponsesRelay>()
-                    .ForwardAsync(context, exposedModel, rawJson, portableContextEnabled,
-                        storeCompletedReplay: !isThreadTitleRequest).ConfigureAwait(false);
-                if (titleResponseBuffer is not null && titleOriginalResponseBody is not null)
-                {
-                    await TryWriteMarkedThreadTitleAsync(context, titleOriginalResponseBody, titleResponseBuffer).ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                if (titleOriginalResponseBody is not null)
-                {
-                    context.Response.Body = titleOriginalResponseBody;
-                }
-
-                titleResponseBuffer?.Dispose();
-                titleOriginalResponseBody = null;
-                titleResponseBuffer = null;
-            }
-
+            await context.RequestServices.GetRequiredService<RaceResponsesRelay>()
+                .ForwardAsync(context, exposedModel, rawJson, portableContextEnabled,
+                    storeCompletedReplay: !isThreadTitleRequest).ConfigureAwait(false);
             return;
         }
 
@@ -323,7 +252,6 @@ public static class ResponsesEndpoint
 
         Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, directMapping.ResolveModelId(providerModel));
         Diagnostics.DiagnosticSession.Current?.Set("gateway.portable_context_enabled", portableContextEnabled);
-        Diagnostics.DiagnosticSession.Current?.Set("gateway.session_title_prefix_enabled", sessionTitlePrefixPreference);
         string apiKey = string.Empty;
         string? oauthAccountId = null;
         try
@@ -489,10 +417,7 @@ public static class ResponsesEndpoint
         
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
-            codexExecutionCapture = new CodexExecutionCapture
-            {
-                AllowThreadTitleQuotaFallback = markThreadTitle && CodexThreadTitleMarker.SupportsQuotaFallback(rawJson)
-            };
+            codexExecutionCapture = new CodexExecutionCapture();
             if (requestWasStreaming)
             {
                 usageCapture.Delivery = new ResponsesDeliveryTracker(streaming: true);
@@ -559,14 +484,6 @@ public static class ResponsesEndpoint
             upstreamCancellationToken = providerTimeout.Token;
         }
 
-        var titleResponseWritten = false;
-        if (markThreadTitle)
-        {
-            titleOriginalResponseBody = context.Response.Body;
-            titleResponseBuffer = new MemoryStream();
-            context.Response.Body = titleResponseBuffer;
-        }
-
         void RestoreResponseBuffers()
         {
             // A compaction turn buffers the summarizer answer; every error path
@@ -576,15 +493,7 @@ public static class ResponsesEndpoint
                 context.Response.Body = originalResponseBody;
                 originalResponseBody = null;
             }
-
-            // A title request may also buffer its complete response for the
-            // narrow marker rewrite. Error paths must target the real client.
-            if (!titleResponseWritten && titleOriginalResponseBody is not null)
-            {
-                context.Response.Body = titleOriginalResponseBody;
-            }
         }
-
         try
         {
             if (provider.Kind == ProviderKind.CodexOAuth)
@@ -660,21 +569,6 @@ public static class ResponsesEndpoint
                     allowCompactionServerErrorRetry: isCompactionTurn &&
                         upstreamProtocol == UpstreamProtocol.Responses &&
                         CommandCodeProviderIdentity.IsCommandCode(provider)).ConfigureAwait(false);
-            }
-
-            if (markThreadTitle &&
-                titleResponseBuffer is not null &&
-                codexExecutionCapture?.AllowThreadTitleQuotaFallback == true &&
-                string.Equals(codexExecutionCapture.FailureReason, "codex_quota_protection_blocked", StringComparison.Ordinal))
-            {
-                ApplyThreadTitleQuotaFallback(context, titleResponseBuffer, requestWasStreaming, upstreamModelId, usageCapture);
-                Diagnostics.DiagnosticSession.Current?.Set("gateway.session_title_response_path", "local_quota_fallback");
-            }
-
-            if (titleResponseBuffer is not null && titleOriginalResponseBody is not null)
-            {
-                await TryWriteMarkedThreadTitleAsync(context, titleOriginalResponseBody, titleResponseBuffer, usageCapture).ConfigureAwait(false);
-                titleResponseWritten = true;
             }
 
             if (isCompactionTurn && compactionBuffer is not null && originalResponseBody is not null)
@@ -894,14 +788,6 @@ public static class ResponsesEndpoint
         finally
         {
             providerTimeout?.Dispose();
-            if (!titleResponseWritten && titleOriginalResponseBody is not null)
-            {
-                context.Response.Body = titleOriginalResponseBody;
-            }
-
-            titleResponseBuffer?.Dispose();
-            // A failed or cancelled compaction turn must not leave the buffering
-            // stream installed as the response body.
             if (originalResponseBody is not null)
             {
                 context.Response.Body = originalResponseBody;
@@ -1048,108 +934,6 @@ public static class ResponsesEndpoint
 
     private static string? ExtractDownstreamSessionId(HttpContext context, string rawJson)
         => CodexSessionAffinity.Resolve(rawJson, name => context.Request.Headers[name].FirstOrDefault());
-
-    private static async Task TryWriteMarkedThreadTitleAsync(
-        HttpContext context,
-        Stream originalResponseBody,
-        MemoryStream responseBuffer,
-        UsageCapture? usageCapture = null)
-    {
-        responseBuffer.Position = 0;
-        var originalPayload = await ReadBufferTextAsync(responseBuffer, context.RequestAborted).ConfigureAwait(false);
-        var payload = originalPayload;
-        var markerResult = CodexThreadTitleMarker.MarkResult.UpstreamNotCompleted;
-
-        if (context.Response.StatusCode is >= 200 and < 300)
-        {
-            var contentType = context.Response.ContentType ?? string.Empty;
-            var streamed = contentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase);
-            Diagnostics.DiagnosticSession.Current?.Set("gateway.session_title_response_format", streamed ? "sse" : "json");
-            markerResult = streamed
-                ? CodexThreadTitleMarker.TryMarkStreamWithResult(originalPayload, out payload)
-                : CodexThreadTitleMarker.TryMarkJsonWithResult(originalPayload, out payload);
-            if (markerResult != CodexThreadTitleMarker.MarkResult.Marked)
-            {
-                payload = originalPayload;
-            }
-        }
-
-        Diagnostics.DiagnosticSession.Current?.Set(
-            "gateway.session_title_mark_result",
-            CodexThreadTitleMarker.DiagnosticResultCode(markerResult));
-        Diagnostics.DiagnosticSession.Current?.SetThreadTitleResult(
-            CodexThreadTitleMarker.DiagnosticResultCode(markerResult));
-
-        if (usageCapture is not null)
-        {
-            usageCapture.ResponsePayload = payload;
-        }
-
-        context.Response.Body = originalResponseBody;
-        await context.Response.WriteAsync(payload, context.RequestAborted).ConfigureAwait(false);
-    }
-
-    private static void ApplyThreadTitleQuotaFallback(
-        HttpContext context,
-        MemoryStream responseBuffer,
-        bool streaming,
-        string modelId,
-        UsageCapture usageCapture)
-    {
-        responseBuffer.SetLength(0);
-        responseBuffer.Position = 0;
-        var fallbackResponse = CodexThreadTitleMarker.CreateFallbackResponse(streaming, modelId);
-        var bytes = Encoding.UTF8.GetBytes(fallbackResponse);
-        responseBuffer.Write(bytes);
-        responseBuffer.Position = 0;
-
-        context.Response.StatusCode = StatusCodes.Status200OK;
-        context.Response.ContentType = streaming ? "text/event-stream; charset=utf-8" : "application/json; charset=utf-8";
-        context.Response.ContentLength = null;
-        foreach (var header in new[] { "Content-Encoding", "Content-Range", "ETag", "Content-MD5", "Retry-After", "WWW-Authenticate" })
-        {
-            context.Response.Headers.Remove(header);
-        }
-        if (streaming)
-        {
-            context.Response.Headers.CacheControl = "no-cache";
-        }
-
-        usageCapture.ResponsePayload = fallbackResponse;
-        usageCapture.ResponseStreaming = streaming;
-    }
-
-    private static string DescribeTitleMetadata(string? metadata)
-    {
-        if (string.IsNullOrWhiteSpace(metadata)) return "missing";
-        try
-        {
-            using var doc = JsonDocument.Parse(metadata);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return "invalid";
-            // Record only known field states, never caller-provided strings.
-            return string.Join(";", new[] { "thread_source", "turn_trigger" }.Select(key =>
-                key + "=" + (!doc.RootElement.TryGetProperty(key, out var value) ? "missing" :
-                    value.ValueKind != JsonValueKind.String ? "invalid" :
-                    value.GetString() == "thread_title" ? "thread_title" : "other")));
-        }
-        catch (JsonException) { return "invalid"; }
-    }
-
-    private static string MetadataSourceCode(CodexThreadTitleMarker.MetadataSource source)
-        => source switch
-        {
-            CodexThreadTitleMarker.MetadataSource.Body => "body",
-            CodexThreadTitleMarker.MetadataSource.Header => "header",
-            CodexThreadTitleMarker.MetadataSource.Both => "body_and_header",
-            CodexThreadTitleMarker.MetadataSource.Conflict => "conflict",
-            _ => "none"
-        };
-
-    private static async Task<string> ReadBufferTextAsync(MemoryStream buffer, CancellationToken cancellationToken)
-    {
-        using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
-        return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-    }
 
     internal static async Task ForwardCodexAsync(
         HttpContext context,
