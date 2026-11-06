@@ -374,6 +374,8 @@ public sealed class AntigravityChatCompletionsAdapterTests
 
         Assert.Equal(3, call);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Text].Status);
+        Assert.Contains("contents", results[TestCapabilityKeys.Text].RawRequest, StringComparison.Ordinal);
+        Assert.Contains("candidates", results[TestCapabilityKeys.Text].RawResponse, StringComparison.Ordinal);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
     }

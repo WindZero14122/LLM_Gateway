@@ -22,6 +22,7 @@ public sealed class ModelTestService(
     IProviderCredentialResolver credentialResolver,
     IUsageLedger? usageLedger = null)
 {
+    private readonly AsyncLocal<ModelTestPayloadCapture?> _currentPayloadCapture = new();
     private readonly IUsageLedger? _usageLedger = usageLedger;
     // 最近一次上游响应的 usage（SendAsync 解析缓存，供记账用；测试顺序执行无竞态）。
     private UsageTokens _lastTestUsage = UsageTokens.Unknown;
@@ -68,23 +69,38 @@ public sealed class ModelTestService(
         foreach (var key in testKeys)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var result = key switch
+            var previousCapture = _currentPayloadCapture.Value;
+            var payloadCapture = new ModelTestPayloadCapture();
+            _currentPayloadCapture.Value = payloadCapture;
+            try
             {
-                TestCapabilityKeys.Text => await TestTextAsync(provider, model, stream: false, cancellationToken).ConfigureAwait(false),
-                TestCapabilityKeys.Streaming => await TestTextAsync(provider, model, stream: true, cancellationToken).ConfigureAwait(false),
-                TestCapabilityKeys.Reasoning => await TestReasoningAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                TestCapabilityKeys.ToolCalling => await TestToolsAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                TestCapabilityKeys.Vision => await TestVisionAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                TestCapabilityKeys.Video => await TestVideoAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                TestCapabilityKeys.ContextLimit => await TestContextLimitAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                TestCapabilityKeys.ContextAttention => await TestContextAttentionAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                TestCapabilityKeys.PromptCache => await TestCacheAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                TestCapabilityKeys.Ttft or TestCapabilityKeys.TokenSpeed => await TestPerformanceAsync(provider, model, key, cancellationToken).ConfigureAwait(false),
-                _ => ModelTestResult.Inconclusive(key, "未知测试项。", TestSource.AutoTest)
-            };
-            results[key] = result;
-            // 测试也是上游调用：写入 usage ledger（统计页可见测试活动）。
-            await RecordTestUsageAsync(provider, model, key, result).ConfigureAwait(false);
+                var result = key switch
+                {
+                    TestCapabilityKeys.Text => await TestTextAsync(provider, model, stream: false, cancellationToken).ConfigureAwait(false),
+                    TestCapabilityKeys.Streaming => await TestTextAsync(provider, model, stream: true, cancellationToken).ConfigureAwait(false),
+                    TestCapabilityKeys.Reasoning => await TestReasoningAsync(provider, model, cancellationToken).ConfigureAwait(false),
+                    TestCapabilityKeys.ToolCalling => await TestToolsAsync(provider, model, cancellationToken).ConfigureAwait(false),
+                    TestCapabilityKeys.Vision => await TestVisionAsync(provider, model, cancellationToken).ConfigureAwait(false),
+                    TestCapabilityKeys.Video => await TestVideoAsync(provider, model, cancellationToken).ConfigureAwait(false),
+                    TestCapabilityKeys.ContextLimit => await TestContextLimitAsync(provider, model, cancellationToken).ConfigureAwait(false),
+                    TestCapabilityKeys.ContextAttention => await TestContextAttentionAsync(provider, model, cancellationToken).ConfigureAwait(false),
+                    TestCapabilityKeys.PromptCache => await TestCacheAsync(provider, model, cancellationToken).ConfigureAwait(false),
+                    TestCapabilityKeys.Ttft or TestCapabilityKeys.TokenSpeed => await TestPerformanceAsync(provider, model, key, cancellationToken).ConfigureAwait(false),
+                    _ => ModelTestResult.Inconclusive(key, "未知测试项。", TestSource.AutoTest)
+                };
+                result = result with
+                {
+                    RawRequest = ModelTestResult.TruncatePayload(payloadCapture.Request),
+                    RawResponse = ModelTestResult.TruncatePayload(payloadCapture.Response)
+                };
+                results[key] = result;
+                // 测试也是上游调用：写入 usage ledger（统计页可见测试活动）。
+                await RecordTestUsageAsync(provider, model, key, result).ConfigureAwait(false);
+            }
+            finally
+            {
+                _currentPayloadCapture.Value = previousCapture;
+            }
         }
 
         return results;
@@ -576,8 +592,16 @@ public sealed class ModelTestService(
             }
 
             request.Content = new StringContent(outboundPayload, Encoding.UTF8, "application/json");
+            if (_currentPayloadCapture.Value is { } payloadCapture)
+            {
+                payloadCapture.Request = outboundPayload;
+            }
             var response = await HttpClient.SendAsync(request, requestCancellationToken).ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(requestCancellationToken).ConfigureAwait(false);
+            if (_currentPayloadCapture.Value is { } responseCapture)
+            {
+                responseCapture.Response = body;
+            }
             var statusCode = (int)response.StatusCode;
             var success = response.IsSuccessStatusCode;
             response.Dispose();
@@ -621,6 +645,63 @@ public sealed class ModelTestService(
             rawJson: requestJson,
             sessionIdOverride: testSession);
         AddHeaders(request, headers);
+    }
+
+    private sealed class ModelTestPayloadCapture
+    {
+        public string? Request { get; set; }
+        public string? Response { get; set; }
+    }
+
+    private static void AppendRawUpstreamEvent(StringBuilder builder, ServerSentEvent upstreamEvent)
+    {
+        if (upstreamEvent.Event is { Length: > 0 } eventName)
+        {
+            AppendCappedSseLine(builder, "event: " + eventName);
+        }
+        if (upstreamEvent.Id is { Length: > 0 } id)
+        {
+            AppendCappedSseLine(builder, "id: " + id);
+        }
+        foreach (var dataLine in upstreamEvent.Data.Split('\n'))
+        {
+            AppendCappedSseLine(builder, "data: " + dataLine);
+        }
+        AppendCappedSseLine(builder, string.Empty);
+    }
+
+    private static void AppendCappedSseLine(StringBuilder builder, string line)
+    {
+        const int captureLimit = 8193;
+        if (builder.Length >= captureLimit)
+        {
+            return;
+        }
+
+        var remaining = captureLimit - builder.Length;
+        if (line.Length + 1 <= remaining)
+        {
+            builder.Append(line).Append('\n');
+            return;
+        }
+
+        builder.Append(line.AsSpan(0, Math.Max(0, remaining - 1))).Append('\n');
+    }
+
+    private static void AppendRawResponseLine(StringBuilder builder, string line)
+    {
+        const int captureLimit = 8193;
+        if (builder.Length >= captureLimit)
+        {
+            return;
+        }
+
+        var remaining = captureLimit - builder.Length;
+        builder.Append(line.AsSpan(0, Math.Min(line.Length, remaining)));
+        if (builder.Length < captureLimit)
+        {
+            builder.Append('\n');
+        }
     }
 
     private static void AddHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers)
@@ -1154,6 +1235,10 @@ public sealed class ModelTestService(
                     if (useResponses) request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
                 }
                 request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+                if (_currentPayloadCapture.Value is { } payloadCapture)
+                {
+                    payloadCapture.Request = payload;
+                }
                 response = await HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellationToken).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode ||
                     ((int)response.StatusCode is not (StatusCodes.Status404NotFound or StatusCodes.Status405MethodNotAllowed)) ||
@@ -1180,11 +1265,13 @@ public sealed class ModelTestService(
             var totalStopwatch = System.Diagnostics.Stopwatch.StartNew();
             long? firstContentMs = null;
             long outputTokens = 0;
+            var rawResponse = new StringBuilder(8193);
             using var stream = await response.Content.ReadAsStreamAsync(requestCancellationToken).ConfigureAwait(false);
             if (useResponses || useAnthropic)
             {
                 await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(stream, requestCancellationToken).ConfigureAwait(false))
                 {
+                    AppendRawUpstreamEvent(rawResponse, upstreamEvent);
                     var text = useResponses
                         ? ExtractResponsesDeltaContent(upstreamEvent.Data)
                         : ExtractAnthropicDeltaText(upstreamEvent);
@@ -1200,6 +1287,7 @@ public sealed class ModelTestService(
                 using var reader = new StreamReader(stream, Encoding.UTF8);
                 while (await reader.ReadLineAsync(requestCancellationToken).ConfigureAwait(false) is { } line)
                 {
+                    AppendRawResponseLine(rawResponse, line);
                     line = line.Trim();
                     if (!line.StartsWith("data:", StringComparison.Ordinal) || line.StartsWith("data: [DONE]", StringComparison.Ordinal))
                     {
@@ -1218,6 +1306,10 @@ public sealed class ModelTestService(
             }
 
             totalStopwatch.Stop();
+            if (_currentPayloadCapture.Value is { } performanceCapture)
+            {
+                performanceCapture.Response = ModelTestResult.TruncatePayload(rawResponse.ToString());
+            }
             var ttft = firstContentMs ?? totalStopwatch.ElapsedMilliseconds;
             var generationMs = Math.Max(1, totalStopwatch.ElapsedMilliseconds - ttft);
             return (ttft, outputTokens * 1000.0 / generationMs);

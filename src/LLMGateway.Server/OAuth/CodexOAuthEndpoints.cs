@@ -698,7 +698,9 @@ public static class CodexOAuthEndpoints
                         source = pair.Value.Source,
                         testedAtUtc = pair.Value.TestedAtUtc,
                         durationMilliseconds = pair.Value.DurationMilliseconds,
-                        metricJson = pair.Value.MetricJson
+                        metricJson = pair.Value.MetricJson,
+                        rawRequest = pair.Value.RawRequest,
+                        rawResponse = pair.Value.RawResponse
                     },
                     StringComparer.Ordinal)
             });

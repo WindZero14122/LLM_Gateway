@@ -126,6 +126,10 @@ public sealed class AntigravityChatCompletionsAdapter(
                 var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(sendResult.Response.Content, cancellationToken).ConfigureAwait(false);
                 if (IsRateLimited(sendResult.Response))
                 {
+                    if (executionCapture is not null)
+                    {
+                        executionCapture.RawResponseBody = errorBody;
+                    }
                     failure = AntigravityUpstreamErrorParser.Parse(sendResult.Response, errorBody);
                     var retryDelay = allowTransient429Retry && sendBudget.HasRemaining
                         ? GetTransient429RetryDelay(sendBudget.Attempts, failure)
@@ -157,6 +161,10 @@ public sealed class AntigravityChatCompletionsAdapter(
                         failure.Kind.ToString());
                 }
 
+                if (executionCapture is not null)
+                {
+                    executionCapture.RawResponseBody = errorBody;
+                }
                 context.Response.StatusCode = (int)sendResult.Response.StatusCode;
                 context.Response.ContentType = sendResult.Response.Content.Headers.ContentType?.ToString() ?? "application/json";
                 await context.Response.WriteAsync(errorBody, cancellationToken).ConfigureAwait(false);
@@ -178,9 +186,9 @@ public sealed class AntigravityChatCompletionsAdapter(
                     cancellationToken, streamBridge, executionCapture).ConfigureAwait(false)
                 : claudeModel
                     ? await ForwardClaudeNonStreamingAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
-                        cancellationToken).ConfigureAwait(false)
+                        cancellationToken, executionCapture).ConfigureAwait(false)
                     : await ForwardJsonAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken, executionCapture).ConfigureAwait(false);
             return result with
             {
                 OAuthAccountScopeKey = accountScopeKey,
@@ -239,6 +247,10 @@ public sealed class AntigravityChatCompletionsAdapter(
                 requestJson,
                 projectId,
                 "agent-" + Guid.NewGuid().ToString("D"));
+            if (executionCapture is not null)
+            {
+                executionCapture.RawRequestJson = envelope;
+            }
             using var request = new HttpRequestMessage(
                 HttpMethod.Post,
                 streaming ? StreamGenerateContentEndpoint : GenerateContentEndpoint)
@@ -437,9 +449,14 @@ public sealed class AntigravityChatCompletionsAdapter(
         string providerId,
         string model,
         string? accountScopeKey,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AntigravityExecutionCapture? executionCapture = null)
     {
         var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
+        if (executionCapture is not null)
+        {
+            executionCapture.RawResponseBody = body;
+        }
         string converted;
         try
         {
@@ -468,9 +485,11 @@ public sealed class AntigravityChatCompletionsAdapter(
         string providerId,
         string model,
         string? accountScopeKey,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AntigravityExecutionCapture? executionCapture = null)
     {
         var events = new List<string>();
+        var rawResponse = new StringBuilder(16 * 1024);
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
         await using var upstream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -479,6 +498,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         {
             if (upstreamEvent.IsDone) break;
             events.Add(upstreamEvent.Data);
+            AppendRawUpstreamEvent(rawResponse, upstreamEvent);
             if (ttft is null)
             {
                 try
@@ -488,9 +508,18 @@ public sealed class AntigravityChatCompletionsAdapter(
                 }
                 catch (AntigravityProtocolException exception)
                 {
+                    if (executionCapture is not null)
+                    {
+                        executionCapture.RawResponseBody = rawResponse.ToString();
+                    }
                     return await WriteAdapterErrorAsync(context, exception, cancellationToken).ConfigureAwait(false);
                 }
             }
+        }
+
+        if (executionCapture is not null)
+        {
+            executionCapture.RawResponseBody = rawResponse.ToString();
         }
 
         string converted;
@@ -535,6 +564,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         var completionId = "chatcmpl-" + Guid.NewGuid().ToString("N");
         var toolCallIndexOffset = 0;
         var bodyLog = new StringBuilder(16 * 1024);
+        var rawResponse = new StringBuilder(16 * 1024);
         var tokens = UsageTokens.Unknown;
         long? ttft = null;
         var sentDone = false;
@@ -545,6 +575,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
         await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(limited, cancellationToken).ConfigureAwait(false))
         {
+            AppendRawUpstreamEvent(rawResponse, upstreamEvent);
             string chunk;
             try
             {
@@ -631,12 +662,52 @@ public sealed class AntigravityChatCompletionsAdapter(
             await streamBridge.CompleteAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        if (executionCapture is not null)
+        {
+            executionCapture.RawResponseBody = rawResponse.ToString();
+        }
+
         return new AntigravityChatCompletionResult(
             streamFailed || streamBridge?.HasError == true ? StatusCodes.Status502BadGateway : (int)response.StatusCode,
             !streamFailed && streamBridge?.HasError != true,
             tokens,
             ttft,
             streamBridge?.Body ?? bodyLog.ToString());
+    }
+
+    private static void AppendRawUpstreamEvent(StringBuilder builder, ServerSentEvent upstreamEvent)
+    {
+        if (upstreamEvent.Event is { Length: > 0 } eventName)
+        {
+            AppendCappedSseLine(builder, "event: " + eventName);
+        }
+        if (upstreamEvent.Id is { Length: > 0 } id)
+        {
+            AppendCappedSseLine(builder, "id: " + id);
+        }
+        foreach (var dataLine in upstreamEvent.Data.Split('\n'))
+        {
+            AppendCappedSseLine(builder, "data: " + dataLine);
+        }
+        AppendCappedSseLine(builder, string.Empty);
+    }
+
+    private static void AppendCappedSseLine(StringBuilder builder, string line)
+    {
+        const int captureLimit = 8193;
+        if (builder.Length >= captureLimit)
+        {
+            return;
+        }
+
+        var remaining = captureLimit - builder.Length;
+        if (line.Length + 1 <= remaining)
+        {
+            builder.Append(line).Append('\n');
+            return;
+        }
+
+        builder.Append(line.AsSpan(0, Math.Max(0, remaining - 1))).Append('\n');
     }
 
     private static async Task<AntigravityChatCompletionResult> WriteAdapterErrorAsync(

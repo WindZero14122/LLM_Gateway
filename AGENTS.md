@@ -5,6 +5,12 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.67.32 模型测试详情显示原始请求与返回文本（2026-11-06）
+
+- 普通供应商、Codex OAuth 与 Antigravity OAuth 的批量及单模型测试详情新增可展开、可复制的原始请求 JSON 和上游返回文本。
+- 在实际上游传输边界采集正文；每段展示最多 8192 个字符，超长内容标记截断；原始正文仅保留在当前测试结果中，不写入 SQLite 测试记录。
+- 全量 LLMGateway.Tests 2362/2362 通过；完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；版本门禁通过 0.67.32 / 0.67.32.0。测试使用模拟上游，没有修改用户配置或数据库。
+
 ## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.31-x64.exe`：66,717,016 字节，SHA-256 `90C004786A2DFE36DFB20F2939D8D98D617B624AC20BC023361B16CAC689F90D`；ARM64 `artifacts/LLMGateway-Setup-0.67.31-arm64.exe`：61,928,829 字节，SHA-256 `A83A601E02191F5CCB52A83CFF6D32DEC85B0D0FB0453EDF0C09C4D83BAC509D`。两份 FileVersion 均为 0.67.31.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.31-SHA256SUMS.txt`。

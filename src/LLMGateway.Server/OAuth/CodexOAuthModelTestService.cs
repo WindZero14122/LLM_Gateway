@@ -14,6 +14,7 @@ public sealed class CodexOAuthModelTestService(
     ICodexResponsesExecutor executor,
     TestConcurrencyGate concurrencyGate)
 {
+    private readonly AsyncLocal<ModelTestPayloadCapture?> _currentPayloadCapture = new();
     private static readonly HashSet<string> KnownKeys =
         new(ModelTestService.AllTestKeys, StringComparer.Ordinal);
 
@@ -59,7 +60,22 @@ public sealed class CodexOAuthModelTestService(
         foreach (var key in keys)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            results[key] = await RunOneAsync(provider, model, accountId, key, cancellationToken).ConfigureAwait(false);
+            var previousCapture = _currentPayloadCapture.Value;
+            var payloadCapture = new ModelTestPayloadCapture();
+            _currentPayloadCapture.Value = payloadCapture;
+            try
+            {
+                var result = await RunOneAsync(provider, model, accountId, key, cancellationToken).ConfigureAwait(false);
+                results[key] = result with
+                {
+                    RawRequest = ModelTestResult.TruncatePayload(payloadCapture.Request),
+                    RawResponse = ModelTestResult.TruncatePayload(payloadCapture.Response)
+                };
+            }
+            finally
+            {
+                _currentPayloadCapture.Value = previousCapture;
+            }
         }
 
         return results;
@@ -91,9 +107,10 @@ public sealed class CodexOAuthModelTestService(
         CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        string? payload = null;
         try
         {
-            var payload = BuildPayload(
+            payload = BuildPayload(
                 model.UpstreamModelId,
                 "请只回答一个数字：1+1 等于几？",
                 stream: true);
@@ -104,13 +121,15 @@ public sealed class CodexOAuthModelTestService(
                     TestCapabilityKeys.Text,
                     "Responses 请求失败：" + FormatUpstreamFailure(response),
                     TestSource.AutoTest,
-                    stopwatch.ElapsedMilliseconds);
+                    stopwatch.ElapsedMilliseconds,
+                    rawRequest: payload,
+                    rawResponse: response.Body);
             }
 
             var text = ExtractText(response.Body);
             return string.IsNullOrWhiteSpace(text)
-                ? ModelTestResult.Inconclusive(TestCapabilityKeys.Text, "Responses 请求成功但未收到文本输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds)
-                : ModelTestResult.Passed(TestCapabilityKeys.Text, $"Responses 文本生成正常（{text.Length} 字符）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                ? ModelTestResult.Inconclusive(TestCapabilityKeys.Text, "Responses 请求成功但未收到文本输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload, rawResponse: response.Body)
+                : ModelTestResult.Passed(TestCapabilityKeys.Text, $"Responses 文本生成正常（{text.Length} 字符）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload, rawResponse: response.Body);
         }
         catch (OAuthTokenException)
         {
@@ -118,11 +137,11 @@ public sealed class CodexOAuthModelTestService(
         }
         catch (OperationCanceledException)
         {
-            return ModelTestResult.Inconclusive(TestCapabilityKeys.Text, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Inconclusive(TestCapabilityKeys.Text, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
         catch (Exception exception)
         {
-            return ModelTestResult.Failed(TestCapabilityKeys.Text, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Failed(TestCapabilityKeys.Text, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
     }
 
@@ -133,9 +152,10 @@ public sealed class CodexOAuthModelTestService(
         CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        string? payload = null;
         try
         {
-            var payload = BuildPayload(
+            payload = BuildPayload(
                 model.UpstreamModelId,
                 "请只回答一个数字：2+2 等于几？",
                 stream: true);
@@ -146,12 +166,14 @@ public sealed class CodexOAuthModelTestService(
                     TestCapabilityKeys.Streaming,
                     "Responses 流式请求失败：" + FormatUpstreamFailure(response),
                     TestSource.AutoTest,
-                    stopwatch.ElapsedMilliseconds);
+                    stopwatch.ElapsedMilliseconds,
+                    rawRequest: payload,
+                    rawResponse: response.Body);
             }
 
             return string.IsNullOrWhiteSpace(ExtractText(response.Body))
-                ? ModelTestResult.Inconclusive(TestCapabilityKeys.Streaming, "Responses 流式连接成功但没有文本增量。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds)
-                : ModelTestResult.Passed(TestCapabilityKeys.Streaming, "Responses 流式输出正常，收到有效文本增量。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                ? ModelTestResult.Inconclusive(TestCapabilityKeys.Streaming, "Responses 流式连接成功但没有文本增量。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload, rawResponse: response.Body)
+                : ModelTestResult.Passed(TestCapabilityKeys.Streaming, "Responses 流式输出正常，收到有效文本增量。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload, rawResponse: response.Body);
         }
         catch (OAuthTokenException)
         {
@@ -159,11 +181,11 @@ public sealed class CodexOAuthModelTestService(
         }
         catch (OperationCanceledException)
         {
-            return ModelTestResult.Inconclusive(TestCapabilityKeys.Streaming, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Inconclusive(TestCapabilityKeys.Streaming, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
         catch (Exception exception)
         {
-            return ModelTestResult.Failed(TestCapabilityKeys.Streaming, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Failed(TestCapabilityKeys.Streaming, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
     }
 
@@ -174,9 +196,10 @@ public sealed class CodexOAuthModelTestService(
         CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        string? payload = null;
         try
         {
-            var payload = JsonSerializer.Serialize(new
+            payload = JsonSerializer.Serialize(new
             {
                 model = model.UpstreamModelId,
                 input = BuildInput("只回答：3+3 等于几？"),
@@ -192,15 +215,17 @@ public sealed class CodexOAuthModelTestService(
                     TestCapabilityKeys.Reasoning,
                     "Responses 接受 reasoning 参数失败：" + FormatUpstreamFailure(response),
                     TestSource.AutoTest,
-                    stopwatch.ElapsedMilliseconds);
+                    stopwatch.ElapsedMilliseconds,
+                    rawRequest: payload,
+                    rawResponse: response.Body);
             }
 
             var text = ExtractText(response.Body);
             return HasReasoningEvidence(response.Body)
-                ? ModelTestResult.Passed(TestCapabilityKeys.Reasoning, "Responses reasoning=low 已接受并返回推理输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds)
+                ? ModelTestResult.Passed(TestCapabilityKeys.Reasoning, "Responses reasoning=low 已接受并返回推理输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload, rawResponse: response.Body)
                 : string.IsNullOrWhiteSpace(text)
-                    ? ModelTestResult.Inconclusive(TestCapabilityKeys.Reasoning, "请求成功但没有返回可判断的推理或文本输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds)
-                    : ModelTestResult.Inconclusive(TestCapabilityKeys.Reasoning, "请求成功并返回文本，但响应没有暴露可判断的推理输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    ? ModelTestResult.Inconclusive(TestCapabilityKeys.Reasoning, "请求成功但没有返回可判断的推理或文本输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload, rawResponse: response.Body)
+                    : ModelTestResult.Inconclusive(TestCapabilityKeys.Reasoning, "请求成功并返回文本，但响应没有暴露可判断的推理输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload, rawResponse: response.Body);
         }
         catch (OAuthTokenException)
         {
@@ -208,11 +233,11 @@ public sealed class CodexOAuthModelTestService(
         }
         catch (OperationCanceledException)
         {
-            return ModelTestResult.Inconclusive(TestCapabilityKeys.Reasoning, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Inconclusive(TestCapabilityKeys.Reasoning, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
         catch (Exception exception)
         {
-            return ModelTestResult.Failed(TestCapabilityKeys.Reasoning, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Failed(TestCapabilityKeys.Reasoning, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
     }
 
@@ -223,9 +248,10 @@ public sealed class CodexOAuthModelTestService(
         CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        string? payload = null;
         try
         {
-            var payload = JsonSerializer.Serialize(new
+            payload = JsonSerializer.Serialize(new
             {
                 model = model.UpstreamModelId,
                 input = BuildInput("请调用 lookup_test_value 查询 code=42。"),
@@ -256,12 +282,14 @@ public sealed class CodexOAuthModelTestService(
                     TestCapabilityKeys.ToolCalling,
                     "Responses 工具调用探针未完成：" + FormatUpstreamFailure(response),
                     TestSource.AutoTest,
-                    stopwatch.ElapsedMilliseconds);
+                    stopwatch.ElapsedMilliseconds,
+                    rawRequest: payload,
+                    rawResponse: response.Body);
             }
 
             return HasFunctionCall(response.Body, "lookup_test_value")
-                ? ModelTestResult.Passed(TestCapabilityKeys.ToolCalling, "Responses 正确发起了 lookup_test_value 工具调用。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds)
-                : ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling, "Responses 请求成功但没有发起预期的工具调用。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                ? ModelTestResult.Passed(TestCapabilityKeys.ToolCalling, "Responses 正确发起了 lookup_test_value 工具调用。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload, rawResponse: response.Body)
+                : ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling, "Responses 请求成功但没有发起预期的工具调用。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload, rawResponse: response.Body);
         }
         catch (OAuthTokenException)
         {
@@ -269,11 +297,11 @@ public sealed class CodexOAuthModelTestService(
         }
         catch (OperationCanceledException)
         {
-            return ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
         catch (Exception exception)
         {
-            return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
     }
 
@@ -284,10 +312,11 @@ public sealed class CodexOAuthModelTestService(
         CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        string? payload = null;
         try
         {
             var imageData = VisionTestImage.BlueCircleRedTriangle();
-            var payload = JsonSerializer.Serialize(new
+            payload = JsonSerializer.Serialize(new
             {
                 model = model.UpstreamModelId,
                 input = new object[]
@@ -322,7 +351,9 @@ public sealed class CodexOAuthModelTestService(
                     $"HTTP {response.StatusCode}：Responses API 未能完成视觉探针。",
                     TestSource.AutoTest,
                     stopwatch.ElapsedMilliseconds,
-                    "{\"judge\":\"request_inconclusive\"}");
+                    "{\"judge\":\"request_inconclusive\"}",
+                    rawRequest: payload,
+                    rawResponse: response.Body);
             }
 
             var answer = ExtractText(response.Body).Trim();
@@ -333,7 +364,9 @@ public sealed class CodexOAuthModelTestService(
                     "识别出蓝色圆形和红色三角形。",
                     TestSource.AutoTest,
                     stopwatch.ElapsedMilliseconds,
-                    "{\"judge\":\"blue_circle_red_triangle\",\"answerChars\":" + answer.Length + "}");
+                    "{\"judge\":\"blue_circle_red_triangle\",\"answerChars\":" + answer.Length + "}",
+                    rawRequest: payload,
+                    rawResponse: response.Body);
             }
 
             if (IsImageUnreadableAnswer(answer))
@@ -343,7 +376,9 @@ public sealed class CodexOAuthModelTestService(
                     "Responses API 接受了图片请求，但模型明确表示无法读取图片。",
                     TestSource.AutoTest,
                     stopwatch.ElapsedMilliseconds,
-                    "{\"judge\":\"image_unreadable\"}");
+                    "{\"judge\":\"image_unreadable\"}",
+                    rawRequest: payload,
+                    rawResponse: response.Body);
             }
 
             return ModelTestResult.Inconclusive(
@@ -353,7 +388,9 @@ public sealed class CodexOAuthModelTestService(
                     : "Responses API 请求成功，但回答未能确认图片中的蓝色圆形和红色三角形。",
                 TestSource.AutoTest,
                 stopwatch.ElapsedMilliseconds,
-                "{\"judge\":\"unrecognized\",\"answerChars\":" + answer.Length + "}");
+                "{\"judge\":\"unrecognized\",\"answerChars\":" + answer.Length + "}",
+                rawRequest: payload,
+                rawResponse: response.Body);
         }
         catch (OAuthTokenException)
         {
@@ -361,11 +398,11 @@ public sealed class CodexOAuthModelTestService(
         }
         catch (OperationCanceledException)
         {
-            return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
         catch (Exception exception)
         {
-            return ModelTestResult.Failed(TestCapabilityKeys.Vision, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Failed(TestCapabilityKeys.Vision, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: payload);
         }
     }
 
@@ -408,6 +445,10 @@ public sealed class CodexOAuthModelTestService(
         bool useFastMode,
         CancellationToken cancellationToken)
     {
+        if (_currentPayloadCapture.Value is { } payloadCapture)
+        {
+            payloadCapture.Request = payload;
+        }
         var timeoutSeconds = provider.TimeoutSeconds;
         using var timeout = timeoutSeconds is not null
             ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
@@ -418,15 +459,32 @@ public sealed class CodexOAuthModelTestService(
         }
 
         var requestCancellationToken = timeout?.Token ?? cancellationToken;
+        var executionCapture = new CodexExecutionCapture();
         await using var response = await executor.ExecuteAsync(
             provider,
             accountId,
             payload,
             streaming,
             useFastMode,
-            requestCancellationToken).ConfigureAwait(false);
+            allowTransportRetry: true,
+            executionCapture: executionCapture,
+            cancellationToken: requestCancellationToken).ConfigureAwait(false);
+        if (_currentPayloadCapture.Value is { } requestCapture)
+        {
+            requestCapture.Request = executionCapture.RawRequestJson ?? requestCapture.Request;
+        }
         var body = await response.Content.ReadAsStringAsync(requestCancellationToken).ConfigureAwait(false);
+        if (_currentPayloadCapture.Value is { } responseCapture)
+        {
+            responseCapture.Response = body;
+        }
         return new ProbeResponse(response.StatusCode, body);
+    }
+
+    private sealed class ModelTestPayloadCapture
+    {
+        public string? Request { get; set; }
+        public string? Response { get; set; }
     }
 
     private static string BuildPayload(string modelId, string input, bool stream)

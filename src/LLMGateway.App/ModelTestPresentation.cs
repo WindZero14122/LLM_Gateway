@@ -1,5 +1,6 @@
 using LLMGateway.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace LLMGateway.App;
@@ -7,6 +8,8 @@ namespace LLMGateway.App;
 /// <summary>Builds the reusable WinUI pieces shown by supplier model-test dialogs.</summary>
 internal static class ModelTestPresentation
 {
+    private static int _payloadControlId;
+
     internal sealed record SuiteOptions(StackPanel Row, RadioButton Basic, RadioButton Detailed);
 
     internal static SuiteOptions CreateSuiteOptions()
@@ -97,7 +100,9 @@ internal static class ModelTestPresentation
                     new TextBlock { Text = "Source: " + result.Source, TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
                     new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
                     new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
-                    new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground }
+                    new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap, Foreground = contentForeground },
+                    CreatePayloadSection("原始请求 JSON", result.RawRequest),
+                    CreatePayloadSection("原始返回文本", result.RawResponse)
                 }
             }
         };
@@ -115,6 +120,44 @@ internal static class ModelTestPresentation
         expander.Resources["ExpanderChevronPointerOverForeground"] = contentForeground;
         expander.Resources["ExpanderChevronPressedForeground"] = contentForeground;
         return expander;
+    }
+
+    internal static void AddRawPayloadDetails(StackPanel target, ModelTestResult result)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(result);
+        target.Children.Add(CreatePayloadSection("原始请求 JSON", result.RawRequest));
+        target.Children.Add(CreatePayloadSection("原始返回文本", result.RawResponse));
+    }
+
+    private static StackPanel CreatePayloadSection(string title, string? payload)
+    {
+        var textBox = new TextBox
+        {
+            Text = payload ?? "（本次测试未捕获到此内容）",
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MaxHeight = 240,
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var automationId = "ModelTestPayload_" + Interlocked.Increment(ref _payloadControlId);
+        AutomationProperties.SetName(textBox, title);
+        AutomationProperties.SetAutomationId(textBox, automationId);
+        return new StackPanel
+        {
+            Spacing = 3,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = title,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+                },
+                textBox
+            }
+        };
     }
 
     private static string DisplayTestName(string key) => key switch

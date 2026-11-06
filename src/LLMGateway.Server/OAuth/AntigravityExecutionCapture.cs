@@ -8,6 +8,8 @@ namespace LLMGateway.Server.OAuth;
 /// </summary>
 public sealed class AntigravityExecutionCapture
 {
+    public string? RawRequestJson { get; internal set; }
+    public string? RawResponseBody { get; internal set; }
     public UsageTokens Tokens { get; internal set; } = UsageTokens.Unknown;
     public long? TimeToFirstMeaningfulOutputMilliseconds { get; internal set; }
     public string? OAuthAccountScopeKey { get; internal set; }

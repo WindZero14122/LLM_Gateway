@@ -21,16 +21,28 @@ public sealed record ModelTestResult(
     string Source,
     DateTimeOffset TestedAtUtc,
     long? DurationMilliseconds = null,
-    string? MetricJson = null)
+    string? MetricJson = null,
+    string? RawRequest = null,
+    string? RawResponse = null)
 {
-    public static ModelTestResult Passed(string capabilityName, string detail, string source, long? durationMs = null, string? metricJson = null)
-        => new(capabilityName, TestStatus.Passed, detail, source, DateTimeOffset.UtcNow, durationMs, metricJson);
+    public static ModelTestResult Passed(string capabilityName, string detail, string source, long? durationMs = null, string? metricJson = null, string? rawRequest = null, string? rawResponse = null)
+        => new(capabilityName, TestStatus.Passed, detail, source, DateTimeOffset.UtcNow, durationMs, metricJson, TruncatePayload(rawRequest), TruncatePayload(rawResponse));
 
-    public static ModelTestResult Failed(string capabilityName, string detail, string source, long? durationMs = null, string? metricJson = null)
-        => new(capabilityName, TestStatus.Failed, detail, source, DateTimeOffset.UtcNow, durationMs, metricJson);
+    public static ModelTestResult Failed(string capabilityName, string detail, string source, long? durationMs = null, string? metricJson = null, string? rawRequest = null, string? rawResponse = null)
+        => new(capabilityName, TestStatus.Failed, detail, source, DateTimeOffset.UtcNow, durationMs, metricJson, TruncatePayload(rawRequest), TruncatePayload(rawResponse));
 
-    public static ModelTestResult Inconclusive(string capabilityName, string detail, string source, long? durationMs = null, string? metricJson = null)
-        => new(capabilityName, TestStatus.Inconclusive, detail, source, DateTimeOffset.UtcNow, durationMs, metricJson);
+    public static ModelTestResult Inconclusive(string capabilityName, string detail, string source, long? durationMs = null, string? metricJson = null, string? rawRequest = null, string? rawResponse = null)
+        => new(capabilityName, TestStatus.Inconclusive, detail, source, DateTimeOffset.UtcNow, durationMs, metricJson, TruncatePayload(rawRequest), TruncatePayload(rawResponse));
+
+    public static string? TruncatePayload(string? text, int maxChars = 8192)
+    {
+        if (text is null || text.Length <= maxChars)
+        {
+            return text;
+        }
+
+        return text[..maxChars] + $"... [截断，共 {text.Length} 字符]";
+    }
 }
 
 /// <summary>Names used as keys in a ProviderModel's latest test result map.</summary>
