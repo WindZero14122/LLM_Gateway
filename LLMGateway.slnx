@@ -9,4 +9,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/LLMGateway.Tests/LLMGateway.Tests.csproj" />
   </Folder>
-</Solution>
+  <Folder Name="/tools/">
+    <Project Path="tools/LLMGateway.ProjectContext.Cli/LLMGateway.ProjectContext.Cli.csproj" />
+  </Folder></Solution>

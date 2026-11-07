@@ -52,6 +52,7 @@
     <Compile Include="..\..\src\LLMGateway.App\RacePoolMutationCoordinator.cs" Link="RacePools\RacePoolMutationCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CardInteractiveRules.cs" Link="UI\CardInteractiveRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesContracts.cs" Link="SidebarFiles\SidebarFilesContracts.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ProjectFileAccessPolicy.cs" Link="SidebarFiles\ProjectFileAccessPolicy.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesSession.cs" Link="SidebarFiles\SidebarFilesSession.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalProjectFileSource.cs" Link="SidebarFiles\LocalProjectFileSource.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileVisuals.cs" Link="SidebarFiles\ProjectFileVisuals.cs" />
@@ -59,4 +60,5 @@
   </ItemGroup>
 
 </Project>
+
 

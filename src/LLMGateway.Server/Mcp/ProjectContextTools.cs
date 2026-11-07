@@ -1,0 +1,163 @@
+using System.Text.Json;
+using LLMGateway.Core.ProjectContext;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+
+namespace LLMGateway.Server.Mcp;
+
+public static class ProjectContextMcpConstants
+{
+    public const string OpenToolName = "project_context_open";
+    public const string ReadDocumentToolName = "project_document_read";
+    public const string ChangesToolName = "project_context_changes";
+    public const string AppendCheckpointToolName = "project_checkpoint_append";
+    public const string ProposeChangeToolName = "project_change_propose";
+
+    public static readonly HashSet<string> AllToolNames = new(StringComparer.Ordinal)
+    {
+        OpenToolName,
+        ReadDocumentToolName,
+        ChangesToolName,
+        AppendCheckpointToolName,
+        ProposeChangeToolName
+    };
+}
+
+[McpServerToolType]
+public sealed class ProjectContextTools(
+    ProjectContext.ProjectContextService service)
+{
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
+    private readonly ProjectContext.ProjectContextService _service = service ?? throw new ArgumentNullException(nameof(service));
+
+    [McpServerTool(Name = ProjectContextMcpConstants.OpenToolName, Title = "Open Project Context")]
+    public async Task<string> OpenContextAsync(
+        string workspaceId,
+        string clientSessionKey,
+        string? workstreamId = null,
+        string? task = null,
+        string? phase = null,
+        string[]? moduleTags = null,
+        string[]? targetPaths = null,
+        string? harnessName = null,
+        CancellationToken cancellationToken = default)
+    {
+        var credential = ProjectContextMcpAccessFilter.CurrentCredential
+            ?? throw new InvalidOperationException("Project context authentication required.");
+
+        var request = new ProjectContextOpenRequest(
+            workspaceId,
+            workstreamId,
+            task,
+            phase,
+            moduleTags,
+            targetPaths,
+            clientSessionKey,
+            harnessName);
+
+        var (response, error) = await _service.OpenAsync(credential, request, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+
+        return JsonSerializer.Serialize(response, JsonOptions);
+    }
+
+    [McpServerTool(Name = ProjectContextMcpConstants.ReadDocumentToolName, Title = "Read Project Document")]
+    public async Task<string> ReadDocumentAsync(
+        string sessionId,
+        string documentId,
+        string? pageToken = null,
+        CancellationToken cancellationToken = default)
+    {
+        var credential = ProjectContextMcpAccessFilter.CurrentCredential
+            ?? throw new InvalidOperationException("Project context authentication required.");
+
+        var request = new ProjectDocumentReadRequest(sessionId, documentId, pageToken);
+        var (response, error) = await _service.ReadDocumentAsync(credential, request, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+
+        return JsonSerializer.Serialize(response, JsonOptions);
+    }
+
+    [McpServerTool(Name = ProjectContextMcpConstants.ChangesToolName, Title = "Get Project Context Changes")]
+    public async Task<string> GetChangesAsync(
+        string sessionId,
+        long afterCursor,
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var credential = ProjectContextMcpAccessFilter.CurrentCredential
+            ?? throw new InvalidOperationException("Project context authentication required.");
+
+        var request = new ProjectContextChangesRequest(sessionId, afterCursor, limit);
+        var (response, error) = await _service.GetChangesAsync(credential, request, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+
+        return JsonSerializer.Serialize(response, JsonOptions);
+    }
+
+    [McpServerTool(Name = ProjectContextMcpConstants.AppendCheckpointToolName, Title = "Append Project Checkpoint")]
+    public async Task<string> AppendCheckpointAsync(
+        string sessionId,
+        string idempotencyKey,
+        string summary,
+        string[]? completed = null,
+        string[]? remaining = null,
+        string[]? blockers = null,
+        string[]? nextSteps = null,
+        string[]? changedPaths = null,
+        CancellationToken cancellationToken = default)
+    {
+        var credential = ProjectContextMcpAccessFilter.CurrentCredential
+            ?? throw new InvalidOperationException("Project context authentication required.");
+
+        var payload = new CheckpointPayload(
+            summary,
+            completed ?? Array.Empty<string>(),
+            remaining ?? Array.Empty<string>(),
+            blockers ?? Array.Empty<string>(),
+            nextSteps ?? Array.Empty<string>(),
+            changedPaths ?? Array.Empty<string>(),
+            Array.Empty<CheckpointEvidence>(),
+            null);
+
+        var request = new ProjectCheckpointAppendRequest(sessionId, idempotencyKey, payload);
+        var (response, error) = await _service.AppendCheckpointAsync(credential, request, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+
+        return JsonSerializer.Serialize(response, JsonOptions);
+    }
+
+    [McpServerTool(Name = ProjectContextMcpConstants.ProposeChangeToolName, Title = "Propose Project Change")]
+    public async Task<string> ProposeChangeAsync(
+        string sessionId,
+        string idempotencyKey,
+        int targetKind,
+        string proposedPayloadJson,
+        string justification,
+        int expectedRevision,
+        string? targetId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var credential = ProjectContextMcpAccessFilter.CurrentCredential
+            ?? throw new InvalidOperationException("Project context authentication required.");
+
+        var request = new ProjectChangeProposeRequest(
+            sessionId,
+            idempotencyKey,
+            (ProposalTargetKind)targetKind,
+            targetId,
+            expectedRevision,
+            proposedPayloadJson,
+            justification);
+
+        var (response, error) = await _service.ProposeChangeAsync(credential, request, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+
+        return JsonSerializer.Serialize(response, JsonOptions);
+    }
+}

@@ -1,10 +1,29 @@
-﻿# LLM Gateway — Agent 交接文档（AGENTS.md）
+# LLM Gateway — Agent 交接文档（AGENTS.md）
 
 ## 安装包归档要求
 
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.68.0 跨 Harness 项目记忆系统与 Project Context MCP 服务（2026-11-07）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.68.0-x64.exe`：66,900,931 字节，SHA-256 `C4F354452DD17E928B16609DC2B63AE1C41575506B85757E778F67C962F4EC41`；ARM64 `artifacts/LLMGateway-Setup-0.68.0-arm64.exe`：62,104,803 字节，SHA-256 `42B2A8DA1D9CAC3D1595B09D8AB06A8EFF470A738182EBA0A4CAE56A5519598B`。两份 FileVersion 均为 0.68.0.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.68.0-SHA256SUMS.txt`。
+
+- 跨 Harness 项目记忆架构与统一上下文服务：
+  - 在 `LLMGateway.Core.ProjectContext` 中定义项目（Project）、工作区（Workspace）、工作流（Workstream）、文档索引（Document）、会话（Session）、检查点（Checkpoint）与变更提案（Proposal）完备领域模型契约；
+  - 提取无 UI 依赖的通用工作区路径安全策略 `ProjectPathPolicy`，严格限制路径穿越、保留敏感目录隔离并兼容现有侧边栏文件浏览服务；
+  - 引入 EF Core 迁移 `202611070025_ProjectContextSchema`，在网关 SQLite 数据库建立 `project_context_*` 关系表族，支持多工作区、多工作流并行开发、不可变修订（TextRevision）哈希快照与游标事件流；
+- 标准 MCP 工具与项目专属凭据隔离机制：
+  - 在网关 `/mcp` 端点挂载 5 大标准项目上下文工具：`project_context_open`、`project_document_read`、`project_context_changes`、`project_checkpoint_append`、`project_change_propose`；
+  - 引入 `sk-project-` 项目专属凭据机制，通过 `ProjectContextCredentialService` 颁发与验证；
+  - 在 `ProjectContextMcpAccessFilter` 中实现工具可见性与调用权限动态拦截：项目凭据仅暴露并允许调用项目上下文工具，有效阻断外部 Agent 越权访问宿主私有识图、联网搜索与灵感管理工具；
+- 跨 Harness 接入生态与管理 CLI 工具：
+  - 交付 `tools/LLMGateway.ProjectContext.Cli` 命令行工具，支持 `init`、`status`、`workspace`、`doc`、`credential` 与 `checkpoint` 管理；
+  - 预置通用 Agent Skill（`templates/skills/project-context/SKILL.md`）、`AGENTS.md` 规则注入片段及主流 Harness（Codex、OpenCode、Claude Code、Cursor）的一键接入配置模板；
+  - 全面预留向下一代跨 Harness 嵌入向量记忆演进能力（基于不可变版本快照与租户分区）。
+- 自动化测试与质量门禁：
+  - 新增定向单元测试覆盖凭据加解密验证、文档多维匹配策略、SQLite 仓储生命周期、服务层作用域隔离、检查点幂等性及提案流转，全量 LLMGateway.Tests 2371/2371 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.68.0 / 0.68.0.0。
 ## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.31-x64.exe`：66,717,016 字节，SHA-256 `90C004786A2DFE36DFB20F2939D8D98D617B624AC20BC023361B16CAC689F90D`；ARM64 `artifacts/LLMGateway-Setup-0.67.31-arm64.exe`：61,928,829 字节，SHA-256 `A83A601E02191F5CCB52A83CFF6D32DEC85B0D0FB0453EDF0C09C4D83BAC509D`。两份 FileVersion 均为 0.67.31.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.31-SHA256SUMS.txt`。
