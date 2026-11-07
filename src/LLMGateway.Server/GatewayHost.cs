@@ -1,3 +1,5 @@
+using LLMGateway.Core.ProjectContext;
+using LLMGateway.Infrastructure.ProjectContext;
 using LLMGateway.Core;
 using LLMGateway.Core.Antigravity;
 using LLMGateway.Core.Search;
@@ -83,6 +85,11 @@ public static class GatewayHost
         builder.Services.AddSingleton<SqliteGatewayConfigurationRepository>();
         builder.Services.AddSingleton<SqliteInspirationRepository>();
         builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationRepository>(static services => services.GetRequiredService<SqliteInspirationRepository>());
+                builder.Services.AddSingleton<SqliteProjectContextRepository>();
+        builder.Services.AddSingleton<IProjectContextRepository>(static services => services.GetRequiredService<SqliteProjectContextRepository>());
+        builder.Services.AddSingleton<ProjectContextCredentialService>();
+        builder.Services.AddSingleton<ProjectContext.ProjectContextService>();
+        builder.Services.AddSingleton<ProjectContextTools>();
         builder.Services.AddSingleton<SqliteInspirationProjectRepository>();
         builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationProjectRepository>(static services => services.GetRequiredService<SqliteInspirationProjectRepository>());
         builder.Services.AddSingleton<SqliteCodexOAuthQuotaHistoryStore>();
@@ -283,7 +290,8 @@ public static class GatewayHost
         builder.Services.AddMcpServer().WithHttpTransport()
             .WithTools<LLMGateway.Server.Mcp.ImageRecognitionTools>()
             .WithTools<LLMGateway.Server.Mcp.SearchTools>()
-            .WithTools<LLMGateway.Server.Mcp.InspirationTools>();
+            .WithTools<LLMGateway.Server.Mcp.InspirationTools>()
+            .WithTools<LLMGateway.Server.Mcp.ProjectContextTools>();
 
         builder.Services.AddSingleton<LLMGateway.Core.Diagnostics.IDiagnosticStore>(services => new LLMGateway.Infrastructure.Diagnostics.FileDiagnosticStore(services.GetRequiredService<IDataDirectoryProvider>()));
         builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.DiagnosticCleanupService>();

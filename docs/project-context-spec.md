@@ -1,0 +1,118 @@
+﻿# 跨 Harness 项目记忆方案规范 (Cross-Harness Project Context Specification)
+
+## 1. 架构目标与定位
+
+在多 Agent 协同施工体系中，同一工程项目经常由多个不同的 Harness（如 Codex、OpenCode、Claude Code、Cursor、Windsurf 等）接力或并行开发。传统上，开发规范、项目设计原则与任务记忆通常绑定在特定 Harness 宿主内部（例如某一客户端私有的 SQLite/Markdown/Vector 存储），导致切换 Harness 时容易发生：
+1. **规范丢失**：新 Harness 无法及时获知项目的最新开发规范、架构红线和必读文档；
+2. **状态脱节**：无法获知上一 Harness 刚才完成了什么、留下了什么阻塞问题、下一个阶段重点聚焦于什么；
+3. **工作树与分支分歧**：多工作树（Worktree）或多机环境下缺乏全局项目维度的任务对齐。
+
+本方案在 **LLM Gateway** 网关层建立中央项目上下文服务：
+- **网关统一存储**：维护项目（Project）、工作区（Workspace）、工作流（Workstream）、文档索引（Document）、会话（Session）、检查点（Checkpoint）与变更提案（Proposal）；
+- **标准 MCP 协议交互**：提供 `project_context_open`、`project_document_read`、`project_context_changes`、`project_checkpoint_append`、`project_change_propose` 五大标准工具；
+- **项目专用凭据与权限隔离**：支持 `sk-project-` 凭据前缀，自动隔离非本项目的工具权限与数据可见性；
+- **工作区安全路径策略**：沿用经过严格门禁的路径判定规则，防止跨目录路径穿越与敏感文件泄露；
+- **预留向量记忆演进能力**：所有文本修订具有不可变哈希（TextRevision）、修订版本号与来源标注，为下一代跨 Harness 嵌入向量检索提供完备底层。
+
+---
+
+## 2. 核心数据模型与存储体系
+
+数据库表统一前缀 `project_context_*`，由 EF Core 迁移 `202611070025_ProjectContextSchema` 管理：
+
+```
+┌────────────────────────────────────────────────────────┐
+│                   ContextProject                       │
+│ (Id, Name, Revision, DefaultWorkstreamId, IsArchived)  │
+└───────────┬────────────────────────────────┬───────────┘
+            │ 1:N                            │ 1:N
+            ▼                                ▼
+┌───────────────────────┐        ┌───────────────────────┐
+│   ContextWorkspace    │        │   ContextWorkstream   │
+│ (RootPath, MachineId) │        │ (Objective, Phase)    │
+└───────────┬───────────┘        └───────────┬───────────┘
+            │                                │
+            └───────────────┬────────────────┘
+                            ▼
+                ┌───────────────────────┐
+                │    ContextSession     │
+                │ (ClientKey, Harness)  │
+                └───────────┬───────────┘
+                            │
+            ┌───────────────┴───────────────┐
+            ▼                               ▼
+┌───────────────────────┐       ┌───────────────────────┐
+│   ContextCheckpoint   │       │    ContextProposal    │
+│ (Completed, Remaining)│       │ (ProposedPayloadJson) │
+└───────────────────────┘       └───────────────────────┘
+```
+
+1. **ContextProject (`project_context_projects`)**：代表一个工程实体，支持单调递增的 Revision。
+2. **ContextWorkspace (`project_context_workspaces`)**：记录工作区物理根路径（NormalizedRootPath）与所在机器标识，支持多工作树（Worktree）与不同开发机。
+3. **ContextWorkstream (`project_context_workstreams`)**：当前聚焦的任务主线，包含 Objective（目标）、Phase（当前阶段，如 Planning / Execution / Review）、Scope（范围标签）与 AcceptanceCriteria（验收条件）。
+4. **ContextDocument (`project_context_documents`)**：项目规范文档索引，支持两种来源（仓库文件 `RepositoryFile` 或网关持久化正文 `GatewayText`），三种读取模式：
+   - `Always`：会话开启时必须阅读；
+   - `Conditional`：根据当前 Phase、ModuleTags 或 TargetPaths 规则动态触发必读；
+   - `Reference`：作为参考文档索引，由 Agent 按需查阅。
+5. **ContextTextRevision (`project_context_text_revisions`)**：针对网关原生保存的正文提供不可变哈希版本快照，支持未来向量化与历史回溯。
+6. **ContextSession (`project_context_sessions`)**：记录具体 Harness 实例的会话状态与最后活跃时间。
+7. **ContextCheckpoint (`project_context_checkpoints`)**：不可变任务交接检查点，记录 Summary、Completed、Remaining、Blockers、NextSteps 与 Git 状态。
+8. **ContextProposal (`project_context_proposals`)**：规范与目标修改提案，确保多人或多 Agent 修改规范具有审阅与幂等性保护。
+9. **ContextCredential (`project_context_credentials`)**：项目专属凭据（存储 SHA-256 哈希），授权范围如 `context:read`、`context:write`。
+10. **ContextEvent (`project_context_events`)**：单调自增游标事件流，支持长连接或轮询感知并发更新。
+
+---
+
+## 3. 标准 MCP 工具定义
+
+MCP Server 挂载于网关 `/mcp` 端点，客户端使用 `Authorization: Bearer sk-project-...` 鉴权。
+
+| 工具名 | 用途 | 关键参数 | 返回值 |
+|---|---|---|---|
+| `project_context_open` | 开启项目会话，获取必读文档与当前焦点 | `workspaceId`, `clientSessionKey`, `workstreamId?`, `phase?`, `moduleTags?` | `sessionId`, `requiredDocuments`, `latestCheckpoint`, `eventCursor` |
+| `project_document_read` | 分页读取必读文档或规范正文 | `sessionId`, `documentId`, `pageToken?` | `content`, `isComplete`, `nextPageToken`, `contentSha256` |
+| `project_context_changes` | 增量拉取最新事件与文档变更 | `sessionId`, `afterCursor`, `limit` | `events`, `changedDocuments`, `nextCursor` |
+| `project_checkpoint_append` | 记录任务交接检查点 | `sessionId`, `idempotencyKey`, `summary`, `completed`, `remaining`, `blockers`, `nextSteps` | `checkpointId`, `eventCursor` |
+| `project_change_propose` | 提交开发规范或工作流目标变更提案 | `sessionId`, `idempotencyKey`, `targetKind`, `proposedPayloadJson`, `justification` | `proposalId`, `status` |
+
+---
+
+## 4. 权限隔离与安全策略
+
+1. **凭据识别与过滤**：
+   - `McpEndpoint` 拦截进入 `/mcp` 的请求；
+   - 若凭据以 `sk-project-` 开头，解析其 SHA-256 哈希并查询 `ContextCredential`；
+   - 通过 `ProjectContextMcpAccessFilter` 拦截：
+     - 在 `tools/list` 响应中，仅向项目凭据暴露项目上下文工具（屏蔽宿主私有的识图、联网搜索与灵感库工具）；
+     - 在 `tools/call` 请求中，阻止项目凭据调用非项目工具；
+     - 注入当前请求的 `ContextCredential` 上下文供服务层进行工作区与项目归属鉴权。
+2. **工作区边界与路径保护**：
+   - 复用 `ProjectPathPolicy` 安全规范，禁止跨根目录访问（如 `..` 穿越）、禁止访问敏感目录（`.git`、`.env`、证书密钥等），限制单文档最大 1 MiB。
+
+---
+
+## 5. 跨 Harness 协作工作流
+
+不同 Harness 协同施工流程如下：
+
+```
+[Agent 1: Codex CLI / Desktop]
+1. `project_context_open` 确认当前处于 Execution 阶段，必读 AGENTS.md；
+2. 读取 AGENTS.md 规范完成功能开发与单元测试；
+3. `project_checkpoint_append` 写入完成点："完成了核心模块重构，通过 32 项测试；待进行端到端验证"；
+4. 退出会话。
+
+[Agent 2: OpenCode / Cursor / Claude Code]
+1. 在同一工程打开新会话，执行 `project_context_open`；
+2. 立即在 `latestCheckpoint` 看到 Agent 1 的进展与留存事项；
+3. 接续完成端到端验证，更新下一个检查点。
+```
+
+---
+
+## 6. 未来向量记忆演化预留说明
+
+网关未来升级跨 Harness 向量记忆时，现有体系无缝向下兼容：
+1. **Revision 粒度切片**：`project_context_text_revisions` 与 `project_context_checkpoints` 均已保存不可变哈希与结构化元数据，可直接作为 Chunk 来源计算 Embedding；
+2. **项目与工作区命名空间**：数据天然按 `ProjectId` 分区，支持多租户与多项目隔离的向量集合检索；
+3. **MCP 扩展端点**：未来可直接在 `ProjectContextTools` 中增加 `project_memory_search(query, topK, kindFilter)` 工具，底层由网关向量引擎提供支持，现有 Harness 客户端无需重新设计存储架构。

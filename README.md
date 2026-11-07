@@ -1,10 +1,20 @@
-﻿# LLM Gateway
+# LLM Gateway
 
 当前版本：`0.67.30`。修复侧边栏灵感页双击附图时误触发卡片单击进入灵感详情的问题，健全附图手势控制器生命周期与命中测试，确保双击复制图片与单击大图预览稳定可用。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
-当前源码版本：**0.67.30**。修复侧边栏灵感页双击附图时误触发卡片单击进入灵感详情的问题，健全附图手势控制器生命周期与命中测试，确保双击复制图片与单击大图预览稳定可用。
+当前源码版本：**0.68.0**。引入跨 Harness 项目记忆系统与 Project Context MCP 集中上下文服务，支持多 Agent 工具隔离与上下文无缝漫游交接。
+
+
+## 跨 Harness 项目记忆系统 (Project Context)
+
+- **中心化项目上下文**：网关在 SQLite 中统一管理项目工程、工作区目录、工作流焦点、规范文档索引、不可变检查点快照与变更提案，彻底解耦 Agent 记忆与单一 Harness 宿主绑定；
+- **标准 MCP 协议服务**：在 /mcp 端点开放 project_context_open、project_document_read、project_context_changes、project_checkpoint_append、project_change_propose 五大标准工具；
+- **项目专用凭据与隔离**：支持 sk-project- 专用凭据，结合 ProjectContextMcpAccessFilter 拦截工具发现与调用，仅向外部 Agent 暴露项目上下文工具，有效保护宿主私有资源；
+- **多 Harness 无缝漫游**：附带通用 Skill 模板、AGENTS.md 规则注入片段及主流工具（Codex、OpenCode、Claude Code、Cursor）接入配置；
+- **管理 CLI 工具**：交付 	ools/LLMGateway.ProjectContext.Cli 命令行工具，支持工程初始化、工作区绑定、文档管理、凭据发放与状态查询；
+- **向量记忆演进预留**：所有文本修订与检查点保存 SHA-256 哈希版本快照并按租户项目分区，为下一代跨 Harness 嵌入向量检索提供完备底层。
 
 ## 用户级技能管理
 

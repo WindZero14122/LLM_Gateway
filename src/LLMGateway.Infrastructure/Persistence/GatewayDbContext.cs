@@ -25,6 +25,16 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<InspirationReviewRow> InspirationReviews => Set<InspirationReviewRow>();
     public DbSet<InspirationAttachmentRow> InspirationAttachments => Set<InspirationAttachmentRow>();
     public DbSet<InspirationProjectRow> InspirationProjects => Set<InspirationProjectRow>();
+    public DbSet<ProjectContextProjectRow> ProjectContextProjects => Set<ProjectContextProjectRow>();
+    public DbSet<ProjectContextWorkspaceRow> ProjectContextWorkspaces => Set<ProjectContextWorkspaceRow>();
+    public DbSet<ProjectContextWorkstreamRow> ProjectContextWorkstreams => Set<ProjectContextWorkstreamRow>();
+    public DbSet<ProjectContextSessionRow> ProjectContextSessions => Set<ProjectContextSessionRow>();
+    public DbSet<ProjectContextDocumentRow> ProjectContextDocuments => Set<ProjectContextDocumentRow>();
+    public DbSet<ProjectContextTextRevisionRow> ProjectContextTextRevisions => Set<ProjectContextTextRevisionRow>();
+    public DbSet<ProjectContextCheckpointRow> ProjectContextCheckpoints => Set<ProjectContextCheckpointRow>();
+    public DbSet<ProjectContextProposalRow> ProjectContextProposals => Set<ProjectContextProposalRow>();
+    public DbSet<ProjectContextCredentialRow> ProjectContextCredentials => Set<ProjectContextCredentialRow>();
+    public DbSet<ProjectContextEventRow> ProjectContextEvents => Set<ProjectContextEventRow>();
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ProviderRow>(entity =>
@@ -305,6 +315,139 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.HasIndex(row => row.NormalizedFolderPath).IsUnique();
             entity.HasIndex(row => row.SortOrder);
         });
+
+        modelBuilder.Entity<ProjectContextProjectRow>(entity =>
+        {
+            entity.ToTable("project_context_projects");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.Name).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.DefaultWorkstreamId).HasMaxLength(128);
+        });
+
+        modelBuilder.Entity<ProjectContextWorkspaceRow>(entity =>
+        {
+            entity.ToTable("project_context_workspaces");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.MachineId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.RootPath).HasMaxLength(4096).IsRequired();
+            entity.Property(row => row.NormalizedRootPath).HasMaxLength(4096).IsRequired();
+            entity.HasIndex(row => new { row.ProjectId, row.NormalizedRootPath });
+        });
+
+        modelBuilder.Entity<ProjectContextWorkstreamRow>(entity =>
+        {
+            entity.ToTable("project_context_workstreams");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.Title).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.Objective).HasMaxLength(4096).IsRequired();
+            entity.Property(row => row.Phase).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.ScopeJson).IsRequired();
+            entity.Property(row => row.AcceptanceCriteriaJson).IsRequired();
+            entity.Property(row => row.TargetBranch).HasMaxLength(256);
+            entity.Property(row => row.WorkspaceId).HasMaxLength(128);
+            entity.HasIndex(row => new { row.ProjectId, row.Status });
+        });
+
+        modelBuilder.Entity<ProjectContextSessionRow>(entity =>
+        {
+            entity.ToTable("project_context_sessions");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.WorkspaceId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.WorkstreamId).HasMaxLength(128);
+            entity.Property(row => row.CredentialId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ClientSessionKey).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.HarnessName).HasMaxLength(128).IsRequired();
+            entity.HasIndex(row => new { row.CredentialId, row.ClientSessionKey });
+        });
+
+        modelBuilder.Entity<ProjectContextDocumentRow>(entity =>
+        {
+            entity.ToTable("project_context_documents");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.Title).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.RelativePath).HasMaxLength(1024);
+            entity.Property(row => row.TextRevisionId).HasMaxLength(128);
+            entity.Property(row => row.ApplicablePhasesJson).IsRequired();
+            entity.Property(row => row.ApplicableModuleTagsJson).IsRequired();
+            entity.Property(row => row.ApplicablePathPrefixesJson).IsRequired();
+            entity.HasIndex(row => new { row.ProjectId, row.IsArchived });
+        });
+
+        modelBuilder.Entity<ProjectContextTextRevisionRow>(entity =>
+        {
+            entity.ToTable("project_context_text_revisions");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.Content).IsRequired();
+            entity.Property(row => row.ContentSha256).HasMaxLength(64).IsRequired();
+            entity.HasIndex(row => new { row.ProjectId, row.ContentSha256 });
+        });
+
+        modelBuilder.Entity<ProjectContextCheckpointRow>(entity =>
+        {
+            entity.ToTable("project_context_checkpoints");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.WorkstreamId).HasMaxLength(128);
+            entity.Property(row => row.SessionId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.IdempotencyKey).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.PayloadJson).IsRequired();
+            entity.Property(row => row.SupersedesId).HasMaxLength(128);
+            entity.HasIndex(row => new { row.ProjectId, row.WorkstreamId, row.CreatedAtUtc });
+            entity.HasIndex(row => new { row.SessionId, row.IdempotencyKey }).IsUnique();
+        });
+
+        modelBuilder.Entity<ProjectContextProposalRow>(entity =>
+        {
+            entity.ToTable("project_context_proposals");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.WorkstreamId).HasMaxLength(128);
+            entity.Property(row => row.SessionId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.IdempotencyKey).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.TargetId).HasMaxLength(128);
+            entity.Property(row => row.ProposedPayloadJson).IsRequired();
+            entity.Property(row => row.Justification).HasMaxLength(4096).IsRequired();
+            entity.HasIndex(row => new { row.ProjectId, row.Status });
+            entity.HasIndex(row => new { row.SessionId, row.IdempotencyKey }).IsUnique();
+        });
+
+        modelBuilder.Entity<ProjectContextCredentialRow>(entity =>
+        {
+            entity.ToTable("project_context_credentials");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.Name).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.KeyHash).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.ScopesJson).IsRequired();
+            entity.HasIndex(row => row.KeyHash).IsUnique();
+            entity.HasIndex(row => new { row.ProjectId, row.IsActive });
+        });
+
+        modelBuilder.Entity<ProjectContextEventRow>(entity =>
+        {
+            entity.ToTable("project_context_events");
+            entity.HasKey(row => row.Cursor);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.WorkstreamId).HasMaxLength(128);
+            entity.Property(row => row.EventType).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.EntityId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.PayloadJson).IsRequired();
+            entity.HasIndex(row => new { row.ProjectId, row.Cursor });
+        });
     }
 }
 
@@ -554,3 +697,4 @@ public sealed class AntigravityOAuthQuotaSnapshotRow
     public DateTime FetchedAtUtc { get; set; }
     public string SnapshotJson { get; set; } = string.Empty;
 }
+

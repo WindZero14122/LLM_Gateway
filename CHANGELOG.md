@@ -1,4 +1,22 @@
-﻿# Changelog
+# Changelog
+
+## 0.68.0（跨 Harness 项目记忆系统与 Project Context MCP 服务）
+
+- 跨 Harness 项目记忆架构与统一上下文服务：
+  - 在 `LLMGateway.Core.ProjectContext` 中定义项目（Project）、工作区（Workspace）、工作流（Workstream）、文档索引（Document）、会话（Session）、检查点（Checkpoint）与变更提案（Proposal）完备领域模型契约；
+  - 提取无 UI 依赖的通用工作区路径安全策略 `ProjectPathPolicy`，严格限制路径穿越、保留敏感目录隔离并兼容现有侧边栏文件浏览服务；
+  - 引入 EF Core 迁移 `202611070025_ProjectContextSchema`，在网关 SQLite 数据库建立 `project_context_*` 关系表族，支持多工作区、多工作流并行开发、不可变修订（TextRevision）哈希快照与游标事件流；
+- 标准 MCP 工具与项目专属凭据隔离机制：
+  - 在网关 `/mcp` 端点挂载 5 大标准项目上下文工具：`project_context_open`、`project_document_read`、`project_context_changes`、`project_checkpoint_append`、`project_change_propose`；
+  - 引入 `sk-project-` 项目专属凭据机制，通过 `ProjectContextCredentialService` 颁发与验证；
+  - 在 `ProjectContextMcpAccessFilter` 中实现工具可见性与调用权限动态拦截：项目凭据仅暴露并允许调用项目上下文工具，有效阻断外部 Agent 越权访问宿主私有识图、联网搜索与灵感管理工具；
+- 跨 Harness 接入生态与管理 CLI 工具：
+  - 交付 `tools/LLMGateway.ProjectContext.Cli` 命令行工具，支持 `init`、`status`、`workspace`、`doc`、`credential` 与 `checkpoint` 管理；
+  - 预置通用 Agent Skill（`templates/skills/project-context/SKILL.md`）、`AGENTS.md` 规则注入片段及主流 Harness（Codex、OpenCode、Claude Code、Cursor）的一键接入配置模板；
+  - 全面预留向下一代跨 Harness 嵌入向量记忆演进能力（基于不可变版本快照与租户分区）。
+- 自动化测试与质量门禁：
+  - 新增定向单元测试覆盖凭据加解密验证、文档多维匹配策略、SQLite 仓储生命周期、服务层作用域隔离、检查点幂等性及提案流转，全量 LLMGateway.Tests 2371/2371 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.68.0 / 0.68.0.0。
 
 ## 0.67.31（Antigravity OAuth 支持获取与选择 Gemini 4 模型）
 
