@@ -190,6 +190,8 @@ public static class GatewayHost
         builder.Services.AddSingleton<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthClient>(services => new(
             services.GetRequiredService<IHttpClientFactory>().CreateClient("WorkBuddyClient"),
             services.GetRequiredService<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthOptions>()));
+        builder.Services.AddSingleton<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthProvider>();
+        builder.Services.AddSingleton<IOAuthProvider>(static services => services.GetRequiredService<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthProvider>());
         builder.Services.AddSingleton<WorkBuddyChatCompletionsAdapter>();
         builder.Services.AddSingleton<WorkBuddyOAuthModelTestService>();
         builder.Services.AddSingleton<AntigravityResponsesAdapter>();

@@ -41,6 +41,12 @@ public sealed class WorkBuddyChatCompletionsAdapter(
         var lease = await _accountResolver.ResolveAsync(provider, cancellationToken).ConfigureAwait(false);
         if (lease is null)
         {
+            if (!context.Response.HasStarted)
+            {
+                context.Response.StatusCode = 401;
+                context.Response.ContentType = "application/json; charset=utf-8";
+                await context.Response.WriteAsync("{\"error\":{\"message\":\"WorkBuddy OAuth account not found or not ready.\",\"type\":\"invalid_request_error\",\"code\":\"oauth_login_required\"}}", cancellationToken).ConfigureAwait(false);
+            }
             return new WorkBuddyChatCompletionResult(401, false, UsageTokens.Unknown, null, null, null, "WorkBuddy OAuth account not found or not ready.");
         }
 
@@ -81,6 +87,12 @@ public sealed class WorkBuddyChatCompletionsAdapter(
             if (!response.IsSuccessStatusCode)
             {
                 var errBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                if (!context.Response.HasStarted)
+                {
+                    context.Response.StatusCode = (int)response.StatusCode;
+                    context.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/json; charset=utf-8";
+                    await context.Response.WriteAsync(errBody, cancellationToken).ConfigureAwait(false);
+                }
                 return new WorkBuddyChatCompletionResult((int)response.StatusCode, false, UsageTokens.Unknown, null, errBody, lease.AccountId, $"WorkBuddy upstream returned HTTP {response.StatusCode}: {errBody}");
             }
 
