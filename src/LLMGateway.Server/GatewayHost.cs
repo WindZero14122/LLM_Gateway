@@ -191,6 +191,7 @@ public static class GatewayHost
             services.GetRequiredService<IHttpClientFactory>().CreateClient("WorkBuddyClient"),
             services.GetRequiredService<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthOptions>()));
         builder.Services.AddSingleton<WorkBuddyChatCompletionsAdapter>();
+        builder.Services.AddSingleton<WorkBuddyOAuthModelTestService>();
         builder.Services.AddSingleton<AntigravityResponsesAdapter>();
         builder.Services.AddSingleton<AntigravityOAuthModelTestService>();
         builder.Services.AddSingleton<CodexOAuthModelTestService>();

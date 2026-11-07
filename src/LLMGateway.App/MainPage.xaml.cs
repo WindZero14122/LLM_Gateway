@@ -2286,7 +2286,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private bool HasConfiguredApiKey(StoredProvider provider)
     {
-        if (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth)
+        if (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth)
         {
             return true;
         }
