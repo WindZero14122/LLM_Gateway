@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## 0.68.2（WorkBuddy 模型测试与 API Key 白名单修复）
+
+- 修复 WorkBuddy 免 API Key 校验逻辑：将 WorkBuddyOAuth 纳入 HasConfiguredApiKey 白名单，彻底消除测试模型时报错“尚未配置 API Key”的阻断；
+- 新增 WorkBuddy 原生模型测试服务与端点：实现 WorkBuddyOAuthModelTestService 与 /admin/oauth/workbuddy/test，支持前台直接对已添加的 WorkBuddy 模型运行文本、流式、工具调用与视觉探针测试；
+- 还原准确的预置模型清单，支持用户手动输入精准上游 Model ID。
+
 ## 0.68.1（WorkBuddy 免客户端反代与长效免登支持）
 
 - 完整实现 WorkBuddy（腾讯国内版与国际版）免客户端接入与协议反代：

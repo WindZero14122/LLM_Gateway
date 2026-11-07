@@ -22,26 +22,15 @@ public sealed class WorkBuddyOAuthClient
     public static IReadOnlyList<DiscoveredOAuthModel> DefaultKnownModels { get; } = new DiscoveredOAuthModel[]
     {
         new("auto", "Auto (自动推荐)", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
+        new("hy4-preview", "混元-4-Preview", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
+        new("hy3", "混元-3", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("deepseek-v4-pro", "DeepSeek-V4-Pro", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("deepseek-v4", "DeepSeek-V4", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("deepseek-r1", "DeepSeek-R1", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("deepseek-v3", "DeepSeek-V3", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("hy4-preview", "混元-4-Preview", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("hy4", "混元-4", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("hy3", "混元-3", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("hunyuan-standard", "混元-Standard", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("hunyuan-turbo", "混元-Turbo", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("glm-5.3", "GLM-5.3", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("glm-5.3-flash", "GLM-5.3-Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("glm-5.2", "GLM-5.2", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("glm-4-plus", "GLM-4-Plus", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("kimi-k3-1", "Kimi-K3-1", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("kimi-k2.5", "Kimi-K2.5", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("minimax-m3", "MiniMax-M3", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("minimax-text-01", "MiniMax-Text-01", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("qwen-2.5-coder-32b", "Qwen-2.5-Coder-32B", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("qwen-2.5-72b", "Qwen-2.5-72B", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}")
+        new("minimax-m3", "MiniMax-M3", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}")
     };
 
     public HttpRequestMessage CreateAuthenticatedRequest(
