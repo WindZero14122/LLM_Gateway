@@ -7,6 +7,8 @@
 
 ## 0.68.0 跨 Harness 项目记忆系统与 Project Context MCP 服务（2026-11-07）
 
+- x64 安装器 `artifacts/LLMGateway-Setup-0.68.0-x64.exe`：66,900,931 字节，SHA-256 `C4F354452DD17E928B16609DC2B63AE1C41575506B85757E778F67C962F4EC41`；ARM64 `artifacts/LLMGateway-Setup-0.68.0-arm64.exe`：62,104,803 字节，SHA-256 `42B2A8DA1D9CAC3D1595B09D8AB06A8EFF470A738182EBA0A4CAE56A5519598B`。两份 FileVersion 均为 0.68.0.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.68.0-SHA256SUMS.txt`。
+
 - 跨 Harness 项目记忆架构与统一上下文服务：
   - 在 `LLMGateway.Core.ProjectContext` 中定义项目（Project）、工作区（Workspace）、工作流（Workstream）、文档索引（Document）、会话（Session）、检查点（Checkpoint）与变更提案（Proposal）完备领域模型契约；
   - 提取无 UI 依赖的通用工作区路径安全策略 `ProjectPathPolicy`，严格限制路径穿越、保留敏感目录隔离并兼容现有侧边栏文件浏览服务；
