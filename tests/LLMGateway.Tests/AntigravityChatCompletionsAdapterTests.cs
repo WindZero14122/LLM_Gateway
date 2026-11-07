@@ -379,6 +379,48 @@ public sealed class AntigravityChatCompletionsAdapterTests
     }
 
     [Fact]
+    public async Task ArgonNonStreamingModelTest_UsesDailySseAndCombinesTextToolAndVisionResults()
+    {
+        var call = 0;
+        var handler = new Handler(request =>
+        {
+            Assert.Equal("https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse",
+                request.RequestUri!.AbsoluteUri);
+            var envelope = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            using var document = JsonDocument.Parse(envelope);
+            Assert.False(document.RootElement.TryGetProperty("stream", out _));
+            Assert.Equal("gemini-4-argon-medium", document.RootElement.GetProperty("model").GetString());
+            Assert.Equal("MEDIUM", document.RootElement.GetProperty("request").GetProperty("generationConfig").GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
+            call++;
+            var firstEvent = call switch
+            {
+                1 => """{"response":{"candidates":[{"content":{"parts":[{"text":"1"}]}}]}}""",
+                2 => """{"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup_test_value","args":{"code":"42"}}}]}}]}}""",
+                _ => """{"response":{"candidates":[{"content":{"parts":[{"text":"BLUE_CIRCLE_RED_TRIANGLE"}]}}]}}"""
+            };
+            var secondEvent = call == 1
+                ? """{"response":{"candidates":[{"content":{"parts":[{"text":"2"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}}}"""
+                : """{"response":{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}}}""";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($"data: {firstEvent}\n\ndata: {secondEvent}\n\n", Encoding.UTF8, "text/event-stream")
+            };
+        });
+        var service = new AntigravityOAuthModelTestService(
+            CreateAdapter(handler, new FakeTokenCoordinator()), new LLMGateway.Server.Testing.TestConcurrencyGate());
+        var provider = CreateProvider();
+        var model = new ProviderModel("model", provider.Id, "gemini-4-argon");
+
+        var results = await service.RunAsync(provider, model,
+            [TestCapabilityKeys.Text, TestCapabilityKeys.ToolCalling, TestCapabilityKeys.Vision]);
+
+        Assert.Equal(3, call);
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Text].Status);
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
+        Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_RetriesOnceAfterUnauthorizedToken()
     {
         var coordinator = new FakeTokenCoordinator();

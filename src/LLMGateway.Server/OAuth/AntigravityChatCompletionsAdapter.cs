@@ -111,11 +111,13 @@ public sealed class AntigravityChatCompletionsAdapter(
         {
             executionCapture.OAuthAccountScopeKey = accountScopeKey;
         }
-        // Claude-backed Antigravity models use the SSE endpoint even when the
+        // Claude and Argon models use the SSE endpoint even when the
         // downstream caller asks for a non-streaming Chat/Responses result.
         var claudeModel = upstreamModelId.Contains("claude", StringComparison.OrdinalIgnoreCase);
+        var argonModel = AntigravityRequestAdapter.IsArgonModel(upstreamModelId);
+        var upstreamStreaming = streaming || claudeModel || argonModel;
         var sendBudget = new AntigravitySendBudget(MaxSendAttempts);
-        var sendResult = await SendAsync(provider, lease, projectId, rawJson, upstreamModelId, streaming || claudeModel,
+        var sendResult = await SendAsync(provider, lease, projectId, rawJson, upstreamModelId, upstreamStreaming,
             accountScopeKey, sendBudget, cancellationToken, allowTransportRetry: allowTransportRetry,
             executionCapture: executionCapture).ConfigureAwait(false);
         var failure = (AntigravityFailureInfo?)null;
@@ -136,7 +138,7 @@ public sealed class AntigravityChatCompletionsAdapter(
                         sendResult.Response.Dispose();
                         await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                         sendResult = await SendAsync(provider, sendResult.Lease, projectId, rawJson, upstreamModelId,
-                            streaming || claudeModel, accountScopeKey, sendBudget, cancellationToken,
+                            upstreamStreaming, accountScopeKey, sendBudget, cancellationToken,
                             allowUnauthorizedRetry: false, allowTransportRetry: allowTransportRetry,
                             executionCapture: executionCapture).ConfigureAwait(false);
                         failure = null;
@@ -176,8 +178,8 @@ public sealed class AntigravityChatCompletionsAdapter(
             var result = streaming
                 ? await ForwardStreamingAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
                     cancellationToken, streamBridge, executionCapture).ConfigureAwait(false)
-                : claudeModel
-                    ? await ForwardClaudeNonStreamingAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
+                : (claudeModel || argonModel)
+                    ? await ForwardNonStreamingSseAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
                         cancellationToken).ConfigureAwait(false)
                     : await ForwardJsonAsync(context, response, provider.Id, upstreamModelId, accountScopeKey,
                         cancellationToken).ConfigureAwait(false);
@@ -239,6 +241,14 @@ public sealed class AntigravityChatCompletionsAdapter(
                 requestJson,
                 projectId,
                 "agent-" + Guid.NewGuid().ToString("D"));
+            if (AntigravityRequestAdapter.IsArgonModel(upstreamModelId))
+            {
+                using var wireDocument = JsonDocument.Parse(envelope);
+                var wireRoot = wireDocument.RootElement;
+                Diagnostics.DiagnosticSession.Current?.Set("antigravity.wire_model", wireRoot.GetProperty("model").GetString());
+                Diagnostics.DiagnosticSession.Current?.Set("antigravity.thinking_level", wireRoot.GetProperty("request").GetProperty("generationConfig").GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
+                Diagnostics.DiagnosticSession.Current?.Set("antigravity.upstream_method", streaming ? "streamGenerateContent" : "generateContent");
+            }
             using var request = new HttpRequestMessage(
                 HttpMethod.Post,
                 streaming ? StreamGenerateContentEndpoint : GenerateContentEndpoint)
@@ -462,7 +472,7 @@ public sealed class AntigravityChatCompletionsAdapter(
             converted);
     }
 
-    private async Task<AntigravityChatCompletionResult> ForwardClaudeNonStreamingAsync(
+    private async Task<AntigravityChatCompletionResult> ForwardNonStreamingSseAsync(
         HttpContext context,
         HttpResponseMessage response,
         string providerId,

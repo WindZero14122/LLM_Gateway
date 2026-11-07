@@ -20,6 +20,8 @@ public static class AntigravityRequestAdapter
         using var document = ParseObject(rawJson, "The Chat Completions request must be a JSON object.");
         var root = document.RootElement;
         var model = RequiredString(root, "model");
+        var argonLevel = ResolveArgonLevel(model, ReadString(root, "reasoning_effort"));
+        if (argonLevel is not null) model = "gemini-4-argon-" + argonLevel;
         var isGeminiModel = AntigravityModelFamily.FromModelId(model) == AntigravityModelFamily.Gemini;
         if (!root.TryGetProperty("messages", out var messages) || messages.ValueKind != JsonValueKind.Array)
         {
@@ -106,6 +108,16 @@ public static class AntigravityRequestAdapter
             Copy(root, generationConfig, "max_tokens", "maxOutputTokens");
         }
 
+        if (argonLevel is not null)
+        {
+            generationConfig["maxOutputTokens"] ??= JsonValue.Create(65536);
+            generationConfig["thinkingConfig"] = new JsonObject
+            {
+                ["includeThoughts"] = true,
+                ["thinkingLevel"] = argonLevel.ToUpperInvariant()
+            };
+        }
+
         if (root.TryGetProperty("stop", out var stop))
         {
             if (stop.ValueKind == JsonValueKind.Array)
@@ -159,6 +171,24 @@ public static class AntigravityRequestAdapter
         };
         request["sessionId"] = ResolveSessionId(root, messages);
         return envelope.ToJsonString(JsonOptions);
+    }
+
+    public static bool IsArgonModel(string model) => ResolveArgonLevel(model, null) is not null;
+
+    public static string? ResolveArgonLevel(string model, string? effort)
+    {
+        var normalized = model.ToLowerInvariant();
+        if (normalized.StartsWith("antigravity-", StringComparison.Ordinal)) normalized = normalized[12..];
+        const string family = "gemini-4-argon";
+        if (normalized != family && normalized != family + "-low" && normalized != family + "-medium" && normalized != family + "-high") return null;
+        if (normalized != family) return normalized[(family.Length + 1)..];
+        if (effort is not null)
+        {
+            var level = effort.ToLowerInvariant();
+            if (level is not ("low" or "medium" or "high")) throw InvalidRequest("Gemini 4 Argon supports low, medium, or high reasoning effort.", "reasoning_effort");
+            return level;
+        }
+        return normalized == family ? "medium" : normalized[(family.Length + 1)..];
     }
 
     private static JsonObject? ConvertToolChoice(JsonElement root)

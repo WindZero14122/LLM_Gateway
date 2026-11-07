@@ -1,4 +1,9 @@
-﻿# Changelog
+# Changelog
+
+## 0.68.3（Gemini Argon OAuth 调用修复）
+
+- 修复 Argon 思考档位路由和 SSE 非流式聚合，导入模型时保留推理档位。
+- 补充模型测试与无正文协议诊断。
 
 ## 0.68.2（WorkBuddy 模型测试与 API Key 白名单修复）
 

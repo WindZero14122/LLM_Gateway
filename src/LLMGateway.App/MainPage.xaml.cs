@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
@@ -138,7 +138,7 @@ public sealed partial class MainPage : Page
         bool HasClientSecret,
         bool ClientSecretUsable);
 
-    private sealed record OAuthModelOption(string Id, string DisplayName);
+    private sealed record OAuthModelOption(string Id, string DisplayName, IReadOnlyList<ReasoningEffort>? ReasoningEfforts = null);
 
     private sealed record RacePoolPickerResult(IReadOnlyList<StoredProviderModel>? Selected, string? ImportProviderId);
     private enum ModelImportCloseReason
@@ -6400,6 +6400,20 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     {
                         if (existingIds.Contains(model.Id))
                         {
+                            var existing = snapshot.ProviderModels.First(candidate => candidate.ProviderId == provider.Id && string.Equals(candidate.UpstreamModelId, model.Id, StringComparison.OrdinalIgnoreCase));
+                            if (provider.Kind == ProviderKind.AntigravityOAuth && string.Equals(model.Id, "gemini-4-argon", StringComparison.OrdinalIgnoreCase) && existing.ReasoningEffortsJson is null)
+                            {
+                                var capabilities = GatewayConfigurationJson.DeserializeCapabilities(existing.CapabilitiesJson);
+                                if (capabilities.GetState(Capability.Reasoning) == CapabilityState.Unknown)
+                                {
+                                    var states = new Dictionary<Capability, CapabilityState>(capabilities.States) { [Capability.Reasoning] = CapabilityState.Supported };
+                                    await _repository.UpsertProviderModelAsync(existing with
+                                    {
+                                        CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(states)),
+                                        ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(model.ReasoningEfforts ?? [ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High])
+                                    });
+                                }
+                            }
                             continue;
                         }
 
@@ -6419,12 +6433,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                             provider.Id,
                             model.Id,
                             displayName,
-                            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
+                            GatewayConfigurationJson.SerializeCapabilities(model.ReasoningEfforts is { Count: > 0 } ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning) : CapabilityProfile.FromSupported(Capability.TextGeneration)),
                             true,
                             sortOrder,
                             ModelPricePresets.TryGet(model.Id) is { } preset
                                 ? GatewayConfigurationJson.SerializePricing(preset)
                                 : null,
+                            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(model.ReasoningEfforts),
                             Protocol: modelProtocol,
                             ContextWindowTokens: contextTokens));
                         sortOrder += 10;
@@ -9056,9 +9071,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     var displayName = model.TryGetProperty("displayName", out var displayNameElement) && displayNameElement.ValueKind == JsonValueKind.String
                         ? displayNameElement.GetString()
                         : null;
+                    var efforts = model.TryGetProperty("reasoningEfforts", out var effortArray) && effortArray.ValueKind == JsonValueKind.Array
+                        ? effortArray.EnumerateArray().Where(static e => e.ValueKind == JsonValueKind.String)
+                            .Select(static e => Enum.TryParse<ReasoningEffort>(e.GetString(), true, out var effort) ? (ReasoningEffort?)effort : null)
+                            .Where(static e => e.HasValue).Select(static e => e!.Value).Distinct().ToArray()
+                        : null;
                     return string.IsNullOrWhiteSpace(id)
                         ? null
-                        : new OAuthModelOption(id, string.IsNullOrWhiteSpace(displayName) ? id : displayName);
+                        : new OAuthModelOption(id, string.IsNullOrWhiteSpace(displayName) ? id : displayName, efforts);
                 })
                 .Where(static model => model is not null)
                 .Select(static model => model!)

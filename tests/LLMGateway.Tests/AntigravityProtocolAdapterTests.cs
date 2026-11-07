@@ -8,6 +8,33 @@ namespace LLMGateway.Tests;
 public sealed class AntigravityProtocolAdapterTests
 {
     [Theory]
+    [InlineData("gemini-4-argon", null, "medium")]
+    [InlineData("gemini-4-argon", "high", "high")]
+    [InlineData("gemini-4-argon-low", null, "low")]
+    [InlineData("gemini-4-argon-low", "high", "low")]
+    [InlineData("antigravity-gemini-4-argon", "low", "low")]
+    public void Argon_routes_tier_and_thinking_configuration(string model, string? effort, string expected)
+    {
+        var input = JsonSerializer.Serialize(new { model, reasoning_effort = effort, max_tokens = 123, messages = new[] { new { role = "user", content = "hi" } } });
+        using var document = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "project"));
+        Assert.Equal("gemini-4-argon-" + expected, document.RootElement.GetProperty("model").GetString());
+        var config = document.RootElement.GetProperty("request").GetProperty("generationConfig");
+        Assert.Equal(123, config.GetProperty("maxOutputTokens").GetInt32());
+        Assert.Equal(expected.ToUpperInvariant(), config.GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
+        Assert.True(config.GetProperty("thinkingConfig").GetProperty("includeThoughts").GetBoolean());
+    }
+
+    [Fact]
+    public void Argon_default_output_limit_and_invalid_effort_are_handled()
+    {
+        const string request = """{"model":"gemini-4-argon","messages":[{"role":"user","content":"hi"}]}""";
+        using var result = JsonDocument.Parse(AntigravityRequestAdapter.ChatCompletionsToAntigravity(request, "project"));
+        Assert.Equal(65536, result.RootElement.GetProperty("request").GetProperty("generationConfig").GetProperty("maxOutputTokens").GetInt32());
+        const string invalid = """{"model":"gemini-4-argon","reasoning_effort":"max","messages":[]}""";
+        var error = Assert.Throws<AntigravityProtocolException>(() => AntigravityRequestAdapter.ChatCompletionsToAntigravity(invalid, "project"));
+        Assert.Equal("reasoning_effort", error.Parameter);
+    }
+    [Theory]
     [InlineData("{\"url\":\"https://example.com/clip.mp4?token=sample\"}", "video/mp4")]
     [InlineData("\"http://example.com/clip.WEBM\"", "video/webm")]
     [InlineData("{\"url\":\"https://example.com/opaque\",\"mime_type\":\"video/quicktime\"}", "video/quicktime")]

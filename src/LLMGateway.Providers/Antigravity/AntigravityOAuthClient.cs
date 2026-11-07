@@ -253,7 +253,7 @@ public sealed class AntigravityOAuthClient
     /// </summary>
     public static readonly IReadOnlyList<DiscoveredOAuthModel> DefaultKnownModels = new DiscoveredOAuthModel[]
     {
-        new("gemini-4-argon", "Gemini 4 Argon", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
+        new("gemini-4-argon", "Gemini 4 Argon", CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning), [ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High], "{}"),
         new("gemini-4-carbon", "Gemini 4 Carbon", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("gemini-2.5-pro", "Gemini 2.5 Pro", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
         new("gemini-2.5-flash", "Gemini 2.5 Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}")
@@ -319,11 +319,12 @@ public sealed class AntigravityOAuthClient
         var displayName = item.ValueKind == JsonValueKind.Object
             ? GetString(item, "displayName") ?? GetString(item, "display_name") ?? id
             : id;
+        var argon = string.Equals(id, "gemini-4-argon", StringComparison.OrdinalIgnoreCase);
         discovered[id] = new DiscoveredOAuthModel(
             id,
             displayName,
-            CapabilityProfile.FromSupported(Capability.TextGeneration),
-            null,
+            argon ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning) : CapabilityProfile.FromSupported(Capability.TextGeneration),
+            argon ? [ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High] : null,
             "{}");
     }
 
