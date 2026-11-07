@@ -129,6 +129,9 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
 
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Text].Status);
         Assert.Contains("文本生成正常", results[TestCapabilityKeys.Text].Detail, StringComparison.Ordinal);
+        Assert.Contains("\"input\"", results[TestCapabilityKeys.Text].RawRequest, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"messages\"", results[TestCapabilityKeys.Text].RawRequest, StringComparison.Ordinal);
+        Assert.Contains("output_text", results[TestCapabilityKeys.Text].RawResponse, StringComparison.Ordinal);
     }
 
     [Fact]

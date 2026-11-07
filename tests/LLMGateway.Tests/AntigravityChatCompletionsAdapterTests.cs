@@ -133,7 +133,7 @@ public sealed class AntigravityChatCompletionsAdapterTests
         Assert.Equal(3, result.Tokens.InputTokens);
         Assert.Equal(2, result.Tokens.OutputTokens);
         Assert.Equal("Bearer access-token", sentAuthorization);
-        Assert.Equal("antigravity/hub/2.9.1 darwin/arm64", sentUserAgent);
+        Assert.Equal(AntigravityOAuthOptions.CreateDefault().UserAgent, sentUserAgent);
         Assert.Equal("https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent", sentUri!.AbsoluteUri);
         using var upstream = JsonDocument.Parse(sentBody!);
         Assert.Equal("gateway-project", upstream.RootElement.GetProperty("project").GetString());
@@ -374,6 +374,8 @@ public sealed class AntigravityChatCompletionsAdapterTests
 
         Assert.Equal(3, call);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Text].Status);
+        Assert.Contains("contents", results[TestCapabilityKeys.Text].RawRequest, StringComparison.Ordinal);
+        Assert.Contains("candidates", results[TestCapabilityKeys.Text].RawResponse, StringComparison.Ordinal);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Vision].Status);
     }

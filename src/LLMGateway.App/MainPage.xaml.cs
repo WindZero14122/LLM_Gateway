@@ -1805,7 +1805,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var metricJson = element.TryGetProperty("metricJson", out var metricElement) && metricElement.ValueKind == JsonValueKind.String
             ? metricElement.GetString()
             : null;
-        return new ModelTestResult(capabilityName, status, detail, source, testedAtUtc, duration, metricJson);
+        var rawRequest = element.TryGetProperty("rawRequest", out var rawRequestElement) && rawRequestElement.ValueKind == JsonValueKind.String
+            ? rawRequestElement.GetString()
+            : null;
+        var rawResponse = element.TryGetProperty("rawResponse", out var rawResponseElement) && rawResponseElement.ValueKind == JsonValueKind.String
+            ? rawResponseElement.GetString()
+            : null;
+        return new ModelTestResult(capabilityName, status, detail, source, testedAtUtc, duration, metricJson, rawRequest, rawResponse);
     }
 
     private static TestStatus ParseOAuthTestStatus(JsonElement element)
@@ -6963,23 +6969,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     foreach (var (resultKey, result) in results)
                     {
                         allResults[resultKey] = result;
+                        var details = new StackPanel
+                        {
+                            Spacing = 3,
+                            Children =
+                            {
+                                new TextBlock { Text = "Detail: " + result.Detail, TextWrapping = TextWrapping.Wrap },
+                                new TextBlock { Text = "Source: " + result.Source },
+                                new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O") },
+                                new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null") },
+                                new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap }
+                            }
+                        };
+                        ModelTestPresentation.AddRawPayloadDetails(details, result);
                         resultDetails.Children.Add(new Expander
                         {
                             Header = $"{resultKey} · {StatusText(result.Status)}",
                             HorizontalAlignment = HorizontalAlignment.Stretch,
                             Margin = new Thickness(0),
-                            Content = new StackPanel
-                            {
-                                Spacing = 3,
-                                Children =
-                                {
-                                    new TextBlock { Text = "Detail: " + result.Detail, TextWrapping = TextWrapping.Wrap },
-                                    new TextBlock { Text = "Source: " + result.Source },
-                                    new TextBlock { Text = "TestedAtUtc: " + result.TestedAtUtc.ToString("O") },
-                                    new TextBlock { Text = "Duration: " + DisplayFormatters.FormatDurationMilliseconds(result.DurationMilliseconds, 3, "null") },
-                                    new TextBlock { Text = "MetricJson: " + (result.MetricJson ?? "null"), TextWrapping = TextWrapping.Wrap }
-                                }
-                            }
+                            Content = details
                         });
                     }
                 }

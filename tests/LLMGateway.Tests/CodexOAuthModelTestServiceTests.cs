@@ -46,6 +46,8 @@ public sealed class CodexOAuthModelTestServiceTests
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Streaming].Status);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.Reasoning].Status);
         Assert.Equal(TestStatus.Passed, results[TestCapabilityKeys.ToolCalling].Status);
+        Assert.Contains("\"model\":\"gpt-test\"", results[TestCapabilityKeys.Text].RawRequest, StringComparison.Ordinal);
+        Assert.Contains("output_text", results[TestCapabilityKeys.Text].RawResponse, StringComparison.Ordinal);
         Assert.All(executor.Payloads, payload => Assert.Contains("\"model\":\"gpt-test\"", payload, StringComparison.Ordinal));
         Assert.All(executor.Payloads, payload => Assert.Contains("\"type\":\"input_text\"", payload, StringComparison.Ordinal));
         Assert.All(executor.Payloads, payload => Assert.Contains("\"store\":false", payload, StringComparison.Ordinal));

@@ -11,6 +11,7 @@ public sealed class AntigravityOAuthModelTestService(
     AntigravityChatCompletionsAdapter adapter,
     TestConcurrencyGate concurrencyGate)
 {
+    private readonly AsyncLocal<ModelTestPayloadCapture?> _currentPayloadCapture = new();
     private static readonly HashSet<string> KnownKeys = new(ModelTestService.AllTestKeys, StringComparer.Ordinal);
     private readonly AntigravityChatCompletionsAdapter _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
     private readonly TestConcurrencyGate _concurrencyGate = concurrencyGate ?? throw new ArgumentNullException(nameof(concurrencyGate));
@@ -53,7 +54,22 @@ public sealed class AntigravityOAuthModelTestService(
         foreach (var key in keys)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            results[key] = await RunOneAsync(provider, model, key, cancellationToken).ConfigureAwait(false);
+            var previousCapture = _currentPayloadCapture.Value;
+            var payloadCapture = new ModelTestPayloadCapture();
+            _currentPayloadCapture.Value = payloadCapture;
+            try
+            {
+                var result = await RunOneAsync(provider, model, key, cancellationToken).ConfigureAwait(false);
+                results[key] = result with
+                {
+                    RawRequest = ModelTestResult.TruncatePayload(payloadCapture.Request ?? result.RawRequest),
+                    RawResponse = ModelTestResult.TruncatePayload(payloadCapture.Response ?? result.RawResponse)
+                };
+            }
+            finally
+            {
+                _currentPayloadCapture.Value = previousCapture;
+            }
         }
         return results;
     }
@@ -80,9 +96,10 @@ public sealed class AntigravityOAuthModelTestService(
     {
         var key = stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text;
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        string? body = null;
         try
         {
-            var body = JsonSerializer.Serialize(new
+            body = JsonSerializer.Serialize(new
             {
                 model = model.UpstreamModelId,
                 messages = new[] { new { role = "user", content = "请只回答：2" } },
@@ -91,12 +108,12 @@ public sealed class AntigravityOAuthModelTestService(
             var response = await ExecuteAsync(provider, model, body, stream, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                return ModelTestResult.Inconclusive(key, DescribeUpstreamFailure("Antigravity 请求未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                return ModelTestResult.Inconclusive(key, DescribeUpstreamFailure("Antigravity 请求未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body, rawResponse: response.Body);
             }
 
             var output = stream ? ExtractStreamedText(response.Body) : ExtractMessageText(response.Body);
             return string.IsNullOrWhiteSpace(output)
-                ? ModelTestResult.Inconclusive(key, "请求成功但没有收到可判断的文本输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds)
+                ? ModelTestResult.Inconclusive(key, "请求成功但没有收到可判断的文本输出。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body, rawResponse: response.Body)
                 : ModelTestResult.Passed(key, stream ? "流式文本输出正常。" : "文本生成正常。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
         }
         catch (OAuthTokenException)
@@ -105,20 +122,21 @@ public sealed class AntigravityOAuthModelTestService(
         }
         catch (OperationCanceledException)
         {
-            return ModelTestResult.Inconclusive(key, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Inconclusive(key, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body);
         }
         catch (Exception exception)
         {
-            return ModelTestResult.Failed(key, "Antigravity 测试请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Failed(key, "Antigravity 测试请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body);
         }
     }
 
     private async Task<ModelTestResult> RunToolCallingAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        string? body = null;
         try
         {
-            var body = JsonSerializer.Serialize(new
+            body = JsonSerializer.Serialize(new
             {
                 model = model.UpstreamModelId,
                 messages = new[] { new { role = "user", content = "请调用 lookup_test_value 查询 code=42，不要直接回答。" } },
@@ -147,12 +165,12 @@ public sealed class AntigravityOAuthModelTestService(
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling,
-                    DescribeUpstreamFailure("Antigravity 工具探针未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    DescribeUpstreamFailure("Antigravity 工具探针未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body, rawResponse: response.Body);
             }
 
             return ContainsToolCall(response.Body, "lookup_test_value")
-                ? ModelTestResult.Passed(TestCapabilityKeys.ToolCalling, "工具调用正常。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds)
-                : ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling, "请求成功但模型没有发起预期的工具调用。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                ? ModelTestResult.Passed(TestCapabilityKeys.ToolCalling, "工具调用正常。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body, rawResponse: response.Body)
+                : ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling, "请求成功但模型没有发起预期的工具调用。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body, rawResponse: response.Body);
         }
         catch (OAuthTokenException)
         {
@@ -160,21 +178,22 @@ public sealed class AntigravityOAuthModelTestService(
         }
         catch (OperationCanceledException)
         {
-            return ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body);
         }
         catch (Exception exception)
         {
-            return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling, "工具调用测试异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling, "工具调用测试异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body);
         }
     }
 
     private async Task<ModelTestResult> RunVisionAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        string? body = null;
         try
         {
             var image = VisionTestImage.BlueCircleRedTriangle();
-            var body = JsonSerializer.Serialize(new
+            body = JsonSerializer.Serialize(new
             {
                 model = model.UpstreamModelId,
                 messages = new[]
@@ -195,17 +214,17 @@ public sealed class AntigravityOAuthModelTestService(
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
-                    DescribeUpstreamFailure("Antigravity 视觉探针未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    DescribeUpstreamFailure("Antigravity 视觉探针未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body, rawResponse: response.Body);
             }
 
             var answer = ExtractMessageText(response.Body) ?? string.Empty;
             return answer.Contains("BLUE_CIRCLE_RED_TRIANGLE", StringComparison.OrdinalIgnoreCase)
-                ? ModelTestResult.Passed(TestCapabilityKeys.Vision, "识别出蓝色圆形和红色三角形。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds)
+                ? ModelTestResult.Passed(TestCapabilityKeys.Vision, "识别出蓝色圆形和红色三角形。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body, rawResponse: response.Body)
                 : ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
                     answer.Contains("IMAGE_UNREADABLE", StringComparison.OrdinalIgnoreCase)
                         ? "请求接受了图片，但模型无法读取图片内容。"
                         : "请求成功，但回答未能确认图片中的图形。",
-                    TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body, rawResponse: response.Body);
         }
         catch (OAuthTokenException)
         {
@@ -213,11 +232,11 @@ public sealed class AntigravityOAuthModelTestService(
         }
         catch (OperationCanceledException)
         {
-            return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body);
         }
         catch (Exception exception)
         {
-            return ModelTestResult.Failed(TestCapabilityKeys.Vision, "视觉测试异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            return ModelTestResult.Failed(TestCapabilityKeys.Vision, "视觉测试异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds, rawRequest: body);
         }
     }
 
@@ -232,9 +251,10 @@ public sealed class AntigravityOAuthModelTestService(
                 TestSource.AutoTest);
         }
 
+        string? body = null;
         try
         {
-            var body = JsonSerializer.Serialize(new
+            body = JsonSerializer.Serialize(new
             {
                 model = model.UpstreamModelId,
                 messages = new[]
@@ -313,9 +333,22 @@ public sealed class AntigravityOAuthModelTestService(
         var context = new DefaultHttpContext();
         context.RequestAborted = timeout?.Token ?? cancellationToken;
         context.Response.Body = new MemoryStream();
-        return await _adapter.ExecuteAsync(context, provider, rawJson, model.UpstreamModelId, streaming,
-                context.RequestAborted, allowTransient429Retry: false, allowTransportRetry: false)
+        var executionCapture = new AntigravityExecutionCapture();
+        var response = await _adapter.ExecuteAsync(context, provider, rawJson, model.UpstreamModelId, streaming,
+                context.RequestAborted, allowTransient429Retry: false, allowTransportRetry: false, executionCapture: executionCapture)
             .ConfigureAwait(false);
+        if (_currentPayloadCapture.Value is { } payloadCapture)
+        {
+            payloadCapture.Request = executionCapture.RawRequestJson ?? rawJson;
+            payloadCapture.Response = executionCapture.RawResponseBody ?? response.Body;
+        }
+        return response;
+    }
+
+    private sealed class ModelTestPayloadCapture
+    {
+        public string? Request { get; set; }
+        public string? Response { get; set; }
     }
 
     private static string? ExtractMessageText(string? body)

@@ -5,6 +5,24 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.68.4 Gemini 4 Argon 协议规范化与模型测试原始文本恢复（2026-11-08）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.68.4-x64.exe`：66,959,834 字节，SHA-256 `3E1E73A6AD83EE7A97B347476177411199E0D1781E3DAD5A2B39871D286DF3A8`；ARM64 `artifacts/LLMGateway-Setup-0.68.4-arm64.exe`：62,152,496 字节，SHA-256 `591DFCB4E57A7EE592959711D91FD6E604EDD3DC95B2017F9C5E0F82DCF8477D`。两份 FileVersion 均为 0.68.4.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。已上传至 OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway` 并核对文件名与大小一致。
+
+- 恢复合入模型测试原始报文展示（原 7bd8bef）：
+  - 在 `ModelTesting.cs` 中为 `ModelTestResult` 增加 `RawRequest` 与 `RawResponse` 字段及 `TruncatePayload` 保护；
+  - 在 `ModelTestPresentation.cs` 中增加 `CreatePayloadSection` 与 `AddRawPayloadDetails`，在单模型测试弹窗与批量测试卡片展开项中显示“原始请求 JSON”与“原始返回文本”文本框；
+  - 在 `MainPage.xaml.cs` 中反序列化读取并渲染原始报文详情；
+  - 在 `AntigravityOAuthModelTestService`、`CodexOAuthModelTestService` 与 `ModelTestService` 中通过 `ModelTestPayloadCapture` 完整捕获发送给上游的请求包体与上游返回内容（包括 HTTP 错误报文）。
+- 彻底解决 Gemini 4 Argon（及 Antigravity OAuth）调用 404 NOT_FOUND 根因：
+  - 突破 Google Cloud Code Assist 服务端版本门禁：将 `AntigravityOAuthOptions` 的默认 `UserAgent` 与 `OnboardUserAgent` 从 `2.9.1` 升级至 `antigravity/hub/3.0.0 windows/amd64`，跨过服务端对新一代模型的 3.0.0+ 客户端版本封锁；
+  - 补齐 Antigravity Request Labels 与 Model Enum 内部路由：在 `AntigravityRequestAdapter` 中针对 `gemini-4-argon` 各档位自动注入 `labels.model_enum`（`MODEL_PLACEHOLDER_M419`/`M418`/`M417`），补齐 `last_step_index`、`trajectory_id` 等上下文，严格按上游前缀顺序排列 `contents -> systemInstruction -> tools -> toolConfig -> labels -> generationConfig -> sessionId`；
+  - 过滤占位项目 ID：当 projectId 为 `inductive-dreamer-qrkws` 或为空时，在请求 envelope 中忽略 `project` 字段，杜绝占位项目导致的 404/403 路由错误；
+  - 确保 Argon 思考档位生成配置（`includeThoughts = true` 与 `thinkingLevel`）与 `maxOutputTokens = 65536` 正确注入，保持非流式转 SSE 聚合平稳解析。
+- 自动化测试与质量门禁：
+  - 新增定向单元测试覆盖 Argon Labels 与 model_enum 映射、占位 Project 过滤、User-Agent 3.0.0+ 版本门禁，全量 LLMGateway.Tests 2386/2386 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.68.4 / 0.68.4.0。
+
 ## 0.68.0 跨 Harness 项目记忆系统与 Project Context MCP 服务（2026-11-07）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.68.0-x64.exe`：66,900,931 字节，SHA-256 `C4F354452DD17E928B16609DC2B63AE1C41575506B85757E778F67C962F4EC41`；ARM64 `artifacts/LLMGateway-Setup-0.68.0-arm64.exe`：62,104,803 字节，SHA-256 `42B2A8DA1D9CAC3D1595B09D8AB06A8EFF470A738182EBA0A4CAE56A5519598B`。两份 FileVersion 均为 0.68.0.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.68.0-SHA256SUMS.txt`。

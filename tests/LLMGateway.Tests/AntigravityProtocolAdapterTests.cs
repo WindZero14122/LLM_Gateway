@@ -532,5 +532,61 @@ public sealed class AntigravityProtocolAdapterTests
         Assert.Equal("invalid_protocol_payload", responseException.Code);
         Assert.DoesNotContain("not json", responseException.Message, StringComparison.Ordinal);
     }
-}
 
+    [Fact]
+    public void ChatCompletionsToAntigravity_populates_labels_and_model_enum_for_argon()
+    {
+        const string input = """
+            {
+                "model": "gemini-4-argon",
+                "messages": [{ "role": "user", "content": "hi" }]
+            }
+            """;
+
+        var wire = AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "my-proj");
+        using var doc = JsonDocument.Parse(wire);
+        var root = doc.RootElement;
+        Assert.Equal("gemini-4-argon-medium", root.GetProperty("model").GetString());
+        Assert.Equal("my-proj", root.GetProperty("project").GetString());
+
+        var req = root.GetProperty("request");
+        var labels = req.GetProperty("labels");
+        Assert.Equal("MODEL_PLACEHOLDER_M418", labels.GetProperty("model_enum").GetString());
+        Assert.Equal("1", labels.GetProperty("last_step_index").GetString());
+        Assert.Equal("false", labels.GetProperty("used_claude").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(labels.GetProperty("trajectory_id").GetString()));
+
+        var gen = req.GetProperty("generationConfig");
+        Assert.Equal(65536, gen.GetProperty("maxOutputTokens").GetInt32());
+        Assert.Equal("MEDIUM", gen.GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
+        Assert.True(gen.GetProperty("thinkingConfig").GetProperty("includeThoughts").GetBoolean());
+    }
+
+    [Fact]
+    public void ChatCompletionsToAntigravity_excludes_placeholder_project()
+    {
+        const string input = """
+            {
+                "model": "gemini-4-argon-high",
+                "messages": [{ "role": "user", "content": "test" }]
+            }
+            """;
+
+        var wire = AntigravityRequestAdapter.ChatCompletionsToAntigravity(input, "inductive-dreamer-qrkws");
+        using var doc = JsonDocument.Parse(wire);
+        var root = doc.RootElement;
+        Assert.False(root.TryGetProperty("project", out _));
+        Assert.Equal("gemini-4-argon-high", root.GetProperty("model").GetString());
+
+        var labels = root.GetProperty("request").GetProperty("labels");
+        Assert.Equal("MODEL_PLACEHOLDER_M417", labels.GetProperty("model_enum").GetString());
+    }
+
+    [Fact]
+    public void Antigravity_options_user_agent_meets_minimum_version_gate()
+    {
+        var options = AntigravityOAuthOptions.CreateDefault();
+        Assert.Contains("antigravity/hub/3.0.0", options.UserAgent, StringComparison.Ordinal);
+        Assert.Contains("antigravity/hub/3.0.0", options.OnboardUserAgent, StringComparison.Ordinal);
+    }
+}

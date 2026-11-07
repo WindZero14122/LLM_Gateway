@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.68.4（Gemini 4 Argon 协议规范化与模型测试原始文本恢复）
+
+- 修复模型测试详情展开：恢复合入测试详情“原始请求 JSON”与“原始返回文本”文本框，单模型测试弹窗与批量卡片展开可直观排查上游报文；
+- 突破 Google Cloud Code Assist 服务端版本门禁：默认 User-Agent 从 2.9.1 升级至 `antigravity/hub/3.0.0 windows/amd64`，跨过上游对 Gemini 4 Argon 及分级 Gemini 3.8 Flash 的 404 NOT_FOUND 封锁；
+- 补齐 Antigravity Request Labels 与 Model Enum 路由：针对 `gemini-4-argon` 各思考档位自动注入 `labels.model_enum`（`MODEL_PLACEHOLDER_M419`/`M418`/`M417`），补全 `last_step_index`、`trajectory_id` 等上下文，严格按上游前缀顺序排列请求字段；
+- 占位 Project 过滤：当账号 projectId 为 `inductive-dreamer-qrkws` 或空时自动忽略 `project` 字段，杜绝占位项目导致的 404/403 路由错误。
+
 ## 0.68.3（Gemini Argon OAuth 调用修复）
 
 - 修复 Argon 思考档位路由和 SSE 非流式聚合，导入模型时保留推理档位。

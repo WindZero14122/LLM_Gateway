@@ -13,10 +13,9 @@ public static class AntigravityRequestAdapter
 
     public static string ChatCompletionsToAntigravity(
         string rawJson,
-        string project,
+        string? project,
         string? requestId = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(project);
         using var document = ParseObject(rawJson, "The Chat Completions request must be a JSON object.");
         var root = document.RootElement;
         var model = RequiredString(root, "model");
@@ -159,18 +158,85 @@ public static class AntigravityRequestAdapter
             ((JsonObject)((JsonObject)request["toolConfig"]!)["functionCallingConfig"]!)["mode"] = "VALIDATED";
         }
 
+        var isClaude = model.Contains("claude", StringComparison.OrdinalIgnoreCase);
+        var isNonGemini = isClaude || model.Contains("gpt-", StringComparison.OrdinalIgnoreCase);
+        var labels = new JsonObject
+        {
+            ["last_step_index"] = "1",
+            ["trajectory_id"] = Guid.NewGuid().ToString("D"),
+            ["used_claude"] = isClaude ? "true" : "false",
+            ["used_claude_conservative"] = isClaude ? "true" : "false",
+            ["used_non_gemini_model"] = isNonGemini ? "true" : "false"
+        };
+        var modelEnum = GetModelEnum(model);
+        if (modelEnum is not null)
+        {
+            labels["model_enum"] = modelEnum;
+        }
+        request["labels"] = labels;
+        request["sessionId"] = ResolveSessionId(root, messages);
+
+        var orderedRequest = new JsonObject();
+        string[] order = ["contents", "systemInstruction", "tools", "toolConfig", "labels", "generationConfig", "sessionId"];
+        foreach (var key in order)
+        {
+            if (request.TryGetPropertyValue(key, out var node) && node is not null)
+            {
+                orderedRequest[key] = node.DeepClone();
+            }
+        }
+        foreach (var (key, value) in request)
+        {
+            if (!order.Contains(key) && value is not null)
+            {
+                orderedRequest[key] = value.DeepClone();
+            }
+        }
+
         var isImageGeneration = model.Contains("image", StringComparison.OrdinalIgnoreCase);
+        var isPlaceholderProject = string.IsNullOrWhiteSpace(project) ||
+            string.Equals(project, "inductive-dreamer-qrkws", StringComparison.OrdinalIgnoreCase);
+
         var envelope = new JsonObject
         {
             ["model"] = model,
             ["userAgent"] = "antigravity",
             ["requestId"] = string.IsNullOrWhiteSpace(requestId) ? "agent-" + Guid.NewGuid().ToString("D") : requestId,
-            ["requestType"] = isImageGeneration ? "image_gen" : "agent",
-            ["project"] = project,
-            ["request"] = request
+            ["requestType"] = isImageGeneration ? "image_gen" : "agent"
         };
-        request["sessionId"] = ResolveSessionId(root, messages);
+        if (!isPlaceholderProject)
+        {
+            envelope["project"] = project;
+        }
+        envelope["request"] = orderedRequest;
         return envelope.ToJsonString(JsonOptions);
+    }
+
+    private static readonly Dictionary<string, string> ModelEnumMap = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["gemini-4-argon-low"] = "MODEL_PLACEHOLDER_M419",
+        ["gemini-4-argon-medium"] = "MODEL_PLACEHOLDER_M418",
+        ["gemini-4-argon-high"] = "MODEL_PLACEHOLDER_M417",
+        ["gemini-4-argon"] = "MODEL_PLACEHOLDER_M418",
+        ["gemini-3.8-flash-low"] = "MODEL_PLACEHOLDER_M320",
+        ["gemini-3.8-flash-medium"] = "MODEL_PLACEHOLDER_M319",
+        ["gemini-3.8-flash-high"] = "MODEL_PLACEHOLDER_M318",
+        ["gemini-3.8-flash"] = "MODEL_PLACEHOLDER_M319",
+        ["gemini-3.5-flash-low"] = "MODEL_PLACEHOLDER_M20",
+        ["gemini-3.5-flash-extra-low"] = "MODEL_PLACEHOLDER_M187",
+        ["gemini-3-flash-agent"] = "MODEL_PLACEHOLDER_M132",
+        ["gemini-3.1-pro-low"] = "MODEL_PLACEHOLDER_M36",
+        ["gemini-3.1-pro-high"] = "MODEL_PLACEHOLDER_M37",
+        ["gemini-pro-agent"] = "MODEL_PLACEHOLDER_M16",
+        ["claude-sonnet-4-6"] = "MODEL_PLACEHOLDER_M35",
+        ["claude-opus-4-6-thinking"] = "MODEL_PLACEHOLDER_M26"
+    };
+
+    public static string? GetModelEnum(string model)
+    {
+        var normalized = model.ToLowerInvariant();
+        if (normalized.StartsWith("antigravity-", StringComparison.Ordinal)) normalized = normalized[12..];
+        return ModelEnumMap.TryGetValue(normalized, out var modelEnum) ? modelEnum : null;
     }
 
     public static bool IsArgonModel(string model) => ResolveArgonLevel(model, null) is not null;

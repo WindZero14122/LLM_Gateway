@@ -43,8 +43,8 @@ public sealed record AntigravityOAuthOptions(
             "https://www.googleapis.com/auth/cclog",
             "https://www.googleapis.com/auth/experimentsandconfigs"
         }),
-        "antigravity/hub/2.9.1 darwin/arm64",
-        "antigravity/hub/2.9.1 darwin/arm64 google-api-nodejs-client/10.3.0",
+        "antigravity/hub/3.0.0 windows/amd64",
+        "antigravity/hub/3.0.0 windows/amd64 google-api-nodejs-client/10.3.0",
         "gl-node/22.21.1",
         TimeSpan.FromSeconds(2),
         5,
