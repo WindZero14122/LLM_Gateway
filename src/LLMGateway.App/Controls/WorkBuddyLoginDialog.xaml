@@ -11,7 +11,14 @@
     CloseButtonClick="ContentDialog_CloseButtonClick"
     FullSizeDesired="False">
 
-    <Grid MinWidth="960" MaxWidth="1100" MinHeight="680" MaxHeight="820" RowSpacing="12">
+    <ContentDialog.Resources>
+        <!-- 覆盖 WinUI ContentDialog 默认的 548px 最大宽度限制与高度限制 -->
+        <x:Double x:Key="ContentDialogMaxWidth">1200</x:Double>
+        <x:Double x:Key="ContentDialogMinWidth">900</x:Double>
+        <x:Double x:Key="ContentDialogMaxHeight">900</x:Double>
+    </ContentDialog.Resources>
+
+    <Grid MinWidth="880" MaxWidth="1100" MinHeight="560" MaxHeight="720" RowSpacing="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -24,14 +31,21 @@
             IsOpen="True"
             IsClosable="False"
             Severity="Informational"
-            Message="请在下方页面中使用微信扫码或手机号登录 WorkBuddy。网关将自动截获登录凭据并建立长效自动续期通道，电脑无需安装客户端。" />
+            Message="请在下方页面中登录 WorkBuddy。支持双向平移滚动网页查看完整扫码区域；网关将自动截获登录凭据并开启长效自动续期。" />
 
-        <!-- 中部 WebView2 容器 -->
+        <!-- 中部平移滚动视口与 WebView2 -->
         <Border Grid.Row="1" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource LayerFillColorDefaultBrush}">
-            <Grid>
-                <controls:WebView2 x:Name="LoginWebView" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
-                <ProgressRing x:Name="LoadingRing" IsActive="True" HorizontalAlignment="Center" VerticalAlignment="Center" Width="40" Height="40" />
-            </Grid>
+            <ScrollViewer
+                HorizontalScrollBarVisibility="Auto"
+                VerticalScrollBarVisibility="Auto"
+                HorizontalScrollMode="Enabled"
+                VerticalScrollMode="Enabled"
+                ZoomMode="Disabled">
+                <Grid Width="1100" Height="780">
+                    <controls:WebView2 x:Name="LoginWebView" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                    <ProgressRing x:Name="LoadingRing" IsActive="True" HorizontalAlignment="Center" VerticalAlignment="Center" Width="40" Height="40" />
+                </Grid>
+            </ScrollViewer>
         </Border>
 
         <!-- 底部手动备用输入 -->
