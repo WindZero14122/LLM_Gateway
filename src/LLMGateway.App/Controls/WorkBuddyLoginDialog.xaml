@@ -1,0 +1,43 @@
+<ContentDialog
+    x:Class="LLMGateway.App.Controls.WorkBuddyLoginDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Microsoft.UI.Xaml.Controls"
+    Title="WorkBuddy 账号登录与凭据捕获"
+    PrimaryButtonText="完成并保存"
+    CloseButtonText="取消"
+    DefaultButton="Primary"
+    PrimaryButtonClick="ContentDialog_PrimaryButtonClick"
+    CloseButtonClick="ContentDialog_CloseButtonClick"
+    FullSizeDesired="False">
+
+    <Grid MinWidth="680" MinHeight="520" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 顶部提示说明 -->
+        <InfoBar
+            Grid.Row="0"
+            IsOpen="True"
+            IsClosable="False"
+            Severity="Informational"
+            Message="请在下方页面中使用微信扫码或手机号登录 WorkBuddy。网关将自动截获登录凭据并建立长效自动续期通道，电脑无需安装客户端。" />
+
+        <!-- 中部 WebView2 容器 -->
+        <Border Grid.Row="1" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource LayerFillColorDefaultBrush}">
+            <Grid>
+                <controls:WebView2 x:Name="LoginWebView" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                <ProgressRing x:Name="LoadingRing" IsActive="True" HorizontalAlignment="Center" VerticalAlignment="Center" Width="40" Height="40" />
+            </Grid>
+        </Border>
+
+        <!-- 底部手动备用输入 -->
+        <StackPanel Grid.Row="2" Spacing="6">
+            <TextBlock Text="无法加载网页？支持手动粘贴 RefreshToken 备用：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <TextBox x:Name="ManualRefreshTokenBox" PlaceholderText="粘贴 workbuddy refreshToken (700+ 字符长字符串)" FontSize="12" />
+        </StackPanel>
+    </Grid>
+</ContentDialog>

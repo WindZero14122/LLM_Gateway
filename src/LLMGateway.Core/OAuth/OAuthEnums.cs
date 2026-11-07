@@ -1,4 +1,4 @@
-namespace LLMGateway.Core;
+﻿namespace LLMGateway.Core;
 
 /// <summary>Built-in upstream provider implementations.</summary>
 public enum ProviderKind
@@ -11,14 +11,16 @@ public enum ProviderKind
     SenseNovaApiKey = 5,
     SenseNovaLegacyApiKey = 6,
     SenseNovaResponsesApiKey = 7,
-    CommandCodeApiKey = 8
+    CommandCodeApiKey = 8,
+    WorkBuddyOAuth = 9
 }
 
 /// <summary>OAuth-backed upstream families supported by the gateway.</summary>
 public enum OAuthProviderKind
 {
     Codex = 0,
-    Antigravity = 1
+    Antigravity = 1,
+    WorkBuddy = 2
 }
 
 /// <summary>Persisted lifecycle state of an OAuth account.</summary>
@@ -61,3 +63,4 @@ public enum OAuthInvalidationReason
     /// <summary>A non-authentication upstream failure should not invalidate the credential.</summary>
     ProviderUnavailable = 7
 }
+

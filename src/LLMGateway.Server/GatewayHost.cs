@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 using LLMGateway.Core.Antigravity;
 using LLMGateway.Core.Search;
 using LLMGateway.Core.Usage;
@@ -168,6 +168,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<ChatCompletionsAnthropicMessagesAdapter>();
         builder.Services.AddSingleton<ResponsesAnthropicMessagesAdapter>();
         builder.Services.AddSingleton<AntigravityOAuthAccountResolver>();
+        builder.Services.AddSingleton<WorkBuddyOAuthAccountResolver>();
         builder.Services.AddSingleton<AntigravityThoughtSignatureStore>();
         builder.Services.AddHttpClient("AntigravityApi", static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
@@ -177,6 +178,12 @@ public static class GatewayHost
                 AutomaticDecompression = System.Net.DecompressionMethods.All
             });
         builder.Services.AddSingleton<AntigravityChatCompletionsAdapter>();
+        builder.Services.AddSingleton(_ => LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthOptions.CreateDefault());
+        builder.Services.AddHttpClient("WorkBuddyClient", static client => client.Timeout = TimeSpan.FromSeconds(60));
+        builder.Services.AddSingleton<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthClient>(services => new(
+            services.GetRequiredService<IHttpClientFactory>().CreateClient("WorkBuddyClient"),
+            services.GetRequiredService<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthOptions>()));
+        builder.Services.AddSingleton<WorkBuddyChatCompletionsAdapter>();
         builder.Services.AddSingleton<AntigravityResponsesAdapter>();
         builder.Services.AddSingleton<AntigravityOAuthModelTestService>();
         builder.Services.AddSingleton<CodexOAuthModelTestService>();
@@ -325,6 +332,7 @@ public static class GatewayHost
         app.MapSearchEndpoints();
         app.MapCodexOAuthEndpoints();
         app.MapAntigravityOAuthEndpoints();
+        app.MapWorkBuddyOAuthEndpoints();
         app.MapAntigravityQuotaEndpoints();
         app.MapMcpEndpoint();
         return app;

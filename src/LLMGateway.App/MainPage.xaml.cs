@@ -2229,7 +2229,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     private static bool IsOAuthProviderKind(ProviderKind providerKind)
-        => providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
+        => providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
 
     private static UpstreamProtocol ResolveCommandCodeProtocol(
         CommandCodeModelCatalogEntry entry,
@@ -2622,7 +2622,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             if (provider.Enabled)
             {
-                await StartOAuthBrowserLoginAsync(provider);
+                if (provider.Kind == ProviderKind.WorkBuddyOAuth)
+        {
+            await StartWorkBuddyLoginAsync(provider);
+            return;
+        }
+
+        await StartOAuthBrowserLoginAsync(provider);
             }
             else
             {
@@ -2647,6 +2653,67 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+
+    private async Task StartWorkBuddyLoginAsync(StoredProvider provider)
+    {
+        var app = (App)Application.Current;
+        if (!app.GatewayRunning)
+        {
+            await ShowMessageAsync("网关未运行", "请先启动网关服务，再开始 WorkBuddy 登录与捕获。", null);
+            return;
+        }
+
+        var localApiKey = ResolveLocalApiKeyForDisplay();
+        if (string.IsNullOrWhiteSpace(localApiKey))
+        {
+            await ShowMessageAsync("没有可用的 Local API Key", "请先在「API Key」页生成并启用一个 Local API Key。", null);
+            return;
+        }
+
+        var dialog = new Controls.WorkBuddyLoginDialog
+        {
+            XamlRoot = Content.XamlRoot
+        };
+
+        await dialog.ShowAsync();
+
+        if (!string.IsNullOrWhiteSpace(dialog.CapturedRefreshToken))
+        {
+            try
+            {
+                var url = GatewayHost.BuildListenUrl(app.GatewayPort) + "/admin/oauth/workbuddy/credential";
+                using var request = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = new StringContent(
+                        JsonSerializer.Serialize(new
+                        {
+                            providerId = provider.Id,
+                            refreshToken = dialog.CapturedRefreshToken,
+                            accessToken = dialog.CapturedAccessToken,
+                            uid = dialog.CapturedUid,
+                            domain = dialog.CapturedDomain
+                        }),
+                        System.Text.Encoding.UTF8,
+                        "application/json")
+                };
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+                using var response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    await ShowMessageAsync("登录成功", "已成功截获并保存 WorkBuddy 登录凭据！网关后台已开启长效自动续期。", null);
+                }
+                else
+                {
+                    var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    await ShowMessageAsync("保存失败", "保存 WorkBuddy 凭据时网关返回错误: " + err, null);
+                }
+            }
+            catch (Exception ex)
+            {
+                await ShowMessageAsync("保存失败", "无法连接到网关保存凭据: " + ex.Message, null);
+            }
+        }
+    }
     private async void ProviderOAuthLogin_Click(object sender, RoutedEventArgs e)
     {
         var provider = (sender as Button)?.Tag as StoredProvider ?? _currentProvider;
@@ -2663,6 +2730,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (!provider.Enabled)
         {
             await ShowMessageAsync(GetOAuthProviderDisplayName(provider) + " 已停用", "请先启用本机账号，再开始登录。", null);
+            return;
+        }
+
+        if (provider.Kind == ProviderKind.WorkBuddyOAuth)
+        {
+            await StartWorkBuddyLoginAsync(provider);
             return;
         }
 
@@ -9361,6 +9434,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     {
         ProviderKind.CodexOAuth => "GPT OAuth",
         ProviderKind.AntigravityOAuth => "Gemini OAuth",
+        ProviderKind.WorkBuddyOAuth => "WorkBuddy",
         _ => _source.Name
     };
     public Brush CardBackground => _source.Enabled

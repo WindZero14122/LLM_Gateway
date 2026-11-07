@@ -1,5 +1,16 @@
 ﻿# Changelog
 
+## 0.67.32（WorkBuddy 免客户端反代与长效免登支持）
+
+- 完整实现 WorkBuddy（腾讯国内版与国际版）免客户端接入与协议反代：
+  - 核心凭据与自动续期：支持长效 "refreshToken" 接入，通过网关服务后台自动调用 /v2/plugin/auth/token/refresh 进行滚动刷新（双令牌延期），实现永久免登与脱机运行，电脑无需安装 WorkBuddy 客户端；
+  - 协议规范化与风控清洗：在 WorkBuddyRequestAdapter 中深度过滤清洗 System 提示词中触发 11128（Illegal API invocation）的敏感 Agent 标识（如 Codex、Claude Code、DSH 等），自动将 developer 角色重写为 system，规范 tool_choice 格式并统一走 stream: true，在网关层完成流式 SSE 与非流式聚合转换；
+  - 预置模型目录扩展：预置 glm-5.3、glm-5.3-flash、deepseek-v4.1-flash、deepseek-v4-pro、kimi-k3-1、minimax-m3、hy4-preview 等多款模型及上下文元数据；
+  - 免客户端登录捕获交互：在 WinUI 中新增 WorkBuddyLoginDialog 弹窗（封装 WebView2），加载官方网页登录入口并监听拦截网络响应，自动提取 "refreshToken" 与账号信息并加密存库，同时支持手动粘贴备用输入。
+- 自动化测试与质量门禁：
+  - 新增定向单元测试 WorkBuddyProtocolAdapterTests（覆盖强制流式、角色重写、11128 提示词清洗、空工具调用过滤、预置模型目录）；全量 LLMGateway.Tests 2365/2365 测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.67.32 / 0.67.32.0。
+
 ## 0.67.31（Antigravity OAuth 支持获取与选择 Gemini 4 模型）
 
 - 解决 Antigravity（Gemini OAuth）上游未下发 Gemini 4 导致目录缺失模型的问题：

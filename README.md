@@ -22,7 +22,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - 图标按类型区分：目录、Markdown、纯文本、源代码、配置、脚本、图片、PDF、Office 文档、表格、演示文稿、压缩包、字体、可执行/二进制、未知类型分别使用不同字形。
 - 文件树右键菜单为只读操作：目录可展开 / 折叠 / 在资源管理器中打开 / 复制路径 / 刷新此目录；文件可打开 / 预览 / 定位 / 复制路径 / 查看文件信息；链接与不可访问条目按规则禁用并说明原因。
 
-安装器：rtifacts/LLMGateway-Setup-0.67.30-x64.exe（66,718,178 字节，SHA-256 A0F466086696D66D033236CD0D49F1B095DE7731F1B53540EEE79FE26AD53477）与 rtifacts/LLMGateway-Setup-0.67.30-arm64.exe（61,930,036 字节，SHA-256 97433E39CB1E4D6E879F0E1ABF46B4E8F686E34560D66D852E0944ABA843EB5C）；哈希清单 rtifacts/LLMGateway-Setup-0.67.31-SHA256SUMS.txt。FileVersion 均为 0.67.31.0；仅构建，未安装或运行。
+安装器：rtifacts/LLMGateway-Setup-0.67.30-x64.exe（66,718,178 字节，SHA-256 A0F466086696D66D033236CD0D49F1B095DE7731F1B53540EEE79FE26AD53477）与 rtifacts/LLMGateway-Setup-0.67.30-arm64.exe（61,930,036 字节，SHA-256 97433E39CB1E4D6E879F0E1ABF46B4E8F686E34560D66D852E0944ABA843EB5C）；哈希清单 rtifacts/LLMGateway-Setup-0.67.32-SHA256SUMS.txt。FileVersion 均为 0.67.32.0；仅构建，未安装或运行。
 
 ## 核心原则
 

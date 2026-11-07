@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -31,6 +31,7 @@ public sealed class ChatCompletionProxy(
     CodexChatCompletionsAdapter? codexChatCompletionsAdapter = null,
     ChatCompletionsResponsesAdapter? chatCompletionsResponsesAdapter = null,
     AntigravityChatCompletionsAdapter? antigravityChatCompletionsAdapter = null,
+    WorkBuddyChatCompletionsAdapter? workBuddyChatCompletionsAdapter = null,
     ChatCompletionsAnthropicMessagesAdapter? chatCompletionsAnthropicMessagesAdapter = null,
     IDataDirectoryProvider? dataDirectories = null)
 {
@@ -50,6 +51,7 @@ public sealed class ChatCompletionProxy(
     private readonly CodexChatCompletionsAdapter _codexChatCompletionsAdapter = codexChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(codexChatCompletionsAdapter));
     private readonly ChatCompletionsResponsesAdapter _chatCompletionsResponsesAdapter = chatCompletionsResponsesAdapter ?? throw new ArgumentNullException(nameof(chatCompletionsResponsesAdapter));
     private readonly AntigravityChatCompletionsAdapter _antigravityChatCompletionsAdapter = antigravityChatCompletionsAdapter ?? throw new ArgumentNullException(nameof(antigravityChatCompletionsAdapter));
+    private readonly WorkBuddyChatCompletionsAdapter? _workBuddyChatCompletionsAdapter = workBuddyChatCompletionsAdapter;
     private readonly ChatCompletionsAnthropicMessagesAdapter _chatCompletionsAnthropicMessagesAdapter = chatCompletionsAnthropicMessagesAdapter ?? new ChatCompletionsAnthropicMessagesAdapter(upstreamClient);
     // Resolve the shared default only when a best-effort log is actually written.
     // Constructor-only tests and non-logging paths must not inspect user data roots.
@@ -257,6 +259,47 @@ public sealed class ChatCompletionProxy(
                 return;
             }
 
+            if (provider.Kind == ProviderKind.WorkBuddyOAuth)
+            {
+                if (_workBuddyChatCompletionsAdapter is null)
+                {
+                    throw new InvalidOperationException("WorkBuddy chat adapter is not registered.");
+                }
+
+                var adapted = await _workBuddyChatCompletionsAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    rawJson,
+                    upstreamModelId,
+                    isStreaming,
+                    upstreamCancellationToken).ConfigureAwait(false);
+
+                captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
+                if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
+                {
+                    await DetailedBodyLogger.WriteAsync(
+                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        adapted.StatusCode, isStreaming, adapted.Body,
+                        context.RequestAborted,
+                        _dataDirectories).ConfigureAwait(false);
+                }
+
+                await RecordUsageAsync(context, new UsageRecord(
+                    requestId,
+                    startedAt,
+                    publicModelId,
+                    isStreaming,
+                    adapted.StatusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    new[] { new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode, true, false, adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds, OAuthAccountScopeKey: adapted.OAuthAccountScopeKey) },
+                    adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
+                    CancellationToken.None).ConfigureAwait(false);
+
+                _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
+                    adapted.IsSuccessStatusCode ? "chat.completions.adapted" : "chat.completions.adapted.failed",
+                    provider.Id, requestId, adapted.StatusCode, stopwatch.ElapsedMilliseconds, "workbuddy_oauth"));
+                return;
+            }
             if (provider.Kind == ProviderKind.AntigravityOAuth)
             {
                 antigravityExecutionCapture = new AntigravityExecutionCapture();
