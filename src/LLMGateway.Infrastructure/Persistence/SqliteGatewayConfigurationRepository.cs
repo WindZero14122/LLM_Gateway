@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 
@@ -195,7 +195,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     public async Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+        var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
             && string.IsNullOrEmpty(provider.ProtectedApiKey);
         if (!oauthWithoutApiKey && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
         {
@@ -204,7 +204,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await using var db = new GatewayDbContext(_options);
         var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
         row.Name = Required(provider.Name);
-        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
             ? provider.BaseUrl.Trim()
             : Required(provider.BaseUrl);
         row.ProtectedApiKey = provider.ProtectedApiKey;

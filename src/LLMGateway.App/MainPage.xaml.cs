@@ -2224,7 +2224,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 4, null, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
             new("provider-builtin-commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1", protectedPlaceholderKey, false, sortOrder + 3, 4, null, ProviderKind.CommandCodeApiKey),
             new("provider-builtin-codex-oauth", "GPT OAuth", string.Empty, string.Empty, true, sortOrder + 4, 4, null, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
-            new("provider-builtin-antigravity-oauth", "Gemini OAuth", string.Empty, string.Empty, true, sortOrder + 5, 4, null, ProviderKind.AntigravityOAuth)
+            new("provider-builtin-antigravity-oauth", "Gemini OAuth", string.Empty, string.Empty, true, sortOrder + 5, 4, null, ProviderKind.AntigravityOAuth),
+            new("provider-builtin-workbuddy-oauth", "WorkBuddy", "https://copilot.tencent.com", string.Empty, true, sortOrder + 6, 4, null, ProviderKind.WorkBuddyOAuth)
         ];
     }
 
@@ -2299,7 +2300,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         => providerKind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
             or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey
             or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.CommandCodeApiKey
-            or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
+            or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
 
     private async Task<UsagePerformanceSnapshot> GetRecentUsagePerformanceSnapshotAsync()
     {
@@ -3416,6 +3417,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _currentProviderId = provider.Id;
         var isOAuth = IsOAuthProviderKind(provider.Kind);
         var isCodexOAuth = provider.Kind == ProviderKind.CodexOAuth;
+        var isWorkBuddy = provider.Kind == ProviderKind.WorkBuddyOAuth;
         var isBuiltIn = IsBuiltInProvider(provider.Kind);
         DetailNameBox.Text = provider.Name;
         DetailUrlBox.Text = provider.BaseUrl;
@@ -5156,6 +5158,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _antigravityOAuthQuotaScopeKey = null;
         LoadProviderBalancePanel(provider);
         var isCodexOAuth = provider.Kind == ProviderKind.CodexOAuth;
+        var isWorkBuddy = provider.Kind == ProviderKind.WorkBuddyOAuth;
         var isAntigravityOAuth = provider.Kind == ProviderKind.AntigravityOAuth;
         var isOAuth = isCodexOAuth || isAntigravityOAuth;
         QuotaReferenceDescriptionText.Text = isOAuth
@@ -9416,11 +9419,11 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public StoredProvider Source => _source;
     public bool IsPersisted { get; }
     public bool HasConfiguredApiKey { get; }
-    public bool IsOAuth => _source.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
+    public bool IsOAuth => _source.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
     public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
         or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey
         or ProviderKind.CommandCodeApiKey
-        or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth;
+        or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
     public Visibility ApiProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey) ? Visibility.Collapsed : Visibility.Visible;
     public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ToggleProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey)
