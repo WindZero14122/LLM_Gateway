@@ -1729,7 +1729,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             throw new InvalidOperationException("没有可用的 Local API Key，请先创建并启用一个可恢复明文的 Local API Key。");
         }
 
-        var oauthRoute = provider.Kind == ProviderKind.AntigravityOAuth ? "antigravity" : "codex";
+        var oauthRoute = provider.Kind switch
+        {
+            ProviderKind.AntigravityOAuth => "antigravity",
+            ProviderKind.WorkBuddyOAuth => "workbuddy",
+            _ => "codex"
+        };
         var url = GatewayHost.BuildListenUrl(app.GatewayPort) + $"/admin/oauth/{oauthRoute}/test";
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
@@ -2551,7 +2556,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     private static string GetOAuthProviderDisplayName(StoredProvider provider)
-        => provider.Kind == ProviderKind.AntigravityOAuth ? "Gemini OAuth" : "GPT OAuth";
+        => provider.Kind switch
+        {
+            ProviderKind.AntigravityOAuth => "Gemini OAuth",
+            ProviderKind.WorkBuddyOAuth => "WorkBuddy",
+            _ => "GPT OAuth"
+        };
 
     private async void ProviderOAuthManage_Click(object sender, RoutedEventArgs e)
     {
@@ -2698,14 +2708,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                         "application/json")
                 };
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
-                using var response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);
+                using var response = await SharedHttpClient.SendAsync(request);
                 if (response.IsSuccessStatusCode)
                 {
+                    await RefreshProviderOAuthActionButtonsAsync(provider);
                     await ShowMessageAsync("登录成功", "已成功截获并保存 WorkBuddy 登录凭据！网关后台已开启长效自动续期。", null);
                 }
                 else
                 {
-                    var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    var err = await response.Content.ReadAsStringAsync();
                     await ShowMessageAsync("保存失败", "保存 WorkBuddy 凭据时网关返回错误: " + err, null);
                 }
             }
@@ -3425,6 +3436,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ? "Codex Responses 地址（可留空，由 OAuth:Codex 配置决定）"
             : provider.Kind == ProviderKind.AntigravityOAuth
                 ? "Gemini OAuth 地址（由网关管理）"
+            : isWorkBuddy
+                ? "WorkBuddy 服务地址（https://copilot.tencent.com）"
             : "OpenAI Compatible Base URL";
         DetailUrlBox.IsEnabled = !isOAuth;
         var isFixedResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey;
@@ -5785,6 +5798,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             await TestAntigravityOAuthConnectionAsync(provider);
             return;
         }
+        if (provider.Kind == ProviderKind.WorkBuddyOAuth)
+        {
+            await TestWorkBuddyOAuthConnectionAsync(provider);
+            return;
+        }
         if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
         {
             await ShowMessageAsync("旧版商汤接口不提供模型目录探测", "请先手动添加商汤模型 ID，再运行该模型的测试。", null);
@@ -5899,6 +5917,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             stopwatch.Stop();
             await ShowMessageAsync("Gemini OAuth 连接测试失败", exception.Message, null);
+        }
+    }
+
+    private async Task TestWorkBuddyOAuthConnectionAsync(StoredProvider provider)
+    {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var models = await FetchOAuthProviderModelsAsync(provider);
+            stopwatch.Stop();
+            await ShowMessageAsync(
+                "WorkBuddy 连接正常",
+                $"网关已验证 WorkBuddy 状态并读取模型目录（{models.Length} 个模型）。耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}。此测试不发送模型推理请求。",
+                null);
+        }
+        catch (Exception exception)
+        {
+            stopwatch.Stop();
+            await ShowMessageAsync("WorkBuddy 连接测试失败", exception.Message, null);
         }
     }
 
@@ -6139,9 +6176,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             // WinUI allows a single ContentDialog at a time: the import dialog fully closed above,
             // so the existing browser-login flow may own its dialogs now. Catalog success is
             // judged by the next fetch, not by the login helper's return value.
-            await StartOAuthBrowserLoginAsync(
-                provider,
-                modelCatalogOnly: outcome.Session.RecoveryAction == OAuthModelCatalogRecoveryAction.CatalogAuthorization);
+            if (provider.Kind == ProviderKind.WorkBuddyOAuth)
+            {
+                await StartWorkBuddyLoginAsync(provider);
+            }
+            else
+            {
+                await StartOAuthBrowserLoginAsync(
+                    provider,
+                    modelCatalogOnly: outcome.Session.RecoveryAction == OAuthModelCatalogRecoveryAction.CatalogAuthorization);
+            }
             session = outcome.Session;
         }
     }
@@ -8953,7 +8997,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             throw new InvalidOperationException("没有可用的 Local API Key，请先创建并启用一个可恢复明文的 Local API Key。");
         }
 
-        var oauthRoute = provider.Kind == ProviderKind.AntigravityOAuth ? "antigravity" : "codex";
+        var oauthRoute = provider.Kind switch
+        {
+            ProviderKind.AntigravityOAuth => "antigravity",
+            ProviderKind.WorkBuddyOAuth => "workbuddy",
+            _ => "codex"
+        };
         var url = GatewayHost.BuildListenUrl(app.GatewayPort) +
                   $"/admin/oauth/{oauthRoute}/models?providerId=" + Uri.EscapeDataString(provider.Id);
         using var request = new HttpRequestMessage(HttpMethod.Get, url);

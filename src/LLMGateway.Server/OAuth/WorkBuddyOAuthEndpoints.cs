@@ -156,7 +156,8 @@ public static class WorkBuddyOAuthEndpoints
             models = models.Select(m => new
             {
                 id = m.UpstreamModelId,
-                name = m.DisplayName
+                name = m.DisplayName,
+                displayName = m.DisplayName
             })
         });
     }
