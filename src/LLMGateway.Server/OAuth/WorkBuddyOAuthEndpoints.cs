@@ -11,6 +11,7 @@ public static class WorkBuddyOAuthEndpoints
         endpoints.MapGet("/admin/oauth/workbuddy/status", GetStatusAsync);
         endpoints.MapPost("/admin/oauth/workbuddy/credential", SaveCredentialAsync);
         endpoints.MapGet("/admin/oauth/workbuddy/models", GetModelsAsync);
+        endpoints.MapPost("/admin/oauth/workbuddy/test", TestModelAsync);
         return endpoints;
     }
 
@@ -172,6 +173,65 @@ public static class WorkBuddyOAuthEndpoints
         return providers.FirstOrDefault(p => p.Enabled && p.Kind == ProviderKind.WorkBuddyOAuth);
     }
 
+
+    private static async Task<IResult> TestModelAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        GatewayCatalog catalog,
+        WorkBuddyOAuthModelTestService testService,
+        AntigravityOAuthModelTestRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
+            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        {
+            return Results.Empty;
+        }
+
+        if (request is null || string.IsNullOrWhiteSpace(request.ProviderId) ||
+            string.IsNullOrWhiteSpace(request.ProviderModelId) || request.TestKeys is null || request.TestKeys.Length == 0)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "The WorkBuddy model test request is invalid.",
+                "oauth_test_request_invalid",
+                "invalid_request"));
+        }
+
+        var provider = catalog.FindProviderById(request.ProviderId);
+        if (provider is null || provider.Kind != ProviderKind.WorkBuddyOAuth || !provider.IsEnabled)
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "An enabled WorkBuddy OAuth provider is not configured.",
+                "oauth_provider_missing",
+                "invalid_request"));
+        }
+
+        var model = catalog.FindById(request.ProviderModelId);
+        if (model is null || !model.IsEnabled || !string.Equals(model.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The WorkBuddy OAuth model was not found.",
+                "oauth_model_missing",
+                "invalid_request"));
+        }
+
+        try
+        {
+            var results = await testService.RunAsync(provider, model, request.TestKeys, cancellationToken).ConfigureAwait(false);
+            return Results.Ok(new { results });
+        }
+        catch (OAuthTokenException exception)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(exception.Message, exception.Code, "invalid_request"));
+        }
+        catch (ArgumentException)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "The WorkBuddy model test request is invalid.",
+                "oauth_test_keys_invalid",
+                "invalid_request"));
+        }
+    }
     private static async Task<bool> RejectNonLoopbackAsync(HttpContext context)
     {
         if (context.Connection.RemoteIpAddress is null || !System.Net.IPAddress.IsLoopback(context.Connection.RemoteIpAddress))
