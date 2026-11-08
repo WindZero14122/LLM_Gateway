@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.68.8（长时间运行内存优化与后台流式聚合）
+
+- 改造用量账本与搜索用量查询，采用基于数据库游标排序的流式增量累加器（UsageSummaryAccumulator、UsageGroupAccumulator、UsagePerformanceAccumulator、SearchRequestSummaryAccumulator 与 SearchRequestGroupAccumulator）替代全量 List/ToArray 物化反序列化，从根本上解决定时统计造成的短时巨额堆膨胀与 GC 停顿。
+- 为 AntigravityThoughtSignatureStore 补充 32 MiB / 4096 条目双重内存淘汰预算，并接入 ReplayCacheCleanupService 后台定时任务每分钟主动清理过期签名。
+- 调优 DetailedBodyLogger 请求正文记录上限为 256 KB，降低长时调试日志内存分配。
+- 优化灵感归档清理定时器（PurgeExpiredArchivesOnlyAsync）与卡片全量刷新解耦，限制卡片附图缩略图解码宽度为 192px，并限制侧边栏大图预览解码宽度为 1920px。
+
 ## 0.68.7（Codex 子代理加载、409 阻断与模型名称显示修复）
 
 - 彻底解决主代理跨模型委派子代理触发 409 opaque_agent_message_not_portable 错误：在 CodexModelCatalogMergeBuilder 合并保留原生模型条目时，彻底剥离原生 multi_agent_version (v2) 与 multi_agent_reasoning_effort，使 Codex 统一采用标准 v1 明文 agent_message 协作协议，消除加密载荷造成的跨路由重放阻断，恢复子代理窗口正常加载。
