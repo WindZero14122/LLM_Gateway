@@ -33,6 +33,10 @@ public static class CodexModelIdAlias
             // A real slug always takes precedence over another row's display name.
             if (string.Equals(slug, selectedModel, StringComparison.Ordinal))
                 return slug;
+            if (model.TryGetProperty("public_model_id", out var publicNode) && publicNode.ValueKind == JsonValueKind.String &&
+                publicNode.GetString() is { } publicId && !string.IsNullOrWhiteSpace(publicId) &&
+                string.Equals(publicId, selectedModel, StringComparison.Ordinal))
+                aliases.Add(slug);
             if (model.TryGetProperty("display_name", out var displayNode) && displayNode.ValueKind == JsonValueKind.String &&
                 displayNode.GetString() is { } display && !string.IsNullOrWhiteSpace(display) &&
                 (string.Equals(display, selectedModel, StringComparison.Ordinal) ||

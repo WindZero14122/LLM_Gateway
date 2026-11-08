@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.68.7（Codex 子代理加载、409 阻断与模型名称显示修复）
+
+- 彻底解决主代理跨模型委派子代理触发 409 opaque_agent_message_not_portable 错误：在 CodexModelCatalogMergeBuilder 合并保留原生模型条目时，彻底剥离原生 multi_agent_version (v2) 与 multi_agent_reasoning_effort，使 Codex 统一采用标准 v1 明文 agent_message 协作协议，消除加密载荷造成的跨路由重放阻断，恢复子代理窗口正常加载。
+- 优化 Codex 模型目录 display_name 显示：在 CodexModelCatalogEndpoint 中引入友好展示名解析（优先呈现模型友好名称并保留公共标识定位），并在 CodexModelIdAlias.ResolveCatalogSlug 中支持 public_model_id 反查兼容，改善子代理模型在 Codex 客户端内的名称辨识度。
+
 ## 0.68.6（新设备 WorkBuddy 登录初始化修复）
 
 - 全新数据库完成旧配置导入后自动创建受当前用户 DPAPI 保护的默认 Local API Key；失败后可恢复，已有密钥和已有数据库不自动更改。
