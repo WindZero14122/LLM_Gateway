@@ -58,8 +58,24 @@ public sealed class SqliteSearchUsageStore : ISearchUsageStore
         DateTimeOffset? from = null,
         CancellationToken cancellationToken = default)
     {
-        var records = await GetRecordsAsync(from, cancellationToken).ConfigureAwait(false);
-        return (SearchUsageAggregator.Summarize(records), SearchUsageAggregator.Group(records, groupBy));
+        await using var db = new GatewayDbContext(_options);
+        var query = db.SearchRequests.AsNoTracking();
+        if (from is { } start)
+        {
+            query = query.Where(row => row.StartedAtUtc >= start.UtcDateTime);
+        }
+
+        var summaryAccumulator = new SearchRequestSummaryAccumulator(from);
+        var groupAccumulator = new SearchRequestGroupAccumulator(groupBy, from);
+
+        await foreach (var row in query.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            var record = ToRecord(row);
+            summaryAccumulator.Add(record);
+            groupAccumulator.Add(record);
+        }
+
+        return (summaryAccumulator.Build(), groupAccumulator.Build());
     }
 
     private static SearchRequestRecord ToRecord(SearchRequestRow row)

@@ -68,8 +68,9 @@ public sealed class SqliteUsageLedger : IUsageLedger
         string? providerModelId = null,
         CancellationToken cancellationToken = default)
     {
-        var records = await ReadRecordsAsync(from, null, cancellationToken).ConfigureAwait(false);
-        return UsageAggregator.Summarize(records, from, providerId, providerModelId);
+        var accumulator = new UsageSummaryAccumulator(from, providerId, providerModelId);
+        await StreamRecordsAsync(from, null, accumulator.Add, cancellationToken).ConfigureAwait(false);
+        return accumulator.Build();
     }
 
     /// <summary>Reads the home summary and performance snapshot from one record set.</summary>
@@ -77,10 +78,17 @@ public sealed class SqliteUsageLedger : IUsageLedger
         DateTimeOffset? from = null,
         CancellationToken cancellationToken = default)
     {
-        var records = await ReadRecordsAsync(from, null, cancellationToken).ConfigureAwait(false);
+        var summaryAccumulator = new UsageSummaryAccumulator(from);
+        var performanceAccumulator = new UsagePerformanceAccumulator();
+        await StreamRecordsAsync(from, null, record =>
+        {
+            summaryAccumulator.Add(record);
+            performanceAccumulator.Add(record);
+        }, cancellationToken).ConfigureAwait(false);
+
         return new UsageHomeSnapshot(
-            UsageAggregator.Summarize(records, from),
-            UsagePerformanceAggregator.Aggregate(records));
+            summaryAccumulator.Build(),
+            performanceAccumulator.Build());
     }
 
     public async Task<IReadOnlyList<UsageGroup>> GetGroupsAsync(
@@ -90,13 +98,14 @@ public sealed class SqliteUsageLedger : IUsageLedger
         string? providerModelId = null,
         CancellationToken cancellationToken = default)
     {
-        var records = await ReadRecordsAsync(from, null, cancellationToken).ConfigureAwait(false);
-        return UsageAggregator.Group(records, groupBy, from, providerId, providerModelId);
+        var accumulator = new UsageGroupAccumulator(groupBy, from, providerId, providerModelId);
+        await StreamRecordsAsync(from, null, accumulator.Add, cancellationToken).ConfigureAwait(false);
+        return accumulator.Build();
     }
 
     /// <summary>
-    /// 汇总与分组共用一次数据库读取，避免同窗口被全量扫描两遍
-    /// （旧实现中 GetSummaryAsync 与 GetGroupsAsync 各自 ReadRecordsAsync）。
+    /// 汇总与分组共用一次数据库读取，避免同窗口被全量扫描两遍。
+    /// 流式累加，不将全部记录物化到内存。
     /// </summary>
     public async Task<(UsageSummary Summary, IReadOnlyList<UsageGroup> Groups)> GetUsageSnapshotAsync(
         UsageGroupBy groupBy,
@@ -105,10 +114,15 @@ public sealed class SqliteUsageLedger : IUsageLedger
         string? providerModelId = null,
         CancellationToken cancellationToken = default)
     {
-        var records = await ReadRecordsAsync(from, null, cancellationToken).ConfigureAwait(false);
-        var summary = UsageAggregator.Summarize(records, from, providerId, providerModelId);
-        var groups = UsageAggregator.Group(records, groupBy, from, providerId, providerModelId);
-        return (summary, groups);
+        var summaryAccumulator = new UsageSummaryAccumulator(from, providerId, providerModelId);
+        var groupAccumulator = new UsageGroupAccumulator(groupBy, from, providerId, providerModelId);
+        await StreamRecordsAsync(from, null, record =>
+        {
+            summaryAccumulator.Add(record);
+            groupAccumulator.Add(record);
+        }, cancellationToken).ConfigureAwait(false);
+
+        return (summaryAccumulator.Build(), groupAccumulator.Build());
     }
 
     /// <summary>Reads recent usage attempts once and groups performance by provider and provider model.</summary>
@@ -116,8 +130,9 @@ public sealed class SqliteUsageLedger : IUsageLedger
         DateTimeOffset? from = null,
         CancellationToken cancellationToken = default)
     {
-        var records = await ReadRecordsAsync(from, null, cancellationToken).ConfigureAwait(false);
-        return UsagePerformanceAggregator.Aggregate(records);
+        var accumulator = new UsagePerformanceAccumulator();
+        await StreamRecordsAsync(from, null, accumulator.Add, cancellationToken).ConfigureAwait(false);
+        return accumulator.Build();
     }
 
     /// <summary>Reads the full twelve-hour sidebar window once and aggregates cost and performance.</summary>
@@ -127,12 +142,19 @@ public sealed class SqliteUsageLedger : IUsageLedger
     {
         var until = now.ToUniversalTime();
         var from = until.AddHours(-12);
-        var records = await ReadRecordsAsync(
-            from,
-            maximum: null,
-            cancellationToken: cancellationToken,
-            until: until).ConfigureAwait(false);
-        return SidebarCostAggregator.Aggregate(records, until);
+        var summaryAccumulator = new UsageSummaryAccumulator(from, strictSucceededStatus: true);
+        var performanceAccumulator = new UsagePerformanceAccumulator();
+
+        await StreamRecordsAsync(from, until, record =>
+        {
+            if (!SidebarCostAggregator.IsDiagnostic(record))
+            {
+                summaryAccumulator.Add(record);
+                performanceAccumulator.Add(record);
+            }
+        }, cancellationToken).ConfigureAwait(false);
+
+        return new SidebarCostSnapshot(from, until, summaryAccumulator.Build(), performanceAccumulator.BuildOverall());
     }
 
     public Task<IReadOnlyList<UsageRecord>> GetRecentAsync(int maximum = 100, CancellationToken cancellationToken = default)
@@ -156,6 +178,80 @@ public sealed class SqliteUsageLedger : IUsageLedger
         if (maximum is < 1 or > MaximumRecords)
         {
             throw new ArgumentOutOfRangeException(nameof(maximum));
+        }
+    }
+
+    private async Task StreamRecordsAsync(
+        DateTimeOffset? from,
+        DateTimeOffset? until,
+        Action<UsageRecord> processRecord,
+        CancellationToken cancellationToken)
+    {
+        _recordsRead?.Invoke();
+        await using var db = new GatewayDbContext(_options);
+
+        IQueryable<LogicalRequestRow> requestQuery = db.LogicalRequests.AsNoTracking();
+        if (from is { } fromVal)
+        {
+            var utc = fromVal.UtcDateTime;
+            requestQuery = requestQuery.Where(r => r.StartedAtUtc >= utc);
+        }
+
+        if (until is { } untilVal)
+        {
+            var utc = untilVal.UtcDateTime;
+            requestQuery = requestQuery.Where(r => r.StartedAtUtc < utc);
+        }
+
+        var query = from r in requestQuery
+                    from a in db.UpstreamAttempts.AsNoTracking()
+                        .Where(att => att.LogicalRequestId == r.Id)
+                        .DefaultIfEmpty()
+                    orderby r.StartedAtUtc, r.Id, (int?)a.AttemptNumber
+                    select new { Request = r, Attempt = a };
+
+        LogicalRequestRow? currentRequest = null;
+        List<UsageAttempt>? currentAttempts = null;
+
+        await foreach (var row in query.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            if (currentRequest is null || currentRequest.Id != row.Request.Id)
+            {
+                if (currentRequest is not null)
+                {
+                    processRecord(new UsageRecord(
+                        currentRequest.Id,
+                        new DateTimeOffset(currentRequest.StartedAtUtc, TimeSpan.Zero),
+                        currentRequest.PublicModelId,
+                        currentRequest.IsStreaming,
+                        currentRequest.FinalStatusCode,
+                        currentRequest.DurationMilliseconds,
+                        currentAttempts ?? (IReadOnlyList<UsageAttempt>)[],
+                        ParseStatus(currentRequest.FinalStatus)));
+                }
+
+                currentRequest = row.Request;
+                currentAttempts = row.Attempt is not null ? new List<UsageAttempt>() : null;
+            }
+
+            if (row.Attempt is not null)
+            {
+                currentAttempts ??= new List<UsageAttempt>();
+                currentAttempts.Add(ToAttempt(row.Attempt));
+            }
+        }
+
+        if (currentRequest is not null)
+        {
+            processRecord(new UsageRecord(
+                currentRequest.Id,
+                new DateTimeOffset(currentRequest.StartedAtUtc, TimeSpan.Zero),
+                currentRequest.PublicModelId,
+                currentRequest.IsStreaming,
+                currentRequest.FinalStatusCode,
+                currentRequest.DurationMilliseconds,
+                currentAttempts ?? (IReadOnlyList<UsageAttempt>)[],
+                ParseStatus(currentRequest.FinalStatus)));
         }
     }
 
