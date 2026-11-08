@@ -5,6 +5,23 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.68.8 长时间运行内存优化与后台流式聚合（2026-11-08）
+
+- x64 安装器 rtifacts/LLMGateway-Setup-0.68.8-x64.exe：67,002,620 字节，SHA-256 DD25CEC8F81A0A10604DAC025F9A3663A54C4EBCF3A1A16940388A2DD28912AD；ARM64 rtifacts/LLMGateway-Setup-0.68.8-arm64.exe：62,182,640 字节，SHA-256 5D7E81F6D9DDBC3792E8E5308747D1304F52D038A150671620FFB2B91F546C3E。两份 FileVersion 均为 0.68.8.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。
+
+- 用量账本与搜索用量查询流式累加重构：
+  - 引入流式累加器（UsageSummaryAccumulator、UsageGroupAccumulator、UsagePerformanceAccumulator、SearchRequestSummaryAccumulator 与 SearchRequestGroupAccumulator），按数据库游标单次顺序扫描累加，替代原本 ReadRecordsAsync 的全量数组/列表物化；
+  - 在 SqliteUsageLedger 与 SqliteSearchUsageStore 中实现 StreamRecordsAsync，以单次 ORDER BY 流式查询取代全量拉取，消除大数据库下周期性成本/性能统计造成的内存突发堆膨胀。
+- 服务端与后台缓存有界化管理：
+  - 在 AntigravityThoughtSignatureStore 中设置 32 MiB 估算总字节上限与 4096 条目数量上限，接入 ReplayCacheCleanupService 每分钟后台主动清理过期签名；
+  - 调优 DetailedBodyLogger 请求正文记录上限为 256 KB，减小长时调试日志内存分配。
+- UI 页面定时器与图像解码约束：
+  - 在 InspirationPage 中解耦归档过期自动清理（PurgeExpiredArchivesOnlyAsync）与全量卡片加载，避免每小时定时器强制刷新整个卡片列表；
+  - 将灵感附图缩略图解码宽度约束优化为 192px，将 SidebarFilesPage 图片预览解码宽度约束为 1920px。
+- 自动化测试与质量门禁：
+  - 新增定向单元测试 StreamingAggregationTests（4/4 通过），全量 LLMGateway.Tests 2408/2408 单元测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.68.8 / 0.68.8.0。
+
 ## 0.68.4 Gemini 4 Argon 协议规范化与模型测试原始文本恢复（2026-11-08）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.68.4-x64.exe`：66,959,834 字节，SHA-256 `3E1E73A6AD83EE7A97B347476177411199E0D1781E3DAD5A2B39871D286DF3A8`；ARM64 `artifacts/LLMGateway-Setup-0.68.4-arm64.exe`：62,152,496 字节，SHA-256 `591DFCB4E57A7EE592959711D91FD6E604EDD3DC95B2017F9C5E0F82DCF8477D`。两份 FileVersion 均为 0.68.4.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。已上传至 OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway` 并核对文件名与大小一致。
