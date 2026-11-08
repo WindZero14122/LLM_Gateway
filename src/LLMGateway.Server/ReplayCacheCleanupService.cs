@@ -5,7 +5,8 @@ namespace LLMGateway.Server;
 /// <summary>Releases expired in-memory replay state while retaining request-time expiry checks.</summary>
 public sealed class ReplayCacheCleanupService(
     ResponsesReplayStores responsesReplayStores,
-    DeepSeekReasoningCache deepSeekReasoningCache) : BackgroundService
+    DeepSeekReasoningCache deepSeekReasoningCache,
+    OAuth.AntigravityThoughtSignatureStore? thoughtSignatureStore = null) : BackgroundService
 {
     private static readonly TimeSpan CleanupInterval = TimeSpan.FromMinutes(1);
 
@@ -29,5 +30,6 @@ public sealed class ReplayCacheCleanupService(
     {
         responsesReplayStores.CleanupExpiredEntries();
         deepSeekReasoningCache.CleanupExpiredEntries();
+        thoughtSignatureStore?.CleanupExpiredEntries();
     }
 }

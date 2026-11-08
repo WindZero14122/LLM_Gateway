@@ -11,12 +11,14 @@ namespace LLMGateway.Server.OAuth;
 public sealed class AntigravityThoughtSignatureStore
 {
     private const int MaxEntries = 4096;
+    private const long MaxEstimatedBytes = 32 * 1024 * 1024; // 32 MiB
     private static readonly TimeSpan EntryLifetime = TimeSpan.FromHours(24);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly object _sync = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly Queue<PendingEntry> _pendingEntries = new();
+    private long _estimatedBytes;
 
     public string Apply(
         string providerId,
@@ -114,6 +116,23 @@ public sealed class AntigravityThoughtSignatureStore
         }
     }
 
+    public void CleanupExpiredEntries()
+    {
+        var now = DateTimeOffset.UtcNow;
+        lock (_sync)
+        {
+            while (_pendingEntries.TryPeek(out var pending) && pending.ExpiresAt <= now)
+            {
+                _pendingEntries.Dequeue();
+                if (_entries.TryGetValue(pending.Key, out var current) && current.ExpiresAt <= now)
+                {
+                    _entries.Remove(pending.Key);
+                    _estimatedBytes = Math.Max(0, _estimatedBytes - current.EstimatedBytes);
+                }
+            }
+        }
+    }
+
     private void Set(
         string providerId,
         string upstreamModelId,
@@ -123,6 +142,7 @@ public sealed class AntigravityThoughtSignatureStore
     {
         var now = DateTimeOffset.UtcNow;
         var key = CreateKey(providerId, upstreamModelId, accountScopeKey, callId);
+        var entryBytes = EstimateBytes(key, signature);
         lock (_sync)
         {
             while (_pendingEntries.TryPeek(out var pending) && pending.ExpiresAt <= now)
@@ -131,20 +151,26 @@ public sealed class AntigravityThoughtSignatureStore
                 if (_entries.TryGetValue(pending.Key, out var current) && current.ExpiresAt <= now)
                 {
                     _entries.Remove(pending.Key);
+                    _estimatedBytes = Math.Max(0, _estimatedBytes - current.EstimatedBytes);
                 }
             }
 
             if (_entries.TryGetValue(key, out var existing))
             {
-                _entries[key] = existing with { Signature = signature };
+                _estimatedBytes = Math.Max(0, _estimatedBytes - existing.EstimatedBytes + entryBytes);
+                _entries[key] = new Entry(signature, now + EntryLifetime, entryBytes);
                 return;
             }
 
-            _entries[key] = new Entry(signature, now + EntryLifetime);
+            _entries[key] = new Entry(signature, now + EntryLifetime, entryBytes);
+            _estimatedBytes += entryBytes;
             _pendingEntries.Enqueue(new PendingEntry(key, now + EntryLifetime));
-            while (_entries.Count > MaxEntries && _pendingEntries.TryDequeue(out var oldest))
+            while ((_entries.Count > MaxEntries || _estimatedBytes > MaxEstimatedBytes) && _pendingEntries.TryDequeue(out var oldest))
             {
-                _entries.Remove(oldest.Key);
+                if (_entries.Remove(oldest.Key, out var evicted))
+                {
+                    _estimatedBytes = Math.Max(0, _estimatedBytes - evicted.EstimatedBytes);
+                }
             }
         }
     }
@@ -160,19 +186,25 @@ public sealed class AntigravityThoughtSignatureStore
         var now = DateTimeOffset.UtcNow;
         lock (_sync)
         {
-            if (_entries.TryGetValue(key, out var entry) && entry.ExpiresAt > now)
+            if (_entries.TryGetValue(key, out var entry))
             {
-                signature = entry.Signature;
-                return true;
-            }
+                if (entry.ExpiresAt > now)
+                {
+                    signature = entry.Signature;
+                    return true;
+                }
 
-            _entries.Remove(key);
+                _entries.Remove(key);
+                _estimatedBytes = Math.Max(0, _estimatedBytes - entry.EstimatedBytes);
+            }
         }
 
         signature = string.Empty;
         return false;
     }
 
+    private static long EstimateBytes(string key, string signature)
+        => (key.Length * 2L) + (signature.Length * 2L) + 64L;
     private static string CreateKey(
         string providerId,
         string upstreamModelId,
@@ -197,7 +229,7 @@ public sealed class AntigravityThoughtSignatureStore
     private static string? ReadString(JsonObject value, string name)
         => value[name] is JsonValue node && node.TryGetValue<string>(out var text) ? text : null;
 
-    private sealed record Entry(string Signature, DateTimeOffset ExpiresAt);
+    private sealed record Entry(string Signature, DateTimeOffset ExpiresAt, long EstimatedBytes);
 
     private sealed record PendingEntry(string Key, DateTimeOffset ExpiresAt);
 }
