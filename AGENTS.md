@@ -42,6 +42,20 @@
 - 自动化测试与质量门禁：
   - 新增定向单元测试覆盖凭据加解密验证、文档多维匹配策略、SQLite 仓储生命周期、服务层作用域隔离、检查点幂等性及提案流转，全量 LLMGateway.Tests 2371/2371 测试全部通过；
   - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.68.0 / 0.68.0.0。
+## 0.69.0 上游模型类型规范化与跨会话向量记忆存储（2026-11-08）
+
+- x64 安装器 rtifacts/LLMGateway-Setup-0.69.0-x64.exe：67,032,456 字节；ARM64 rtifacts/LLMGateway-Setup-0.69.0-arm64.exe：62,204,508 字节。两份 FileVersion 均为 0.69.0.0，通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。
+- 上游模型类型规范化（解耦大类与文本输入能力）：
+  - 正式建立八大一级任务类型：TextGeneration、ImageGeneration、VideoGeneration、SpeechSynthesis、SpeechRecognition、Embedding、Rerank、Decision（涵盖 Jev/优先级判断）；
+  - 保留原有 Capability（Vision、Video 等）作为文本模型的输入特性能力，杜绝大类概念混淆；
+  - ProviderModel 持久化新增 ModelTypesJson 与 PrimaryModelType，通过 EF Core 迁移 202611080026_ModelTypeNormalization 实现历史模型平滑升级。
+- 跨会话向量记忆存储（ProjectContext 扩展）：
+  - 扩充数据表 project_context_memories（迁移 202611080027_ProjectContextMemories），提供按项目与工作区物理隔离的余弦相似度检索底座；
+  - 在 MCP 工具暴露 project_memory_store 与 project_memory_search 端点，支持 Agent 跨会话安全读写项目向量记忆。
+- 自动化测试与质量门禁：
+  - 新增 ModelTypeNormalizationTests 与 ProjectContextVectorMemoryTests 定向测试；
+  - 全量 LLMGateway.Tests 2409/2409 测试全部通过；完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.69.0 / 0.69.0.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+
 ## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.31-x64.exe`：66,717,016 字节，SHA-256 `90C004786A2DFE36DFB20F2939D8D98D617B624AC20BC023361B16CAC689F90D`；ARM64 `artifacts/LLMGateway-Setup-0.67.31-arm64.exe`：61,928,829 字节，SHA-256 `A83A601E02191F5CCB52A83CFF6D32DEC85B0D0FB0453EDF0C09C4D83BAC509D`。两份 FileVersion 均为 0.67.31.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.31-SHA256SUMS.txt`。
