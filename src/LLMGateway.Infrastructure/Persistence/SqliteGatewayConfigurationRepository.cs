@@ -248,6 +248,16 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task InsertInitialLocalApiKeyIfEmptyAsync(StoredLocalApiKey key, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (!LocalApiKey.IsSecretHash(key.KeyHash) || !WindowsDpapiSecretProtector.IsProtectedEnvelope(key.ProtectedRawKey))
+            throw new ArgumentException("Initial local API key must contain a hash and DPAPI envelope.", nameof(key));
+
+        await using var db = new GatewayDbContext(_options);
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO local_api_keys (Id, Name, KeyHash, ProtectedRawKey, Enabled, CreatedAtUtc, LastUsedAtUtc) SELECT {key.Id}, {key.Name}, {key.KeyHash}, {key.ProtectedRawKey}, {key.Enabled}, {key.CreatedAtUtc}, {key.LastUsedAtUtc} WHERE NOT EXISTS (SELECT 1 FROM local_api_keys)", cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(localApiKeyId);

@@ -1304,32 +1304,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     /// <summary>取第一个已启用的 Local API Key 明文：会话缓存优先，否则解密 DPAPI 密文。</summary>
     private string? ResolveLocalApiKeyForDisplay()
     {
-        var snapshot = _snapshot;
-        var key = snapshot?.LocalApiKeys.FirstOrDefault(static item => item.Enabled);
-        if (key is null)
+        foreach (var key in _snapshot?.LocalApiKeys.Where(static item => item.Enabled) ?? [])
         {
-            return null;
+            if (TryGetRawLocalApiKey(key, out var rawKey))
+            {
+                return rawKey;
+            }
         }
 
-        if (_rawKeysById.TryGetValue(key.Id, out var cached))
-        {
-            return cached;
-        }
-
-        // 旧版哈希-only Key 无 DPAPI 密文，无法恢复明文（需重新生成）。
-        if (string.IsNullOrWhiteSpace(key.ProtectedRawKey))
-        {
-            return null;
-        }
-
-        try
-        {
-            return _secretProtector.Unprotect(key.ProtectedRawKey);
-        }
-        catch
-        {
-            return null;
-        }
+        return null;
     }
 
     private sealed class VisionModelOption(string publicModelId, string displayText, bool isAvailable = true)
@@ -2674,12 +2657,20 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private async Task StartWorkBuddyLoginAsync(StoredProvider provider)
     {
         var app = (App)Application.Current;
+        if (app.DefaultLocalKeyInitializationFailed)
+        {
+            await ShowMessageAsync("本地 Key 初始化失败", "无法初始化或加载默认 Local API Key。请检查数据目录与当前 Windows 用户的权限，然后重启或重新启动网关。", null);
+            return;
+        }
         if (!app.GatewayRunning)
         {
             await ShowMessageAsync("网关未运行", "请先启动网关服务，再开始 WorkBuddy 登录与捕获。", null);
             return;
         }
 
+        // The first gateway startup may have created the default key after the
+        // page loaded its initial snapshot.
+        await ReloadAsync();
         var localApiKey = ResolveLocalApiKeyForDisplay();
         if (string.IsNullOrWhiteSpace(localApiKey))
         {

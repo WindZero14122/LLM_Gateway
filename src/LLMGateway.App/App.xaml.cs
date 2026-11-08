@@ -32,10 +32,13 @@ public partial class App : Application
     private readonly IDataDirectoryProvider _dataDirectories = GatewayDataDirectories.Default;
     private readonly SqliteGatewayConfigurationRepository _configurationRepository =
         new(GatewayDataDirectories.Default);
+    private FreshInstallLocalKeyBootstrap? _freshInstallLocalKey;
     private bool _gatewayPortLoaded;
 
     /// <summary>True once the in-process Kestrel gateway is listening.</summary>
     public bool GatewayRunning { get; private set; }
+
+    internal bool DefaultLocalKeyInitializationFailed { get; private set; }
 
     /// <summary>当前内嵌网关监听端口；启动前由首页从 app_settings 设置。</summary>
     public int GatewayPort { get; private set; } = GatewayHost.DefaultPort;
@@ -145,6 +148,18 @@ public partial class App : Application
         }
 
         _singleInstance.ActivateRequested += OnSecondInstanceActivation;
+
+        try
+        {
+            _freshInstallLocalKey = new FreshInstallLocalKeyBootstrap(_dataDirectories);
+            _freshInstallLocalKey.Prepare();
+        }
+        catch (Exception exception)
+        {
+            _freshInstallLocalKey = null;
+            DefaultLocalKeyInitializationFailed = true;
+            WriteDiagnosticLog("Unable to prepare default local key: " + exception);
+        }
 
         // 允许 Win32 弹出菜单（托盘菜单）跟随系统深色主题；WinUI 3 unpackaged 标准做法。
         SetPreferredAppMode(2 /* AllowDark */);
@@ -372,6 +387,22 @@ public partial class App : Application
             // ASP.NET Core host 在 UI（STA）线程上创建/启动可能因
             // DispatcherQueueSynchronizationContext 卡住请求处理；挪到线程池执行。
             await Task.Run(async () => await host.StartAsync());
+            if (_freshInstallLocalKey is not null)
+            {
+                var runtime = host.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+                try
+                {
+                    await _freshInstallLocalKey.CompleteAsync(_configurationRepository,
+                        new LocalApiKeyService(), new WindowsDpapiSecretProtector(),
+                        () => runtime.ReloadAsync());
+                    DefaultLocalKeyInitializationFailed = false;
+                }
+                catch
+                {
+                    DefaultLocalKeyInitializationFailed = true;
+                    throw;
+                }
+            }
             WriteDiagnosticLog("Gateway host started.");
             _gateway = host;
             host = null;
