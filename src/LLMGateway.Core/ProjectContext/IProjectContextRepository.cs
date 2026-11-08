@@ -112,5 +112,22 @@ public interface IProjectContextRepository
     Task<bool> RevokeCredentialAsync(string credentialId, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<ContextEvent>> GetEventsAsync(string projectId, long afterCursor, int limit = 50, CancellationToken cancellationToken = default);
-    Task<long> GetLatestEventCursorAsync(string projectId, CancellationToken cancellationToken = default);
+    Task<long> GetLatestEventCursorAsync(string ProjectId, CancellationToken cancellationToken = default);
+
+    Task<ContextMemoryItem> StoreMemoryAsync(
+        string projectId,
+        string? workspaceId,
+        string? workstreamId,
+        string content,
+        IReadOnlyList<float> embedding,
+        IReadOnlyList<string>? tags = null,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<ContextMemorySearchResult>> SearchMemoriesAsync(
+        string projectId,
+        IReadOnlyList<float> queryEmbedding,
+        int limit = 10,
+        float minScore = 0.0f,
+        string? workspaceId = null,
+        CancellationToken cancellationToken = default);
 }

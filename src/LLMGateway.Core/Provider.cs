@@ -132,6 +132,12 @@ public sealed record ProviderModel
     /// <summary>Context-window size advertised to Codex in tokens; this does not constrain upstream requests.</summary>
     public int ContextWindowTokens { get; }
 
+    /// <summary>Types and modalities this model supports (at least one type).</summary>
+    public IReadOnlyList<ModelType> ModelTypes { get; }
+
+    /// <summary>Primary model type used for display, UI grouping, and default routing classification.</summary>
+    public ModelType PrimaryModelType { get; }
+
     public ProviderModel(
         string id,
         string providerId,
@@ -146,7 +152,9 @@ public sealed record ProviderModel
         ReasoningEffort? defaultReasoningEffort = null,
         UpstreamProtocol? protocolOverride = null,
         bool useFastMode = false,
-        int? contextWindowTokens = null)
+        int? contextWindowTokens = null,
+        IEnumerable<ModelType>? modelTypes = null,
+        ModelType? primaryModelType = null)
     {
         Id = DomainGuard.Required(id, nameof(id));
         ProviderId = DomainGuard.Required(providerId, nameof(providerId));
@@ -162,6 +170,13 @@ public sealed record ProviderModel
         ProtocolOverride = protocolOverride;
         UseFastMode = useFastMode;
         ContextWindowTokens = ModelContextWindowTiers.Normalize(contextWindowTokens);
+        var typesList = modelTypes is not null ? modelTypes.Distinct().ToList() : new List<ModelType>();
+        if (typesList.Count == 0)
+        {
+            typesList.Add(ModelType.TextGeneration);
+        }
+        ModelTypes = typesList.AsReadOnly();
+        PrimaryModelType = primaryModelType ?? ModelTypes[0];
     }
 
     public ProviderModel(

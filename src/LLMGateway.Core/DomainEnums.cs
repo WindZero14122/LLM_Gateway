@@ -9,6 +9,20 @@ public enum ExposedModelKind
 
 /// <summary>Capabilities that can be required by a logical request.</summary>
 /// <summary>Capabilities that can be required by a logical request.</summary>
+
+/// <summary>Primary task and modality classification for upstream models.</summary>
+public enum ModelType
+{
+    TextGeneration = 0,
+    ImageGeneration = 1,
+    VideoGeneration = 2,
+    SpeechSynthesis = 3,
+    SpeechRecognition = 4,
+    Embedding = 5,
+    Rerank = 6,
+    Decision = 7
+}
+
 public enum Capability
 {
     TextGeneration = 0,

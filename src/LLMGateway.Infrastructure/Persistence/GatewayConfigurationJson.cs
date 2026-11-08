@@ -18,6 +18,54 @@ public static class GatewayConfigurationJson
         WriteIndented = false,
     };
 
+    public static string SerializeModelTypes(IReadOnlyList<ModelType>? types)
+    {
+        if (types is null or { Count: 0 })
+        {
+            return JsonSerializer.Serialize(new[] { ModelType.TextGeneration.ToString() }, Options);
+        }
+
+        var names = types.Distinct().Select(static t => t.ToString()).ToArray();
+        return JsonSerializer.Serialize(names, Options);
+    }
+
+    public static IReadOnlyList<ModelType> DeserializeModelTypes(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new[] { ModelType.TextGeneration };
+        }
+
+        try
+        {
+            var names = JsonSerializer.Deserialize<string[]>(json, Options);
+            if (names is null or { Length: 0 })
+            {
+                return new[] { ModelType.TextGeneration };
+            }
+
+            var list = new List<ModelType>();
+            foreach (var name in names)
+            {
+                if (Enum.TryParse<ModelType>(name, ignoreCase: true, out var modelType))
+                {
+                    list.Add(modelType);
+                }
+            }
+
+            if (list.Count == 0)
+            {
+                list.Add(ModelType.TextGeneration);
+            }
+
+            return list.Distinct().ToArray();
+        }
+        catch (JsonException)
+        {
+            return new[] { ModelType.TextGeneration };
+        }
+    }
+
     public static string SerializeCapabilities(CapabilityProfile capabilities)
     {
         ArgumentNullException.ThrowIfNull(capabilities);

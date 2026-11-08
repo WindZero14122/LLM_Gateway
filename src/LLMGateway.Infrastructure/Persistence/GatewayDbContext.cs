@@ -32,6 +32,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<ProjectContextDocumentRow> ProjectContextDocuments => Set<ProjectContextDocumentRow>();
     public DbSet<ProjectContextTextRevisionRow> ProjectContextTextRevisions => Set<ProjectContextTextRevisionRow>();
     public DbSet<ProjectContextCheckpointRow> ProjectContextCheckpoints => Set<ProjectContextCheckpointRow>();
+    public DbSet<ProjectContextMemoryItemRow> ProjectContextMemories => Set<ProjectContextMemoryItemRow>();
     public DbSet<ProjectContextProposalRow> ProjectContextProposals => Set<ProjectContextProposalRow>();
     public DbSet<ProjectContextCredentialRow> ProjectContextCredentials => Set<ProjectContextCredentialRow>();
     public DbSet<ProjectContextEventRow> ProjectContextEvents => Set<ProjectContextEventRow>();
@@ -69,6 +70,8 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.Protocol).HasConversion<string>().HasMaxLength(64);
             entity.Property(row => row.UseFastMode).IsRequired();
             entity.Property(row => row.ContextWindowTokens);
+            entity.Property(row => row.ModelTypesJson).HasMaxLength(1024);
+            entity.Property(row => row.PrimaryModelType).HasConversion<string>().HasMaxLength(64);
             entity.HasIndex(row => new { row.ProviderId, row.SortOrder });
             entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -405,7 +408,22 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.PayloadJson).IsRequired();
             entity.Property(row => row.SupersedesId).HasMaxLength(128);
             entity.HasIndex(row => new { row.ProjectId, row.WorkstreamId, row.CreatedAtUtc });
-            entity.HasIndex(row => new { row.SessionId, row.IdempotencyKey }).IsUnique();
+        });
+
+        modelBuilder.Entity<ProjectContextMemoryItemRow>(entity =>
+        {
+            entity.ToTable("project_context_memories");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.WorkspaceId).HasMaxLength(128);
+            entity.Property(row => row.WorkstreamId).HasMaxLength(128);
+            entity.Property(row => row.Content).HasMaxLength(65536).IsRequired();
+            entity.Property(row => row.EmbeddingJson).HasMaxLength(65536).IsRequired();
+            entity.Property(row => row.TagsJson).HasMaxLength(8192).IsRequired();
+            entity.HasIndex(row => new { row.ProjectId, row.CreatedAtUtc });
+            entity.HasIndex(row => new { row.ProjectId, row.WorkspaceId });
+            
         });
 
         modelBuilder.Entity<ProjectContextProposalRow>(entity =>
@@ -421,7 +439,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.ProposedPayloadJson).IsRequired();
             entity.Property(row => row.Justification).HasMaxLength(4096).IsRequired();
             entity.HasIndex(row => new { row.ProjectId, row.Status });
-            entity.HasIndex(row => new { row.SessionId, row.IdempotencyKey }).IsUnique();
+            
         });
 
         modelBuilder.Entity<ProjectContextCredentialRow>(entity =>
@@ -483,6 +501,8 @@ public sealed class ProviderModelRow
     public UpstreamProtocol? Protocol { get; set; }
     public bool UseFastMode { get; set; }
     public int? ContextWindowTokens { get; set; }
+    public string? ModelTypesJson { get; set; }
+    public ModelType? PrimaryModelType { get; set; }
     public bool Enabled { get; set; } = true;
     public int SortOrder { get; set; }
     public DateTime CreatedAtUtc { get; set; }

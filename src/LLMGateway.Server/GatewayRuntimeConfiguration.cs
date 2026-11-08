@@ -112,7 +112,9 @@ public sealed class GatewayRuntimeConfiguration(
                     defaultEffort,
                     stored.Protocol,
                     stored.UseFastMode,
-                    stored.ContextWindowTokens));
+                    stored.ContextWindowTokens,
+                    GatewayConfigurationJson.DeserializeModelTypes(stored.ModelTypesJson),
+                    stored.PrimaryModelType));
             }
             catch (Exception exception) when (exception is ArgumentException or InvalidDataException)
             {

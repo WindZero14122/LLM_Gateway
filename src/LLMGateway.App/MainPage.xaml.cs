@@ -6597,6 +6597,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
                 ContextWindowTokens = ReadContextWindow(capabilityEditor),
+                ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(model.ModelTypes),
+                PrimaryModelType = model.PrimaryModelType,
                 Protocol = provider?.Kind switch
                 {
                     ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
@@ -9544,7 +9546,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     public bool UseFastMode => _source.UseFastMode;
     public string DisplayName => _source.DisplayName;
     public string PublicModelId => "〔" + (string.IsNullOrWhiteSpace(_source.PublicModelId) ? _source.UpstreamModelId : _source.PublicModelId) + "〕";
-    public string DetailText => _providerName + " · " + _source.UpstreamModelId;
+    public string DetailText => _providerName + " · " + _source.UpstreamModelId + " · [" + (_source.PrimaryModelType?.ToString() ?? "TextGeneration") + "]";
     public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
         ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"
         : "架构：暂无内置资料";

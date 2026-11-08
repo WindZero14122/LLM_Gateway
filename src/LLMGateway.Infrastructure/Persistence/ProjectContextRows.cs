@@ -138,3 +138,17 @@ public sealed class ProjectContextEventRow
     public string PayloadJson { get; set; } = "{}";
     public DateTime CreatedAtUtc { get; set; }
 }
+
+
+public sealed class ProjectContextMemoryItemRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string ProjectId { get; set; } = string.Empty;
+    public string? WorkspaceId { get; set; }
+    public string? WorkstreamId { get; set; }
+    public string Content { get; set; } = string.Empty;
+    public string EmbeddingJson { get; set; } = "[]";
+    public string TagsJson { get; set; } = "[]";
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+}

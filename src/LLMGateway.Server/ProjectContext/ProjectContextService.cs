@@ -521,4 +521,80 @@ public sealed class ProjectContextService(
 
     private static WorkstreamCandidate ToCandidate(ContextWorkstream w) =>
         new(w.Id, w.Title, w.Objective, w.Phase, w.TargetBranch, w.Revision);
+
+    public async Task<(ContextMemoryItem? Response, ProjectContextError? Error)> StoreMemoryAsync(
+        ContextCredential credential,
+        string sessionId,
+        string content,
+        float[] embedding,
+        string[]? tags = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!credential.Scopes.Contains(ProjectContextScopes.MemoryStore) && !credential.Scopes.Contains("*") && !credential.Scopes.Contains("context:write"))
+            return (null, new ProjectContextError(ProjectContextErrorCodes.AccessDenied, "Credential lacks memory.store scope."));
+
+        if (string.IsNullOrWhiteSpace(sessionId))
+            return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "SessionId is required."));
+
+        if (string.IsNullOrWhiteSpace(content))
+            return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "Content is required."));
+
+        if (embedding is null || embedding.Length == 0)
+            return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "Embedding vector is required."));
+
+        var session = await _repository.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (session is null)
+            return (null, new ProjectContextError(ProjectContextErrorCodes.SessionNotFound, "Session not found."));
+
+        if (session.ProjectId != credential.ProjectId)
+            return (null, new ProjectContextError(ProjectContextErrorCodes.AccessDenied, "Session does not match caller credential."));
+
+        var item = await _repository.StoreMemoryAsync(
+            credential.ProjectId,
+            session.WorkspaceId,
+            session.WorkstreamId,
+            content,
+            embedding,
+            tags,
+            cancellationToken).ConfigureAwait(false);
+
+        return (item, null);
+    }
+
+    public async Task<(IReadOnlyList<ContextMemorySearchResult>? Response, ProjectContextError? Error)> SearchMemoriesAsync(
+        ContextCredential credential,
+        string sessionTokenOrId,
+        float[] queryEmbedding,
+        int limit = 10,
+        float minScore = 0.0f,
+        bool restrictToWorkspace = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (!credential.Scopes.Contains(ProjectContextScopes.MemoryRead) && !credential.Scopes.Contains("*") && !credential.Scopes.Contains("context:read"))
+            return (null, new ProjectContextError(ProjectContextErrorCodes.AccessDenied, "Credential lacks memory.read scope."));
+
+        if (queryEmbedding is null || queryEmbedding.Length == 0)
+            return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "Query embedding is required."));
+
+        string? workspaceId = null;
+        if (restrictToWorkspace && !string.IsNullOrWhiteSpace(sessionTokenOrId))
+        {
+            var session = await _repository.GetSessionAsync(sessionTokenOrId, cancellationToken).ConfigureAwait(false);
+            if (session != null && session.ProjectId == credential.ProjectId)
+            {
+                workspaceId = session.WorkspaceId;
+            }
+        }
+
+        var results = await _repository.SearchMemoriesAsync(
+            credential.ProjectId,
+            queryEmbedding,
+            limit,
+            minScore,
+            workspaceId,
+            cancellationToken).ConfigureAwait(false);
+
+        return (results, null);
+    }
+
 }

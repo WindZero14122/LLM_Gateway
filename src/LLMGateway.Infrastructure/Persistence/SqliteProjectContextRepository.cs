@@ -804,4 +804,106 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
 
     private static ContextEvent ToContract(ProjectContextEventRow r) =>
         new(r.Cursor, r.ProjectId, r.WorkstreamId, r.EventType, r.EntityId, r.EntityRevision, r.PayloadJson, r.CreatedAtUtc);
+
+    public async Task<ContextMemoryItem> StoreMemoryAsync(
+        string projectId,
+        string? workspaceId,
+        string? workstreamId,
+        string content,
+        IReadOnlyList<float> embedding,
+        IReadOnlyList<string>? tags = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(content);
+        ArgumentNullException.ThrowIfNull(embedding);
+        if (embedding.Count == 0)
+            throw new ArgumentException("Embedding cannot be empty.", nameof(embedding));
+
+        await using var db = new GatewayDbContext(_options);
+        var now = DateTime.UtcNow;
+        var row = new ProjectContextMemoryItemRow
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            ProjectId = projectId,
+            WorkspaceId = workspaceId,
+            WorkstreamId = workstreamId,
+            Content = content.Trim(),
+            EmbeddingJson = JsonSerializer.Serialize(embedding),
+            TagsJson = JsonSerializer.Serialize(tags ?? Array.Empty<string>()),
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+
+        db.ProjectContextMemories.Add(row);
+        await AppendEventInternalAsync(db, projectId, workstreamId, "MemoryStored", row.Id, 1, JsonSerializer.Serialize(row), now, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        return ToContract(row);
+    }
+
+    public async Task<IReadOnlyList<ContextMemorySearchResult>> SearchMemoriesAsync(
+        string projectId,
+        IReadOnlyList<float> queryEmbedding,
+        int limit = 10,
+        float minScore = 0.0f,
+        string? workspaceId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentNullException.ThrowIfNull(queryEmbedding);
+        if (queryEmbedding.Count == 0)
+            return Array.Empty<ContextMemorySearchResult>();
+
+        await using var db = new GatewayDbContext(_options);
+        var query = db.ProjectContextMemories.AsNoTracking()
+            .Where(r => r.ProjectId == projectId);
+
+        if (!string.IsNullOrEmpty(workspaceId))
+        {
+            query = query.Where(r => r.WorkspaceId == null ||(r.WorkspaceId == workspaceId));
+        }
+
+        var rows = await query.ToListAsync(cancellationToken).ConfigureAwait(false);
+        var results = new List<ContextMemorySearchResult>();
+
+        foreach (var row in rows)
+        {
+            var embedding = JsonSerializer.Deserialize<float[]>(row.EmbeddingJson);
+            if (embedding is null || embedding.Length != queryEmbedding.Count)
+                continue;
+
+            var score = ComputeCosineSimilarity(queryEmbedding, embedding);
+            if (score >= minScore)
+            {
+                var tags = JsonSerializer.Deserialize<string[]>(row.TagsJson) ?? Array.Empty<string>();
+                results.Add(new ContextMemorySearchResult(row.Id, row.Content, score, tags, row.CreatedAtUtc));
+            }
+        }
+
+        return results.OrderByDescending(s => s.Score).Take(Math.Max(1, limit)).ToArray();
+    }
+
+    private static float ComputeCosineSimilarity(IReadOnlyList<float> a, IReadOnlyList<float> b)
+    {
+        double dot = 0;
+        double magA = 0;
+        double magB = 0;
+        for (var i = 0; i < a.Count; i++)
+        {
+            dot += (double)a[i] * b[i];
+            magA += (double)a[i] * a[i];
+            magB += (double)b[i] * b[i];
+        }
+        if (magA <= 0 || magB <= 0)
+            return 0.0f;
+        return (float)(dot / (Math.Sqrt(magA) * Math.Sqrt(magB)));
+    }
+
+    private static ContextMemoryItem ToContract(ProjectContextMemoryItemRow r) =>
+        new(r.Id, r.ProjectId, r.WorkspaceId, r.WorkstreamId, r.Content,
+            JsonSerializer.Deserialize<float[]>(r.EmbeddingJson) ?? Array.Empty<float>(),
+            JsonSerializer.Deserialize<string[]>(r.TagsJson) ?? Array.Empty<string>(),
+            r.CreatedAtUtc, r.UpdatedAtUtc);
+    
+	
 }

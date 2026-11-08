@@ -12,6 +12,8 @@ public static class ProjectContextMcpConstants
     public const string ChangesToolName = "project_context_changes";
     public const string AppendCheckpointToolName = "project_checkpoint_append";
     public const string ProposeChangeToolName = "project_change_propose";
+    public const string StoreMemoryToolName = "project_memory_store";
+    public const string SearchMemoryToolName = "project_memory_search";
 
     public static readonly HashSet<string> AllToolNames = new(StringComparer.Ordinal)
     {
@@ -19,7 +21,9 @@ public static class ProjectContextMcpConstants
         ReadDocumentToolName,
         ChangesToolName,
         AppendCheckpointToolName,
-        ProposeChangeToolName
+        ProposeChangeToolName,
+        StoreMemoryToolName,
+        SearchMemoryToolName
     };
 }
 
@@ -160,4 +164,57 @@ public sealed class ProjectContextTools(
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
+
+    [McpServerTool(Name = ProjectContextMcpConstants.StoreMemoryToolName, Title = "Store Project Vector Memory")]
+    public async Task<string> StoreMemoryAsync(
+        string sessionId,
+        string content,
+        float[] embedding,
+        string[]? tags = null,
+        CancellationToken cancellationToken = default)
+    {
+        var credential = ProjectContextMcpAccessFilter.CurrentCredential
+            ?? throw new InvalidOperationException("Project context authentication required.");
+
+        var (response, error) = await _service.StoreMemoryAsync(
+            credential,
+            sessionId,
+            content,
+            embedding,
+            tags,
+            cancellationToken).ConfigureAwait(false);
+
+        if (error is not null)
+            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+
+        return JsonSerializer.Serialize(response, JsonOptions);
+    }
+
+    [McpServerTool(Name = ProjectContextMcpConstants.SearchMemoryToolName, Title = "Search Project Vector Memories")]
+    public async Task<string> SearchMemoriesAsync(
+        string sessionId,
+        float[] queryEmbedding,
+        int limit = 10,
+        float minScore = 0.0f,
+        bool restrictToWorkspace = false,
+        CancellationToken cancellationToken = default)
+    {
+        var credential = ProjectContextMcpAccessFilter.CurrentCredential
+            ?? throw new InvalidOperationException("Project context authentication required.");
+
+        var (response, error) = await _service.SearchMemoriesAsync(
+            credential,
+            sessionId,
+            queryEmbedding,
+            limit,
+            minScore,
+            restrictToWorkspace,
+            cancellationToken).ConfigureAwait(false);
+
+        if (error is not null)
+            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+
+        return JsonSerializer.Serialize(response, JsonOptions);
+    }
+
 }

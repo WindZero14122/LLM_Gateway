@@ -11,7 +11,10 @@ public static class ProjectContextScopes
     public const string DocumentRead = "document.read";
     public const string ContextRead = "context.read";
 
-    public static readonly string[] DefaultScopes = [CheckpointAppend, ProposalCreate, DocumentRead, ContextRead];
+    public const string MemoryStore = "memory.store";
+    public const string MemoryRead = "memory.read";
+
+    public static readonly string[] DefaultScopes = [CheckpointAppend, ProposalCreate, DocumentRead, ContextRead, MemoryStore, MemoryRead];
 }
 public static class ProjectContextConstants
 {
@@ -210,4 +213,23 @@ public sealed record ContextEvent(
     string EntityId,
     int? EntityRevision,
     string PayloadJson,
+    DateTime CreatedAtUtc);
+
+
+public sealed record ContextMemoryItem(
+    string Id,
+    string ProjectId,
+    string? WorkspaceId,
+    string? WorkstreamId,
+    string Content,
+    IReadOnlyList<float> Embedding,
+    IReadOnlyList<string> Tags,
+    DateTime CreatedAtUtc,
+    DateTime UpdatedAtUtc);
+
+public sealed record ContextMemorySearchResult(
+    string MemoryId,
+    string Content,
+    float Score,
+    IReadOnlyList<string> Tags,
     DateTime CreatedAtUtc);

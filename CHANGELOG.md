@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.69.0（上游模型类型规范化与跨会话向量记忆底座）
+
+- 上游模型类型规范化：正式确立八大一级任务模型分类（TextGeneration 文本生成、ImageGeneration 生图、VideoGeneration 视频生成、SpeechSynthesis TTS、SpeechRecognition ASR、Embedding 向量、Rerank 重排序、Decision Jev与优先级裁决），与文本模型输入能力（Vision、Video 等 Capability）彻底解耦并支持多类型与主要展示类型。
+- 数据迁移与持久化：在 ProviderModel 中持久化 ModelTypesJson 与 PrimaryModelType，提供 EF Core 迁移脚本 202611080026_ModelTypeNormalization 实现历史模型平滑升级。
+- 跨会话向量记忆存储：在 ProjectContext 底座中扩充 project_context_memories 向量表（迁移 202611080027_ProjectContextMemories），提供按项目与工作区物理隔离的余弦相似度检索能力。
+- MCP 长期记忆端点：在 ProjectContext MCP 工具集暴露 project_memory_store 与 project_memory_search 端点，支持 Agent 跨会话安全读写长期项目记忆。
+
 ## 0.68.6（新设备 WorkBuddy 登录初始化修复）
 
 - 全新数据库完成旧配置导入后自动创建受当前用户 DPAPI 保护的默认 Local API Key；失败后可恢复，已有密钥和已有数据库不自动更改。
