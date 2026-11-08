@@ -6,6 +6,16 @@ namespace LLMGateway.Tests;
 public sealed class OAuthTokenCoordinatorTests
 {
     [Fact]
+    public async Task Legacy_workbuddy_refresh_placeholder_is_refreshed_even_before_expiry()
+    {
+        var repository = new FakeRepository(Account() with { Kind = OAuthProviderKind.WorkBuddy }, Credential(DateTimeOffset.UtcNow.AddHours(1)) with { ProtectedAccessToken = "refresh" });
+        var provider = new FakeProvider { ProviderKind = OAuthProviderKind.WorkBuddy };
+        var coordinator = new OAuthTokenCoordinator(repository, new PassthroughProtector(), [provider]);
+        var leases = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => coordinator.AcquireAsync("account")));
+        Assert.All(leases, lease => Assert.Equal("access-2", lease.AccessToken));
+        Assert.Equal(1, provider.RefreshCount);
+    }
+    [Fact]
     public async Task Valid_token_is_reused_without_refresh()
     {
         var repository = new FakeRepository(Account(), Credential(DateTimeOffset.UtcNow.AddHours(1)));
@@ -105,7 +115,8 @@ public sealed class OAuthTokenCoordinatorTests
 
     private sealed class FakeProvider : IOAuthProvider
     {
-        public OAuthProviderKind Kind => OAuthProviderKind.Codex;
+        public OAuthProviderKind ProviderKind { get; init; } = OAuthProviderKind.Codex;
+        public OAuthProviderKind Kind => ProviderKind;
         public int RefreshCount { get; private set; }
         public TimeSpan Delay { get; init; }
         public OAuthTokenSet? Result { get; init; }

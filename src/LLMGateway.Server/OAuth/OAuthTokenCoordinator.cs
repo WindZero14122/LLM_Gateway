@@ -31,7 +31,7 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
         var (account, credential) = await ReadStableAccountCredentialAsync(accountId, cancellationToken).ConfigureAwait(false);
         EnsureUsable(account);
-        if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId))
+        if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId) && !IsWorkBuddyRefreshPlaceholder(account, credential))
         {
             return new OAuthAccessTokenLease(
                 accountId,
@@ -48,7 +48,7 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
         {
             (account, credential) = await ReadStableAccountCredentialAsync(accountId, cancellationToken).ConfigureAwait(false);
             EnsureUsable(account);
-            if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId))
+            if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId) && !IsWorkBuddyRefreshPlaceholder(account, credential))
             {
                 return new OAuthAccessTokenLease(
                     accountId,
@@ -113,6 +113,14 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
             gate.Release();
         }
     }
+
+    // Older WorkBuddy imports stored the refresh token in both fields when no
+    // access token was captured. Never send that placeholder as a bearer token.
+    private bool IsWorkBuddyRefreshPlaceholder(OAuthAccount account, OAuthCredential credential)
+        => account.Kind == OAuthProviderKind.WorkBuddy &&
+           !string.IsNullOrEmpty(credential.ProtectedRefreshToken) &&
+           string.Equals(_protector.Unprotect(credential.ProtectedAccessToken),
+               _protector.Unprotect(credential.ProtectedRefreshToken), StringComparison.Ordinal);
 
     public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
     {

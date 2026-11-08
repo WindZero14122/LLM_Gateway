@@ -186,7 +186,8 @@ public static class GatewayHost
             });
         builder.Services.AddSingleton<AntigravityChatCompletionsAdapter>();
         builder.Services.AddSingleton(_ => LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthOptions.CreateDefault());
-        builder.Services.AddHttpClient("WorkBuddyClient", static client => client.Timeout = TimeSpan.FromSeconds(60));
+        builder.Services.AddHttpClient("WorkBuddyClient", static client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.All });
         builder.Services.AddSingleton<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthClient>(services => new(
             services.GetRequiredService<IHttpClientFactory>().CreateClient("WorkBuddyClient"),
             services.GetRequiredService<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthOptions>()));
@@ -194,6 +195,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<IOAuthProvider>(static services => services.GetRequiredService<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthProvider>());
         builder.Services.AddSingleton<WorkBuddyChatCompletionsAdapter>();
         builder.Services.AddSingleton<WorkBuddyOAuthModelTestService>();
+        builder.Services.AddSingleton<WorkBuddyResponsesAdapter>();
         builder.Services.AddSingleton<AntigravityResponsesAdapter>();
         builder.Services.AddSingleton<AntigravityOAuthModelTestService>();
         builder.Services.AddSingleton<CodexOAuthModelTestService>();

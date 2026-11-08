@@ -19,20 +19,6 @@ public sealed class WorkBuddyOAuthClient
         _options = options ?? WorkBuddyOAuthOptions.CreateDefault();
     }
 
-    public static IReadOnlyList<DiscoveredOAuthModel> DefaultKnownModels { get; } = new DiscoveredOAuthModel[]
-    {
-        new("auto", "Auto (自动推荐)", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("hy4-preview", "混元-4-Preview", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("hy3", "混元-3", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("deepseek-v4-pro", "DeepSeek-V4-Pro", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("glm-5.3", "GLM-5.3", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("glm-5.3-flash", "GLM-5.3-Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("glm-5.2", "GLM-5.2", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("kimi-k3-1", "Kimi-K3-1", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("minimax-m3", "MiniMax-M3", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}")
-    };
-
     public HttpRequestMessage CreateAuthenticatedRequest(
         HttpMethod method,
         string relativePath,
@@ -101,7 +87,7 @@ public sealed class WorkBuddyOAuthClient
 
         if (!response.IsSuccessStatusCode)
         {
-            throw new OAuthTokenException("token_refresh_failed", $"WorkBuddy token refresh HTTP {response.StatusCode}: {content}");
+            throw new OAuthTokenException("token_refresh_failed", $"WorkBuddy token refresh failed (HTTP {(int)response.StatusCode}).");
         }
 
         try
@@ -111,8 +97,7 @@ public sealed class WorkBuddyOAuthClient
             var code = root.TryGetProperty("code", out var codeEl) ? codeEl.GetInt32() : -1;
             if (code != 0)
             {
-                var msg = root.TryGetProperty("message", out var msgEl) ? msgEl.GetString() : "Unknown error";
-                throw new OAuthTokenException("token_refresh_failed", $"WorkBuddy token refresh returned code {code}: {msg}");
+                throw new OAuthTokenException("token_refresh_failed", $"WorkBuddy token refresh returned code {code}.");
             }
 
             if (!root.TryGetProperty("data", out var dataEl))
@@ -147,10 +132,45 @@ public sealed class WorkBuddyOAuthClient
         }
     }
 
-    public Task<IReadOnlyList<DiscoveredOAuthModel>> DiscoverModelsAsync(
+    public async Task<IReadOnlyList<DiscoveredOAuthModel>> DiscoverModelsAsync(
         OAuthAccountContext account,
         CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(DefaultKnownModels);
+        using var request = CreateAuthenticatedRequest(HttpMethod.Get, "/v3/config", account.AccessToken);
+        request.Headers.Remove("User-Agent");
+        request.Headers.TryAddWithoutValidation("User-Agent", _options.ProductUserAgent);
+        using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+        var root = document.RootElement;
+        if (!root.TryGetProperty("code", out var code) || code.GetInt32() != 0 ||
+            !root.TryGetProperty("data", out var data) || !data.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+            throw new OAuthTokenException("oauth_models_invalid", "WorkBuddy returned an invalid model catalog.");
+        var result = new List<DiscoveredOAuthModel>();
+        HashSet<string>? cliModels = null;
+        if (data.TryGetProperty("agents", out var agents) && agents.ValueKind == JsonValueKind.Array)
+            foreach (var agent in agents.EnumerateArray())
+                if (agent.ValueKind == JsonValueKind.Object && agent.TryGetProperty("name", out var agentName) && agentName.ValueKind == JsonValueKind.String && agentName.GetString() == "cli" && agent.TryGetProperty("models", out var ids) && ids.ValueKind == JsonValueKind.Array)
+                {
+                    cliModels = ids.EnumerateArray().Where(static x => x.ValueKind == JsonValueKind.String).Select(static x => x.GetString()!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    if (cliModels.Count == 0) cliModels = null;
+                    break;
+                }
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var model in models.EnumerateArray())
+        {
+            if (model.ValueKind != JsonValueKind.Object || !model.TryGetProperty("id", out var idValue) || idValue.ValueKind != JsonValueKind.String) continue;
+            var id = idValue.GetString();
+            if (string.IsNullOrWhiteSpace(id) || !seen.Add(id) || (model.TryGetProperty("disabled", out var disabled) && disabled.ValueKind == JsonValueKind.True)) continue;
+            if (model.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array && tags.EnumerateArray().Any(static tag => tag.ValueKind == JsonValueKind.String && tag.GetString() is "text-to-image" or "image-to-image" or "text-to-video" or "image-to-video")) continue;
+            // Include the CLI roster and entries that the upstream itself gives
+            // a chat-sized output limit; do not invent models missing from it.
+            var chatSized = model.TryGetProperty("maxOutputTokens", out var maxOutput) && maxOutput.ValueKind == JsonValueKind.Number && maxOutput.TryGetInt32(out var outputLimit) && outputLimit > 256;
+            if (cliModels is not null && !cliModels.Contains(id) && !chatSized) continue;
+            var name = model.TryGetProperty("name", out var nameValue) && nameValue.ValueKind == JsonValueKind.String ? nameValue.GetString() : id;
+            result.Add(new DiscoveredOAuthModel(id, name ?? id, CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"));
+        }
+        if (result.Count == 0) throw new OAuthTokenException("oauth_models_invalid", "WorkBuddy returned an empty model catalog.");
+        return result;
     }
 }

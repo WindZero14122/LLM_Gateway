@@ -1,4 +1,4 @@
-using LLMGateway.Core;
+﻿using LLMGateway.Core;
 
 namespace LLMGateway.Providers.WorkBuddy;
 
@@ -26,12 +26,19 @@ public sealed class WorkBuddyOAuthProvider : IOAuthProvider
     public Task<OAuthTokenSet> RefreshAsync(OAuthRefreshContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return _client.RefreshAsync(context.RefreshToken, cancellationToken: cancellationToken);
+        string? uid = null;
+        string? domain = null;
+        if (context.Metadata is not null)
+        {
+            context.Metadata.TryGetValue("uid", out uid);
+            context.Metadata.TryGetValue("domain", out domain);
+        }
+
+        return _client.RefreshAsync(context.RefreshToken, uid, domain, cancellationToken);
     }
 
     public Task<OAuthIdentity> GetIdentityAsync(string accessToken, CancellationToken cancellationToken = default)
     {
-        // WorkBuddy does not provide a standard oauth /userinfo endpoint; return default identity
         return Task.FromResult(new OAuthIdentity("workbuddy-user", "WorkBuddy User", "user@workbuddy.internal"));
     }
 

@@ -86,6 +86,7 @@ public static class ResponsesEndpoint
         ICodexResponsesExecutor codexResponsesExecutor,
         CodexAccountResolver codexAccountResolver,
         AntigravityResponsesAdapter antigravityResponsesAdapter,
+        WorkBuddyResponsesAdapter? workBuddyResponsesAdapter = null,
         ResponsesAnthropicMessagesAdapter? responsesAnthropicMessagesAdapter = null,
         CodexInternalModelRouteResolver? internalRouteResolver = null)
     {
@@ -349,6 +350,12 @@ public static class ResponsesEndpoint
                 // provider ID still partitions stored replay history correctly.
                 oauthAccountId = provider.Id;
             }
+            else if (provider.Kind == ProviderKind.WorkBuddyOAuth)
+            {
+                // The WorkBuddy account is resolved by its adapter. The stable
+                // provider ID still partitions stored replay history correctly.
+                oauthAccountId = provider.Id;
+            }
             else
             {
                 apiKey = runtime.GetProviderApiKey(provider.Id);
@@ -369,7 +376,7 @@ public static class ResponsesEndpoint
         };
         var upstreamModelId = directMapping.ResolveModelId(providerModel);
         var preserveNativeState = provider.Kind == ProviderKind.CodexOAuth ||
-            (provider.Kind != ProviderKind.AntigravityOAuth && upstreamProtocol == UpstreamProtocol.Responses &&
+            (provider.Kind != ProviderKind.AntigravityOAuth && provider.Kind != ProviderKind.WorkBuddyOAuth && upstreamProtocol == UpstreamProtocol.Responses &&
              provider.Kind != ProviderKind.SenseNovaResponsesApiKey && !CommandCodeProviderIdentity.IsCommandCode(provider));
         // A remote compaction turn needs the Gateway's own synthetic item, so it
         // is prepared against a summarizer request and its answer is rewritten.
@@ -602,6 +609,27 @@ public static class ResponsesEndpoint
                     providerModel.ModelId,
                     compactionUpstreamStreaming,
                     upstreamCancellationToken, antigravityExecutionCapture).ConfigureAwait(false);
+                usageCapture.Tokens = adapted.Tokens;
+                usageCapture.OAuthAccountScopeKey = adapted.OAuthAccountScopeKey;
+                usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;
+                usageCapture.ResponsePayload = adapted.Body;
+                usageCapture.ResponseStreaming = compactionUpstreamStreaming;
+            }
+            else if (provider.Kind == ProviderKind.WorkBuddyOAuth)
+            {
+                if (workBuddyResponsesAdapter is null)
+                {
+                    throw new InvalidOperationException("The WorkBuddy Responses adapter is not configured.");
+                }
+
+                var adapted = await workBuddyResponsesAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    isCompactionTurn ? upstreamJson : preparedJson,
+                    modelId,
+                    providerModel.ModelId,
+                    compactionUpstreamStreaming,
+                    upstreamCancellationToken).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.OAuthAccountScopeKey = adapted.OAuthAccountScopeKey;
                 usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;

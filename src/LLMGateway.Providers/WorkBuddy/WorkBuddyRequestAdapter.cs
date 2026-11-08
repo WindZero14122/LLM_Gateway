@@ -43,6 +43,7 @@ public static class WorkBuddyRequestAdapter
 
         // 1. Force streaming
         root["stream"] = true;
+        if (!root.ContainsKey("stream_options")) root["stream_options"] = new JsonObject { ["include_usage"] = true };
 
         // 2. Map model if specified
         if (!string.IsNullOrWhiteSpace(targetModelId))
@@ -79,12 +80,26 @@ public static class WorkBuddyRequestAdapter
                     }
                 }
             }
+            if (messages.Count > 0 && messages[0] is JsonObject first &&
+                !string.Equals(first["role"]?.GetValue<string>(), "system", StringComparison.OrdinalIgnoreCase))
+                messages.Insert(0, new JsonObject { ["role"] = "system", ["content"] = "You are a helpful assistant." });
         }
 
         // 4. Sanitize tool_choice (upstream only accepts string, not object)
-        if (root["tool_choice"] is JsonObject)
+        if (root["tool_choice"] is JsonObject choice)
         {
-            root["tool_choice"] = "auto";
+            var type = choice["type"]?.GetValue<string>();
+            if (type == "function") root["tool_choice"] = choice["function"]?["name"]?.GetValue<string>() ?? "auto";
+            else if (type == "none") { root.Remove("tool_choice"); root.Remove("tools"); root.Remove("functions"); }
+            else if (type is "auto" or "required") root["tool_choice"] = type;
+            else root.Remove("tool_choice");
+        }
+        else if (root["tool_choice"] is JsonValue choiceValue && choiceValue.TryGetValue<string>(out var choiceText) &&
+                 string.Equals(choiceText, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            root.Remove("tool_choice");
+            root.Remove("tools");
+            root.Remove("functions");
         }
 
         return root.ToJsonString(JsonOptions);

@@ -124,7 +124,7 @@ public static class WorkBuddyOAuthEndpoints
             ProtectedRefreshToken: protector.Protect(refreshToken),
             ProtectedIdToken: null,
             TokenType: "Bearer",
-            ExpiresAtUtc: DateTimeOffset.UtcNow.AddDays(1),
+            ExpiresAtUtc: string.IsNullOrWhiteSpace(accessToken) ? DateTimeOffset.UtcNow.AddSeconds(-1) : DateTimeOffset.UtcNow.AddHours(1),
             Scope: "workbuddy",
             Revision: 1);
 
@@ -143,6 +143,8 @@ public static class WorkBuddyOAuthEndpoints
         GatewayAuthenticator authenticator,
         IStoredGatewayConfigurationRepository configuration,
         LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthClient client,
+        IOAuthCredentialRepository credentials,
+        IOAuthTokenCoordinator tokenCoordinator,
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
@@ -151,23 +153,35 @@ public static class WorkBuddyOAuthEndpoints
             return Results.Empty;
         }
 
-        var models = await client.DiscoverModelsAsync(new OAuthAccountContext("default", null, "dummy_token"), cancellationToken).ConfigureAwait(false);
-        return Results.Ok(new
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var provider = FindProvider(snapshot.Providers, context.Request.Query["providerId"].ToString());
+        if (provider is null) return Results.NotFound(OpenAiApiErrorResponse.Create("WorkBuddy provider unavailable.", "oauth_provider_missing", "invalid_request"));
+        var account = await credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
+        if (account is null || account.Kind != OAuthProviderKind.WorkBuddy) return Results.NotFound(OpenAiApiErrorResponse.Create("WorkBuddy login required.", "oauth_account_missing", "invalid_request"));
+        try
         {
-            models = models.Select(m => new
+            var lease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
+            var models = await client.DiscoverModelsAsync(new OAuthAccountContext(account.Id, null, lease.AccessToken, lease.Metadata), cancellationToken).ConfigureAwait(false);
+            return Results.Ok(new
             {
-                id = m.UpstreamModelId,
-                name = m.DisplayName,
-                displayName = m.DisplayName
-            })
-        });
+                models = models.Select(m => new { id = m.UpstreamModelId, name = m.DisplayName, displayName = m.DisplayName })
+            });
+        }
+        catch (OAuthTokenException exception)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(exception.Message, exception.Code, "invalid_request"));
+        }
+        catch (HttpRequestException)
+        {
+            return Results.Json(OpenAiApiErrorResponse.Create("WorkBuddy model catalog could not be reached.", "oauth_models_unreachable", "server_error"), statusCode: 503);
+        }
     }
 
     private static StoredProvider? FindProvider(IReadOnlyList<StoredProvider> providers, string? providerId)
     {
         if (!string.IsNullOrWhiteSpace(providerId))
         {
-            return providers.FirstOrDefault(p => p.Enabled && string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase));
+            return providers.FirstOrDefault(p => p.Enabled && p.Kind == ProviderKind.WorkBuddyOAuth && string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase));
         }
 
         return providers.FirstOrDefault(p => p.Enabled && p.Kind == ProviderKind.WorkBuddyOAuth);

@@ -9,6 +9,24 @@ namespace LLMGateway.Tests;
 public sealed class WorkBuddyProtocolAdapterTests
 {
     [Fact]
+    public void NormalizeRequest_preserves_named_tool_choice()
+    {
+        var result = WorkBuddyRequestAdapter.NormalizeRequest("{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}}");
+        using var document = JsonDocument.Parse(result);
+        Assert.Equal("lookup", document.RootElement.GetProperty("tool_choice").GetString());
+        Assert.Equal("system", document.RootElement.GetProperty("messages")[0].GetProperty("role").GetString());
+    }
+
+    [Fact]
+    public void NormalizeRequest_removes_tools_when_tool_choice_is_none()
+    {
+        var result = WorkBuddyRequestAdapter.NormalizeRequest("{\"messages\":[],\"tools\":[{}],\"tool_choice\":\"none\"}");
+        using var document = JsonDocument.Parse(result);
+        Assert.False(document.RootElement.TryGetProperty("tools", out _));
+        Assert.False(document.RootElement.TryGetProperty("tool_choice", out _));
+    }
+
+    [Fact]
     public void NormalizeRequest_ForcesStreaming_And_RewritesDeveloperRole()
     {
         var inputJson = """
@@ -64,16 +82,4 @@ public sealed class WorkBuddyProtocolAdapterTests
         Assert.Equal("thinking", delta.GetProperty("content").GetString());
     }
 
-    [Fact]
-    public void WorkBuddyOAuthClient_DefaultKnownModels_ContainsCoreModels()
-    {
-        var models = WorkBuddyOAuthClient.DefaultKnownModels;
-        Assert.NotEmpty(models);
-
-        var modelIds = models.Select(m => m.UpstreamModelId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        Assert.Contains("glm-5.3", modelIds);
-        Assert.Contains("deepseek-v4.1-flash", modelIds);
-        Assert.Contains("deepseek-v4-pro", modelIds);
-        Assert.Contains("hy4-preview", modelIds);
-    }
 }

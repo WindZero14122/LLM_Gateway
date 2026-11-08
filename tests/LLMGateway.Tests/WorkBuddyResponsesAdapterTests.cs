@@ -1,0 +1,181 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using LLMGateway.Core;
+using LLMGateway.Providers.WorkBuddy;
+using LLMGateway.Server;
+using LLMGateway.Server.OAuth;
+using Microsoft.AspNetCore.Http;
+using Xunit;
+
+namespace LLMGateway.Tests;
+
+public sealed class WorkBuddyResponsesAdapterTests
+{
+    [Fact]
+    public async Task Nonstreaming_converts_responses_input_to_chat_and_returns_responses_json()
+    {
+        string? sentPath = null;
+        string? sentBody = null;
+        var handler = new Handler(request =>
+        {
+            sentPath = request.RequestUri!.AbsolutePath;
+            sentBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "data: {\"id\":\"chatcmpl-wb1\",\"choices\":[{\"delta\":{\"content\":\"Hello from WorkBuddy\"},\"finish_reason\":null}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n" +
+                    "data: [DONE]\n\n",
+                    Encoding.UTF8, "text/event-stream")
+            };
+        });
+
+        var chatAdapter = CreateChatAdapter(handler);
+        var responsesAdapter = new WorkBuddyResponsesAdapter(chatAdapter);
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+
+        var requestJson = """
+        {
+            "model": "glm-5.3",
+            "input": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "Hello world"}]
+                }
+            ],
+            "stream": false
+        }
+        """;
+
+        var provider = new Provider("wb", "WorkBuddy", "https://copilot.tencent.com", ProviderKind.WorkBuddyOAuth);
+        var result = await responsesAdapter.ExecuteAsync(context, provider, requestJson, "glm-5.3", "glm-5.3", streaming: false);
+
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal(200, context.Response.StatusCode);
+        Assert.Equal("/v2/chat/completions", sentPath);
+        Assert.NotNull(sentBody);
+
+        // Verify Responses JSON structure in result
+        using var responseDoc = JsonDocument.Parse(result.Body!);
+        var root = responseDoc.RootElement;
+        Assert.Equal("response", root.GetProperty("object").GetString());
+        var output = root.GetProperty("output");
+        Assert.True(output.GetArrayLength() > 0);
+        var message = output[0];
+        Assert.Equal("message", message.GetProperty("type").GetString());
+        var textContent = message.GetProperty("content")[0].GetProperty("text").GetString();
+        Assert.Equal("Hello from WorkBuddy", textContent);
+    }
+
+    [Fact]
+    public async Task Streaming_converts_chat_sse_to_responses_sse_stream()
+    {
+        var handler = new Handler(request =>
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "data: {\"id\":\"chatcmpl-wb2\",\"choices\":[{\"delta\":{\"content\":\"Hello streaming\"},\"finish_reason\":null}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n" +
+                    "data: [DONE]\n\n",
+                    Encoding.UTF8, "text/event-stream")
+            };
+        });
+
+        var chatAdapter = CreateChatAdapter(handler);
+        var responsesAdapter = new WorkBuddyResponsesAdapter(chatAdapter);
+        var context = new DefaultHttpContext();
+        var responseBodyStream = new MemoryStream();
+        context.Response.Body = responseBodyStream;
+
+        var requestJson = """
+        {
+            "model": "glm-5.3",
+            "input": "Hello streaming",
+            "stream": true
+        }
+        """;
+
+        var provider = new Provider("wb", "WorkBuddy", "https://copilot.tencent.com", ProviderKind.WorkBuddyOAuth);
+        var result = await responsesAdapter.ExecuteAsync(context, provider, requestJson, "glm-5.3", "glm-5.3", streaming: true);
+
+        Assert.True(result.IsSuccessStatusCode);
+        Assert.Equal(200, context.Response.StatusCode);
+
+        responseBodyStream.Position = 0;
+        using var reader = new StreamReader(responseBodyStream, Encoding.UTF8);
+        var text = await reader.ReadToEndAsync();
+
+        // Must emit Responses stream events
+        Assert.Contains("response.output_item.added", text);
+        Assert.Contains("response.output_text.delta", text);
+        Assert.Contains("Hello streaming", text);
+        Assert.Contains("response.completed", text);
+    }
+
+    [Fact]
+    public async Task Upstream_error_status_is_preserved_in_responses()
+    {
+        var handler = new Handler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+        {
+            Content = new StringContent("{\"error\":{\"message\":\"invalid token\",\"code\":\"unauthorized\"}}", Encoding.UTF8, "application/json")
+        });
+
+        var chatAdapter = CreateChatAdapter(handler);
+        var responsesAdapter = new WorkBuddyResponsesAdapter(chatAdapter);
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+
+        var requestJson = "{\"model\":\"glm-5.3\",\"input\":\"test\",\"stream\":false}";
+        var provider = new Provider("wb", "WorkBuddy", "https://copilot.tencent.com", ProviderKind.WorkBuddyOAuth);
+        var result = await responsesAdapter.ExecuteAsync(context, provider, requestJson, "glm-5.3", "glm-5.3", streaming: false);
+
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal(401, result.StatusCode);
+        Assert.Equal(401, context.Response.StatusCode);
+        Assert.Contains("invalid token", result.Body);
+    }
+
+    private static WorkBuddyChatCompletionsAdapter CreateChatAdapter(HttpMessageHandler handler)
+    {
+        return new WorkBuddyChatCompletionsAdapter(
+            new Factory(new HttpClient(handler)),
+            new WorkBuddyOAuthAccountResolver(new Credentials(), new Tokens()),
+            WorkBuddyOAuthOptions.CreateDefault());
+    }
+
+    private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(send(request));
+    }
+
+    private sealed class Factory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
+    }
+
+    private sealed class Tokens : IOAuthTokenCoordinator
+    {
+        public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
+            => Task.FromResult(new OAuthAccessTokenLease(accountId, "test-token", DateTimeOffset.UtcNow.AddHours(1)));
+
+        public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class Credentials : IOAuthCredentialRepository
+    {
+        public Task<OAuthAccount?> FindAccountAsync(string accountId, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthAccount?>(new OAuthAccount("wb", "wb", OAuthProviderKind.WorkBuddy, "test", null, "test", true, OAuthAccountState.Ready, null, null, null, null, null, null, "{}"));
+
+        public Task<OAuthCredential?> GetCredentialAsync(string accountId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateAccountStateAsync(string accountId, OAuthAccountState state, string? errorCode = null, DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task DeleteAsync(string accountId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+}

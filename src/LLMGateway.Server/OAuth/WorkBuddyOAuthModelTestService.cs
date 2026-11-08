@@ -89,7 +89,7 @@ public sealed class WorkBuddyOAuthModelTestService(
             var response = await ExecuteAsync(provider, model, body, stream, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                return ModelTestResult.Inconclusive(key, $"WorkBuddy 请求未完成（HTTP {response.StatusCode}）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                return ModelTestResult.Inconclusive(key, DescribeFailure("WorkBuddy 请求未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
             var output = stream ? ExtractStreamedText(response.Body) : ExtractMessageText(response.Body);
@@ -145,7 +145,7 @@ public sealed class WorkBuddyOAuthModelTestService(
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling,
-                    $"WorkBuddy 工具探针未完成（HTTP {response.StatusCode}）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    DescribeFailure("WorkBuddy 工具探针未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
             return ContainsToolCall(response.Body, "lookup_test_value")
@@ -193,7 +193,7 @@ public sealed class WorkBuddyOAuthModelTestService(
             if (!response.IsSuccessStatusCode)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.Vision,
-                    $"WorkBuddy 视觉探针未完成（HTTP {response.StatusCode}）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+                    DescribeFailure("WorkBuddy 视觉探针未完成", response), TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
             }
 
             var answer = ExtractMessageText(response.Body) ?? string.Empty;
@@ -240,6 +240,21 @@ public sealed class WorkBuddyOAuthModelTestService(
         context.Response.Body = new MemoryStream();
         return await _adapter.ExecuteAsync(context, provider, rawJson, model.UpstreamModelId, streaming, context.RequestAborted)
             .ConfigureAwait(false);
+    }
+
+    private static string DescribeFailure(string prefix, WorkBuddyChatCompletionResult response)
+    {
+        int? code = null;
+        try
+        {
+            using var document = JsonDocument.Parse(response.Body ?? "{}");
+            var root = document.RootElement;
+            if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object) root = error;
+            if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object) root = data;
+            if (root.TryGetProperty("code", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)) code = number;
+        }
+        catch (JsonException) { }
+        return code is int c ? $"{prefix}（HTTP {response.StatusCode}，上游代码 {c}）。" : $"{prefix}（HTTP {response.StatusCode}）。";
     }
 
     private static string? ExtractMessageText(string? body)
