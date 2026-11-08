@@ -6597,7 +6597,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
                 ContextWindowTokens = ReadContextWindow(capabilityEditor),
-                ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(model.ModelTypes),
+                ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson)),
                 PrimaryModelType = model.PrimaryModelType,
                 Protocol = provider?.Kind switch
                 {
