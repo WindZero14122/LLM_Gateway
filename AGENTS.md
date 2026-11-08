@@ -5,6 +5,21 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.69.0 WebDAV 多设备数据安全加密同步（2026-11-08）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.69.0-x64.exe`：66,864,203 字节，SHA-256 `80B0CF9B7FEE9ACE8D41922CE6D07AD6C1930468BAD7DB8CFFFF8068A9FCC621`；ARM64 `artifacts/LLMGateway-Setup-0.69.0-arm64.exe`：62,049,363 字节，SHA-256 `E69B332872A2746CD066885071B6C3496B0BF37E50127B557FF98FAB18C3912B`。两份 FileVersion 均为 0.69.0.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.69.0-SHA256SUMS.txt`。
+
+- 完整支持 WebDAV 多设备数据安全加密同步与冲突处理：
+  - 架构与范围脱敏：通过便携数据模型同步网关模型配置、系统偏好、项目信息及灵感卡片，通过严格白名单隔离 OAuth Token、本地账本与物理路径，杜绝跨设备密钥与路径冲突；
+  - 端到端强加密：引入基于 PBKDF2 与 AES-256-GCM 的本地保险库（`SyncVaultCrypto`），云端纯密文存储，保护用户数据隐私；
+  - 条件发布与并发控制：利用 WebDAV 传输（`WebDavSyncTransport`）及 ETag / `If-Match` / `If-None-Match` 条件发布，杜绝跨设备写覆盖；
+  - 智能三方合并与墓碑隔离：实现 `SyncMergeEngine` 支持配置图整体合并、灵感卡片逐条时间戳三方合并与墓碑感知冲突隔离；
+  - 原生 UI 控制面板：新增 `WebDavSyncPanel`，支持连通性测试、凭据 DPAPI 安全保存、手动即时同步与 15 分钟后台自动定时同步。
+- 自动化测试与质量门禁：
+  - 新增 9 项定向单元测试，全量 LLMGateway.Tests 2370/2370 测试全部通过；
+  - CodexSubagentSmoke 42/42、CodexConnectionSmoke 61/61、DiagnosticsSmoke 21/21 自动化 UI 烟雾测试全部通过；
+  - 完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.69.0 / 0.69.0.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+
 ## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.31-x64.exe`：66,717,016 字节，SHA-256 `90C004786A2DFE36DFB20F2939D8D98D617B624AC20BC023361B16CAC689F90D`；ARM64 `artifacts/LLMGateway-Setup-0.67.31-arm64.exe`：61,928,829 字节，SHA-256 `A83A601E02191F5CCB52A83CFF6D32DEC85B0D0FB0453EDF0C09C4D83BAC509D`。两份 FileVersion 均为 0.67.31.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.31-SHA256SUMS.txt`。

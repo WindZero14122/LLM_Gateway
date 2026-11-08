@@ -1208,6 +1208,7 @@
                     <StackPanel x:Name="SettingsSection" Spacing="12" Visibility="Collapsed">
                         <TextBlock Text="设置" Style="{ThemeResource SubtitleTextBlockStyle}" />
                         <controls:DiagnosticsPanel x:Name="DiagnosticsSettingsPanel" />
+                        <controls:WebDavSyncPanel x:Name="WebDavSyncSettingsPanel" />
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="窗口与启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />

@@ -1,0 +1,439 @@
+using LLMGateway.Core;
+using LLMGateway.Core.Sync;
+using LLMGateway.Core.Inspirations;
+using Microsoft.EntityFrameworkCore;
+
+using LLMGateway.Infrastructure.Persistence;
+namespace LLMGateway.Infrastructure.Sync;
+
+public static class SyncImportWriter
+{
+    public static async Task<bool> TryApplySnapshotAsync(
+        GatewayDbContext db,
+        LocalSyncSnapshot mergedSnapshot,
+        IReversibleSecretProtector secretProtector,
+        long expectedDataRevision,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(mergedSnapshot);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        var currentState = await db.SyncDatabaseStates.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        var currentRevision = currentState?.DataRevision ?? 1L;
+
+        if (currentRevision != expectedDataRevision)
+        {
+            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            return false; // Concurrent local change detected
+        }
+
+        var secretsByKey = mergedSnapshot.Secrets.ToDictionary(s => s.Key, s => s);
+
+        if (mergedSnapshot.ConfigurationGraph is { } config)
+        {
+            var existingProviders = await db.Providers.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var incomingProviderIds = config.Providers.Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var oauthAccounts = await db.OAuthAccounts.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+            var oauthProviderIds = oauthAccounts.Select(o => o.ProviderId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var existing in existingProviders)
+            {
+                if (!incomingProviderIds.Contains(existing.Id))
+                {
+                    if (oauthProviderIds.Contains(existing.Id))
+                    {
+                        // Protect local OAuth accounts from accidental cascade deletion
+                        continue;
+                    }
+                    db.Providers.Remove(existing);
+                }
+            }
+
+            foreach (var p in config.Providers)
+            {
+                var row = existingProviders.FirstOrDefault(e => string.Equals(e.Id, p.Id, StringComparison.OrdinalIgnoreCase));
+                var secretKey = $"secret/provider/{p.Id}/apiKey";
+
+                string protectedApiKey = row?.ProtectedApiKey ?? string.Empty;
+                if (secretsByKey.TryGetValue(secretKey, out var sec) && sec.Disposition == SyncSecretDisposition.Set && !string.IsNullOrWhiteSpace(sec.PlaintextSecret) && secretProtector is not null)
+                {
+                    protectedApiKey = secretProtector.Protect(sec.PlaintextSecret);
+                }
+                else if (string.IsNullOrWhiteSpace(protectedApiKey))
+                {
+                    protectedApiKey = p.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+                        ? string.Empty
+                        : WindowsDpapiSecretProtector.IsProtectedEnvelope(row?.ProtectedApiKey)
+                            ? row!.ProtectedApiKey
+                            : (secretProtector?.Protect(ProviderApiKeyConstants.UnconfiguredMarker) ?? string.Empty);
+                }
+
+                if (row is null)
+                {
+                    row = new ProviderRow
+                    {
+                        Id = p.Id,
+                        Name = p.Name,
+                        BaseUrl = p.BaseUrl,
+                        ProtectedApiKey = protectedApiKey,
+                        Kind = p.Kind,
+                        Enabled = p.Enabled,
+                        SortOrder = p.SortOrder,
+                        TestConcurrency = p.TestConcurrency,
+                        TimeoutSeconds = p.TimeoutSeconds,
+                        QuotaReferenceJson = p.QuotaReferenceJson,
+                        Protocol = p.Protocol,
+                        CreatedAtUtc = DateTime.UtcNow,
+                        UpdatedAtUtc = DateTime.UtcNow
+                    };
+                    db.Providers.Add(row);
+                }
+                else
+                {
+                    row.Name = p.Name;
+                    row.BaseUrl = p.BaseUrl;
+                    row.Kind = p.Kind;
+                    row.Enabled = p.Enabled;
+                    row.SortOrder = p.SortOrder;
+                    row.TestConcurrency = p.TestConcurrency;
+                    row.TimeoutSeconds = p.TimeoutSeconds;
+                    row.QuotaReferenceJson = p.QuotaReferenceJson;
+                    row.Protocol = p.Protocol;
+                    row.ProtectedApiKey = protectedApiKey;
+                    row.UpdatedAtUtc = DateTime.UtcNow;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            var existingModels = await db.ProviderModels.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var incomingModelIds = config.ProviderModels.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var em in existingModels)
+            {
+                if (!incomingModelIds.Contains(em.Id))
+                {
+                    db.ProviderModels.Remove(em);
+                }
+            }
+
+            foreach (var m in config.ProviderModels)
+            {
+                var row = existingModels.FirstOrDefault(e => string.Equals(e.Id, m.Id, StringComparison.OrdinalIgnoreCase));
+                if (row is null)
+                {
+                    row = new ProviderModelRow
+                    {
+                        Id = m.Id,
+                        ProviderId = m.ProviderId,
+                        UpstreamModelId = m.UpstreamModelId,
+                        DisplayName = m.DisplayName,
+                        CapabilitiesJson = m.CapabilitiesJson,
+                        Enabled = m.Enabled,
+                        SortOrder = m.SortOrder,
+                        PricingJson = m.PricingJson,
+                        PublicModelId = m.PublicModelId,
+                        ReasoningEffortsJson = m.ReasoningEffortsJson,
+                        ReasoningHandlingJson = m.ReasoningHandlingJson,
+                        Protocol = m.Protocol,
+                        UseFastMode = m.UseFastMode,
+                        ContextWindowTokens = m.ContextWindowTokens,
+                        CreatedAtUtc = DateTime.UtcNow,
+                        UpdatedAtUtc = DateTime.UtcNow
+                    };
+                    db.ProviderModels.Add(row);
+                }
+                else
+                {
+                    row.DisplayName = m.DisplayName;
+                    row.CapabilitiesJson = m.CapabilitiesJson;
+                    row.Enabled = m.Enabled;
+                    row.SortOrder = m.SortOrder;
+                    row.PricingJson = m.PricingJson;
+                    row.PublicModelId = m.PublicModelId;
+                    row.ReasoningEffortsJson = m.ReasoningEffortsJson;
+                    row.ReasoningHandlingJson = m.ReasoningHandlingJson;
+                    row.Protocol = m.Protocol;
+                    row.UseFastMode = m.UseFastMode;
+                    row.ContextWindowTokens = m.ContextWindowTokens;
+                    row.UpdatedAtUtc = DateTime.UtcNow;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            var existingPools = await db.RacePools.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var existingMembers = await db.RacePoolMembers.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var incomingPoolIds = config.RacePools.Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var ep in existingPools)
+            {
+                if (!incomingPoolIds.Contains(ep.Id))
+                {
+                    db.RacePools.Remove(ep);
+                }
+            }
+
+            foreach (var pool in config.RacePools)
+            {
+                var pRow = existingPools.FirstOrDefault(e => string.Equals(e.Id, pool.Id, StringComparison.OrdinalIgnoreCase));
+                if (pRow is null)
+                {
+                    pRow = new RacePoolRow
+                    {
+                        Id = pool.Id,
+                        Name = pool.Name,
+                        AllowUnknownCapabilities = pool.AllowUnknownCapabilities,
+                        FallbackMode = pool.FallbackMode,
+                        EnableInternalReuse = pool.EnableInternalReuse,
+                        CompetitionFirstOutputTimeoutSeconds = pool.CompetitionFirstOutputTimeoutSeconds,
+                        FallbackFirstOutputTimeoutSeconds = pool.FallbackFirstOutputTimeoutSeconds,
+                        CreatedAtUtc = DateTime.UtcNow,
+                        UpdatedAtUtc = DateTime.UtcNow
+                    };
+                    db.RacePools.Add(pRow);
+                }
+                else
+                {
+                    pRow.Name = pool.Name;
+                    pRow.AllowUnknownCapabilities = pool.AllowUnknownCapabilities;
+                    pRow.FallbackMode = pool.FallbackMode;
+                    pRow.EnableInternalReuse = pool.EnableInternalReuse;
+                    pRow.CompetitionFirstOutputTimeoutSeconds = pool.CompetitionFirstOutputTimeoutSeconds;
+                    pRow.FallbackFirstOutputTimeoutSeconds = pool.FallbackFirstOutputTimeoutSeconds;
+                    pRow.UpdatedAtUtc = DateTime.UtcNow;
+                }
+
+                var poolMembers = existingMembers.Where(m => string.Equals(m.PoolId, pool.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+                var incomingMemberIds = pool.Members.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var em in poolMembers)
+                {
+                    if (!incomingMemberIds.Contains(em.Id))
+                    {
+                        db.RacePoolMembers.Remove(em);
+                    }
+                }
+
+                foreach (var pm in pool.Members)
+                {
+                    var mRow = poolMembers.FirstOrDefault(e => string.Equals(e.Id, pm.Id, StringComparison.OrdinalIgnoreCase));
+                    if (mRow is null)
+                    {
+                        mRow = new RacePoolMemberRow
+                        {
+                            Id = pm.Id,
+                            PoolId = pm.PoolId,
+                            ProviderModelId = pm.ProviderModelId,
+                            Priority = pm.Priority,
+                            IsEnabled = pm.IsEnabled,
+                            Stage = pm.Stage,
+                            CreatedAtUtc = DateTime.UtcNow,
+                            UpdatedAtUtc = DateTime.UtcNow
+                        };
+                        db.RacePoolMembers.Add(mRow);
+                    }
+                    else
+                    {
+                        mRow.Priority = pm.Priority;
+                        mRow.IsEnabled = pm.IsEnabled;
+                        mRow.Stage = pm.Stage;
+                        mRow.UpdatedAtUtc = DateTime.UtcNow;
+                    }
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            var existingExposed = await db.ExposedModels.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var incomingExposedIds = config.ExposedModels.Select(e => e.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var ee in existingExposed)
+            {
+                if (!incomingExposedIds.Contains(ee.Id))
+                {
+                    db.ExposedModels.Remove(ee);
+                }
+            }
+
+            foreach (var em in config.ExposedModels)
+            {
+                var row = existingExposed.FirstOrDefault(e => string.Equals(e.Id, em.Id, StringComparison.OrdinalIgnoreCase));
+                if (row is null)
+                {
+                    row = new ExposedModelRow
+                    {
+                        Id = em.Id,
+                        PublicModelId = em.PublicModelId,
+                        DisplayName = em.DisplayName,
+                        Kind = em.Kind,
+                        DirectProviderModelId = em.DirectProviderModelId,
+                        RaceConfigJson = em.RaceConfigJson,
+                        RacePoolId = em.RacePoolId,
+                        Enabled = em.Enabled,
+                        SortOrder = em.SortOrder,
+                        CreatedAtUtc = DateTime.UtcNow,
+                        UpdatedAtUtc = DateTime.UtcNow
+                    };
+                    db.ExposedModels.Add(row);
+                }
+                else
+                {
+                    row.PublicModelId = em.PublicModelId;
+                    row.DisplayName = em.DisplayName;
+                    row.Kind = em.Kind;
+                    row.DirectProviderModelId = em.DirectProviderModelId;
+                    row.RaceConfigJson = em.RaceConfigJson;
+                    row.RacePoolId = em.RacePoolId;
+                    row.Enabled = em.Enabled;
+                    row.SortOrder = em.SortOrder;
+                    row.UpdatedAtUtc = DateTime.UtcNow;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (mergedSnapshot.Projects is { Count: > 0 })
+        {
+            var existingProjects = await db.InspirationProjects.ToListAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var proj in mergedSnapshot.Projects)
+            {
+                var row = existingProjects.FirstOrDefault(p => string.Equals(p.Id, proj.Id, StringComparison.OrdinalIgnoreCase));
+                if (proj.IsDeleted)
+                {
+                    if (row is not null) db.InspirationProjects.Remove(row);
+                }
+                else if (row is null)
+                {
+                    row = new InspirationProjectRow
+                    {
+                        Id = proj.Id,
+                        Name = proj.Name,
+                        FolderPath = string.Empty,
+                        NormalizedFolderPath = $"unbound://{proj.Id}",
+                        CreatedAtUtc = proj.CreatedAtUtc,
+                        SortOrder = proj.SortOrder
+                    };
+                    db.InspirationProjects.Add(row);
+                }
+                else
+                {
+                    row.Name = proj.Name;
+                    row.SortOrder = proj.SortOrder;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (mergedSnapshot.Inspirations is { Count: > 0 })
+        {
+            var existingItems = await db.InspirationItems.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var existingReviews = await db.InspirationReviews.ToListAsync(cancellationToken).ConfigureAwait(false);
+
+            foreach (var item in mergedSnapshot.Inspirations)
+            {
+                var row = existingItems.FirstOrDefault(i => string.Equals(i.Id, item.Id, StringComparison.OrdinalIgnoreCase));
+                if (item.IsDeleted)
+                {
+                    if (row is not null) db.InspirationItems.Remove(row);
+                }
+                else if (row is null)
+                {
+                    row = new InspirationItemRow
+                    {
+                        Id = item.Id,
+                        WorkspaceId = item.WorkspaceId ?? string.Empty,
+                        Title = item.Title,
+                        Body = item.Body,
+                        Priority = item.Priority,
+                        IsReviewing = item.IsReviewing,
+                        Source = item.Source,
+                        CreatedAtUtc = item.CreatedAtUtc,
+                        UpdatedAtUtc = item.UpdatedAtUtc,
+                        ArchivedAtUtc = item.ArchivedAtUtc
+                    };
+                    db.InspirationItems.Add(row);
+
+                    var rRow = new InspirationReviewRow
+                    {
+                        ItemId = item.Id,
+                        State = item.Review?.State ?? InspirationReviewState.None,
+                        Text = item.Review?.Text ?? string.Empty,
+                        SuggestedPriority = item.Review?.SuggestedPriority,
+                        ModelId = item.Review?.ModelId,
+                        ReviewedAtUtc = item.Review?.ReviewedAtUtc,
+                        PriorityDecisionMetadataJson = item.Review?.PriorityDecisionMetadataJson
+                    };
+                    db.InspirationReviews.Add(rRow);
+                }
+                else
+                {
+                    row.WorkspaceId = item.WorkspaceId ?? string.Empty;
+                    row.Title = item.Title;
+                    row.Body = item.Body;
+                    row.Priority = item.Priority;
+                    row.IsReviewing = item.IsReviewing;
+                    row.UpdatedAtUtc = item.UpdatedAtUtc;
+                    row.ArchivedAtUtc = item.ArchivedAtUtc;
+
+                    var rRow = existingReviews.FirstOrDefault(r => string.Equals(r.ItemId, item.Id, StringComparison.OrdinalIgnoreCase));
+                    if (rRow is not null && item.Review is not null)
+                    {
+                        rRow.State = item.Review.State;
+                        rRow.Text = item.Review.Text ?? string.Empty;
+                        rRow.SuggestedPriority = item.Review.SuggestedPriority;
+                        rRow.ModelId = item.Review.ModelId;
+                        rRow.ReviewedAtUtc = item.Review.ReviewedAtUtc;
+                        rRow.PriorityDecisionMetadataJson = item.Review.PriorityDecisionMetadataJson;
+                    }
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (mergedSnapshot.Settings is { Count: > 0 })
+        {
+            var existingSettings = await db.AppSettings.ToListAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var s in mergedSnapshot.Settings)
+            {
+                if (!SyncScopePolicy.IsAllowedSetting(s.Key)) continue;
+
+                var row = existingSettings.FirstOrDefault(e => string.Equals(e.Key, s.Key, StringComparison.OrdinalIgnoreCase));
+                if (row is null)
+                {
+                    row = new AppSettingRow
+                    {
+                        Key = s.Key,
+                        Value = s.Value,
+                        UpdatedAtUtc = DateTime.UtcNow
+                    };
+                    db.AppSettings.Add(row);
+                }
+                else
+                {
+                    row.Value = s.Value;
+                    row.UpdatedAtUtc = DateTime.UtcNow;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (currentState is not null)
+        {
+            currentState.DataRevision++;
+            currentState.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+}
