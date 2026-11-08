@@ -1,4 +1,4 @@
-﻿using LLMGateway.Core.Inspirations;
+using LLMGateway.Core.Inspirations;
 using LLMGateway.App.Markdown;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
@@ -223,7 +223,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         _archivePurgeTimer = DispatcherQueue.CreateTimer();
         _archivePurgeTimer.Interval = ArchivePurgeCheckInterval;
         _archivePurgeTimer.IsRepeating = true;
-        _archivePurgeTimer.Tick += (_, _) => _ = LoadItemsAsync();
+        _archivePurgeTimer.Tick += (_, _) => _ = PurgeExpiredArchivesOnlyAsync();
         _archivePurgeTimer.Start();
     }
 
@@ -543,6 +543,39 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         catch (Exception exception)
         {
             ShowStatus("保存自动评审设置失败：" + exception.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private async Task PurgeExpiredArchivesOnlyAsync()
+    {
+        var repository = _repository;
+        if (repository is null) return;
+        await _archivePurgeLock.WaitAsync();
+        try
+        {
+            var now = DateTime.UtcNow;
+            if (now - _lastArchivePurgeUtc >= ArchivePurgeCheckInterval)
+            {
+                _lastArchivePurgeUtc = now;
+                var purged = await repository.PurgeExpiredArchivedAsync(now);
+                if (purged > 0)
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        ShowStatus($"已自动删除超过 7 天的归档灵感（{purged} 条）。", InfoBarSeverity.Informational);
+                        _ = LoadItemsAsync();
+                    });
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+                ShowStatus("自动清理过期归档失败：" + exception.Message, InfoBarSeverity.Warning));
+        }
+        finally
+        {
+            _archivePurgeLock.Release();
         }
     }
 
@@ -869,7 +902,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             acquired = true;
             var file = await StorageFile.GetFileFromPathAsync(_directories.GetFilePath(attachment.RelativePath));
             using var stream = await file.OpenReadAsync();
-            var bitmap = new BitmapImage { DecodePixelWidth = 384 };
+            var bitmap = new BitmapImage { DecodePixelWidth = 192 };
             await bitmap.SetSourceAsync(stream);
             card.SetThumbnailSource(attachment.Id, bitmap);
         }
