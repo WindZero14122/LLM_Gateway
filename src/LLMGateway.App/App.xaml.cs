@@ -26,6 +26,7 @@ public partial class App : Application
     private TrayIcon? _trayIcon;
     private SingleInstanceGuard? _singleInstance;
     private bool _pendingActivate;
+    private bool _pendingInstallerExit;
     private IntPtr _mainWindowHandle;
     private bool _isExiting;
     private readonly SemaphoreSlim _gatewayLock = new(1, 1);
@@ -124,6 +125,14 @@ public partial class App : Application
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
+        if (Environment.GetCommandLineArgs().Any(argument =>
+                string.Equals(argument, "/installer-shutdown", StringComparison.OrdinalIgnoreCase)))
+        {
+            SingleInstanceGuard.SignalInstallerExitAndWait(TimeSpan.FromSeconds(20));
+            Environment.Exit(0);
+            return;
+        }
+
         // 防止重复启动：必须最先执行，任何窗口/网关创建之前。
         // 第二个实例只负责唤醒第一个实例的主窗口，然后立即退出本进程。
         _singleInstance = new SingleInstanceGuard(WriteDiagnosticLog);
@@ -145,6 +154,7 @@ public partial class App : Application
         }
 
         _singleInstance.ActivateRequested += OnSecondInstanceActivation;
+        _singleInstance.InstallerExitRequested += OnInstallerExitRequested;
 
         // 允许 Win32 弹出菜单（托盘菜单）跟随系统深色主题；WinUI 3 unpackaged 标准做法。
         SetPreferredAppMode(2 /* AllowDark */);
@@ -173,6 +183,13 @@ public partial class App : Application
         {
             HideToTray();
         }
+
+        // 安装器退出请求若早于窗口就绪到达，则在启动流程结束后立即执行有序退出。
+        if (_pendingInstallerExit)
+        {
+            _pendingInstallerExit = false;
+            _window.DispatcherQueue.TryEnqueue(ExitApp);
+        }
     }
 
     private void OnSecondInstanceActivation()
@@ -185,6 +202,18 @@ public partial class App : Application
         }
 
         ShowMainWindow();
+    }
+
+    private void OnInstallerExitRequested()
+    {
+        var window = _window;
+        if (window is null)
+        {
+            _pendingInstallerExit = true; // 窗口尚未创建：OnLaunched 窗口就绪后立即退出。
+            return;
+        }
+
+        window.DispatcherQueue.TryEnqueue(ExitApp);
     }
 
     private void CreateTrayIcon()
@@ -314,8 +343,6 @@ public partial class App : Application
         _isExiting = true;
         _trayIcon?.Dispose();
         _trayIcon = null;
-        _singleInstance?.Dispose();
-        _singleInstance = null;
         try
         {
             await StopGatewayAsync();

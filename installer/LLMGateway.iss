@@ -23,6 +23,20 @@
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  if FileExists(ExpandConstant('{app}\LLMGateway.exe')) then
+  begin
+    if not Exec(ExpandConstant('{app}\LLMGateway.exe'), '/installer-shutdown',
+      ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log('Could not start the installed application shutdown request; Restart Manager will handle it.');
+  end;
+end;
+
 [Setup]
 AppId={{A4DD2E28-7463-4C51-9C6B-2B4171495BC2}
 AppName=LLM Gateway

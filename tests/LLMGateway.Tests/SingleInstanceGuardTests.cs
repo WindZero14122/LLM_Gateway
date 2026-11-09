@@ -69,6 +69,23 @@ public sealed class SingleInstanceGuardTests
     }
 
     [Fact]
+    public void Installer_exit_signal_is_scoped_to_the_data_root_and_reaches_the_first_instance()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgw-instance-tests", Guid.NewGuid().ToString("N"));
+        var getEnvironmentVariable = EnvironmentFor(root);
+        using var requested = new ManualResetEventSlim();
+        using var first = new SingleInstanceGuard(null, getEnvironmentVariable);
+        first.InstallerExitRequested += requested.Set;
+
+        Assert.True(first.IsFirstInstance);
+        Assert.True(SingleInstanceGuard.SignalInstallerExit(getEnvironmentVariable));
+        Assert.True(requested.Wait(TimeSpan.FromSeconds(3)));
+        Assert.NotEqual(
+            SingleInstanceGuard.GetInstallerExitEventName(root),
+            SingleInstanceGuard.GetInstallerExitEventName(root + "-other"));
+    }
+
+    [Fact]
     public void Relative_data_root_is_rejected_and_default_names_stay_unchanged()
     {
         Assert.Throws<ArgumentException>(() => SingleInstanceGuard.GetObjectNames("relative-data"));

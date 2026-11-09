@@ -20,6 +20,7 @@ internal sealed class SingleInstanceGuard : IDisposable
 
     private readonly Mutex _mutex;
     private readonly EventWaitHandle? _activationEvent;
+    private readonly EventWaitHandle? _installerExitEvent;
     private readonly Thread? _listenerThread;
     private readonly Action<string>? _log;
     private readonly string _activationEventName;
@@ -33,6 +34,9 @@ internal sealed class SingleInstanceGuard : IDisposable
     /// 回调运行在后台监听线程上，接触 UI 前必须调度回 UI 线程。
     /// </summary>
     public event Action? ActivateRequested;
+
+    /// <summary>当前进程收到安装器请求、需要退出以释放已安装文件时触发。</summary>
+    public event Action? InstallerExitRequested;
 
     /// <param name="log">可选诊断日志（与 App.WriteDiagnosticLog 同一落盘通道）。</param>
     public SingleInstanceGuard(Action<string>? log = null)
@@ -78,7 +82,18 @@ internal sealed class SingleInstanceGuard : IDisposable
             _activationEvent = null;
         }
 
-        _listenerThread = new Thread(ListenForActivationRequests)
+        try
+        {
+            _installerExitEvent = new EventWaitHandle(
+                initialState: false, EventResetMode.AutoReset, GetInstallerExitEventName(dataDirectory: environmentVariableGetter(LocalAppDataDirectoryProvider.DataDirectoryEnvironmentVariable)), out _);
+        }
+        catch (Exception exception)
+        {
+            _log?.Invoke("Installer-exit event creation failed: " + exception);
+            _installerExitEvent = null;
+        }
+
+        _listenerThread = new Thread(ListenForRequests)
         {
             IsBackground = true,
             Name = "LLMGateway.SingleInstanceListener",
@@ -112,6 +127,69 @@ internal sealed class SingleInstanceGuard : IDisposable
         }
     }
 
+    /// <summary>由安装器调用：请求当前实例退出，避免正常关闭被托盘行为拦截。</summary>
+    public static bool SignalInstallerExit() => SignalInstallerExit(Environment.GetEnvironmentVariable);
+
+    public static bool SignalInstallerExitAndWait(TimeSpan timeout)
+        => SignalInstallerExitAndWait(Environment.GetEnvironmentVariable, timeout);
+
+    internal static bool SignalInstallerExitAndWait(Func<string, string?> environmentVariableGetter, TimeSpan timeout)
+    {
+        if (!SignalInstallerExit(environmentVariableGetter))
+        {
+            return false;
+        }
+
+        try
+        {
+            var mutexName = GetObjectNames(
+                environmentVariableGetter(LocalAppDataDirectoryProvider.DataDirectoryEnvironmentVariable)).MutexName;
+            using var mutex = Mutex.OpenExisting(mutexName);
+            try
+            {
+                if (!mutex.WaitOne(timeout))
+                {
+                    return false;
+                }
+            }
+            catch (AbandonedMutexException)
+            {
+                // 前一实例已在退出过程中终止，当前线程已获得互斥体。
+            }
+
+            mutex.ReleaseMutex();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    internal static bool SignalInstallerExit(Func<string, string?> environmentVariableGetter)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        try
+        {
+            ArgumentNullException.ThrowIfNull(environmentVariableGetter);
+            var name = GetInstallerExitEventName(
+                environmentVariableGetter(LocalAppDataDirectoryProvider.DataDirectoryEnvironmentVariable));
+            using var installerExitEvent = EventWaitHandle.OpenExisting(name);
+            return installerExitEvent.Set();
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    internal static string GetInstallerExitEventName(string? dataDirectory)
+        => GetObjectNames(dataDirectory).MutexName.Replace(".Mutex", ".InstallerExit", StringComparison.Ordinal);
+
     internal static (string MutexName, string ActivationEventName) GetObjectNames(string? dataDirectory)
     {
         if (string.IsNullOrWhiteSpace(dataDirectory))
@@ -137,20 +215,21 @@ internal sealed class SingleInstanceGuard : IDisposable
         return (MutexName + suffix, ActivationEventName + suffix);
     }
 
-    private void ListenForActivationRequests()
+    private void ListenForRequests()
     {
-        var handle = _activationEvent;
-        if (handle is null)
+        var handles = new WaitHandle?[] { _activationEvent, _installerExitEvent };
+        if (handles.All(handle => handle is null))
         {
             return;
         }
+        var activeHandles = handles.Where(handle => handle is not null).Cast<WaitHandle>().ToArray();
 
         while (!_disposed)
         {
-            bool signaled;
+            int signaledIndex;
             try
             {
-                signaled = handle.WaitOne();
+                signaledIndex = WaitHandle.WaitAny(activeHandles);
             }
             catch (ObjectDisposedException)
             {
@@ -163,14 +242,21 @@ internal sealed class SingleInstanceGuard : IDisposable
             }
 
             // Dispose() 会主动 Set 事件以结束监听线程：此时不得再转发激活请求。
-            if (_disposed || !signaled)
+            if (_disposed)
             {
                 continue;
             }
 
             try
             {
-                ActivateRequested?.Invoke();
+                if (ReferenceEquals(activeHandles[signaledIndex], _installerExitEvent))
+                {
+                    InstallerExitRequested?.Invoke();
+                }
+                else
+                {
+                    ActivateRequested?.Invoke();
+                }
             }
             catch (Exception exception)
             {
@@ -193,6 +279,7 @@ internal sealed class SingleInstanceGuard : IDisposable
         try
         {
             _activationEvent?.Set();
+            _installerExitEvent?.Set();
         }
         catch
         {
@@ -204,6 +291,7 @@ internal sealed class SingleInstanceGuard : IDisposable
         try
         {
             _activationEvent?.Dispose();
+            _installerExitEvent?.Dispose();
         }
         catch
         {

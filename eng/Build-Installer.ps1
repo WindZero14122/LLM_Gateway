@@ -125,6 +125,9 @@ if ($installerDefinition -notmatch '(?m)^CloseApplications=yes\s*$' -or
     $installerDefinition -notmatch '(?m)^RestartApplications=no\s*$') {
     throw 'Installer must close applications using files in [InstallDelete] and leave them closed after an upgrade.'
 }
+if ($installerDefinition -notmatch '(?ms)^\[Code\]\s*.*?function PrepareToInstall\(var NeedsRestart: Boolean\): String;.*?LLMGateway\.exe.*?/installer-shutdown') {
+    throw 'Installer must request an orderly application exit before replacing installed files.'
+}
 $installerPayloadEntries = [regex]::Matches($installerDefinition, '(?m)^Source:\s*"\{#AppSource\}\\\*";[^\r\n]*')
 if ($installerPayloadEntries.Count -ne 1 -or $installerPayloadEntries[0].Value -notmatch 'Excludes:\s*"\*\.pdb"') {
     throw 'Installer payload must exclude PDB symbol files while preserving all runtime files.'
