@@ -1,0 +1,160 @@
+using LLMGateway.Core.ProjectContext;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Infrastructure.ProjectContext;
+using LLMGateway.Server.ProjectContext;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+
+namespace LLMGateway.Tests;
+
+public sealed class ProjectContextMemoryServiceTests
+{
+    [Fact]
+    public async Task Store_and_search_generates_embeddings_server_side()
+    {
+        await using var fixture = await MemoryFixture.CreateAsync();
+        var embedder = new FakeEmbedder([1f, 0f, 0f]);
+        var service = new ProjectContextService(fixture.Repository, embedder);
+        var sessionId = await fixture.OpenSessionAsync("memory-session");
+
+        var (stored, storeError) = await service.StoreMemoryAsync(
+            fixture.Credential, sessionId, "Use stable project scoped vector memory", ["architecture"]);
+        Assert.Null(storeError);
+        Assert.NotNull(stored);
+        Assert.True(stored.HasVector);
+        Assert.Equal(1, embedder.CallCount);
+
+        var (search, searchError) = await service.SearchMemoriesAsync(
+            fixture.Credential, sessionId, "How does project memory work?");
+        Assert.Null(searchError);
+        Assert.NotNull(search);
+        Assert.Equal("vector", search.SearchMode);
+        Assert.Single(search.Results);
+        Assert.Equal(stored.MemoryId, search.Results[0].MemoryId);
+        Assert.Equal(2, embedder.CallCount);
+    }
+
+    [Fact]
+    public async Task Embedding_failure_preserves_memory_and_uses_keyword_fallback()
+    {
+        await using var fixture = await MemoryFixture.CreateAsync();
+        var service = new ProjectContextService(fixture.Repository, new FakeEmbedder(null, "embedding_model_unavailable"));
+        var sessionId = await fixture.OpenSessionAsync("fallback-session");
+
+        var (stored, storeError) = await service.StoreMemoryAsync(
+            fixture.Credential, sessionId, "SQLite keeps durable project memory", ["storage"]);
+        Assert.Null(storeError);
+        Assert.NotNull(stored);
+        Assert.False(stored.HasVector);
+        Assert.Equal("embedding_model_unavailable", stored.Warning);
+
+        var (search, searchError) = await service.SearchMemoriesAsync(
+            fixture.Credential, sessionId, "SQLite project memory");
+        Assert.Null(searchError);
+        Assert.NotNull(search);
+        Assert.Equal("keyword", search.SearchMode);
+        Assert.Equal("embedding_model_unavailable", search.Warning);
+        Assert.Single(search.Results);
+        Assert.Equal(stored.MemoryId, search.Results[0].MemoryId);
+    }
+
+    [Fact]
+    public async Task Memory_search_and_forget_require_a_session_owned_by_the_credential()
+    {
+        await using var fixture = await MemoryFixture.CreateAsync();
+        var otherCredential = await fixture.CreateCredentialAsync("other-memory-agent");
+        var sessionId = await fixture.OpenSessionAsync("owner-session", otherCredential);
+        var service = new ProjectContextService(fixture.Repository, new FakeEmbedder([1f, 0f, 0f]));
+
+        var (search, searchError) = await service.SearchMemoriesAsync(fixture.Credential, sessionId, "query");
+        Assert.Null(search);
+        Assert.Equal(ProjectContextErrorCodes.AccessDenied, searchError?.Code);
+
+        var (forgotten, forgetError) = await service.ForgetMemoryAsync(fixture.Credential, sessionId, "memory-id");
+        Assert.False(forgotten);
+        Assert.Equal(ProjectContextErrorCodes.AccessDenied, forgetError?.Code);
+    }
+
+    private sealed class FakeEmbedder(float[]? vector, string? warning = null) : IProjectContextEmbedder
+    {
+        public int CallCount { get; private set; }
+
+        public Task<(float[]? Embedding, string? ModelKey, string? Warning)> GenerateAsync(
+            string text,
+            CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            return Task.FromResult((vector, vector is null ? null : "provider/model", warning));
+        }
+    }
+
+    private sealed class MemoryFixture : IAsyncDisposable
+    {
+        private readonly SqliteConnection _connection;
+        private readonly string _workspaceRoot;
+        public SqliteProjectContextRepository Repository { get; }
+        public ContextCredential Credential { get; }
+        public string ProjectId { get; }
+        public string WorkspaceId { get; }
+
+        private MemoryFixture(
+            SqliteConnection connection,
+            SqliteProjectContextRepository repository,
+            ContextCredential credential,
+            string projectId,
+            string workspaceId,
+            string workspaceRoot)
+        {
+            _connection = connection;
+            Repository = repository;
+            Credential = credential;
+            ProjectId = projectId;
+            WorkspaceId = workspaceId;
+            _workspaceRoot = workspaceRoot;
+        }
+
+        public static async Task<MemoryFixture> CreateAsync()
+        {
+            var connection = new SqliteConnection("Data Source=:memory:");
+            await connection.OpenAsync();
+            var options = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite(connection).Options;
+            await using (var db = new GatewayDbContext(options))
+                await db.Database.EnsureCreatedAsync();
+
+            var repository = new SqliteProjectContextRepository(options);
+            var project = await repository.CreateProjectAsync("Memory service project");
+            var workspaceRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.ProjectContextMemoryServiceTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(workspaceRoot);
+            var workspace = await repository.RegisterWorkspaceAsync(project.Id, "memory-test-machine", workspaceRoot);
+            var credentialService = new ProjectContextCredentialService();
+            var (_, keyHash) = credentialService.GenerateCredential();
+            var credential = await repository.CreateCredentialAsync(project.Id, "memory-agent", keyHash, ProjectContextScopes.DefaultScopes);
+            return new MemoryFixture(connection, repository, credential, project.Id, workspace.Id, workspaceRoot);
+        }
+
+        public async Task<ContextCredential> CreateCredentialAsync(string name)
+        {
+            var credentialService = new ProjectContextCredentialService();
+            var (_, keyHash) = credentialService.GenerateCredential();
+            return await Repository.CreateCredentialAsync(ProjectId, name, keyHash, ProjectContextScopes.DefaultScopes);
+        }
+
+        public async Task<string> OpenSessionAsync(string clientKey, ContextCredential? credential = null)
+        {
+            var service = new ProjectContextService(Repository);
+            var (response, error) = await service.OpenAsync(credential ?? Credential, new ProjectContextOpenRequest(
+                WorkspaceId, null, null, null, null, null, clientKey, "memory-test"));
+            Assert.Null(error);
+            Assert.NotNull(response);
+            return response.SessionId;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _connection.Dispose();
+            if (Directory.Exists(_workspaceRoot))
+                Directory.Delete(_workspaceRoot, recursive: true);
+            return ValueTask.CompletedTask;
+        }
+    }
+}

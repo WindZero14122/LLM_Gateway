@@ -16,6 +16,9 @@ public static class ProjectContextErrorCodes
     public const string AccessDenied = "access_denied";
     public const string InvalidArgument = "invalid_argument";
     public const string SessionNotFound = "session_not_found";
+    public const string EmbeddingModelUnavailable = "embedding_model_unavailable";
+    public const string EmbeddingFailed = "embedding_failed";
+    public const string MemoryNotFound = "memory_not_found";
 }
 
 public sealed record ProjectContextError(

@@ -190,6 +190,18 @@ public sealed class ProviderUpstreamRequestFactoryTests
         Assert.Equal(expected, ProviderUpstreamRequestFactory.ResponsesEndpoint(provider).ToString());
     }
 
+    [Theory]
+    [InlineData("https://embed.example.test/v1", "https://embed.example.test/v1/embeddings")]
+    [InlineData("https://embed.example.test/v1/", "https://embed.example.test/v1/embeddings")]
+    [InlineData("https://embed.example.test/v1/chat/completions", "https://embed.example.test/v1/embeddings")]
+    [InlineData("https://embed.example.test/v1/embeddings", "https://embed.example.test/v1/embeddings")]
+    public void EmbeddingsEndpoint_AppendsOrNormalizesEmbeddingsPath(string baseUrl, string expected)
+    {
+        var provider = new Provider("provider", "Embedding provider", baseUrl);
+
+        Assert.Equal(expected, ProviderUpstreamRequestFactory.EmbeddingsEndpoint(provider).ToString());
+    }
+
     private static string CreateOpenCodeSessionId(bool descending)
     {
         const long mask = 0xFFFFFFFFFFFF;

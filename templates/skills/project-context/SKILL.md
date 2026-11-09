@@ -13,6 +13,7 @@ This skill connects the active coding agent (Codex, OpenCode, Claude Code, Curso
 2. **Context Synchronization**: When you need to read required project specifications, design rules, or current workstream objectives.
 3. **Task Completion & Handoff**: Whenever you complete a milestone, step, or turn, before ending work, to record what was done and what remains.
 4. **Specification Proposals**: When code changes necessitate updating project documents or workstream goals.
+5. **Long-term Memory**: Search for relevant durable project decisions and store new stable decisions, constraints, and discoveries that will help future sessions.
 
 ## Standard Lifecycle
 
@@ -27,6 +28,9 @@ This skill connects the active coding agent (Codex, OpenCode, Claude Code, Curso
      │
      ▼
 3. Review `latestCheckpoint` & current `workstream` focus
+     │
+     ▼
+3a. Search relevant prior decisions with `project_memory_search(sessionId, query)`
      │
      ▼
 [Execute Task & Verify with Tests/Build]
@@ -96,3 +100,20 @@ Proposes an update to project specifications or workstream objective.
   - `expectedRevision`: Revision number currently observed.
   - `proposedPayloadJson`: JSON string containing proposed changes.
   - `justification`: Reason for the proposed change.
+
+### 6. `project_memory_search`
+Searches long-term project memories by semantic similarity, with keyword fallback when the Embedding model is unavailable.
+- **Parameters**: `sessionId`, natural-language `query`, optional `limit` (default 10), `minScore` (default 0), and `restrictToWorkspace` (default false; project memories are shared across workspaces).
+- **Returns**: `searchMode`, ranked memory text, score, tags, and an optional fallback warning.
+
+### 7. `project_memory_store`
+Stores durable project knowledge. The gateway generates the embedding using the configured Embedding model; agents send text only.
+- **Parameters**: `sessionId`, `content` (maximum 16 KiB UTF-8), and optional `tags`.
+- **Returns**: Memory ID, whether vector indexing succeeded, and an optional warning. The memory remains searchable by keywords when vector generation fails.
+
+### 8. `project_memory_forget`
+Archives a memory within the authenticated project.
+- **Parameters**: `sessionId`, `memoryId`.
+- **Returns**: Whether the memory was archived.
+
+Store durable decisions, stable preferences, verified project facts, and constraints. Do not store credentials, tokens, transient logs, or duplicated task narration. Changing the configured Embedding model keeps old memories; only matching model identities share a vector space, while keyword search can still find older items.

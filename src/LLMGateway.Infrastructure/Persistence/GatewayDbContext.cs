@@ -420,7 +420,10 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.WorkstreamId).HasMaxLength(128);
             entity.Property(row => row.Content).HasMaxLength(65536).IsRequired();
             entity.Property(row => row.EmbeddingJson).HasMaxLength(65536).IsRequired();
+            entity.Property(row => row.EmbeddingModelKey).HasMaxLength(512);
+            entity.Property(row => row.EmbeddingDimensions).IsRequired();
             entity.Property(row => row.TagsJson).HasMaxLength(8192).IsRequired();
+            entity.Property(row => row.IsArchived).IsRequired();
             entity.HasIndex(row => new { row.ProjectId, row.CreatedAtUtc });
             entity.HasIndex(row => new { row.ProjectId, row.WorkspaceId });
             

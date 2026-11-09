@@ -88,6 +88,8 @@ public static class GatewayHost
                 builder.Services.AddSingleton<SqliteProjectContextRepository>();
         builder.Services.AddSingleton<IProjectContextRepository>(static services => services.GetRequiredService<SqliteProjectContextRepository>());
         builder.Services.AddSingleton<ProjectContextCredentialService>();
+        builder.Services.AddSingleton<ProjectContext.ProjectContextEmbeddingService>();
+        builder.Services.AddSingleton<ProjectContext.IProjectContextEmbedder>(static services => services.GetRequiredService<ProjectContext.ProjectContextEmbeddingService>());
         builder.Services.AddSingleton<ProjectContext.ProjectContextService>();
         builder.Services.AddSingleton<ProjectContextTools>();
         builder.Services.AddSingleton<SqliteInspirationProjectRepository>();

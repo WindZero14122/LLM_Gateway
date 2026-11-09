@@ -14,6 +14,7 @@ public static class ProjectContextMcpConstants
     public const string ProposeChangeToolName = "project_change_propose";
     public const string StoreMemoryToolName = "project_memory_store";
     public const string SearchMemoryToolName = "project_memory_search";
+    public const string ForgetMemoryToolName = "project_memory_forget";
 
     public static readonly HashSet<string> AllToolNames = new(StringComparer.Ordinal)
     {
@@ -23,7 +24,8 @@ public static class ProjectContextMcpConstants
         AppendCheckpointToolName,
         ProposeChangeToolName,
         StoreMemoryToolName,
-        SearchMemoryToolName
+        SearchMemoryToolName,
+        ForgetMemoryToolName
     };
 }
 
@@ -169,7 +171,6 @@ public sealed class ProjectContextTools(
     public async Task<string> StoreMemoryAsync(
         string sessionId,
         string content,
-        float[] embedding,
         string[]? tags = null,
         CancellationToken cancellationToken = default)
     {
@@ -180,7 +181,6 @@ public sealed class ProjectContextTools(
             credential,
             sessionId,
             content,
-            embedding,
             tags,
             cancellationToken).ConfigureAwait(false);
 
@@ -193,7 +193,7 @@ public sealed class ProjectContextTools(
     [McpServerTool(Name = ProjectContextMcpConstants.SearchMemoryToolName, Title = "Search Project Vector Memories")]
     public async Task<string> SearchMemoriesAsync(
         string sessionId,
-        float[] queryEmbedding,
+        string query,
         int limit = 10,
         float minScore = 0.0f,
         bool restrictToWorkspace = false,
@@ -205,7 +205,7 @@ public sealed class ProjectContextTools(
         var (response, error) = await _service.SearchMemoriesAsync(
             credential,
             sessionId,
-            queryEmbedding,
+            query,
             limit,
             minScore,
             restrictToWorkspace,
@@ -215,6 +215,26 @@ public sealed class ProjectContextTools(
             throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
 
         return JsonSerializer.Serialize(response, JsonOptions);
+    }
+
+    [McpServerTool(Name = ProjectContextMcpConstants.ForgetMemoryToolName, Title = "Forget Project Memory")]
+    public async Task<string> ForgetMemoryAsync(
+        string sessionId,
+        string memoryId,
+        CancellationToken cancellationToken = default)
+    {
+        var credential = ProjectContextMcpAccessFilter.CurrentCredential
+            ?? throw new InvalidOperationException("Project context authentication required.");
+
+        var (response, error) = await _service.ForgetMemoryAsync(
+            credential,
+            sessionId,
+            memoryId,
+            cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+
+        return JsonSerializer.Serialize(new { forgotten = response }, JsonOptions);
     }
 
 }

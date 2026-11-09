@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.ProjectContext;
 using LLMGateway.Core.Antigravity;
 using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Quota;
@@ -64,6 +65,7 @@ public sealed partial class MainPage : Page
     private bool _updatingDetailedLogging;
     private bool _updatingWindowSettings;
     private bool _updatingVisionModel;
+    private bool _updatingProjectMemoryEmbeddingModel;
     private bool _updatingInspirationReviewModel;
     private bool _clearOpenAiDecisionKeyRequested;
     private bool _clearTypeSafeDecisionKeyRequested;
@@ -1053,6 +1055,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             await RefreshVisionModelComboAsync();
+            await RefreshProjectMemoryEmbeddingModelComboAsync();
             await RefreshInspirationReviewModelComboAsync();
             await LoadInspirationPrioritySettingsAsync();
             await RefreshCodexOAuthStatusAsync();
@@ -1143,6 +1146,55 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         catch (Exception exception) { await ShowMessageAsync("未能保存视频设置", "请检查参数后重试。", exception); }
     }
 
+    private async Task RefreshProjectMemoryEmbeddingModelComboAsync()
+    {
+        var snapshot = _snapshot;
+        if (snapshot is null)
+            return;
+
+        _updatingProjectMemoryEmbeddingModel = true;
+        try
+        {
+            ProjectMemoryEmbeddingModelCombo.Items.Clear();
+            ProjectMemoryEmbeddingModelCombo.Items.Add(new VisionModelOption(string.Empty, "自动（第一个可用的 Embedding 模型）"));
+
+            var catalog = BuildInternalModelCatalog(snapshot);
+            var options = catalog.GetInternalModels()
+                .Where(model => IsAvailableInternalModel(model, snapshot))
+                .Where(model => model.DirectMapping is { } mapping &&
+                    catalog.FindById(mapping.ProviderModelId) is { } providerModel &&
+                    catalog.FindProviderById(providerModel.ProviderId) is { } provider &&
+                    ProjectContextPolicies.CanGenerateEmbeddings(model, providerModel, provider))
+                .Select(static model => new VisionModelOption(model.PublicModelId, model.PublicModelId))
+                .OrderBy(static option => option.PublicModelId, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            foreach (var option in options)
+                ProjectMemoryEmbeddingModelCombo.Items.Add(option);
+
+            var configured = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.ProjectMemoryEmbeddingModelSettingKey);
+            var selected = ProjectMemoryEmbeddingModelCombo.Items
+                .OfType<VisionModelOption>()
+                .FirstOrDefault(option => string.Equals(option.PublicModelId, configured, StringComparison.OrdinalIgnoreCase));
+            if (selected is null && !string.IsNullOrWhiteSpace(configured))
+            {
+                selected = new VisionModelOption(configured, configured + "（当前不可用）", false);
+                ProjectMemoryEmbeddingModelCombo.Items.Add(selected);
+            }
+
+            ProjectMemoryEmbeddingModelCombo.SelectedItem = selected ?? ProjectMemoryEmbeddingModelCombo.Items[0];
+            ProjectMemoryEmbeddingModelHint.Text = options.Length == 0
+                ? "没有可用的 Embedding 模型。请添加兼容 OpenAI Embeddings API 的上游模型，并在模型类型中勾选“向量”。"
+                : selected is { IsAvailable: false }
+                    ? "当前保存的模型不可用；旧记忆仍可通过关键词召回。"
+                    : $"可用模型：{options.Length}。自动模式使用列表中的第一个模型。";
+        }
+        finally
+        {
+            _updatingProjectMemoryEmbeddingModel = false;
+        }
+    }
+
     private async void VisionModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_updatingVisionModel)
@@ -1159,6 +1211,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         catch (Exception exception)
         {
             await ShowMessageAsync("未能保存设置", "识图模型选择未保存，请重试。", exception);
+        }
+    }
+
+    private async void ProjectMemoryEmbeddingModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingProjectMemoryEmbeddingModel)
+            return;
+
+        try
+        {
+            var option = ProjectMemoryEmbeddingModelCombo.SelectedItem as VisionModelOption;
+            await _repository.SetAppSettingAsync(
+                GatewayRuntimeConfiguration.ProjectMemoryEmbeddingModelSettingKey,
+                option?.PublicModelId ?? string.Empty);
+            await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存设置", "Agent 长期记忆的 Embedding 模型选择未保存，请重试。", exception);
         }
     }
 

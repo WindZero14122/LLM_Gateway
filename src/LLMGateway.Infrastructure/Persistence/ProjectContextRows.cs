@@ -148,7 +148,10 @@ public sealed class ProjectContextMemoryItemRow
     public string? WorkstreamId { get; set; }
     public string Content { get; set; } = string.Empty;
     public string EmbeddingJson { get; set; } = "[]";
+    public string? EmbeddingModelKey { get; set; }
+    public int EmbeddingDimensions { get; set; }
     public string TagsJson { get; set; } = "[]";
+    public bool IsArchived { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
 }

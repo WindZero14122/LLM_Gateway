@@ -119,15 +119,30 @@ public interface IProjectContextRepository
         string? workspaceId,
         string? workstreamId,
         string content,
-        IReadOnlyList<float> embedding,
+        string? embeddingModelKey,
+        IReadOnlyList<float>? embedding,
         IReadOnlyList<string>? tags = null,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<ContextMemorySearchResult>> SearchMemoriesAsync(
         string projectId,
+        string embeddingModelKey,
         IReadOnlyList<float> queryEmbedding,
         int limit = 10,
         float minScore = 0.0f,
         string? workspaceId = null,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<ContextMemorySearchResult>> SearchMemoriesByTextAsync(
+        string projectId,
+        string queryText,
+        int limit = 10,
+        float minScore = 0.0f,
+        string? workspaceId = null,
+        CancellationToken cancellationToken = default);
+
+    Task<bool> ForgetMemoryAsync(
+        string projectId,
+        string memoryId,
         CancellationToken cancellationToken = default);
 }

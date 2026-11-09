@@ -5,6 +5,13 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.70.0 Agent 项目向量长期记忆
+
+- 在模型选择器增加 Agent 长期记忆 Embedding 模型选择，默认自动选择首个启用的 OpenAI 兼容直连 Embedding 模型；记忆 MCP 参数只接受文本，由网关向上游生成向量并记入用量账本。
+- `project_context_memories` 记录 Embedding 模型身份、维度和归档状态；只在同一模型向量空间中计算余弦相似度。迁移 `202611090028_ProjectContextVectorMemoryIntegrity` 保留 0.69.0 的旧记录，旧记录和上游失败时按项目/可选工作区回退关键词检索。
+- 增加 `project_memory_forget` 项目内归档操作、MCP 项目凭据会话校验及内容/标签/向量大小限制。Embedding 文本会发送到用户选定的兼容上游；更换模型时旧记忆保留，关键词仍可查。
+- 验证：全量 Release 测试 2422/2422 通过；完整解决方案 Release 构建 0 错误，仅有既有 `WMC1506`；`eng/Validate-Project.ps1` 通过 `0.70.0 / 0.70.0.0`。x64 安装器 `artifacts/LLMGateway-Setup-0.70.0-x64.exe`（67,066,332 字节）与 ARM64 安装器 `artifacts/LLMGateway-Setup-0.70.0-arm64.exe`（62,215,619 字节）均为 `0.70.0.0`；仅构建，未安装或运行。OpenList 暂不可连接，安装器保留在本地，远端归档待连接恢复后完成。
+
 ## 0.68.4 Gemini 4 Argon 协议规范化与模型测试原始文本恢复（2026-11-08）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.68.4-x64.exe`：66,959,834 字节，SHA-256 `3E1E73A6AD83EE7A97B347476177411199E0D1781E3DAD5A2B39871D286DF3A8`；ARM64 `artifacts/LLMGateway-Setup-0.68.4-arm64.exe`：62,152,496 字节，SHA-256 `591DFCB4E57A7EE592959711D91FD6E604EDD3DC95B2017F9C5E0F82DCF8477D`。两份 FileVersion 均为 0.68.4.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。已上传至 OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway` 并核对文件名与大小一致。

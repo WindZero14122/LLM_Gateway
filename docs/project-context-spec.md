@@ -9,10 +9,10 @@
 
 本方案在 **LLM Gateway** 网关层建立中央项目上下文服务：
 - **网关统一存储**：维护项目（Project）、工作区（Workspace）、工作流（Workstream）、文档索引（Document）、会话（Session）、检查点（Checkpoint）与变更提案（Proposal）；
-- **标准 MCP 协议交互**：提供 `project_context_open`、`project_document_read`、`project_context_changes`、`project_checkpoint_append`、`project_change_propose` 五大标准工具；
+- **标准 MCP 协议交互**：提供项目上下文、检查点、变更提案以及项目长期记忆工具；
 - **项目专用凭据与权限隔离**：支持 `sk-project-` 凭据前缀，自动隔离非本项目的工具权限与数据可见性；
 - **工作区安全路径策略**：沿用经过严格门禁的路径判定规则，防止跨目录路径穿越与敏感文件泄露；
-- **预留向量记忆演进能力**：所有文本修订具有不可变哈希（TextRevision）、修订版本号与来源标注，为下一代跨 Harness 嵌入向量检索提供完备底层。
+- **项目长期记忆**：在 SQLite 中保留项目记忆文本和模型标识向量；由网关通过配置的 Embedding 模型生成向量，MCP 客户端只传文本。
 
 ---
 
@@ -74,6 +74,9 @@ MCP Server 挂载于网关 `/mcp` 端点，客户端使用 `Authorization: Beare
 | `project_context_changes` | 增量拉取最新事件与文档变更 | `sessionId`, `afterCursor`, `limit` | `events`, `changedDocuments`, `nextCursor` |
 | `project_checkpoint_append` | 记录任务交接检查点 | `sessionId`, `idempotencyKey`, `summary`, `completed`, `remaining`, `blockers`, `nextSteps` | `checkpointId`, `eventCursor` |
 | `project_change_propose` | 提交开发规范或工作流目标变更提案 | `sessionId`, `idempotencyKey`, `targetKind`, `proposedPayloadJson`, `justification` | `proposalId`, `status` |
+| `project_memory_store` | 保存跨会话的项目决定与事实 | `sessionId`, `content`, `tags?` | `memoryId`, `hasVector`, `warning?` |
+| `project_memory_search` | 以语义检索项目记忆，向量不可用时按关键词回退 | `sessionId`, `query`, `limit?`, `restrictToWorkspace?` | `searchMode`, ranked results, `warning?` |
+| `project_memory_forget` | 归档一条项目记忆 | `sessionId`, `memoryId` | `forgotten` |
 
 ---
 
@@ -110,9 +113,11 @@ MCP Server 挂载于网关 `/mcp` 端点，客户端使用 `Authorization: Beare
 
 ---
 
-## 6. 未来向量记忆演化预留说明
+## 6. 向量记忆范围
 
-网关未来升级跨 Harness 向量记忆时，现有体系无缝向下兼容：
-1. **Revision 粒度切片**：`project_context_text_revisions` 与 `project_context_checkpoints` 均已保存不可变哈希与结构化元数据，可直接作为 Chunk 来源计算 Embedding；
-2. **项目与工作区命名空间**：数据天然按 `ProjectId` 分区，支持多租户与多项目隔离的向量集合检索；
-3. **MCP 扩展端点**：未来可直接在 `ProjectContextTools` 中增加 `project_memory_search(query, topK, kindFilter)` 工具，底层由网关向量引擎提供支持，现有 Harness 客户端无需重新设计存储架构。
+- 记忆默认在项目内共享，workspace 过滤可收窄到当前工作区并包含显式标记为项目共享的记忆；不同项目之间不互相检索。
+- 每条向量记录绑定供应商模型身份、上游模型 ID 与向量维度，只在同一向量空间内计算余弦相似度。旧版本产生但没有模型标识的向量留存为关键词可检索记录。
+- Embedding 由用户在模型选择器的“Agent 长期记忆”设置中指定。未指定时按候选公开 ID 排序后自动选首个可用直连 Embedding 模型。
+- 上游调用失败、未配置模型或数据维度不兼容时，保存内容并使用 SQLite 范围内的关键词检索；结果标注实际 `searchMode` 和 fallback warning。
+- 内容限制 16 KiB，向量维度限制 8192，检索最多检查项目最新的 2000 条有效记录并返回最多 20 条。MCP 项目凭据按项目权限过滤，并校验调用会话属于该凭据。
+- Agent 只应保存稳定、有长期价值的决定、约束、事实和偏好，不保存凭据或临时日志。Embedding 上游会接收原始记忆文本和搜索查询。

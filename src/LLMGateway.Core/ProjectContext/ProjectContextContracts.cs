@@ -23,6 +23,12 @@ public static class ProjectContextConstants
     public const int MaxDocumentPageBytes = 16 * 1024; // 16 KiB
     public const int MaxDocumentTotalBytes = 1024 * 1024; // 1 MiB
     public const int MaxOpenContextBudgetBytes = 32 * 1024; // 32 KiB
+    public const int MaxMemoryContentBytes = 16 * 1024;
+    public const int MaxMemoryEmbeddingDimensions = 8192;
+    public const int MaxMemoryTags = 32;
+    public const int MaxMemoryTagLength = 64;
+    public const int MaxMemorySearchLimit = 20;
+    public const int MaxMemorySearchCandidates = 2000;
 }
 
 public enum DocumentSourceKind
@@ -222,7 +228,8 @@ public sealed record ContextMemoryItem(
     string? WorkspaceId,
     string? WorkstreamId,
     string Content,
-    IReadOnlyList<float> Embedding,
+    string? EmbeddingModelKey,
+    int EmbeddingDimensions,
     IReadOnlyList<string> Tags,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc);
@@ -231,5 +238,19 @@ public sealed record ContextMemorySearchResult(
     string MemoryId,
     string Content,
     float Score,
+    string MatchType,
     IReadOnlyList<string> Tags,
     DateTime CreatedAtUtc);
+
+public sealed record ContextMemorySearchResponse(
+    int SchemaVersion,
+    string SearchMode,
+    IReadOnlyList<ContextMemorySearchResult> Results,
+    string? Warning = null);
+
+public sealed record ContextMemoryStoreResponse(
+    int SchemaVersion,
+    string MemoryId,
+    DateTime CreatedAtUtc,
+    bool HasVector,
+    string? Warning = null);

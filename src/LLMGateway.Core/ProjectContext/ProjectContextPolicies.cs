@@ -2,6 +2,22 @@ namespace LLMGateway.Core.ProjectContext;
 
 public static class ProjectContextPolicies
 {
+    public static bool CanGenerateEmbeddings(ExposedModel exposed, ProviderModel model, Provider provider)
+    {
+        ArgumentNullException.ThrowIfNull(exposed);
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(provider);
+
+        return exposed.IsDirect &&
+               exposed.DirectMapping is { IsEnabled: true } mapping &&
+               string.Equals(mapping.ProviderModelId, model.Id, StringComparison.OrdinalIgnoreCase) &&
+               model.IsEnabled &&
+               model.ModelTypes.Contains(ModelType.Embedding) &&
+               provider.IsEnabled &&
+               provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
+               (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.ChatCompletions;
+    }
+
     public static bool MatchesDocument(
         ContextDocument doc,
         string? phase,

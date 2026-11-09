@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LLMGateway.Core.ProjectContext;
 using Microsoft.EntityFrameworkCore;
 
@@ -810,15 +811,34 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
         string? workspaceId,
         string? workstreamId,
         string content,
-        IReadOnlyList<float> embedding,
+        string? embeddingModelKey,
+        IReadOnlyList<float>? embedding,
         IReadOnlyList<string>? tags = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         ArgumentException.ThrowIfNullOrWhiteSpace(content);
-        ArgumentNullException.ThrowIfNull(embedding);
-        if (embedding.Count == 0)
-            throw new ArgumentException("Embedding cannot be empty.", nameof(embedding));
+        if (Encoding.UTF8.GetByteCount(content) > ProjectContextConstants.MaxMemoryContentBytes)
+            throw new ArgumentException("Memory content exceeds the 16 KiB limit.", nameof(content));
+        if (embedding is { Count: > 0 })
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(embeddingModelKey);
+            ValidateEmbedding(embedding);
+        }
+        else
+        {
+            embeddingModelKey = null;
+            embedding = Array.Empty<float>();
+        }
+
+        var normalizedTags = (tags ?? Array.Empty<string>())
+            .Where(static tag => !string.IsNullOrWhiteSpace(tag))
+            .Select(static tag => tag.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(ProjectContextConstants.MaxMemoryTags)
+            .ToArray();
+        if (normalizedTags.Any(static tag => tag.Length > ProjectContextConstants.MaxMemoryTagLength))
+            throw new ArgumentException("Memory tags cannot exceed 64 characters.", nameof(tags));
 
         await using var db = new GatewayDbContext(_options);
         var now = DateTime.UtcNow;
@@ -830,19 +850,24 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
             WorkstreamId = workstreamId,
             Content = content.Trim(),
             EmbeddingJson = JsonSerializer.Serialize(embedding),
-            TagsJson = JsonSerializer.Serialize(tags ?? Array.Empty<string>()),
+            EmbeddingModelKey = embeddingModelKey,
+            EmbeddingDimensions = embedding.Count,
+            TagsJson = JsonSerializer.Serialize(normalizedTags),
             CreatedAtUtc = now,
             UpdatedAtUtc = now
         };
 
         db.ProjectContextMemories.Add(row);
-        await AppendEventInternalAsync(db, projectId, workstreamId, "MemoryStored", row.Id, 1, JsonSerializer.Serialize(row), now, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
+        await AppendEventInternalAsync(db, projectId, workstreamId, "MemoryStored", row.Id, 1,
+            JsonSerializer.Serialize(new { row.Id, row.WorkspaceId, row.WorkstreamId, row.EmbeddingModelKey, row.EmbeddingDimensions, Tags = normalizedTags }),
+            now, cancellationToken).ConfigureAwait(false);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return ToContract(row);
     }
 
     public async Task<IReadOnlyList<ContextMemorySearchResult>> SearchMemoriesAsync(
         string projectId,
+        string embeddingModelKey,
         IReadOnlyList<float> queryEmbedding,
         int limit = 10,
         float minScore = 0.0f,
@@ -851,36 +876,139 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         ArgumentNullException.ThrowIfNull(queryEmbedding);
-        if (queryEmbedding.Count == 0)
+        if (queryEmbedding.Count == 0 || string.IsNullOrWhiteSpace(embeddingModelKey))
             return Array.Empty<ContextMemorySearchResult>();
+        ValidateEmbedding(queryEmbedding);
+        limit = Math.Clamp(limit, 1, ProjectContextConstants.MaxMemorySearchLimit);
+        minScore = Math.Clamp(minScore, -1.0f, 1.0f);
 
         await using var db = new GatewayDbContext(_options);
         var query = db.ProjectContextMemories.AsNoTracking()
-            .Where(r => r.ProjectId == projectId);
+            .Where(r => r.ProjectId == projectId && !r.IsArchived &&
+                        r.EmbeddingModelKey == embeddingModelKey &&
+                        r.EmbeddingDimensions == queryEmbedding.Count);
 
         if (!string.IsNullOrEmpty(workspaceId))
         {
-            query = query.Where(r => r.WorkspaceId == null ||(r.WorkspaceId == workspaceId));
+            query = query.Where(r => r.WorkspaceId == null || r.WorkspaceId == workspaceId);
         }
 
-        var rows = await query.ToListAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await query.OrderByDescending(r => r.CreatedAtUtc)
+            .Take(ProjectContextConstants.MaxMemorySearchCandidates)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
         var results = new List<ContextMemorySearchResult>();
 
         foreach (var row in rows)
         {
-            var embedding = JsonSerializer.Deserialize<float[]>(row.EmbeddingJson);
-            if (embedding is null || embedding.Length != queryEmbedding.Count)
+            float[]? embedding;
+            try { embedding = JsonSerializer.Deserialize<float[]>(row.EmbeddingJson); }
+            catch (JsonException) { continue; }
+            if (embedding is null || embedding.Length != queryEmbedding.Count || embedding.Any(static value => !float.IsFinite(value)))
                 continue;
 
             var score = ComputeCosineSimilarity(queryEmbedding, embedding);
             if (score >= minScore)
             {
                 var tags = JsonSerializer.Deserialize<string[]>(row.TagsJson) ?? Array.Empty<string>();
-                results.Add(new ContextMemorySearchResult(row.Id, row.Content, score, tags, row.CreatedAtUtc));
+                results.Add(new ContextMemorySearchResult(row.Id, row.Content, score, "vector", tags, row.CreatedAtUtc));
             }
         }
 
-        return results.OrderByDescending(s => s.Score).Take(Math.Max(1, limit)).ToArray();
+        return results.OrderByDescending(s => s.Score).ThenByDescending(s => s.CreatedAtUtc).Take(limit).ToArray();
+    }
+
+    public async Task<IReadOnlyList<ContextMemorySearchResult>> SearchMemoriesByTextAsync(
+        string projectId,
+        string queryText,
+        int limit = 10,
+        float minScore = 0.0f,
+        string? workspaceId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(queryText);
+        limit = Math.Clamp(limit, 1, ProjectContextConstants.MaxMemorySearchLimit);
+        minScore = Math.Clamp(minScore, 0.0f, 1.0f);
+        var terms = TokenizeMemoryQuery(queryText);
+        if (terms.Length == 0)
+            return Array.Empty<ContextMemorySearchResult>();
+
+        await using var db = new GatewayDbContext(_options);
+        var query = db.ProjectContextMemories.AsNoTracking()
+            .Where(r => r.ProjectId == projectId && !r.IsArchived);
+        if (!string.IsNullOrWhiteSpace(workspaceId))
+            query = query.Where(r => r.WorkspaceId == null || r.WorkspaceId == workspaceId);
+
+        var rows = await query.OrderByDescending(r => r.CreatedAtUtc)
+            .Take(ProjectContextConstants.MaxMemorySearchCandidates)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return rows.Select(row =>
+            {
+                var content = row.Content;
+                var tags = JsonSerializer.Deserialize<string[]>(row.TagsJson) ?? Array.Empty<string>();
+                var contentMatches = terms.Count(term => content.Contains(term, StringComparison.OrdinalIgnoreCase));
+                var tagMatches = terms.Count(term => tags.Any(tag => tag.Contains(term, StringComparison.OrdinalIgnoreCase)));
+                var score = (float)(contentMatches + tagMatches * 1.5) / (terms.Length * 1.5f);
+                return new ContextMemorySearchResult(row.Id, content, Math.Min(1f, score), "keyword", tags, row.CreatedAtUtc);
+            })
+            .Where(result => result.Score > 0 && result.Score >= minScore)
+            .OrderByDescending(result => result.Score)
+            .ThenByDescending(result => result.CreatedAtUtc)
+            .Take(limit)
+            .ToArray();
+    }
+
+    public async Task<bool> ForgetMemoryAsync(string projectId, string memoryId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(memoryId);
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.ProjectContextMemories.FirstOrDefaultAsync(
+            memory => memory.ProjectId == projectId && memory.Id == memoryId && !memory.IsArchived,
+            cancellationToken).ConfigureAwait(false);
+        if (row is null)
+            return false;
+
+        row.IsArchived = true;
+        row.UpdatedAtUtc = DateTime.UtcNow;
+        await AppendEventInternalAsync(db, projectId, row.WorkstreamId, "MemoryArchived", row.Id, null,
+            JsonSerializer.Serialize(new { row.Id, row.WorkspaceId, row.WorkstreamId }), row.UpdatedAtUtc, cancellationToken).ConfigureAwait(false);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    private static void ValidateEmbedding(IReadOnlyList<float> embedding)
+    {
+        if (embedding.Count is < 1 or > ProjectContextConstants.MaxMemoryEmbeddingDimensions)
+            throw new ArgumentException("Embedding dimensions must be between 1 and 8192.", nameof(embedding));
+        if (embedding.Any(static value => !float.IsFinite(value)))
+            throw new ArgumentException("Embedding values must be finite numbers.", nameof(embedding));
+    }
+
+    private static string[] TokenizeMemoryQuery(string query)
+    {
+        var terms = new List<string>();
+        foreach (Match match in Regex.Matches(query, @"[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}\p{IsHangulSyllables}]+|[A-Za-z0-9_]+"))
+        {
+            var value = match.Value;
+            if (Regex.IsMatch(value, @"[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}\p{IsHangulSyllables}]"))
+            {
+                if (value.Length == 1)
+                {
+                    terms.Add(value);
+                    continue;
+                }
+
+                for (var index = 0; index < value.Length - 1; index++)
+                    terms.Add(value.Substring(index, 2));
+            }
+            else if (value.Length >= 2)
+            {
+                terms.Add(value);
+            }
+        }
+
+        return terms.Distinct(StringComparer.OrdinalIgnoreCase).Take(16).ToArray();
     }
 
     private static float ComputeCosineSimilarity(IReadOnlyList<float> a, IReadOnlyList<float> b)
@@ -901,7 +1029,8 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
 
     private static ContextMemoryItem ToContract(ProjectContextMemoryItemRow r) =>
         new(r.Id, r.ProjectId, r.WorkspaceId, r.WorkstreamId, r.Content,
-            JsonSerializer.Deserialize<float[]>(r.EmbeddingJson) ?? Array.Empty<float>(),
+            r.EmbeddingModelKey,
+            r.EmbeddingDimensions,
             JsonSerializer.Deserialize<string[]>(r.TagsJson) ?? Array.Empty<string>(),
             r.CreatedAtUtc, r.UpdatedAtUtc);
     

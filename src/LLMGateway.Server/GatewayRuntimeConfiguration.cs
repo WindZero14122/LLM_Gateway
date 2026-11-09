@@ -26,6 +26,7 @@ public sealed class GatewayRuntimeConfiguration(
     CodexOAuthRuntimeConfiguration codexOAuthConfiguration) : IProviderCredentialResolver
 {
     public const string DiagnosticsSettingKey = "Diagnostics.Enabled";
+    public const string ProjectMemoryEmbeddingModelSettingKey = "ProjectContext.EmbeddingModel";
     private bool _diagnosticsEnabled;
     public bool DiagnosticsEnabled { get { lock (_sync) return _diagnosticsEnabled; } }
 
@@ -49,6 +50,7 @@ public sealed class GatewayRuntimeConfiguration(
     private bool _detailedRequestLoggingEnabled;
     private bool _mcpEnabled = true;
     private string? _mcpVisionModelPublicId;
+    private string? _projectMemoryEmbeddingModelPublicId;
     private VideoAnalysisSettings _videoAnalysisSettings = new();
     private string? _videoAnalysisSettingsError;
     public VideoAnalysisSettings VideoAnalysisSettings { get { lock (_sync) return _videoAnalysisSettings; } }
@@ -208,6 +210,7 @@ public sealed class GatewayRuntimeConfiguration(
         var detailedLogging = await _repository.GetAppSettingAsync("DetailedRequestLogging", cancellationToken).ConfigureAwait(false);
         var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled", cancellationToken).ConfigureAwait(false);
         var mcpVisionModel = await _repository.GetAppSettingAsync("Mcp.VisionModel", cancellationToken).ConfigureAwait(false);
+        var projectMemoryEmbeddingModel = await _repository.GetAppSettingAsync(ProjectMemoryEmbeddingModelSettingKey, cancellationToken).ConfigureAwait(false);
         var videoValues = await _repository.GetAppSettingsAsync(VideoAnalysisSettings.SettingKeys, cancellationToken).ConfigureAwait(false);
         VideoAnalysisSettings? videoSettings = null;
         string? videoSettingsError = null;
@@ -317,6 +320,7 @@ public sealed class GatewayRuntimeConfiguration(
             // MCP 默认启用；显式 "false" 才关闭。
             _mcpEnabled = !string.Equals(mcpEnabled, "false", StringComparison.OrdinalIgnoreCase);
             _mcpVisionModelPublicId = string.IsNullOrWhiteSpace(mcpVisionModel) ? null : mcpVisionModel.Trim();
+            _projectMemoryEmbeddingModelPublicId = string.IsNullOrWhiteSpace(projectMemoryEmbeddingModel) ? null : projectMemoryEmbeddingModel.Trim();
             if (videoSettings is not null) _videoAnalysisSettings = videoSettings;
             _videoAnalysisSettingsError = videoSettingsError;
             _searchEnabled = !string.Equals(searchEnabledSetting, "false", StringComparison.OrdinalIgnoreCase);
@@ -522,6 +526,17 @@ public sealed class GatewayRuntimeConfiguration(
             lock (_sync)
             {
                 return _mcpVisionModelPublicId;
+            }
+        }
+    }
+
+    public string? ProjectMemoryEmbeddingModelPublicId
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _projectMemoryEmbeddingModelPublicId;
             }
         }
     }

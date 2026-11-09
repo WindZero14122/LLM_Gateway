@@ -47,6 +47,26 @@ internal static class ProviderUpstreamRequestFactory
         return builder.Uri;
     }
 
+    public static Uri EmbeddingsEndpoint(Provider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var builder = new UriBuilder(provider.EndpointUri);
+        var path = builder.Path.TrimEnd('/');
+        if (path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Path = path[..^"/chat/completions".Length] + "/embeddings";
+        }
+        else if (path.EndsWith("/embeddings", StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Path = path;
+        }
+        else
+        {
+            builder.Path = path + "/embeddings";
+        }
+        return builder.Uri;
+    }
+
     public static Uri AnthropicMessagesEndpoint(Provider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);

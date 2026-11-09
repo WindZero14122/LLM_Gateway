@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using LLMGateway.Core;
 using LLMGateway.Core.ProjectContext;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ProjectContext;
@@ -83,6 +84,24 @@ public sealed class ProjectContextUnitTests : IDisposable
 
         Assert.True(ProjectContextPolicies.MatchesDocument(condDoc, "Execution", new[] { "auth" }, new[] { "src/auth/token.cs" }, out var condReason));
         Assert.Equal("MatchedTaskContext", condReason);
+    }
+
+    [Fact]
+    public void Embedding_model_policy_requires_an_enabled_direct_openai_compatible_embedding_model()
+    {
+        var provider = new Provider("provider", "Embedding Provider", "https://embedding.example.test/v1");
+        var model = new ProviderModel("embedding-model", provider.Id, "text-embedding-model", modelTypes: [ModelType.Embedding]);
+        var exposed = ExposedModel.Direct("Embedding Provider/Embedding", "Embedding", new DirectModelMapping(model.Id, true));
+        Assert.True(ProjectContextPolicies.CanGenerateEmbeddings(exposed, model, provider));
+
+        var textModel = new ProviderModel("text-model", provider.Id, "chat-model");
+        var textExposed = ExposedModel.Direct("Embedding Provider/Text", "Text", new DirectModelMapping(textModel.Id, true));
+        Assert.False(ProjectContextPolicies.CanGenerateEmbeddings(textExposed, textModel, provider));
+
+        var oauthProvider = new Provider("oauth", "OAuth Provider", "", ProviderKind.CodexOAuth);
+        var oauthModel = new ProviderModel("oauth-model", oauthProvider.Id, "embed", modelTypes: [ModelType.Embedding]);
+        var oauthExposed = ExposedModel.Direct("OAuth/Embedding", "Embedding", new DirectModelMapping(oauthModel.Id, true));
+        Assert.False(ProjectContextPolicies.CanGenerateEmbeddings(oauthExposed, oauthModel, oauthProvider));
     }
 
     [Fact]
@@ -314,10 +333,27 @@ public sealed class ProjectContextUnitTests : IDisposable
         Assert.Contains("project_context_changes", ProjectContextMcpConstants.AllToolNames);
         Assert.Contains("project_checkpoint_append", ProjectContextMcpConstants.AllToolNames);
         Assert.Contains("project_change_propose", ProjectContextMcpConstants.AllToolNames);
+        Assert.Contains("project_memory_store", ProjectContextMcpConstants.AllToolNames);
+        Assert.Contains("project_memory_search", ProjectContextMcpConstants.AllToolNames);
+        Assert.Contains("project_memory_forget", ProjectContextMcpConstants.AllToolNames);
 
         Assert.DoesNotContain("describe_image", ProjectContextMcpConstants.AllToolNames);
         Assert.DoesNotContain("web_search", ProjectContextMcpConstants.AllToolNames);
         Assert.DoesNotContain("create_inspiration", ProjectContextMcpConstants.AllToolNames);
+    }
+
+    [Fact]
+    public void Memory_mcp_tools_accept_text_instead_of_client_generated_vectors()
+    {
+        var storeParameters = typeof(ProjectContextTools).GetMethod(nameof(ProjectContextTools.StoreMemoryAsync))!
+            .GetParameters().Select(parameter => parameter.Name).ToArray();
+        var searchParameters = typeof(ProjectContextTools).GetMethod(nameof(ProjectContextTools.SearchMemoriesAsync))!
+            .GetParameters().Select(parameter => parameter.Name).ToArray();
+
+        Assert.Contains("content", storeParameters);
+        Assert.DoesNotContain("embedding", storeParameters);
+        Assert.Contains("query", searchParameters);
+        Assert.DoesNotContain("queryEmbedding", searchParameters);
     }
     public void Dispose()
     {
