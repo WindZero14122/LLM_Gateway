@@ -14,11 +14,18 @@ public sealed class WebDavSyncTransport : IDisposable
 {
     private readonly HttpClient _httpClient;
     private readonly string _baseUrl;
+    public string ServerIdentity { get; }
 
     public WebDavSyncTransport(string baseUrl, string username, string password)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
-        _baseUrl = baseUrl.TrimEnd('/');
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ||
+            !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+        {
+            throw new ArgumentException("WebDAV URL must be absolute and must not embed credentials, a query, or a fragment.", nameof(baseUrl));
+        }
+        _baseUrl = uri.AbsoluteUri.TrimEnd('/');
+        ServerIdentity = _baseUrl + "\n" + username.Trim();
 
         var handler = new HttpClientHandler
         {
@@ -74,7 +81,7 @@ public sealed class WebDavSyncTransport : IDisposable
             }
 
             var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-            var etag = response.Headers.ETag?.Tag;
+            var etag = response.Headers.ETag?.ToString();
             return new WebDavFileResponse(true, response.StatusCode, bytes, etag, null);
         }
         catch (Exception ex)
@@ -90,6 +97,13 @@ public sealed class WebDavSyncTransport : IDisposable
         bool ifNoneMatch = false,
         CancellationToken cancellationToken = default)
     {
+        var hasIfMatch = !string.IsNullOrWhiteSpace(ifMatchETag);
+        if (ifNoneMatch == hasIfMatch || (hasIfMatch && ifMatchETag!.StartsWith("W/", StringComparison.OrdinalIgnoreCase)))
+        {
+            return new WebDavFileResponse(false, HttpStatusCode.PreconditionFailed, null, null,
+                "A conditional PUT with If-None-Match: * or a strong If-Match ETag is required.");
+        }
+
         var url = $"{_baseUrl}/{relativePath.TrimStart('/')}";
         try
         {
@@ -106,7 +120,7 @@ public sealed class WebDavSyncTransport : IDisposable
             }
 
             using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            var etag = response.Headers.ETag?.Tag;
+            var etag = response.Headers.ETag?.ToString();
 
             return new WebDavFileResponse(response.IsSuccessStatusCode, response.StatusCode, null, etag, response.ReasonPhrase);
         }

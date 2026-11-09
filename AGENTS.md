@@ -5,6 +5,20 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.69.2 WebDAV 同步合并、密钥隔离与冲突处理完善（2026-11-09）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.69.2-x64.exe`：66,913,749 字节；ARM64 `artifacts/LLMGateway-Setup-0.69.2-arm64.exe`：62,092,090 字节。两份 FileVersion 均为 0.69.2.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行；本地清单位于 `artifacts/LLMGateway-Setup-0.69.2-SHA256SUMS.txt`。
+- 完善 WebDAV 多设备同步与数据保护：
+  - 使用 SQLite 触发器跟踪普通写入、批量更新和删除墓碑；基于设备、账号和空间上次成功提交的快照执行三方合并；
+  - 同步灵感附件加密对象；校验内容哈希、图像签名和附件目标路径；远端同步项目不包含本地文件夹路径，并提供本地绑定入口；
+  - 为配置、偏好、项目、灵感和 API Key 冲突提供本地/云端选择，灵感卡片支持保留两份；决策与冲突版本指纹绑定，成功发布后才确认处理完成；
+  - 将优先级决策设置的设备 DPAPI 密钥从便携设置剥离；API Key 关闭同步时不发布也不覆盖本机密钥；云端入口必须带强 ETag 并使用条件写入，否则在导入前停止。
+- 自动化测试与质量门禁：
+  - WebDAV 定向测试 31/31、全量 LLMGateway.Tests 2392/2392 通过；
+  - 完整解决方案 Release 构建 0 错误；存在既有 WMC1506 与 NuGet 源不可达警告；`eng/Validate-Project.ps1` 校验通过 0.69.2 / 0.69.2.0。
+  - 已归档至 OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway`：x64 `LLMGateway-Setup-0.69.2-x64.exe`（66,913,749 字节）、ARM64 `LLMGateway-Setup-0.69.2-arm64.exe`（62,092,090 字节）；只上传安装器，未上传哈希清单或校验数据；远端文件名和大小已复核。
+  - 未连接真实 WebDAV 服务器，尚无双设备联机验收证据。
+
 ## 0.69.0 WebDAV 多设备数据安全加密同步（2026-11-08）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.69.0-x64.exe`：66,864,203 字节，SHA-256 `80B0CF9B7FEE9ACE8D41922CE6D07AD6C1930468BAD7DB8CFFFF8068A9FCC621`；ARM64 `artifacts/LLMGateway-Setup-0.69.0-arm64.exe`：62,049,363 字节，SHA-256 `E69B332872A2746CD066885071B6C3496B0BF37E50127B557FF98FAB18C3912B`。两份 FileVersion 均为 0.69.0.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.69.0-SHA256SUMS.txt`。

@@ -3,6 +3,8 @@ using LLMGateway.Core.Inspirations;
 using Microsoft.EntityFrameworkCore;
 
 using LLMGateway.Infrastructure.Persistence;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 namespace LLMGateway.Infrastructure.Sync;
 
 public sealed record LocalSyncSnapshot(
@@ -11,7 +13,13 @@ public sealed record LocalSyncSnapshot(
     IReadOnlyList<PortableProject> Projects,
     IReadOnlyList<PortableInspiration> Inspirations,
     IReadOnlyList<PortableSetting> Settings,
-    IReadOnlyList<PortableSecret> Secrets);
+    IReadOnlyList<PortableSecret> Secrets,
+    SyncScopeOptions? Scope = null)
+{
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, byte[]> AttachmentObjects { get; init; }
+        = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+}
 
 public static class SyncSnapshotReader
 {
@@ -19,7 +27,8 @@ public static class SyncSnapshotReader
         GatewayDbContext db,
         SyncScopeOptions scope,
         IReversibleSecretProtector secretProtector,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IDataDirectoryProvider? dataDirectories = null)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(scope);
@@ -69,6 +78,7 @@ public static class SyncSnapshotReader
         }
 
         var inspirations = new List<PortableInspiration>();
+        var attachmentObjects = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         if (scope.SyncInspirations)
         {
             var items = await db.InspirationItems.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -87,9 +97,40 @@ public static class SyncSnapshotReader
                         rRow.State, rRow.Text, rRow.SuggestedPriority, rRow.ModelId, rRow.ReviewedAtUtc, rRow.PriorityDecisionMetadataJson, null);
                 }
 
-                var pAtts = attachmentsByItem.TryGetValue(item.Id, out var attList)
-                    ? attList.Select(a => new PortableInspirationAttachment(a.Id, a.FileName, a.MediaType, a.Length, a.RelativePath, a.CreatedAtUtc)).ToArray()
-                    : Array.Empty<PortableInspirationAttachment>();
+                var pAtts = new List<PortableInspirationAttachment>();
+                if (attachmentsByItem.TryGetValue(item.Id, out var attList))
+                {
+                    foreach (var attachment in attList)
+                    {
+                        if (dataDirectories is null)
+                        {
+                            throw new InvalidOperationException("读取灵感附件同步数据需要数据目录服务。");
+                        }
+
+                        var filePath = SyncAttachmentPathPolicy.Resolve(dataDirectories, attachment.RelativePath);
+                        if (!File.Exists(filePath))
+                        {
+                            throw new FileNotFoundException("灵感附件文件不存在，已取消同步以避免丢失附件。", filePath);
+                        }
+                        if (attachment.Length is <= 0 or > SqliteInspirationRepository.MaximumAttachmentBytes)
+                        {
+                            throw new InvalidDataException("灵感附件长度超出允许范围，已取消同步。");
+                        }
+
+                        var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
+                        if (bytes.LongLength != attachment.Length)
+                        {
+                            throw new InvalidDataException("灵感附件文件长度与数据库记录不匹配，已取消同步。");
+                        }
+                        var portableAttachment = new PortableInspirationAttachment(attachment.Id, attachment.FileName, attachment.MediaType,
+                            attachment.Length, string.Empty, attachment.CreatedAtUtc);
+                        SyncDocumentValidator.ValidateAttachmentBytes(portableAttachment, bytes);
+                        var objectHash = SyncMergeEngine.ComputeSha256(bytes);
+                        attachmentObjects.TryAdd(objectHash, bytes);
+                        pAtts.Add(new PortableInspirationAttachment(
+                            attachment.Id, attachment.FileName, attachment.MediaType, attachment.Length, objectHash, attachment.CreatedAtUtc));
+                    }
+                }
 
                 inspirations.Add(new PortableInspiration(
                     item.Id, item.WorkspaceId, item.Title, item.Body, item.Priority, item.IsReviewing, item.Source, item.CreatedAtUtc, item.UpdatedAtUtc, item.ArchivedAtUtc, false, pRev, pAtts));
@@ -101,7 +142,7 @@ public static class SyncSnapshotReader
         {
             var allowed = SyncScopePolicy.AllowedSettingKeys;
             var appSettings = await db.AppSettings.AsNoTracking().Where(s => allowed.Contains(s.Key)).ToListAsync(cancellationToken).ConfigureAwait(false);
-            settings.AddRange(appSettings.Select(s => new PortableSetting(s.Key, s.Value)));
+            settings.AddRange(appSettings.Select(s => new PortableSetting(s.Key, SanitizeSettingValue(s.Key, s.Value))));
         }
 
         var secrets = new List<PortableSecret>();
@@ -110,18 +151,75 @@ public static class SyncSnapshotReader
             var providers = await db.Providers.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
             foreach (var p in providers)
             {
-                if (!string.IsNullOrWhiteSpace(p.ProtectedApiKey) && WindowsDpapiSecretProtector.IsProtectedEnvelope(p.ProtectedApiKey))
-                {
-                    try
-                    {
-                        var plain = secretProtector.Unprotect(p.ProtectedApiKey);
-                        secrets.Add(new PortableSecret($"secret/provider/{p.Id}/apiKey", SyncSecretDisposition.Set, plain));
-                    }
-                    catch { }
-                }
+                TryAddSecret(secrets, secretProtector, $"secret/provider/{p.Id}/apiKey", p.ProtectedApiKey);
+            }
+
+            var searchProviders = await db.SearchProviders.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var p in searchProviders)
+            {
+                TryAddSecret(secrets, secretProtector, $"secret/search-provider/{p.Id}/apiKey", p.ProtectedApiKey);
+            }
+
+            var priorityDecisionJson = await db.AppSettings.AsNoTracking()
+                .Where(setting => setting.Key == InspirationPriorityDecisionSettings.SettingKey)
+                .Select(setting => setting.Value)
+                .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(priorityDecisionJson))
+            {
+                var priorityDecision = JsonSerializer.Deserialize<InspirationPriorityDecisionSettings>(priorityDecisionJson)
+                    ?? throw new InvalidDataException("优先级决策配置无法读取，已取消同步以保护其 API Key。");
+                TryAddSecret(secrets, secretProtector, SyncScopePolicy.InspirationPriorityOpenAiSecretKey, priorityDecision.OpenAiApiKeyProtected);
+                TryAddSecret(secrets, secretProtector, SyncScopePolicy.InspirationPriorityTypeSafeSecretKey, priorityDecision.TypeSafeApiKeyProtected);
             }
         }
 
-        return new LocalSyncSnapshot(dataRevision, configGraph, projects, inspirations, settings, secrets);
+        return new LocalSyncSnapshot(dataRevision, configGraph, projects, inspirations, settings, secrets, scope)
+        {
+            AttachmentObjects = attachmentObjects
+        };
+    }
+
+    private static void TryAddSecret(
+        ICollection<PortableSecret> secrets,
+        IReversibleSecretProtector protector,
+        string key,
+        string? protectedValue)
+    {
+        if (string.IsNullOrWhiteSpace(protectedValue))
+        {
+            secrets.Add(new PortableSecret(key, SyncSecretDisposition.Clear, null));
+            return;
+        }
+        if (!WindowsDpapiSecretProtector.IsProtectedEnvelope(protectedValue)) return;
+        try
+        {
+            var plaintext = protector.Unprotect(protectedValue);
+            secrets.Add(string.Equals(plaintext, ProviderApiKeyConstants.UnconfiguredMarker, StringComparison.Ordinal)
+                ? new PortableSecret(key, SyncSecretDisposition.Clear, null)
+                : new PortableSecret(key, SyncSecretDisposition.Set, plaintext));
+        }
+        catch
+        {
+            // A credential that cannot be decrypted is omitted so sync never clears a valid destination key.
+        }
+    }
+
+    private static string SanitizeSettingValue(string key, string value)
+    {
+        if (!string.Equals(key, InspirationPriorityDecisionSettings.SettingKey, StringComparison.Ordinal) || string.IsNullOrWhiteSpace(value))
+        {
+            return value;
+        }
+
+        try
+        {
+            var settings = JsonSerializer.Deserialize<InspirationPriorityDecisionSettings>(value)
+                ?? throw new InvalidDataException("优先级决策配置为空，已取消同步。");
+            return JsonSerializer.Serialize(settings with { OpenAiApiKeyProtected = null, TypeSafeApiKeyProtected = null });
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("优先级决策配置格式无效，已取消同步以保护其 API Key。", exception);
+        }
     }
 }

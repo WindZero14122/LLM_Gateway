@@ -100,6 +100,7 @@ public sealed partial class WebDavSyncPanel : UserControl
             }
 
             UpdateTimerState();
+            await RefreshConflictListAsync();
         }
         finally
         {
@@ -226,6 +227,7 @@ public sealed partial class WebDavSyncPanel : UserControl
 
             using var transport = new WebDavSyncTransport(serverUrl, userName, password);
             var result = await _coordinator.ExecuteSyncAsync(transport, spaceId, passphrase, scope);
+            await RefreshConflictListAsync();
 
             if (result.Succeeded)
             {
@@ -256,6 +258,111 @@ public sealed partial class WebDavSyncPanel : UserControl
             SyncNowButton.IsEnabled = true;
         }
     }
+
+    private async Task RefreshConflictListAsync()
+    {
+        if (_coordinator is null) return;
+
+        var conflicts = await _coordinator.ListConflictsAsync();
+        ConflictItemsPanel.Children.Clear();
+        foreach (var conflict in conflicts.OrderByDescending(static item => item.CreatedAtUtc))
+        {
+            var card = new Border
+            {
+                Padding = new Thickness(10),
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1)
+            };
+            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var stroke) && stroke is Microsoft.UI.Xaml.Media.Brush strokeBrush)
+                card.BorderBrush = strokeBrush;
+            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorSecondaryBrush", out var background) && background is Microsoft.UI.Xaml.Media.Brush backgroundBrush)
+                card.Background = backgroundBrush;
+            var content = new StackPanel { Spacing = 6 };
+            content.Children.Add(new TextBlock
+            {
+                Text = conflict.UnitKey,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap
+            });
+            content.Children.Add(new TextBlock { Text = conflict.Reason, TextWrapping = TextWrapping.Wrap });
+            content.Children.Add(new TextBlock
+            {
+                Text = $"本地：{conflict.LocalSummary ?? "未设置"}；云端：{conflict.RemoteSummary ?? "未设置"}",
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.78
+            });
+
+            if (conflict.Resolution is { } selected)
+            {
+                content.Children.Add(new TextBlock
+                {
+                    Text = $"已选择：{GetResolutionLabel(selected)}；再次同步后应用。",
+                    TextWrapping = TextWrapping.Wrap,
+                    Opacity = 0.78
+                });
+            }
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            AddResolutionButton(actions, conflict, SyncConflictResolution.KeepLocal, "保留本地");
+            AddResolutionButton(actions, conflict, SyncConflictResolution.UseRemote, "采用云端");
+            if (CanKeepBoth(conflict))
+            {
+                AddResolutionButton(actions, conflict, SyncConflictResolution.KeepBoth, "两份都保留");
+            }
+            content.Children.Add(actions);
+            card.Child = content;
+            ConflictItemsPanel.Children.Add(card);
+        }
+
+        ConflictListPanel.Visibility = conflicts.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void AddResolutionButton(
+        StackPanel actions,
+        SyncConflictRecord conflict,
+        SyncConflictResolution resolution,
+        string label)
+    {
+        var isSelected = conflict.Resolution == resolution;
+        var button = new Button
+        {
+            Content = isSelected ? label + " ✓" : label,
+            IsEnabled = !isSelected,
+            MinWidth = 0,
+            Padding = new Thickness(10, 4, 10, 4)
+        };
+        button.Click += async (_, _) => await SetConflictResolutionAsync(conflict, resolution);
+        actions.Children.Add(button);
+    }
+
+    private async Task SetConflictResolutionAsync(SyncConflictRecord conflict, SyncConflictResolution resolution)
+    {
+        if (_coordinator is null) return;
+        try
+        {
+            await _coordinator.ResolveConflictAsync(conflict.ConflictId, resolution);
+            await RefreshConflictListAsync();
+            ShowInfoBar($"已记录冲突处理选择：{GetResolutionLabel(resolution)}。点击“立即同步”以应用。", InfoBarSeverity.Informational);
+        }
+        catch (Exception exception)
+        {
+            ShowInfoBar($"保存冲突处理选择失败：{exception.Message}", InfoBarSeverity.Error);
+        }
+    }
+
+    private static string GetResolutionLabel(SyncConflictResolution resolution)
+        => resolution switch
+        {
+            SyncConflictResolution.KeepLocal => "保留本地",
+            SyncConflictResolution.UseRemote => "采用云端",
+            SyncConflictResolution.KeepBoth => "两份都保留",
+            _ => "待处理"
+        };
+
+    private static bool CanKeepBoth(SyncConflictRecord conflict)
+        => conflict.UnitKind == SyncUnitKind.Inspiration &&
+           !string.Equals(conflict.LocalSummary, "(已删除)", StringComparison.Ordinal) &&
+           !string.Equals(conflict.RemoteSummary, "(已删除)", StringComparison.Ordinal);
 
     private void ShowInfoBar(string message, InfoBarSeverity severity)
     {

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LLMGateway.Core;
 using LLMGateway.Core.Inspirations;
 using LLMGateway.Core.Sync;
 using LLMGateway.Infrastructure;
@@ -23,6 +24,32 @@ public sealed class WebDavSyncTests
         return new DbContextOptionsBuilder<GatewayDbContext>()
             .UseSqlite(connection)
             .Options;
+    }
+
+    [Fact]
+    public void LocalSyncSpaceKey_PreservesAccountAndPathCase()
+    {
+        var accountA = SqliteSyncRepository.GetLocalSpaceKey("https://dav.example/Dav/\nAlice", "default");
+        var accountB = SqliteSyncRepository.GetLocalSpaceKey("https://dav.example/Dav/\nalice", "default");
+        var pathCase = SqliteSyncRepository.GetLocalSpaceKey("https://dav.example/dav/\nAlice", "default");
+
+        Assert.NotEqual(accountA, accountB);
+        Assert.NotEqual(accountA, pathCase);
+    }
+
+    [Theory]
+    [InlineData("https://search.example/api?x-api-key=embedded")]
+    [InlineData("https://search.example/api")]
+    public void SyncDocumentValidator_RejectsEmbeddedSearchProviderCredentials(string endpoint)
+    {
+        var customConfig = endpoint.Contains("?", StringComparison.Ordinal)
+            ? null
+            : "{\"method\":\"GET\",\"headers\":{\"X-Key\":\"embedded\"}}";
+        var provider = new PortableSearchProvider("search1", "Search", "CustomHttp", endpoint, 1, 1,
+            null, null, null, null, null, customConfig, true, 0);
+        var graph = new PortableConfigurationGraph([], [], [], [], [provider], null);
+
+        Assert.Throws<ArgumentException>(() => SyncDocumentValidator.ValidateConfiguration(graph));
     }
 
     [Fact]
@@ -89,6 +116,127 @@ public sealed class WebDavSyncTests
     }
 
     [Fact]
+    public async Task SyncSnapshotReader_RemovesDeviceProtectedPriorityDecisionKeysFromPortableSettings()
+    {
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = CreateInMemoryOptions(connection);
+        var prioritySettings = new InspirationPriorityDecisionSettings(
+            InspirationPriorityDecisionEngine.OpenAiDecisions, "ENC:device-a-key", "model-a", "ENC:device-a-other", "model-b", false, 0.9);
+        await using (var db = new GatewayDbContext(options))
+        {
+            await db.Database.EnsureCreatedAsync();
+            db.SyncDatabaseStates.Add(new SyncDatabaseStateRow { Id = 1, DataRevision = 3 });
+            db.AppSettings.Add(new AppSettingRow
+            {
+                Key = InspirationPriorityDecisionSettings.SettingKey,
+                Value = JsonSerializer.Serialize(prioritySettings),
+                UpdatedAtUtc = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = new GatewayDbContext(options))
+        {
+            var snapshot = await SyncSnapshotReader.ReadSnapshotAsync(db,
+                new SyncScopeOptions(false, true, false, false, false), new FakeSecretProtector());
+            var portable = Assert.Single(snapshot.Settings);
+            var serialized = JsonSerializer.Deserialize<InspirationPriorityDecisionSettings>(portable.Value)!;
+            Assert.Null(serialized.OpenAiApiKeyProtected);
+            Assert.Null(serialized.TypeSafeApiKeyProtected);
+            Assert.Empty(snapshot.Secrets);
+        }
+
+        var unsafeJson = JsonSerializer.Serialize(prioritySettings);
+        Assert.Throws<ArgumentException>(() => SyncDocumentValidator.ValidateSnapshot(
+            null, [], [], [new PortableSetting(InspirationPriorityDecisionSettings.SettingKey, unsafeJson)], []));
+    }
+
+    [Fact]
+    public async Task SyncImportWriter_PreservesLocalPriorityDecisionKeysUnlessOptedIn()
+    {
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = CreateInMemoryOptions(connection);
+        var local = new InspirationPriorityDecisionSettings(
+            InspirationPriorityDecisionEngine.OpenAiDecisions, "ENC:local-openai", "local-model", "ENC:local-typesafe", "local-other", false, 0.9);
+        var incoming = local with
+        {
+            OpenAiApiKeyProtected = null,
+            TypeSafeApiKeyProtected = null,
+            OpenAiModel = "remote-model"
+        };
+        var protector = new FakeSecretProtector();
+        await using var db = new GatewayDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        db.SyncDatabaseStates.Add(new SyncDatabaseStateRow { Id = 1, DataRevision = 1 });
+        db.AppSettings.Add(new AppSettingRow
+        {
+            Key = InspirationPriorityDecisionSettings.SettingKey,
+            Value = JsonSerializer.Serialize(local),
+            UpdatedAtUtc = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var settingsScope = new SyncScopeOptions(false, true, false, false, false);
+        var settingsOnlySnapshot = new LocalSyncSnapshot(1, null, [], [],
+            [new PortableSetting(InspirationPriorityDecisionSettings.SettingKey, JsonSerializer.Serialize(incoming))], [], settingsScope);
+        Assert.True(await SyncImportWriter.TryApplySnapshotAsync(db, settingsOnlySnapshot, protector, 1));
+        var settingsAfterImport = JsonSerializer.Deserialize<InspirationPriorityDecisionSettings>(
+            (await db.AppSettings.SingleAsync()).Value)!;
+        Assert.Equal("remote-model", settingsAfterImport.OpenAiModel);
+        Assert.Equal("ENC:local-openai", settingsAfterImport.OpenAiApiKeyProtected);
+        Assert.Equal("ENC:local-typesafe", settingsAfterImport.TypeSafeApiKeyProtected);
+
+        var keyScope = new SyncScopeOptions(false, true, false, false, true);
+        var secrets = new[]
+        {
+            new PortableSecret(SyncScopePolicy.InspirationPriorityOpenAiSecretKey, SyncSecretDisposition.Set, "remote-openai"),
+            new PortableSecret(SyncScopePolicy.InspirationPriorityTypeSafeSecretKey, SyncSecretDisposition.Clear, null)
+        };
+        var keySnapshot = settingsOnlySnapshot with { Scope = keyScope, Secrets = secrets };
+        Assert.True(await SyncImportWriter.TryApplySnapshotAsync(db, keySnapshot, protector, 1));
+        var settingsWithKeys = JsonSerializer.Deserialize<InspirationPriorityDecisionSettings>(
+            (await db.AppSettings.SingleAsync()).Value)!;
+        Assert.Equal("ENC:remote-openai", settingsWithKeys.OpenAiApiKeyProtected);
+        Assert.Null(settingsWithKeys.TypeSafeApiKeyProtected);
+    }
+
+    [Fact]
+    public async Task SyncImportWriter_PreservesProviderKeyWhenKeySyncIsDisabled()
+    {
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = CreateInMemoryOptions(connection);
+        const string localProtectedKey = "dpapi:v1:c29tZQ==";
+        await using var db = new GatewayDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        db.SyncDatabaseStates.Add(new SyncDatabaseStateRow { Id = 1, DataRevision = 1 });
+        db.Providers.Add(new ProviderRow
+        {
+            Id = "provider1",
+            Name = "Local provider",
+            BaseUrl = "https://provider.example/v1",
+            ProtectedApiKey = localProtectedKey,
+            Kind = ProviderKind.OpenAiCompatibleApiKey,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var portableProvider = new PortableProvider("provider1", "Cloud provider", "https://provider.example/v1",
+            ProviderKind.OpenAiCompatibleApiKey, true, 0, 4, null, null, null);
+        var graph = new PortableConfigurationGraph([portableProvider], [], [], [], [], null);
+        var secret = new PortableSecret("secret/provider/provider1/apiKey", SyncSecretDisposition.Set, "cloud-key");
+        var scope = new SyncScopeOptions(true, false, false, false, false);
+        var snapshot = new LocalSyncSnapshot(1, graph, [], [], [], [secret], scope);
+
+        Assert.True(await SyncImportWriter.TryApplySnapshotAsync(db, snapshot, new FakeSecretProtector(), 1));
+
+        Assert.Equal(localProtectedKey, (await db.Providers.SingleAsync()).ProtectedApiKey);
+    }
+
+    [Fact]
     public async Task SyncImportWriter_AppliesSnapshot_IncrementsRevision_And_HandlesUnboundProjects()
     {
         using var connection = new SqliteConnection("DataSource=:memory:");
@@ -99,6 +247,7 @@ public sealed class WebDavSyncTests
             await db.Database.EnsureCreatedAsync();
             db.SyncDatabaseStates.Add(new SyncDatabaseStateRow { Id = 1, DataRevision = 10 });
             await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlRawAsync(SyncChangeTrackingSql.BuildCreateTriggersSql());
         }
 
         var protector = new FakeSecretProtector();
@@ -109,7 +258,7 @@ public sealed class WebDavSyncTests
         };
         var remoteInspirations = new[]
         {
-            new PortableInspiration("insp_1", null, "Synced Card", "Card Body", InspirationPriority.P0, false, "web", DateTime.UtcNow, DateTime.UtcNow, null, false, null, Array.Empty<PortableInspirationAttachment>())
+            new PortableInspiration("insp_1", InspirationWorkspace.Local, "Synced Card", "Card Body", InspirationPriority.P0, false, "web", DateTime.UtcNow, DateTime.UtcNow, null, false, null, Array.Empty<PortableInspirationAttachment>())
         };
 
         var snapshot = new LocalSyncSnapshot(
@@ -126,7 +275,8 @@ public sealed class WebDavSyncTests
             Assert.True(applied);
 
             var state = await db.SyncDatabaseStates.SingleAsync();
-            Assert.Equal(11L, state.DataRevision);
+            await db.Entry(state).ReloadAsync();
+            Assert.True(state.DataRevision > 10);
 
             var projects = await db.InspirationProjects.OrderBy(p => p.SortOrder).ToListAsync();
             Assert.Equal(2, projects.Count);
@@ -171,6 +321,268 @@ public sealed class WebDavSyncTests
 
             var state = await db.SyncDatabaseStates.SingleAsync();
             Assert.Equal(15L, state.DataRevision);
+        }
+    }
+
+    [Fact]
+    public async Task SyncTriggers_TrackOrdinaryLocalWritesAndDeletes()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-sync-triggers-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
+            var initializer = new SqliteGatewayConfigurationRepository(directories);
+            await initializer.InitializeAsync();
+            var syncRepository = new SqliteSyncRepository(directories);
+            var before = await syncRepository.GetDataRevisionAsync();
+            var options = new DbContextOptionsBuilder<GatewayDbContext>()
+                .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}")
+                .Options;
+
+            await using (var db = new GatewayDbContext(options))
+            {
+                db.AppSettings.Add(new AppSettingRow { Key = "Search.Strategy", Value = "Fast", UpdatedAtUtc = DateTime.UtcNow });
+                await db.SaveChangesAsync();
+            }
+            var afterInsert = await syncRepository.GetDataRevisionAsync();
+
+            await using (var db = new GatewayDbContext(options))
+            {
+                var row = await db.AppSettings.SingleAsync(s => s.Key == "Search.Strategy");
+                row.Value = "Balanced";
+                await db.SaveChangesAsync();
+            }
+            var afterUpdate = await syncRepository.GetDataRevisionAsync();
+
+            await using (var db = new GatewayDbContext(options))
+            {
+                var row = await db.AppSettings.SingleAsync(s => s.Key == "Search.Strategy");
+                db.AppSettings.Remove(row);
+                await db.SaveChangesAsync();
+                var tombstone = await db.SyncUnits.SingleAsync(s => s.UnitKey == "setting/Search.Strategy");
+                Assert.True(tombstone.IsDeleted);
+                Assert.Equal(3, await db.SyncChanges.CountAsync(c => c.UnitKey == "setting/Search.Strategy"));
+            }
+            var afterDelete = await syncRepository.GetDataRevisionAsync();
+
+            Assert.True(afterInsert > before);
+            Assert.True(afterUpdate > afterInsert);
+            Assert.True(afterDelete > afterUpdate);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SyncSnapshotMerger_UsesThreeWayBaselineAndPreservesDeletions()
+    {
+        var baseSnapshot = new LocalSyncSnapshot(1, null, [], [], [new PortableSetting("Search.Strategy", "Old")], []);
+        var local = new LocalSyncSnapshot(2, null, [], [], [], []);
+        var remote = new LocalSyncSnapshot(3, null, [], [], [new PortableSetting("Search.Strategy", "Old")], []);
+        var conflicts = new List<SyncConflictRecord>();
+
+        var merged = SyncSnapshotMerger.Merge(baseSnapshot, local, remote, new SyncScopeOptions(SyncConfiguration: false, SyncSettings: true), conflicts.Add);
+
+        Assert.Empty(conflicts);
+        var tombstone = Assert.Single(merged.Settings);
+        Assert.Equal("Search.Strategy", tombstone.Key);
+        Assert.True(tombstone.IsDeleted);
+    }
+
+    [Fact]
+    public void SyncSnapshotMerger_FirstDeviceAdoptsRemoteValuesWithoutConflict()
+    {
+        var local = new LocalSyncSnapshot(1, null, [], [], [], []);
+        var remote = new LocalSyncSnapshot(4, null, [], [], [new PortableSetting("Search.Strategy", "Cloud")], []);
+        var conflicts = new List<SyncConflictRecord>();
+
+        var merged = SyncSnapshotMerger.Merge(null, local, remote, new SyncScopeOptions(SyncConfiguration: false, SyncSettings: true), conflicts.Add);
+
+        Assert.Empty(conflicts);
+        Assert.Equal("Cloud", Assert.Single(merged.Settings).Value);
+    }
+
+    [Fact]
+    public void SyncSnapshotMerger_DoesNotRepublishRemoteSecretsWhenKeySyncIsDisabled()
+    {
+        var secret = new PortableSecret("secret/provider/provider1/apiKey", SyncSecretDisposition.Set, "cloud-key");
+        var local = new LocalSyncSnapshot(1, null, [], [], [], []);
+        var remote = new LocalSyncSnapshot(2, null, [], [], [], [secret]);
+
+        var merged = SyncSnapshotMerger.Merge(null, local, remote, new SyncScopeOptions(SyncApiKeys: false));
+
+        Assert.Empty(merged.Secrets);
+    }
+
+    [Fact]
+    public void SyncSnapshotMerger_KeepBothCopiesConflictingInspiration()
+    {
+        var now = DateTime.UtcNow;
+        var baseItem = new PortableInspiration("inspiration_1", InspirationWorkspace.Local, "Base", "Body", null, false, "user", now, now, null, false, null, []);
+        var localItem = baseItem with { Title = "Local" };
+        var remoteItem = baseItem with { Title = "Remote" };
+        var conflict = SyncMergeEngine.MergeInspiration(baseItem, localItem, remoteItem).Conflict!;
+        var decision = conflict with { ConflictId = "keep-both", Resolution = SyncConflictResolution.KeepBoth };
+        var baseSnapshot = new LocalSyncSnapshot(1, null, [], [baseItem], [], []);
+        var localSnapshot = new LocalSyncSnapshot(2, null, [], [localItem], [], []);
+        var remoteSnapshot = new LocalSyncSnapshot(3, null, [], [remoteItem], [], []);
+        var applied = new HashSet<string>(StringComparer.Ordinal);
+
+        var merged = SyncSnapshotMerger.Merge(baseSnapshot, localSnapshot, remoteSnapshot,
+            new SyncScopeOptions(false, false, false, true, false), pendingDecisions: [decision], appliedDecisionIds: applied);
+
+        Assert.Equal(2, merged.Inspirations.Count);
+        Assert.Contains(merged.Inspirations, item => item.Id == localItem.Id && item.Title == "Local");
+        var copy = Assert.Single(merged.Inspirations, item => item.Id != localItem.Id);
+        Assert.Equal("Remote", copy.Title);
+        Assert.StartsWith("sync_copy_", copy.Id, StringComparison.Ordinal);
+        Assert.Contains("keep-both", applied);
+
+        var retried = SyncSnapshotMerger.Merge(baseSnapshot, localSnapshot, remoteSnapshot,
+            new SyncScopeOptions(false, false, false, true, false), pendingDecisions: [decision]);
+        Assert.Equal(copy.Id, Assert.Single(retried.Inspirations, item => item.Id != localItem.Id).Id);
+    }
+
+    [Fact]
+    public async Task SyncConflictRepository_PersistsDecisionAndAvoidsDuplicateRows()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-sync-conflicts-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
+            await new SqliteGatewayConfigurationRepository(directories).InitializeAsync();
+            var repository = new SqliteSyncRepository(directories);
+            var conflict = new SyncConflictRecord("conflict-1", SyncUnitKind.Setting, "setting/Search.Strategy", "conflict",
+                "local", "remote", "base-hash", "local-hash", "remote-hash", DateTime.UtcNow);
+
+            await repository.AddConflictAsync(conflict);
+            await repository.AddConflictAsync(conflict with { ConflictId = "conflict-duplicate" });
+            Assert.Single(await repository.ListConflictsAsync());
+
+            await repository.ResolveConflictAsync(conflict.ConflictId, SyncConflictResolution.UseRemote);
+            var pending = Assert.Single(await repository.ListPendingConflictDecisionsAsync());
+            Assert.Equal(SyncConflictResolution.UseRemote, pending.Resolution);
+
+            await repository.MarkScopedConflictsHandledAsync(new SyncScopeOptions(false, true, false, false, false));
+            Assert.Empty(await repository.ListConflictsAsync());
+            Assert.Empty(await repository.ListPendingConflictDecisionsAsync());
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("W/\"weak\"", false)]
+    [InlineData("\"strong\"", true)]
+    public async Task WebDavTransport_RejectsUnconditionalOrWeakConditionalPut(string? etag, bool ifNoneMatch)
+    {
+        using var transport = new WebDavSyncTransport("https://example.invalid/dav/", "user", "password");
+
+        var result = await transport.PutFileAsync("LLMGateway/test/head.bin", [1, 2, 3], ifMatchETag: etag, ifNoneMatch: ifNoneMatch);
+
+        Assert.False(result.Success);
+        Assert.Equal(System.Net.HttpStatusCode.PreconditionFailed, result.StatusCode);
+        Assert.Contains("conditional PUT", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SyncImportWriter_MaterializesEncryptedAttachmentObjectAndReaderHashesIt()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-sync-attachments-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
+            var options = new DbContextOptionsBuilder<GatewayDbContext>()
+                .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}")
+                .Options;
+            var content = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4 };
+            var hash = SyncMergeEngine.ComputeSha256(content);
+            var attachment = new PortableInspirationAttachment("att_sync_1", "synced.png", "image/png", content.Length, hash, DateTime.UtcNow);
+            var item = new PortableInspiration("item_sync_1", InspirationWorkspace.Local, "Attached", "Body", InspirationPriority.P1, false,
+                "user", DateTime.UtcNow, DateTime.UtcNow, null, false, null, [attachment]);
+
+            await using (var db = new GatewayDbContext(options))
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.SyncDatabaseStates.Add(new SyncDatabaseStateRow { Id = 1, DataRevision = 1 });
+                await db.SaveChangesAsync();
+                var snapshot = new LocalSyncSnapshot(1, null, [], [item], [], [], new SyncScopeOptions(false, false, false, true, false))
+                {
+                    AttachmentObjects = new Dictionary<string, byte[]> { [hash] = content }
+                };
+                var applied = await SyncImportWriter.TryApplySnapshotAsync(db, snapshot, new FakeSecretProtector(), 1,
+                    dataDirectories: directories);
+                Assert.True(applied);
+            }
+
+            await using (var db = new GatewayDbContext(options))
+            {
+                var stored = await db.InspirationAttachments.SingleAsync();
+                var filePath = directories.GetFilePath(stored.RelativePath);
+                Assert.Equal(content, await File.ReadAllBytesAsync(filePath));
+                var snapshot = await SyncSnapshotReader.ReadSnapshotAsync(db,
+                    new SyncScopeOptions(false, false, false, true, false), new FakeSecretProtector(), dataDirectories: directories);
+                Assert.Equal(hash, Assert.Single(Assert.Single(snapshot.Inspirations).Attachments).ObjectRefSha256);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ImportedProject_BindsToLocalFolderWithoutPuttingPathInPortableProject()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-sync-projects-" + Guid.NewGuid().ToString("N"));
+        var localFolder = Path.Combine(root, "local-project");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(localFolder);
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
+            await new SqliteGatewayConfigurationRepository(directories).InitializeAsync();
+            await using (var db = new GatewayDbContext(new DbContextOptionsBuilder<GatewayDbContext>()
+                .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}").Options))
+            {
+                db.InspirationProjects.Add(new InspirationProjectRow
+                {
+                    Id = "project_sync_1",
+                    Name = "Synced project",
+                    FolderPath = "",
+                    NormalizedFolderPath = "unbound://project_sync_1",
+                    CreatedAtUtc = DateTime.UtcNow,
+                    SortOrder = 0
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var projectRepository = new SqliteInspirationProjectRepository(directories);
+            var beforeBind = Assert.Single(await projectRepository.ListAsync());
+            Assert.True(string.IsNullOrWhiteSpace(beforeBind.FolderPath) || beforeBind.FolderPath.StartsWith("unbound://", StringComparison.OrdinalIgnoreCase));
+            var bound = await projectRepository.BindFolderAsync(beforeBind.Id, localFolder);
+            Assert.Equal(Path.GetFullPath(localFolder), bound.FolderPath);
+
+            var scope = new SyncScopeOptions(false, false, true, false, false);
+            await using (var db = new GatewayDbContext(new DbContextOptionsBuilder<GatewayDbContext>()
+                .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}").Options))
+            {
+                var snapshot = await SyncSnapshotReader.ReadSnapshotAsync(db, scope, new FakeSecretProtector(), dataDirectories: directories);
+                Assert.Equal("Synced project", Assert.Single(snapshot.Projects).Name);
+                Assert.False(JsonSerializer.Serialize(snapshot.Projects).Contains(localFolder, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
 }

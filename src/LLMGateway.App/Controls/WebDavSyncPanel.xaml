@@ -51,6 +51,11 @@
             </StackPanel>
 
             <InfoBar x:Name="SyncInfoBar" IsOpen="False" IsClosable="True" />
+            <StackPanel x:Name="ConflictListPanel" Spacing="8" Visibility="Collapsed">
+                <TextBlock Text="检测到需要处理的数据冲突。选择一侧作为结果，或对灵感卡片保留两份；选择后再次点击“立即同步”以应用。"
+                           TextWrapping="Wrap" Opacity="0.82" />
+                <StackPanel x:Name="ConflictItemsPanel" Spacing="8" />
+            </StackPanel>
             <TextBlock x:Name="SyncStatusText" TextWrapping="Wrap" Opacity="0.8" Text="未同步" />
         </StackPanel>
     </Border>

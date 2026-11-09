@@ -111,6 +111,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.UnitKind).HasMaxLength(64).IsRequired();
             entity.Property(row => row.UnitKey).HasMaxLength(256).IsRequired();
             entity.Property(row => row.Reason).HasMaxLength(1024).IsRequired();
+            entity.Property(row => row.ResolutionApplied).HasDefaultValue(false);
         });
 
         modelBuilder.Entity<SyncPendingPublicationRow>(entity =>
@@ -700,6 +701,7 @@ public sealed class SyncConflictRow
     public string? RemoteRevision { get; set; }
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public string? Resolution { get; set; }
+    public bool ResolutionApplied { get; set; }
 }
 
 public sealed class SyncPendingPublicationRow

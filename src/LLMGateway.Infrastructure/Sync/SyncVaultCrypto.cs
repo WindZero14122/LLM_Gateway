@@ -18,6 +18,8 @@ public sealed class SyncVaultCrypto
     private const int TagSize = 16; // 128 bits
     private const int SaltSize = 32;
     private const int Iterations = 600_000;
+    private const int MinimumKdfIterations = 100_000;
+    private const int MaximumKdfIterations = 2_000_000;
 
     public static VaultHeader CreateVault(string spaceId, string passphrase)
     {
@@ -47,8 +49,13 @@ public sealed class SyncVaultCrypto
     {
         ArgumentNullException.ThrowIfNull(header);
         ArgumentException.ThrowIfNullOrWhiteSpace(passphrase);
+        if (header.Version != 1 || header.KdfIterations is < MinimumKdfIterations or > MaximumKdfIterations)
+        {
+            throw new CryptographicException("Unsupported or invalid sync vault parameters.");
+        }
 
         var salt = Convert.FromBase64String(header.KdfSaltBase64);
+        if (salt.Length != SaltSize) throw new CryptographicException("Invalid sync vault KDF salt length.");
         var derivedKey = Rfc2898DeriveBytes.Pbkdf2(
             Encoding.UTF8.GetBytes(passphrase),
             salt,
@@ -57,7 +64,10 @@ public sealed class SyncVaultCrypto
             KeySize);
 
         var wrappedBytes = Convert.FromBase64String(header.WrappedDataKeyBase64);
-        return DecryptBytes(wrappedBytes, derivedKey, Encoding.UTF8.GetBytes(header.SpaceId));
+        if (wrappedBytes.Length != NonceSize + TagSize + KeySize) throw new CryptographicException("Invalid wrapped data key length.");
+        var dataKey = DecryptBytes(wrappedBytes, derivedKey, Encoding.UTF8.GetBytes(header.SpaceId));
+        if (dataKey.Length != KeySize) throw new CryptographicException("Invalid data key length.");
+        return dataKey;
     }
 
     public static byte[] EncryptBytes(byte[] plaintext, byte[] key, byte[]? associatedData = null)

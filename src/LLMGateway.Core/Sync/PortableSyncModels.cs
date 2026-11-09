@@ -85,7 +85,8 @@ public sealed record PortableConfigurationGraph(
 
 public sealed record PortableSetting(
     string Key,
-    string Value);
+    string Value,
+    bool IsDeleted = false);
 
 public sealed record PortableProject(
     string Id,

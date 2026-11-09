@@ -457,6 +457,30 @@ public sealed partial class InspirationWindow : Window
         }
     }
 
+    private async void BindProjectFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not InspirationProject project || _projectRepository is null) return;
+        try
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder is null) return;
+
+            var bound = await _projectRepository.BindFolderAsync(project.Id, folder.Path);
+            await RefreshProjectCardsAsync();
+            if (string.Equals(_projectScopePage.CurrentProjectScopeId, InspirationWorkspace.ForProject(project.Id), StringComparison.Ordinal))
+            {
+                await TrySelectProjectAsync(bound, persistSelection: false);
+            }
+        }
+        catch (Exception exception)
+        {
+            await ShowProjectErrorAsync("绑定项目文件夹失败", exception.Message);
+        }
+    }
+
     private async void SelectProjectButton_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.Tag is not InspirationProject project) return;
@@ -660,9 +684,16 @@ public sealed class ProjectPickerCard
 {
     public InspirationProject Project { get; set; } = null!;
     public string Name => Project.Name;
-    public string PathSummary => Directory.Exists(Project.FolderPath)
-        ? Project.FolderPath
-        : "目录不可用 · " + Project.FolderPath;
+    public string FolderActionLabel => IsUnbound ? "绑定" : "更换";
+    public string FolderActionAccessibleName => IsUnbound
+        ? $"为项目 {Project.Name} 绑定本地文件夹"
+        : $"为项目 {Project.Name} 更换本地文件夹";
+    public string PathSummary => IsUnbound
+        ? "未绑定本地文件夹 · 灵感数据已同步"
+        : Directory.Exists(Project.FolderPath) ? Project.FolderPath : "目录不可用 · " + Project.FolderPath;
+
+    private bool IsUnbound => string.IsNullOrWhiteSpace(Project.FolderPath) ||
+        Project.FolderPath.StartsWith("unbound://", StringComparison.OrdinalIgnoreCase);
 
     public ProjectPickerCard() { }
 
