@@ -6532,7 +6532,22 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             // OAuth 自有执行器不使用该设置；旧版融合模态 API 也仅实现 Chat 风格接口。
             protocolCombo.Visibility = Visibility.Collapsed;
         }
+        var modelTypeEditor = BuildModelTypeEditor(model);
         var capabilityEditor = BuildCapabilityEditor(model);
+        var capabilitySection = new StackPanel { Spacing = 4 };
+        capabilitySection.Children.Add(new TextBlock { Text = "文本生成配置", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
+        capabilitySection.Children.Add(capabilityEditor.Root);
+        void UpdateCapabilitySectionVisibility()
+        {
+            capabilitySection.Visibility = modelTypeEditor.TypeSwitches[ModelType.TextGeneration].IsOn
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+        foreach (var typeSwitch in modelTypeEditor.TypeSwitches.Values)
+        {
+            typeSwitch.Toggled += (_, _) => UpdateCapabilitySectionVisibility();
+        }
+        UpdateCapabilitySectionVisibility();
         var pricingPanel = BuildPricingEditor(model);
         var reasoningPolicyCombo = new ComboBox { Header = "Reasoning 参数处理", HorizontalAlignment = HorizontalAlignment.Stretch };
         reasoningPolicyCombo.Items.Add("透传（客户端发什么就发什么）");
@@ -6556,8 +6571,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     Children =
                     {
                         displayNameBox, protocolCombo,
-                        new TextBlock { Text = "模型能力", Opacity = 0.78, TextWrapping = TextWrapping.Wrap },
-                        capabilityEditor.Root,
+                        modelTypeEditor.Root,
+                        capabilitySection,
                         new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                         pricingPanel,
                         reasoningPolicyCombo,
@@ -6581,6 +6596,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         try
         {
+            var modelTypes = ReadModelTypes(modelTypeEditor);
+            var preferredPrimary = modelTypeEditor.PrimaryTypeCombo.SelectedItem is ComboBoxItem { Tag: ModelType selectedPrimary }
+                ? selectedPrimary
+                : (ModelType?)null;
+            var primaryModelType = ModelTypeEditorPolicy.ResolvePrimary(preferredPrimary, modelTypes);
             var efforts = ReadReasoningEfforts(capabilityEditor);
             var policy = reasoningPolicyCombo.SelectedIndex switch
             {
@@ -6597,8 +6617,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
                 ContextWindowTokens = ReadContextWindow(capabilityEditor),
-                ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson)),
-                PrimaryModelType = model.PrimaryModelType,
+                ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(modelTypes),
+                PrimaryModelType = primaryModelType,
                 Protocol = provider?.Kind switch
                 {
                     ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
@@ -9237,6 +9257,96 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     // ---------- 能力与价格编辑器 ----------
+
+    private sealed record ModelTypeEditor(
+        StackPanel Root,
+        IReadOnlyDictionary<ModelType, ToggleSwitch> TypeSwitches,
+        ComboBox PrimaryTypeCombo);
+
+    private static ModelTypeEditor BuildModelTypeEditor(StoredProviderModel model)
+    {
+        var selectedTypes = GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson).ToHashSet();
+        var typeSwitches = new Dictionary<ModelType, ToggleSwitch>();
+        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 2 };
+        for (var column = 0; column < 2; column++)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        }
+
+        for (var index = 0; index < ModelTypeEditorPolicy.Labels.Count; index++)
+        {
+            var (type, label) = ModelTypeEditorPolicy.Labels[index];
+            var toggle = new ToggleSwitch
+            {
+                Header = label,
+                IsOn = selectedTypes.Contains(type),
+                Tag = type,
+                OnContent = string.Empty,
+                OffContent = string.Empty,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                MinWidth = 0
+            };
+            typeSwitches[type] = toggle;
+            var row = index / 2;
+            if (grid.RowDefinitions.Count <= row)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            }
+
+            Grid.SetRow(toggle, row);
+            Grid.SetColumn(toggle, index % 2);
+            grid.Children.Add(toggle);
+        }
+
+        var primaryCombo = new ComboBox
+        {
+            Header = "主展示类型",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var panel = new StackPanel { Spacing = 4 };
+        panel.Children.Add(new TextBlock { Text = "模型类型", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(grid);
+        panel.Children.Add(primaryCombo);
+
+        void RefreshPrimaryTypeOptions()
+        {
+            var selectedPrimary = primaryCombo.SelectedItem is ComboBoxItem { Tag: ModelType current } ? current : model.PrimaryModelType;
+            var selected = ModelTypeEditorPolicy.Labels
+                .Where(item => typeSwitches[item.Type].IsOn)
+                .Select(item => item.Type)
+                .ToArray();
+            primaryCombo.Items.Clear();
+            foreach (var type in selected)
+            {
+                var label = ModelTypeEditorPolicy.LabelFor(type);
+                var comboItem = new ComboBoxItem { Content = label, Tag = type };
+                primaryCombo.Items.Add(comboItem);
+                if (type == selectedPrimary)
+                {
+                    primaryCombo.SelectedItem = comboItem;
+                }
+            }
+
+            if (primaryCombo.SelectedItem is null && primaryCombo.Items.Count > 0)
+            {
+                primaryCombo.SelectedIndex = 0;
+            }
+        }
+
+        foreach (var toggle in typeSwitches.Values)
+        {
+            toggle.Toggled += (_, _) => RefreshPrimaryTypeOptions();
+        }
+        RefreshPrimaryTypeOptions();
+
+        return new ModelTypeEditor(panel, typeSwitches, primaryCombo);
+    }
+
+    private static IReadOnlyList<ModelType> ReadModelTypes(ModelTypeEditor editor)
+        => ModelTypeEditorPolicy.Labels
+            .Where(item => editor.TypeSwitches[item.Type].IsOn)
+            .Select(static item => item.Type)
+            .ToArray();
 
     private sealed record ModelCapabilityEditor(
         StackPanel Root,

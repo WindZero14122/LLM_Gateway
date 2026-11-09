@@ -56,6 +56,13 @@
   - 新增 ModelTypeNormalizationTests 与 ProjectContextVectorMemoryTests 定向测试；
   - 全量 LLMGateway.Tests 2409/2409 测试全部通过；完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；ng/Validate-Project.ps1 校验通过 0.69.0 / 0.69.0.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
 
+## 0.69.1 模型类型可视化编辑（2026-11-09）
+
+- 模型编辑弹窗新增八类 ModelType 多选开关及“主展示类型”下拉菜单；主类型选项只包含当前已选类型，至少选择一种类型后才能保存。
+- 未标注类型的历史模型继续以 TextGeneration 默认值显示；关闭 TextGeneration 时收起文本生成配置区，保留已有 Capability、思考强度和上下文配置。
+- `ModelTypeEditorPolicy` 集中规整选中类型、处理主类型回退并提供本地化标签；新增测试覆盖主类型选择回退、类型去重和非法枚举过滤。
+- 全量 LLMGateway.Tests 通过 2411/2411；WinUI x64 Release 编译通过（仅既有 WMC1506）。
+
 ## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.31-x64.exe`：66,717,016 字节，SHA-256 `90C004786A2DFE36DFB20F2939D8D98D617B624AC20BC023361B16CAC689F90D`；ARM64 `artifacts/LLMGateway-Setup-0.67.31-arm64.exe`：61,928,829 字节，SHA-256 `A83A601E02191F5CCB52A83CFF6D32DEC85B0D0FB0453EDF0C09C4D83BAC509D`。两份 FileVersion 均为 0.67.31.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.31-SHA256SUMS.txt`。

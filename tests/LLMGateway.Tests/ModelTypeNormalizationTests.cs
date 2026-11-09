@@ -55,4 +55,24 @@ public sealed class ModelTypeNormalizationTests
         Assert.Equal(new[] { ModelType.TextGeneration }, GatewayConfigurationJson.DeserializeModelTypes("[]"));
         Assert.Equal(new[] { ModelType.TextGeneration }, GatewayConfigurationJson.DeserializeModelTypes("[\"InvalidType\"]"));
     }
+
+    [Fact]
+    public void Model_type_editor_primary_follows_selection_and_requires_a_selected_type()
+    {
+        var selected = new[] { ModelType.Embedding, ModelType.Rerank };
+
+        Assert.Equal(ModelType.Rerank, ModelTypeEditorPolicy.ResolvePrimary(ModelType.Rerank, selected));
+        Assert.Equal(ModelType.Embedding, ModelTypeEditorPolicy.ResolvePrimary(ModelType.TextGeneration, selected));
+        Assert.Equal(ModelType.TextGeneration, ModelTypeEditorPolicy.ResolvePrimary(ModelType.Decision, Array.Empty<ModelType>()));
+    }
+
+    [Fact]
+    public void Model_type_editor_selection_removes_duplicates_and_invalid_values()
+    {
+        var selected = ModelTypeEditorPolicy.NormalizeSelection(
+            new[] { ModelType.Decision, ModelType.Embedding, ModelType.Decision, (ModelType)999 });
+
+        Assert.Equal(new[] { ModelType.Decision, ModelType.Embedding }, selected);
+        Assert.Equal("向量嵌入", ModelTypeEditorPolicy.LabelFor(ModelType.Embedding));
+    }
 }

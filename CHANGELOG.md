@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.69.1（模型类型可视化编辑）
+
+- 模型编辑弹窗新增“模型类型”区块：八类模型类型可多选，并提供主展示类型下拉菜单；主类型仅列出当前勾选的类型。
+- 关闭“文本生成”后自动收起文本生成配置区，重新勾选即可恢复原配置；未指定类型的历史模型仍以“文本生成”显示和保存。
+- 保存时规整重复或无效类型，并保证主展示类型属于已选类型。
+
 ## 0.69.0（上游模型类型规范化与跨会话向量记忆底座）
 
 - 上游模型类型规范化：正式确立八大一级任务模型分类（TextGeneration 文本生成、ImageGeneration 生图、VideoGeneration 视频生成、SpeechSynthesis TTS、SpeechRecognition ASR、Embedding 向量、Rerank 重排序、Decision Jev与优先级裁决），与文本模型输入能力（Vision、Video 等 Capability）彻底解耦并支持多类型与主要展示类型。
