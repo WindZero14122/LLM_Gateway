@@ -10,7 +10,7 @@
   - 强制 `head.bin` 发布使用强 ETag 与 `If-Match` / `If-None-Match` 条件请求；缺少强 ETag 或云端入口损坏时，在导入前停止同步。
 - 自动化测试与质量门禁：
   - 新增同步墓碑、决策匹配、冲突持久化、两份灵感保留、DPAPI 密钥隔离、凭据脱敏及条件 PUT 覆盖；定向 WebDAV 测试 31/31 通过；
-  - 全量 LLMGateway.Tests 2392/2392 通过；完整解决方案 Release 构建 0 错误（仅既有 WMC1506）；`eng/Validate-Project.ps1` 校验通过 0.69.2 / 0.69.2.0。
+  - 全量 LLMGateway.Tests 2392/2392 通过；完整解决方案 Release 构建 0 警告、0 错误；`eng/Validate-Project.ps1` 校验通过 0.69.2 / 0.69.2.0。
 
 ## 0.69.0（WebDAV 多设备数据安全加密同步）
 

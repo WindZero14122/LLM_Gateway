@@ -15,7 +15,7 @@
   - 将优先级决策设置的设备 DPAPI 密钥从便携设置剥离；API Key 关闭同步时不发布也不覆盖本机密钥；云端入口必须带强 ETag 并使用条件写入，否则在导入前停止。
 - 自动化测试与质量门禁：
   - WebDAV 定向测试 31/31、全量 LLMGateway.Tests 2392/2392 通过；
-  - 完整解决方案 Release 构建 0 错误；存在既有 WMC1506 与 NuGet 源不可达警告；`eng/Validate-Project.ps1` 校验通过 0.69.2 / 0.69.2.0。
+  - 完整解决方案 Release 构建 0 警告、0 错误；`eng/Validate-Project.ps1` 校验通过 0.69.2 / 0.69.2.0。
   - 已归档至 OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway`：x64 `LLMGateway-Setup-0.69.2-x64.exe`（66,913,749 字节）、ARM64 `LLMGateway-Setup-0.69.2-arm64.exe`（62,092,090 字节）；只上传安装器，未上传哈希清单或校验数据；远端文件名和大小已复核。
   - 未连接真实 WebDAV 服务器，尚无双设备联机验收证据。
 
