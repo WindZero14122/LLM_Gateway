@@ -53,6 +53,16 @@ public sealed class WebDavSyncTests
     }
 
     [Fact]
+    public void SyncDocumentValidator_AllowsSearchCredentialPlaceholderInAuthorizationHeader()
+    {
+        var provider = new PortableSearchProvider("search1", "Search", "CustomHttp", "https://search.example/api", 1, 1,
+            null, null, null, null, null, "{\"headers\":{\"Authorization\":\"Bearer {apiKey}\"}}", true, 0);
+        var graph = new PortableConfigurationGraph([], [], [], [], [provider], null);
+
+        SyncDocumentValidator.ValidateConfiguration(graph);
+    }
+
+    [Fact]
     public async Task SyncSnapshotReader_FiltersScope_And_ProtectsSecrets()
     {
         using var connection = new SqliteConnection("DataSource=:memory:");

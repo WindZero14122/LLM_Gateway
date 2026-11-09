@@ -183,7 +183,7 @@ public static class SyncDocumentValidator
     private static bool IsApiKeyPlaceholder(JsonElement value)
         => value.ValueKind == JsonValueKind.Null ||
            (value.ValueKind == JsonValueKind.String &&
-            (string.IsNullOrWhiteSpace(value.GetString()) || string.Equals(value.GetString(), "{apiKey}", StringComparison.OrdinalIgnoreCase)));
+            (string.IsNullOrWhiteSpace(value.GetString()) || value.GetString()!.Contains("{apiKey}", StringComparison.OrdinalIgnoreCase)));
 
     private static void ValidateSetting(PortableSetting setting)
     {
