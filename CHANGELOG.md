@@ -1,5 +1,13 @@
 ﻿# Changelog
 
+## 0.67.33（Codex OAuth 子代理模型保存修复）
+
+- 修复连接 Codex 后选择 `OpenAI 账号/GPT-6 Luna` 等 Codex OAuth 隐式模型时提示“selected subagent model is absent from the Codex catalog”的问题。
+- 子代理候选目录对 Codex OAuth 隐式直连模型使用原生上游 slug（如 `gpt-6-luna`），与实际同步的 Codex catalog 身份保持一致；显式暴露模型继续使用稳定 ID slug。
+- 保存子代理配置时从当前 Gateway 快照解析唯一候选的 catalog slug，不再仅按公开显示 ID 重新编码；重启后可将原生 slug 正确还原为同一 Gateway provider model。
+- 多个 Codex OAuth 账号暴露同一原生模型时，按 catalog 的实际优先顺序仅让首个路由占用原生 slug，其余使用自身公开别名，避免保存后将请求串到其他账号。
+- 验证：定向 27/27、全量 2366/2366 测试通过；完整解决方案 Release 构建 0 错误（仅既有 WMC1506 与测试项目既有 CS8602）；`eng/Validate-Project.ps1` 校验通过 0.67.33 / 0.67.33.0。双架构安装器均通过自包含运行时、XBF/PRI、资源与 PE 架构门禁，仅构建，未安装或运行。
+
 ## 0.67.31（Antigravity OAuth 支持获取与选择 Gemini 4 模型）
 
 - 解决 Antigravity（Gemini OAuth）上游未下发 Gemini 4 导致目录缺失模型的问题：

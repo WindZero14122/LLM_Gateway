@@ -5,6 +5,15 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.67.33 Codex OAuth 子代理原生 slug 保存修复（2026-11-11）
+
+- x64 安装器 `artifacts/LLMGateway-Setup-0.67.33-x64.exe`：66,717,558 字节，SHA-256 `5404988B303ACC9E728E9C499B67EEAC2084E1350FCBA5CAE778A5192D69CC3F`；ARM64 `artifacts/LLMGateway-Setup-0.67.33-arm64.exe`：61,904,544 字节，SHA-256 `8669D397339EBBE5889E1780E54406E7554734D4394AD12FB518818B50C9C264`。两份 FileVersion 均为 0.67.33.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建，未安装或运行。
+- 修复 `OpenAI 账号/GPT-6 Luna` 等 Codex OAuth 隐式子代理模型保存时报 `The selected subagent model is absent from the Codex catalog`：
+  - `CodexSubagentModelCatalog` 对隐式 Codex OAuth 直连模型使用实际 catalog 路由的原生 slug（如 `gpt-6-luna`），显式 exposed 行继续使用稳定 ID slug；
+  - `CodexSubagentConfigurationCoordinator` 保存与磁盘状态对齐时从当前 Gateway 快照解析唯一候选的 catalog slug，重启后可恢复同一 Gateway provider model；
+  - 多个 OAuth 账号共享同一上游模型时，按 `GatewayCatalog` 的精确 exposed、legacy 与隐式排序仅让首个实际路由占用原生 slug，其他路由使用自身 public alias，避免请求串到其他账号。
+- 自动化验证：定向 27/27、全量 LLMGateway.Tests 2366/2366 通过；完整解决方案 Release 构建 0 错误（仅既有 WMC1506 与测试项目既有 CS8602）；`eng/Validate-Project.ps1` 校验通过 0.67.33 / 0.67.33.0。测试使用模拟数据，未调用真实模型上游或修改用户配置与数据库。
+
 ## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.31-x64.exe`：66,717,016 字节，SHA-256 `90C004786A2DFE36DFB20F2939D8D98D617B624AC20BC023361B16CAC689F90D`；ARM64 `artifacts/LLMGateway-Setup-0.67.31-arm64.exe`：61,928,829 字节，SHA-256 `A83A601E02191F5CCB52A83CFF6D32DEC85B0D0FB0453EDF0C09C4D83BAC509D`。两份 FileVersion 均为 0.67.31.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.31-SHA256SUMS.txt`。
