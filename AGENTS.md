@@ -5,6 +5,14 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.70.4 模型测试详情原始正文多行显示修复（2026-11-10）
+
+- 基于 0.70.3，为非空原始请求与响应正文设置明确的 TextBox 可视高度；空正文仍使用紧凑高度，超长内容可在框内滚动。
+- 原始测试数据与 JSON 显示缩进策略保持不变。
+- 全量 LLMGateway.Tests 2467/2467 通过；完整解决方案 Release 构建 0 错误（既有 WMC1506）；`eng/Validate-Project.ps1` 通过版本门禁 0.70.4 / 0.70.4.0。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.70.4-x64.exe`：67,243,814 字节，SHA-256 `A982716C3B2E374233C55DAFED4B2F89698A697DBD8052661D6CFB0DE2162EED`；ARM64 安装器 `artifacts/LLMGateway-Setup-0.70.4-arm64.exe`：62,367,840 字节，SHA-256 `6681CDEE8CC4AFC8CCF182BD466F01A7EEEF2894A79EA510FE8E7DDDBACFD215`。FileVersion 均为 0.70.4.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未运行或安装。
+- OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway` 连接失败，远端归档未确认；两份本地产物保留。
+
 ## 0.70.3 模型测试详情原始文本按 JSON 结构智能换行（2026-11-10）
 
 - 基于 0.70.2，模型测试详情中的有效 JSON 以缩进结构显示；普通文本或无效 JSON 保持内容原样，并由只读文本框按可用宽度软换行。

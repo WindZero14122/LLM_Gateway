@@ -140,6 +140,7 @@ internal static class ModelTestPresentation
             IsReadOnly = true,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
+            Height = string.IsNullOrEmpty(payload) ? 64 : 180,
             MaxHeight = 240,
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
             HorizontalAlignment = HorizontalAlignment.Stretch
