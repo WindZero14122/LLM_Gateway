@@ -1,13 +1,14 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 
 namespace LLMGateway.Providers.WorkBuddy;
 
 /// <summary>
-/// Handles protocol normalization and anti-censorship prompt sanitization for WorkBuddy upstream.
+/// Normalizes the WorkBuddy chat protocol while preserving business content.
 /// </summary>
+public sealed record WorkBuddyNormalizationResult(string Json, IReadOnlyDictionary<string, int> IdentityRuleHits);
+
 public static class WorkBuddyRequestAdapter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -15,30 +16,23 @@ public static class WorkBuddyRequestAdapter
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    // Upstream 11128 "Illegal API invocation" regex filter for third-party CLI identities
-    private static readonly Regex AgentIdentityRegex = new(
-        @"(Codex(\s+CLI)?|Claude\s*Code|DeepSeek\s*Harness|DSH\b|cc-switch)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    public static string SanitizeText(string text)
-    {
-        if (string.IsNullOrEmpty(text)) return text;
-        return AgentIdentityRegex.Replace(text, "Assistant");
-    }
-
     /// <summary>
     /// Normalizes OpenAI Chat Completions JSON to comply with WorkBuddy upstream requirements:
     /// 1. Force stream: true
     /// 2. Rewrites role: "developer" to "system"
-    /// 3. Cleanses 11128 prohibited Agent identity tokens in text messages
+    /// 3. Adapts explicit system/assistant identity declarations
     /// 4. Ensures tool_choice is string or null
     /// </summary>
     public static string NormalizeRequest(string rawJson, string? targetModelId = null)
+        => NormalizeRequestDetailed(rawJson, targetModelId).Json;
+
+    public static WorkBuddyNormalizationResult NormalizeRequestDetailed(string rawJson, string? targetModelId = null)
     {
+        var hits = new Dictionary<string, int>();
         var node = JsonNode.Parse(rawJson);
         if (node is not JsonObject root)
         {
-            return rawJson;
+            return new(rawJson, hits);
         }
 
         // 1. Force streaming
@@ -64,10 +58,11 @@ public static class WorkBuddyRequestAdapter
                     msg["role"] = "system";
                 }
 
-                // Sanitize content
+                if (msg["role"]?.GetValue<string>() is not ("system" or "assistant")) continue;
+                // Adapt only explicit identity declarations.
                 if (msg["content"] is JsonValue contentVal && contentVal.TryGetValue<string>(out var contentStr))
                 {
-                    msg["content"] = SanitizeText(contentStr);
+                    msg["content"] = WorkBuddyIdentityAdapter.Adapt(contentStr, hits);
                 }
                 else if (msg["content"] is JsonArray contentArr)
                 {
@@ -75,7 +70,7 @@ public static class WorkBuddyRequestAdapter
                     {
                         if (part is JsonObject partObj && partObj["text"] is JsonValue textVal && textVal.TryGetValue<string>(out var textStr))
                         {
-                            partObj["text"] = SanitizeText(textStr);
+                            partObj["text"] = WorkBuddyIdentityAdapter.Adapt(textStr, hits);
                         }
                     }
                 }
@@ -102,7 +97,7 @@ public static class WorkBuddyRequestAdapter
             root.Remove("functions");
         }
 
-        return root.ToJsonString(JsonOptions);
+        return new(root.ToJsonString(JsonOptions), hits);
     }
 
     /// <summary>

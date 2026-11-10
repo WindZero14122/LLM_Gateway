@@ -19,9 +19,11 @@ namespace LLMGateway.Tests;
 public sealed class WorkBuddyResponsesEndpointIntegrationTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HandleAsync_routes_workbuddy_provider_to_responses_successfully(bool streaming)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task HandleAsync_routes_workbuddy_provider_to_responses_successfully(bool streaming, bool rejected)
     {
         var root = Path.Combine(Path.GetTempPath(), "llmgateway-wb-endpoint-" + Guid.NewGuid().ToString("N"));
         try
@@ -37,7 +39,7 @@ public sealed class WorkBuddyResponsesEndpointIntegrationTests
             {
                 Content = new StringContent(
                     "data: {\"id\":\"chatcmpl-wb-end\",\"choices\":[{\"delta\":{\"content\":\"Endpoint success\"},\"finish_reason\":null}]}\n\n" +
-                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":5,\"total_tokens\":10}}\n\n" +
+                    (rejected ? "data: {\"code\":11128,\"retry_policy\":{\"retry\":false}}\n\n" : "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":5,\"total_tokens\":10}}\n\n") +
                     "data: [DONE]\n\n",
                     Encoding.UTF8, "text/event-stream")
             });
@@ -83,9 +85,10 @@ public sealed class WorkBuddyResponsesEndpointIntegrationTests
                 responsesAdapter);
 
             var record = Assert.Single(await ledger.GetRecentAsync());
-            Assert.Equal(200, record.FinalStatusCode);
-            Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
-            Assert.Equal(200, context.Response.StatusCode);
+            Assert.Equal(rejected ? (streaming ? 502 : 400) : 200, record.FinalStatusCode);
+            Assert.Equal(rejected ? LogicalRequestStatus.Failed : LogicalRequestStatus.Succeeded, record.FinalStatus);
+            Assert.Equal(!rejected, Assert.Single(record.Attempts).IsWinner);
+            Assert.Equal(rejected && !streaming ? 400 : 200, context.Response.StatusCode);
         }
         finally
         {

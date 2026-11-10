@@ -244,17 +244,9 @@ public sealed class WorkBuddyOAuthModelTestService(
 
     private static string DescribeFailure(string prefix, WorkBuddyChatCompletionResult response)
     {
-        int? code = null;
-        try
-        {
-            using var document = JsonDocument.Parse(response.Body ?? "{}");
-            var root = document.RootElement;
-            if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object) root = error;
-            if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object) root = data;
-            if (root.TryGetProperty("code", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)) code = number;
-        }
-        catch (JsonException) { }
-        return code is int c ? $"{prefix}（HTTP {response.StatusCode}，上游代码 {c}）。" : $"{prefix}（HTTP {response.StatusCode}）。";
+        return response.Error is { } error
+            ? $"{prefix}：{error.Message}（HTTP {response.StatusCode}，上游代码 {error.BusinessCode}，requestId {error.UpstreamRequestId}）。"
+            : $"{prefix}（HTTP {response.StatusCode}）。";
     }
 
     private static string? ExtractMessageText(string? body)

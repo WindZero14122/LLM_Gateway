@@ -35,34 +35,7 @@ public sealed class WorkBuddyOAuthClient
 
     public void ApplyCommonHeaders(HttpRequestMessage request, string? uid = null, string? domain = null)
     {
-        request.Headers.Accept.Clear();
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.TryAddWithoutValidation("User-Agent", _options.ClientUserAgent);
-        request.Headers.TryAddWithoutValidation("X-Product", _options.Product);
-        request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
-
-        var isGlobal = _options.BaseUrl.Host.Contains("workbuddy.ai", StringComparison.OrdinalIgnoreCase);
-        var origin = isGlobal ? "https://www.workbuddy.ai" : "https://www.codebuddy.cn";
-        request.Headers.TryAddWithoutValidation("Origin", origin);
-        request.Headers.TryAddWithoutValidation("Referer", $"{origin}/");
-
-        if (!string.IsNullOrWhiteSpace(uid))
-        {
-            request.Headers.TryAddWithoutValidation("X-User-Id", uid);
-        }
-        else
-        {
-            request.Headers.TryAddWithoutValidation("X-No-User-Id", "1");
-        }
-
-        if (!string.IsNullOrWhiteSpace(domain))
-        {
-            request.Headers.TryAddWithoutValidation("X-Domain", domain);
-        }
-        else
-        {
-            request.Headers.TryAddWithoutValidation("X-No-Department-Info", "1");
-        }
+        WorkBuddyRequestHeaders.Apply(request, _options, WorkBuddyRequestPurpose.Refresh, uid, domain);
     }
 
     public async Task<OAuthTokenSet> RefreshAsync(
@@ -137,8 +110,10 @@ public sealed class WorkBuddyOAuthClient
         CancellationToken cancellationToken = default)
     {
         using var request = CreateAuthenticatedRequest(HttpMethod.Get, "/v3/config", account.AccessToken);
-        request.Headers.Remove("User-Agent");
-        request.Headers.TryAddWithoutValidation("User-Agent", _options.ProductUserAgent);
+        string? uid = null, domain = null;
+        account.Metadata?.TryGetValue("uid", out uid);
+        account.Metadata?.TryGetValue("domain", out domain);
+        WorkBuddyRequestHeaders.Apply(request, _options, WorkBuddyRequestPurpose.Catalog, uid, domain);
         using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));

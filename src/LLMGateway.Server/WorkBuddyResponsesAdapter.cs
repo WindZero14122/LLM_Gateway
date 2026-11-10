@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text;
 using LLMGateway.Core;
+using System.Text.Json.Nodes;
+using LLMGateway.Providers.WorkBuddy;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
@@ -9,11 +11,13 @@ using LLMGateway.Server.OAuth;
 namespace LLMGateway.Server;
 
 /// <summary>Serves OpenAI Responses clients through WorkBuddy's Chat-compatible gateway bridge.</summary>
+public sealed record WorkBuddyResponsesCompletionResult(int StatusCode, bool IsSuccessStatusCode, UsageTokens Tokens, long? TimeToFirstMeaningfulOutputMilliseconds, string? Body, string? OAuthAccountScopeKey = null, string? FailureReason = null, WorkBuddyUpstreamError? Error = null);
+
 public sealed class WorkBuddyResponsesAdapter(WorkBuddyChatCompletionsAdapter chatAdapter)
 {
     private readonly WorkBuddyChatCompletionsAdapter _chatAdapter = chatAdapter ?? throw new ArgumentNullException(nameof(chatAdapter));
 
-    public async Task<ResponsesChatCompletionsResult> ExecuteAsync(
+    public async Task<WorkBuddyResponsesCompletionResult> ExecuteAsync(
         HttpContext context,
         Provider provider,
         string rawJson,
@@ -26,7 +30,7 @@ public sealed class WorkBuddyResponsesAdapter(WorkBuddyChatCompletionsAdapter ch
         var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId, out var toolNames);
         if (streaming)
         {
-            var streamBridge = new ResponsesStreamBridge(downstreamModelId, toolNames, ResponsesChatCompletionsAdapter.RequiresStructuredTextOutput(rawJson));
+            await using var streamBridge = new ResponsesStreamBridge(downstreamModelId, toolNames, ResponsesChatCompletionsAdapter.RequiresStructuredTextOutput(rawJson));
             var streamed = await _chatAdapter.ExecuteAsync(
                 context,
                 provider,
@@ -35,13 +39,13 @@ public sealed class WorkBuddyResponsesAdapter(WorkBuddyChatCompletionsAdapter ch
                 streaming: true,
                 cancellationToken,
                 streamBridge).ConfigureAwait(false);
-            return new ResponsesChatCompletionsResult(
+            return new WorkBuddyResponsesCompletionResult(
                 streamed.StatusCode,
                 streamed.IsSuccessStatusCode,
                 streamed.Tokens,
                 streamed.TimeToFirstMeaningfulOutputMilliseconds,
                 streamBridge.Body.Length > 0 ? streamBridge.Body : streamed.Body,
-                streamed.OAuthAccountScopeKey);
+                streamed.OAuthAccountScopeKey, streamed.FailureReason, streamed.Error);
         }
 
         var destination = context.Response.Body;
@@ -70,14 +74,14 @@ public sealed class WorkBuddyResponsesAdapter(WorkBuddyChatCompletionsAdapter ch
             context.Response.StatusCode = chatResult.StatusCode;
             context.Response.ContentType = "application/json";
             await context.Response.WriteAsync(chatBody, cancellationToken).ConfigureAwait(false);
-            return new ResponsesChatCompletionsResult(chatResult.StatusCode, false, chatResult.Tokens,
-                chatResult.TimeToFirstMeaningfulOutputMilliseconds, chatBody, chatResult.OAuthAccountScopeKey);
+            return new WorkBuddyResponsesCompletionResult(chatResult.StatusCode, false, chatResult.Tokens,
+                chatResult.TimeToFirstMeaningfulOutputMilliseconds, chatBody, chatResult.OAuthAccountScopeKey, chatResult.FailureReason, chatResult.Error);
         }
 
         return await ForwardJsonAsync(context, chatBody, downstreamModelId, toolNames, chatResult, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<ResponsesChatCompletionsResult> ForwardJsonAsync(
+    private static async Task<WorkBuddyResponsesCompletionResult> ForwardJsonAsync(
         HttpContext context,
         string chatBody,
         string model,
@@ -89,7 +93,7 @@ public sealed class WorkBuddyResponsesAdapter(WorkBuddyChatCompletionsAdapter ch
         context.Response.StatusCode = chatResult.StatusCode;
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(converted, cancellationToken).ConfigureAwait(false);
-        return new ResponsesChatCompletionsResult(chatResult.StatusCode, true,
+        return new WorkBuddyResponsesCompletionResult(chatResult.StatusCode, true,
             OpenAiUsageParser.Parse(chatBody), chatResult.TimeToFirstMeaningfulOutputMilliseconds, converted,
             chatResult.OAuthAccountScopeKey);
     }
@@ -122,7 +126,7 @@ public sealed class WorkBuddyResponsesAdapter(WorkBuddyChatCompletionsAdapter ch
         return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private sealed class ResponsesStreamBridge(string model, ResponsesToolNameMap toolNames, bool failEmptyCompletion = false) : IWorkBuddyChatStreamBridge
+    private sealed class ResponsesStreamBridge(string model, ResponsesToolNameMap toolNames, bool failEmptyCompletion = false) : IWorkBuddyChatStreamBridge, IAsyncDisposable
     {
         private readonly ChatCompletionsResponsesStreamAdapter _adapter = new(model, toolNames, failEmptyCompletion,
             requireTrustedFinish: true, collectTrailingUsage: true);
@@ -149,6 +153,26 @@ public sealed class WorkBuddyResponsesAdapter(WorkBuddyChatCompletionsAdapter ch
             foreach (var @event in _adapter.Convert(new ServerSentEvent(chunk)))
             {
                 await WriteEventAsync(writer, @event, _bodyLog, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        public async Task FailAsync(WorkBuddyUpstreamError error, CancellationToken cancellationToken)
+        {
+            var writer = _writer ?? throw new InvalidOperationException("The Responses stream has not started.");
+            foreach (var evt in _adapter.Fail(error.Message, error.GatewayCode))
+            {
+                var node = JsonNode.Parse(evt.Data)!.AsObject();
+                node["response"]!["error"] = error.ToErrorObject();
+                await WriteEventAsync(writer, evt with { Data = node.ToJsonString() }, _bodyLog, cancellationToken);
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_writer is { } writer)
+            {
+                _writer = null;
+                await writer.DisposeAsync().ConfigureAwait(false);
             }
         }
 

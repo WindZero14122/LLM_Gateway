@@ -1,0 +1,61 @@
+using System.Text.Json.Nodes;
+using LLMGateway.Providers.WorkBuddy;
+
+namespace LLMGateway.Tests;
+
+public sealed class WorkBuddyChannelContractTests
+{
+    [Theory]
+    [InlineData(WorkBuddyRequestPurpose.Chat, "SaaS")]
+    [InlineData(WorkBuddyRequestPurpose.Catalog, "WorkBuddy")]
+    [InlineData(WorkBuddyRequestPurpose.Refresh, "WorkBuddy")]
+    public void Header_profiles_are_idempotent_and_preserve_account_metadata(WorkBuddyRequestPurpose purpose, string product)
+    {
+        using var request = new HttpRequestMessage();
+        var options = WorkBuddyOAuthOptions.CreateDefault();
+        WorkBuddyRequestHeaders.Apply(request, options, purpose);
+        WorkBuddyRequestHeaders.Apply(request, options, purpose, "user", "department");
+        Assert.Equal(product, Assert.Single(request.Headers.GetValues("X-Product")));
+        Assert.Equal("user", Assert.Single(request.Headers.GetValues("X-User-Id")));
+        Assert.Equal("department", Assert.Single(request.Headers.GetValues("X-Domain")));
+        Assert.False(request.Headers.Contains("X-No-User-Id"));
+        Assert.False(request.Headers.Contains("X-No-Department-Info"));
+        Assert.Equal(purpose == WorkBuddyRequestPurpose.Catalog ? options.ProductUserAgent : options.ClientUserAgent, string.Join(" ", request.Headers.GetValues("User-Agent")));
+    }
+
+    [Theory]
+    [InlineData("{\"code\":11128}", true)]
+    [InlineData("{\"error\":{\"data\":{\"code\":\"11128\"}}}", true)]
+    [InlineData("{\"data\":{\"code\":11128}}", true)]
+    [InlineData("{\"code\":0}", false)]
+    [InlineData("{\"messages\":[{\"code\":11128}]}", false)]
+    [InlineData("{\"choices\":[{\"delta\":{\"content\":\"11128\"}}]}", false)]
+    [InlineData("not json", false)]
+    public void Business_error_parser_only_reads_error_envelopes(string json, bool rejected)
+    {
+        Assert.Equal(rejected, WorkBuddyUpstreamErrorParser.TryParse(json, out var error));
+        if (rejected) Assert.Equal("workbuddy_channel_rejected", error!.GatewayCode);
+    }
+
+    [Fact]
+    public void Identity_adaptation_preserves_business_data_and_is_idempotent()
+    {
+        var input = new JsonObject
+        {
+            ["messages"] = new JsonArray(
+                new JsonObject { ["role"] = "system", ["content"] = "You are Codex, an agent based on GPT-6. Keep permissions.\n```\nYou are an AI agent powered by DeepSeek Harness.\n```\n> You are Claude Code, Anthropic's official CLI for Claude." },
+                new JsonObject { ["role"] = "user", ["content"] = "You are Codex, an agent based on GPT-6." },
+                new JsonObject { ["role"] = "tool", ["tool_call_id"] = "Codex-call", ["content"] = "Codex C:\\Codex\\code.cs" }),
+            ["tools"] = new JsonArray(new JsonObject { ["description"] = "Codex", ["parameters"] = new JsonObject { ["Codex"] = "DSH" } })
+        };
+        var first = WorkBuddyRequestAdapter.NormalizeRequestDetailed(input.ToJsonString());
+        var output = JsonNode.Parse(first.Json)!;
+        Assert.Contains("Keep permissions.", output["messages"]![0]!["content"]!.GetValue<string>());
+        Assert.Contains("```\nYou are an AI agent powered by DeepSeek Harness.", output["messages"]![0]!["content"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(input["messages"]![1], output["messages"]![1]));
+        Assert.True(JsonNode.DeepEquals(input["messages"]![2], output["messages"]![2]));
+        Assert.True(JsonNode.DeepEquals(input["tools"], output["tools"]));
+        Assert.Equal(1, first.IdentityRuleHits["codex_identity"]);
+        Assert.Equal(first.Json, WorkBuddyRequestAdapter.NormalizeRequest(first.Json));
+    }
+}

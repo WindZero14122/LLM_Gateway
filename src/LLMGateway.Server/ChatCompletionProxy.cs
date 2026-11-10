@@ -291,7 +291,7 @@ public sealed class ChatCompletionProxy(
                     isStreaming,
                     adapted.StatusCode,
                     stopwatch.ElapsedMilliseconds,
-                    new[] { new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode, true, false, adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds, OAuthAccountScopeKey: adapted.OAuthAccountScopeKey) },
+                    new[] { new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode, adapted.IsSuccessStatusCode, false, adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds, FailureReason: adapted.FailureReason, OAuthAccountScopeKey: adapted.OAuthAccountScopeKey) },
                     adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
                     CancellationToken.None).ConfigureAwait(false);
 

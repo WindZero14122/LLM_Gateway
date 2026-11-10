@@ -34,7 +34,7 @@ public sealed class WorkBuddyProtocolAdapterTests
           "model": "glm-5.3",
           "stream": false,
           "messages": [
-            { "role": "developer", "content": "You are a helpful coding assistant from Codex." },
+            { "role": "developer", "content": "You are Codex, an agent based on GPT-6." },
             { "role": "user", "content": "Hello" }
           ]
         }
@@ -56,15 +56,6 @@ public sealed class WorkBuddyProtocolAdapterTests
         var content = firstMsg.GetProperty("content").GetString();
         Assert.DoesNotContain("Codex", content, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Assistant", content, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void SanitizeText_FiltersProhibitedAgentKeywords()
-    {
-        Assert.Equal("I am Assistant.", WorkBuddyRequestAdapter.SanitizeText("I am Codex."));
-        Assert.Equal("Run with Assistant mode", WorkBuddyRequestAdapter.SanitizeText("Run with Claude Code mode"));
-        Assert.Equal("Connect to Assistant backend", WorkBuddyRequestAdapter.SanitizeText("Connect to DeepSeek Harness backend"));
-        Assert.Equal("Using Assistant provider", WorkBuddyRequestAdapter.SanitizeText("Using DSH provider"));
     }
 
     [Fact]

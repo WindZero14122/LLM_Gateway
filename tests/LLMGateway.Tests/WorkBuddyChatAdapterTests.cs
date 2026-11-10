@@ -81,7 +81,61 @@ public sealed class WorkBuddyChatAdapterTests
         var context = new DefaultHttpContext(); context.Response.Body = new MemoryStream();
         var result = await adapter.ExecuteAsync(context, new Provider("p", "WorkBuddy", "", ProviderKind.WorkBuddyOAuth), "{\"messages\":[]}", "model", true);
         Assert.False(result.IsSuccessStatusCode);
-        Assert.Equal(502, context.Response.StatusCode);
+        Assert.Equal(400, context.Response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Business_rejection_is_terminal_and_is_never_retried(bool streaming, bool partial)
+    {
+        var sends = 0;
+        var adapter = CreateAdapter(new Handler(request =>
+        {
+            sends++;
+            Assert.Equal("SaaS", request.Headers.GetValues("X-Product").Single());
+            Assert.True(request.Headers.Contains("X-No-Department-Info"));
+            var prefix = partial ? "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n" : "";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(prefix + "data: {\"code\":\"11128\",\"requestId\":\"test-request\",\"retry_policy\":{\"retry\":false}}\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream") };
+        }));
+        var context = new DefaultHttpContext(); context.Response.Body = new MemoryStream();
+        var result = await adapter.ExecuteAsync(context, new Provider("p", "WorkBuddy", "", ProviderKind.WorkBuddyOAuth), "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", "model", streaming);
+        Assert.Equal(1, sends);
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal("workbuddy_channel_rejected", result.FailureReason);
+        Assert.Equal(11128, result.Error!.BusinessCode);
+        Assert.False(result.Error.RetryAllowed);
+        Assert.Contains("test-request", result.Body);
+        Assert.DoesNotContain("[DONE]", result.Body);
+        Assert.Equal(streaming && partial ? 502 : 400, result.StatusCode);
+    }
+
+    [Fact]
+    public async Task Diagnostic_business_error_keeps_stage_and_redacts_request()
+    {
+        var fixture = DiagnosticResponseTests.Fixture("/v1/chat/completions", 200, "application/json");
+        var previous = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current;
+        LLMGateway.Core.Diagnostics.DiagnosticExecution.Current = fixture.Session;
+        try
+        {
+            await using var output = new LLMGateway.Server.Diagnostics.DiagnosticResponseStream(fixture.Output, fixture.Context, fixture.Session);
+            fixture.Context.Response.Body = output;
+            var adapter = CreateAdapter(new Handler(_ => new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{\"code\":11128,\"requestId\":\"upstream-request\",\"retry_policy\":{\"retry\":false}}", Encoding.UTF8, "application/json") }));
+            await adapter.ExecuteAsync(fixture.Context, new Provider("p", "WorkBuddy", "", ProviderKind.WorkBuddyOAuth), "{\"messages\":[{\"role\":\"user\",\"content\":\"private-body-marker\"}]}", "model", false);
+            await output.CompleteAsync();
+            var record = Assert.Single(fixture.Store.Records);
+            Assert.Equal("workbuddy_channel_rejected", record.ErrorCode);
+            Assert.Equal("workbuddy_upstream_http", record.FailureStage);
+            var serialized = JsonSerializer.Serialize(record);
+            Assert.DoesNotContain("private-body-marker", serialized);
+            Assert.DoesNotContain("test-token", serialized);
+            Assert.Contains("11128", serialized);
+            var body = Encoding.UTF8.GetString(fixture.Output.ToArray());
+            Assert.Equal(2, body.Split(fixture.Session.TraceId).Length);
+        }
+        finally { LLMGateway.Core.Diagnostics.DiagnosticExecution.Current = previous; }
     }
 
     private static WorkBuddyChatCompletionsAdapter CreateAdapter(HttpMessageHandler handler) => new(new Factory(new HttpClient(handler)), new WorkBuddyOAuthAccountResolver(new Credentials(), new Tokens()), WorkBuddyOAuthOptions.CreateDefault());

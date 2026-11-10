@@ -4,6 +4,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
+using LLMGateway.Core.Diagnostics;
+using LLMGateway.Providers;
+using LLMGateway.Server.Diagnostics;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers.WorkBuddy;
 using Microsoft.Extensions.Logging;
@@ -17,7 +20,8 @@ public sealed record WorkBuddyChatCompletionResult(
     long? TimeToFirstMeaningfulOutputMilliseconds,
     string? Body,
     string? OAuthAccountScopeKey = null,
-    string? FailureReason = null);
+    string? FailureReason = null,
+    WorkBuddyUpstreamError? Error = null);
 
 public interface IWorkBuddyChatStreamBridge
 {
@@ -26,6 +30,7 @@ public interface IWorkBuddyChatStreamBridge
     Task StartAsync(HttpContext context, CancellationToken cancellationToken);
     Task WriteChatChunkAsync(string chunk, CancellationToken cancellationToken);
     Task CompleteAsync(CancellationToken cancellationToken);
+    Task FailAsync(WorkBuddyUpstreamError error, CancellationToken cancellationToken);
 }
 
 public sealed class WorkBuddyChatCompletionsAdapter(
@@ -60,34 +65,31 @@ public sealed class WorkBuddyChatCompletionsAdapter(
             return new WorkBuddyChatCompletionResult(401, false, UsageTokens.Unknown, null, null, null, "WorkBuddy OAuth account not found or not ready.");
         }
 
-        var normalizedJson = WorkBuddyRequestAdapter.NormalizeRequest(rawJson, upstreamModelId);
+        var normalization = WorkBuddyRequestAdapter.NormalizeRequestDetailed(rawJson, upstreamModelId);
+        var normalizedJson = normalization.Json;
+        foreach (var hit in normalization.IdentityRuleHits) DiagnosticSession.Current?.Set("workbuddy.identity." + hit.Key, hit.Value);
         var client = _httpClientFactory.CreateClient("WorkBuddyClient");
         var chatUri = new Uri(_options.BaseUrl, "/v2/chat/completions");
 
         using var request = new HttpRequestMessage(HttpMethod.Post, chatUri);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", lease.AccessToken);
-        request.Headers.Accept.Clear();
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-        request.Headers.TryAddWithoutValidation("User-Agent", _options.ClientUserAgent);
-        request.Headers.TryAddWithoutValidation("X-Product", _options.Product);
-        request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
-        request.Headers.TryAddWithoutValidation("X-Conversation-ID", Guid.NewGuid().ToString());
-        request.Headers.TryAddWithoutValidation("X-Conversation-Request-ID", Guid.NewGuid().ToString());
-        request.Headers.TryAddWithoutValidation("X-Conversation-Message-ID", Guid.NewGuid().ToString());
-        if (lease.Metadata is not null && lease.Metadata.TryGetValue("uid", out var uid) && !string.IsNullOrWhiteSpace(uid))
-            request.Headers.TryAddWithoutValidation("X-User-Id", uid);
-        else request.Headers.TryAddWithoutValidation("X-No-User-Id", "1");
-
-        var isGlobal = _options.BaseUrl.Host.Contains("workbuddy.ai", StringComparison.OrdinalIgnoreCase);
-        var origin = isGlobal ? "https://www.workbuddy.ai" : "https://www.codebuddy.cn";
-        request.Headers.TryAddWithoutValidation("Origin", origin);
-        request.Headers.TryAddWithoutValidation("Referer", $"{origin}/");
+        string? uid = null, domain = null;
+        lease.Metadata?.TryGetValue("uid", out uid);
+        lease.Metadata?.TryGetValue("domain", out domain);
+        WorkBuddyRequestHeaders.Apply(request, _options, WorkBuddyRequestPurpose.Chat, uid, domain);
+        foreach (var name in new[] { "X-Conversation-ID", "X-Conversation-Request-ID", "X-Conversation-Message-ID" })
+            request.Headers.TryAddWithoutValidation(name, Guid.NewGuid().ToString());
+        DiagnosticSession.Current?.Set("workbuddy.purpose", "Chat");
+        DiagnosticSession.Current?.Set("workbuddy.uid_present", !string.IsNullOrWhiteSpace(uid));
+        DiagnosticSession.Current?.Set("workbuddy.domain_present", !string.IsNullOrWhiteSpace(domain));
 
         request.Content = new StringContent(normalizedJson, Encoding.UTF8, "application/json");
 
         var stopwatch = Stopwatch.StartNew();
         long? timeToFirstMeaningfulOutput = null;
+        var observedTokens = UsageTokens.Unknown;
 
+        var completeAttempt = DiagnosticExecution.Current?.BeginAttempt("workbuddy", chatUri.ToString(), upstreamModelId, "ChatCompletions", normalizedJson);
         HttpResponseMessage response;
         try
         {
@@ -95,10 +97,12 @@ public sealed class WorkBuddyChatCompletionsAdapter(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            completeAttempt?.Invoke(499, stopwatch.ElapsedMilliseconds, "client_cancelled", null);
             throw;
         }
         catch (HttpRequestException)
         {
+            completeAttempt?.Invoke(502, stopwatch.ElapsedMilliseconds, "upstream_unreachable", null);
             context.Response.StatusCode = 502;
             context.Response.ContentType = "application/json";
             const string failure = "{\"error\":{\"message\":\"WorkBuddy upstream connection failed.\",\"code\":\"upstream_unreachable\"}}";
@@ -106,88 +110,87 @@ public sealed class WorkBuddyChatCompletionsAdapter(
             return new WorkBuddyChatCompletionResult(502, false, UsageTokens.Unknown, null, failure, lease.AccountId, "WorkBuddy upstream connection failed.");
         }
 
+        var downstreamStarted = false;
         using (response)
         {
-            if (!response.IsSuccessStatusCode)
-            {
-                var errBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                if (!context.Response.HasStarted)
-                {
-                    context.Response.StatusCode = (int)response.StatusCode;
-                    context.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/json; charset=utf-8";
-                    await context.Response.WriteAsync(errBody, cancellationToken).ConfigureAwait(false);
-                }
-                return new WorkBuddyChatCompletionResult((int)response.StatusCode, false, UsageTokens.Unknown, null, errBody, lease.AccountId, $"WorkBuddy upstream returned HTTP {(int)response.StatusCode}.");
-            }
-
-            if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+            if (!response.IsSuccessStatusCode || string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
             {
                 var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                context.Response.StatusCode = 502;
-                context.Response.ContentType = "application/json";
-                await context.Response.WriteAsync(body, cancellationToken).ConfigureAwait(false);
-                return new WorkBuddyChatCompletionResult(502, false, UsageTokens.Unknown, null, body, lease.AccountId, "WorkBuddy returned JSON instead of a completion stream.");
+                WorkBuddyUpstreamErrorParser.TryParse(body, out var parsed);
+                parsed ??= new(WorkBuddyFailureKind.UpstreamError, "workbuddy_upstream_error", null, null, null);
+                var status = response.IsSuccessStatusCode ? (parsed.BusinessCode == 11128 ? 400 : 502) : (int)response.StatusCode;
+                completeAttempt?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, parsed.GatewayCode, parsed.UpstreamRequestId);
+                return await FailAsync(parsed, status, "workbuddy_upstream_http");
+            }
+            completeAttempt?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, null);
+
+            async Task<WorkBuddyChatCompletionResult> FailAsync(WorkBuddyUpstreamError error, int status, string stage)
+            {
+                var session = DiagnosticSession.Current;
+                session?.Set("workbuddy.business_code", error.BusinessCode);
+                session?.Set("workbuddy.upstream_request_id", error.UpstreamRequestId);
+                session?.Set("workbuddy.retry_allowed", error.RetryAllowed);
+                session?.Fail(status, error.GatewayCode, stage);
+                var body = error.ToJson();
+                if (streaming && downstreamStarted)
+                {
+                    if (streamBridge is not null) { await streamBridge.FailAsync(error, cancellationToken); await streamBridge.CompleteAsync(cancellationToken); body = streamBridge.Body; }
+                    else { body = "event: error\ndata: " + body + "\n\n"; await context.Response.WriteAsync(body, cancellationToken); }
+                }
+                else
+                {
+                    context.Response.StatusCode = status;
+                    context.Response.ContentType = "application/json; charset=utf-8";
+                    await context.Response.WriteAsync(body, cancellationToken);
+                }
+                return new(status, false, observedTokens, timeToFirstMeaningfulOutput, body, lease.AccountId, error.GatewayCode, error);
             }
 
             if (streaming)
             {
-                context.Response.StatusCode = 200;
-                if (streamBridge is null)
-                {
-                    context.Response.ContentType = "text/event-stream; charset=utf-8";
-                    context.Response.Headers.CacheControl = "no-cache";
-                }
-                else
-                {
-                    await streamBridge.StartAsync(context, cancellationToken).ConfigureAwait(false);
-                }
-
                 using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
                 var capturedStream = new StringBuilder();
-
-                while (!cancellationToken.IsCancellationRequested)
+                var trustedFinish = false;
+                await foreach (var evt in ServerSentEvents.ReadAsync(stream, cancellationToken))
                 {
-                    var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-                    if (line is null) break;
-
-                    string? chunkToWrite = null;
-                    if (line.StartsWith("data:", StringComparison.Ordinal))
+                    if (WorkBuddyUpstreamErrorParser.TryParse(evt.Data, out var error))
+                        return await FailAsync(error!, downstreamStarted ? 502 : (error!.BusinessCode == 11128 ? 400 : 502), "workbuddy_upstream_stream");
+                    if (evt.IsDone) break;
+                    try
                     {
-                        var dataPayload = line[5..].Trim();
-                        if (dataPayload == "[DONE]")
-                        {
-                            chunkToWrite = "[DONE]";
-                        }
-                        else
-                        {
-                            var sanitized = WorkBuddyRequestAdapter.SanitizeSseChunk(dataPayload);
-                            if (sanitized is not null)
-                            {
-                                line = $"data: {sanitized}";
-                                chunkToWrite = sanitized;
-                            }
-                            else
-                            {
-                                chunkToWrite = dataPayload;
-                            }
-                        }
+                        using var doc = JsonDocument.Parse(evt.Data);
+                        if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new JsonException();
+                        if (doc.RootElement.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+                            observedTokens = OpenAiUsageParser.Parse(evt.Data);
+                        if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array)
+                            trustedFinish |= choices.EnumerateArray().Any(c => c.TryGetProperty("finish_reason", out var reason) && reason.ValueKind == JsonValueKind.String);
                     }
-
+                    catch (JsonException)
+                    {
+                        return await FailAsync(new(WorkBuddyFailureKind.UpstreamError, "workbuddy_invalid_stream", null, null, null), 502, "workbuddy_upstream_stream");
+                    }
+                    if (!downstreamStarted)
+                    {
+                        context.Response.StatusCode = 200;
+                        context.Response.ContentType = "text/event-stream; charset=utf-8";
+                        context.Response.Headers.CacheControl = "no-cache";
+                        if (streamBridge is not null) await streamBridge.StartAsync(context, cancellationToken);
+                        downstreamStarted = true;
+                    }
+                    var payload = WorkBuddyRequestAdapter.SanitizeSseChunk(evt.Data) ?? evt.Data;
                     timeToFirstMeaningfulOutput ??= stopwatch.ElapsedMilliseconds;
-
-                    if (streamBridge is null)
+                    if (streamBridge is not null) await streamBridge.WriteChatChunkAsync(payload, cancellationToken);
+                    else
                     {
-                        var bytes = Encoding.UTF8.GetBytes(line + "\n");
-                        if (capturedStream.Length < 1000000) capturedStream.Append(line).Append('\n');
-                        await context.Response.Body.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-                        await context.Response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    else if (chunkToWrite is not null)
-                    {
-                        await streamBridge.WriteChatChunkAsync(chunkToWrite, cancellationToken).ConfigureAwait(false);
+                        var frame = "data: " + payload.Replace("\n", "\ndata: ") + "\n\n";
+                        if (capturedStream.Length < 1000000) capturedStream.Append(frame.AsSpan(0, Math.Min(frame.Length, 1000000 - capturedStream.Length)));
+                        await context.Response.WriteAsync(frame, cancellationToken);
+                        await context.Response.Body.FlushAsync(cancellationToken);
                     }
                 }
+                if (!trustedFinish)
+                    return await FailAsync(new(WorkBuddyFailureKind.UpstreamError, "upstream_incomplete", null, null, null), 502, "workbuddy_upstream_stream");
+                if (streamBridge is null) await context.Response.WriteAsync("data: [DONE]\n\n", cancellationToken);
 
                 if (streamBridge is not null)
                 {
@@ -196,19 +199,18 @@ public sealed class WorkBuddyChatCompletionsAdapter(
                     return new WorkBuddyChatCompletionResult(
                         streamBridge.HasError ? 502 : 200,
                         !streamBridge.HasError,
-                        UsageTokens.Unknown,
+                        observedTokens,
                         timeToFirstMeaningfulOutput,
                         body,
                         lease.AccountId);
                 }
 
-                return new WorkBuddyChatCompletionResult(200, true, UsageTokens.Unknown, timeToFirstMeaningfulOutput, capturedStream.ToString(), lease.AccountId);
+                return new WorkBuddyChatCompletionResult(200, true, observedTokens, timeToFirstMeaningfulOutput, capturedStream.ToString(), lease.AccountId);
             }
             else
             {
                 // Aggregate upstream stream for non-streaming client
                 using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
 
                 var contentBuilder = new StringBuilder();
                 var reasoningBuilder = new StringBuilder();
@@ -218,19 +220,19 @@ public sealed class WorkBuddyChatCompletionsAdapter(
                 JsonNode? upstreamUsage = null;
                 string? responseId = null;
 
-                while (!cancellationToken.IsCancellationRequested)
+                await foreach (var evt in ServerSentEvents.ReadAsync(stream, cancellationToken))
                 {
-                    var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-                    if (line is null) break;
-                    if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-
-                    var payload = line[5..].Trim();
-                    if (payload == "[DONE]") break;
-
+                    var payload = evt.Data;
+                    if (WorkBuddyUpstreamErrorParser.TryParse(payload, out var error))
+                        return await FailAsync(error!, error!.BusinessCode == 11128 ? 400 : 502, "workbuddy_upstream_business");
+                    if (evt.IsDone) break;
                     try
                     {
                         using var doc = JsonDocument.Parse(payload);
                         var root = doc.RootElement;
+                        if (root.ValueKind != JsonValueKind.Object) throw new JsonException();
+                        if (root.TryGetProperty("usage", out var observed) && observed.ValueKind == JsonValueKind.Object)
+                            observedTokens = OpenAiUsageParser.Parse(payload);
                         if (root.TryGetProperty("usage", out var usageElement) && usageElement.ValueKind == JsonValueKind.Object)
                             upstreamUsage = JsonNode.Parse(usageElement.GetRawText());
                         if (responseId is null && root.TryGetProperty("id", out var idProp))
@@ -276,18 +278,12 @@ public sealed class WorkBuddyChatCompletionsAdapter(
                     }
                     catch (JsonException)
                     {
-                        // ignore malformed sse frames during aggregation
+                        return await FailAsync(new(WorkBuddyFailureKind.UpstreamError, "workbuddy_invalid_stream", null, null, null), 502, "workbuddy_upstream_stream");
                     }
                 }
 
                 if (!finished)
-                {
-                    const string failure = "{\"error\":{\"message\":\"WorkBuddy stream ended before completion.\",\"code\":\"upstream_incomplete\"}}";
-                    context.Response.StatusCode = 502;
-                    context.Response.ContentType = "application/json";
-                    await context.Response.WriteAsync(failure, cancellationToken).ConfigureAwait(false);
-                    return new WorkBuddyChatCompletionResult(502, false, UsageTokens.Unknown, null, failure, lease.AccountId, "WorkBuddy stream incomplete.");
-                }
+                    return await FailAsync(new(WorkBuddyFailureKind.UpstreamError, "upstream_incomplete", null, null, null), 502, "workbuddy_upstream_stream");
 
                 var fullContent = contentBuilder.ToString();
                 var fullReasoning = reasoningBuilder.ToString();

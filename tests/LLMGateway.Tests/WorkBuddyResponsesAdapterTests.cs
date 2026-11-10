@@ -136,7 +136,22 @@ public sealed class WorkBuddyResponsesAdapterTests
         Assert.False(result.IsSuccessStatusCode);
         Assert.Equal(401, result.StatusCode);
         Assert.Equal(401, context.Response.StatusCode);
-        Assert.Contains("invalid token", result.Body);
+        Assert.Contains("workbuddy_upstream_error", result.Body);
+    }
+
+    [Fact]
+    public async Task Stream_business_error_preserves_details_and_never_completes()
+    {
+        var chat = CreateChatAdapter(new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        { Content = new StringContent("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\ndata: {\"code\":11128,\"requestId\":\"request-123\",\"retry_policy\":{\"retry\":false}}\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream") }));
+        var context = new DefaultHttpContext(); context.Response.Body = new MemoryStream();
+        var result = await new WorkBuddyResponsesAdapter(chat).ExecuteAsync(context, new Provider("wb", "WorkBuddy", "", ProviderKind.WorkBuddyOAuth), "{\"model\":\"public\",\"input\":\"hi\"}", "public", "model", true);
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal(502, result.StatusCode);
+        Assert.Contains("response.failed", result.Body);
+        Assert.Contains("request-123", result.Body);
+        Assert.Contains("11128", result.Body);
+        Assert.DoesNotContain("response.completed", result.Body);
     }
 
     private static WorkBuddyChatCompletionsAdapter CreateChatAdapter(HttpMessageHandler handler)

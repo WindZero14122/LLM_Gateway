@@ -630,6 +630,8 @@ public static class ResponsesEndpoint
                     providerModel.ModelId,
                     compactionUpstreamStreaming,
                     upstreamCancellationToken).ConfigureAwait(false);
+                if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
+                usageCapture.FailureReason = adapted.FailureReason;
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.OAuthAccountScopeKey = adapted.OAuthAccountScopeKey;
                 usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;
