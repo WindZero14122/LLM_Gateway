@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前版本：`0.70.9`。修复 WorkBuddy 空 finish_reason 导致 Responses 提前结束、正文截短或空回复；保留 0.70.8 的 DSH 宿主说明适配和既有路由、鉴权及诊断行为。
+当前版本：`0.70.10`。适配 Codex 作为 WorkBuddy 下游：接受 summary-only reasoning、verbosity-only text 参数及实际 CLI 身份声明；保留 0.70.9 的完整流式文本修复和原生上下文保护。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 

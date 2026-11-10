@@ -7,6 +7,7 @@ public static class WorkBuddyIdentityAdapter
     private static Regex Rule(string pattern) => new(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
     private static readonly (string Id, Regex Pattern, string Replacement)[] Rules =
     [
+        ("codex_cli_identity", Rule(@"^You are a coding agent running in the Codex CLI, a terminal-based coding assistant\. Codex CLI is an open source project led by OpenAI\."), "You are a coding assistant running in a terminal."),
         ("codex_identity", Rule(@"^You are Codex, an agent based on [^\r\n]+?\.(?=\s|$)"), "You are an AI assistant."),
         ("claude_code_identity", Rule(@"^You are Claude Code, Anthropic's official CLI for Claude\."), "You are an AI assistant."),
         ("dsh_identity", Rule(@"^You are an AI agent powered by DeepSeek Harness\."), "You are an AI assistant."),

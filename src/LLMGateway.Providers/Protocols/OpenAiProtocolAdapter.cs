@@ -247,22 +247,32 @@ public static class OpenAiProtocolAdapter
 
         if (root.TryGetProperty("reasoning", out var reasoning))
         {
-            if (reasoning.ValueKind != JsonValueKind.Object || !reasoning.TryGetProperty("effort", out var effort) || effort.ValueKind != JsonValueKind.String)
+            if (reasoning.ValueKind != JsonValueKind.Object)
             {
-                throw Unsupported("reasoning must contain a string effort.", "reasoning");
+                throw Unsupported("reasoning must be an object.", "reasoning");
             }
-
-            output["reasoning_effort"] = Clone(effort);
+            if (reasoning.TryGetProperty("effort", out var effort))
+            {
+                if (effort.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(effort.GetString()))
+                    throw Unsupported("reasoning.effort must be a non-empty string.", "reasoning.effort");
+                output["reasoning_effort"] = Clone(effort);
+            }
         }
 
         if (root.TryGetProperty("text", out var text))
         {
-            if (text.ValueKind != JsonValueKind.Object || !text.TryGetProperty("format", out var format))
+            if (text.ValueKind != JsonValueKind.Object)
             {
-                throw Unsupported("text must contain a format object.", "text");
+                throw Unsupported("text must be an object.", "text");
             }
-
-            output["response_format"] = ConvertResponsesFormatToChat(format);
+            if (text.TryGetProperty("format", out var format))
+                output["response_format"] = ConvertResponsesFormatToChat(format);
+            if (text.TryGetProperty("verbosity", out var verbosity))
+            {
+                if (verbosity.ValueKind != JsonValueKind.String || verbosity.GetString() is not ("low" or "medium" or "high"))
+                    throw Unsupported("text.verbosity must be low, medium, or high.", "text.verbosity");
+                output["verbosity"] = Clone(verbosity);
+            }
         }
 
         var chatTools = ConvertResponsesToolsToChat(root, toolNames);

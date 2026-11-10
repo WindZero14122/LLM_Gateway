@@ -1,3 +1,9 @@
+# 0.70.10（2026-11-10）
+
+- 修复 Codex Responses 只含 reasoning.summary 时被错误要求填写 effort；未指定强度不生成 reasoning_effort，显式错误类型或空强度仍拒绝。
+- text.format 与 text.verbosity 独立解析；支持桌面 Codex 的 verbosity-only 形状，显式低/中/高映射至 Chat verbosity，保持 JSON schema 格式转换。
+- 新增精确 Codex CLI 身份声明适配，保留后续安全、权限、能力说明与用户正文；复用既有命名空间和工具回放组件，不放宽密文、来源或原生上下文保护。
+
 # 0.70.9（2026-11-10）
 
 - 修复 WorkBuddy 中间片段携带空 finish_reason 时，Chat→Responses 提前标记完成并丢弃后续文字的问题；空字符串与纯空白均按未结束处理。

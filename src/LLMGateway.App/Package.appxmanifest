@@ -11,7 +11,7 @@
   <Identity
     Name="832414AF-CF85-4425-98B3-EB8D51BBE89E"
     Publisher="CN=AppPublisher"
-    Version="0.70.9.0" />
+    Version="0.70.10.0" />
 
   <mp:PhoneIdentity PhoneProductId="832414AF-CF85-4425-98B3-EB8D51BBE89E" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

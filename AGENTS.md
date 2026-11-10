@@ -1,3 +1,9 @@
+## 0.70.10 Codex 下游使用 WorkBuddy（2026-11-10）
+
+- 实际 CLI 0.157.1 请求复现 summary-only reasoning 的本地 422，修复 effort 可选；text.format 与 verbosity 分开处理，补齐桌面 verbosity-only 参数。
+- 精确适配 CLI 完整身份声明前缀，保留其余安全规则和用户/工具数据；来源、密文和原生 blocker 不变。
+- 新增 16 项回归，全量 Release 2529/2529 通过；独立 home/目录/HTTP 网关的真实 CLI 精确正文、原生 get_goal 和回传续答成功；桌面形状的流式/非流式正文对照成功。
+- 未修改现有 Codex 配置或切换主会话。桌面真实会话、长上下文压缩和子代理真实上游验收待执行；详情见 docs/codex-workbuddy-acceptance.md。
 ## 0.70.9 WorkBuddy 空结束原因导致 Responses 丢文本（2026-11-10）
 
 - 真实 SSE 证实 WorkBuddy 中间片段 finish_reason=""；公共转换器误判结束丢弃后续文本。收紧公共转换器和 WorkBuddy 流式/非流式共三处判断，仅非空白结束原因可完成。
@@ -1795,3 +1801,5 @@ pwsh -File eng/Publish-App.ps1
 0.70.8 双架构安装器已生成并通过 FileVersion、自包含运行时、XBF/PRI、资源和 PE 架构门禁；LLMGateway-Setup-0.70.8-arm64.exe：62398033 字节；LLMGateway-Setup-0.70.8-x64.exe：67255361 字节。均 0.70.8.0，仅构建、未安装；已复制至主工作区 artifacts。OpenList 目录查询及 x64、ARM64 两份安装器上传均返回工具错误，远端归档尚未确认。
 
 0.70.9 双架构安装器均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁，FileVersion 0.70.9.0。x64 67,260,697 字节；ARM64 62,403,517 字节，已保存在主工作区 artifacts。两份 OpenList 上传均返回工具错误，远端归档未确认；没有上传校验材料、账号或验收数据。按用户选择仅保留安装包，未安装。
+
+0.70.10 完整 Release 构建 0 错误、版本及双架构发布门禁通过；x64 67,309,332 字节、ARM64 62,415,908 字节。安装器已复制至主 artifacts，仅构建未安装。OpenList 两份上传均失败，远端归档未确认。

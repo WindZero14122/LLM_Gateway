@@ -7,6 +7,60 @@ namespace LLMGateway.Tests;
 public sealed class OpenAiProtocolAdapterTests
 {
     [Theory]
+    [InlineData("low")]
+    [InlineData("medium")]
+    [InlineData("high")]
+    public void Verbosity_without_format_is_mapped_independently(string verbosity)
+    {
+        using var result = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(JsonSerializer.Serialize(new { model = "m", input = "hi", text = new { verbosity } }), "upstream"));
+        Assert.Equal(verbosity, result.RootElement.GetProperty("verbosity").GetString());
+        Assert.False(result.RootElement.TryGetProperty("response_format", out _));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("3")]
+    [InlineData("\"loud\"")]
+    public void Invalid_verbosity_is_rejected(string verbosity)
+    {
+        Assert.Throws<ProtocolAdapterException>(() => OpenAiProtocolAdapter.ResponsesRequestToChatCompletions("{\"model\":\"m\",\"input\":\"hi\",\"text\":{\"verbosity\":" + verbosity + "}}", "upstream"));
+    }
+
+    [Fact]
+    public void Empty_text_options_do_not_imply_a_response_format()
+    {
+        using var result = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions("""{"model":"m","input":"hi","text":{}}""", "upstream"));
+        Assert.False(result.RootElement.TryGetProperty("response_format", out _));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"summary\":\"auto\"}")]
+    [InlineData("{\"summary\":\"detailed\"}")]
+    public void Summary_only_reasoning_does_not_invent_an_effort(string reasoning)
+    {
+        using var result = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions("{\"model\":\"m\",\"input\":\"hi\",\"reasoning\":" + reasoning + "}", "upstream"));
+        Assert.False(result.RootElement.TryGetProperty("reasoning_effort", out _));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("123")]
+    [InlineData("\"\"")]
+    [InlineData("\" \"")]
+    public void Explicit_invalid_reasoning_effort_is_rejected(string effort)
+    {
+        Assert.Throws<ProtocolAdapterException>(() => OpenAiProtocolAdapter.ResponsesRequestToChatCompletions("{\"model\":\"m\",\"input\":\"hi\",\"reasoning\":{\"effort\":" + effort + "}}", "upstream"));
+    }
+
+    [Fact]
+    public void Explicit_effort_is_preserved_with_summary()
+    {
+        using var result = JsonDocument.Parse(OpenAiProtocolAdapter.ResponsesRequestToChatCompletions("""{"model":"m","input":"hi","reasoning":{"summary":"auto","effort":"high"}}""", "upstream"));
+        Assert.Equal("high", result.RootElement.GetProperty("reasoning_effort").GetString());
+    }
+
+    [Theory]
     [InlineData("https://example.com/video.mp4")]
     [InlineData("data:video/mp4;base64,AAAA")]
     public void Video_url_round_trips_between_chat_and_responses(string url)

@@ -6,6 +6,20 @@ namespace LLMGateway.Tests;
 public sealed class WorkBuddyChannelContractTests
 {
     [Fact]
+    public void Codex_cli_identity_is_adapted_without_changing_permissions_or_user_data()
+    {
+        const string identity = "You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI.";
+        const string tail = " You are expected to be precise, safe, and helpful.\r\nSandbox: read-only. Keep all approvals.";
+        var source = new JsonObject { ["messages"] = new JsonArray(new JsonObject { ["role"] = "system", ["content"] = identity + tail }, new JsonObject { ["role"] = "user", ["content"] = identity }) };
+        var result = WorkBuddyRequestAdapter.NormalizeRequestDetailed(source.ToJsonString());
+        var output = JsonNode.Parse(result.Json)!;
+        Assert.Equal("You are a coding assistant running in a terminal." + tail, output["messages"]![0]!["content"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(source["messages"]![1], output["messages"]![1]));
+        Assert.Equal(1, result.IdentityRuleHits["codex_cli_identity"]);
+        Assert.Equal(result.Json, WorkBuddyRequestAdapter.NormalizeRequest(result.Json));
+    }
+
+    [Fact]
     public void Gui_identity_prefix_is_adapted_when_later_prose_contains_inline_code()
     {
         const string tail = " whose URL the runtime context names. Use `pnpm run dev:web` from this checkout; do not start a replacement server.";
