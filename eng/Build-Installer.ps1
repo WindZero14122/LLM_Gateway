@@ -121,9 +121,15 @@ if ($languageDefinition -notmatch ('(?m)^LanguageName=' + $simplifiedChineseName
 if ($installerDefinition -notmatch '(?m)^Filename:\s*"\{app\}\\LLMGateway\.exe";\s*Description:\s*"启动 Gateway";\s*Flags:\s*nowait postinstall skipifsilent\s*$') {
     throw 'Installer must offer the default-checked, silent-safe Launch Gateway run entry.'
 }
-if ($installerDefinition -notmatch '(?m)^CloseApplications=yes\s*$' -or
+if ($installerDefinition -notmatch '(?m)^CloseApplications=force\s*$' -or
     $installerDefinition -notmatch '(?m)^RestartApplications=no\s*$') {
     throw 'Installer must close applications using files in [InstallDelete] and leave them closed after an upgrade.'
+}
+if ($installerDefinition -notmatch '(?ms)^\[Code\]\s*.*?function PrepareToInstall\(var NeedsRestart: Boolean\): String;.*?InstallerExit.*?SetEvent') {
+    throw 'Installer must request an orderly application exit before replacing installed files.'
+}
+if ($installerDefinition -match '\bExec\s*\(\s*ExpandConstant\s*\(\s*''\{app\}\\LLMGateway\.exe''') {
+    throw 'Installer shutdown must not launch the installed executable: older versions do not recognize the shutdown argument.'
 }
 $installerPayloadEntries = [regex]::Matches($installerDefinition, '(?m)^Source:\s*"\{#AppSource\}\\\*";[^\r\n]*')
 if ($installerPayloadEntries.Count -ne 1 -or $installerPayloadEntries[0].Value -notmatch 'Excludes:\s*"\*\.pdb"') {

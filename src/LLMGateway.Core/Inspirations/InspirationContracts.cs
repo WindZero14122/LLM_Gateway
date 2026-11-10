@@ -33,6 +33,11 @@ public interface IInspirationProjectRepository
         string folderPath,
         CancellationToken cancellationToken = default);
 
+    Task<InspirationProject> BindFolderAsync(
+        string id,
+        string folderPath,
+        CancellationToken cancellationToken = default);
+
     Task<InspirationProjectDeletionResult> DeleteAndArchiveAsync(
         string id,
         CancellationToken cancellationToken = default);

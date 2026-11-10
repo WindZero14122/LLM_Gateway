@@ -194,6 +194,20 @@ public sealed class AntigravityOAuthProviderTests
         Assert.True(byId.ContainsKey("gemini-2.5-flash"));
     }
 
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"models\":{}}")]
+    [InlineData("{\"currentTier\":{\"id\":\"free-tier\"},\"webSearchModelIds\":[]}")]
+    public async Task Empty_catalog_variants_include_known_models(string payload)
+    {
+        var handler = new StubHandler(_ => Task.FromResult(Json(payload)));
+        var client = new AntigravityOAuthClient(new HttpClient(handler), TestOptions());
+        var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
+            "account-1", null, "access-token", new Dictionary<string, string> { ["projectId"] = "project-1" }));
+        Assert.Contains(models, model => model.UpstreamModelId == "gemini-4-argon");
+        Assert.Equal(AntigravityOAuthClient.DefaultKnownModels.Count, models.Count);
+    }
+
     private static AntigravityOAuthProvider CreateProvider(HttpMessageHandler handler, IOAuthLoginTransactionStore store)
         => new(new AntigravityOAuthClient(new HttpClient(handler), TestOptions()), store);
 

@@ -276,9 +276,12 @@ public sealed class AntigravityOAuthClient
             if (root.ValueKind == JsonValueKind.Object &&
                 (root.TryGetProperty("webSearchModelIds", out _) || root.TryGetProperty("currentTier", out _)))
             {
-                return Array.Empty<DiscoveredOAuthModel>();
+                models = default;
             }
-            models = root;
+            else
+            {
+                models = root;
+            }
         }
 
         var discovered = new Dictionary<string, DiscoveredOAuthModel>(StringComparer.OrdinalIgnoreCase);

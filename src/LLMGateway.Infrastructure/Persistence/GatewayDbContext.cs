@@ -36,6 +36,14 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<ProjectContextProposalRow> ProjectContextProposals => Set<ProjectContextProposalRow>();
     public DbSet<ProjectContextCredentialRow> ProjectContextCredentials => Set<ProjectContextCredentialRow>();
     public DbSet<ProjectContextEventRow> ProjectContextEvents => Set<ProjectContextEventRow>();
+    public DbSet<InspirationProjectBindingRow> InspirationProjectBindings => Set<InspirationProjectBindingRow>();
+    public DbSet<SyncDatabaseStateRow> SyncDatabaseStates => Set<SyncDatabaseStateRow>();
+    public DbSet<SyncChangeRow> SyncChanges => Set<SyncChangeRow>();
+    public DbSet<SyncUnitRow> SyncUnits => Set<SyncUnitRow>();
+    public DbSet<SyncSpaceRow> SyncSpaces => Set<SyncSpaceRow>();
+    public DbSet<SyncBaselineRow> SyncBaselines => Set<SyncBaselineRow>();
+    public DbSet<SyncConflictRow> SyncConflicts => Set<SyncConflictRow>();
+    public DbSet<SyncPendingPublicationRow> SyncPendingPublications => Set<SyncPendingPublicationRow>();
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ProviderRow>(entity =>
@@ -51,6 +59,78 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             // 限额参考配置（v0.9.10）：纯展示功能，网关运行时（GatewayCatalog/路由）永不读取。
             entity.Property(row => row.QuotaReferenceJson).HasMaxLength(8192);
             entity.HasIndex(row => row.SortOrder);
+        });
+
+        modelBuilder.Entity<InspirationProjectBindingRow>(entity =>
+        {
+            entity.ToTable("inspiration_project_bindings");
+            entity.HasKey(row => row.ProjectId);
+            entity.Property(row => row.ProjectId).HasMaxLength(128);
+            entity.Property(row => row.FolderPath).HasMaxLength(4096).IsRequired();
+            entity.Property(row => row.NormalizedFolderPath).HasMaxLength(4096).IsRequired();
+        });
+
+        modelBuilder.Entity<SyncDatabaseStateRow>(entity =>
+        {
+            entity.ToTable("sync_database_state");
+            entity.HasKey(row => row.Id);
+        });
+
+        modelBuilder.Entity<SyncChangeRow>(entity =>
+        {
+            entity.ToTable("sync_changes");
+            entity.HasKey(row => row.Sequence);
+            entity.Property(row => row.Sequence).ValueGeneratedOnAdd();
+            entity.Property(row => row.UnitKind).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.UnitKey).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.Operation).HasMaxLength(32).IsRequired();
+            entity.Property(row => row.Origin).HasMaxLength(32).IsRequired();
+            entity.HasIndex(row => row.UnitKey);
+        });
+
+        modelBuilder.Entity<SyncUnitRow>(entity =>
+        {
+            entity.ToTable("sync_units");
+            entity.HasKey(row => row.UnitKey);
+            entity.Property(row => row.UnitKey).HasMaxLength(256);
+            entity.Property(row => row.UnitKind).HasMaxLength(64).IsRequired();
+        });
+
+        modelBuilder.Entity<SyncSpaceRow>(entity =>
+        {
+            entity.ToTable("sync_spaces");
+            entity.HasKey(row => row.SpaceId);
+            entity.Property(row => row.SpaceId).HasMaxLength(128);
+            entity.Property(row => row.DeviceId).HasMaxLength(128).IsRequired();
+        });
+
+        modelBuilder.Entity<SyncBaselineRow>(entity =>
+        {
+            entity.ToTable("sync_baselines");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.SpaceId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.UnitKey).HasMaxLength(256).IsRequired();
+            entity.HasIndex(row => new { row.SpaceId, row.UnitKey }).IsUnique();
+        });
+
+        modelBuilder.Entity<SyncConflictRow>(entity =>
+        {
+            entity.ToTable("sync_conflicts");
+            entity.HasKey(row => row.ConflictId);
+            entity.Property(row => row.ConflictId).HasMaxLength(128);
+            entity.Property(row => row.UnitKind).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.UnitKey).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.Reason).HasMaxLength(1024).IsRequired();
+            entity.Property(row => row.ResolutionApplied).HasDefaultValue(false);
+        });
+
+        modelBuilder.Entity<SyncPendingPublicationRow>(entity =>
+        {
+            entity.ToTable("sync_pending_publications");
+            entity.HasKey(row => row.CommitId);
+            entity.Property(row => row.CommitId).HasMaxLength(128);
+            entity.Property(row => row.SpaceId).HasMaxLength(128).IsRequired();
         });
 
         modelBuilder.Entity<ProviderModelRow>(entity =>
@@ -721,3 +801,82 @@ public sealed class AntigravityOAuthQuotaSnapshotRow
     public string SnapshotJson { get; set; } = string.Empty;
 }
 
+public sealed class InspirationProjectBindingRow
+{
+    public string ProjectId { get; set; } = string.Empty;
+    public string FolderPath { get; set; } = string.Empty;
+    public string NormalizedFolderPath { get; set; } = string.Empty;
+    public DateTime BoundAtUtc { get; set; }
+}
+
+public sealed class SyncDatabaseStateRow
+{
+    public int Id { get; set; } = 1;
+    public long DataRevision { get; set; } = 1;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class SyncChangeRow
+{
+    public long Sequence { get; set; }
+    public string UnitKind { get; set; } = string.Empty;
+    public string UnitKey { get; set; } = string.Empty;
+    public string Operation { get; set; } = string.Empty;
+    public string Origin { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class SyncUnitRow
+{
+    public string UnitKey { get; set; } = string.Empty;
+    public string UnitKind { get; set; } = string.Empty;
+    public long Revision { get; set; }
+    public bool IsDeleted { get; set; }
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class SyncSpaceRow
+{
+    public string SpaceId { get; set; } = string.Empty;
+    public string DeviceId { get; set; } = string.Empty;
+    public string? LastAppliedCommitId { get; set; }
+    public string ScopeOptionsJson { get; set; } = "{}";
+    public bool IsInitialized { get; set; }
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class SyncBaselineRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string SpaceId { get; set; } = string.Empty;
+    public string UnitKey { get; set; } = string.Empty;
+    public string BaselineHash { get; set; } = string.Empty;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class SyncConflictRow
+{
+    public string ConflictId { get; set; } = string.Empty;
+    public string UnitKind { get; set; } = string.Empty;
+    public string UnitKey { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public string? LocalSummary { get; set; }
+    public string? RemoteSummary { get; set; }
+    public string? BaseRevision { get; set; }
+    public string? LocalRevision { get; set; }
+    public string? RemoteRevision { get; set; }
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public string? Resolution { get; set; }
+    public bool ResolutionApplied { get; set; }
+}
+
+public sealed class SyncPendingPublicationRow
+{
+    public string CommitId { get; set; } = string.Empty;
+    public string SpaceId { get; set; } = string.Empty;
+    public string? ExpectedRemoteETag { get; set; }
+    public string Phase { get; set; } = string.Empty;
+    public long SnapshotRevision { get; set; }
+    public string PayloadRef { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}

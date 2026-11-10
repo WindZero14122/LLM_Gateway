@@ -23,6 +23,57 @@
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
+[Code]
+function OpenEvent(DesiredAccess: LongWord; InheritHandle: Boolean; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(EventHandle: THandle): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function OpenMutex(DesiredAccess: LongWord; InheritHandle: Boolean; Name: String): THandle;
+  external 'OpenMutexW@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function ReleaseMutex(MutexHandle: THandle): Boolean;
+  external 'ReleaseMutex@kernel32.dll stdcall';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitEvent, InstanceMutex: THandle;
+  WaitResult: LongWord;
+begin
+  Result := '';
+  { Signal supported running instances without launching an older executable.
+    Custom data roots and legacy versions are handled by Restart Manager. }
+  ExitEvent := OpenEvent($0002, False, 'Local\LLMGateway.SingleInstance.InstallerExit');
+  if ExitEvent <> 0 then
+  begin
+    try
+      if not SetEvent(ExitEvent) then
+        Log('Application exit signal failed; Restart Manager will handle it.')
+      else
+      begin
+        InstanceMutex := OpenMutex($00100001, False, 'Local\LLMGateway.SingleInstance.Mutex');
+        if InstanceMutex <> 0 then
+        begin
+          try
+            WaitResult := WaitForSingleObject(InstanceMutex, 20000);
+            if (WaitResult = 0) or (WaitResult = $80) then
+              ReleaseMutex(InstanceMutex)
+            else
+              Log('Application exit timed out; Restart Manager will handle it.');
+          finally
+            CloseHandle(InstanceMutex);
+          end;
+        end;
+      end;
+    finally
+      CloseHandle(ExitEvent);
+    end;
+  end;
+end;
+
 [Setup]
 AppId={{A4DD2E28-7463-4C51-9C6B-2B4171495BC2}
 AppName=LLM Gateway
@@ -47,7 +98,9 @@ SetupIconFile="..\src\LLMGateway.App\Assets\AppIcon.ico"
 WizardStyle=modern
 Compression=lzma2/ultra64
 SolidCompression=yes
-CloseApplications=yes
+; Older versions do not understand /installer-shutdown and intercept normal close.
+; Restart Manager confirms closure in interactive setup before forcing the fallback.
+CloseApplications=force
 RestartApplications=no
 ArchitecturesAllowed={#InstallerArchitecture}
 ArchitecturesInstallIn64BitMode={#InstallerArchitecture}
