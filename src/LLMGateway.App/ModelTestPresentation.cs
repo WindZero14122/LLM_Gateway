@@ -134,7 +134,9 @@ internal static class ModelTestPresentation
     {
         var textBox = new TextBox
         {
-            Text = payload ?? "（本次测试未捕获到此内容）",
+            Text = payload is null
+                ? "（本次测试未捕获到此内容）"
+                : ModelTestPayloadFormatter.FormatForDisplay(payload),
             IsReadOnly = true,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
@@ -142,6 +144,8 @@ internal static class ModelTestPresentation
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        ScrollViewer.SetHorizontalScrollBarVisibility(textBox, ScrollBarVisibility.Disabled);
+        ScrollViewer.SetHorizontalScrollMode(textBox, ScrollMode.Disabled);
         var automationId = "ModelTestPayload_" + Interlocked.Increment(ref _payloadControlId);
         AutomationProperties.SetName(textBox, title);
         AutomationProperties.SetAutomationId(textBox, automationId);
