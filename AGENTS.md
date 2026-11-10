@@ -5,6 +5,14 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
+## 0.70.5 模型测试详情保留 JSON 多行内容（2026-11-10）
+
+- 设置 `TextBox.AcceptsReturn` 后再赋值格式化的原始请求/响应正文，防止单行模式将其归一化为第一行。
+- 保留 0.70.4 的可视高度与滚动设置；原始测试数据不修改。
+- 全量 LLMGateway.Tests 2467/2467 通过；完整解决方案 Release 构建 0 错误（既有 WMC1506）；版本门禁通过 0.70.5 / 0.70.5.0。Windows Sandbox 未启用，未完成实时窗口截图复核。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.70.5-x64.exe`：67,249,849 字节，SHA-256 `AA62C64D7756B1CE313D8791921AC8B57B379F35D5810E65A59BC5C56183BDAF`；ARM64 安装器 `artifacts/LLMGateway-Setup-0.70.5-arm64.exe`：62,368,211 字节，SHA-256 `3D8232C8723C7F49682C88E55C492D668C29E34FACE29DB6A65E87F1D71041F9`。FileVersion 均为 0.70.5.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未运行或安装。
+- OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway` 连接失败，远端归档未确认；两份本地产物保留。
+
 ## 0.70.4 模型测试详情原始正文多行显示修复（2026-11-10）
 
 - 基于 0.70.3，为非空原始请求与响应正文设置明确的 TextBox 可视高度；空正文仍使用紧凑高度，超长内容可在框内滚动。

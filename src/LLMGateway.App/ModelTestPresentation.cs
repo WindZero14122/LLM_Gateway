@@ -134,9 +134,6 @@ internal static class ModelTestPresentation
     {
         var textBox = new TextBox
         {
-            Text = payload is null
-                ? "（本次测试未捕获到此内容）"
-                : ModelTestPayloadFormatter.FormatForDisplay(payload),
             IsReadOnly = true,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
@@ -145,6 +142,11 @@ internal static class ModelTestPresentation
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        // Set AcceptsReturn before assigning text; otherwise TextBox may normalize
+        // embedded newlines as a single-line control and keep only the first line.
+        textBox.Text = payload is null
+            ? "（本次测试未捕获到此内容）"
+            : ModelTestPayloadFormatter.FormatForDisplay(payload);
         ScrollViewer.SetHorizontalScrollBarVisibility(textBox, ScrollBarVisibility.Disabled);
         ScrollViewer.SetHorizontalScrollMode(textBox, ScrollMode.Disabled);
         var automationId = "ModelTestPayload_" + Interlocked.Increment(ref _payloadControlId);
