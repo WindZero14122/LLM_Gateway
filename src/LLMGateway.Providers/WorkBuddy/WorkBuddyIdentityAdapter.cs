@@ -29,12 +29,15 @@ public static class WorkBuddyIdentityAdapter
                 else if (fence == marker) fence = null;
                 continue;
             }
-            if (fence is not null || trimmed.StartsWith('>') || line.Contains('`')) continue;
+            if (fence is not null || trimmed.StartsWith('>')) continue;
             foreach (var rule in Rules)
             {
                 try
                 {
-                    if (!rule.Pattern.IsMatch(trimmed)) continue;
+                    var match = rule.Pattern.Match(trimmed);
+                    // Inline code later in a prose paragraph must not hide its identity prefix.
+                    // Preserve declarations whose matched identity itself contains inline code.
+                    if (!match.Success || match.Value.Contains('`')) continue;
                     lines[i] = line[..(line.Length - trimmed.Length)] + rule.Pattern.Replace(trimmed, rule.Replacement, 1);
                     hits[rule.Id] = (hits.TryGetValue(rule.Id, out var count) ? count : 0) + 1;
                     break;

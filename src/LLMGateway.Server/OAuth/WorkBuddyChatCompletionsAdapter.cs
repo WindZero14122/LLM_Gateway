@@ -68,6 +68,7 @@ public sealed class WorkBuddyChatCompletionsAdapter(
         var normalization = WorkBuddyRequestAdapter.NormalizeRequestDetailed(rawJson, upstreamModelId);
         var normalizedJson = normalization.Json;
         foreach (var hit in normalization.IdentityRuleHits) DiagnosticSession.Current?.Set("workbuddy.identity." + hit.Key, hit.Value);
+        foreach (var hit in normalization.InstructionRuleHits) DiagnosticSession.Current?.Set("workbuddy.instructions." + hit.Key, hit.Value);
         var client = _httpClientFactory.CreateClient("WorkBuddyClient");
         var chatUri = new Uri(_options.BaseUrl, "/v2/chat/completions");
 

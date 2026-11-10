@@ -7,7 +7,10 @@ namespace LLMGateway.Providers.WorkBuddy;
 /// <summary>
 /// Normalizes the WorkBuddy chat protocol while preserving business content.
 /// </summary>
-public sealed record WorkBuddyNormalizationResult(string Json, IReadOnlyDictionary<string, int> IdentityRuleHits);
+public sealed record WorkBuddyNormalizationResult(string Json, IReadOnlyDictionary<string, int> IdentityRuleHits)
+{
+    public IReadOnlyDictionary<string, int> InstructionRuleHits { get; init; } = new Dictionary<string, int>();
+}
 
 public static class WorkBuddyRequestAdapter
 {
@@ -29,6 +32,7 @@ public static class WorkBuddyRequestAdapter
     public static WorkBuddyNormalizationResult NormalizeRequestDetailed(string rawJson, string? targetModelId = null)
     {
         var hits = new Dictionary<string, int>();
+        var instructionHits = new Dictionary<string, int>();
         var node = JsonNode.Parse(rawJson);
         if (node is not JsonObject root)
         {
@@ -62,7 +66,7 @@ public static class WorkBuddyRequestAdapter
                 // Adapt only explicit identity declarations.
                 if (msg["content"] is JsonValue contentVal && contentVal.TryGetValue<string>(out var contentStr))
                 {
-                    msg["content"] = WorkBuddyIdentityAdapter.Adapt(contentStr, hits);
+                    msg["content"] = AdaptText(contentStr, msg["role"]?.GetValue<string>() == "system");
                 }
                 else if (msg["content"] is JsonArray contentArr)
                 {
@@ -70,7 +74,7 @@ public static class WorkBuddyRequestAdapter
                     {
                         if (part is JsonObject partObj && partObj["text"] is JsonValue textVal && textVal.TryGetValue<string>(out var textStr))
                         {
-                            partObj["text"] = WorkBuddyIdentityAdapter.Adapt(textStr, hits);
+                            partObj["text"] = AdaptText(textStr, msg["role"]?.GetValue<string>() == "system");
                         }
                     }
                 }
@@ -97,7 +101,13 @@ public static class WorkBuddyRequestAdapter
             root.Remove("functions");
         }
 
-        return new(root.ToJsonString(JsonOptions), hits);
+        return new(root.ToJsonString(JsonOptions), hits) { InstructionRuleHits = instructionHits };
+
+        string AdaptText(string text, bool system)
+        {
+            if (system) text = WorkBuddyHostInstructionAdapter.AdaptDshSystem(text, instructionHits);
+            return WorkBuddyIdentityAdapter.Adapt(text, hits);
+        }
     }
 
     /// <summary>

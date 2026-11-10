@@ -5,6 +5,30 @@ namespace LLMGateway.Tests;
 
 public sealed class WorkBuddyChannelContractTests
 {
+    [Fact]
+    public void Gui_identity_prefix_is_adapted_when_later_prose_contains_inline_code()
+    {
+        const string tail = " whose URL the runtime context names. Use `pnpm run dev:web` from this checkout; do not start a replacement server.";
+        const string prefix = "You are interacting with the user through the DeepSeek Harness Web GUI";
+        var hits = new Dictionary<string, int>();
+        var actual = WorkBuddyIdentityAdapter.Adapt(prefix + tail, hits);
+        Assert.Equal("You are interacting with the user through the host application's Web GUI" + tail, actual);
+        Assert.Equal(1, hits["dsh_gui_identity"]);
+        Assert.Equal(actual, WorkBuddyIdentityAdapter.Adapt(actual, new Dictionary<string, int>()));
+    }
+
+    [Theory]
+    [InlineData("`You are interacting with the user through the DeepSeek Harness Web GUI`")]
+    [InlineData("> You are interacting with the user through the DeepSeek Harness Web GUI using `pnpm`.")]
+    [InlineData("```text\nYou are interacting with the user through the DeepSeek Harness Web GUI using `pnpm`.\n```")]
+    [InlineData("You are a coding agent powered by the `example` model.")]
+    public void Identity_examples_and_inline_identity_code_remain_unchanged(string text)
+    {
+        var hits = new Dictionary<string, int>();
+        Assert.Equal(text, WorkBuddyIdentityAdapter.Adapt(text, hits));
+        Assert.Empty(hits);
+    }
+
     [Theory]
     [InlineData(WorkBuddyRequestPurpose.Chat, "SaaS")]
     [InlineData(WorkBuddyRequestPurpose.Catalog, "WorkBuddy")]
