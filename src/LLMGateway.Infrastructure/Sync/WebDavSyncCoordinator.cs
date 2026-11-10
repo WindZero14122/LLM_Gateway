@@ -57,19 +57,22 @@ public sealed class WebDavSyncCoordinator
         {
             spaceId = SyncScopePolicy.ValidateSpaceId(spaceId);
             var localSpaceKey = SqliteSyncRepository.GetLocalSpaceKey(transport.ServerIdentity, spaceId);
+            // Some WebDAV servers return 409 for a GET whose parent collection is missing.
+            // Ensure collections from parent to child before probing files; a real GET conflict
+            // must still fail rather than being mistaken for an empty vault.
+            if (!await transport.CreateDirectoryAsync("LLMGateway", cancellationToken).ConfigureAwait(false) ||
+                !await transport.CreateDirectoryAsync($"LLMGateway/{spaceId}", cancellationToken).ConfigureAwait(false) ||
+                !await transport.CreateDirectoryAsync($"LLMGateway/{spaceId}/commits", cancellationToken).ConfigureAwait(false) ||
+                !await transport.CreateDirectoryAsync($"LLMGateway/{spaceId}/objects", cancellationToken).ConfigureAwait(false))
+            {
+                return new SyncCycleResult(false, null, 0, "初始化 WebDAV 同步目录失败。");
+            }
+
             var vaultPath = $"LLMGateway/{spaceId}/vault.json";
             var vaultResp = await transport.GetFileAsync(vaultPath, cancellationToken).ConfigureAwait(false);
             VaultHeader vault;
             if (!vaultResp.Success && vaultResp.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
-                if (!await transport.CreateDirectoryAsync("LLMGateway", cancellationToken).ConfigureAwait(false) ||
-                    !await transport.CreateDirectoryAsync($"LLMGateway/{spaceId}", cancellationToken).ConfigureAwait(false) ||
-                    !await transport.CreateDirectoryAsync($"LLMGateway/{spaceId}/commits", cancellationToken).ConfigureAwait(false) ||
-                    !await transport.CreateDirectoryAsync($"LLMGateway/{spaceId}/objects", cancellationToken).ConfigureAwait(false))
-                {
-                    return new SyncCycleResult(false, null, 0, "初始化 WebDAV 同步目录失败。");
-                }
-
                 vault = SyncVaultCrypto.CreateVault(spaceId, passphrase);
                 var vaultBytes = System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(vault));
                 var putVault = await transport.PutFileAsync(vaultPath, vaultBytes, ifNoneMatch: true, cancellationToken: cancellationToken).ConfigureAwait(false);

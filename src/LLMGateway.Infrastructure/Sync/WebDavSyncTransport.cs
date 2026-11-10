@@ -17,6 +17,11 @@ public sealed class WebDavSyncTransport : IDisposable
     public string ServerIdentity { get; }
 
     public WebDavSyncTransport(string baseUrl, string username, string password)
+        : this(baseUrl, username, password, null)
+    {
+    }
+
+    internal WebDavSyncTransport(string baseUrl, string username, string password, HttpMessageHandler? messageHandler)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ||
@@ -27,7 +32,7 @@ public sealed class WebDavSyncTransport : IDisposable
         _baseUrl = uri.AbsoluteUri.TrimEnd('/');
         ServerIdentity = _baseUrl + "\n" + username.Trim();
 
-        var handler = new HttpClientHandler
+        var handler = messageHandler ?? new HttpClientHandler
         {
             AllowAutoRedirect = false,
             Credentials = new NetworkCredential(username, password)
