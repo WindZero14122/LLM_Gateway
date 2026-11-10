@@ -61,3 +61,21 @@ DSH 日志还显示其 always 重试策略忽略了服务端 retry:false 后重�
 安装状态：用户明确选择仅保留安装包、暂不安装。本机现有目录 D:\LLM Gateway\LLMGateway 继续运行 0.70.7。未在当前 DSH 桌面会话发送新的验收消息；桌面真正执行 working_directory 及现场调用恢复仍待升级后验收。安装动作曾被自动审批拒绝，未执行；随后按用户选择取消安装。
 
 0.70.8 双架构安装器已生成并通过 FileVersion、自包含运行时、XBF/PRI、资源和 PE 架构门禁；LLMGateway-Setup-0.70.8-arm64.exe：62398033 字节；LLMGateway-Setup-0.70.8-x64.exe：67255361 字节。均 0.70.8.0，仅构建、未安装；已复制至主工作区 artifacts。OpenList 目录查询及 x64、ARM64 两份安装器上传均返回工具错误，远端归档尚未确认。本地安装器保留，没有上传校验清单或验收数据。
+
+## 0.70.9 正文截短修复（2026-11-10）
+
+0.70.8 安装后的 DSH 桌面现场测试没有再触发 11128，但普通回复先出现 EMPTY_RESPONSE 重试，最终仅显示 DS；DSH 实际 working_directory({}) 成功，结果回传后的正文仅显示“当前”。因此 0.70.8 的 HTTP 成功/完成标记验收不足以证明文本完整。
+
+捕获真实 WorkBuddy SSE 后确认：中间片段 finish_reason 为 ""，内容依次包含 DS、H、_WORK、BU、DD、Y、_OK，最终 finish_reason 才为 stop。相同原始流在旧 ChatCompletionsResponsesStreamAdapter 中正文为空、completed=true；仅把空结束原因按未结束处理即可重放得到完整 DSH_WORKBUDDY_OK。
+
+修复三处结束判断：公共 Chat→Responses 转换器、WorkBuddy 流式可信结束和非流式聚合都要求非空白 finish_reason。保留 stop/length/content_filter/tool_calls 的既有终态语义和尾部用量收集。空标记后 DONE/EOF 不能伪装成功。
+
+新增 10 项回归覆盖空字符串和纯空白、多片正文、完成响应最终正文、用量及提前结束；全量 Release 2513/2513 通过，0 跳过。测试编译保留既有三条 CS8602。
+
+正式修复代码在独立数据/随机端口运行真实 WorkBuddy：保留 DSH 消息与 51 工具，Chat/Responses 流式、非流式四组均逐字校验为 DSH_WORKBUDDY_OK；强制 working_directory 调用和结果续聊通过。验收账号通过既有 OAuthTokenCoordinator 获取。未修改 DSH 配置或会话数据文件，隔离程序和原始 SSE 只存忽略的 artifacts。
+
+本机 0.70.9 安装和 DSH 桌面复验待执行；构建或隔离验收不代表已安装恢复。
+
+完整解决方案 Release 构建 0 错误，保留既有 WMC1506；0.70.9 / 0.70.9.0 版本门禁通过。用户明确选择仅保留安装包自行安装，因此本次不升级或重启运行网关，DSH 桌面复验待用户安装后执行。
+
+0.70.9 双架构安装器均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁，FileVersion 0.70.9.0。x64 67,260,697 字节；ARM64 62,403,517 字节，已保存在主工作区 artifacts。两份 OpenList 上传均返回工具错误，远端归档未确认；没有上传校验材料、账号或验收数据。按用户选择仅保留安装包，未安装。

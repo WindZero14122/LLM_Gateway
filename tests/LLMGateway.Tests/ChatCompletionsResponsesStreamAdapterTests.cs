@@ -6,6 +6,30 @@ namespace LLMGateway.Tests;
 
 public sealed class ChatCompletionsResponsesStreamAdapterTests
 {
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(" ", true)]
+    [InlineData("", false)]
+    [InlineData(" ", false)]
+    public void Empty_finish_does_not_drop_text_or_authorize_completion(string reason, bool finalStop)
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("m", requireTrustedFinish: true, collectTrailingUsage: true);
+        var events = new List<ServerSentEvent>();
+        foreach (var text in new[] { "", "DS", "H_WORKBUDDY", "_OK" })
+            events.AddRange(adapter.Convert(new ServerSentEvent(JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text }, finish_reason = reason } } }))));
+        Assert.False(adapter.HasTrustedFinish);
+        if (finalStop) events.AddRange(adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18}}""")));
+        events.AddRange(adapter.Complete());
+        Assert.Equal("DSH_WORKBUDDY_OK", string.Concat(events.Where(e => e.Event == "response.output_text.delta").Select(e => JsonDocument.Parse(e.Data).RootElement.GetProperty("delta").GetString())));
+        Assert.Single(events, e => e.Event == (finalStop ? "response.completed" : "response.failed"));
+        if (finalStop)
+        {
+            using var terminal = JsonDocument.Parse(events.Single(e => e.Event == "response.completed").Data);
+            Assert.Equal("DSH_WORKBUDDY_OK", terminal.RootElement.GetProperty("response").GetProperty("output")[0].GetProperty("content")[0].GetProperty("text").GetString());
+        }
+        else Assert.DoesNotContain(events, e => e.Event == "response.completed");
+    }
+
     [Fact]
     public void Trailing_usage_is_included_in_the_single_completed_event()
     {

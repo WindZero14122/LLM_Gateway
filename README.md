@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前版本：`0.70.8`。修复 DeepSeek Harness 完整系统提示触发 WorkBuddy 11128：精确转换宿主路径引用说明，保留引用、读取与权限语义，并修复 GUI 身份声明后带行内代码时的漏匹配。保留 0.70.7 的请求契约、错误终态及 0.70.6 的密文竞争池原生路由修复。
+当前版本：`0.70.9`。修复 WorkBuddy 空 finish_reason 导致 Responses 提前结束、正文截短或空回复；保留 0.70.8 的 DSH 宿主说明适配和既有路由、鉴权及诊断行为。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 

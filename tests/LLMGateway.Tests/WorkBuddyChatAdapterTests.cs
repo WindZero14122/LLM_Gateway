@@ -10,6 +10,21 @@ namespace LLMGateway.Tests;
 
 public sealed class WorkBuddyChatAdapterTests
 {
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "")]
+    [InlineData(false, " ")]
+    [InlineData(true, " ")]
+    public async Task Empty_finish_with_done_is_incomplete(bool streaming, string reason)
+    {
+        var payload = JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = "partial" }, finish_reason = reason } } });
+        var adapter = CreateAdapter(new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("data: " + payload + "\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream") }));
+        var context = new DefaultHttpContext(); context.Response.Body = new MemoryStream();
+        var result = await adapter.ExecuteAsync(context, new Provider("p", "WorkBuddy", "", ProviderKind.WorkBuddyOAuth), "{\"messages\":[]}", "model", streaming);
+        Assert.False(result.IsSuccessStatusCode);
+        Assert.Equal("upstream_incomplete", result.FailureReason);
+    }
+
     [Fact]
     public async Task Catalog_uses_real_token_and_upstream_cli_roster()
     {

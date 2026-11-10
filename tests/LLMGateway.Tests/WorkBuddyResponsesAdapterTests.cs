@@ -12,6 +12,24 @@ namespace LLMGateway.Tests;
 
 public sealed class WorkBuddyResponsesAdapterTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Empty_finish_chunks_preserve_entire_text_and_final_usage(bool streaming)
+    {
+        var sse = string.Concat(new[] { "", "DS", "H_WORKBUDDY", "_OK" }.Select(text => "data: " + JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text }, finish_reason = "" } } }) + "\n\n")) +
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":8,\"total_tokens\":18}}\n\ndata: [DONE]\n\n";
+        var adapter = new WorkBuddyResponsesAdapter(CreateChatAdapter(new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") })));
+        var context = new DefaultHttpContext(); context.Response.Body = new MemoryStream();
+        var result = await adapter.ExecuteAsync(context, new Provider("wb", "WorkBuddy", "https://copilot.tencent.com", ProviderKind.WorkBuddyOAuth), "{\"model\":\"m\",\"input\":\"hi\"}", "m", "m", streaming);
+        Assert.True(result.IsSuccessStatusCode);
+        var finalJson = streaming ? result.Body!.Split('\n').Where(l => l.StartsWith("data: ")).Select(l => l[6..]).Single(l => l.Contains("\"response.completed\"")) : result.Body!;
+        using var doc = JsonDocument.Parse(finalJson);
+        var response = streaming ? doc.RootElement.GetProperty("response") : doc.RootElement;
+        Assert.Equal("DSH_WORKBUDDY_OK", response.GetProperty("output")[0].GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal(18, response.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+    }
+
     [Fact]
     public async Task Nonstreaming_converts_responses_input_to_chat_and_returns_responses_json()
     {

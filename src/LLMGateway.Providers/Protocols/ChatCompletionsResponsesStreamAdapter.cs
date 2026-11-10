@@ -110,7 +110,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
                 ProcessChatPayload(message, result);
             }
 
-            if (choice.TryGetProperty("finish_reason", out var finish) && finish.ValueKind == JsonValueKind.String && finish.GetString() is not null)
+            if (choice.TryGetProperty("finish_reason", out var finish) && finish.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(finish.GetString()))
             {
                 _hasTrustedFinish = true;
                 _finishReason = finish.GetString();

@@ -1,3 +1,9 @@
+## 0.70.9 WorkBuddy 空结束原因导致 Responses 丢文本（2026-11-10）
+
+- 真实 SSE 证实 WorkBuddy 中间片段 finish_reason=""；公共转换器误判结束丢弃后续文本。收紧公共转换器和 WorkBuddy 流式/非流式共三处判断，仅非空白结束原因可完成。
+- 新增 10 项回归，全量 Release 2513/2513 通过；空结束原因后 DONE/EOF 按不完整失败，正常终态和尾部用量保持。
+- 独立 HTTP 网关保留完整 DSH 消息和 51 工具，实际模型 Chat/Responses 四组流式/非流式逐字返回 DSH_WORKBUDDY_OK；工具调用与结果续聊通过。旧的只看 HTTP/完成标记验收已被正文断言替代。
+- 本机安装与 DSH 桌面复验待执行；不把隔离验证当作安装恢复。详情见 docs/workbuddy-channel-fix-status.md。
 ## 0.70.8 DSH 完整系统提示与 WorkBuddy 11128（2026-11-10）
 
 - 现场 0.70.7 GW-2d38decd2afc40c597bac97face62365 为上游 400/11128。由 DSH 0.2.2-rc.1 只读会话重建 5 消息、51 工具，定位到系统提示中宿主路径引用说明单独可触发拒绝；51 工具配简短消息可成功。
@@ -1787,3 +1793,5 @@ pwsh -File eng/Publish-App.ps1
 0.67.21 双架构安装器已通过版本、资源、运行时和标题功能门禁，仅构建未安装。x64 SHA256 EBDD461694DFA3E4E64BBDFCDA8690CAD164346C115C167448A8A8EE624BE2A0；ARM64 SHA256 354590F6F598CC8323D4EE5B64D4C5E35567D9CAC28BA1771682050DE84F97F6。源码提交18ef717，产物已复制至主目录artifacts，既有产物未删除。
 
 0.70.8 双架构安装器已生成并通过 FileVersion、自包含运行时、XBF/PRI、资源和 PE 架构门禁；LLMGateway-Setup-0.70.8-arm64.exe：62398033 字节；LLMGateway-Setup-0.70.8-x64.exe：67255361 字节。均 0.70.8.0，仅构建、未安装；已复制至主工作区 artifacts。OpenList 目录查询及 x64、ARM64 两份安装器上传均返回工具错误，远端归档尚未确认。
+
+0.70.9 双架构安装器均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁，FileVersion 0.70.9.0。x64 67,260,697 字节；ARM64 62,403,517 字节，已保存在主工作区 artifacts。两份 OpenList 上传均返回工具错误，远端归档未确认；没有上传校验材料、账号或验收数据。按用户选择仅保留安装包，未安装。

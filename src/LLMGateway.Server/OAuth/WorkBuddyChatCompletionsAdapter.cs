@@ -164,7 +164,7 @@ public sealed class WorkBuddyChatCompletionsAdapter(
                         if (doc.RootElement.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
                             observedTokens = OpenAiUsageParser.Parse(evt.Data);
                         if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array)
-                            trustedFinish |= choices.EnumerateArray().Any(c => c.TryGetProperty("finish_reason", out var reason) && reason.ValueKind == JsonValueKind.String);
+                            trustedFinish |= choices.EnumerateArray().Any(c => c.TryGetProperty("finish_reason", out var reason) && reason.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(reason.GetString()));
                     }
                     catch (JsonException)
                     {
@@ -270,7 +270,7 @@ public sealed class WorkBuddyChatCompletionsAdapter(
                                     }
                                 }
                             }
-                            if (choice.TryGetProperty("finish_reason", out var frVal) && frVal.ValueKind == JsonValueKind.String)
+                            if (choice.TryGetProperty("finish_reason", out var frVal) && frVal.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(frVal.GetString()))
                             {
                                 finishReason = frVal.GetString() ?? "stop";
                                 finished = true;
