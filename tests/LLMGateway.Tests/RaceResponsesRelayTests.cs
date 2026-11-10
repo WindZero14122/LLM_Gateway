@@ -375,19 +375,21 @@ public sealed class RaceResponsesRelayTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Encrypted_agent_message_uses_only_exact_first_party_race_member(bool streaming)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task Encrypted_agent_message_uses_only_exact_first_party_race_member(bool streaming, bool portable)
     {
         var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("third-party")));
-        var executor = new RecordingCodexExecutor(Completed("native-recovery"));
+        var executor = new RecordingCodexExecutor(Completed("native-recovery"), Completed("native-followup"));
         var accounts = new[] {
             Account("account", "codex-model", "subject-a"),
             Account("other", "codex-model", "subject-b"),
         };
         var fixture = CreateFixture(
             upstream,
-            [Member("codex-model", RaceMemberStage.Competition), Member("stub-model", RaceMemberStage.Fallback)],
+            [Member("codex-model", RaceMemberStage.Fallback), Member("stub-model", RaceMemberStage.Competition)],
             providerKind: id => id == "codex-model" ? ProviderKind.CodexOAuth : ProviderKind.OpenAiCompatibleApiKey,
             services: services =>
             {
@@ -401,7 +403,7 @@ public sealed class RaceResponsesRelayTests
         DiagnosticExecution.Current = session;
         try
         {
-            await fixture.Relay.ForwardAsync(context, fixture.Pool, encrypted);
+            await fixture.Relay.ForwardAsync(context, fixture.Pool, encrypted, portableContextEnabled: portable);
         }
         finally
         {
@@ -426,16 +428,29 @@ public sealed class RaceResponsesRelayTests
         Assert.Equal("False", record.Configuration["replay.recovery.third_party_sent"]);
         Assert.Equal("True", record.Configuration["replay.recovery.encrypted_preserved"]);
         Assert.DoesNotContain("opaque-agent-payload", JsonSerializer.Serialize(record), StringComparison.Ordinal);
+        {
+            var next = AuthenticatedContext(fixture, "account", "subject-a");
+            await fixture.Relay.ForwardAsync(next, fixture.Pool,
+                """{"model":"race","previous_response_id":"native-recovery","input":"Continue."}""",
+                portableContextEnabled: portable);
+            Assert.Equal(StatusCodes.Status200OK, next.Response.StatusCode);
+            Assert.Equal(2, executor.Requests.Count);
+            Assert.Empty(upstream.Requests);
+        }
+
     }
 
     [Theory]
-    [InlineData(0, "account", "subject-a")]
-    [InlineData(1, "missing", "subject-a")]
-    [InlineData(1, "account", "different-subject")]
+    [InlineData(0, "account", "subject-a", true)]
+    [InlineData(1, "missing", "subject-a", true)]
+    [InlineData(1, "account", "different-subject", true)]
+    [InlineData(0, "account", "subject-a", false)]
+    [InlineData(1, "missing", "subject-a", false)]
+    [InlineData(1, "account", "different-subject", false)]
     public async Task Encrypted_agent_message_refuses_ambiguous_or_mismatched_first_party_members_without_sending(
         int accountCount,
         string tokenAccount,
-        string tokenSubject)
+        string tokenSubject, bool portable)
     {
         var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("third-party")));
         var executor = new RecordingCodexExecutor(Completed("must-not-run"));
@@ -459,7 +474,7 @@ public sealed class RaceResponsesRelayTests
         DiagnosticExecution.Current = session;
         try
         {
-            await fixture.Relay.ForwardAsync(context, fixture.Pool, EncryptedAgentMessageRequest(streaming: false));
+            await fixture.Relay.ForwardAsync(context, fixture.Pool, EncryptedAgentMessageRequest(streaming: false), portableContextEnabled: portable);
         }
         finally
         {
@@ -483,8 +498,10 @@ public sealed class RaceResponsesRelayTests
         Assert.DoesNotContain("opaque-agent-payload", JsonSerializer.Serialize(record), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Encrypted_agent_message_refuses_multiple_exact_first_party_members_without_sending()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Encrypted_agent_message_refuses_multiple_exact_first_party_members_without_sending(bool portable)
     {
         var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("third-party")));
         var executor = new RecordingCodexExecutor(Completed("must-not-run"));
@@ -505,7 +522,7 @@ public sealed class RaceResponsesRelayTests
         DiagnosticExecution.Current = session;
         try
         {
-            await fixture.Relay.ForwardAsync(context, fixture.Pool, EncryptedAgentMessageRequest(streaming: false));
+            await fixture.Relay.ForwardAsync(context, fixture.Pool, EncryptedAgentMessageRequest(streaming: false), portableContextEnabled: portable);
         }
         finally
         {

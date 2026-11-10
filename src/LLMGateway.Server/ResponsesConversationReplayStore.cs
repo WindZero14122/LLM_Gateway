@@ -56,6 +56,20 @@ public sealed class ResponsesConversationReplayStore
 
     private Func<DateTimeOffset> UtcNow { get; }
 
+    internal bool HasNativeAgentHistory(string rawJson, string partition)
+    {
+        using var document = ParseRequest(rawJson);
+        var previousId = ReadString(document.RootElement, "previous_response_id");
+        if (string.IsNullOrEmpty(previousId)) return false;
+        try
+        {
+            return ReadHistory(previousId, CreatePartitionKey(partition))
+                .Any(entry => entry.PortabilityBlocker?.ItemType == "agent_message");
+        }
+        catch (ProtocolAdapterException) { return false; }
+    }
+
+
     private string? PrepareNativeFullInput(string rawJson, JsonElement root, string routeKey, string partitionKey, bool allowNativeOnlyItems)
     {
         if (!root.TryGetProperty("input", out var input) || input.ValueKind == JsonValueKind.String) return rawJson;

@@ -940,6 +940,14 @@ public static class ResponsesEndpoint
         }
         finally
         {
+            if (context.Items.TryGetValue(typeof(RaceResponsesRelay.NativeRaceExecution), out var nativeResult)
+                && nativeResult is RaceResponsesRelay.NativeRaceExecution native)
+            {
+                selectedProvider = native.Provider;
+                selectedProviderModel = native.Model;
+                usageCapture = native.Usage;
+                codexExecutionCapture = native.Capture;
+            }
             if (codexExecutionCapture is not null)
             {
                 if (usageCapture.Tokens == UsageTokens.Unknown && codexExecutionCapture.Tokens != UsageTokens.Unknown)

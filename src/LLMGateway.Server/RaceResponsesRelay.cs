@@ -51,6 +51,15 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         var compactionTurn = CodexCompaction.IsCompactionTurn(rawResponsesJson);
         var downstreamStreaming = IsStreaming(rawResponsesJson);
         var hasOpaqueAgentMessage = ResponsesRaceRelayPolicy.ContainsEncryptedAgentMessage(rawResponsesJson);
+        // Native-only input must select its actual route before preparing replay.
+        // Permission to retain native items does not make them Chat-compatible.
+        if (hasOpaqueAgentMessage || _replayStores.Portable.HasNativeAgentHistory(rawResponsesJson, partition))
+        {
+            await RecoverEncryptedAgentMessageAsync(context, pool, rawResponsesJson,
+                downstreamStreaming, ResponsesAgentMessagePortability.OpaqueMessageNotPortable("input"),
+                "input", storeCompletedReplay).ConfigureAwait(false);
+            return;
+        }
         PreparedResponsesContext? portableRequest = null;
         string preparedJson;
         try
@@ -78,10 +87,10 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         }
         catch (ProtocolAdapterException exception)
         {
-            if (hasOpaqueAgentMessage && exception.Code == "opaque_agent_message_not_portable")
+            if (exception.Code == "opaque_agent_message_not_portable")
             {
                 await RecoverEncryptedAgentMessageAsync(context, pool, rawResponsesJson,
-                    downstreamStreaming, exception, exception.Parameter).ConfigureAwait(false);
+                    downstreamStreaming, exception, exception.Parameter, storeCompletedReplay).ConfigureAwait(false);
                 return;
             }
             Diagnostics.DiagnosticSession.Current?.CaptureReplayRejected(rawResponsesJson, exception);
@@ -167,10 +176,10 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         }
         catch (ProtocolAdapterException exception)
         {
-            if (hasOpaqueAgentMessage && exception.Code == "opaque_agent_message_not_portable")
+            if (exception.Code == "opaque_agent_message_not_portable")
             {
                 await RecoverEncryptedAgentMessageAsync(context, pool, rawResponsesJson,
-                    downstreamStreaming, exception, exception.Parameter).ConfigureAwait(false);
+                    downstreamStreaming, exception, exception.Parameter, storeCompletedReplay).ConfigureAwait(false);
                 return;
             }
             if (context.Response.HasStarted) throw;
@@ -191,7 +200,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         string rawResponsesJson,
         bool downstreamStreaming,
         ProtocolAdapterException? rejection,
-        string? parameter)
+        string? parameter,
+        bool storeCompletedReplay = true)
     {
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.reason", rejection?.Code ?? "native_route_probe");
         var selections = new List<(Provider Provider, ProviderModel Model, RaceCandidate Candidate)>();
@@ -293,7 +303,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         var upstreamJson = ResponsesEndpoint.ReplaceModelId(portableRequest.UpstreamRequestJson, upstreamModelId);
         var usage = new ResponsesEndpoint.UsageCapture
         {
-            StoreCompletedReplay = (payload, streaming) => replayStore.TryStorePortableCompleted(
+            StoreCompletedReplay = (payload, streaming) => storeCompletedReplay && replayStore.TryStorePortableCompleted(
                 portableRequest,
                 payload,
                 streaming,
@@ -312,6 +322,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.encrypted_preserved", true);
 
         var capture = new CodexExecutionCapture();
+        context.Items[typeof(NativeRaceExecution)] = new NativeRaceExecution(
+            selected.Provider, selected.Model, usage, capture);
         await ResponsesEndpoint.ForwardCodexAsync(
             context,
             selected.Provider,
@@ -326,6 +338,10 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             CodexSessionAffinity.Resolve(rawResponsesJson,
                 name => context.Request.Headers[name].FirstOrDefault())).ConfigureAwait(false);
     }
+    internal sealed record NativeRaceExecution(
+        Provider Provider, ProviderModel Model,
+        ResponsesEndpoint.UsageCapture Usage, CodexExecutionCapture Capture);
+
     private async Task ForwardBufferedAsync(
         HttpContext context,
         ExposedModel pool,
