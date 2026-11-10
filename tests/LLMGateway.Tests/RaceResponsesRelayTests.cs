@@ -384,7 +384,10 @@ public sealed class RaceResponsesRelayTests
         var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("third-party")));
         var executor = new RecordingCodexExecutor(Completed("native-recovery"), Completed("native-followup"));
         var accounts = new[] {
-            Account("account", "codex-model", "subject-a"),
+            Account("codex-model", "codex-model", "subject-a") with
+            {
+                MetadataJson = """{"chatgptAccountId":"account"}"""
+            },
             Account("other", "codex-model", "subject-b"),
         };
         var fixture = CreateFixture(
@@ -415,7 +418,7 @@ public sealed class RaceResponsesRelayTests
         var sent = Assert.Single(executor.Requests);
         Assert.Contains("opaque-agent-payload", sent, StringComparison.Ordinal);
         Assert.Equal("codex-model", executor.Provider?.Id);
-        Assert.Equal("account", executor.AccountId);
+        Assert.Equal("codex-model", executor.AccountId);
         Assert.DoesNotContain("opaque-agent-payload", ReadBody(context), StringComparison.Ordinal);
         Assert.Empty(upstream.Requests);
         Assert.Empty(await fixture.Ledger.GetRecentAsync());
@@ -435,6 +438,7 @@ public sealed class RaceResponsesRelayTests
                 portableContextEnabled: portable);
             Assert.Equal(StatusCodes.Status200OK, next.Response.StatusCode);
             Assert.Equal(2, executor.Requests.Count);
+            Assert.Equal("codex-model", executor.AccountId);
             Assert.Empty(upstream.Requests);
         }
 
@@ -658,6 +662,35 @@ public sealed class RaceResponsesRelayTests
                 }
             }
         });
+
+    [Theory]
+    [InlineData("{\"chatgptAccountId\":\"account\"}", "provider", "subject-a", true, true)]
+    [InlineData("{\"chatgptAccountId\":\"other\"}", "provider", "subject-a", true, false)]
+    [InlineData("{}", "provider", "subject-a", true, false)]
+    [InlineData("{\"chatgptAccountId\":null}", "provider", "subject-a", true, false)]
+    [InlineData("{\"chatgptAccountId\":123}", "provider", "subject-a", true, false)]
+    [InlineData("{\"chatgptAccountId\":\"\"}", "provider", "subject-a", true, false)]
+    [InlineData("{", "provider", "subject-a", true, false)]
+    [InlineData("[]", "provider", "subject-a", true, false)]
+    [InlineData("null", "provider", "subject-a", true, false)]
+    [InlineData("{\"chatgptAccountId\":\"account\"}", "provider", "subject-b", true, false)]
+    [InlineData("{\"chatgptAccountId\":\"account\"}", "provider", "subject-a", false, false)]
+    [InlineData("{}", "account", "subject-a", true, true)]
+    [InlineData("{\"chatgptAccountId\":\"other\"}", "account", "subject-a", true, false)]
+    public async Task Exact_account_resolution_matches_upstream_identity_and_returns_repository_key(
+        string metadata, string localAccountId, string subject, bool enabled, bool expected)
+    {
+        var account = Account(localAccountId, "provider", subject) with
+        {
+            MetadataJson = metadata,
+            Enabled = enabled,
+        };
+        var resolver = new CodexAccountResolver(new FixedCodexAccounts([account]));
+        var provider = new Provider("provider", "Codex", string.Empty, ProviderKind.CodexOAuth);
+        var token = new CodexClientToken("account", "subject-a", null, DateTimeOffset.UtcNow.AddHours(1));
+
+        Assert.Equal(expected ? localAccountId : null, await resolver.ResolveExactAsync(provider, token));
+    }
 
     private static OAuthAccount Account(string id, string providerId, string subjectId)
         => new(id, providerId, OAuthProviderKind.Codex, id, null, subjectId, true,

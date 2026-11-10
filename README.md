@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前版本：`0.70.10`。适配 Codex 作为 WorkBuddy 下游：接受 summary-only reasoning、verbosity-only text 参数及实际 CLI 身份声明；保留 0.70.9 的完整流式文本修复和原生上下文保护。
+当前版本：`0.70.11`。修复 Codex 加密子代理在竞争池原生续接时混淆 ChatGPT 账号 ID 与网关本地账号主键导致的 409；按持久化账号元数据核对来源，并用本地主键获取凭据。保留 0.70.10 的 WorkBuddy 下游兼容与原生上下文保护。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 

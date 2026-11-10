@@ -1,3 +1,11 @@
+## 0.70.11 Codex 加密子代理账号来源匹配（2026-11-10）
+
+- 基于 4df6eb3 / 0.70.10，修复 `CodexAccountResolver.ResolveExactAsync` 混淆 ChatGPT 账号 ID 与 provider-keyed 本地 OAuth 主键导致的本地 409；核对 `MetadataJson.chatgptAccountId` 和 subject，保留旧主键兼容及失败关闭。
+- `RaceResponsesRelay` 将解析得到的本地账号主键用于路由身份和执行器；不改密文、不转第三方、不绕过成员和来源校验。
+- 新增 14 项回归，已有 4 项路由测试改用真实账号持久化形状；全量 Release 2543/2543，解决方案构建和 0.70.11 版本门禁通过，只有既有 WMC1506 和测试编译 CS8602 警告。
+- 独立数据/端口完成授权的真实原任务密文调用、原生工具调用和完整历史工具结果续答（固定合成结果），精确返回 `SUBAGENT_NATIVE_CONTINUATION_OK`。未安装、未替换运行中网关或修改原有配置。原生上游要求 stream=true，并拒绝 previous_response_id；这两项服务契约没有在本次修改中扩展。
+- x64/ARM64 安装器均为 0.70.11.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁；大小分别为 67,304,513 / 62,409,506 字节。OpenList 查询与两份安装器上传返回工具错误，远端归档未确认，保留本工作树 artifacts 内产物。验收详情见 `docs/codex-subagent-account-acceptance.md`。
+
 ## 0.70.10 Codex 下游使用 WorkBuddy（2026-11-10）
 
 - 实际 CLI 0.157.1 请求复现 summary-only reasoning 的本地 422，修复 effort 可选；text.format 与 verbosity 分开处理，补齐桌面 verbosity-only 参数。

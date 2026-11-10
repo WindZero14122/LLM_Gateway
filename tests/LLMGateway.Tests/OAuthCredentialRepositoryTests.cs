@@ -3,11 +3,47 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Tests;
 
 public sealed class OAuthCredentialRepositoryTests
 {
+    [Fact]
+    public async Task Exact_codex_resolution_uses_persisted_login_metadata_and_local_credential_key()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "LLMGateway-OAuth-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalDataDirectoryProvider(dataDirectory: root);
+        var repository = new SqliteOAuthCredentialRepository(directories);
+        try
+        {
+            await new SqliteGatewayConfigurationRepository(directories).InitializeAsync();
+            await EnsureProviderAsync(directories);
+            var account = Account() with
+            {
+                Id = "provider",
+                MetadataJson = """{"chatgptAccountId":"upstream-account"}""",
+            };
+            await repository.SaveAsync(account, new OAuthCredential(account.Id, "protected-test-access", null,
+                null, "Bearer", DateTimeOffset.UtcNow.AddHours(1), null, 1));
+            var resolver = new CodexAccountResolver(repository);
+            var token = new CodexClientToken("upstream-account", "subject", null, DateTimeOffset.UtcNow.AddHours(1));
+            var provider = new Provider("provider", "Codex", string.Empty, ProviderKind.CodexOAuth);
+
+            var localKey = await resolver.ResolveExactAsync(provider, token);
+
+            Assert.Equal("provider", localKey);
+            Assert.NotNull(await repository.GetCredentialAsync(localKey!));
+            Assert.Null(await repository.FindAccountAsync(token.AccountId));
+            Assert.Null(await resolver.ResolveExactAsync(provider, token with { AccountId = "other-account" }));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Save_and_load_round_trips_account_and_protected_credential()
     {

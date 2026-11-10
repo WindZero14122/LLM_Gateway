@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using System.Text.Json;
 
 namespace LLMGateway.Server.OAuth;
 
@@ -31,7 +32,11 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
         ArgumentNullException.ThrowIfNull(clientToken);
         if (provider.Kind != ProviderKind.CodexOAuth || !provider.IsEnabled) return null;
 
-        var account = await _repository.FindAccountAsync(clientToken.AccountId, cancellationToken).ConfigureAwait(false);
+        // Login persists this provider's account under provider.Id. The client
+        // presents the upstream ChatGPT account ID, stored separately in metadata.
+        var account = await _repository.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
+        // Keep support for older repositories keyed by the upstream account ID.
+        account ??= await _repository.FindAccountAsync(clientToken.AccountId, cancellationToken).ConfigureAwait(false);
         if (account is null ||
             !string.Equals(account.ProviderId, provider.Id, StringComparison.Ordinal) ||
             account.Kind != OAuthProviderKind.Codex ||
@@ -39,6 +44,8 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
         {
             return null;
         }
+
+        if (!MatchesChatGptAccount(account, clientToken.AccountId)) return null;
 
         if (account.SubjectId is { Length: > 0 } subjectId &&
             clientToken.SubjectId is { Length: > 0 } tokenSubject &&
@@ -48,6 +55,23 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
         }
 
         return account.Id;
+    }
+
+    private static bool MatchesChatGptAccount(OAuthAccount account, string accountId)
+    {
+        try
+        {
+            using var metadata = JsonDocument.Parse(account.MetadataJson);
+            if (metadata.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (metadata.RootElement.TryGetProperty("chatgptAccountId", out var value))
+                return value.ValueKind == JsonValueKind.String &&
+                    string.Equals(value.GetString(), accountId, StringComparison.Ordinal);
+            return string.Equals(account.Id, accountId, StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

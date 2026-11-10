@@ -204,7 +204,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         bool storeCompletedReplay = true)
     {
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.reason", rejection?.Code ?? "native_route_probe");
-        var selections = new List<(Provider Provider, ProviderModel Model, RaceCandidate Candidate)>();
+        var selections = new List<(Provider Provider, ProviderModel Model, RaceCandidate Candidate, string AccountId)>();
         var rejectedReasons = new List<string>();
 
         // Only explicit members of this pool may receive the encrypted task. A
@@ -242,7 +242,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                 continue;
             }
 
-            selections.Add((provider, model, new RaceCandidate(member, model)));
+            selections.Add((provider, model, new RaceCandidate(member, model), accountId));
         }
 
         foreach (var reason in rejectedReasons.Distinct(StringComparer.Ordinal).Take(16))
@@ -275,7 +275,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             UpstreamModelId = upstreamModelId,
             BaseUrl = selected.Provider.BaseUrl,
             Protocol = upstreamProtocol,
-            OAuthAccountId = CodexClientToken.GetAuthenticated(context)!.AccountId,
+            OAuthAccountId = selected.AccountId,
         });
         var routeKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             Encoding.UTF8.GetBytes(routeDescriptor)));
@@ -327,7 +327,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         await ResponsesEndpoint.ForwardCodexAsync(
             context,
             selected.Provider,
-            CodexClientToken.GetAuthenticated(context)!.AccountId,
+            selected.AccountId,
             upstreamJson,
             downstreamStreaming,
             context.RequestServices.GetRequiredService<ICodexResponsesExecutor>(),
