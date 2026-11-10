@@ -10,6 +10,8 @@
 - 基于 0.70.2，模型测试详情中的有效 JSON 以缩进结构显示；普通文本或无效 JSON 保持内容原样，并由只读文本框按可用宽度软换行。
 - 显示格式化不修改测试捕获的原始请求与响应数据。
 - 全量 LLMGateway.Tests 2467/2467 通过；完整解决方案 Release 构建 0 错误（既有 WMC1506）；`eng/Validate-Project.ps1` 通过版本门禁 0.70.3 / 0.70.3.0。
+- x64 安装器 `artifacts/LLMGateway-Setup-0.70.3-x64.exe`：67,260,957 字节；ARM64 安装器 `artifacts/LLMGateway-Setup-0.70.3-arm64.exe`：62,394,683 字节。FileVersion 均为 0.70.3.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未运行或安装。
+- OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway` 连接失败，远端归档未确认；两份本地产物保留。
 
 ## 0.70.2 WebDAV 首次同步目录初始化修复（2026-11-10）
 
