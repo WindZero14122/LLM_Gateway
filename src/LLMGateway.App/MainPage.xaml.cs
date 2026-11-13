@@ -9094,7 +9094,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private sealed record ModelCapabilityEditor(
         StackPanel Root,
-        IReadOnlyDictionary<Capability, ToggleSwitch> CapabilitySwitches,
+        IReadOnlyDictionary<Capability, ComboBox> CapabilityCombos,
         IReadOnlyList<ToggleSwitch> ReasoningEffortSwitches,
         ComboBox ContextWindowCombo);
 
@@ -9112,6 +9112,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         (Capability.StructuredOutput, "结构化输出")
     ];
 
+    private static readonly (CapabilityState State, string Label)[] CapabilityStateOptions =
+    [
+        (CapabilityState.Unknown, "未知"),
+        (CapabilityState.Supported, "支持"),
+        (CapabilityState.Unsupported, "不支持")
+    ];
+
     private static readonly (ReasoningEffort Effort, string Label)[] ReasoningEffortLabels =
     [
         (ReasoningEffort.Low, "Low"),
@@ -9124,9 +9131,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private static ModelCapabilityEditor BuildCapabilityEditor(StoredProviderModel model)
     {
         var profile = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
-        var capabilitySwitches = new Dictionary<Capability, ToggleSwitch>();
+        var capabilityCombos = new Dictionary<Capability, ComboBox>();
         var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(BuildCapabilitySwitchGrid(CoreCapabilityLabels, profile, capabilitySwitches));
+        panel.Children.Add(BuildCapabilityComboGrid(CoreCapabilityLabels, profile, capabilityCombos));
 
         var configuredEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
         var defaultEfforts = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
@@ -9190,16 +9197,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Header = "其他能力",
             IsExpanded = false,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Content = BuildCapabilitySwitchGrid(AdditionalCapabilityLabels, profile, capabilitySwitches)
+            Content = BuildCapabilityComboGrid(AdditionalCapabilityLabels, profile, capabilityCombos)
         });
 
-        return new ModelCapabilityEditor(panel, capabilitySwitches, reasoningSwitches, contextWindowCombo);
+        return new ModelCapabilityEditor(panel, capabilityCombos, reasoningSwitches, contextWindowCombo);
     }
 
-    private static Grid BuildCapabilitySwitchGrid(
+    private static Grid BuildCapabilityComboGrid(
         IReadOnlyList<(Capability Capability, string Label)> labels,
         CapabilityProfile profile,
-        IDictionary<Capability, ToggleSwitch> switches)
+        IDictionary<Capability, ComboBox> combos)
     {
         var grid = new Grid { ColumnSpacing = 8, RowSpacing = 2 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -9207,26 +9214,34 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         for (var index = 0; index < labels.Count; index++)
         {
             var (capability, label) = labels[index];
-            var toggle = new ToggleSwitch
+            var combo = new ComboBox
             {
                 Header = label,
-                IsOn = ModelCapabilityEditorDefaults.IsEnabled(capability, profile.GetState(capability)),
-                Tag = capability,
-                OnContent = string.Empty,
-                OffContent = string.Empty,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 MinWidth = 0
             };
-            switches[capability] = toggle;
+            AutomationProperties.SetAutomationId(combo, $"ModelCapability{capability}");
+            AutomationProperties.SetName(combo, $"{label}能力状态");
+            foreach (var (state, stateLabel) in CapabilityStateOptions)
+            {
+                var item = new ComboBoxItem { Content = stateLabel, Tag = state };
+                combo.Items.Add(item);
+                if (state == profile.GetState(capability))
+                {
+                    combo.SelectedItem = item;
+                }
+            }
+
+            combos[capability] = combo;
             var row = index / 2;
             if (grid.RowDefinitions.Count <= row)
             {
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             }
 
-            Grid.SetRow(toggle, row);
-            Grid.SetColumn(toggle, index % 2);
-            grid.Children.Add(toggle);
+            Grid.SetRow(combo, row);
+            Grid.SetColumn(combo, index % 2);
+            grid.Children.Add(combo);
         }
 
         return grid;
@@ -9246,9 +9261,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private static CapabilityProfile ReadCapabilityEditor(ModelCapabilityEditor editor)
     {
-        var states = editor.CapabilitySwitches.ToDictionary(
+        var states = editor.CapabilityCombos.ToDictionary(
             static pair => pair.Key,
-            static pair => pair.Value.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported);
+            static pair => pair.Value.SelectedItem is ComboBoxItem { Tag: CapabilityState state }
+                ? state
+                : CapabilityState.Unknown);
         states[Capability.Reasoning] = ReadReasoningEfforts(editor).Count > 0
             ? CapabilityState.Supported
             : CapabilityState.Unsupported;
