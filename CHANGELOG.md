@@ -1,3 +1,9 @@
+# 0.70.13（2026-11-13）
+
+- 修复 Chat Completions 转 Responses 流在供应商超时、IO 或 HTTP 传输异常后直接结束，导致 Codex 报 stream closed before response.completed：在客户端仍连接时发送明确的 response.failed，失败写出使用客户端取消令牌，避免复用已取消的上游令牌。
+- 超时结果记录为 504，连接中断记录为 502；收到可信 finish_reason 后可容忍 usage 尾部传输异常，客户端主动取消不追加终止事件。供应商请求超时设置保持生效，不将截断响应伪造为成功。
+- 新增部分输出后超时/断连、已完成输出尾部异常、客户端取消及端点超时用量记录回归覆盖。
+
 # 0.70.12（2026-11-13）
 
 - 修复 Codex 客户端把长会话发往本地网关时命中 `Request body exceeds the 20 MiB gateway limit` 的 413：该错误发生在读取请求体阶段，从未转发到上游，因此普通 `request_too_large` 不会触发 Codex 的上下文压缩恢复。

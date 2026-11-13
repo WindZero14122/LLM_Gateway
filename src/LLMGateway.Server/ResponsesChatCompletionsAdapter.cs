@@ -113,6 +113,7 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             requireTrustedFinish: true, collectTrailingUsage: true);
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
+        int? failureStatus = null;
         var bodyLog = new StringBuilder(32 * 1024);
         await using var upstreamStream = await response.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
         await using var limitedStream = UpstreamResponseReader.Limit(upstreamStream);
@@ -144,10 +145,25 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             }
         }
         catch (Exception exception) when (adapter.HasTrustedFinish && !context.RequestAborted.IsCancellationRequested &&
-            exception is IOException or OperationCanceledException)
+            exception is IOException or HttpRequestException or OperationCanceledException)
         {
             // finish_reason proves completion. An optional usage tail may close
             // or time out; it must not undo the already completed model output.
+        }
+        catch (Exception exception) when (!context.RequestAborted.IsCancellationRequested &&
+            exception is IOException or HttpRequestException or OperationCanceledException)
+        {
+            // The provider deadline may already be cancelled. The downstream
+            // connection has its own lifetime and still needs a terminal event.
+            var timedOut = exception is OperationCanceledException;
+            failureStatus = timedOut ? StatusCodes.Status504GatewayTimeout : StatusCodes.Status502BadGateway;
+            foreach (var @event in adapter.Fail(
+                timedOut ? "The upstream Chat Completions request timed out before completing. Check the provider request timeout."
+                    : "The upstream Chat Completions connection closed before completing.",
+                timedOut ? "upstream_timeout" : "upstream_stream_incomplete"))
+            {
+                await WriteEventAsync(writer, @event, bodyLog, context.RequestAborted).ConfigureAwait(false);
+            }
         }
 
         foreach (var @event in adapter.Complete())
@@ -156,7 +172,7 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         }
 
         return new ResponsesChatCompletionsResult(
-            adapter.HasError ? StatusCodes.Status502BadGateway : response.StatusCode,
+            failureStatus ?? (adapter.HasError ? StatusCodes.Status502BadGateway : response.StatusCode),
             !adapter.HasError,
             adapter.Tokens,
             ttft,

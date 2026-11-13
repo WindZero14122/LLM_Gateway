@@ -18,6 +18,56 @@ namespace LLMGateway.Tests;
 public sealed class ResponsesProviderDeadlineTests
 {
     [Fact]
+    public async Task Chat_stream_deadline_delivers_failure_and_records_504()
+    {
+        await using var fixture = await TestFixture.CreateAsync(1, UpstreamProtocol.ChatCompletions);
+        using var handler = new WaitingHandler();
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var context = fixture.CreateContext(CancellationToken.None);
+        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            model = fixture.Catalog.GetEnabledModels().Single().PublicModelId, input = "deadline test", stream = true
+        })));
+
+        await ResponsesEndpoint.HandleAsync(context,
+            fixture.Services.GetRequiredService<GatewayAuthenticator>(), fixture.Runtime, fixture.Catalog,
+            httpClientFactory, ledger, fixture.Services.GetRequiredService<ILoggerFactory>(),
+            new ResponsesChatCompletionsAdapter(new StreamingDeadlineClient()),
+            fixture.Services.GetRequiredService<ICodexResponsesExecutor>(),
+            new CodexAccountResolver(fixture.Services.GetRequiredService<IOAuthCredentialRepository>()),
+            fixture.Services.GetRequiredService<AntigravityResponsesAdapter>());
+
+        var body = Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray());
+        Assert.Contains("event: response.created", body, StringComparison.Ordinal);
+        Assert.Contains("event: response.failed", body, StringComparison.Ordinal);
+        Assert.Contains("upstream_timeout", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("event: response.completed", body, StringComparison.Ordinal);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(504, record.FinalStatusCode);
+        Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+        Assert.Equal(504, Assert.Single(record.Attempts).StatusCode);
+    }
+
+    private sealed class StreamingDeadlineClient : IUpstreamClient
+    {
+        public Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new WaitingStream())
+            }));
+    }
+
+    private sealed class WaitingStream : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+    }
+
+    [Fact]
     public async Task Api_key_provider_timeout_returns_504_and_records_ledger_status()
     {
         await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: 1);
@@ -95,7 +145,7 @@ public sealed class ResponsesProviderDeadlineTests
         public GatewayRuntimeConfiguration Runtime { get; }
         public GatewayCatalog Catalog { get; }
 
-        public static async Task<TestFixture> CreateAsync(int? timeoutSeconds)
+        public static async Task<TestFixture> CreateAsync(int? timeoutSeconds, UpstreamProtocol protocol = UpstreamProtocol.Responses)
         {
             var root = Path.Combine(Path.GetTempPath(), "llmgateway-responses-deadline-" + Guid.NewGuid().ToString("N"));
             var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
@@ -109,7 +159,7 @@ public sealed class ResponsesProviderDeadlineTests
                 "provider", "Responses test provider", "https://upstream.invalid/v1",
                 secretProtector.Protect("provider-test-key"), true, 0,
                 TimeoutSeconds: timeoutSeconds,
-                Protocol: UpstreamProtocol.Responses));
+                Protocol: protocol));
             await repository.UpsertProviderModelAsync(new StoredProviderModel(
                 "provider-model", "provider", "upstream-model", "Responses test model", "{}", true, 0));
 

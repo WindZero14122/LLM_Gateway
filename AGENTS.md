@@ -44,6 +44,16 @@
 
 # LLM Gateway — Agent 交接文档（AGENTS.md）
 
+## 0.70.13 Chat Completions 转 Responses 超时终止修复（2026-11-13）
+
+- 在 `ResponsesChatCompletionsAdapter.ForwardStreamingAsync` 中处理未收到可信 finish_reason 时的上游超时、IO 和 HTTP 传输异常；向仍连接的客户端发送 `response.failed`，并使用客户端取消令牌写出终止事件，避免上游取消导致只发创建事件后静默关闭。
+- 超时返回结果与用量状态为 504，传输中断为 502；保留已收到可信完成标记后的 usage 尾部容错，以及客户端主动取消语义，不将部分输出当作完成。
+- 新增 8 项回归覆盖，全量 Release 测试 2555/2555 通过，版本门禁通过 0.70.13 / 0.70.13.0。基于当前安装版本 0.70.12 的独立分支，未混入主工作区修改。未修改用户供应商超时配置；现场该供应商 10 秒总请求超时会限制慢响应，真实上游续聊仍待安装后验收。
+
+- 双架构自包含安装器构建成功，通过版本、运行时、资源和架构门禁，仅构建未安装。OpenList 目录读取和上传均返回工具错误，归档未完成，本地产物保留。
+- LLMGateway-Setup-0.70.13-arm64.exe：62400594 字节，SHA-256 16E6C31A6E88673DD0CE628017330F9090248B182BA1234188D87050CC08DDAD。
+- LLMGateway-Setup-0.70.13-x64.exe：67261672 字节，SHA-256 AE443786628F04CE3EBD382823796535CD009B17A53E9EA43EF1A8F58E1E5C9D。
+
 ## 安装包归档要求
 
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。

@@ -11,6 +11,73 @@ namespace LLMGateway.Tests;
 
 public sealed class ResponsesChatCompletionsAdapterTests
 {
+    [Theory]
+    [InlineData("timeout", false, 504)]
+    [InlineData("io", false, 502)]
+    [InlineData("http", false, 502)]
+    [InlineData("timeout", true, 200)]
+    [InlineData("io", true, 200)]
+    [InlineData("http", true, 200)]
+    public async Task Streaming_transport_failure_delivers_one_terminal_event(string failure, bool finished, int expectedStatus)
+    {
+        using var deadline = new CancellationTokenSource();
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var client = new InterruptedClient(failure, finished, deadline);
+        var result = await new ResponsesChatCompletionsAdapter(client).ExecuteAsync(context,
+            new Provider("p", "Test", "https://example.test/v1"), "{\"model\":\"m\",\"input\":\"hi\",\"stream\":true}",
+            "m", "m", "secret", true, deadline.Token);
+
+        var body = Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray());
+        Assert.Equal(expectedStatus, result.StatusCode);
+        Assert.Equal(finished, result.IsSuccessStatusCode);
+        Assert.Equal(body.Replace("\r\n", "\n"), result.Body);
+        Assert.Contains("partial", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("private transport detail", body, StringComparison.Ordinal);
+        Assert.Equal(1, body.Split(finished ? "event: response.completed" : "event: response.failed").Length - 1);
+        Assert.DoesNotContain(finished ? "event: response.failed" : "event: response.completed", body, StringComparison.Ordinal);
+        if (!finished) Assert.Contains(failure == "timeout" ? "upstream_timeout" : "upstream_stream_incomplete", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Client_cancellation_does_not_write_a_failure_terminal()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var context = new DefaultHttpContext { RequestAborted = cancellation.Token, Response = { Body = new MemoryStream() } };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new ResponsesChatCompletionsAdapter(new InterruptedClient("timeout", false, cancellation)).ExecuteAsync(context,
+                new Provider("p", "Test", "https://example.test/v1"), "{\"model\":\"m\",\"input\":\"hi\",\"stream\":true}",
+                "m", "m", "secret", true, cancellation.Token));
+        var body = Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray());
+        Assert.DoesNotContain("event: response.failed", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("event: response.completed", body, StringComparison.Ordinal);
+    }
+
+    private sealed class InterruptedClient(string failure, bool finished, CancellationTokenSource cancellation) : IUpstreamClient
+    {
+        public Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new InterruptedStream(failure, finished, cancellation))
+            }));
+    }
+
+    private sealed class InterruptedStream(string failure, bool finished, CancellationTokenSource cancellation)
+        : MemoryStream(Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":" +
+            (finished ? "\"stop\"" : "null") + "}]}\n\n"))
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position < Length) return base.ReadAsync(buffer, cancellationToken);
+            if (failure == "timeout") cancellation.Cancel();
+            return ValueTask.FromException<int>(failure switch
+            {
+                "timeout" => new OperationCanceledException("private transport detail", cancellationToken),
+                "http" => new HttpRequestException("private transport detail"),
+                _ => new IOException("private transport detail")
+            });
+        }
+    }
+
     [Fact]
     public async Task A_transport_failure_after_trusted_finish_does_not_undo_completion()
     {
