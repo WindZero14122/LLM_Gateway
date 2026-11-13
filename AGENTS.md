@@ -1,3 +1,10 @@
+## 0.71.1 Antigravity Hydrogen 目录端点修复
+
+- 默认 ModelCatalogEndpoint 使用官方 CLI 1.5.4 实际请求的 daily-cloudcode-pa 主机；旧 cloudcode-pa 目录对同一账号返回 26 项且没有 Hydrogen，daily 主机返回 31 项并包含四档 Hydrogen。
+- 保留动态 CatalogUserAgent、推理协议、显式配置端点及真实目录解析；不增加预置模型或自动跨主机重试。
+- 定向测试 189/189、全量 Release 2614/2614；新构建的真实 DiscoverModelsAsync 在动态版本启用/关闭两种路径均成功解析 Hydrogen 四档。真实推理和安装后桌面验收尚未执行；详情见 docs/antigravity-hydrogen-0711.md。
+- 完整解决方案 Release 构建及 0.71.1 / 0.71.1.0 门禁通过；双架构安装器通过自包含运行时、资源与架构验证，仅构建未安装。x64 67,328,111 字节、ARM64 62,451,647 字节，已上传 OpenList 既定目录并复核文件名与大小。
+
 ## 0.71.0 统一主线
 
 - 基线为 e6b362c / 0.70.15，整合来源与兼容边界见 docs/unified-mainline-0710.md。

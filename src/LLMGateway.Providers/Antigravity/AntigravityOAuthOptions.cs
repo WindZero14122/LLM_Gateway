@@ -37,7 +37,8 @@ public sealed record AntigravityOAuthOptions(
         new Uri("https://www.googleapis.com/oauth2/v2/userinfo?alt=json"),
         new Uri("https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"),
         new Uri("https://daily-cloudcode-pa.googleapis.com/v1internal:onboardUser"),
-        new Uri("https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"),
+        // Match the official CLI catalog: the production host can lag new model rollouts.
+        new Uri("https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"),
         "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
         Encoding.UTF8.GetString(Convert.FromBase64String(PublicClientSecretBase64)),
         string.Join(' ', new[]

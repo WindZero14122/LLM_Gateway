@@ -9,6 +9,54 @@ namespace LLMGateway.Tests;
 
 public sealed class AntigravityOAuthProviderTests
 {
+    [Theory]
+    [InlineData("low", ReasoningEffort.Low)]
+    [InlineData("medium", ReasoningEffort.Medium)]
+    [InlineData("high", ReasoningEffort.High)]
+    [InlineData("xhigh", ReasoningEffort.XHigh)]
+    public async Task Default_catalog_uses_official_cli_host_and_preserves_hydrogen_metadata(string tier, ReasoningEffort effort)
+    {
+        var id = "gemini-4-hydrogen-" + tier;
+        var handler = new StubHandler(async request =>
+        {
+            Assert.Equal("https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Bearer access-token", request.Headers.Authorization!.ToString());
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            Assert.Equal("project-1", body.RootElement.GetProperty("project").GetString());
+            // Only the fields needed by the gateway from the live CLI catalog; no experiment payloads.
+            return Json(JsonSerializer.Serialize(new
+            {
+                models = new Dictionary<string, object>
+                {
+                    [id] = new
+                    {
+                        displayName = "Gemini 4 Hydrogen (" + tier + ")",
+                        supportsThinking = true,
+                        supportsImages = true,
+                        supportsVideo = true,
+                        maxTokens = 1048576,
+                        maxOutputTokens = 262144
+                    }
+                }
+            }));
+        });
+        var client = new AntigravityOAuthClient(new HttpClient(handler), AntigravityOAuthOptions.CreateDefault());
+
+        var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
+            "account-1", null, "access-token", new Dictionary<string, string> { ["projectId"] = "project-1" }));
+
+        var model = Assert.Single(models);
+        Assert.Equal(id, model.UpstreamModelId);
+        Assert.Equal("Gemini 4 Hydrogen (" + tier + ")", model.DisplayName);
+        Assert.Equal([effort], model.ReasoningEfforts);
+        Assert.True(model.Capabilities.Supports(Capability.Reasoning));
+        Assert.True(model.Capabilities.Supports(Capability.Vision));
+        Assert.True(model.Capabilities.Supports(Capability.Video));
+        using var metadata = JsonDocument.Parse(model.MetadataJson);
+        Assert.Equal(1048576, metadata.RootElement.GetProperty("maxTokens").GetInt64());
+        Assert.Equal(262144, metadata.RootElement.GetProperty("maxOutputTokens").GetInt64());
+    }
+
     [Fact]
     public async Task Browser_callback_exchanges_code_resolves_identity_and_project_and_consumes_state_once()
     {
