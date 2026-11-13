@@ -11,11 +11,16 @@ public sealed class AntigravityOAuthClient
 {
     private const int MaxResponseBytes = 2 * 1024 * 1024;
     private readonly HttpClient _httpClient;
+    private readonly AntigravityClientVersionProvider? _clientVersionProvider;
 
-    public AntigravityOAuthClient(HttpClient httpClient, AntigravityOAuthOptions options)
+    public AntigravityOAuthClient(
+        HttpClient httpClient,
+        AntigravityOAuthOptions options,
+        AntigravityClientVersionProvider? clientVersionProvider = null)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         Options = options ?? throw new ArgumentNullException(nameof(options));
+        _clientVersionProvider = clientVersionProvider;
         ValidateOptions(options);
     }
 
@@ -148,13 +153,31 @@ public sealed class AntigravityOAuthClient
             projectId = await DiscoverProjectIdAsync(account.AccessToken, cancellationToken).ConfigureAwait(false);
         }
 
-        using var request = CreateAuthorizedRequest(HttpMethod.Post, Options.ModelCatalogEndpoint, account.AccessToken);
+        // Upstream decides which model series this account may see partly from the client version in
+        // the fingerprint, so discovery advertises the current version. Refreshing it is best effort;
+        // a failure just reuses the last known version instead of blocking the catalog.
+        if (_clientVersionProvider is { } provider)
+        {
+            await provider.RefreshAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        using var request = CreateAuthorizedRequest(
+            HttpMethod.Post,
+            Options.ModelCatalogEndpoint,
+            account.AccessToken,
+            CatalogUserAgent());
         request.Content = JsonContent(new { project = projectId });
         using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var body = await ReadBodyAsync(response, cancellationToken).ConfigureAwait(false);
         EnsureSuccess(response, "antigravity_models");
         return ParseModels(body);
     }
+
+    /// <summary>The catalog fingerprint, carrying the live client version when one has been resolved.</summary>
+    private string CatalogUserAgent()
+        => _clientVersionProvider is { } provider
+            ? Options.WithCatalogClientVersion(provider.CurrentVersion).CatalogUserAgent
+            : Options.CatalogUserAgent;
 
     public async Task<AntigravityQuotaSnapshot> RetrieveQuotaSummaryAsync(
         string accessToken,
@@ -246,20 +269,7 @@ public sealed class AntigravityOAuthClient
         }
     }
 
-    /// <summary>
-    /// Well-known core models available via Google Cloud Code Assist / Antigravity OAuth.
-    /// When upstream model discovery returns an empty list or omits newly released model IDs
-    /// such as Gemini 4, these presets ensure that the client can discover and select them.
-    /// </summary>
-    public static readonly IReadOnlyList<DiscoveredOAuthModel> DefaultKnownModels = new DiscoveredOAuthModel[]
-    {
-        new("gemini-4-argon", "Gemini 4 Argon", CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning), [ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High], "{}"),
-        new("gemini-4-carbon", "Gemini 4 Carbon", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("gemini-2.5-pro", "Gemini 2.5 Pro", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}"),
-        new("gemini-2.5-flash", "Gemini 2.5 Flash", CapabilityProfile.FromSupported(Capability.TextGeneration), null, "{}")
-    };
-
-    private static IReadOnlyList<DiscoveredOAuthModel> ParseModels(string body, bool includeKnownDefaults = true)
+    private static IReadOnlyList<DiscoveredOAuthModel> ParseModels(string body)
     {
         using var document = ParseJson(body, "antigravity_models_invalid", "Antigravity returned an invalid model catalog.");
         var root = document.RootElement;
@@ -276,12 +286,9 @@ public sealed class AntigravityOAuthClient
             if (root.ValueKind == JsonValueKind.Object &&
                 (root.TryGetProperty("webSearchModelIds", out _) || root.TryGetProperty("currentTier", out _)))
             {
-                models = default;
+                return Array.Empty<DiscoveredOAuthModel>();
             }
-            else
-            {
-                models = root;
-            }
+            models = root;
         }
 
         var discovered = new Dictionary<string, DiscoveredOAuthModel>(StringComparer.OrdinalIgnoreCase);
@@ -299,16 +306,9 @@ public sealed class AntigravityOAuthClient
                 AddModel(discovered, null, item);
             }
         }
-        if (includeKnownDefaults)
-        {
-            foreach (var defaultModel in DefaultKnownModels)
-            {
-                if (!discovered.ContainsKey(defaultModel.UpstreamModelId))
-                {
-                    discovered[defaultModel.UpstreamModelId] = defaultModel;
-                }
-            }
-        }
+        // Nothing is merged in here on purpose. The catalog upstream returns for this account and
+        // client fingerprint is the whole answer, so a model can never appear in the gateway UI
+        // unless the account can actually request it.
         return discovered.Values.OrderBy(static model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
@@ -322,13 +322,93 @@ public sealed class AntigravityOAuthClient
         var displayName = item.ValueKind == JsonValueKind.Object
             ? GetString(item, "displayName") ?? GetString(item, "display_name") ?? id
             : id;
-        var argon = string.Equals(id, "gemini-4-argon", StringComparison.OrdinalIgnoreCase);
+
+        // Every field below comes from the catalog entry itself. Nothing is inferred from the model
+        // name, so a model can never claim a capability upstream did not grant this account.
+        var capabilities = new Dictionary<Capability, CapabilityState>
+        {
+            [Capability.TextGeneration] = CapabilityState.Supported
+        };
+        IReadOnlyList<ReasoningEffort>? reasoningEfforts = null;
+        string? metadataJson = null;
+
+        if (item.ValueKind == JsonValueKind.Object)
+        {
+            if (IsTrue(item, "supportsImages")) capabilities[Capability.Vision] = CapabilityState.Supported;
+            if (IsTrue(item, "supportsVideo")) capabilities[Capability.Video] = CapabilityState.Supported;
+
+            if (IsTrue(item, "supportsThinking"))
+            {
+                capabilities[Capability.Reasoning] = CapabilityState.Supported;
+
+                // Upstream ships each reasoning strength as its own requestable id (for example
+                // gemini-4-argon-high) rather than one id plus a thinking parameter, so this entry
+                // supports exactly the tier its id carries. Models without a tier suffix, such as
+                // gemini-2.5-pro, think by default and stay without an explicit effort list.
+                if (TryGetReasoningEffort(id, out var effort))
+                {
+                    reasoningEfforts = [effort];
+                }
+            }
+
+            metadataJson = BuildMetadata(item);
+        }
+
         discovered[id] = new DiscoveredOAuthModel(
             id,
             displayName,
-            argon ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning) : CapabilityProfile.FromSupported(Capability.TextGeneration),
-            argon ? [ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High] : null,
-            "{}");
+            CapabilityProfile.FromStates(capabilities),
+            reasoningEfforts,
+            metadataJson ?? "{}");
+    }
+
+    private static bool IsTrue(JsonElement item, string name)
+        => item.ValueKind == JsonValueKind.Object &&
+           item.TryGetProperty(name, out var property) &&
+           property.ValueKind == JsonValueKind.True;
+
+    /// <summary>Reads the trailing reasoning tier from a catalog id, when one is present.</summary>
+    private static bool TryGetReasoningEffort(string id, out ReasoningEffort effort)
+    {
+        foreach (var (suffix, value) in ReasoningEffortSuffixes)
+        {
+            if (id.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                effort = value;
+                return true;
+            }
+        }
+
+        effort = ReasoningEffort.None;
+        return false;
+    }
+
+    private static readonly (string Suffix, ReasoningEffort Effort)[] ReasoningEffortSuffixes =
+    [
+        ("-minimal", ReasoningEffort.Minimal),
+        ("-low", ReasoningEffort.Low),
+        ("-medium", ReasoningEffort.Medium),
+        ("-high", ReasoningEffort.High),
+        ("-xhigh", ReasoningEffort.XHigh),
+        ("-max", ReasoningEffort.Max)
+    ];
+
+    /// <summary>
+    /// Keeps the small non-secret limits the gateway needs later. The full catalog entry is not
+    /// stored because upstream embeds experiment payloads and large MIME maps in it.
+    /// </summary>
+    private static string BuildMetadata(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object) return "{}";
+
+        var metadata = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (GetInt64(item, "maxTokens") is { } maxTokens) metadata["maxTokens"] = maxTokens;
+        if (GetInt64(item, "maxOutputTokens") is { } maxOutputTokens) metadata["maxOutputTokens"] = maxOutputTokens;
+        if (GetString(item, "apiProvider") is { } apiProvider) metadata["apiProvider"] = apiProvider;
+
+        return metadata.Count == 0
+            ? "{}"
+            : JsonSerializer.Serialize(metadata);
     }
 
     private static string? NormalizeModelId(string? value)
@@ -371,12 +451,16 @@ public sealed class AntigravityOAuthClient
         return "free-tier";
     }
 
-    private HttpRequestMessage CreateAuthorizedRequest(HttpMethod method, Uri endpoint, string accessToken)
+    private HttpRequestMessage CreateAuthorizedRequest(
+        HttpMethod method,
+        Uri endpoint,
+        string accessToken,
+        string? userAgent = null)
     {
         var request = new HttpRequestMessage(method, endpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.TryAddWithoutValidation("User-Agent", Options.UserAgent);
+        request.Headers.TryAddWithoutValidation("User-Agent", userAgent ?? Options.UserAgent);
         return request;
     }
 
@@ -442,7 +526,7 @@ public sealed class AntigravityOAuthClient
     {
         const string marker = "antigravity/hub/";
         var start = userAgent.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-        if (start < 0) return "3.0.0";
+        if (start < 0) return "2.9.1";
         start += marker.Length;
         var end = userAgent.IndexOfAny([' ', '\t'], start);
         return end < 0 ? userAgent[start..] : userAgent[start..end];

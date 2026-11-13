@@ -1,3 +1,9 @@
+## 0.70.15 Antigravity 真实发现集成（2026-11-13）
+
+- 基于 6454a4a / 0.70.14，保留新版全部功能与推理适配，只移植真实目录发现。禁止通过 DefaultKnownModels 等预置集合补模型。
+- 目录使用官方更新清单动态版本及独立 CatalogUserAgent；推理继续保留 0.70.14 的 UserAgent 和协议适配。更新清单超时回退至已知版本。
+- x64/ARM64 安装包构建后归档至既定 OpenList 目录，仅上传安装器并核对名称、大小。
+
 ## 0.70.12 Codex 请求体超限可恢复分流（2026-11-13）
 
 - 基于 5318709 / 0.70.11 的隔离分支 codex/request-too-large-recovery-07011，保留主工作树既有修改；不改动 20 MiB 请求体硬限制、400k 目录上下文与 360k auto_compact_token_limit，不通过缩小 token 阈值规避。

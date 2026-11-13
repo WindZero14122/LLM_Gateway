@@ -106,6 +106,7 @@ public sealed class AntigravityOAuthProviderTests
 
         Assert.Equal("old-refresh", retained.RefreshToken);
         Assert.Equal("refresh-3", rotated.RefreshToken);
+        // The catalog is reported exactly as upstream returned it, with nothing merged in.
         Assert.Collection(models.OrderBy(model => model.UpstreamModelId),
             model =>
             {
@@ -117,16 +118,6 @@ public sealed class AntigravityOAuthProviderTests
             {
                 Assert.Equal("gemini-2.5-pro", model.UpstreamModelId);
                 Assert.Equal("Gemini 2.5 Pro", model.DisplayName);
-            },
-            model =>
-            {
-                Assert.Equal("gemini-4-argon", model.UpstreamModelId);
-                Assert.Equal("Gemini 4 Argon", model.DisplayName);
-            },
-            model =>
-            {
-                Assert.Equal("gemini-4-carbon", model.UpstreamModelId);
-                Assert.Equal("Gemini 4 Carbon", model.DisplayName);
             });
         Assert.Contains("old-refresh", calls[0].Body);
         Assert.Contains("scope-test", calls[0].Body);
@@ -169,13 +160,35 @@ public sealed class AntigravityOAuthProviderTests
 
 
     [Fact]
-    public async Task Model_discovery_includes_gemini_4_presets_and_preserves_custom_upstream_metadata()
+    public async Task Model_discovery_reports_only_catalog_entries_and_derives_capabilities_from_upstream_metadata()
     {
+        // Shaped after a live fetchAvailableModels response: reasoning tiers arrive as separate
+        // requestable ids, and each entry carries its own capability flags.
         var handler = new StubHandler(_ => Task.FromResult(Json("""
             {
               "models": {
-                "gemini-4-carbon": { "displayName": "Custom Gemini 4 Carbon From Upstream" }
-              }
+                "gemini-4-argon-medium": {
+                  "displayName": "Gemini 4 Argon (Medium)",
+                  "supportsImages": true,
+                  "supportsVideo": true,
+                  "supportsThinking": true,
+                  "thinkingLevel": 2,
+                  "maxTokens": 1048576,
+                  "maxOutputTokens": 65536,
+                  "apiProvider": "API_PROVIDER_GOOGLE_GEMINI"
+                },
+                "gemini-2.5-pro": {
+                  "displayName": "Gemini 2.5 Pro",
+                  "supportsImages": true,
+                  "supportsThinking": true,
+                  "maxOutputTokens": 65535
+                },
+                "tab_flash_lite_preview": {
+                  "maxTokens": 16384,
+                  "maxOutputTokens": 4096
+                }
+              },
+              "defaultAgentModelId": "gemini-4-argon-medium"
             }
             """)));
         var client = new AntigravityOAuthClient(new HttpClient(handler), TestOptions());
@@ -184,14 +197,90 @@ public sealed class AntigravityOAuthProviderTests
             "account-1", null, "access-token", new Dictionary<string, string> { ["projectId"] = "project-1" }));
 
         var byId = models.ToDictionary(model => model.UpstreamModelId, StringComparer.OrdinalIgnoreCase);
-        Assert.True(byId.ContainsKey("gemini-4-carbon"));
-        Assert.Equal("Custom Gemini 4 Carbon From Upstream", byId["gemini-4-carbon"].DisplayName);
 
-        Assert.True(byId.ContainsKey("gemini-4-argon"));
-        Assert.Equal("Gemini 4 Argon", byId["gemini-4-argon"].DisplayName);
+        // Exactly the three upstream entries. No preset is merged in, so a model the account cannot
+        // request never appears in the gateway catalog.
+        Assert.Equal(3, byId.Count);
+        Assert.False(byId.ContainsKey("gemini-4-argon"));
+        Assert.False(byId.ContainsKey("gemini-4-carbon"));
 
-        Assert.True(byId.ContainsKey("gemini-2.5-pro"));
-        Assert.True(byId.ContainsKey("gemini-2.5-flash"));
+        var argon = byId["gemini-4-argon-medium"];
+        Assert.Equal("Gemini 4 Argon (Medium)", argon.DisplayName);
+        Assert.True(argon.Capabilities.Supports(Capability.Reasoning));
+        Assert.True(argon.Capabilities.Supports(Capability.Vision));
+        Assert.True(argon.Capabilities.Supports(Capability.Video));
+
+        // Each id advertises only the tier its own id carries; the sibling tiers stay separate models.
+        Assert.Equal([ReasoningEffort.Medium], argon.ReasoningEfforts);
+
+        using var argonMetadata = JsonDocument.Parse(argon.MetadataJson);
+        Assert.Equal(1048576, argonMetadata.RootElement.GetProperty("maxTokens").GetInt64());
+        Assert.Equal(65536, argonMetadata.RootElement.GetProperty("maxOutputTokens").GetInt64());
+        Assert.Equal("API_PROVIDER_GOOGLE_GEMINI", argonMetadata.RootElement.GetProperty("apiProvider").GetString());
+
+        // A tier-less model that thinks by default keeps reasoning support without inventing efforts.
+        var pro = byId["gemini-2.5-pro"];
+        Assert.True(pro.Capabilities.Supports(Capability.Reasoning));
+        Assert.Null(pro.ReasoningEfforts);
+        Assert.False(pro.Capabilities.Supports(Capability.Video));
+
+        // An entry with no capability flags claims nothing beyond text generation.
+        var tab = byId["tab_flash_lite_preview"];
+        Assert.True(tab.Capabilities.Supports(Capability.TextGeneration));
+        Assert.False(tab.Capabilities.Supports(Capability.Reasoning));
+        Assert.False(tab.Capabilities.Supports(Capability.Vision));
+        Assert.Null(tab.ReasoningEfforts);
+    }
+
+    [Fact]
+    public async Task Model_discovery_advertises_current_client_version_while_generation_fingerprint_is_untouched()
+    {
+        string? catalogUserAgent = null;
+        var handler = new StubHandler(request =>
+        {
+            catalogUserAgent = request.Headers.UserAgent.ToString();
+            return Task.FromResult(Json("""{ "models": { "gemini-4-argon-high": { "displayName": "Gemini 4 Argon (High)" } } }"""));
+        });
+
+        // Upstream hides newer model series behind the advertised client version, so discovery must
+        // carry the freshly resolved version rather than the constant baked into the defaults.
+        var client = new AntigravityOAuthClient(
+            new HttpClient(handler),
+            AntigravityOAuthOptions.CreateDefault(),
+            new AntigravityClientVersionProvider(new HttpClient(new StubHandler(_ =>
+                Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("version: 9.9.9\nfiles:\n  - url: https://example.test/Antigravity.zip\n")
+                })))));
+
+        var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
+            "account-1", null, "access-token", new Dictionary<string, string> { ["projectId"] = "project-1" }));
+
+        Assert.Equal("antigravity/hub/9.9.9 windows/x64", catalogUserAgent);
+        Assert.Single(models);
+        Assert.Equal("antigravity/hub/2.9.1 darwin/arm64", AntigravityOAuthOptions.CreateDefault().UserAgent);
+    }
+
+    [Fact]
+    public async Task Model_discovery_keeps_last_known_version_when_the_manifest_is_unreachable()
+    {
+        string? catalogUserAgent = null;
+        var handler = new StubHandler(request =>
+        {
+            catalogUserAgent = request.Headers.UserAgent.ToString();
+            return Task.FromResult(Json("""{ "models": {} }"""));
+        });
+
+        var unreachable = new AntigravityClientVersionProvider(new HttpClient(new ThrowingHandler()));
+        var client = new AntigravityOAuthClient(new HttpClient(handler), AntigravityOAuthOptions.CreateDefault(), unreachable);
+
+        var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
+            "account-1", null, "access-token", new Dictionary<string, string> { ["projectId"] = "project-1" }));
+
+        // A dead manifest host degrades to the bundled floor instead of failing discovery outright.
+        Assert.Equal($"antigravity/hub/{AntigravityFingerprints.DefaultClientVersion} windows/x64", catalogUserAgent);
+        Assert.Empty(models);
+        Assert.Equal(AntigravityFingerprints.DefaultClientVersion, unreachable.CurrentVersion);
     }
 
     [Theory]
@@ -242,5 +331,11 @@ public sealed class AntigravityOAuthProviderTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => handler(request);
+    }
+
+    private sealed class ThrowingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromException<HttpResponseMessage>(new HttpRequestException("manifest host unreachable"));
     }
 }

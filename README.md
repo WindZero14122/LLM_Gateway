@@ -1,5 +1,7 @@
 # LLM Gateway
 
+当前源码版本：`0.70.15`。基于 0.70.14 集成 Antigravity 真实模型发现，移除预置目录合并，并动态刷新目录客户端版本。
+
 当前版本：`0.70.14`。将供应商并发与超时设置移至供应商详情页“请求限制”，随供应商配置保存；“测试所有模型”弹窗仅选择测试范围。修复 Chat Completions 转 Responses 流在供应商超时或传输中断后缺失失败终止事件：发送明确的 `response.failed`，超时记录为 504，保留已完成输出及客户端取消行为。修复 Codex 客户端长会话命中本地网关 20 MiB 请求体上限时的 413：仅对有效 Codex Client Token 认证的超限 Responses 请求改返回可触发上下文压缩的 HTTP 400 `context_length_exceeded`，普通 Local API Key 客户端仍为 413 `request_too_large`，保留 20 MiB 硬限制与 400k/360k 自动压缩阈值。保留 0.70.11 的加密子代理账号来源匹配修复。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
