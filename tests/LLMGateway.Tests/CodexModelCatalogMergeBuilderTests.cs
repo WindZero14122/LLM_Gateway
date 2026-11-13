@@ -5,6 +5,83 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexModelCatalogMergeBuilderTests
 {
+    [Fact]
+    public void Build_preserves_native_hidden_auto_review_only_when_gateway_declares_it()
+    {
+        const string bundled = """
+            {"models":[
+              {"slug":"gpt-5.5","visibility":"list"},
+              {"slug":"codex-auto-review","visibility":"hide","base_instructions":"NATIVE_REVIEW_INSTRUCTIONS","model_messages":{"instructions_template":"NATIVE_REVIEW_TEMPLATE"},"node_repl_auto_review_required":true}
+            ]}
+            """;
+        const string gateway = """
+            {"models":[{"slug":"gpt-5.5"},{"slug":"codex-auto-review","visibility":"hide","context_window":256000}]}
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!["models"]!.AsArray();
+        var internalModel = output.Single(model => model!["slug"]!.GetValue<string>() == CodexInternalModels.AutoReview)!;
+        Assert.Equal("hide", internalModel["visibility"]!.GetValue<string>());
+        Assert.Equal("NATIVE_REVIEW_INSTRUCTIONS", internalModel["base_instructions"]!.GetValue<string>());
+        Assert.Equal("NATIVE_REVIEW_TEMPLATE", internalModel["model_messages"]!["instructions_template"]!.GetValue<string>());
+        Assert.True(internalModel["node_repl_auto_review_required"]!.GetValue<bool>());
+
+        var withoutDeclaration = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(
+            bundled, """{"models":[{"slug":"gpt-5.5"}]}"""))!["models"]!.AsArray();
+        Assert.DoesNotContain(withoutDeclaration, model => model!["slug"]!.GetValue<string>() == CodexInternalModels.AutoReview);
+    }
+
+    [Fact]
+    public void Build_keeps_explicit_gpt_6_luna_as_a_normal_selectable_model()
+    {
+        const string bundled = """{"models":[{"slug":"gpt-5.5"},{"slug":"gpt-6-luna","visibility":"list","base_instructions":"LUNA_NATIVE"}]}""";
+        const string gateway = """{"models":[{"slug":"gpt-5.5"},{"slug":"gpt-6-luna","visibility":"list","context_window":256000}]}""";
+
+        var models = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!["models"]!.AsArray();
+        var luna = models.Single(model => model!["slug"]!.GetValue<string>() == "gpt-6-luna")!;
+        Assert.Equal("list", luna["visibility"]!.GetValue<string>());
+        Assert.Equal("LUNA_NATIVE", luna["base_instructions"]!.GetValue<string>());
+        Assert.Equal(256_000, luna["context_window"]!.GetValue<int>());
+    }
+
+    [Theory]
+    [InlineData(128_000, 100_000, 128_000, 100_000)]
+    [InlineData(372_000, 250_000, 272_000, 244_800)]
+    public void Build_caps_native_hidden_auto_review_context_without_expanding_it(
+        int declaredCap,
+        int nativeCompactLimit,
+        int expectedContext,
+        int expectedCompactLimit)
+    {
+        var bundled = $$"""
+            {"models":[{"slug":"gpt-5.5"},{"slug":"codex-auto-review","visibility":"hide","context_window":272000,"max_context_window":280000,"effective_context_window_percent":91,"auto_compact_token_limit":{{nativeCompactLimit}},"base_instructions":"NATIVE_REVIEW"}]}
+            """;
+        var gateway = $$"""
+            {"models":[{"slug":"gpt-5.5"},{"slug":"codex-auto-review","visibility":"hide","unified_context_window_cap":{{declaredCap}}}]}
+            """;
+
+        var models = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!["models"]!.AsArray();
+        var internalModel = models.Single(model => model!["slug"]!.GetValue<string>() == CodexInternalModels.AutoReview)!;
+        Assert.Equal(expectedContext, internalModel["context_window"]!.GetValue<int>());
+        Assert.Equal(expectedContext, internalModel["max_context_window"]!.GetValue<int>());
+        Assert.Equal(expectedCompactLimit, internalModel["auto_compact_token_limit"]!.GetValue<long>());
+        Assert.Equal(91, internalModel["effective_context_window_percent"]!.GetValue<int>());
+        Assert.Equal("NATIVE_REVIEW", internalModel["base_instructions"]!.GetValue<string>());
+        Assert.Null(internalModel[CodexInternalModels.UnifiedContextWindowCapProperty]);
+    }
+
+    [Fact]
+    public void Build_leaves_native_hidden_auto_review_context_unchanged_when_unified_cap_is_disabled()
+    {
+        const string bundled = """{"models":[{"slug":"gpt-5.5"},{"slug":"codex-auto-review","visibility":"hide","context_window":272000,"max_context_window":272000,"auto_compact_token_limit":244800}]}""";
+        const string gateway = """{"models":[{"slug":"gpt-5.5"},{"slug":"codex-auto-review","visibility":"hide"}]}""";
+
+        var models = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!["models"]!.AsArray();
+        var internalModel = models.Single(model => model!["slug"]!.GetValue<string>() == CodexInternalModels.AutoReview)!;
+        Assert.Equal(272_000, internalModel["context_window"]!.GetValue<int>());
+        Assert.Equal(272_000, internalModel["max_context_window"]!.GetValue<int>());
+        Assert.Equal(244_800, internalModel["auto_compact_token_limit"]!.GetValue<int>());
+    }
+
     [Theory]
     [InlineData("false", false)]
     [InlineData("true", true)]

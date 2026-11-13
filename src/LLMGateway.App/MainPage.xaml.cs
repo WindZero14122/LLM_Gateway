@@ -110,6 +110,11 @@ public sealed partial class MainPage : Page
     // 会话内缓存已解密的 Local API Key；持久化副本始终是当前 Windows
     // 用户 DPAPI 密文，不把明文写入数据库。
     private readonly Dictionary<string, string> _rawKeysById = new(StringComparer.Ordinal);
+    private readonly IProviderHttpClientResolver _providerHttpClientResolver = new ProviderHttpClientResolver();
+    private readonly CommandCodeConnectionProbe _commandCodeConnectionProbe;
+    private int _providerNetworkCheckVersion;
+    private CancellationTokenSource? _providerNetworkCheckCancellation;
+    private bool _loadingProviderNetworkSettings;
 
     public ObservableCollection<ProviderCard> Providers { get; } = new();
     public ObservableCollection<ProviderModelCard> ProviderModels { get; } = new();
@@ -162,6 +167,7 @@ public sealed partial class MainPage : Page
 public MainPage()
     {
         _repository = new SqliteGatewayConfigurationRepository(_dataDirectories);
+        _commandCodeConnectionProbe = new CommandCodeConnectionProbe(_providerHttpClientResolver);
         _racePoolMutations = new RacePoolMutationCoordinator(_repository);
         _oauthRepository = new SqliteOAuthCredentialRepository(_dataDirectories);
         _usageLedger = new SqliteUsageLedger(_dataDirectories);
@@ -1417,7 +1423,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (_testService is null)
         {
             // 注入 usage ledger：测试请求计入统计（v0.8.3）。
-            _testService = new ModelTestService(new TestConcurrencyGate(), new SnapshotCredentialResolver(this), _usageLedger);
+            _testService = new ModelTestService(new TestConcurrencyGate(), new SnapshotCredentialResolver(this), _usageLedger, _providerHttpClientResolver);
         }
 
         return _testService;
@@ -2286,7 +2292,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         return
         [
             new("provider-builtin-opencode-zen", "OpenCode Zen", "https://opencode.ai/zen/v1", protectedPlaceholderKey, false, sortOrder, 4, 10, ProviderKind.OpenCodeZenApiKey),
-            new("provider-builtin-opencode-go", "OpenCode Go", "https://opencode.ai/zen/go/v1", protectedPlaceholderKey, false, sortOrder + 1, 4, 10, ProviderKind.OpenCodeGoApiKey),
+            new("provider-builtin-opencode-go", "OpenCode Go", OpenCodeProviderEndpoints.GoBaseUrl, protectedPlaceholderKey, false, sortOrder + 1, 4, 10, ProviderKind.OpenCodeGoApiKey),
             new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 4, null, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
             new("provider-builtin-commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1", protectedPlaceholderKey, false, sortOrder + 3, 4, null, ProviderKind.CommandCodeApiKey),
             new("provider-builtin-codex-oauth", "GPT OAuth", string.Empty, string.Empty, true, sortOrder + 4, 4, null, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
@@ -3493,6 +3499,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         _oauthQuotaHasDisplayedSnapshot = false;
         _antigravityOAuthQuotaSnapshot = null;
         _antigravityOAuthQuotaScopeKey = null;
+        await CancelProviderNetworkCheckAsync();
         _currentProvider = provider;
         _currentProviderId = provider.Id;
         var isOAuth = IsOAuthProviderKind(provider.Kind);
@@ -3518,6 +3525,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         };
         DetailProtocolBox.IsEnabled = !isOAuth && !isFixedResponses;
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        await LoadProviderNetworkSettingsAsync(provider);
         ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
         ProviderDetailDeleteButton.Visibility = isBuiltIn ? Visibility.Collapsed : Visibility.Visible;
@@ -3666,6 +3674,189 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private async void DetailUrlBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loadingProviderNetworkSettings || _currentProvider is null)
+        {
+            return;
+        }
+
+        var isCommandCode = CommandCodeProviderIdentity.IsCommandCode(_currentProvider.Kind, DetailUrlBox.Text.Trim());
+        ProviderNetworkSettingsPanel.Visibility = isCommandCode ? Visibility.Visible : Visibility.Collapsed;
+        ProviderNetworkCheckBar.IsOpen = false;
+        await CancelProviderNetworkCheckAsync();
+    }
+
+    private async Task LoadProviderNetworkSettingsAsync(StoredProvider provider)
+    {
+        _loadingProviderNetworkSettings = true;
+        try
+        {
+            var isCommandCode = provider.Kind == ProviderKind.CommandCodeApiKey ||
+                CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl);
+            ProviderNetworkSettingsPanel.Visibility = isCommandCode ? Visibility.Visible : Visibility.Collapsed;
+            ProviderNetworkCheckBar.IsOpen = false;
+            ProviderNetworkCheckButton.IsEnabled = isCommandCode;
+            if (!isCommandCode)
+            {
+                return;
+            }
+
+            var stored = await _repository.GetAppSettingAsync(ProviderNetworkSettings.Key(provider.Id));
+            ApplyNetworkOptions(ProviderNetworkSettings.Deserialize(stored));
+        }
+        catch (Exception exception)
+        {
+            ApplyNetworkOptions(ProviderNetworkOptions.Direct);
+            ShowProviderNetworkStatus(InfoBarSeverity.Error, "无法读取该供应商的网络设置，已临时显示直连；保存前请重试。", exception);
+        }
+        finally
+        {
+            _loadingProviderNetworkSettings = false;
+        }
+    }
+
+    private async Task<ProviderNetworkOptions> ReadProviderNetworkOptionsAsync(StoredProvider provider)
+    {
+        var stored = await _repository.GetAppSettingAsync(ProviderNetworkSettings.Key(provider.Id));
+        return ProviderNetworkSettings.Deserialize(stored);
+    }
+
+    private void ApplyNetworkOptions(ProviderNetworkOptions options)
+    {
+        ProviderNetworkModeRadio.SelectedIndex = options.Mode switch
+        {
+            ProviderProxyMode.System => 1,
+            ProviderProxyMode.Explicit => 2,
+            _ => 0
+        };
+        ProviderNetworkProxyBox.Text = options.ProxyUri ?? string.Empty;
+        ProviderNetworkProxyBox.Visibility = options.Mode == ProviderProxyMode.Explicit ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private ProviderNetworkOptions ReadProviderNetworkOptions()
+    {
+        var mode = ProviderNetworkModeRadio.SelectedIndex switch
+        {
+            1 => ProviderProxyMode.System,
+            2 => ProviderProxyMode.Explicit,
+            _ => ProviderProxyMode.Direct
+        };
+        var options = new ProviderNetworkOptions(mode,
+            mode == ProviderProxyMode.Explicit ? ProviderNetworkProxyBox.Text.Trim() : null);
+        options.Validate();
+        return options.Normalize();
+    }
+
+    private async void ProviderNetworkModeRadio_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingProviderNetworkSettings)
+        {
+            return;
+        }
+        ProviderNetworkProxyBox.Visibility = ProviderNetworkModeRadio.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+        ProviderNetworkCheckBar.IsOpen = false;
+        await CancelProviderNetworkCheckAsync();
+    }
+
+    private async void ProviderNetworkProxyBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loadingProviderNetworkSettings || ProviderNetworkCheckBar is null) return;
+        ProviderNetworkCheckBar.IsOpen = false;
+        await CancelProviderNetworkCheckAsync();
+    }
+
+    private async Task CancelProviderNetworkCheckAsync()
+    {
+        _providerNetworkCheckVersion++;
+        if (ProviderNetworkCheckButton is not null)
+            ProviderNetworkCheckButton.IsEnabled = _currentProvider is not null &&
+                CommandCodeProviderIdentity.IsCommandCode(_currentProvider.Kind, DetailUrlBox.Text.Trim());
+        var cancellation = Interlocked.Exchange(ref _providerNetworkCheckCancellation, null);
+        if (cancellation is not null)
+        {
+            cancellation.Cancel();
+            cancellation.Dispose();
+        }
+        await Task.CompletedTask;
+    }
+
+    private async void ProviderNetworkCheckButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProvider is null || !Uri.TryCreate(DetailUrlBox.Text.Trim(), UriKind.Absolute, out var baseUri))
+        {
+            ShowProviderNetworkStatus(InfoBarSeverity.Error, "请先填写有效的供应商 Base URL。");
+            return;
+        }
+
+        ProviderNetworkOptions network;
+        try
+        {
+            network = ReadProviderNetworkOptions();
+        }
+        catch (Exception exception) when (exception is ArgumentException or UriFormatException)
+        {
+            ShowProviderNetworkStatus(InfoBarSeverity.Error, "指定代理必须是有效的 HTTP / HTTPS / SOCKS5 地址，且不能包含凭据、路径、查询或片段。");
+            return;
+        }
+
+        await CancelProviderNetworkCheckAsync();
+        var version = _providerNetworkCheckVersion;
+        var cancellation = new CancellationTokenSource();
+        _providerNetworkCheckCancellation = cancellation;
+        ProviderNetworkCheckButton.IsEnabled = false;
+        ShowProviderNetworkStatus(InfoBarSeverity.Informational, "正在检查公开目录端点…");
+        try
+        {
+            var result = await _commandCodeConnectionProbe.CheckAsync(baseUri, network, cancellation.Token);
+            if (version != _providerNetworkCheckVersion || _currentProvider is null)
+            {
+                return;
+            }
+
+            if (result.HttpStatus is >= 200 and < 300 && result.HasValidCatalog)
+            {
+                ShowProviderNetworkStatus(InfoBarSeverity.Success,
+                    $"公开目录端点可访问，模型目录有效（{result.ModelCount ?? 0} 个模型）；这不能证明 API Key 有效。");
+            }
+            else if (result.HttpStatus is int status)
+            {
+                ShowProviderNetworkStatus(InfoBarSeverity.Error, $"连接已建立，但收到 HTTP {status}。");
+            }
+            else
+            {
+                ShowProviderNetworkStatus(InfoBarSeverity.Error, result.Detail);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 页面切换或设置修改取消了旧检查。
+        }
+        catch (Exception exception)
+        {
+            if (version == _providerNetworkCheckVersion)
+            {
+                ShowProviderNetworkStatus(InfoBarSeverity.Error, ProviderTransportFailureClassifier.Classify(exception).Detail);
+            }
+        }
+        finally
+        {
+            if (version == _providerNetworkCheckVersion)
+            {
+                ProviderNetworkCheckButton.IsEnabled = true;
+                _providerNetworkCheckCancellation = null;
+            }
+            cancellation.Dispose();
+        }
+    }
+
+    private void ShowProviderNetworkStatus(InfoBarSeverity severity, string message, Exception? exception = null)
+    {
+        ProviderNetworkCheckBar.Severity = severity;
+        ProviderNetworkCheckBar.Message = message;
+        ProviderNetworkCheckBar.IsOpen = true;
+        if (exception is not null) ProviderNetworkCheckText.Text = message;
+    }
     private async void ProviderDetailSave_Click(object sender, RoutedEventArgs e)
     {
         await SaveCurrentProviderDetailsAsync(refreshQuota: true);
@@ -3751,7 +3942,29 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 updated = updated with { ProtectedApiKey = _secretProtector.Protect(enteredKey) };
             }
 
-            await _repository.UpsertProviderAsync(updated);
+            var isCommandCode = updated.Kind == ProviderKind.CommandCodeApiKey ||
+                CommandCodeProviderIdentity.IsCommandCode(updated.Kind, updated.BaseUrl);
+            if (isCommandCode)
+            {
+                ProviderNetworkOptions network;
+                try
+                {
+                    network = ReadProviderNetworkOptions();
+                }
+                catch (Exception exception) when (exception is ArgumentException or UriFormatException)
+                {
+                    await ShowMessageAsync("代理地址无效", "指定代理必须是有效的 HTTP / HTTPS / SOCKS5 地址，且不能包含凭据、路径、查询或片段。", null);
+                    return false;
+                }
+                await _repository.SaveProviderAndAppSettingAsync(
+                    updated,
+                    ProviderNetworkSettings.Key(updated.Id),
+                    ProviderNetworkSettings.Serialize(network));
+            }
+            else
+            {
+                await _repository.UpsertProviderAsync(updated);
+            }
             await AfterSaveAsync();
             // AfterSaveAsync → ReloadAsync 已把 _currentProvider 换成最新快照项（含限额 JSON）。
             if (_currentProvider is { } savedProvider)
@@ -6294,7 +6507,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 {
                     var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
                     var entries = await CommandCodeModelCatalogClient
-                        .FetchCatalogAsync(new Uri(provider.BaseUrl), apiKey);
+                        .FetchCatalogAsync(new Uri(provider.BaseUrl), apiKey, networkOptions: await ReadProviderNetworkOptionsAsync(provider));
                     commandCodeEntries.Clear();
                     foreach (var entry in entries)
                     {
@@ -7073,57 +7286,31 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     /// </param>
     private async Task SaveTestResultsAsync(StoredProviderModel model, IReadOnlyDictionary<string, ModelTestResult> results, bool askOnConflict = true)
     {
-        var existing = GatewayConfigurationJson.DeserializeTestResults(model.TestResultsJson);
+        var latest = GetLatestProviderModel(model);
+        var existing = GatewayConfigurationJson.DeserializeTestResults(latest.TestResultsJson);
         var merged = new Dictionary<string, ModelTestResult>(existing, StringComparer.Ordinal);
         foreach (var (key, result) in results)
         {
             merged[key] = result;
         }
 
-        var capabilities = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
-        var capabilityMap = new Dictionary<string, Capability>(StringComparer.OrdinalIgnoreCase)
+        var capabilities = GatewayConfigurationJson.DeserializeCapabilities(latest.CapabilitiesJson);
+        var merge = ModelTestCapabilityMergePolicy.Merge(capabilities, results);
+        var applyConflicts = false;
+        if (askOnConflict && merge.Conflicts.Count > 0)
         {
-            [TestCapabilityKeys.Text] = Capability.TextGeneration,
-            [TestCapabilityKeys.Streaming] = Capability.Streaming,
-            [TestCapabilityKeys.Reasoning] = Capability.Reasoning,
-            [TestCapabilityKeys.ToolCalling] = Capability.ToolCalling,
-            [TestCapabilityKeys.Vision] = Capability.Vision,
-            [TestCapabilityKeys.Video] = Capability.Video
-        };
-        foreach (var (key, result) in results)
+            applyConflicts = await AskKeepExistingValueAsync(merge.Conflicts[0],
+                capabilities.GetState(merge.Conflicts[0]), CapabilityState.Supported);
+        }
+        if (applyConflicts)
         {
-            if (!capabilityMap.TryGetValue(key, out var capability) || result.Status is not (TestStatus.Passed or TestStatus.Failed))
-            {
-                continue;
-            }
-
-            var currentState = capabilities.GetState(capability);
-            var testState = result.Status == TestStatus.Passed ? CapabilityState.Supported : CapabilityState.Unsupported;
-            if (currentState == CapabilityState.Unknown)
-            {
-                capabilities = capabilities.With(capability, testState);
-            }
-            else if (currentState != testState)
-            {
-                if (askOnConflict)
-                {
-                    var keep = await AskKeepExistingValueAsync(capability, currentState, testState);
-                    if (!keep)
-                    {
-                        capabilities = capabilities.With(capability, testState);
-                    }
-                }
-                // askOnConflict=false：测试在 ContentDialog 打开期间执行，不能弹第二个
-                // ContentDialog（会抛 "Only a single ContentDialog can be open at any time."），
-                // 冲突时保留现有能力值，测试结果照常保存。
-            }
+            merge = ModelTestCapabilityMergePolicy.Merge(capabilities, results, applyConflicts: true);
         }
 
-        await _repository.UpsertProviderModelAsync(model with
-        {
-            CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(capabilities),
-            TestResultsJson = GatewayConfigurationJson.SerializeTestResults(merged)
-        });
+        await _repository.MergeProviderModelTestResultsAsync(
+            latest.Id,
+            merge.Profile,
+            GatewayConfigurationJson.SerializeTestResults(merged) ?? "{}");
         await AfterSaveAsync();
     }
 
@@ -8990,7 +9177,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (provider.Kind == ProviderKind.CommandCodeApiKey || CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl))
         {
             var entries = await CommandCodeModelCatalogClient
-                .FetchCatalogAsync(new Uri(provider.BaseUrl), apiKey)
+                .FetchCatalogAsync(new Uri(provider.BaseUrl), apiKey, networkOptions: await ReadProviderNetworkOptionsAsync(provider))
                 .ConfigureAwait(false);
             return entries.Select(static entry => entry.Id).ToArray();
         }
@@ -9001,9 +9188,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             throw new InvalidOperationException("已保存的 OpenCode API Key 不是单个密钥。请在供应商详情页粘贴对应服务控制台的 API Key 并保存。");
         }
         var baseUrl = provider.BaseUrl.TrimEnd('/');
-        var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
-            ? new[] { baseUrl + "/models" }
-            : new[] { baseUrl + "/models", baseUrl + "/v1/models" };
+        var candidates = provider.Kind == ProviderKind.OpenCodeGoApiKey
+            ? new[] { OpenCodeProviderEndpoints.GoModelsUrl }
+            : baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+                ? new[] { baseUrl + "/models" }
+                : new[] { baseUrl + "/models", baseUrl + "/v1/models" };
         HttpResponseMessage? response = null;
         int? failedStatusCode = null;
         foreach (var candidate in candidates)

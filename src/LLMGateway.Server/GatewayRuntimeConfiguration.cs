@@ -79,11 +79,22 @@ public sealed class GatewayRuntimeConfiguration(
     {
         await _codexOAuthConfiguration.ReloadAsync(cancellationToken).ConfigureAwait(false);
         var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var networkOptions = new Dictionary<string, ProviderNetworkOptions>(StringComparer.OrdinalIgnoreCase);
+        foreach (var stored in snapshot.Providers.Where(static provider =>
+                     CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl)))
+        {
+            networkOptions[stored.Id] = ProviderNetworkSettings.Deserialize(
+                await _repository.GetAppSettingAsync(ProviderNetworkSettings.Key(stored.Id), cancellationToken)
+                    .ConfigureAwait(false));
+        }
         var providers = snapshot.Providers
             // Retire the two former built-in cards from routing as well as the UI.
             // Keep their stored records, credentials and usage history recoverable.
             .Where(static provider => !IsRetiredSenseNovaBuiltIn(provider.Id))
-            .Select(static provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol))
+            .Select(provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol)
+            {
+                NetworkOptions = networkOptions.GetValueOrDefault(provider.Id, ProviderNetworkOptions.Direct)
+            })
             .ToArray();
         var providerIds = providers.Select(static provider => provider.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var providerModels = new List<ProviderModel>();

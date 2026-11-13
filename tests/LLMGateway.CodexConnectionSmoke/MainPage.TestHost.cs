@@ -33,6 +33,7 @@ public sealed partial class MainPage
     public int CatalogSyncCount { get; private set; }
     public Exception? NextCatalogSyncError { get; set; }
     public ContextSettingsFixtureGate? NextCatalogSyncGate { get; set; }
+    public CodexCatalogSyncOutcome NextCatalogSyncOutcome { get; set; } = CodexCatalogSyncOutcome.SynchronizedAwaitingRestart;
     public List<(string Title, string Detail, Exception Error)> Messages { get; } = [];
 
     // These wrappers enter the real private methods. No copy of persistence policy lives here.
@@ -65,9 +66,10 @@ public sealed partial class MainPage
 
     private string? RequestGatewayReload() => "fixture-reload-" + ++ReloadRequestCount;
 
-    private async Task RefreshCodexCatalogAfterModelSaveAsync(string? token)
+    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync(string? token)
     {
-        if (token is null) throw new InvalidOperationException("Fixture reload token was not supplied.");
+        if (!_codexIntegrationManager.IsApplied) return CodexCatalogSyncOutcome.NotConnected;
+        if (token is null) return CodexCatalogSyncOutcome.ReloadPending;
         CatalogSyncCount++;
         if (NextCatalogSyncGate is { } gate)
         {
@@ -79,6 +81,9 @@ public sealed partial class MainPage
             NextCatalogSyncError = null;
             throw error;
         }
+        var outcome = NextCatalogSyncOutcome;
+        NextCatalogSyncOutcome = CodexCatalogSyncOutcome.SynchronizedAwaitingRestart;
+        return outcome;
     }
 
     private Task ShowMessageAsync(string title, string detail, Exception error)

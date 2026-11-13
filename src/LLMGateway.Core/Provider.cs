@@ -30,6 +30,9 @@ public sealed record Provider
     /// <summary>Protocol used by the configured upstream endpoint.</summary>
     public UpstreamProtocol Protocol { get; }
 
+    /// <summary>Provider-scoped outbound network configuration.</summary>
+    public ProviderNetworkOptions NetworkOptions { get; init; } = ProviderNetworkOptions.Direct;
+
     public Provider(string id, string name, string baseUrl, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)
         : this(id, name, baseUrl, ProviderKind.OpenAiCompatibleApiKey, isEnabled, testConcurrency, timeoutSeconds, protocol)
     {

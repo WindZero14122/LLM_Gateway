@@ -78,10 +78,19 @@ public sealed class CodexModelCatalogSyncService
         }
 
         var (modelCount, normalizedCatalog) = ValidateAndNormalizeCatalog(mergedCatalog);
+        var declarations = ValidateContextDeclarations(gatewayCatalog, normalizedCatalog);
         var catalogPath = _directories.GetFilePath(Path.Combine("CodexIntegration", "models.json"));
         await WriteAtomicallyAsync(catalogPath, normalizedCatalog, cancellationToken).ConfigureAwait(false);
-
-        return new CodexModelCatalogSyncResult(catalogPath, modelCount, cliVersion);
+        var written = await File.ReadAllTextAsync(catalogPath, cancellationToken).ConfigureAwait(false);
+        if (!string.Equals(written, normalizedCatalog, StringComparison.Ordinal))
+            throw new IOException("The synchronized Codex catalog could not be verified after writing.");
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(written)));
+        var declarationsHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(declarations))));
+        using var writtenDocument = JsonDocument.Parse(written);
+        var approvalPresent = writtenDocument.RootElement.GetProperty("models").EnumerateArray().Any(static model =>
+            model.TryGetProperty("slug", out var slug) && slug.ValueKind == JsonValueKind.String && slug.GetString() == CodexInternalModels.AutoReview &&
+            model.TryGetProperty("visibility", out var visibility) && visibility.ValueKind == JsonValueKind.String && visibility.GetString() == "hide");
+        return new CodexModelCatalogSyncResult(catalogPath, modelCount, cliVersion, hash, declarations, approvalPresent, declarationsHash);
     }
 
     /// <summary>
@@ -148,6 +157,54 @@ public sealed class CodexModelCatalogSyncService
             throw new InvalidOperationException("The bundled Codex model catalog is not valid JSON.");
         }
     }
+
+    internal static IReadOnlyList<CodexContextDeclaration> ValidateContextDeclarations(string gatewayJson, string mergedJson)
+    {
+        using var gateway = JsonDocument.Parse(gatewayJson);
+        using var merged = JsonDocument.Parse(mergedJson);
+        var finalModels = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var model in merged.RootElement.GetProperty("models").EnumerateArray())
+        {
+            if (model.TryGetProperty("unified_context_window_cap", out _))
+                throw new InvalidOperationException("A merge-only context cap leaked into the final Codex catalog.");
+            if (!model.TryGetProperty("slug", out var modelSlug) || modelSlug.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(modelSlug.GetString()) ||
+                !finalModels.TryAdd(modelSlug.GetString()!, model))
+                throw new InvalidOperationException("The final Codex model catalog contains an invalid or duplicate slug.");
+        }
+
+        var result = new List<CodexContextDeclaration>();
+        foreach (var source in gateway.RootElement.GetProperty("models").EnumerateArray())
+        {
+            if (!source.TryGetProperty("slug", out var slugNode) || slugNode.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(slugNode.GetString()))
+                throw new InvalidOperationException("A Gateway model has no valid Codex slug.");
+            var slug = slugNode.GetString()!;
+            if (CodexInternalModels.IsAutoReviewModel(slug)) continue;
+            if (!finalModels.TryGetValue(slug, out var final))
+                throw new InvalidOperationException("A Gateway model is missing from the final Codex catalog.");
+            foreach (var field in new[] { "context_window", "max_context_window", "effective_context_window_percent", "auto_compact_token_limit" })
+            {
+                var declared = ReadNullableInt64(source, field);
+                var emitted = ReadNullableInt64(final, field);
+                if (declared is null || emitted is null || declared != emitted)
+                    throw new InvalidOperationException("A Gateway context declaration does not match the final Codex catalog.");
+            }
+            var context = ReadNullableInt64(source, "context_window");
+            var maximum = ReadNullableInt64(source, "max_context_window");
+            var percent = ReadNullableInt64(source, "effective_context_window_percent");
+            var compact = ReadNullableInt64(source, "auto_compact_token_limit");
+            if (context is not > 0 || maximum is not > 0 || percent is not (> 0 and <= 100) || compact is not > 0 || compact > maximum)
+                throw new InvalidOperationException("A Gateway context declaration is missing or outside supported bounds.");
+            result.Add(new(slug,
+                ReadNullableInt64(final, "context_window"),
+                ReadNullableInt64(final, "max_context_window"),
+                ReadNullableInt64(final, "effective_context_window_percent"),
+                ReadNullableInt64(final, "auto_compact_token_limit")));
+        }
+        return result.OrderBy(static declaration => declaration.Slug, StringComparer.Ordinal).ToArray();
+    }
+
+    private static long? ReadNullableInt64(JsonElement model, string field) =>
+        model.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number) ? number : null;
 
     private static async Task<string> ReadCliVersionAsync(
         string cliPath,
@@ -419,7 +476,21 @@ public sealed class CodexModelCatalogSyncService
     private sealed record ProcessOutput(int ExitCode, string StandardOutput);
 }
 
-public sealed record CodexModelCatalogSyncResult(string CatalogPath, int ModelCount, string CliVersion);
+public sealed record CodexContextDeclaration(string Slug, long? ContextWindow, long? MaxContextWindow, long? EffectiveContextWindowPercent, long? AutoCompactTokenLimit);
+
+public sealed record CodexModelCatalogSyncResult(
+    string CatalogPath,
+    int ModelCount,
+    string CliVersion,
+    string CatalogSha256 = "",
+    IReadOnlyList<CodexContextDeclaration>? ContextDeclarations = null,
+    bool ApprovalModelPresent = false,
+    string ContextDeclarationsSha256 = "")
+{
+    public string ApprovalModelStatus => ApprovalModelPresent
+        ? "原生隐藏审批模型行已合并"
+        : "不支持：安装版 Codex 未提供可安全保留的原生隐藏审批模型行";
+}
 
 public sealed record CodexNativeModel(string Slug, string DisplayName, IReadOnlyList<string> ReasoningEfforts);
 

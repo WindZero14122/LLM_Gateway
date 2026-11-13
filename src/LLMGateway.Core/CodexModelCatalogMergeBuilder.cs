@@ -101,10 +101,11 @@ public static class CodexModelCatalogMergeBuilder
         foreach (var native in bundledModels)
         {
             var slug = ReadRequiredString(native, "slug", nameof(bundledCatalogJson));
-            if (exposedBySlug.ContainsKey(slug))
+            if (exposedBySlug.TryGetValue(slug, out var gatewayModel) &&
+                (!CodexInternalModels.IsAutoReviewModel(slug) || IsNativeHidden(native)))
             {
                 var retained = (JsonObject)native.DeepClone();
-                AdoptGatewayModelCapabilities(retained, exposedBySlug[slug]);
+                AdoptGatewayModelCapabilities(retained, gatewayModel);
                 merged.Add(retained);
                 emitted.Add(slug);
             }
@@ -117,6 +118,11 @@ public static class CodexModelCatalogMergeBuilder
         {
             var slug = ReadRequiredString(gatewayModel, "slug", nameof(gatewayCatalogJson));
             if (emitted.Contains(slug))
+            {
+                continue;
+            }
+
+            if (CodexInternalModels.IsAutoReviewModel(slug))
             {
                 continue;
             }
@@ -195,7 +201,43 @@ public static class CodexModelCatalogMergeBuilder
                 native.Remove("auto_compact_token_limit");
             }
         }
+
+        ApplyInternalContextWindowCap(native, gatewayModel);
     }
+
+    private static void ApplyInternalContextWindowCap(JsonObject native, JsonObject gatewayModel)
+    {
+        if (!CodexInternalModels.IsAutoReviewModel(ReadString(native, "slug")) ||
+            gatewayModel[CodexInternalModels.UnifiedContextWindowCapProperty] is not JsonValue capValue ||
+            !capValue.TryGetValue<int>(out var cap) || cap <= 0)
+        {
+            return;
+        }
+
+        var nativeWindows = new[] { ReadPositiveInt(native["context_window"]), ReadPositiveInt(native["max_context_window"]) }
+            .Where(static value => value is not null)
+            .Select(static value => value!.Value)
+            .ToArray();
+        if (nativeWindows.Length == 0)
+        {
+            return;
+        }
+
+        var effectiveWindow = Math.Min(nativeWindows.Min(), cap);
+        native["context_window"] = effectiveWindow;
+        native["max_context_window"] = effectiveWindow;
+        var autoCompactLimit = (long)effectiveWindow * 9 / 10;
+        var existingCompactLimit = ReadPositiveInt(native["auto_compact_token_limit"]);
+        native["auto_compact_token_limit"] = existingCompactLimit is { } existing
+            ? Math.Min(autoCompactLimit, existing)
+            : autoCompactLimit;
+    }
+
+    private static int? ReadPositiveInt(JsonNode? node)
+        => node is JsonValue value && value.TryGetValue<int>(out var integer) && integer > 0 ? integer : null;
+
+    private static bool IsNativeHidden(JsonObject model)
+        => string.Equals(ReadString(model, "visibility"), "hide", StringComparison.OrdinalIgnoreCase);
 
     private static JsonObject CreateRoutedModel(JsonObject template, JsonObject gatewayModel)    {
         var result = (JsonObject)template.DeepClone();

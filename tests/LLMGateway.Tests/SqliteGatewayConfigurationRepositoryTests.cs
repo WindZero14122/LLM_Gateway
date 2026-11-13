@@ -66,6 +66,95 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Provider_and_network_setting_are_saved_in_one_operation_and_isolated_by_provider()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        var first = new StoredProvider("first", "First", "https://first.example/v1", "dpapi:v1:Zmlyc3Q=", true, 0, Kind: ProviderKind.CommandCodeApiKey);
+        var second = new StoredProvider("second", "Second", "https://second.example/v1", "dpapi:v1:c2Vjb25k", true, 1, Kind: ProviderKind.CommandCodeApiKey);
+        var firstNetwork = ProviderNetworkSettings.Serialize(new ProviderNetworkOptions(ProviderProxyMode.Explicit, "http://127.0.0.1:7890"));
+
+        await repository.SaveProviderAndAppSettingAsync(first, ProviderNetworkSettings.Key(first.Id), firstNetwork);
+        await repository.SaveProviderAndAppSettingAsync(second, ProviderNetworkSettings.Key(second.Id), ProviderNetworkSettings.Serialize(ProviderNetworkOptions.Direct));
+
+        var snapshot = await repository.LoadAsync();
+        Assert.Contains(snapshot.Providers, provider => provider.Id == first.Id && provider.Name == "First");
+        Assert.Contains(snapshot.Providers, provider => provider.Id == second.Id && provider.Name == "Second");
+        Assert.Equal(firstNetwork, await repository.GetAppSettingAsync(ProviderNetworkSettings.Key(first.Id)));
+        Assert.Equal(ProviderNetworkSettings.Serialize(ProviderNetworkOptions.Direct), await repository.GetAppSettingAsync(ProviderNetworkSettings.Key(second.Id)));
+    }
+
+    [Fact]
+    public async Task Test_result_merge_updates_only_test_fields_and_preserves_concurrent_model_configuration()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new StoredProvider("provider", "Provider", "https://example.invalid/v1", "dpapi:v1:a2V5", true, 0));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "model", "provider", "upstream", "Original", "{}", true, 0,
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.Empty)));
+
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "model", "provider", "upstream", "Renamed while testing", "{}", false, 10,
+            "{\"inputPerMillionTokens\":1}"));
+        var mergedCapabilities = CapabilityProfile.Empty.With(Capability.ToolCalling, CapabilityState.Supported);
+        var mergedTests = GatewayConfigurationJson.SerializeTestResults(new Dictionary<string, ModelTestResult>
+        {
+            [TestCapabilityKeys.ToolCalling] = ModelTestResult.Passed(TestCapabilityKeys.ToolCalling, "ok", TestSource.AutoTest)
+        }) ?? throw new InvalidOperationException("Test results must serialize.");
+        await repository.MergeProviderModelTestResultsAsync("model", mergedCapabilities, mergedTests);
+
+        var model = (await repository.LoadAsync()).ProviderModels.Single();
+        Assert.Equal("Renamed while testing", model.DisplayName);
+        Assert.False(model.Enabled);
+        Assert.Equal(10, model.SortOrder);
+        Assert.Equal(mergedCapabilities, GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson));
+        Assert.NotNull(model.TestResultsJson);
+    }
+
+    [Fact]
+    public void OpenCode_provider_defaults_use_the_current_public_inference_route()
+    {
+        Assert.Equal("https://opencode.ai/zen/v1", OpenCodeProviderEndpoints.ZenBaseUrl);
+        Assert.Equal("https://opencode.ai/inference/go/openai/v1", OpenCodeProviderEndpoints.GoBaseUrl);
+        Assert.Equal("https://opencode.ai/zen/go/v1", OpenCodeProviderEndpoints.LegacyGoBaseUrl);
+    }
+
+    [Fact]
+    public async Task Initialize_migrates_only_the_built_in_opencode_go_legacy_endpoint()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "provider-builtin-opencode-go", "OpenCode Go", OpenCodeProviderEndpoints.LegacyGoBaseUrl,
+            "dpapi:v1:a2V5", true, 0, Kind: ProviderKind.OpenCodeGoApiKey));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "provider-custom-opencode-go", "Custom Go", OpenCodeProviderEndpoints.LegacyGoBaseUrl,
+            "dpapi:v1:a2V5", true, 1, Kind: ProviderKind.OpenCodeGoApiKey));
+
+        await repository.InitializeAsync();
+
+        var providers = await repository.LoadAsync();
+        Assert.Equal(OpenCodeProviderEndpoints.GoBaseUrl, providers.Providers.Single(provider => provider.Id == "provider-builtin-opencode-go").BaseUrl);
+        Assert.Equal(OpenCodeProviderEndpoints.LegacyGoBaseUrl, providers.Providers.Single(provider => provider.Id == "provider-custom-opencode-go").BaseUrl);
+    }
+
+    [Fact]
+    public async Task Initialize_does_not_overwrite_a_customized_built_in_opencode_go_endpoint()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "provider-builtin-opencode-go", "OpenCode Go", "https://gateway.example/v1",
+            "dpapi:v1:a2V5", true, 0, Kind: ProviderKind.OpenCodeGoApiKey));
+
+        await repository.InitializeAsync();
+
+        Assert.Equal("https://gateway.example/v1", (await repository.LoadAsync()).Providers
+            .Single(provider => provider.Id == "provider-builtin-opencode-go").BaseUrl);
+    }
+
+    [Fact]
     public async Task Codex_oauth_provider_can_persist_without_api_key_endpoint()
     {
         var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));

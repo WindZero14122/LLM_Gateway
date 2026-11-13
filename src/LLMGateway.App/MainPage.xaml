@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8" ?>
+<?xml version="1.0" encoding="utf-8" ?>
 <Page
     x:Class="LLMGateway.App.MainPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -275,7 +275,7 @@
                                     <StackPanel Spacing="8">
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                         <TextBox x:Name="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" />
-                                        <TextBox x:Name="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" />
+                                        <TextBox x:Name="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" />
                                         <ComboBox x:Name="DetailProtocolBox" Header="上游协议" HorizontalAlignment="Stretch">
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
@@ -284,6 +284,20 @@
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
                                             <PasswordBox x:Name="DetailKeyBox" Header="Provider API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" />
                                             <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
+                                        </StackPanel>
+                                        <StackPanel x:Name="ProviderNetworkSettingsPanel" Spacing="8" Visibility="Collapsed">
+                                            <TextBlock Text="网络连接" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                            <RadioButtons x:Name="ProviderNetworkModeRadio" AutomationProperties.AutomationId="ProviderNetworkModeRadio" Header="连接方式" MaxColumns="1" SelectionChanged="ProviderNetworkModeRadio_SelectionChanged">
+                                                <RadioButton Content="直连（不使用系统代理）" Tag="Direct" />
+                                                <RadioButton Content="系统代理" Tag="System" />
+                                                <RadioButton Content="指定代理" Tag="Explicit" />
+                                            </RadioButtons>
+                                            <TextBox x:Name="ProviderNetworkProxyBox" AutomationProperties.AutomationId="ProviderNetworkProxyBox" TextChanged="ProviderNetworkProxyBox_TextChanged" Header="代理地址" PlaceholderText="http://127.0.0.1:7890" Visibility="Collapsed" />
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="ProviderNetworkCheckButton" AutomationProperties.AutomationId="ProviderNetworkCheckButton" Content="检查连接" Click="ProviderNetworkCheckButton_Click" />
+                                                <TextBlock x:Name="ProviderNetworkCheckText" Text="仅检查公开目录端点，不验证 API Key。" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                            <InfoBar x:Name="ProviderNetworkCheckBar" IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite" />
                                         </StackPanel>
                                         <ToggleSwitch x:Name="DetailEnabledBox" Header="启用" />
                                         <StackPanel Spacing="8">

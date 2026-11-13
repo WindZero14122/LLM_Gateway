@@ -258,6 +258,8 @@ public static class GatewayHost
         builder.Services.AddSingleton<DeepSeekReasoningCache>();
         builder.Services.AddHostedService<ReplayCacheCleanupService>();
         builder.Services.AddSingleton<IProviderCredentialResolver>(static services => services.GetRequiredService<GatewayRuntimeConfiguration>());
+        builder.Services.AddSingleton<IProviderHttpClientResolver, ProviderHttpClientResolver>();
+        builder.Services.AddSingleton<CommandCodeConnectionProbe>();
         builder.Services.AddHostedService<GatewayRuntimeInitializer>();
         builder.Services.AddHostedService<GatewayReloadWatcher>();
         builder.Services.AddSingleton<IExposedModelRegistry>(static services => services.GetRequiredService<GatewayCatalog>());

@@ -20,22 +20,14 @@ namespace LLMGateway.Server.Testing;
 public sealed class ModelTestService(
     TestConcurrencyGate concurrencyGate,
     IProviderCredentialResolver credentialResolver,
-    IUsageLedger? usageLedger = null)
+    IUsageLedger? usageLedger = null, IProviderHttpClientResolver? httpClientResolver = null)
 {
     private readonly AsyncLocal<ModelTestPayloadCapture?> _currentPayloadCapture = new();
     private readonly IUsageLedger? _usageLedger = usageLedger;
     // 最近一次上游响应的 usage（SendAsync 解析缓存，供记账用；测试顺序执行无竞态）。
-    private UsageTokens _lastTestUsage = UsageTokens.Unknown;
     // TTFT 测量缓存：TokenSpeed 复用（v0.8.6 成本优化，避免重复流式请求）。
-    private IReadOnlyList<(long TtftMs, double TokensPerSecond)>? _performanceSamples;
 
-    private static readonly HttpClient HttpClient = new(
-        new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            UseProxy = false
-        })
-    { Timeout = TimeSpan.FromSeconds(120) };
+    private readonly IProviderHttpClientResolver _httpClientResolver = httpClientResolver ?? ProviderHttpClientResolver.Shared;
 
     public static readonly string[] AllTestKeys =
     [
@@ -62,32 +54,37 @@ public sealed class ModelTestService(
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(model);
 
-        // 成本优化（v0.8.6）：TTFT 测量结果缓存，TokenSpeed 复用（同一次流式请求同时产出两项数据）。
-        _performanceSamples = null;
+        // Per-run state keeps concurrent tests isolated and prevents stale usage after a failure.
+        var runState = new ModelTestRunState();
         var results = new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
         using var gate = await concurrencyGate.AcquireAsync(provider.Id, provider.TestConcurrency, cancellationToken).ConfigureAwait(false);
         foreach (var key in testKeys)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            runState.LastUsage = UsageTokens.Unknown;
+            runState.Transport = null;
             var previousCapture = _currentPayloadCapture.Value;
             var payloadCapture = new ModelTestPayloadCapture();
             _currentPayloadCapture.Value = payloadCapture;
             try
             {
                 var result = key switch
-                {
-                    TestCapabilityKeys.Text => await TestTextAsync(provider, model, stream: false, cancellationToken).ConfigureAwait(false),
-                    TestCapabilityKeys.Streaming => await TestTextAsync(provider, model, stream: true, cancellationToken).ConfigureAwait(false),
-                    TestCapabilityKeys.Reasoning => await TestReasoningAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                    TestCapabilityKeys.ToolCalling => await TestToolsAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                    TestCapabilityKeys.Vision => await TestVisionAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                    TestCapabilityKeys.Video => await TestVideoAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                    TestCapabilityKeys.ContextLimit => await TestContextLimitAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                    TestCapabilityKeys.ContextAttention => await TestContextAttentionAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                    TestCapabilityKeys.PromptCache => await TestCacheAsync(provider, model, cancellationToken).ConfigureAwait(false),
-                    TestCapabilityKeys.Ttft or TestCapabilityKeys.TokenSpeed => await TestPerformanceAsync(provider, model, key, cancellationToken).ConfigureAwait(false),
-                    _ => ModelTestResult.Inconclusive(key, "未知测试项。", TestSource.AutoTest)
-                };
+            {
+                TestCapabilityKeys.Text => await TestTextAsync(provider, model, stream: false, runState, cancellationToken).ConfigureAwait(false),
+                TestCapabilityKeys.Streaming => await TestTextAsync(provider, model, stream: true, runState, cancellationToken).ConfigureAwait(false),
+                TestCapabilityKeys.Reasoning => await TestReasoningAsync(provider, model, runState, cancellationToken).ConfigureAwait(false),
+                TestCapabilityKeys.ToolCalling => await TestToolsAsync(provider, model, runState, cancellationToken).ConfigureAwait(false),
+                TestCapabilityKeys.Vision => await TestVisionAsync(provider, model, runState, cancellationToken).ConfigureAwait(false),
+                TestCapabilityKeys.Video => await TestVideoAsync(provider, model, runState, cancellationToken).ConfigureAwait(false),
+                TestCapabilityKeys.ContextLimit => await TestContextLimitAsync(provider, model, runState, cancellationToken).ConfigureAwait(false),
+                TestCapabilityKeys.ContextAttention => await TestContextAttentionAsync(provider, model, runState, cancellationToken).ConfigureAwait(false),
+                TestCapabilityKeys.PromptCache => await TestCacheAsync(provider, model, runState, cancellationToken).ConfigureAwait(false),
+                TestCapabilityKeys.Ttft or TestCapabilityKeys.TokenSpeed => await TestPerformanceAsync(provider, model, key, runState, cancellationToken).ConfigureAwait(false),
+                _ => ModelTestResult.Inconclusive(key, "未知测试项。", TestSource.AutoTest)
+            };
+                if (CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl) && runState.Transport is { } diagnostic)
+                    result = ModelTestResult.Inconclusive(key, diagnostic.Detail, TestSource.AutoTest,
+                        result.DurationMilliseconds, JsonSerializer.Serialize(new { transport = diagnostic }));
                 result = result with
                 {
                     RawRequest = ModelTestResult.TruncatePayload(payloadCapture.Request),
@@ -95,7 +92,7 @@ public sealed class ModelTestService(
                 };
                 results[key] = result;
                 // 测试也是上游调用：写入 usage ledger（统计页可见测试活动）。
-                await RecordTestUsageAsync(provider, model, key, result).ConfigureAwait(false);
+                await RecordTestUsageAsync(provider, model, key, result, runState.LastUsage, runState.Transport).ConfigureAwait(false);
             }
             finally
             {
@@ -107,7 +104,7 @@ public sealed class ModelTestService(
     }
 
     /// <summary>把单次测试写入 usage ledger（tokens 未知不伪造 0；记账失败不影响测试结论）。</summary>
-    private async Task RecordTestUsageAsync(Provider provider, ProviderModel model, string testKey, ModelTestResult result)
+    private async Task RecordTestUsageAsync(Provider provider, ProviderModel model, string testKey, ModelTestResult result, UsageTokens lastTestUsage, ProviderTransportDiagnostic? transport)
     {
         if (_usageLedger is null || result.Detail?.Contains("复用 TTFT 测量数据", StringComparison.Ordinal) == true)
         {
@@ -116,7 +113,8 @@ public sealed class ModelTestService(
 
         try
         {
-            var statusCode = result.Status == TestStatus.Passed ? 200 : 500;
+            var statusCode = transport is null ? (result.Status == TestStatus.Passed ? 200 : 500) : transport.HttpStatus ?? 0;
+            var cancelled = transport?.FailureKind == "cancelled";
             var durationMs = result.DurationMilliseconds ?? 0;
             await _usageLedger.RecordAsync(new UsageRecord(
                 "test-" + Guid.NewGuid().ToString("N"),
@@ -133,15 +131,16 @@ public sealed class ModelTestService(
                         model.UpstreamModelId,
                         statusCode,
                         IsWinner: true,
-                        WasCancelled: false,
+                        WasCancelled: cancelled,
                         // 用最近一次上游响应的真实 usage（未知不伪造 0）。
-                        _lastTestUsage,
+                        lastTestUsage,
                         TimeToFirstMeaningfulOutputMilliseconds: null,
                         durationMs,
-                        CostCalculator.Calculate(_lastTestUsage, model.Pricing)?.CalculatedCost,
+                        CostCalculator.Calculate(lastTestUsage, model.Pricing)?.CalculatedCost,
                         ToPriceSnapshot(model.Pricing),
-                        CostCalculator.Calculate(_lastTestUsage, model.Pricing)?.CostSource)
-                }),
+                        CostCalculator.Calculate(lastTestUsage, model.Pricing)?.CostSource,
+                        FailureReason: transport?.FailureKind)
+                }, FinalStatus: cancelled ? LogicalRequestStatus.Cancelled : statusCode is >= 200 and < 300 ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
                 CancellationToken.None).ConfigureAwait(false);
         }
         catch
@@ -160,7 +159,7 @@ public sealed class ModelTestService(
                 pricing.OutputPerMillionTokens,
                 pricing.Currency);
 
-    private async Task<ModelTestResult> TestTextAsync(Provider provider, ProviderModel model, bool stream, CancellationToken cancellationToken)
+    private async Task<ModelTestResult> TestTextAsync(Provider provider, ProviderModel model, bool stream, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -171,7 +170,7 @@ public sealed class ModelTestService(
                 messages = new[] { new { role = "user", content = "请只回答一个数字：1+1 等于几？" } },
                 stream
             });
-            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, runState, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 var providerFailure = OpenCodeAuthenticationFailure(provider, statusCode, body);
@@ -212,14 +211,10 @@ public sealed class ModelTestService(
         {
             return ModelTestResult.Inconclusive(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text, "请求超时或被取消。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
         }
-        catch (Exception exception)
-        {
-            return ModelTestResult.Failed(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text,
-                "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
-        }
+        catch (Exception exception) { return SanitizedFailure(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text, exception, stopwatch.ElapsedMilliseconds); }
     }
 
-    private async Task<ModelTestResult> TestReasoningAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
+    private async Task<ModelTestResult> TestReasoningAsync(Provider provider, ProviderModel model, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -231,7 +226,7 @@ public sealed class ModelTestService(
                 stream = false,
                 reasoning_effort = "low"
             });
-            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, runState, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 // 429/401/403 是明确的限流/鉴权错误，不要误报为参数问题；仅 400 才提示参数可能不被接受。
@@ -257,13 +252,10 @@ public sealed class ModelTestService(
                 : ModelTestResult.Inconclusive(TestCapabilityKeys.Reasoning,
                     "请求被接受，但响应中没有推理 usage 或推理内容（供应商可能静默忽略档位）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
         }
-        catch (Exception exception)
-        {
-            return ModelTestResult.Failed(TestCapabilityKeys.Reasoning, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
-        }
+        catch (Exception exception) { return SanitizedFailure(TestCapabilityKeys.Reasoning, exception, stopwatch.ElapsedMilliseconds); }
     }
 
-    private async Task<ModelTestResult> TestToolsAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
+    private async Task<ModelTestResult> TestToolsAsync(Provider provider, ProviderModel model, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -296,7 +288,7 @@ public sealed class ModelTestService(
                 stream = false,
                 tools
             });
-            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, runState, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 var providerFailure = OpenCodeAuthenticationFailure(provider, statusCode, body);
@@ -324,10 +316,7 @@ public sealed class ModelTestService(
             return ModelTestResult.Inconclusive(TestCapabilityKeys.ToolCalling,
                 "API 接受 tools 参数但模型未发起 Tool Call（可能模型较弱，不能判定不支持）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
         }
-        catch (Exception exception)
-        {
-            return ModelTestResult.Failed(TestCapabilityKeys.ToolCalling, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
-        }
+        catch (Exception exception) { return SanitizedFailure(TestCapabilityKeys.ToolCalling, exception, stopwatch.ElapsedMilliseconds); }
     }
 
     private static long? TryGetReasoningTokenCount(JsonElement root)
@@ -540,7 +529,27 @@ public sealed class ModelTestService(
             _ => model.ProtocolOverride ?? provider.Protocol
         };
 
-    private async Task<(int StatusCode, string Body)> SendAsync(Provider provider, ProviderModel model, string payload, CancellationToken cancellationToken)
+    private async Task<(int StatusCode, string Body)> SendAsync(Provider provider, ProviderModel model, string payload, ModelTestRunState runState, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await SendCoreAsync(provider, model, payload, runState, cancellationToken).ConfigureAwait(false);
+            if (result.StatusCode is < 200 or >= 300)
+            {
+                runState.Transport = ProviderTransportFailureClassifier.FromHttp(result.StatusCode, result.Body);
+                runState.LastUsage = UsageTokens.Unknown;
+            }
+            return result;
+        }
+        catch (Exception exception)
+        {
+            runState.Transport = ProviderTransportFailureClassifier.Classify(exception, cancellationToken);
+            runState.LastUsage = UsageTokens.Unknown;
+            throw;
+        }
+    }
+
+    private async Task<(int StatusCode, string Body)> SendCoreAsync(Provider provider, ProviderModel model, string payload, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         var apiKey = credentialResolver.GetProviderApiKey(provider.Id);
         if (provider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
@@ -596,7 +605,7 @@ public sealed class ModelTestService(
             {
                 payloadCapture.Request = outboundPayload;
             }
-            var response = await HttpClient.SendAsync(request, requestCancellationToken).ConfigureAwait(false);
+            var response = await _httpClientResolver.GetClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest).SendAsync(request, requestCancellationToken).ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(requestCancellationToken).ConfigureAwait(false);
             if (_currentPayloadCapture.Value is { } responseCapture)
             {
@@ -627,7 +636,7 @@ public sealed class ModelTestService(
                 }
 
                 // 解析 usage 供记账（v0.8.5：统计页 Token/成本可见测试消耗）。
-                _lastTestUsage = OpenAiUsageParser.Parse(body);
+                runState.LastUsage = OpenAiUsageParser.Parse(body);
                 return (statusCode, body);
             }
         }
@@ -774,7 +783,7 @@ public sealed class ModelTestService(
         output.Append('\n');
     }
 
-    private async Task<ModelTestResult> TestVisionAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
+    private async Task<ModelTestResult> TestVisionAsync(Provider provider, ProviderModel model, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -797,7 +806,7 @@ public sealed class ModelTestService(
                 },
                 stream = false
             });
-            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, runState, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 if (statusCode == 429)
@@ -854,19 +863,16 @@ public sealed class ModelTestService(
                 "接口成功，但回答未包含预期的蓝色圆形判断：" + normalizedAnswer[..Math.Min(normalizedAnswer.Length, 100)], TestSource.AutoTest, stopwatch.ElapsedMilliseconds,
                 "{\"judge\":\"unrecognized\",\"answerChars\":" + normalizedAnswer.Length + "}");
         }
-        catch (Exception exception)
-        {
-            return ModelTestResult.Failed(TestCapabilityKeys.Vision, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
-        }
+        catch (Exception exception) { return SanitizedFailure(TestCapabilityKeys.Vision, exception, stopwatch.ElapsedMilliseconds); }
     }
 
-    private async Task<ModelTestResult> TestVideoAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
+    private async Task<ModelTestResult> TestVideoAsync(Provider provider, ProviderModel model, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var payload = BuildVideoTestRequest(provider, model);
-            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, runState, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 return ModelTestResult.Inconclusive(
@@ -908,14 +914,7 @@ public sealed class ModelTestService(
                 TestSource.AutoTest,
                 stopwatch.ElapsedMilliseconds);
         }
-        catch (Exception exception)
-        {
-            return ModelTestResult.Failed(
-                TestCapabilityKeys.Video,
-                "视频测试请求异常：" + exception.Message,
-                TestSource.AutoTest,
-                stopwatch.ElapsedMilliseconds);
-        }
+        catch (Exception exception) { return SanitizedFailure(TestCapabilityKeys.Video, exception, stopwatch.ElapsedMilliseconds); }
     }
 
     internal static string BuildVideoTestRequest(Provider provider, ProviderModel model)
@@ -963,7 +962,7 @@ public sealed class ModelTestService(
         return JsonSerializer.Serialize(payload);
     }
 
-    private async Task<ModelTestResult> TestContextLimitAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
+    private async Task<ModelTestResult> TestContextLimitAsync(Provider provider, ProviderModel model, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         // 从大到小测试：1M → 512K → ... → 8K。首次成功即为 Maximum Context Tier。
         long[] tiers = [1_000_000, 512_000, 256_000, 128_000, 64_000, 32_000, 16_000, 8_000];
@@ -979,7 +978,7 @@ public sealed class ModelTestService(
                 max_tokens = 4,
                 stream = false
             });
-            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, runState, cancellationToken).ConfigureAwait(false);
             if (statusCode is >= 200 and < 300)
             {
                 var metric = "{\"contextTier\":" + tier + "}";
@@ -1006,7 +1005,7 @@ public sealed class ModelTestService(
     /// 插入已知随机标记，最后要求模型提取全部标记。得分反映模型对长上下文的"实际利用能力"；
     /// 与 Context Limit（"能塞多少"）相互独立，Attention 低不影响 Context Limit 结论。
     /// </summary>
-    private async Task<ModelTestResult> TestContextAttentionAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
+    private async Task<ModelTestResult> TestContextAttentionAsync(Provider provider, ProviderModel model, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -1041,7 +1040,7 @@ public sealed class ModelTestService(
                 max_tokens = 256,
                 stream = false
             });
-            var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
+            var (statusCode, body) = await SendAsync(provider, model, payload, runState, cancellationToken).ConfigureAwait(false);
             if (statusCode is < 200 or >= 300)
             {
                 return ModelTestResult.Inconclusive(TestCapabilityKeys.ContextAttention,
@@ -1073,13 +1072,10 @@ public sealed class ModelTestService(
                 _ => ModelTestResult.Failed(TestCapabilityKeys.ContextAttention, detail + "（模型无法从长上下文中提取任何标记）。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, metric)
             };
         }
-        catch (Exception exception)
-        {
-            return ModelTestResult.Failed(TestCapabilityKeys.ContextAttention, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
-        }
+        catch (Exception exception) { return SanitizedFailure(TestCapabilityKeys.ContextAttention, exception, stopwatch.ElapsedMilliseconds); }
     }
 
-    private async Task<ModelTestResult> TestCacheAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
+    private async Task<ModelTestResult> TestCacheAsync(Provider provider, ProviderModel model, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -1096,7 +1092,7 @@ public sealed class ModelTestService(
                     max_tokens = 4,
                     stream = false
                 });
-                var (statusCode, body) = await SendAsync(provider, model, payload, cancellationToken).ConfigureAwait(false);
+                var (statusCode, body) = await SendAsync(provider, model, payload, runState, cancellationToken).ConfigureAwait(false);
                 if (statusCode is < 200 or >= 300)
                 {
                     return ModelTestResult.Inconclusive(TestCapabilityKeys.PromptCache, $"HTTP {statusCode}：无法完成缓存测试。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
@@ -1127,20 +1123,17 @@ public sealed class ModelTestService(
             var metric = "{\"firstCached\":" + (firstCached?.ToString() ?? "null") + ",\"secondCached\":" + (secondCached?.ToString() ?? "null") + "}";
             return ModelTestResult.Passed(TestCapabilityKeys.PromptCache, hitRatio + "。", TestSource.AutoTest, stopwatch.ElapsedMilliseconds, metric);
         }
-        catch (Exception exception)
-        {
-            return ModelTestResult.Failed(TestCapabilityKeys.PromptCache, "请求异常：" + exception.Message, TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
-        }
+        catch (Exception exception) { return SanitizedFailure(TestCapabilityKeys.PromptCache, exception, stopwatch.ElapsedMilliseconds); }
     }
 
-    private async Task<ModelTestResult> TestPerformanceAsync(Provider provider, ProviderModel model, string key, CancellationToken cancellationToken)
+    private async Task<ModelTestResult> TestPerformanceAsync(Provider provider, ProviderModel model, string key, ModelTestRunState runState, CancellationToken cancellationToken)
     {
         // 成本优化（v0.8.6）：TTFT 跑 3 轮并缓存；TokenSpeed 直接复用 TTFT 的
         // 同一次流式测量数据（不再发请求）——"从前项测试一起记录"。
         const int runs = 3;
         IReadOnlyList<(long TtftMs, double TokensPerSecond)> samples;
         string sourceNote;
-        if (key == TestCapabilityKeys.TokenSpeed && _performanceSamples is { Count: > 0 } cached)
+        if (key == TestCapabilityKeys.TokenSpeed && runState.PerformanceSamples is { Count: > 0 } cached)
         {
             samples = cached;
             sourceNote = $"（复用 TTFT 测量数据）";
@@ -1163,7 +1156,7 @@ public sealed class ModelTestService(
             sourceNote = key == TestCapabilityKeys.Ttft ? "" : $"（{runs} 轮）";
             if (key == TestCapabilityKeys.Ttft)
             {
-                _performanceSamples = measured;
+                runState.PerformanceSamples = measured;
             }
         }
 
@@ -1239,7 +1232,7 @@ public sealed class ModelTestService(
                 {
                     payloadCapture.Request = payload;
                 }
-                response = await HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellationToken).ConfigureAwait(false);
+                response = await _httpClientResolver.GetClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellationToken).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode ||
                     ((int)response.StatusCode is not (StatusCodes.Status404NotFound or StatusCodes.Status405MethodNotAllowed)) ||
                     endpoint == endpoints[^1])
@@ -1380,4 +1373,16 @@ public sealed class ModelTestService(
 
     private static double Median(IReadOnlyList<double> values)
         => values.OrderBy(static value => value).ElementAt(values.Count / 2);
+
+    private static ModelTestResult SanitizedFailure(string key, Exception exception, long durationMilliseconds)
+        => ModelTestResult.Failed(key, exception is InvalidOperationException && exception.Message.Contains("不是单个密钥", StringComparison.Ordinal)
+            ? "已保存的 OpenCode API Key 不是单个密钥。请重新保存对应控制台的单个 API Key。"
+            : ProviderTransportFailureClassifier.Classify(exception).Detail, TestSource.AutoTest, durationMilliseconds);
+
+    private sealed class ModelTestRunState
+    {
+        public UsageTokens LastUsage { get; set; } = UsageTokens.Unknown;
+        public ProviderTransportDiagnostic? Transport { get; set; }
+        public IReadOnlyList<(long TtftMs, double TokensPerSecond)>? PerformanceSamples { get; set; }
+    }
 }

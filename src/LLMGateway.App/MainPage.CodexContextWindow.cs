@@ -70,11 +70,13 @@ public sealed partial class MainPage
             CodexUnifiedContextStatusText.Text = "设置已保存，正在同步模型目录…";
             await ReloadAsync();
             var reloadToken = RequestGatewayReload();
-            await RefreshCodexCatalogAfterModelSaveAsync(reloadToken);
-            var integration = _codexIntegrationManager.GetStatus();
-            CodexUnifiedContextStatusText.Text = !integration.IsApplied
-                ? "设置已保存；连接 Codex 时会应用到模型目录。"
-                : "设置已保存。请确认上方目录同步结果，重启 Codex 读取新声明。";
+            var syncOutcome = await RefreshCodexCatalogAfterModelSaveAsync(reloadToken);
+            CodexUnifiedContextStatusText.Text = syncOutcome switch
+            {
+                CodexCatalogSyncOutcome.NotConnected => "设置已保存；连接 Codex 时会应用到模型目录。",
+                CodexCatalogSyncOutcome.SynchronizedAwaitingRestart => "目录已校验并同步；请重启 Codex。运行中会话的上下文预算尚未验证。",
+                _ => "设置已保存，目录同步未完成；请稍后手动同步模型目录。"
+            };
         }
         catch (Exception exception)
         {

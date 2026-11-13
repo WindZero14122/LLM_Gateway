@@ -10,6 +10,7 @@ public static class CodexInternalModels
     public const string CurrentThreadTitle = "gpt-6-luna";
 
     public const string AutoReview = "codex-auto-review";
+    public const string UnifiedContextWindowCapProperty = "unified_context_window_cap";
     public static bool IsAutoReviewModel(string? slug) => string.Equals(slug, AutoReview, StringComparison.Ordinal);
     public static bool IsInternalModel(string? slug) => IsThreadTitleModel(slug) || IsAutoReviewModel(slug);
 

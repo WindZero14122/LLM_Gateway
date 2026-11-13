@@ -1,4 +1,4 @@
-﻿using LLMGateway.Core;
+using LLMGateway.Core;
 using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 
@@ -33,7 +33,11 @@ public interface IStoredGatewayConfigurationRepository
     Task InitializeAsync(CancellationToken cancellationToken = default);
     Task<StoredGatewaySnapshot> LoadAsync(CancellationToken cancellationToken = default);
     Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default);
+    Task SaveProviderAndAppSettingAsync(StoredProvider provider, string settingKey, string settingValue, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This repository does not support atomic provider-setting saves.");
     Task UpsertProviderModelAsync(StoredProviderModel providerModel, CancellationToken cancellationToken = default);
+    Task MergeProviderModelTestResultsAsync(string providerModelId, CapabilityProfile capabilities, string testResultsJson, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This repository does not support atomic test-result merges.");
     Task UpsertExposedModelAsync(StoredExposedModel exposedModel, CancellationToken cancellationToken = default);
     Task ReorderRacePoolsAsync(IReadOnlyList<string> exposedModelIds, CancellationToken cancellationToken = default);
     Task UpsertLocalApiKeyAsync(StoredLocalApiKey localApiKey, CancellationToken cancellationToken = default);
@@ -160,6 +164,19 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
                 builtInAntigravityProvider.UpdatedAtUtc = DateTime.UtcNow;
             }
 
+            var builtInOpenCodeGoProvider = await db.Providers
+                .FirstOrDefaultAsync(
+                    row => row.Id == "provider-builtin-opencode-go" &&
+                           row.Kind == ProviderKind.OpenCodeGoApiKey &&
+                           row.BaseUrl == OpenCodeProviderEndpoints.LegacyGoBaseUrl,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (builtInOpenCodeGoProvider is not null)
+            {
+                builtInOpenCodeGoProvider.BaseUrl = OpenCodeProviderEndpoints.GoBaseUrl;
+                builtInOpenCodeGoProvider.UpdatedAtUtc = DateTime.UtcNow;
+            }
+
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -219,6 +236,53 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         row.SortOrder = provider.SortOrder;
         row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task SaveProviderAndAppSettingAsync(StoredProvider provider, string settingKey, string settingValue, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(settingKey);
+        ArgumentNullException.ThrowIfNull(settingValue);
+        var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
+            && string.IsNullOrEmpty(provider.ProtectedApiKey);
+        if (!oauthWithoutApiKey && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
+        {
+            throw new ArgumentException("API-key provider credentials must be a valid DPAPI envelope; OAuth providers may omit the API key.", nameof(provider));
+        }
+
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var now = DateTime.UtcNow;
+        var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false)
+            ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = now };
+        ApplyProvider(row, provider, now);
+        if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);
+
+        var settingRow = await db.AppSettings.FindAsync([settingKey], cancellationToken).ConfigureAwait(false);
+        if (settingRow is null)
+        {
+            settingRow = new AppSettingRow { Key = settingKey };
+            db.AppSettings.Add(settingRow);
+        }
+        settingRow.Value = settingValue;
+        settingRow.UpdatedAtUtc = now;
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task MergeProviderModelTestResultsAsync(string providerModelId, CapabilityProfile capabilities, string testResultsJson, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerModelId);
+        ArgumentNullException.ThrowIfNull(capabilities);
+        ArgumentNullException.ThrowIfNull(testResultsJson);
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.ProviderModels.FindAsync([providerModelId], cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The provider model no longer exists.");
+        row.CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(capabilities);
+        row.TestResultsJson = testResultsJson;
+        row.UpdatedAtUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -468,6 +532,25 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             throw new ArgumentException("Every member must belong to the saved pool.", nameof(pool));
         if (pool.Members.Select(static member => member.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != pool.Members.Count)
             throw new ArgumentException("Race member IDs cannot conflict, ignoring case.", nameof(pool));
+    }
+
+    private static void ApplyProvider(ProviderRow row, StoredProvider provider, DateTime now)
+    {
+        row.Name = Required(provider.Name);
+        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
+            ? provider.BaseUrl.Trim()
+            : Required(provider.BaseUrl);
+        row.ProtectedApiKey = provider.ProtectedApiKey;
+        row.Kind = provider.Kind;
+        row.Enabled = provider.Enabled;
+        row.TestConcurrency = provider.TestConcurrency;
+        row.TimeoutSeconds = provider.TimeoutSeconds;
+        row.QuotaReferenceJson = provider.QuotaReferenceJson;
+        row.Protocol = provider.Kind == ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses
+            : provider.Protocol ?? (provider.Kind == ProviderKind.CodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
+        row.SortOrder = provider.SortOrder;
+        row.UpdatedAtUtc = now;
     }
 
     private static void ValidateRacePoolConfiguration(StoredRacePool pool)

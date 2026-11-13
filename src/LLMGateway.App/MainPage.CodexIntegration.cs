@@ -252,35 +252,39 @@ public sealed partial class MainPage
         await SynchronizeCodexIntegrationAsync(applyConfiguration: !status.IsApplied, useCurrentSubagentSelection: !status.IsApplied);
     }
 
-    private async Task RefreshCodexCatalogAfterModelSaveAsync(string? gatewayReloadToken)
+    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync(string? gatewayReloadToken)
     {
         var status = _codexIntegrationManager.GetStatus();
-        if (!status.IsApplied || !status.SupportFilesPresent)
+        if (!status.IsApplied)
         {
-            return;
+            return CodexCatalogSyncOutcome.NotConnected;
+        }
+        if (!status.SupportFilesPresent)
+        {
+            return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
 
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
             CodexIntegrationStatusText.Text = "模型设置已保存；Gateway 当前未运行，启动后请刷新 Codex 模型目录。";
-            return;
+            return CodexCatalogSyncOutcome.GatewayUnavailable;
         }
 
         if (gatewayReloadToken is null || !await WaitForGatewayReloadAsync())
         {
             CodexIntegrationStatusText.Text = "模型设置已保存，但 Gateway 尚未完成热重载；请稍后手动刷新 Codex 模型目录。";
-            return;
+            return CodexCatalogSyncOutcome.ReloadPending;
         }
 
         if (_snapshot?.LocalApiKeys.Any(static key =>
                 key.Enabled && WindowsDpapiSecretProtector.IsProtectedEnvelope(key.ProtectedRawKey)) != true)
         {
             CodexIntegrationStatusText.Text = "模型设置已保存；没有可用于目录同步的已启用 Local API Key，请检查密钥后刷新 Codex 模型目录。";
-            return;
+            return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
-        await SynchronizeCodexIntegrationAsync(applyConfiguration: false);
+        return await SynchronizeCodexIntegrationAsync(applyConfiguration: false);
     }
 
     private async Task<bool> WaitForGatewayReloadAsync()
@@ -349,31 +353,31 @@ public sealed partial class MainPage
         finally { SetCodexIntegrationBusy(false); }
     }
 
-    private async Task SynchronizeCodexIntegrationAsync(bool applyConfiguration, bool useCurrentSubagentSelection = false)
+    private async Task<CodexCatalogSyncOutcome> SynchronizeCodexIntegrationAsync(bool applyConfiguration, bool useCurrentSubagentSelection = false)
     {
         if (_codexIntegrationBusy)
         {
-            return;
+            return CodexCatalogSyncOutcome.Busy;
         }
 
         var status = _codexIntegrationManager.GetStatus();
         if (status.ConfigStatus == CodexUserConfigStatus.Invalid)
         {
             RefreshCodexIntegrationStatus();
-            return;
+            return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
 
         if (!applyConfiguration && (!status.IsApplied || !status.SupportFilesPresent))
         {
             RefreshCodexIntegrationStatus();
-            return;
+            return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
 
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
             await ShowMessageAsync("Gateway 未运行", "请先启动网关，再同步 Codex 模型目录。", null);
-            return;
+            return CodexCatalogSyncOutcome.GatewayUnavailable;
         }
 
         var localKey = _snapshot?.LocalApiKeys.FirstOrDefault(static key =>
@@ -381,7 +385,7 @@ public sealed partial class MainPage
         if (localKey?.ProtectedRawKey is not { } protectedEnvelope)
         {
             await ShowMessageAsync("没有可用的 Local API Key", "请先创建并启用一个可由当前 Windows 用户恢复的 Local API Key。", null);
-            return;
+            return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
         string localApiKey;
@@ -392,7 +396,7 @@ public sealed partial class MainPage
         catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
         {
             await ShowMessageAsync("Local API Key 无法解密", "请在 API Key 页面重新生成并启用一个可恢复的密钥。", null);
-            return;
+            return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
         CodexSubagentOptions? requested = null;
@@ -405,7 +409,7 @@ public sealed partial class MainPage
         catch (Exception exception)
         {
             await ShowMessageAsync("无法同步子代理配置", "请选择有效的子代理模型和思考强度。", exception);
-            return;
+            return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
 
         SetCodexIntegrationBusy(true);
@@ -435,12 +439,15 @@ public sealed partial class MainPage
             {
                 CodexIntegrationStatusText.Text = $"已同步子代理配置并刷新 {result.ModelCount} 个模型（Codex CLI {result.CliVersion}）。请重启 Codex 更新模型选择器；在进行中的会话中切换模型不会更改 provider。";
             }
+
+            return CodexCatalogSyncOutcome.SynchronizedAwaitingRestart;
         }
         catch (CodexSubagentPreferenceSaveException exception)
         {
             CodexIntegrationStatusText.Text = "连接、模型目录和子代理配置已更新；网关偏好未保存，请点击保存子代理配置重试。";
             await RefreshCodexSubagentStatusAsync();
             await ShowMessageAsync("Codex 配置已更新，偏好未保存", CodexIntegrationStatusText.Text, exception);
+            return CodexCatalogSyncOutcome.Failed;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -449,6 +456,7 @@ public sealed partial class MainPage
                 applyConfiguration ? "未能连接 Codex" : "未能刷新模型目录",
                 "Codex 配置未能完成更新；原配置和备份不会因失败被清除。请确认 Gateway 正在运行、Local API Key 有效且没有并发手动编辑 config.toml。",
                 exception);
+            return CodexCatalogSyncOutcome.Failed;
         }
         finally
         {

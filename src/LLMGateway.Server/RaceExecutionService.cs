@@ -614,7 +614,8 @@ public sealed class RaceExecutionService(
                         session.Candidate.Provider.BaseUrl,
                         session.Candidate.RaceCandidate.UpstreamModelId,
                         UpstreamProtocol.ChatCompletions,
-                        AllowRetry: true)),
+                        AllowRetry: true,
+                        NetworkOptions: session.Candidate.Provider.NetworkOptions)),
                 requestCancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)

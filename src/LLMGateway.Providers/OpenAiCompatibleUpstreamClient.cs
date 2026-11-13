@@ -9,9 +9,16 @@ namespace LLMGateway.Providers;
 /// Sends raw OpenAI-compatible payloads without converting them to a limited
 /// DTO. Unknown client fields therefore remain intact.
 /// </summary>
-public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUpstreamClient
+public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
 {
-    private readonly HttpClient _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    private readonly HttpClient _httpClient;
+    private readonly IProviderHttpClientResolver _httpClientResolver;
+
+    public OpenAiCompatibleUpstreamClient(HttpClient httpClient, IProviderHttpClientResolver? httpClientResolver = null)
+    {
+        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        _httpClientResolver = httpClientResolver ?? ProviderHttpClientResolver.Shared;
+    }
 
     public async Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
     {
@@ -29,6 +36,10 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
         var execution = request.ExecutionContext;
         var commandCode = execution is not null &&
                           (execution.Kind == ProviderKind.CommandCodeApiKey || IsCommandCodeBaseUrl(execution.BaseUrl));
+        var networkOptions = execution?.NetworkOptions ?? ProviderNetworkOptions.Direct;
+        var sendClient = commandCode && networkOptions.Mode != ProviderProxyMode.Direct
+            ? _httpClientResolver.GetClient(networkOptions, ProviderHttpPurpose.Inference)
+            : _httpClient;
         var modelMatchesRetryPolicy = CommandCodeRequestPolicy.IsDeepSeekV41Flash(execution?.UpstreamModelId);
         var rawJson = request.RawJson ?? throw new ArgumentNullException(nameof(request.RawJson));
         if (commandCode && execution!.Protocol == UpstreamProtocol.Responses)
@@ -51,7 +62,7 @@ public sealed class OpenAiCompatibleUpstreamClient(HttpClient httpClient) : IUps
             HttpResponseMessage response;
             try
             {
-                response = await _httpClient.SendAsync(
+                response = await sendClient.SendAsync(
                     message,
                     HttpCompletionOption.ResponseHeadersRead,
                     cancellationToken).ConfigureAwait(false);

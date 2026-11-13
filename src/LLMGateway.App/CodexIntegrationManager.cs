@@ -203,12 +203,14 @@ catch {
         var previousEnvelope = File.Exists(paths.ProtectedKeyPath) ? File.ReadAllText(paths.ProtectedKeyPath, Encoding.UTF8) : null;
         var previousAuthScript = File.Exists(paths.AuthScriptPath) ? File.ReadAllText(paths.AuthScriptPath, Encoding.UTF8) : null;
         var previousCatalog = File.Exists(paths.CatalogPath) ? File.ReadAllText(paths.CatalogPath, Encoding.UTF8) : null;
+        var configWritten = false;
         try
         {
             AtomicWrite(paths.ProtectedKeyPath, protectedApiKeyEnvelope.Trim() + Environment.NewLine, new UTF8Encoding(false));
             AtomicWrite(paths.AuthScriptPath, AuthScriptContents, new UTF8Encoding(false));
             AtomicWrite(paths.CatalogPath, FormatCatalog(catalogJson), new UTF8Encoding(false));
             AtomicWriteConfig(paths.ConfigPath, updated, configEncoding, configExisted, current);
+            configWritten = true;
             VerifyWrittenIntegration(paths, updated, catalogJson, gatewayPort);
             CheckManagedReferences(
                 CodexUserConfigEditor.InspectManagedReferences(updated),
@@ -222,6 +224,8 @@ catch {
                 RestoreOptionalFile(paths.ProtectedKeyPath, previousEnvelope);
                 RestoreOptionalFile(paths.AuthScriptPath, previousAuthScript);
                 RestoreOptionalFile(paths.CatalogPath, previousCatalog);
+                if (configWritten)
+                    RollbackWrittenConfig(paths.ConfigPath, current, configEncoding, updated);
             }
             catch
             {
@@ -267,13 +271,13 @@ catch {
             AtomicWrite(paths.ProtectedKeyPath, protectedApiKeyEnvelope.Trim() + Environment.NewLine, new UTF8Encoding(false));
             AtomicWrite(paths.CatalogPath, FormatCatalog(catalogJson), new UTF8Encoding(false));
             AtomicWriteConfig(paths.ConfigPath, updatedConfig, configSnapshot.Encoding, expectedExists: true, expectedText: currentConfig);
+            configWritten = true;
             var gatewayPort = CodexUserConfigEditor.ReadManagedGatewayPort(updatedConfig);
             VerifyWrittenIntegration(paths, updatedConfig, catalogJson, gatewayPort);
             CheckManagedReferences(
                 CodexUserConfigEditor.InspectManagedReferences(updatedConfig),
                 paths.CatalogPath,
                 gatewayPort);
-            configWritten = true;
         }
         catch
         {
@@ -742,6 +746,33 @@ catch {
         finally
         {
             if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+
+    internal static void RollbackWrittenConfig(string path, string? previousText, Encoding encoding, string writtenText)
+    {
+        if (previousText is not null)
+        {
+            AtomicWriteConfig(path, previousText, encoding, expectedExists: true, expectedText: writtenText);
+            return;
+        }
+
+        // Rename first so validation and deletion address the same file even if
+        // an editor replaces config.toml concurrently. Never overwrite a new file.
+        var rollbackPath = path + ".rollback-" + Guid.NewGuid().ToString("N");
+        File.Move(path, rollbackPath);
+        try
+        {
+            if (!string.Equals(ReadConfig(rollbackPath).Text, writtenText, StringComparison.Ordinal))
+                throw new InvalidOperationException("Codex config.toml changed after writing; rollback will not remove manual changes.");
+            File.Delete(rollbackPath);
+        }
+        catch
+        {
+            if (File.Exists(rollbackPath) && !File.Exists(path))
+                File.Move(rollbackPath, path);
+            // If another config now exists, retain both versions for recovery.
+            throw;
         }
     }
 

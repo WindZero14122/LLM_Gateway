@@ -12,6 +12,24 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
 {
+    [Fact]
+    public async Task Catalog_keeps_explicit_gpt_6_luna_model_selectable()
+    {
+        var provider = new Provider("luna", "Luna", "http://127.0.0.1:1/v1");
+        var model = new ProviderModel("luna-model", provider.Id, "gpt-6-luna",
+            CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+            {
+                [Capability.TextGeneration] = CapabilityState.Supported,
+                [Capability.Reasoning] = CapabilityState.Supported
+            }));
+        _catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("gpt-6-luna", "GPT 6 Luna", new DirectModelMapping(model.Id))]);
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Contains(document.RootElement.GetProperty("models").EnumerateArray(),
+            row => row.GetProperty("slug").GetString() == "gpt-6-luna");
+    }
+
     [Theory]
     [InlineData(true, true, false)]
     [InlineData(true, false, false)]

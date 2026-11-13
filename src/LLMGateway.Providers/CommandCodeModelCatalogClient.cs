@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+using LLMGateway.Core;
 
 namespace LLMGateway.Providers;
 
@@ -9,14 +10,16 @@ public sealed record CommandCodeModelCatalogEntry(
     IReadOnlyList<string> SupportedEndpoints,
     int? ContextLength);
 
-public sealed class CommandCodeModelCatalogClient(HttpClient httpClient)
+public sealed class CommandCodeModelCatalogClient(HttpClient httpClient, IProviderHttpClientResolver? httpClientResolver = null)
 {
     private readonly HttpClient _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    private readonly IProviderHttpClientResolver _httpClientResolver = httpClientResolver ?? ProviderHttpClientResolver.Shared;
 
     public async Task<IReadOnlyList<CommandCodeModelCatalogEntry>> FetchCatalogAsync(
         Uri baseUri,
         string apiKey,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ProviderNetworkOptions? networkOptions = null)
     {
         ArgumentNullException.ThrowIfNull(baseUri);
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
@@ -27,7 +30,10 @@ public sealed class CommandCodeModelCatalogClient(HttpClient httpClient)
 
         using var request = new HttpRequestMessage(HttpMethod.Get, BuildModelsEndpoint(baseUri));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
-        using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var client = networkOptions is null
+            ? _httpClient
+            : _httpClientResolver.GetClient(networkOptions, ProviderHttpPurpose.Catalog);
+        using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             throw new InvalidOperationException($"CommandCode model catalog returned HTTP {(int)response.StatusCode}.");
@@ -54,7 +60,11 @@ public sealed class CommandCodeModelCatalogClient(HttpClient httpClient)
     }
 
     public static IReadOnlyList<CommandCodeModelCatalogEntry> ParseCatalog(string json)
+        => TryParseCatalog(json, out var entries) ? entries : [];
+
+    public static bool TryParseCatalog(string json, out IReadOnlyList<CommandCodeModelCatalogEntry> entries)
     {
+        entries = [];
         try
         {
             using var document = JsonDocument.Parse(json);
@@ -62,10 +72,10 @@ public sealed class CommandCodeModelCatalogClient(HttpClient httpClient)
                 !document.RootElement.TryGetProperty("data", out var data) ||
                 data.ValueKind != JsonValueKind.Array)
             {
-                return [];
+                return false;
             }
 
-            var entries = new List<CommandCodeModelCatalogEntry>();
+            var parsed = new List<CommandCodeModelCatalogEntry>();
             foreach (var item in data.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object ||
@@ -94,14 +104,15 @@ public sealed class CommandCodeModelCatalogClient(HttpClient httpClient)
                     contextLength = parsedContextLength;
                 }
 
-                entries.Add(new CommandCodeModelCatalogEntry(idElement.GetString()!.Trim(), name, endpoints, contextLength));
+                parsed.Add(new CommandCodeModelCatalogEntry(idElement.GetString()!.Trim(), name, endpoints, contextLength));
             }
 
-            return entries;
+            entries = parsed;
+            return true;
         }
         catch (JsonException)
         {
-            return [];
+            return false;
         }
     }
 }
