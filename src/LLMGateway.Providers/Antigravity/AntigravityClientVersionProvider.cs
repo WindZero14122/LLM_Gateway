@@ -51,8 +51,11 @@ public sealed class AntigravityClientVersionProvider(HttpClient httpClient)
 
         try
         {
-            var fetched = await FetchLatestVersionAsync(cancellationToken).ConfigureAwait(false);
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(TimeSpan.FromSeconds(5));
+            var fetched = await FetchLatestVersionAsync(budget.Token).ConfigureAwait(false);
             if (fetched is not null && Compare(fetched, _currentVersion) > 0) _currentVersion = fetched;
+            _nextRefreshUtc = DateTime.UtcNow.Add(fetched is null ? TimeSpan.FromMinutes(1) : RefreshInterval);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -61,15 +64,15 @@ public sealed class AntigravityClientVersionProvider(HttpClient httpClient)
         catch (OperationCanceledException)
         {
             // HttpClient timeout must not prevent catalog discovery.
+            _nextRefreshUtc = DateTime.UtcNow.AddMinutes(1);
         }
         catch (Exception exception) when (exception is HttpRequestException or JsonException or FormatException or IOException)
         {
             // Keep serving the last known version.
+            _nextRefreshUtc = DateTime.UtcNow.AddMinutes(1);
         }
         finally
         {
-            // Advance the deadline even on failure so a dead manifest host is not retried per request.
-            _nextRefreshUtc = DateTime.UtcNow.Add(RefreshInterval);
             _refreshGate.Release();
         }
     }

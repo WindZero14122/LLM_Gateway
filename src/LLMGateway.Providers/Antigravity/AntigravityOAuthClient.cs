@@ -526,7 +526,7 @@ public sealed class AntigravityOAuthClient
     {
         const string marker = "antigravity/hub/";
         var start = userAgent.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-        if (start < 0) return "2.9.1";
+        if (start < 0) return "3.0.0";
         start += marker.Length;
         var end = userAgent.IndexOfAny([' ', '\t'], start);
         return end < 0 ? userAgent[start..] : userAgent[start..end];
