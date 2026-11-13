@@ -9,6 +9,10 @@ public static class CodexInternalModels
     /// <summary>The current Codex desktop title model observed in routed title requests.</summary>
     public const string CurrentThreadTitle = "gpt-6-luna";
 
+    public const string AutoReview = "codex-auto-review";
+    public static bool IsAutoReviewModel(string? slug) => string.Equals(slug, AutoReview, StringComparison.Ordinal);
+    public static bool IsInternalModel(string? slug) => IsThreadTitleModel(slug) || IsAutoReviewModel(slug);
+
     public static bool IsThreadTitleModel(string? slug)
         => string.Equals(slug, ThreadTitle, StringComparison.Ordinal) ||
            string.Equals(slug, CurrentThreadTitle, StringComparison.Ordinal);

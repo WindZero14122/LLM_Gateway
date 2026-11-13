@@ -98,6 +98,44 @@ public sealed class CodexInternalModelRouteResolverTests
         Assert.Equal(CodexInternalModels.CurrentThreadTitle, result.Route.ExposedModel.DirectMapping!.ResolveModelId(result.Route.ProviderModel));
     }
 
+    [Fact]
+    public async Task Auto_review_route_preserves_exact_model_and_account_isolation()
+    {
+        var catalog = CreateCatalog(("codex-provider", true));
+        var resolver = new CodexInternalModelRouteResolver(new FakeCredentials(
+            new OAuthAccount("stored-account", "codex-provider", OAuthProviderKind.Codex,
+                "Codex account", null, "subject-1", true, OAuthAccountState.Ready,
+                DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null,
+                """{"chatgptAccountId":"chatgpt-1"}"""),
+            credentialAvailable: true));
+        var token = new CodexClientToken("chatgpt-1", "subject-1", null, DateTimeOffset.UtcNow.AddMinutes(5));
+
+        var result = await resolver.ResolveAutoReviewAsync(catalog, token);
+
+        Assert.Equal(CodexInternalRouteStatus.Available, result.Status);
+        Assert.Equal(CodexInternalModels.AutoReview, result.Route!.ProviderModel.ModelId);
+        Assert.Equal("stored-account", result.Route.AccountId);
+        Assert.Equal("codex-provider", result.Route.Provider.Id);
+        Assert.DoesNotContain(catalog.GetEnabledModels(), model => model.PublicModelId == CodexInternalModels.ThreadTitle);
+        Assert.DoesNotContain(catalog.GetEnabledModels(), model => model.PublicModelId == CodexInternalModels.AutoReview);
+    }
+
+    [Fact]
+    public async Task Auto_review_route_rejects_ambiguous_or_missing_credentials()
+    {
+        var unresolvedCatalog = CreateCatalog(("codex-provider", true));
+        var ambiguousCatalog = CreateCatalog(("codex-one", true), ("codex-two", true));
+        var resolver = new CodexInternalModelRouteResolver(new FakeCredentials(null, false));
+
+        var unavailable = await resolver.ResolveAutoReviewAsync(unresolvedCatalog, null);
+        var ambiguous = await resolver.ResolveAutoReviewAsync(ambiguousCatalog, null);
+
+        Assert.Equal(CodexInternalRouteStatus.AccountUnavailable, unavailable.Status);
+        Assert.Null(unavailable.Route);
+        Assert.Equal(CodexInternalRouteStatus.Ambiguous, ambiguous.Status);
+        Assert.Null(ambiguous.Route);
+    }
+
     private static GatewayCatalog CreateCatalog(params (string Id, bool Enabled)[] providers)
     {
         var catalog = new GatewayCatalog();

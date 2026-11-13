@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using LLMGateway.App.Controls;
 using LLMGateway.Core;
 using Microsoft.UI.Xaml;
@@ -110,7 +110,7 @@ public partial class App : Application
             var interactiveControls = new FrameworkElement[]
             {
                 panel.CodexIntegrationApplyButton, panel.CodexIntegrationRestoreButton,
-                panel.CodexPortableContextSwitch, panel.CodexSessionTitlePrefixSwitch,
+                panel.CodexPortableContextSwitch,
                 panel.CodexNativeContextComboBox, panel.CodexNativeSubagentModelComboBox, panel.CodexNativeSubagentReasoningEffortComboBox,
                 panel.CodexUnifiedContextSwitch, panel.CodexUnifiedContextComboBox,
                 panel.CodexSubagentModeComboBox, panel.CodexSubagentModelComboBox,

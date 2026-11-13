@@ -300,6 +300,49 @@ public static class CodexUserConfigEditor
         throw new InvalidOperationException("The managed Codex Gateway URL is invalid.");
     }
 
+    /// <summary>Reads validated Gateway-owned references without exposing credentials.</summary>
+    public static CodexManagedConfigReferences InspectManagedReferences(string? configText)
+    {
+        if (configText is null)
+        {
+            return new CodexManagedConfigReferences(null, null, null);
+        }
+
+        var lines = Split(configText, out _, out _);
+        var rootBlock = FindBlocks(lines).Root;
+        if (rootBlock is null || Inspect(configText) != CodexUserConfigStatus.Applied)
+        {
+            return new CodexManagedConfigReferences(null, null, null);
+        }
+
+        var catalogPath = ReadRootSetting(lines, rootBlock, "model_catalog_json");
+        var selectedModel = ReadRootSetting(lines, rootBlock, "model");
+        int? gatewayPort = null;
+        var baseUrl = ReadRootSetting(lines, rootBlock, "openai_base_url");
+        if (Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) &&
+            uri.Scheme == Uri.UriSchemeHttp &&
+            string.Equals(uri.Host, "127.0.0.1", StringComparison.Ordinal) &&
+            uri.AbsolutePath == "/v1")
+        {
+            gatewayPort = uri.Port;
+        }
+
+        return new CodexManagedConfigReferences(catalogPath, gatewayPort, selectedModel);
+    }
+
+    private static string? ReadRootSetting(IReadOnlyList<string> lines, Block block, string key)
+    {
+        for (var index = block.Start + 3; index < block.End; index++)
+        {
+            if (IsSettingLine(lines[index], key))
+            {
+                return ReadTomlStringValue(lines[index], key);
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Reads the assigned or preserved root native context overrides.</summary>
     public static CodexUserConfigNativeContext ReadNativeContext(string configText)
     {
@@ -1117,6 +1160,11 @@ public static class CodexUserConfigEditor
         Literal,
     }
 }
+
+public sealed record CodexManagedConfigReferences(
+    string? CatalogPath,
+    int? GatewayPort,
+    string? SelectedModel);
 
 public enum CodexUserConfigStatus
 {

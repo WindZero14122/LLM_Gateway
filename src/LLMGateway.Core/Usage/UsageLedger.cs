@@ -230,69 +230,13 @@ public static class UsageAggregator
         string? providerModelId = null)
     {
         ArgumentNullException.ThrowIfNull(records);
-        var selectedRecords = FilterRecords(records, from, providerId, providerModelId);
-        var attempts = selectedRecords.SelectMany(static record => record.Attempts).ToArray();
-        var relevantRequests = selectedRecords;
-        var ttft = attempts.Select(static attempt => attempt.TimeToFirstMeaningfulOutputMilliseconds).Where(static value => value is not null).Select(static value => value!.Value).ToArray();
-        var durations = attempts.Select(static attempt => attempt.DurationMilliseconds).Where(static duration => duration >= 0).ToArray();
-        var cacheMeasured = attempts.Select(static attempt => attempt.Tokens)
-            .Where(static tokens => tokens.InputTokens is >= 0 && tokens.CachedReadTokens is >= 0 && tokens.CachedReadTokens <= tokens.InputTokens)
-            .ToArray();
-        return new UsageSummary(
-            relevantRequests.LongCount(),
-            relevantRequests.LongCount(static record => record.FinalStatusCode is >= 200 and < 300),
-            attempts.LongLength,
-            SumOrUnknown(attempts.Select(static attempt => attempt.Tokens.InputTokens)),
-            SumOrUnknown(attempts.Select(static attempt => attempt.Tokens.CachedReadTokens)),
-            SumOrUnknown(attempts.Select(static attempt => attempt.Tokens.CacheWriteTokens)),
-            SumOrUnknown(attempts.Select(static attempt => attempt.Tokens.OutputTokens)),
-            SumCosts(attempts),
-            ttft.Length == 0 ? null : ttft.Average(),
-            durations.Length == 0 ? null : durations.Average(),
-            SummarizeCacheSavings(attempts),
-            SumOrUnknown(cacheMeasured.Select(static tokens => tokens.InputTokens)),
-            SumOrUnknown(cacheMeasured.Select(static tokens => tokens.CachedReadTokens)),
-            cacheMeasured.LongLength);
-    }
-
-    /// <summary>
-    /// Prompt cache savings = cached tokens billed at the plain input price
-    /// minus cached input price, converted to the CNY reporting currency.
-    /// Follows the SumOrUnknown convention: attempts without a price snapshot
-    /// are skipped; unknown only when nothing is computable.
-    /// </summary>
-    private static decimal? SummarizeCacheSavings(IReadOnlyList<UsageAttempt> attempts)
-    {
-        var priced = attempts
-            .Where(static attempt => attempt.Tokens.CachedReadTokens is > 0)
-            .Select(static attempt => (CachedRead: attempt.Tokens.CachedReadTokens!.Value, PriceSnapshot: attempt.PriceSnapshot))
-            .ToArray();
-        if (priced.Length == 0)
+        var accumulator = new UsageSummaryAccumulator(from, providerId, providerModelId);
+        foreach (var record in records)
         {
-            return null;
+            accumulator.Add(record);
         }
 
-        decimal total = 0m;
-        var computed = false;
-        foreach (var pair in priced)
-        {
-            if (pair.PriceSnapshot?.InputPerMillionTokens is not { } inputPrice ||
-                pair.PriceSnapshot.CachedReadPerMillionTokens is not { } cachedPrice)
-            {
-                continue;
-            }
-
-            var nativeSavings = (inputPrice - cachedPrice) * pair.CachedRead / 1_000_000m;
-            if (!CurrencyExchangeRates.TryConvertToCny(nativeSavings, pair.PriceSnapshot.Currency, out var cnySavings))
-            {
-                continue;
-            }
-
-            total += cnySavings;
-            computed = true;
-        }
-
-        return computed ? decimal.Round(total, 6, MidpointRounding.AwayFromZero) : null;
+        return accumulator.Build();
     }
 
     public static IReadOnlyList<UsageGroup> Group(
@@ -303,37 +247,16 @@ public static class UsageAggregator
         string? providerModelId = null)
     {
         ArgumentNullException.ThrowIfNull(records);
-        // Keep each record's selected attempts with the record while grouping.
-        // Using the original attempts here would allow a filtered-out winner
-        // (or another provider) to determine the group key and be counted in
-        // the group's summary.
-        var relevantRequests = FilterRecords(records, from, providerId, providerModelId);
-
-        var grouped = new Dictionary<string, List<UsageRecord>>(StringComparer.Ordinal);
-        foreach (var record in relevantRequests)
+        var accumulator = new UsageGroupAccumulator(groupBy, from, providerId, providerModelId);
+        foreach (var record in records)
         {
-            var key = GetGroupKey(record, groupBy);
-            if (key is null)
-            {
-                continue;
-            }
-
-            if (!grouped.TryGetValue(key, out var bucket))
-            {
-                bucket = [];
-                grouped.Add(key, bucket);
-            }
-
-            bucket.Add(record);
+            accumulator.Add(record);
         }
 
-        return grouped
-            .Select(pair => new UsageGroup(pair.Key, Summarize(pair.Value)))
-            .OrderBy(static group => group.Key, StringComparer.Ordinal)
-            .ToArray();
+        return accumulator.Build();
     }
 
-    private static string? GetGroupKey(UsageRecord record, UsageGroupBy groupBy)
+    internal static string? GetGroupKey(UsageRecord record, UsageGroupBy groupBy)
         => groupBy switch
         {
             UsageGroupBy.Day => record.StartedAt.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -342,73 +265,6 @@ public static class UsageAggregator
             UsageGroupBy.ExposedModel => record.PublicModelId,
             _ => null
         };
-
-    private static IReadOnlyList<UsageRecord> FilterRecords(
-        IEnumerable<UsageRecord> records,
-        DateTimeOffset? from,
-        string? providerId,
-        string? providerModelId)
-    {
-        var hasProviderFilter = !string.IsNullOrWhiteSpace(providerId);
-        var hasProviderModelFilter = !string.IsNullOrWhiteSpace(providerModelId);
-        var hasAttemptFilter = hasProviderFilter || hasProviderModelFilter;
-
-        return records
-            .Where(record => from is null || record.StartedAt >= from.Value)
-            .Select(record =>
-            {
-                if (!hasAttemptFilter)
-                {
-                    return record;
-                }
-
-                var selectedAttempts = record.Attempts
-                    .Where(attempt => !hasProviderFilter || string.Equals(attempt.ProviderId, providerId, StringComparison.OrdinalIgnoreCase))
-                    .Where(attempt => !hasProviderModelFilter || string.Equals(attempt.ProviderModelId, providerModelId, StringComparison.OrdinalIgnoreCase))
-                    .ToArray();
-                return record with { Attempts = selectedAttempts };
-            })
-            .Where(record => !hasAttemptFilter || record.Attempts.Count > 0)
-            .ToArray();
-    }
-
-    private static decimal? SumCosts(IReadOnlyList<UsageAttempt> attempts)
-    {
-        var priced = attempts.Where(static attempt => attempt.EstimatedCost is not null).ToArray();
-        if (priced.Length == 0)
-        {
-            return null;
-        }
-
-        // UsageSummary is reported in CNY. Convert each attempt first so CNY
-        // and USD prices can be aggregated without mixing incomparable units.
-        return UsageCostConversion.SumToReportingCny(priced);
-    }
-
-    private static long? SumOrUnknown(IEnumerable<long?> values)
-    {
-        var numbers = values.ToArray();
-        if (numbers.Length == 0)
-        {
-            return null;
-        }
-
-        // 只统计已上报的 token（取消/未上报的 attempt 跳过，不拖垮整体统计）。
-        var known = numbers.Where(static value => value is not null).ToArray();
-        return known.Length == 0 ? null : known.Sum(static value => value!.Value);
-    }
-
-    private static decimal? SumOrUnknown(IEnumerable<decimal?> values)
-    {
-        var numbers = values.ToArray();
-        if (numbers.Length == 0)
-        {
-            return null;
-        }
-
-        var known = numbers.Where(static value => value is not null).ToArray();
-        return known.Length == 0 ? null : known.Sum(static value => value!.Value);
-    }
 }
 
 /// <summary>

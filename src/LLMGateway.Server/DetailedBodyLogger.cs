@@ -12,7 +12,7 @@ namespace LLMGateway.Server;
 /// </summary>
 internal static class DetailedBodyLogger
 {
-    private const long MaxLoggedBodyBytes = 1_000_000;
+    private const long MaxLoggedBodyBytes = 256_000; // 256 KB
     private const long MaxLogFileBytes = 32 * 1024 * 1024;
 
     public static async Task WriteAsync(

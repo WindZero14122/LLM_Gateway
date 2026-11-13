@@ -386,7 +386,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
 
         Assert.Equal(CodexModelIdAlias.ToCatalogSlug("Flash", "flash-id"), slug);
         Assert.Equal("llmgw_id_flash-id", slug);
-        Assert.Equal("Flash", row.GetProperty("display_name").GetString());
+        Assert.Equal("Flash pool", row.GetProperty("display_name").GetString());
         Assert.Same(exposed, _catalog.FindEnabledByPublicModelId(slug!));
 
         var legacy = CodexSubagentConfigEditor.Apply("", new CodexSubagentTarget(false, "Flash"));

@@ -137,6 +137,9 @@ public static class CodexModelCatalogMergeBuilder
     /// </summary>
     private static void AdoptGatewayModelCapabilities(JsonObject native, JsonObject gatewayModel)
     {
+        native.Remove("multi_agent_version");
+        native.Remove("multi_agent_reasoning_effort");
+
         if (gatewayModel.TryGetPropertyValue("supported_reasoning_levels", out var gatewayLevelsNode))
         {
             native["supported_reasoning_levels"] = gatewayLevelsNode is JsonArray gatewayLevels

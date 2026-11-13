@@ -1,4 +1,4 @@
-<UserControl
+﻿<UserControl
     x:Class="LLMGateway.App.Controls.CodexConnectionPanel"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
@@ -14,6 +14,7 @@
                 <Button x:Name="CodexIntegrationRestoreButton" x:FieldModifier="public" Content="恢复原配置（含上下文与子代理）" IsEnabled="False" AutomationProperties.AutomationId="CodexIntegrationRestoreButton" />
             </StackPanel>
             <TextBlock x:Name="CodexIntegrationStatusText" x:FieldModifier="public" Text="连接后会自动同步模型声明并接管子代理默认配置；更新目录或子代理配置后需重启 Codex。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+            <InfoBar x:Name="CodexApprovalDiagnosticBar" x:FieldModifier="public" IsOpen="False" IsClosable="False" Severity="Informational" Title="审批配置（本地只读检查）" AutomationProperties.AutomationId="CodexApprovalDiagnosticBar" AutomationProperties.LiveSetting="Polite" />
         </StackPanel>
 
         <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
@@ -66,13 +67,6 @@
                         <TextBlock Text="切换模型时沿用可移植的会话历史。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
                     </StackPanel>
                     <ToggleSwitch x:Name="CodexPortableContextSwitch" x:FieldModifier="public" Grid.Column="1" MinWidth="0" OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="跨模型上下文兼容" AutomationProperties.AutomationId="CodexPortableContextSwitch" />
-                </Grid>
-                <Grid Margin="16,0,0,0" ColumnDefinitions="*,Auto" ColumnSpacing="24">
-                    <StackPanel Spacing="4">
-                        <TextBlock Text="会话标题标记" TextWrapping="Wrap" />
-                        <TextBlock x:Name="CodexSessionTitlePrefixDescriptionText" x:FieldModifier="public" Text="开启上下文兼容后，为新会话的自动标题添加 G: 前缀。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
-                    </StackPanel>
-                    <ToggleSwitch x:Name="CodexSessionTitlePrefixSwitch" x:FieldModifier="public" Grid.Column="1" MinWidth="0" IsEnabled="False" OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="会话标题标记" AutomationProperties.AutomationId="CodexSessionTitlePrefixSwitch" />
                 </Grid>
 
                 <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />

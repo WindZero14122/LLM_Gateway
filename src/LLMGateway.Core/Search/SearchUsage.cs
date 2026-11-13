@@ -76,6 +76,119 @@ public interface ISearchUsageStore
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>增量累加搜索汇总指标。</summary>
+public sealed class SearchRequestSummaryAccumulator
+{
+    private readonly DateTimeOffset? _from;
+    private int _requestCount;
+    private int _succeededCount;
+    private int _emptyCount;
+    private int _failedCount;
+    private int _totalResultCount;
+    private double _elapsedSum;
+    private int _elapsedCount;
+
+    public SearchRequestSummaryAccumulator(DateTimeOffset? from = null)
+    {
+        _from = from;
+    }
+
+    public void Add(SearchRequestRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (_from is { } from && record.StartedAtUtc < from)
+        {
+            return;
+        }
+
+        _requestCount++;
+        switch (record.Status)
+        {
+            case SearchRequestStatus.Succeeded:
+                _succeededCount++;
+                break;
+            case SearchRequestStatus.EmptyResults:
+                _emptyCount++;
+                break;
+            case SearchRequestStatus.Failed:
+                _failedCount++;
+                break;
+        }
+
+        _totalResultCount += record.ResultCount;
+        if (record.ElapsedMilliseconds >= 0)
+        {
+            _elapsedSum += record.ElapsedMilliseconds;
+            _elapsedCount++;
+        }
+    }
+
+    public SearchRequestSummary Build()
+        => new(
+            _requestCount,
+            _succeededCount,
+            _emptyCount,
+            _failedCount,
+            _totalResultCount,
+            _elapsedCount == 0 ? null : _elapsedSum / _elapsedCount);
+}
+
+/// <summary>增量累加搜索分组指标。</summary>
+public sealed class SearchRequestGroupAccumulator
+{
+    private readonly SearchRequestGroupBy _groupBy;
+    private readonly DateTimeOffset? _from;
+    private readonly Dictionary<string, GroupEntry> _groups;
+
+    private sealed class GroupEntry
+    {
+        public string Name { get; set; } = string.Empty;
+        public SearchRequestSummaryAccumulator Accumulator { get; } = new();
+    }
+
+    public SearchRequestGroupAccumulator(SearchRequestGroupBy groupBy, DateTimeOffset? from = null)
+    {
+        _groupBy = groupBy;
+        _from = from;
+        _groups = groupBy == SearchRequestGroupBy.Provider
+            ? new Dictionary<string, GroupEntry>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, GroupEntry>(StringComparer.Ordinal);
+    }
+
+    public void Add(SearchRequestRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (_from is { } from && record.StartedAtUtc < from)
+        {
+            return;
+        }
+
+        var key = _groupBy switch
+        {
+            SearchRequestGroupBy.Provider => record.ProviderId ?? string.Empty,
+            _ => record.StartedAtUtc.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+        };
+
+        if (!_groups.TryGetValue(key, out var entry))
+        {
+            entry = new GroupEntry
+            {
+                Name = _groupBy == SearchRequestGroupBy.Provider
+                    ? (string.IsNullOrWhiteSpace(record.ProviderName) ? key : record.ProviderName)
+                    : string.Empty
+            };
+            _groups.Add(key, entry);
+        }
+
+        entry.Accumulator.Add(record);
+    }
+
+    public IReadOnlyList<SearchRequestGroup> Build()
+        => _groups
+            .Select(pair => new SearchRequestGroup(pair.Key, pair.Value.Name, pair.Value.Accumulator.Build()))
+            .ToArray();
+}
+
 /// <summary>纯聚合逻辑：时间范围过滤 + 分组 + 汇总。所有字段只累加已知值，不从零伪造。</summary>
 public static class SearchUsageAggregator
 {
@@ -88,18 +201,12 @@ public static class SearchUsageAggregator
 
     public static SearchRequestSummary Summarize(IEnumerable<SearchRequestRecord> records)
     {
-        var items = records.ToArray();
-        var elapsed = items
-            .Where(static item => item.ElapsedMilliseconds >= 0)
-            .Select(static item => (double)item.ElapsedMilliseconds)
-            .ToArray();
-        return new SearchRequestSummary(
-            items.Length,
-            items.Count(static item => item.Status == SearchRequestStatus.Succeeded),
-            items.Count(static item => item.Status == SearchRequestStatus.EmptyResults),
-            items.Count(static item => item.Status == SearchRequestStatus.Failed),
-            items.Sum(static item => item.ResultCount),
-            elapsed.Length == 0 ? null : elapsed.Average());
+        var accumulator = new SearchRequestSummaryAccumulator();
+        foreach (var record in records)
+        {
+            accumulator.Add(record);
+        }
+        return accumulator.Build();
     }
 
     public static IReadOnlyList<SearchRequestGroup> Group(
@@ -107,23 +214,11 @@ public static class SearchUsageAggregator
         SearchRequestGroupBy groupBy,
         DateTimeOffset? from = null)
     {
-        var items = Filter(records, from);
-        return groupBy switch
+        var accumulator = new SearchRequestGroupAccumulator(groupBy, from);
+        foreach (var record in records)
         {
-            SearchRequestGroupBy.Provider => items
-                .GroupBy(static item => item.ProviderId, StringComparer.OrdinalIgnoreCase)
-                .Select(group => new SearchRequestGroup(
-                    group.Key,
-                    string.IsNullOrWhiteSpace(group.First().ProviderName) ? group.Key : group.First().ProviderName,
-                    Summarize(group)))
-                .ToArray(),
-            _ => items
-                .GroupBy(static item => item.StartedAtUtc.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparer.Ordinal)
-                .Select(group => new SearchRequestGroup(
-                    group.Key,
-                    string.Empty,
-                    Summarize(group)))
-                .ToArray()
-        };
+            accumulator.Add(record);
+        }
+        return accumulator.Build();
     }
 }

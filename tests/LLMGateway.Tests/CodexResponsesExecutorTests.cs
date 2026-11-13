@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -383,58 +383,6 @@ public sealed class CodexResponsesExecutorTests
             Assert.Equal("5-hour", record.Configuration["quota_protection.window"]);
             Assert.Equal("2.5", record.Configuration["quota_protection.remaining_percent"]);
             Assert.Equal("3", record.Configuration["quota_protection.threshold_percent"]);
-        }
-        finally
-        {
-            DiagnosticExecution.Current = previousDiagnostic;
-        }
-    }
-
-    [Fact]
-    public async Task Quota_protection_does_not_persist_a_title_fallback_as_an_upstream_failure()
-    {
-        var tokens = new FakeTokens();
-        var sends = 0;
-        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
-        {
-            sends++;
-            return new HttpResponseMessage(HttpStatusCode.OK);
-        })),
-            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
-        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
-            DateTimeOffset.UtcNow,
-            "pro",
-            "pro",
-            new CodexOAuthUsageWindow(97.5m, 300, DateTimeOffset.UtcNow.AddHours(2)),
-            null,
-            null));
-        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
-        var capture = new CodexExecutionCapture { AllowThreadTitleQuotaFallback = true };
-        var (_, store, session, _) = DiagnosticResponseTests.Fixture("/v1/responses", 200, "application/json");
-        session.RecordThreadTitle("body", "enabled", "pending");
-        var previousDiagnostic = DiagnosticExecution.Current;
-        DiagnosticExecution.Current = session;
-        try
-        {
-            using var response = await executor.ExecuteAsync(
-                new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
-                "a",
-                "{\"model\":\"gpt-6-luna\"}",
-                streaming: false,
-                useFastMode: false,
-                allowTransportRetry: true,
-                executionCapture: capture,
-                sessionId: null);
-
-            Assert.Equal(HttpStatusCode.Conflict, (HttpStatusCode)response.StatusCode);
-            Assert.Equal("codex_quota_protection_blocked", capture.FailureReason);
-            Assert.False(session.Failed);
-            Assert.True(session.ShouldPersist);
-            Assert.False(await session.SaveAsync());
-            Assert.Empty(store.Records);
-            Assert.Contains("eligible", session.SerializeTitleObservation()!);
-            Assert.Equal(0, tokens.AcquireCount);
-            Assert.Equal(0, sends);
         }
         finally
         {

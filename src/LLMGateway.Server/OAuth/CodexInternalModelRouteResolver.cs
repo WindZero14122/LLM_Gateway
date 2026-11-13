@@ -18,9 +18,8 @@ public sealed record CodexInternalModelRoute(
     string AccountId);
 
 /// <summary>
-/// Resolves the hidden Codex title model to the exact authenticated first-party
-/// OAuth account. The synthetic route stays private and is never published in
-/// the public model catalog.
+/// Resolves hidden Codex feature models to the exact authenticated first-party
+/// OAuth account. Synthetic routes stay private and never become catalog entries.
 /// </summary>
 public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository credentials)
 {
@@ -31,16 +30,28 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
         GatewayCatalog catalog,
         CodexClientToken? clientToken,
         CancellationToken cancellationToken = default)
-        => await ResolveThreadTitleAsync(catalog, CodexInternalModels.ThreadTitle, clientToken, cancellationToken).ConfigureAwait(false);
+        => await ResolveAsync(CodexInternalModels.ThreadTitle, catalog, clientToken, cancellationToken).ConfigureAwait(false);
 
-    public async Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveThreadTitleAsync(
+    public async Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveAutoReviewAsync(
         GatewayCatalog catalog,
-        string modelId,
         CodexClientToken? clientToken,
         CancellationToken cancellationToken = default)
+        => await ResolveAsync(CodexInternalModels.AutoReview, catalog, clientToken, cancellationToken).ConfigureAwait(false);
+
+    public Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveThreadTitleAsync(
+        GatewayCatalog catalog, string modelId, CodexClientToken? clientToken, CancellationToken cancellationToken = default)
+        => CodexInternalModels.IsThreadTitleModel(modelId)
+            ? ResolveAsync(modelId, catalog, clientToken, cancellationToken)
+            : Task.FromResult<(CodexInternalRouteStatus, CodexInternalModelRoute?)>((CodexInternalRouteStatus.NotAvailable, null));
+
+    private async Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveAsync(
+        string modelId,
+        GatewayCatalog catalog,
+        CodexClientToken? clientToken,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(catalog);
-        if (!CodexInternalModels.IsThreadTitleModel(modelId))
+        if (!CodexInternalModels.IsInternalModel(modelId))
         {
             return (CodexInternalRouteStatus.NotAvailable, null);
         }
@@ -112,7 +123,8 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
             return (CodexInternalRouteStatus.AccountUnavailable, null);
         }
 
-        var routeModelId = $"codex-internal:thread-title:{selectedProvider.Id}";
+        var routeKind = CodexInternalModels.IsAutoReviewModel(modelId) ? "auto-review" : "thread-title";
+        var routeModelId = $"codex-internal:{routeKind}:{selectedProvider.Id}";
         var syntheticModel = new ProviderModel(
             routeModelId,
             selectedProvider.Id,

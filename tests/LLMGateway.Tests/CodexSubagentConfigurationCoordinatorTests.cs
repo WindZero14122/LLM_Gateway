@@ -100,6 +100,61 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task Connected_save_uses_codex_oauth_native_slug_for_implicit_gateway_model()
+    {
+        await InitializeAsync();
+        await AddModelAsync("bootstrap", "Provider/bootstrap");
+        await _repository.UpsertProviderAsync(new StoredProvider(
+            "oauth", "OpenAI 账号", string.Empty, string.Empty, true, 10,
+            Kind: ProviderKind.CodexOAuth));
+        await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "oauth-luna", "oauth", "gpt-6-luna", "GPT-6 Luna",
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+            true, 0,
+            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(
+                [ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High, ReasoningEffort.Max])));
+
+        var bootstrapSlug = CodexModelIdAlias.ToCatalogSlug("Provider/bootstrap", "bootstrap");
+        var catalog = JsonSerializer.Serialize(new
+        {
+            models = new[]
+            {
+                new { slug = bootstrapSlug, supported_reasoning_levels = new[] { new { effort = "high" } } },
+                new { slug = "gpt-6-luna", supported_reasoning_levels = new[] { new { effort = "high" }, new { effort = "max" } } }
+            }
+        });
+        var coordinator = await CreateCoordinatorAsync();
+        await coordinator.ApplyIntegrationAsync(
+            ProtectedKey, catalog, GatewayPort, connect: true, Choice("bootstrap", "Provider/bootstrap"));
+
+        var oauthChoice = CodexSubagentOptions.Default with
+        {
+            FollowMainAgent = false,
+            ModelFollowsMain = false,
+            ReasoningFollowsMain = false,
+            TargetExposedModelId = null,
+            TargetProviderModelId = "oauth-luna",
+            TargetPublicModelId = "OpenAI 账号/GPT-6 Luna",
+            ReasoningEffort = "high",
+            ModelSource = CodexSubagentModelSource.Gateway
+        };
+        await coordinator.SaveAsync(oauthChoice);
+
+        var status = _integration.GetSubagentStatus().Inspection;
+        Assert.Equal(CodexSubagentConfigStatus.Applied, status.Status);
+        Assert.Equal("gpt-6-luna", status.ManagedModelSlug);
+        Assert.Equal("high", status.ManagedReasoningEffort);
+        Assert.Equal("oauth-luna", coordinator.Options.TargetProviderModelId);
+        Assert.Contains("default_subagent_model = \"gpt-6-luna\"", File.ReadAllText(_integration.GetStatus().ConfigPath));
+
+        var reloaded = await CreateCoordinatorAsync();
+        Assert.Equal(CodexSubagentModelSource.Gateway, reloaded.Options.ModelSource);
+        Assert.Equal("oauth-luna", reloaded.Options.TargetProviderModelId);
+        Assert.False(reloaded.PreferenceSavePending);
+    }
+
+    [Fact]
     public void Resolve_preference_matches_implicit_direct_candidate_not_shared_exposed_row()
     {
         var snapshot = new StoredGatewaySnapshot(

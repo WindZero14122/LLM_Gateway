@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -24,13 +24,12 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
     private int _status;
     private bool _truncated;
     private bool _saveAttempted;
-    private bool _threadTitleObserved;
     public string TraceId { get; } = "GW-" + Guid.NewGuid().ToString("N");
     public bool Failed { get; private set; }
     public bool Saved { get; private set; }
     public bool ShouldPersist
     {
-        get { lock (_sync) return Failed || _threadTitleObserved; }
+        get { lock (_sync) return Failed; }
     }
     public bool SawTerminal { get; set; }
     public bool SawStream { get; set; }
@@ -65,40 +64,6 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             ? StatusCodes.Status400BadRequest
             : StatusCodes.Status409Conflict;
 
-    public void RecordThreadTitle(string metadataSource, string gate, string result)
-    {
-        lock (_sync)
-        {
-            _threadTitleObserved = true;
-            Set("gateway.session_title_metadata_source", metadataSource);
-            Set("gateway.session_title_gate", gate);
-            Set("gateway.session_title_mark_result", result);
-        }
-    }
-
-    public void SetThreadTitleResult(string result)
-    {
-        lock (_sync)
-        {
-            if (!_threadTitleObserved) return;
-            Set("gateway.session_title_mark_result", result);
-        }
-    }
-
-    internal string? SerializeTitleObservation()
-    {
-        lock (_sync)
-        {
-            if (!_threadTitleObserved) return null;
-            var fields = _configuration.Where(pair => pair.Key.StartsWith("gateway.session_title_", StringComparison.Ordinal) ||
-                pair.Key is "downstream.model" or "downstream.stream" or "quota_protection.remaining_percent" or "quota_protection.threshold_percent")
-                .ToDictionary(pair => pair.Key, pair => pair.Value);
-            return JsonSerializer.Serialize(new { TraceId, RequestId = context.TraceIdentifier,
-                RecordedAtUtc = DateTimeOffset.UtcNow, StatusCode = context.Response.StatusCode,
-                GatewayVersion = typeof(GatewayHost).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
-                Configuration = fields });
-        }
-    }
 
     public void Set(string name, object? value)
     {

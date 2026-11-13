@@ -133,6 +133,96 @@ public sealed class CodexSubagentModelCatalogTests
         Assert.NotEqual(first.PublicModelId, second.PublicModelId);
     }
 
+    [Fact]
+    public void Codex_oauth_direct_model_uses_native_upstream_catalog_slug()
+    {
+        var provider = new StoredProvider(
+            "oauth", "OpenAI 账号", string.Empty, string.Empty, true, 0,
+            Kind: ProviderKind.CodexOAuth);
+        var model = new StoredProviderModel(
+            "provider-model-luna", provider.Id, "gpt-6-luna", "GPT-6 Luna",
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+            true, 0,
+            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(
+                [ReasoningEffort.Low, ReasoningEffort.High, ReasoningEffort.Max]));
+
+        var candidate = CodexSubagentModelCatalog.Build(Snapshot([provider], [model], []))
+            .Single(static item => item.Kind == CodexSubagentCandidateKind.GatewayDirect);
+
+        Assert.Equal("OpenAI 账号/GPT-6 Luna", candidate.PublicModelId);
+        Assert.Equal("gpt-6-luna", candidate.CatalogSlug);
+        Assert.Equal("provider-model-luna", candidate.ProviderModelId);
+    }
+
+    [Fact]
+    public void Codex_oauth_exposed_direct_model_keeps_stable_catalog_slug()
+    {
+        var provider = new StoredProvider(
+            "oauth", "OpenAI 账号", string.Empty, string.Empty, true, 0,
+            Kind: ProviderKind.CodexOAuth);
+        var model = new StoredProviderModel(
+            "provider-model-luna", provider.Id, "gpt-6-luna", "GPT-6 Luna",
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+            true, 0,
+            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(
+                [ReasoningEffort.Low, ReasoningEffort.High, ReasoningEffort.Max]));
+        var exposed = new StoredExposedModel(
+            "oauth-exposed", "OpenAI 账号/GPT-6 Luna", "GPT-6 Luna", "Direct",
+            model.Id, null, true, 0);
+
+        var candidate = CodexSubagentModelCatalog.Build(Snapshot([provider], [model], [exposed]))
+            .Single(static item => item.ExposedModelId == "oauth-exposed");
+
+        Assert.Equal(CodexModelIdAlias.ToStableSlug("oauth-exposed"), candidate.CatalogSlug);
+        Assert.Equal("provider-model-luna", candidate.ProviderModelId);
+
+        var nativeExposed = new StoredExposedModel(
+            "oauth-native", "gpt-6-luna", "GPT-6 Luna", "Direct",
+            model.Id, null, true, 0);
+        var nativeCandidates = CodexSubagentModelCatalog.Build(Snapshot(
+            [provider], [model], [nativeExposed])).ToArray();
+
+        Assert.Equal(CodexModelIdAlias.ToStableSlug("oauth-native"),
+            nativeCandidates.Single(static item => item.ExposedModelId == "oauth-native").CatalogSlug);
+        Assert.Equal(CodexModelIdAlias.ToStableSlug("oauth-native"),
+            nativeCandidates.Single(static item =>
+                item.Kind == CodexSubagentCandidateKind.GatewayDirect &&
+                item.ProviderModelId == "provider-model-luna").CatalogSlug);
+    }
+
+    [Fact]
+    public void Duplicate_codex_oauth_native_slug_only_belongs_to_first_catalog_route()
+    {
+        var firstProvider = new StoredProvider(
+            "oauth-one", "OpenAI-One", string.Empty, string.Empty, true, 0,
+            Kind: ProviderKind.CodexOAuth);
+        var secondProvider = new StoredProvider(
+            "oauth-two", "OpenAI-Two", string.Empty, string.Empty, true, 1,
+            Kind: ProviderKind.CodexOAuth);
+        var firstModel = new StoredProviderModel(
+            "oauth-model-one", firstProvider.Id, "gpt-6-luna", "Luna",
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+            true, 0,
+            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts([ReasoningEffort.High]));
+        var secondModel = new StoredProviderModel(
+            "oauth-model-two", secondProvider.Id, "gpt-6-luna", "Luna",
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                new Dictionary<Capability, CapabilityState> { [Capability.Reasoning] = CapabilityState.Supported })),
+            true, 0,
+            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts([ReasoningEffort.High]));
+
+        var candidates = CodexSubagentModelCatalog.Build(Snapshot(
+            [firstProvider, secondProvider], [firstModel, secondModel], []))
+            .Where(static item => item.Kind == CodexSubagentCandidateKind.GatewayDirect)
+            .ToArray();
+
+        Assert.Equal("gpt-6-luna", candidates.Single(item => item.ProviderModelId == firstModel.Id).CatalogSlug);
+        Assert.Equal("OpenAI-Two/Luna", candidates.Single(item => item.ProviderModelId == secondModel.Id).CatalogSlug);
+    }
+
     private static StoredGatewaySnapshot Snapshot(
         IReadOnlyList<StoredProvider> providers,
         IReadOnlyList<StoredProviderModel> models,

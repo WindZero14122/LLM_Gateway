@@ -38,6 +38,9 @@ public static class CodexModelCatalogEndpoint
 
         var contextWindowSettings = runtimeConfiguration.CodexContextWindowSettings;
         var models = catalog.GetEnabledModels()
+            // Hidden first-party feature IDs are resolved internally and must not
+            // become selectable merely because an old explicit mapping exists.
+            .Where(static model => !CodexInternalModels.IsInternalModel(model.PublicModelId))
             .Where(static model => model.IsRace || model.DirectMapping is { IsEnabled: true })
             .Select(model => CreateModelInfo(model, catalog))
             .Where(static model => model is not null)
@@ -46,12 +49,13 @@ public static class CodexModelCatalogEndpoint
             .Select((model, priority) => new
             {
                 slug = CodexModelIdAlias.ToCatalogSlug(model!.PublicModelId, model.StableId),
+                public_model_id = model.PublicModelId,
                 // Codex renders display_name verbatim. Third-party Gateway IDs
                 // carry the provider namespace, so keeping the full public ID
                 // preserves the readable provider/model name. The slug is
                 // ASCII-safe when the public ID cannot be sent in Codex's
                 // x-codex-routing-hint header; GatewayCatalog maps it back.
-                display_name = model.PublicModelId,
+                display_name = ResolveDisplayName(model),
                 description = model.Description,
                 base_instructions = model!.BaseInstructions,
                 default_reasoning_level = ResolveDefaultReasoningLevel(model),
@@ -227,6 +231,18 @@ public static class CodexModelCatalogEndpoint
                model.ReasoningEfforts?.Contains(effort) == true
             ? ToWireEffort(effort)
             : null;
+    }
+
+    private static string ResolveDisplayName(CodexCatalogModel model)
+    {
+        if (!string.IsNullOrWhiteSpace(model.Name) &&
+            !model.PublicModelId.Contains('/') &&
+            !string.Equals(model.Name, model.PublicModelId, StringComparison.OrdinalIgnoreCase))
+        {
+            return model.Name;
+        }
+
+        return model.PublicModelId;
     }
 
     private sealed record CodexCatalogModel(

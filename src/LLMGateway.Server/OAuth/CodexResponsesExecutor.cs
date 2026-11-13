@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -160,14 +160,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                 diagnostic?.Set("quota_protection.window", windowName);
                 diagnostic?.Set("quota_protection.remaining_percent", decision.RemainingPercent);
                 diagnostic?.Set("quota_protection.threshold_percent", decision.ThresholdPercent);
-                if (executionCapture?.AllowThreadTitleQuotaFallback == true)
-                {
-                    diagnostic?.Set("gateway.session_title_quota_fallback", "eligible");
-                }
-                else
-                {
-                    diagnostic?.Fail((int)HttpStatusCode.Conflict, errorCode, "quota_protection");
-                }
+                diagnostic?.Fail((int)HttpStatusCode.Conflict, errorCode, "quota_protection");
                 var message = new HttpResponseMessage(HttpStatusCode.Conflict)
                 {
                     Content = new StringContent(JsonSerializer.Serialize(new

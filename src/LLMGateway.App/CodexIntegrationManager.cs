@@ -66,8 +66,16 @@ catch {
         var paths = GetPaths();
         try
         {
-            var config = File.Exists(paths.ConfigPath) ? ReadConfig(paths.ConfigPath).Text : null;
+            string? config = null;
+            var configExists = File.Exists(paths.ConfigPath);
+            if (configExists)
+            {
+                config = ReadConfig(paths.ConfigPath).Text;
+            }
             var configState = CodexUserConfigEditor.Inspect(config);
+            var approvalConfiguration = configExists
+                ? CodexApprovalConfigurationInspector.Inspect(config)
+                : new CodexApprovalConfigurationDiagnostic(null, null, null, false, false, false);
             var assetsExist = File.Exists(paths.CatalogPath) &&
                               File.Exists(paths.ProtectedKeyPath) &&
                               File.Exists(paths.AuthScriptPath) &&
@@ -84,7 +92,8 @@ catch {
                 paths.ProfileDirectory,
                 paths.ConfigPath,
                 paths.CatalogPath,
-                paths.BackupPath);
+                paths.BackupPath,
+                approvalConfiguration);
         }
         catch
         {
@@ -94,7 +103,8 @@ catch {
                 paths.ProfileDirectory,
                 paths.ConfigPath,
                 paths.CatalogPath,
-                paths.BackupPath);
+                paths.BackupPath,
+                new CodexApprovalConfigurationDiagnostic(null, null, null, false, false, false));
         }
     }
 
@@ -199,6 +209,11 @@ catch {
             AtomicWrite(paths.AuthScriptPath, AuthScriptContents, new UTF8Encoding(false));
             AtomicWrite(paths.CatalogPath, FormatCatalog(catalogJson), new UTF8Encoding(false));
             AtomicWriteConfig(paths.ConfigPath, updated, configEncoding, configExisted, current);
+            VerifyWrittenIntegration(paths, updated, catalogJson, gatewayPort);
+            CheckManagedReferences(
+                CodexUserConfigEditor.InspectManagedReferences(updated),
+                paths.CatalogPath,
+                gatewayPort);
         }
         catch
         {
@@ -252,6 +267,12 @@ catch {
             AtomicWrite(paths.ProtectedKeyPath, protectedApiKeyEnvelope.Trim() + Environment.NewLine, new UTF8Encoding(false));
             AtomicWrite(paths.CatalogPath, FormatCatalog(catalogJson), new UTF8Encoding(false));
             AtomicWriteConfig(paths.ConfigPath, updatedConfig, configSnapshot.Encoding, expectedExists: true, expectedText: currentConfig);
+            var gatewayPort = CodexUserConfigEditor.ReadManagedGatewayPort(updatedConfig);
+            VerifyWrittenIntegration(paths, updatedConfig, catalogJson, gatewayPort);
+            CheckManagedReferences(
+                CodexUserConfigEditor.InspectManagedReferences(updatedConfig),
+                paths.CatalogPath,
+                gatewayPort);
             configWritten = true;
         }
         catch
@@ -598,6 +619,60 @@ catch {
         AtomicWrite(path, previousContents, new UTF8Encoding(false));
     }
 
+    private static void VerifyWrittenIntegration(
+        IntegrationPaths paths,
+        string expectedConfig,
+        string expectedCatalogJson,
+        int expectedPort)
+    {
+        var actualConfig = ReadConfig(paths.ConfigPath).Text;
+        if (!string.Equals(actualConfig, expectedConfig, StringComparison.Ordinal) ||
+            CodexUserConfigEditor.Inspect(actualConfig) != CodexUserConfigStatus.Applied)
+        {
+            throw new IOException("The Codex configuration could not be verified after writing.");
+        }
+
+        if (CodexUserConfigEditor.ReadManagedGatewayPort(actualConfig) != expectedPort)
+        {
+            throw new IOException("The Codex Gateway port could not be verified after writing.");
+        }
+
+        var expectedCatalog = FormatCatalog(expectedCatalogJson);
+        if (!File.Exists(paths.CatalogPath) ||
+            !string.Equals(File.ReadAllText(paths.CatalogPath, Encoding.UTF8), expectedCatalog, StringComparison.Ordinal))
+        {
+            throw new IOException("The Codex model catalog could not be verified after writing.");
+        }
+    }
+
+    private static void CheckManagedReferences(
+        CodexManagedConfigReferences references,
+        string expectedCatalogPath,
+        int expectedPort)
+    {
+        if (!PathsEqual(references.CatalogPath, expectedCatalogPath) ||
+            references.GatewayPort != expectedPort)
+        {
+            throw new IOException("The Codex managed configuration references could not be validated.");
+        }
+    }
+
+    private static bool PathsEqual(string? left, string right)
+    {
+        if (string.IsNullOrWhiteSpace(left)) return false;
+        try
+        {
+            return string.Equals(
+                Path.GetFullPath(left),
+                Path.GetFullPath(right),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
     private static string FormatCatalog(string catalogJson)
     {
         using var document = JsonDocument.Parse(catalogJson);
@@ -745,7 +820,8 @@ public sealed record CodexIntegrationStatus(
     string ProfileDirectory,
     string ConfigPath,
     string CatalogPath,
-    string BackupPath)
+    string BackupPath,
+    CodexApprovalConfigurationDiagnostic ApprovalConfiguration)
 {
     public bool IsApplied => ConfigStatus == CodexUserConfigStatus.Applied;
 }

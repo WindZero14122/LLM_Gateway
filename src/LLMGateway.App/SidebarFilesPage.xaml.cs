@@ -666,7 +666,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         _lastPreview = preview;
         if (preview.Kind == ProjectFilePreviewKind.Image && preview.ImageBytes is { Length: > 0 })
         {
-            var bitmap = new BitmapImage();
+            var bitmap = new BitmapImage { DecodePixelWidth = 1920 };
             using var stream = new InMemoryRandomAccessStream();
             using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
             {

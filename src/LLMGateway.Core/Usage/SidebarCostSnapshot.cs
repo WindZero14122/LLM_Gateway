@@ -15,23 +15,24 @@ public static class SidebarCostAggregator
 
         var until = now.ToUniversalTime();
         var from = until.AddHours(-12);
-        var selected = records
-            .Where(record => record.StartedAt >= from && record.StartedAt < until)
-            .Where(static record => !IsDiagnostic(record))
-            .ToArray();
+        var summaryAccumulator = new UsageSummaryAccumulator(from, strictSucceededStatus: true);
+        var performanceAccumulator = new UsagePerformanceAccumulator();
 
-        var summary = UsageAggregator.Summarize(selected);
-        summary = summary with
+        foreach (var record in records)
         {
-            SuccessfulRequestCount = selected.LongCount(static record =>
-                record.FinalStatus == LogicalRequestStatus.Succeeded && record.FinalStatusCode is >= 200 and < 300)
-        };
+            if (record.StartedAt < from || record.StartedAt >= until || IsDiagnostic(record))
+            {
+                continue;
+            }
 
-        var performance = UsagePerformanceAggregator.Aggregate(selected).Overall;
-        return new SidebarCostSnapshot(from, until, summary, performance);
+            summaryAccumulator.Add(record);
+            performanceAccumulator.Add(record);
+        }
+
+        return new SidebarCostSnapshot(from, until, summaryAccumulator.Build(), performanceAccumulator.BuildOverall());
     }
 
-    private static bool IsDiagnostic(UsageRecord record)
+    public static bool IsDiagnostic(UsageRecord record)
         => record.RequestId.StartsWith("test-", StringComparison.OrdinalIgnoreCase)
             || record.PublicModelId.StartsWith("test-", StringComparison.OrdinalIgnoreCase);
 }

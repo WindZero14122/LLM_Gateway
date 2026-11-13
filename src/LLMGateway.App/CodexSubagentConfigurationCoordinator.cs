@@ -119,7 +119,7 @@ public sealed class CodexSubagentConfigurationCoordinator(
                                 string.Equals(model.DisplayName, Options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase));
                         normalized = gatewayBacked ? imported : Options;
                     }
-                    var expected = ToSelection(normalized);
+                    var expected = ToSelection(normalized, snapshot);
                     PreferenceSavePending = expected.FollowMainModel != managed.ModelFollowsMain ||
                         expected.FollowMainReasoning != managed.ReasoningFollowsMain ||
                         (!expected.FollowMainModel &&
@@ -154,7 +154,7 @@ public sealed class CodexSubagentConfigurationCoordinator(
             ? requestedOptions
             : ResolvePreference(requestedOptions, snapshot);
         ValidatePreference(options);
-        var selection = ToSelection(options);
+        var selection = ToSelection(options, snapshot);
         ValidateCatalogEffort(selection, catalogJson);
         if (connect)
             integration.Apply(protectedKey, catalogJson, port, selection);
@@ -182,7 +182,7 @@ public sealed class CodexSubagentConfigurationCoordinator(
         {
             if (!connection.SupportFilesPresent)
                 throw new InvalidOperationException("Repair the Codex connection before applying subagent preferences.");
-            var selection = ToSelection(options);
+            var selection = ToSelection(options, snapshot);
             if (options.ModelSource == CodexSubagentModelSource.Gateway)
             {
                 ValidateCatalogEffort(selection, File.ReadAllText(connection.CatalogPath));
@@ -314,7 +314,9 @@ public sealed class CodexSubagentConfigurationCoordinator(
         return string.Equals(candidate.PublicModelId, options.TargetPublicModelId, StringComparison.Ordinal);
     }
 
-    private static CodexSubagentSelection ToSelection(CodexSubagentOptions options)
+    private static CodexSubagentSelection ToSelection(
+        CodexSubagentOptions options,
+        StoredGatewaySnapshot? snapshot = null)
     {
         if (options.EffectiveModelFollowsMain && options.EffectiveReasoningFollowsMain)
             return CodexSubagentSelection.FollowMain with { NativeModelSlug = options.NativeModelSlug, NativeReasoningEffort = options.NativeReasoningEffort };
@@ -335,14 +337,28 @@ public sealed class CodexSubagentConfigurationCoordinator(
                 ModelSource: CodexSubagentModelSource.Native,
                 NativeModelSlug: options.NativeModelSlug,
                 NativeReasoningEffort: options.NativeReasoningEffort);
+        var catalogSlug = snapshot is null
+            ? CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId)
+            : ResolveCatalogSlug(options, snapshot);
         return new CodexSubagentSelection(CodexSubagentSelectionKind.Model,
-            CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId),
+            catalogSlug,
             options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,
             FollowMainModel: false,
             FollowMainReasoning: options.EffectiveReasoningFollowsMain,
             ModelSource: options.ModelSource,
                 NativeModelSlug: options.NativeModelSlug,
                 NativeReasoningEffort: options.NativeReasoningEffort);
+    }
+
+    private static string ResolveCatalogSlug(CodexSubagentOptions options, StoredGatewaySnapshot snapshot)
+    {
+        var matches = CodexSubagentModelCatalog.Build(snapshot)
+            .Where(candidate => CandidateMatchesPreference(candidate, options))
+            .Take(2)
+            .ToArray();
+        return matches.Length == 1
+            ? matches[0].CatalogSlug
+            : CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId);
     }
 
     private static void ValidateCatalogEffort(CodexSubagentSelection selection, string catalogJson)

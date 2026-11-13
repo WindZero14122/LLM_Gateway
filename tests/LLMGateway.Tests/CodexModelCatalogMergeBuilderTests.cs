@@ -67,6 +67,29 @@ public sealed class CodexModelCatalogMergeBuilderTests
     }
 
     [Fact]
+    public void Build_strips_multi_agent_v2_metadata_from_retained_native_models()
+    {
+        var bundled = """
+            {"models":[{
+              "slug":"gpt-6.1-sol",
+              "multi_agent_version":"v2",
+              "multi_agent_reasoning_effort":"xhigh"
+            }]}
+            """;
+        var gateway = """
+            {"models":[{
+              "slug":"gpt-6.1-sol"
+            }]}
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!.AsObject();
+        var model = Assert.Single(output["models"]!.AsArray())!.AsObject();
+
+        Assert.False(model.ContainsKey("multi_agent_version"));
+        Assert.False(model.ContainsKey("multi_agent_reasoning_effort"));
+    }
+
+    [Fact]
     public void Build_preserves_only_exposed_native_entries_and_adds_exact_gateway_routing_slugs()
     {
         const string bundled = """

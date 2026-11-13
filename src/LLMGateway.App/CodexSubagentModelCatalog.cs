@@ -55,7 +55,7 @@ public static class CodexSubagentModelCatalog
                 result.Add(new(
                     row.DisplayName,
                     row.PublicModelId,
-                    CodexModelIdAlias.ToCatalogSlug(row.PublicModelId, row.Id),
+                    ResolveDirectCatalogSlug(snapshot, provider, direct, row.PublicModelId, row.Id),
                     CodexSubagentCandidateKind.GatewayExposed,
                     row.Id,
                     directId,
@@ -124,7 +124,7 @@ public static class CodexSubagentModelCatalog
             result.Add(new(
                 model.DisplayName,
                 publicId,
-                CodexModelIdAlias.ToCatalogSlug(publicId, null),
+                ResolveDirectCatalogSlug(snapshot, provider, model, publicId, null),
                 CodexSubagentCandidateKind.GatewayDirect,
                 null,
                 model.Id,
@@ -133,6 +133,58 @@ public static class CodexSubagentModelCatalog
         }
 
         return result.AsReadOnly();
+    }
+
+    private static string ResolveDirectCatalogSlug(
+        StoredGatewaySnapshot snapshot,
+        StoredProvider provider,
+        StoredProviderModel model,
+        string publicModelId,
+        string? stableId)
+    {
+        if (stableId is null &&
+            provider.Kind == ProviderKind.CodexOAuth &&
+            !string.IsNullOrWhiteSpace(model.UpstreamModelId))
+        {
+            var nativeSlug = ResolveNativeCodexOAuthRouteSlug(snapshot, model);
+            if (nativeSlug is not null)
+                return nativeSlug;
+        }
+        return CodexModelIdAlias.ToCatalogSlug(publicModelId, stableId);
+    }
+
+    private static string? ResolveNativeCodexOAuthRouteSlug(
+        StoredGatewaySnapshot snapshot,
+        StoredProviderModel model)
+    {
+        // Mirror GatewayCatalog's exact, legacy and implicit lookup order so a
+        // shared native slug is claimed by only the route that actually wins.
+        var nativeSlug = model.UpstreamModelId.Trim();
+        var exact = snapshot.ExposedModels.FirstOrDefault(row =>
+            row.Enabled && string.Equals(row.PublicModelId, nativeSlug, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null)
+        {
+            return string.Equals(exact.Kind, nameof(ExposedModelKind.Direct), StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(exact.DirectProviderModelId, model.Id, StringComparison.OrdinalIgnoreCase)
+                ? CodexModelIdAlias.ToStableSlug(exact.Id)
+                : null;
+        }
+
+        var enabledProviders = snapshot.Providers
+            .Where(static provider => provider.Enabled)
+            .Select(static provider => provider.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var winner = snapshot.ProviderModels
+            .Where(candidate => candidate.Enabled && enabledProviders.Contains(candidate.ProviderId))
+            .OrderBy(static candidate => candidate.ProviderId, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static candidate => candidate.Id, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault(candidate => string.Equals(
+                string.IsNullOrWhiteSpace(candidate.PublicModelId) ? candidate.UpstreamModelId : candidate.PublicModelId,
+                nativeSlug,
+                StringComparison.OrdinalIgnoreCase));
+        return string.Equals(winner?.Id, model.Id, StringComparison.OrdinalIgnoreCase)
+            ? CodexModelIdAlias.ToSlug(nativeSlug)
+            : null;
     }
 
     private static IReadOnlyList<ReasoningEffort> ResolveEfforts(StoredProviderModel model)
