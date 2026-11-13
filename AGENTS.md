@@ -5,7 +5,18 @@
 - 每次完成版本更新并生成、验证安装包后，只将该版本全部架构的安装器上传保存至 OpenList 路径 `/天翼家庭盘/WindowsSoftware/LLM Gateway`；不要上传 SHA256SUMS 清单、哈希值或其他校验数据。
 - 上传后只核对远端文件名与大小，确认各架构安装包均已保存；若 OpenList 不可用或上传失败，保留本地产物并在最终汇报中说明。
 
-## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06）
+## 0.67.34 Antigravity 模型目录改为真实获取（2026-11-13）
+
+- 关键行为约束：Antigravity 模型目录禁止再引入任何预置或兜底模型集合。`ParseModels` 只返回上游 `fetchAvailableModels` 对该账号和该客户端标识实际返回的条目，目录为空即返回空列表；不得凭空生成模型，也不得从模型名称推断能力。
+- 根因（已用真实上游调用验证）：Cloud Code Assist 按请求头 User-Agent 中的 Antigravity 客户端版本号决定下发哪些模型系列。版本低于 2.20.0 只返回 23 个模型且完全不含 Gemini 4；2026-11-13 实测 2.20.0、2.31.2、3.0.0 均返回 26 个模型，其中新增 `gemini-4-argon-low`、`gemini-4-argon-medium`、`gemini-4-argon-high`。`hub` 与 `cli` 形态本身不影响结果，只有版本号是决定因素，因此不要再沿 User-Agent 形态方向排查。
+- 版本号来源：`AntigravityClientVersionProvider` 从官方自动更新清单（`https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-x64-win.yml` 等，与上游 CLI 相同轮询源）动态读取，3 小时内存缓存；失败时保留上次已知版本，不会阻断发现，也不会低于 `AntigravityFingerprints.DefaultClientVersion`。不要把这个值改回纯硬编码常量。
+- 目录条目能力字段映射：`supportsThinking` 决定 Reasoning、`supportsImages` 决定 Vision、`supportsVideo` 决定 Video；思考档位取自该条目 ID 自带的 `-low/-medium/-high` 后缀，同一族的三个强度是三个独立可请求模型，每个条目只声明自己那一档；`maxTokens`、`maxOutputTokens`、`apiProvider` 存入 `MetadataJson`。
+- 已被证伪的旧做法：0.67.31 预置的裸 `gemini-4-argon` 在上游目录中不存在，网关诊断记录里以该标识发起的请求全部以上游 HTTP 错误结束；`gemini-4-carbon` 同样从未出现在上游目录。相关请求适配器特例改写（按猜测补 `thinkingConfig`）已撤销，分档 ID 走与 `gemini-3.8-flash-*`、`claude-opus-5-5-*` 相同的通用转换路径。
+- 模型发现与推理使用彼此独立的客户端标识：`CatalogUserAgent` 只用于目录请求，推理继续使用既有 `UserAgent`，刷新目录版本不会改变已验证可用的推理通道。
+- 验证边界：2026-11-13 该账号的上游推理接口对 `generateContent`、`streamGenerateContent` 一律返回 403（以 ToS 停用为由，对照组 `gemini-2.5-flash` 同样 403，属账号状态而非代码回归），因此 Argon 的真实推理成功响应仍未验收；只读目录接口正常返回 200，本版本真实验证只覆盖只读发现路径。
+- 分支提示：本机已安装网关为 0.70.14（来自 `codex/provider-request-settings-07014`），该线仍保留 `DefaultKnownModels` 预置合并逻辑，其 User-Agent 已是 `antigravity/hub/3.0.0`，因此同样需要把本处“移除预置 + 逐项解析上游能力”的改动移植过去。
+
+## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06，预置方案已被 0.67.34 撤销）
 
 - x64 安装器 `artifacts/LLMGateway-Setup-0.67.31-x64.exe`：66,717,016 字节，SHA-256 `90C004786A2DFE36DFB20F2939D8D98D617B624AC20BC023361B16CAC689F90D`；ARM64 `artifacts/LLMGateway-Setup-0.67.31-arm64.exe`：61,928,829 字节，SHA-256 `A83A601E02191F5CCB52A83CFF6D32DEC85B0D0FB0453EDF0C09C4D83BAC509D`。两份 FileVersion 均为 0.67.31.0，通过自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未安装或运行。清单位于 `artifacts/LLMGateway-Setup-0.67.31-SHA256SUMS.txt`。
 
