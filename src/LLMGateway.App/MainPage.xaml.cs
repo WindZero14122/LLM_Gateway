@@ -3535,6 +3535,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         DetailEnabledBox.IsOn = provider.Enabled;
+        DetailConcurrencyBox.Value = provider.TestConcurrency;
+        DetailTimeoutBox.Value = provider.TimeoutSeconds is { } timeoutSeconds ? timeoutSeconds : double.NaN;
         DetailKeyBox.PasswordRevealMode = PasswordRevealMode.Hidden;
         DetailKeyToggleButton.Content = "显示";
         AddProviderButton.Visibility = Visibility.Collapsed;
@@ -3656,6 +3658,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         DetailKeyToggleButton.Content = reveal ? "隐藏" : "显示";
     }
 
+    private void DetailTimeoutBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (sender.Value <= 0)
+        {
+            sender.Value = double.NaN;
+        }
+    }
+
     private async void ProviderDetailSave_Click(object sender, RoutedEventArgs e)
     {
         await SaveCurrentProviderDetailsAsync(refreshQuota: true);
@@ -3720,6 +3730,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Name = name,
                 BaseUrl = baseUrl,
                 Enabled = DetailEnabledBox.IsOn,
+                TestConcurrency = double.IsNaN(DetailConcurrencyBox.Value)
+                    ? _currentProvider.TestConcurrency
+                    : (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128),
+                TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value)
+                    ? null
+                    : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600),
                 Protocol = _currentProvider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
                     ? UpstreamProtocol.Responses
                     : isOAuth ? _currentProvider.Protocol ?? UpstreamProtocol.ChatCompletions : DetailProtocolBox.SelectedIndex switch
@@ -6031,22 +6047,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         try
         {
-            var selection = await ChooseTestSuiteAsync($"选择 {provider.Name} 的测试范围", provider);
+            var selection = await ChooseTestSuiteAsync($"选择 {provider.Name} 的测试范围");
             if (selection is not null)
             {
-                var updatedProvider = provider with
-                {
-                    TestConcurrency = selection.TestConcurrency,
-                    TimeoutSeconds = selection.TimeoutSeconds
-                };
-                await _repository.UpsertProviderAsync(updatedProvider);
-                await AfterSaveAsync();
-                await RunBatchModelTestsAsync(updatedProvider, selection.Keys);
+                await RunBatchModelTestsAsync(provider, selection);
             }
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存测试设置", "设置未保存，尚未开始批量测试。", exception);
+            await ShowMessageAsync("未能完成模型测试", "批量测试发生错误，请重试。", exception);
         }
         finally
         {
@@ -6059,32 +6068,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     /// <summary>批量测试该供应商所有已启用模型（基础套件：文本/工具/图片）。</summary>
-    private async Task<TestSuiteSelection?> ChooseTestSuiteAsync(string title, StoredProvider provider)
+    private async Task<IReadOnlyCollection<string>?> ChooseTestSuiteAsync(string title)
     {
         var suiteOptions = ModelTestPresentation.CreateSuiteOptions();
-        var concurrencyBox = new NumberBox
-        {
-            Header = "测试最大并发",
-            Value = provider.TestConcurrency,
-            Minimum = 1,
-            Maximum = 128,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
-        };
-        var timeoutBox = new NumberBox
-        {
-            Header = "超时（秒，留空为无）",
-            Value = provider.TimeoutSeconds ?? 10,
-            Minimum = 0,
-            Maximum = 600,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
-        };
-        timeoutBox.ValueChanged += (_, _) =>
-        {
-            if (timeoutBox.Value <= 0)
-            {
-                timeoutBox.Value = double.NaN;
-            }
-        };
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(new TextBlock
         {
@@ -6093,14 +6079,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Opacity = 0.72
         });
         panel.Children.Add(suiteOptions.Row);
-        panel.Children.Add(concurrencyBox);
-        panel.Children.Add(timeoutBox);
-        panel.Children.Add(new TextBlock
-        {
-            Text = "并发限制也用于该供应商的竞争池调用；超时设置适用于该供应商的上游请求。",
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.68
-        });
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -6115,17 +6093,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return null;
         }
 
-        var concurrency = double.IsNaN(concurrencyBox.Value)
-            ? provider.TestConcurrency
-            : (int)Math.Clamp(Math.Round(concurrencyBox.Value), 1, 128);
-        int? timeoutSeconds = double.IsNaN(timeoutBox.Value)
-            ? null
-            : (int)Math.Clamp(Math.Round(timeoutBox.Value), 1, 600);
-        var keys = (suiteOptions.Detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray();
-        return new TestSuiteSelection(keys, concurrency, timeoutSeconds);
+        return (suiteOptions.Detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray();
     }
-
-    private sealed record TestSuiteSelection(IReadOnlyCollection<string> Keys, int TestConcurrency, int? TimeoutSeconds);
 
     private static readonly string[] BasicTestKeys =
     [

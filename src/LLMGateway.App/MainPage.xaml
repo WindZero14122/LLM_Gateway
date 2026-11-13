@@ -286,6 +286,12 @@
                                             <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
                                         </StackPanel>
                                         <ToggleSwitch x:Name="DetailEnabledBox" Header="启用" />
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="请求限制" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                            <NumberBox x:Name="DetailConcurrencyBox" AutomationProperties.AutomationId="DetailConcurrencyBox" Header="供应商最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Compact" />
+                                            <NumberBox x:Name="DetailTimeoutBox" AutomationProperties.AutomationId="DetailTimeoutBox" Header="超时（秒，留空为不限时）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Compact" ValueChanged="DetailTimeoutBox_ValueChanged" />
+                                            <TextBlock Text="并发限制用于模型测试和该供应商的竞争池调用；超时设置适用于该供应商的上游请求。修改后点击保存生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
                                         <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                             <StackPanel Spacing="4">
                                                 <TextBlock Text="API 性能 · 近 7 天" Style="{ThemeResource BodyStrongTextBlockStyle}" />
