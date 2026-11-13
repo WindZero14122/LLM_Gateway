@@ -14,7 +14,8 @@
 - 已被证伪的旧做法：0.67.31 预置的裸 `gemini-4-argon` 在上游目录中不存在，网关诊断记录里以该标识发起的请求全部以上游 HTTP 错误结束；`gemini-4-carbon` 同样从未出现在上游目录。相关请求适配器特例改写（按猜测补 `thinkingConfig`）已撤销，分档 ID 走与 `gemini-3.8-flash-*`、`claude-opus-5-5-*` 相同的通用转换路径。
 - 模型发现与推理使用彼此独立的客户端标识：`CatalogUserAgent` 只用于目录请求，推理继续使用既有 `UserAgent`，刷新目录版本不会改变已验证可用的推理通道。
 - 验证边界：2026-11-13 该账号的上游推理接口对 `generateContent`、`streamGenerateContent` 一律返回 403（以 ToS 停用为由，对照组 `gemini-2.5-flash` 同样 403，属账号状态而非代码回归），因此 Argon 的真实推理成功响应仍未验收；只读目录接口正常返回 200，本版本真实验证只覆盖只读发现路径。
-- 分支提示：本机已安装网关为 0.70.14（来自 `codex/provider-request-settings-07014`），该线仍保留 `DefaultKnownModels` 预置合并逻辑，其 User-Agent 已是 `antigravity/hub/3.0.0`，因此同样需要把本处“移除预置 + 逐项解析上游能力”的改动移植过去。
+- 安装包产物：x64 `artifacts/LLMGateway-Setup-0.67.34-x64.exe` 66,729,483 字节，SHA-256 `0F8BC2772DB4E68C552E45CC35D036EAFC71D2B802B94373F6209AED7CA9D531`；ARM64 `artifacts/LLMGateway-Setup-0.67.34-arm64.exe` 61,972,798 字节，SHA-256 `EDF1BBC8F6FF554BE001A8F2C1B88E3EC5E64181186D48DD72E20249FC5CB3E1`。两份 FileVersion 均为 0.67.34.0，通过版本、自包含运行时与架构门禁，仅构建未安装。两份已按归档要求上传至 OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway`，并核对远端大小与 MD5 与本地一致；未上传哈希清单。
+- 分支提示：本机已安装网关为 0.70.14（来自 `codex/provider-request-settings-07014`），该线仍保留 `DefaultKnownModels` 预置合并逻辑，其 User-Agent 已是 `antigravity/hub/3.0.0`，因此同样需要把本处“移除预置 + 逐项解析上游能力”的改动移植过去。直接安装本 0.67.34 会把 0.70.14 降级，缺 0.68 至 0.70 的全部功能。
 
 ## 0.67.31 Antigravity OAuth 支持获取与选择 Gemini 4 模型（2026-11-06，预置方案已被 0.67.34 撤销）
 
