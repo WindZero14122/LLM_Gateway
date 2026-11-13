@@ -113,15 +113,24 @@ public static class ResponsesEndpoint
             return;
         }
 
+        var codexClientRequest = CodexClientToken.GetAuthenticated(context) is not null;
         string rawJson;
         try
         {
             rawJson = await RequestBodyReader.ReadUtf8Async(context.Request, MaxRequestBodyBytes, context.RequestAborted).ConfigureAwait(false);
         }
-        catch (RequestBodyTooLargeException)
+        catch (RequestBodyTooLargeException exception)
         {
-            await WriteErrorAsync(context, StatusCodes.Status413PayloadTooLarge,
-                "Request body exceeds the 20 MiB gateway limit.", "request_too_large").ConfigureAwait(false);
+            var statusCode = codexClientRequest
+                ? StatusCodes.Status400BadRequest
+                : StatusCodes.Status413PayloadTooLarge;
+            var code = codexClientRequest ? "context_length_exceeded" : "request_too_large";
+            var details = CreateRequestBodyTooLargeDetails(context.Request, exception, codexClientRequest);
+            CaptureRequestBodyTooLarge(context, exception, statusCode, code, codexClientRequest);
+            var message = codexClientRequest
+                ? "The Responses request exceeds the gateway request-body limit. Compact the conversation and retry."
+                : "Request body exceeds the 20 MiB gateway limit.";
+            await WriteErrorAsync(context, statusCode, message, code, details: details).ConfigureAwait(false);
             return;
         }
         catch (UnsupportedRequestBodyEncodingException)
@@ -1578,10 +1587,80 @@ public static class ResponsesEndpoint
         return false;
     }
 
-    private static async Task WriteErrorAsync(HttpContext context, int statusCode, string message, string code, string? parameter = null)
+    private static IReadOnlyDictionary<string, object?> CreateRequestBodyTooLargeDetails(
+        HttpRequest request,
+        RequestBodyTooLargeException exception,
+        bool retryAfterCompaction)
+    {
+        var details = new Dictionary<string, object?>
+        {
+            ["gateway_code"] = "request_too_large",
+            ["limit_name"] = "request_body_bytes",
+            ["limit_bytes"] = exception.MaxBytes,
+            ["observed_bytes_lower_bound"] = exception.ObservedBytesLowerBound,
+            ["failure_phase"] = exception.FailurePhase,
+            ["retry_after_compaction"] = retryAfterCompaction
+        };
+        if (request.ContentLength is { } contentLength)
+        {
+            details["content_length"] = contentLength;
+        }
+        if (exception.IsChunked is { } isChunked)
+        {
+            details["chunked"] = isChunked;
+        }
+        if (!string.IsNullOrWhiteSpace(exception.ContentEncoding))
+        {
+            details["content_encoding"] = SafeReportedContentEncoding(exception.ContentEncoding);
+        }
+
+        return details;
+    }
+
+    private static void CaptureRequestBodyTooLarge(
+        HttpContext context,
+        RequestBodyTooLargeException exception,
+        int statusCode,
+        string code,
+        bool retryAfterCompaction)
+    {
+        var session = Diagnostics.DiagnosticSession.Current;
+        if (session is null)
+        {
+            return;
+        }
+
+        session.Set("request_body.limit_bytes", exception.MaxBytes);
+        session.Set("request_body.observed_bytes_lower_bound", exception.ObservedBytesLowerBound);
+        session.Set("request_body.failure_phase", exception.FailurePhase);
+        session.Set("request_body.content_length", context.Request.ContentLength?.ToString() ?? "not_provided");
+        session.Set("request_body.transfer_encoding", exception.IsChunked == true ? "chunked" : "not_chunked");
+        session.Set("request_body.content_encoding", SafeReportedContentEncoding(exception.ContentEncoding) ?? "identity");
+        session.Set("request_body.gateway_code", "request_too_large");
+        session.Set("request_body.retry_after_compaction", retryAfterCompaction);
+        session.Set("request_body.upstream_sent", false);
+        session.Fail(statusCode, code, "request_read");
+    }
+
+    private static string? SafeReportedContentEncoding(string? contentEncoding)
+        => string.IsNullOrWhiteSpace(contentEncoding)
+            ? null
+            : contentEncoding.Trim().ToLowerInvariant() switch
+            {
+                "identity" or "gzip" or "zstd" => contentEncoding.Trim().ToLowerInvariant(),
+                _ => "other"
+            };
+
+    private static async Task WriteErrorAsync(
+        HttpContext context,
+        int statusCode,
+        string message,
+        string code,
+        string? parameter = null,
+        IReadOnlyDictionary<string, object?>? details = null)
     {
         context.Response.StatusCode = statusCode;
-        await Results.Json(OpenAiApiErrorResponse.Create(message, code, param: parameter), statusCode: statusCode)
+        await Results.Json(OpenAiApiErrorResponse.Create(message, code, param: parameter, details: details), statusCode: statusCode)
             .ExecuteAsync(context)
             .ConfigureAwait(false);
     }

@@ -35,9 +35,13 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
         ArgumentNullException.ThrowIfNull(rawChatJson);
         ArgumentNullException.ThrowIfNull(headers);
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
-        if (Encoding.UTF8.GetByteCount(rawChatJson) > MaxRequestBodyBytes)
+        var requestBytes = Encoding.UTF8.GetByteCount(rawChatJson);
+        if (requestBytes > MaxRequestBodyBytes)
         {
-            throw new RequestBodyTooLargeException(MaxRequestBodyBytes);
+            throw new RequestBodyTooLargeException(
+                MaxRequestBodyBytes,
+                requestBytes,
+                RequestBodyTooLargeFailurePhase.SerializedBody);
         }
 
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

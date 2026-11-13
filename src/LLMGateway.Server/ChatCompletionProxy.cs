@@ -71,9 +71,13 @@ public sealed class ChatCompletionProxy(
         ArgumentNullException.ThrowIfNull(providerModel);
         ArgumentException.ThrowIfNullOrWhiteSpace(poolPublicModelId);
         ArgumentNullException.ThrowIfNull(rawChatJson);
-        if (Encoding.UTF8.GetByteCount(rawChatJson) > MaxRequestBodyBytes)
+        var requestBytes = Encoding.UTF8.GetByteCount(rawChatJson);
+        if (requestBytes > MaxRequestBodyBytes)
         {
-            throw new RequestBodyTooLargeException(MaxRequestBodyBytes);
+            throw new RequestBodyTooLargeException(
+                MaxRequestBodyBytes,
+                requestBytes,
+                RequestBodyTooLargeFailurePhase.SerializedBody);
         }
 
         context.Items[UsageCaptureItemKey] = new CapturedUsage();

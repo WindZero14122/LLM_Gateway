@@ -81,6 +81,23 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_oversized_codex_client_request_is_a_recoverable_context_limit()
+    {
+        const long maxRequestBodyBytes = 20L * 1024 * 1024;
+        var (statusCode, error) = await ResponsesOversizeTestSupport.SendOversizedAsync(
+            _app.Services, "Bearer " + _trustedToken, CodexClientTokenFactory.AccountId, maxRequestBodyBytes + 1);
+
+        Assert.Equal((int)HttpStatusCode.BadRequest, statusCode);
+        Assert.Equal("context_length_exceeded", error.GetProperty("code").GetString());
+        var details = error.GetProperty("details");
+        Assert.Equal("request_too_large", details.GetProperty("gateway_code").GetString());
+        Assert.Equal(maxRequestBodyBytes, details.GetProperty("limit_bytes").GetInt64());
+        Assert.Equal(maxRequestBodyBytes + 1, details.GetProperty("observed_bytes_lower_bound").GetInt64());
+        Assert.Equal("content_length", details.GetProperty("failure_phase").GetString());
+        Assert.True(details.GetProperty("retry_after_compaction").GetBoolean());
+    }
+
+    [Fact]
     public async Task A_token_with_a_different_account_header_is_still_unauthorized()
     {
         var response = await PostResponsesAsync(

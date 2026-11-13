@@ -25,9 +25,21 @@ internal static class RequestBodyReader
             throw new ArgumentOutOfRangeException(nameof(maxBytes));
         }
 
-        if (request.ContentLength is > 0 && request.ContentLength.Value > maxBytes)
+        string? contentEncoding = request.Headers.ContentEncoding.ToString().Trim();
+        if (contentEncoding.Length == 0)
         {
-            throw new RequestBodyTooLargeException(maxBytes);
+            contentEncoding = null;
+        }
+        var isChunked = IsChunked(request);
+
+        if (request.ContentLength is { } contentLength && contentLength > maxBytes)
+        {
+            throw new RequestBodyTooLargeException(
+                maxBytes,
+                contentLength,
+                RequestBodyTooLargeFailurePhase.ContentLength,
+                contentEncoding,
+                isChunked);
         }
 
         var decompressor = ResolveDecompression(request);
@@ -48,7 +60,12 @@ internal static class RequestBodyReader
                 total += read;
                 if (total > maxBytes)
                 {
-                    throw new RequestBodyTooLargeException(maxBytes);
+                    throw new RequestBodyTooLargeException(
+                        maxBytes,
+                        total,
+                        RequestBodyTooLargeFailurePhase.RequestBody,
+                        contentEncoding,
+                        isChunked);
                 }
 
                 await body.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
@@ -57,7 +74,13 @@ internal static class RequestBodyReader
             body.Position = 0;
             await using var content = decompressor is null
                 ? body
-                : await DecompressAsync(body, decompressor, maxBytes, cancellationToken).ConfigureAwait(false);
+                : await DecompressAsync(
+                    body,
+                    decompressor,
+                    maxBytes,
+                    contentEncoding,
+                    isChunked,
+                    cancellationToken).ConfigureAwait(false);
             using var reader = new StreamReader(
                 content,
                 new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
@@ -98,6 +121,8 @@ internal static class RequestBodyReader
         Stream source,
         Func<Stream, long, Stream> decompressor,
         long maxBytes,
+        string? contentEncoding,
+        bool isChunked,
         CancellationToken cancellationToken)
     {
         var result = new MemoryStream();
@@ -112,7 +137,16 @@ internal static class RequestBodyReader
                     {
                         var read = await decompressed.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
                         if (read == 0) break;
-                        if (result.Length + read > maxBytes) throw new RequestBodyTooLargeException(maxBytes);
+                        var observedBytes = result.Length + read;
+                        if (observedBytes > maxBytes)
+                        {
+                            throw new RequestBodyTooLargeException(
+                                maxBytes,
+                                observedBytes,
+                                RequestBodyTooLargeFailurePhase.DecompressedBody,
+                                contentEncoding,
+                                isChunked);
+                        }
                         await result.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                     }
                 }
@@ -136,11 +170,54 @@ internal static class RequestBodyReader
             throw;
         }
     }
+
+    private static bool IsChunked(HttpRequest request)
+        => request.Headers.TransferEncoding
+            .ToString()
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(value => value.Equals("chunked", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>The request declares a Content-Encoding the gateway cannot decode.</summary>
 internal sealed class UnsupportedRequestBodyEncodingException(string encoding)
     : Exception($"The request Content-Encoding '{encoding}' is not supported.");
 
-internal sealed class RequestBodyTooLargeException(long maxBytes)
-    : Exception($"The request body exceeds the {maxBytes} byte limit.");
+internal static class RequestBodyTooLargeFailurePhase
+{
+    public const string ContentLength = "content_length";
+    public const string RequestBody = "request_body";
+    public const string DecompressedBody = "decompressed_body";
+    public const string SerializedBody = "serialized_body";
+}
+
+internal sealed class RequestBodyTooLargeException : Exception
+{
+    public RequestBodyTooLargeException(long maxBytes)
+        : this(maxBytes, FirstByteBeyond(maxBytes), RequestBodyTooLargeFailurePhase.SerializedBody)
+    {
+    }
+
+    public RequestBodyTooLargeException(
+        long maxBytes,
+        long observedBytesLowerBound,
+        string failurePhase,
+        string? contentEncoding = null,
+        bool? isChunked = null)
+        : base($"The request body exceeds the {maxBytes} byte limit.")
+    {
+        MaxBytes = maxBytes;
+        ObservedBytesLowerBound = observedBytesLowerBound;
+        FailurePhase = failurePhase;
+        ContentEncoding = contentEncoding;
+        IsChunked = isChunked;
+    }
+
+    public long MaxBytes { get; }
+    public long ObservedBytesLowerBound { get; }
+    public string FailurePhase { get; }
+    public string? ContentEncoding { get; }
+    public bool? IsChunked { get; }
+
+    private static long FirstByteBeyond(long maxBytes)
+        => maxBytes == long.MaxValue ? long.MaxValue : maxBytes + 1;
+}

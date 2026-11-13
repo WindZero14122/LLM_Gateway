@@ -11,6 +11,7 @@ namespace LLMGateway.Tests;
 
 public sealed class ResponsesEndpointTests : IAsyncLifetime
 {
+    private const long MaxRequestBodyBytes = 20L * 1024 * 1024;
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "llm-gateway-responses-tests-" + Guid.NewGuid().ToString("N"));
     private LocalAppDataDirectoryProvider _dataDirectories = null!;
     private WebApplication _app = null!;
@@ -64,5 +65,21 @@ public sealed class ResponsesEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("invalid_request", body, StringComparison.Ordinal);
         Assert.DoesNotContain("responses_disabled", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Local_api_key_oversized_request_keeps_413_and_structured_details()
+    {
+        var (statusCode, error) = await ResponsesOversizeTestSupport.SendOversizedAsync(
+            _app.Services, "Bearer sk-local-test", accountHeader: null, MaxRequestBodyBytes + 1);
+
+        Assert.Equal((int)HttpStatusCode.RequestEntityTooLarge, statusCode);
+        Assert.Equal("request_too_large", error.GetProperty("code").GetString());
+        var details = error.GetProperty("details");
+        Assert.Equal("request_too_large", details.GetProperty("gateway_code").GetString());
+        Assert.Equal(MaxRequestBodyBytes, details.GetProperty("limit_bytes").GetInt64());
+        Assert.Equal(MaxRequestBodyBytes + 1, details.GetProperty("observed_bytes_lower_bound").GetInt64());
+        Assert.Equal("content_length", details.GetProperty("failure_phase").GetString());
+        Assert.False(details.GetProperty("retry_after_compaction").GetBoolean());
     }
 }

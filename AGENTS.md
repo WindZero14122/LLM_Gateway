@@ -1,3 +1,9 @@
+## 0.70.12 Codex 请求体超限可恢复分流（2026-11-13）
+
+- 基于 5318709 / 0.70.11 的隔离分支 codex/request-too-large-recovery-07011，保留主工作树既有修改；不改动 20 MiB 请求体硬限制、400k 目录上下文与 360k auto_compact_token_limit，不通过缩小 token 阈值规避。
+- `ResponsesEndpoint` 读取请求体阶段：有效 Codex Client Token 的超限请求改返回 HTTP 400 且 `error.code=context_length_exceeded`（官方 Codex 仅此码 + 400/未提供映射 ContextWindowExceeded 并触发压缩重试）；普通 Local API Key/其它客户端仍 HTTP 413 与 `request_too_large`，保持协议兼容。
+- `RequestBodyReader`/`RequestBodyTooLargeException` 区分 content_length、request_body、decompressed_body、serialized_body 四个越界阶段，携带 limit_bytes、observed_bytes_lower_bound、content_encoding、chunked；`OpenAiApiError` 增加可空 details（仅非空序列化，向后兼容）。诊断写 request_body.* 有界元数据，不保存正文/凭据，不伪造上游 attempt 或 usage。
+- 全量 Release 2547/2547 通过，测试编译存在既有 CS8602；沙箱内 restore/build 需 `-nodeReuse:false -maxcpucount:1`（并行 MSBuild 节点在受限 profile 下静默失败），dotnet test 需在沙箱外运行（vstest 回环连接）。模拟/本地集成测试，未调用真实上游、未安装、真实 Codex 长会话超限压缩验收待执行。
 ## 0.70.11 Codex 加密子代理账号来源匹配（2026-11-10）
 
 - 基于 4df6eb3 / 0.70.10，修复 `CodexAccountResolver.ResolveExactAsync` 混淆 ChatGPT 账号 ID 与 provider-keyed 本地 OAuth 主键导致的本地 409；核对 `MetadataJson.chatgptAccountId` 和 subject，保留旧主键兼容及失败关闭。

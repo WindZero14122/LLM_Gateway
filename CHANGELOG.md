@@ -1,3 +1,9 @@
+# 0.70.12（2026-11-13）
+
+- 修复 Codex 客户端把长会话发往本地网关时命中 `Request body exceeds the 20 MiB gateway limit` 的 413：该错误发生在读取请求体阶段，从未转发到上游，因此普通 `request_too_large` 不会触发 Codex 的上下文压缩恢复。
+- 现在仅对通过有效 Codex Client Token 认证的超限 Responses 请求返回 HTTP 400 且 `error.code=context_length_exceeded`，让客户端走上下文超限恢复；普通 Local API Key/其它 API 客户端仍返回 HTTP 413 与 `request_too_large`，保持既有协议兼容。20 MiB 请求体硬限制与模型目录 400k/360k 自动压缩阈值均不改动。
+- `RequestBodyReader` 区分 Content-Length 预检、压缩体读取、gzip/zstd 解压后读取与序列化后越界四个阶段，异常携带实际字节下界、编码和 chunked 状态；错误响应与诊断新增结构化 `details`（gateway_code、limit_bytes、observed_bytes_lower_bound、failure_phase、retry_after_compaction 等），仅保存有界元数据，不保存正文或凭据，也不伪造上游尝试或用量。
+- `OpenAiApiError` 增加可空 `details`，仅在非空时序列化，向后兼容既有调用方。新增/改造 RequestBodyReader、ResponsesEndpoint、Codex Client Token 定向测试覆盖三阶段越界与两种认证分流；全量 Release 2547/2547 通过。模拟与本地集成测试，未调用真实上游，未安装运行，真实 Codex 长会话超限压缩验收仍待执行。
 # 0.70.11（2026-11-10）
 
 - 修复 Codex 加密子代理进入竞争池原生续接时的账号误判：OAuth 登录保存的本地账号主键是供应商 ID，ChatGPT 账号 ID 位于 `chatgptAccountId` 元数据；现在按实际持久化形状读取并精确核对上游账号和 subject。

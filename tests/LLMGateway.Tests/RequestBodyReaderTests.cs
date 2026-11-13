@@ -64,7 +64,39 @@ public sealed class RequestBodyReaderTests
         // decompressed bound can reject it.
         var request = CreateRequest(CompressZstd(Encoding.UTF8.GetBytes(new string('a', 64 * 1024))), "zstd");
 
-        await Assert.ThrowsAsync<RequestBodyTooLargeException>(() => RequestBodyReader.ReadUtf8Async(request, 4096));
+        var exception = await Assert.ThrowsAsync<RequestBodyTooLargeException>(
+            () => RequestBodyReader.ReadUtf8Async(request, 4096));
+
+        Assert.Equal(RequestBodyTooLargeFailurePhase.DecompressedBody, exception.FailurePhase);
+        Assert.Equal("zstd", exception.ContentEncoding);
+        Assert.False(exception.IsChunked);
+        Assert.True(exception.ObservedBytesLowerBound > exception.MaxBytes);
+    }
+
+    [Fact]
+    public async Task Reports_a_declared_content_length_without_reading_the_body()
+    {
+        var request = CreateRequest([], contentEncoding: null, contentLength: 4097);
+
+        var exception = await Assert.ThrowsAsync<RequestBodyTooLargeException>(
+            () => RequestBodyReader.ReadUtf8Async(request, 4096));
+
+        Assert.Equal(RequestBodyTooLargeFailurePhase.ContentLength, exception.FailurePhase);
+        Assert.Equal(4097, exception.ObservedBytesLowerBound);
+        Assert.False(exception.IsChunked);
+    }
+
+    [Fact]
+    public async Task Reports_a_chunked_request_body_phase()
+    {
+        var request = CreateRequest(new byte[8192], contentEncoding: null, contentLength: null, chunked: true);
+
+        var exception = await Assert.ThrowsAsync<RequestBodyTooLargeException>(
+            () => RequestBodyReader.ReadUtf8Async(request, 4096));
+
+        Assert.Equal(RequestBodyTooLargeFailurePhase.RequestBody, exception.FailurePhase);
+        Assert.True(exception.IsChunked);
+        Assert.True(exception.ObservedBytesLowerBound > exception.MaxBytes);
     }
 
     [Fact]
@@ -75,11 +107,18 @@ public sealed class RequestBodyReaderTests
         await Assert.ThrowsAsync<System.Text.DecoderFallbackException>(() => RequestBodyReader.ReadUtf8Async(request, 1024));
     }
 
-    private static HttpRequest CreateRequest(byte[] body, string? contentEncoding)
+    private static HttpRequest CreateRequest(
+        byte[] body,
+        string? contentEncoding,
+        long? contentLength = null,
+        bool chunked = false)
     {
         var context = new DefaultHttpContext();
         context.Request.Body = new MemoryStream(body);
-        context.Request.ContentLength = body.Length;
+        // A chunked request has no Content-Length, so the reader must count the
+        // streamed body instead of trusting a declared length.
+        context.Request.ContentLength = contentLength ?? (chunked ? (long?)null : body.Length);
+        if (chunked) context.Request.Headers.TransferEncoding = "chunked";
         if (contentEncoding is not null) context.Request.Headers.ContentEncoding = contentEncoding;
         return context.Request;
     }
