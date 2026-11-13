@@ -258,11 +258,13 @@ public sealed class AntigravityOAuthProviderTests
 
         Assert.Equal("antigravity/hub/9.9.9 windows/x64", catalogUserAgent);
         Assert.Single(models);
-        Assert.Equal("antigravity/hub/2.9.1 darwin/arm64", AntigravityOAuthOptions.CreateDefault().UserAgent);
+        Assert.Equal("antigravity/hub/3.0.0 windows/amd64", AntigravityOAuthOptions.CreateDefault().UserAgent);
     }
 
-    [Fact]
-    public async Task Model_discovery_keeps_last_known_version_when_the_manifest_is_unreachable()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Model_discovery_keeps_last_known_version_when_the_manifest_is_unreachable(bool timeout)
     {
         string? catalogUserAgent = null;
         var handler = new StubHandler(request =>
@@ -271,7 +273,7 @@ public sealed class AntigravityOAuthProviderTests
             return Task.FromResult(Json("""{ "models": {} }"""));
         });
 
-        var unreachable = new AntigravityClientVersionProvider(new HttpClient(new ThrowingHandler()));
+        var unreachable = new AntigravityClientVersionProvider(new HttpClient(new ThrowingHandler(timeout)));
         var client = new AntigravityOAuthClient(new HttpClient(handler), AntigravityOAuthOptions.CreateDefault(), unreachable);
 
         var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
@@ -287,14 +289,13 @@ public sealed class AntigravityOAuthProviderTests
     [InlineData("{}")]
     [InlineData("{\"models\":{}}")]
     [InlineData("{\"currentTier\":{\"id\":\"free-tier\"},\"webSearchModelIds\":[]}")]
-    public async Task Empty_catalog_variants_include_known_models(string payload)
+    public async Task Empty_catalog_variants_return_no_models(string payload)
     {
         var handler = new StubHandler(_ => Task.FromResult(Json(payload)));
         var client = new AntigravityOAuthClient(new HttpClient(handler), TestOptions());
         var models = await client.DiscoverModelsAsync(new OAuthAccountContext(
             "account-1", null, "access-token", new Dictionary<string, string> { ["projectId"] = "project-1" }));
-        Assert.Contains(models, model => model.UpstreamModelId == "gemini-4-argon");
-        Assert.Equal(AntigravityOAuthClient.DefaultKnownModels.Count, models.Count);
+        Assert.Empty(models);
     }
 
     private static AntigravityOAuthProvider CreateProvider(HttpMessageHandler handler, IOAuthLoginTransactionStore store)
@@ -333,9 +334,11 @@ public sealed class AntigravityOAuthProviderTests
             => handler(request);
     }
 
-    private sealed class ThrowingHandler : HttpMessageHandler
+    private sealed class ThrowingHandler(bool timeout = false) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromException<HttpResponseMessage>(new HttpRequestException("manifest host unreachable"));
+            => Task.FromException<HttpResponseMessage>(timeout
+                ? new TaskCanceledException("manifest timeout")
+                : new HttpRequestException("manifest host unreachable"));
     }
 }

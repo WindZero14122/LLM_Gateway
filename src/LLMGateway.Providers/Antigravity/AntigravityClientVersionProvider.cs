@@ -42,17 +42,25 @@ public sealed class AntigravityClientVersionProvider(HttpClient httpClient)
     /// </summary>
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {
-        if (DateTime.UtcNow < _nextRefreshUtc) return;
         if (!await _refreshGate.WaitAsync(0, cancellationToken).ConfigureAwait(false)) return;
+        if (DateTime.UtcNow < _nextRefreshUtc)
+        {
+            _refreshGate.Release();
+            return;
+        }
 
         try
         {
             var fetched = await FetchLatestVersionAsync(cancellationToken).ConfigureAwait(false);
-            if (fetched is not null) _currentVersion = fetched;
+            if (fetched is not null && Compare(fetched, _currentVersion) > 0) _currentVersion = fetched;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException)
+        {
+            // HttpClient timeout must not prevent catalog discovery.
         }
         catch (Exception exception) when (exception is HttpRequestException or JsonException or FormatException or IOException)
         {
