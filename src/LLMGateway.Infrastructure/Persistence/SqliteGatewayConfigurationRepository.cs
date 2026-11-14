@@ -212,7 +212,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     public async Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
+        var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent
             && string.IsNullOrEmpty(provider.ProtectedApiKey);
         if (!oauthWithoutApiKey && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
         {
@@ -221,7 +221,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await using var db = new GatewayDbContext(_options);
         var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
         row.Name = Required(provider.Name);
-        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
+        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent
             ? provider.BaseUrl.Trim()
             : Required(provider.BaseUrl);
         row.ProtectedApiKey = provider.ProtectedApiKey;
@@ -244,7 +244,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentException.ThrowIfNullOrWhiteSpace(settingKey);
         ArgumentNullException.ThrowIfNull(settingValue);
-        var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
+        var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent
             && string.IsNullOrEmpty(provider.ProtectedApiKey);
         if (!oauthWithoutApiKey && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
         {
@@ -537,7 +537,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     private static void ApplyProvider(ProviderRow row, StoredProvider provider, DateTime now)
     {
         row.Name = Required(provider.Name);
-        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
+        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent
             ? provider.BaseUrl.Trim()
             : Required(provider.BaseUrl);
         row.ProtectedApiKey = provider.ProtectedApiKey;

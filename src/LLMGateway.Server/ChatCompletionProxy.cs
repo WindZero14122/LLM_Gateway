@@ -221,6 +221,26 @@ public sealed class ChatCompletionProxy(
                 upstreamCancellationToken = providerTimeout.Token;
             }
 
+            if (provider.Kind == ProviderKind.AcpAgent)
+            {
+                if (candidateModel is not null)
+                {
+                    await WriteErrorAsync(context, 422, "ACP providers are unavailable in race pools.", "acp_race_unsupported");
+                    return;
+                }
+                var adapted = await context.RequestServices.GetRequiredService<LLMGateway.Server.Acp.AcpApiAdapter>().ExecuteAsync(
+                    context, provider, rawJson, publicModelId, upstreamModelId, isStreaming, responses: false, upstreamCancellationToken);
+                captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
+                var acpCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
+                await RecordUsageAsync(context, new UsageRecord(requestId, startedAt, publicModelId, isStreaming,
+                    adapted.StatusCode, stopwatch.ElapsedMilliseconds,
+                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode, adapted.IsSuccessStatusCode, false,
+                        adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        acpCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), acpCost?.CostSource)],
+                    adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed), CancellationToken.None);
+                return;
+            }
+
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
                 var adapted = await _codexChatCompletionsAdapter.ExecuteAsync(

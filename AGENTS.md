@@ -1,3 +1,13 @@
+## 0.72.0 ACP 文字 API 兼容供应商
+
+- 独立 ProviderKind.AcpAgent，通过官方 agy acp 的 stdio JSON-RPC v1 接入两种 API；不修改或迁移原 Antigravity OAuth 账号，不复制用户凭据。
+- 本机启动配置与独立 CLI profile 保存至数据目录 acp 下，不随 WebDAV 迁移；支持 cached、gemini-api-key、agent-platform 认证，API Key 从网关进程环境读取。
+- 只开放文字、流式与非流式，明确拒绝函数工具、工具历史、媒体、结构化输出与不可映射生成参数；保留角色上下文转换的语义差异，禁止宣称完整 OpenAI 模型兼容。
+- 官方 CLI 1.5.4 隔离 initialize 实测协议版本 1；未发送 authenticate/session/prompt。原生工具隔离与真实模型推理未验收，工具桥和挂起工具续答未实现/未开放，后续必须先证明执行隔离后再扩展。
+- 最终全量 Release 2640/2640（新增 ACP 26 项）；完整解决方案 Release 与 0.72.0 / 0.72.0.0 版本门禁通过，仅既有 WMC1506 和测试 CS8602。
+- 最终双架构安装器为 0.72.0.0，x64 67,379,846 字节、ARM64 62,499,772 字节，均通过运行时/资源/架构门禁并上传 OpenList，已核对名称和大小；仅构建未安装。
+- 详情与验收边界见 docs/acp-api-0720.md。
+
 ## 0.71.1 Antigravity Hydrogen 目录端点修复
 
 - 默认 ModelCatalogEndpoint 使用官方 CLI 1.5.4 实际请求的 daily-cloudcode-pa 主机；旧 cloudcode-pa 目录对同一账号返回 26 项且没有 Hydrogen，daily 主机返回 31 项并包含四档 Hydrogen。

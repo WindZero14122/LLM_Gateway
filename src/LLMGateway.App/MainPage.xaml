@@ -217,6 +217,7 @@
 
                         <!-- 列表视图 -->
                         <StackPanel x:Name="ProviderListPanel" Spacing="8">
+                            <Button Content="添加 ACP 供应商" AutomationProperties.AutomationId="AddAcpProvider" Click="AddAcpProvider_Click" />
                             <ListView x:Name="ProviderList"
                                       HorizontalAlignment="Stretch"
                                       ItemsSource="{x:Bind Providers}"
@@ -262,6 +263,7 @@
 
                         <!-- 详情视图：左 = 供应商编辑，右 = 已添加的模型 -->
                         <StackPanel x:Name="ProviderDetailPanel" Spacing="8" Visibility="Collapsed">
+                            <Button x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
                             <Grid x:Name="ProviderDetailGrid" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition x:Name="ProviderDetailEditColumn" Width="*" />

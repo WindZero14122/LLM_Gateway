@@ -254,6 +254,8 @@ public static class GatewayHost
         builder.Services.AddTransient<Diagnostics.DiagnosticDecompressionHandler>();
         builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
         builder.Services.AddSingleton<ResponsesReplayStores>();
+        builder.Services.AddSingleton<AcpAgentConfigurationStore>();
+        builder.Services.AddSingleton<LLMGateway.Server.Acp.AcpApiAdapter>();
         // DeepSeek 思考模式 reasoning_content 回传兼容层：直连与竞投路径共用同一份推理缓存。
         builder.Services.AddSingleton<DeepSeekReasoningCache>();
         builder.Services.AddHostedService<ReplayCacheCleanupService>();

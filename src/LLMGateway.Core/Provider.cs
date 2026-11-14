@@ -43,7 +43,7 @@ public sealed record Provider
         Id = DomainGuard.Required(id, nameof(id));
         Name = DomainGuard.Required(name, nameof(name));
         Kind = Enum.IsDefined(kind) ? kind : throw new ArgumentOutOfRangeException(nameof(kind));
-        if (string.IsNullOrWhiteSpace(baseUrl) && kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth)
+        if (string.IsNullOrWhiteSpace(baseUrl) && kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent)
         {
             BaseUrl = string.Empty;
         }

@@ -10,5 +10,6 @@
     <Project Path="tests/LLMGateway.Tests/LLMGateway.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
+    <Project Path="tools/LLMGateway.AcpTestAgent/LLMGateway.AcpTestAgent.csproj" />
     <Project Path="tools/LLMGateway.ProjectContext.Cli/LLMGateway.ProjectContext.Cli.csproj" />
   </Folder></Solution>

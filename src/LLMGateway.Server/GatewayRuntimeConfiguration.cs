@@ -109,14 +109,17 @@ public sealed class GatewayRuntimeConfiguration(
             try
             {
                 var (reasoningHandling, defaultEffort) = GatewayConfigurationJson.DeserializeReasoningHandling(stored.ReasoningHandlingJson);
+                var acp = providers.First(p => string.Equals(p.Id, stored.ProviderId, StringComparison.OrdinalIgnoreCase)).Kind == ProviderKind.AcpAgent;
+                var capabilities = GatewayConfigurationJson.DeserializeCapabilities(stored.CapabilitiesJson);
+                if (acp) capabilities = AcpAgentOptions.ConstrainCapabilities(capabilities);
                 providerModels.Add(new ProviderModel(
                     stored.Id,
                     stored.ProviderId,
                     stored.UpstreamModelId,
-                    GatewayConfigurationJson.DeserializeCapabilities(stored.CapabilitiesJson),
+                    capabilities,
                     stored.Enabled,
                     stored.DisplayName,
-                    GatewayConfigurationJson.DeserializePricing(stored.PricingJson) ?? ModelPricePresets.TryGet(stored.UpstreamModelId),
+                    GatewayConfigurationJson.DeserializePricing(stored.PricingJson) ?? (acp ? null : ModelPricePresets.TryGet(stored.UpstreamModelId)),
                     stored.PublicModelId,
                     GatewayConfigurationJson.DeserializeReasoningEfforts(stored.ReasoningEffortsJson),
                     reasoningHandling,

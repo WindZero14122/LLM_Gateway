@@ -12,7 +12,8 @@ public enum ProviderKind
     SenseNovaLegacyApiKey = 6,
     SenseNovaResponsesApiKey = 7,
     CommandCodeApiKey = 8,
-    WorkBuddyOAuth = 9
+    WorkBuddyOAuth = 9,
+    AcpAgent = 10
 }
 
 /// <summary>OAuth-backed upstream families supported by the gateway.</summary>

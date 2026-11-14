@@ -67,7 +67,7 @@ public static class SyncImportWriter
                 string protectedApiKey = row?.ProtectedApiKey ?? string.Empty;
                 if (scope.SyncApiKeys && secretsByKey.TryGetValue(secretKey, out var sec) && sec.Disposition == SyncSecretDisposition.Clear)
                 {
-                    protectedApiKey = p.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+                    protectedApiKey = p.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.AcpAgent
                         ? string.Empty
                         : secretProtector!.Protect(ProviderApiKeyConstants.UnconfiguredMarker);
                 }
@@ -77,7 +77,7 @@ public static class SyncImportWriter
                 }
                 else if (string.IsNullOrWhiteSpace(protectedApiKey))
                 {
-                    protectedApiKey = p.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+                    protectedApiKey = p.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.AcpAgent
                         ? string.Empty
                         : WindowsDpapiSecretProtector.IsProtectedEnvelope(row?.ProtectedApiKey)
                             ? row!.ProtectedApiKey

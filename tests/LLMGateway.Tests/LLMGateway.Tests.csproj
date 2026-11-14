@@ -60,6 +60,11 @@
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileContextMenu.cs" Link="SidebarFiles\ProjectFileContextMenu.cs" />
   </ItemGroup>
 
+  <ItemGroup><ProjectReference Include="../../tools/LLMGateway.AcpTestAgent/LLMGateway.AcpTestAgent.csproj" ReferenceOutputAssembly="false" /></ItemGroup>
+  <Target Name="CopyAcpPeer" AfterTargets="Build">
+    <ItemGroup><AcpPeerFiles Include="../../tools/LLMGateway.AcpTestAgent/bin/$(Configuration)/net10.0/LLMGateway.AcpTestAgent.*" /></ItemGroup>
+    <Copy SourceFiles="@(AcpPeerFiles)" DestinationFolder="$(OutDir)AcpPeer" />
+  </Target>
 </Project>
 
 

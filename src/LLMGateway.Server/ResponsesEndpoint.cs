@@ -316,6 +316,10 @@ public static class ResponsesEndpoint
                 // provider ID still partitions stored replay history correctly.
                 oauthAccountId = provider.Id;
             }
+            else if (provider.Kind == ProviderKind.AcpAgent)
+            {
+                oauthAccountId = provider.Id;
+            }
             else if (provider.Kind == ProviderKind.WorkBuddyOAuth)
             {
                 // The WorkBuddy account is resolved by its adapter. The stable
@@ -336,6 +340,7 @@ public static class ResponsesEndpoint
 
         var upstreamProtocol = provider.Kind switch
         {
+            ProviderKind.AcpAgent => UpstreamProtocol.ChatCompletions,
             ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
             ProviderKind.SenseNovaResponsesApiKey => UpstreamProtocol.Responses,
             _ => providerModel.ProtocolOverride ?? provider.Protocol
@@ -347,6 +352,12 @@ public static class ResponsesEndpoint
         // A remote compaction turn needs the Gateway's own synthetic item, so it
         // is prepared against a summarizer request and its answer is rewritten.
         var isCompactionTurn = (portableContextEnabled || provider.Kind != ProviderKind.CodexOAuth) && CodexCompaction.IsCompactionTurn(rawJson);
+        if (provider.Kind == ProviderKind.AcpAgent && isCompactionTurn)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                "Remote compaction is unavailable in the ACP text profile.", "acp_compaction_unsupported").ConfigureAwait(false);
+            return;
+        }
         // A provider/model record ID can survive endpoint or protocol edits.
         // Include the effective upstream identity so a response ID from the
         // old route is replayed instead of being sent to a different endpoint.
@@ -450,7 +461,7 @@ public static class ResponsesEndpoint
             ? StorePortableReplay(payload, streaming)
             : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition,
                 allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
-        if (isThreadTitleRequest)
+        if (isThreadTitleRequest || (provider.Kind == ProviderKind.AcpAgent && !LLMGateway.Server.Acp.AcpApiAdapter.ShouldStore(rawJson)))
         {
             // A title helper call is an isolated Codex task, not a conversation turn.
             usageCapture.StoreCompletedReplay = null;
@@ -561,6 +572,16 @@ public static class ResponsesEndpoint
                 usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;
                 usageCapture.ResponsePayload = adapted.Body;
                 usageCapture.ResponseStreaming = compactionUpstreamStreaming;
+            }
+            else if (provider.Kind == ProviderKind.AcpAgent)
+            {
+                var adapted = await context.RequestServices.GetRequiredService<LLMGateway.Server.Acp.AcpApiAdapter>().ExecuteAsync(
+                    context, provider, preparedJson, modelId, upstreamModelId, requestWasStreaming, responses: true, upstreamCancellationToken);
+                usageCapture.TransportFailureCode = adapted.IsSuccessStatusCode ? null : adapted.StatusCode;
+                usageCapture.Tokens = adapted.Tokens;
+                usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;
+                usageCapture.ResponsePayload = adapted.Body;
+                usageCapture.ResponseStreaming = requestWasStreaming;
             }
             else if (provider.Kind == ProviderKind.WorkBuddyOAuth)
             {
@@ -719,7 +740,7 @@ public static class ResponsesEndpoint
                 await context.Response.WriteAsync(compactPayload.ResponsePayload, context.RequestAborted).ConfigureAwait(false);
             }
 
-            if (!isThreadTitleRequest && !usageCapture.ReplayStored &&
+            if (!isThreadTitleRequest && !(provider.Kind == ProviderKind.AcpAgent && !LLMGateway.Server.Acp.AcpApiAdapter.ShouldStore(rawJson)) && !usageCapture.ReplayStored &&
                 context.Response.StatusCode is >= 200 and < 300 && usageCapture.ResponsePayload is { } responsePayload)
             {
                 if (portableRequest is not null)

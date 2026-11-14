@@ -1769,7 +1769,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         Provider provider,
         ProviderModel model,
         IReadOnlyCollection<string> testKeys)
-        => IsOAuthProviderKind(provider.Kind)
+        => provider.Kind == ProviderKind.AcpAgent ? RunAcpModelTestsAsync(provider, model, testKeys)
+            : IsOAuthProviderKind(provider.Kind)
             ? RunOAuthModelTestsAsync(provider, model, testKeys)
             : GetTestService().RunAsync(provider, model, testKeys, CancellationToken.None);
 
@@ -2353,7 +2354,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private bool HasConfiguredApiKey(StoredProvider provider)
     {
-        if (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth)
+        if (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent)
         {
             return true;
         }
@@ -3502,13 +3503,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         await CancelProviderNetworkCheckAsync();
         _currentProvider = provider;
         _currentProviderId = provider.Id;
-        var isOAuth = IsOAuthProviderKind(provider.Kind);
+        var isOAuth = IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent;
         var isCodexOAuth = provider.Kind == ProviderKind.CodexOAuth;
         var isWorkBuddy = provider.Kind == ProviderKind.WorkBuddyOAuth;
         var isBuiltIn = IsBuiltInProvider(provider.Kind);
         DetailNameBox.Text = provider.Name;
+        ConfigureAcpButton.Visibility = provider.Kind == ProviderKind.AcpAgent ? Visibility.Visible : Visibility.Collapsed;
         DetailUrlBox.Text = provider.BaseUrl;
-        DetailUrlBox.Header = isCodexOAuth
+        DetailUrlBox.Header = provider.Kind == ProviderKind.AcpAgent ? "ACP 本机进程（在本机配置中管理）" : isCodexOAuth
             ? "Codex Responses 地址（可留空，由 OAuth:Codex 配置决定）"
             : provider.Kind == ProviderKind.AntigravityOAuth
                 ? "Gemini OAuth 地址（由网关管理）"
@@ -3871,7 +3873,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         var name = DetailNameBox.Text.Trim();
         var baseUrl = DetailUrlBox.Text.Trim();
-        var isOAuth = IsOAuthProviderKind(_currentProvider.Kind);
+        var isOAuth = IsOAuthProviderKind(_currentProvider.Kind) || _currentProvider.Kind == ProviderKind.AcpAgent;
         var enteredKey = DetailKeyBox.Password.Trim();
         var validBaseUrl = string.IsNullOrWhiteSpace(baseUrl) || Uri.TryCreate(baseUrl, UriKind.Absolute, out _);
         if (string.IsNullOrWhiteSpace(name) || (!isOAuth && !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)) || !validBaseUrl)
@@ -4167,7 +4169,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        var isOAuth = IsOAuthProviderKind(provider.Kind);
+        var isOAuth = IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent;
         _providerBalanceEditorLoading = true;
         try
         {
@@ -6086,6 +6088,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     /// <summary>测试连接：GET /models 鉴权 + 最小文本请求。失败不影响模型测试状态。</summary>
     private async Task TestProviderConnectionAsync(StoredProvider provider)
     {
+        if (provider.Kind == ProviderKind.AcpAgent)
+        {
+            try { await ShowMessageAsync("ACP 连接测试", await ProbeAcpAsync(new AcpAgentConfigurationStore(_dataDirectories).Load(provider.Id)), null); }
+            catch (Exception) { await ShowMessageAsync("ACP 握手失败", "请检查 ACP 本机配置中的 CLI 路径和参数。", null); }
+            return;
+        }
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
             await TestCodexOAuthConnectionAsync(provider);
@@ -6461,12 +6469,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 ? "OpenAI 模型列表需要单独授权；授权凭据只用于获取列表，不用于推理。"
                 : "OAuth 模型目录会通过本机网关使用已登录账号获取，不会把访问令牌交给桌面 UI。";
         }
-        else if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
+        else if (provider.Kind is ProviderKind.SenseNovaLegacyApiKey or ProviderKind.AcpAgent)
         {
             supportsModelDiscovery = false;
             fetchButton.Visibility = Visibility.Collapsed;
             modelList.Visibility = Visibility.Collapsed;
-            statusText.Text = "旧版融合模态接口没有兼容的模型目录端点，请在下方手动填写模型 ID。";
+            statusText.Text = provider.Kind == ProviderKind.AcpAgent ? "请手动填写官方 ACP 会话提供的精确模型 ID；网关不会补充预置模型。" : "旧版融合模态接口没有兼容的模型目录端点，请在下方手动填写模型 ID。";
         }
 
         var commandCodeEntries = new Dictionary<string, CommandCodeModelCatalogEntry>(StringComparer.OrdinalIgnoreCase);
@@ -9161,6 +9169,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private async Task<string[]> FetchProviderModelsAsync(StoredProvider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        if (provider.Kind == ProviderKind.AcpAgent) throw new InvalidOperationException("ACP 模型目录由会话提供；当前请手动填写经官方 CLI 确认的精确模型 ID。");
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
             throw new InvalidOperationException("OAuth 供应商不提供 API-key /models 探测；请手动添加 Responses 模型 ID。");
