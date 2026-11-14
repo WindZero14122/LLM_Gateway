@@ -1,3 +1,11 @@
+## 0.71.2（2026-11-14）
+
+- 修复 Codex remote compact 摘要请求沿用普通供应商短超时的问题：现场阿里云 Plan 配置 10 秒，1.6 MB、303 条消息的 Chat Completions 摘要在约 10 秒被取消并返回 504 `upstream_timeout`。
+- 仅对 compaction 轮次施加 300 秒最低超时；普通请求继续使用配置值，显式不限时和更长的有限超时保持不变。诊断新增实际 `gateway.provider_timeout_seconds`。
+- 新增策略与 Responses 端点回归，覆盖短超时提升、长/不限时保持，以及 compact 请求不会在短配置期限被提前取消。
+- 验证：定向 22/22、全量 Release 2620/2620，解决方案 Release 构建 0 错误（仅既有 `WMC1506`），版本门禁通过 `0.71.2 / 0.71.2.0`。
+- 双架构安装器通过打包门禁并已上传 OpenList；x64 67,331,585 字节、ARM64 62,446,842 字节，仅构建未安装。
+
 ## 0.71.1（2026-11-13）
 
 - Antigravity 默认模型目录改用官方 CLI 的 daily-cloudcode 端点，修复旧端点未下发 Gemini 4 Hydrogen 的问题。

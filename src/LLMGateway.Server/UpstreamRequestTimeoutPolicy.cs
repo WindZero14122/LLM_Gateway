@@ -11,12 +11,14 @@ internal static class UpstreamRequestTimeoutPolicy
     internal const int AntigravityMinimumSeconds = 300;
     internal const int CodexMinimumSeconds = 300;
     internal const int CommandCodeMinimumSeconds = 300;
+    // Compaction summarizes the full conversation and can outlast a normal turn.
+    internal const int CompactionMinimumSeconds = 300;
 
-    internal static int? ResolveSeconds(Provider provider)
+    internal static int? ResolveSeconds(Provider provider, bool isCompactionTurn = false)
     {
         ArgumentNullException.ThrowIfNull(provider);
         var configured = provider.TimeoutSeconds;
-        return (provider.Kind, configured) switch
+        var resolved = (provider.Kind, configured) switch
         {
             (ProviderKind.AntigravityOAuth, int seconds) => Math.Max(seconds, AntigravityMinimumSeconds),
             (ProviderKind.CodexOAuth, int seconds) => Math.Max(seconds, CodexMinimumSeconds),
@@ -24,5 +26,8 @@ internal static class UpstreamRequestTimeoutPolicy
             (_, int seconds) when CommandCodeProviderIdentity.IsCommandCode(provider) => Math.Max(seconds, CommandCodeMinimumSeconds),
             _ => configured
         };
+        return isCompactionTurn && resolved is int resolvedSeconds
+            ? Math.Max(resolvedSeconds, CompactionMinimumSeconds)
+            : resolved;
     }
 }

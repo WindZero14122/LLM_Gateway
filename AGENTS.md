@@ -1,3 +1,11 @@
+## 0.71.2 Codex remote compact 短超时 504 修复
+
+- 现场追溯码 `GW-d910e838951c4b2694332b64895dcd05` 确认：阿里云 Plan 的 `10s` 供应商超时在 portable remote compact 的约 9,993 ms 取消 1.6 MB、303 条消息 Chat Completions 摘要，最终返回 504 `upstream_timeout`。
+- compact 轮次现在对有限超时使用 300 秒最低值；普通请求继续使用原配置，显式不限时与更长的有限超时保持不变。诊断新增实际 `gateway.provider_timeout_seconds`。
+- 定向 22/22、全量 Release 2620/2620；完整解决方案 Release 构建 0 错误，仅既有 `WMC1506`；版本门禁通过 0.71.2 / 0.71.2.0。
+- x64 安装器 67,331,585 字节、ARM64 62,446,842 字节，FileVersion 均为 0.71.2.0；仅构建未安装，已上传 OpenList 既定目录并复核文件名与大小。真实 compact 上游复测未执行。
+- 独立 `codex/acp-api-0720` / 0.72.0 分支不包含本修复，不能仅凭更高版本号认定已修复。详情见 `docs/codex-remote-compact-timeout-0712.md`。
+
 ## 0.71.1 Antigravity Hydrogen 目录端点修复
 
 - 默认 ModelCatalogEndpoint 使用官方 CLI 1.5.4 实际请求的 daily-cloudcode-pa 主机；旧 cloudcode-pa 目录对同一账号返回 26 项且没有 Hydrogen，daily 主机返回 31 项并包含四档 Hydrogen。

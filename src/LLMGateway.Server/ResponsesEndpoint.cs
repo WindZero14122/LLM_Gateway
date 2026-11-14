@@ -522,10 +522,12 @@ public static class ResponsesEndpoint
         var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
         CancellationTokenSource? providerTimeout = null;
         var upstreamCancellationToken = context.RequestAborted;
-        if (UpstreamRequestTimeoutPolicy.ResolveSeconds(provider) is int timeoutSeconds)
+        var timeoutSeconds = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider, isCompactionTurn);
+        Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_timeout_seconds", timeoutSeconds);
+        if (timeoutSeconds is int seconds)
         {
             providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-            providerTimeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            providerTimeout.CancelAfter(TimeSpan.FromSeconds(seconds));
             upstreamCancellationToken = providerTimeout.Token;
         }
 
