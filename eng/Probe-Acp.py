@@ -13,7 +13,7 @@ threading.Thread(target=lambda: [lines.put(line) for line in p.stdout], daemon=T
 threading.Thread(target=lambda: [None for line in p.stderr], daemon=True).start()
 try:
     p.stdin.write(json.dumps({'jsonrpc':'2.0','id':1,'method':'initialize','params':{
-        'protocolVersion':1,'clientCapabilities':{},'clientInfo':{'name':'LLMGateway ACP probe','version':'0.72.0'}}})+'\n')
+        'protocolVersion':1,'clientCapabilities':{},'clientInfo':{'name':'LLMGateway ACP probe','version':'0.73.0'}}})+'\n')
     p.stdin.flush()
     reply=json.loads(lines.get(timeout=30))
     print(json.dumps(reply,ensure_ascii=False))

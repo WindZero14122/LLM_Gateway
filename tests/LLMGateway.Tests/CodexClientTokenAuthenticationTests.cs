@@ -179,8 +179,15 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         request.HttpContext.Connection.RemoteIpAddress = IPAddress.Loopback;
         Assert.True((await authenticator.AuthenticateAsync(request)).IsAuthenticated);
         Assert.NotNull(LLMGateway.Server.OAuth.CodexClientToken.GetAuthenticated(request.HttpContext));
+        var codexPartition = GatewayAuthenticationPartitionAccessor.Get(request.HttpContext);
+        Assert.Equal(GatewayAuthenticationPartition.ForCodexClientToken(CodexClientTokenFactory.AccountId), codexPartition);
         Assert.False((await authenticator.AuthenticateAnthropicMessagesAsync(request)).IsAuthenticated);
         Assert.Null(LLMGateway.Server.OAuth.CodexClientToken.GetAuthenticated(request.HttpContext));
+        Assert.Null(GatewayAuthenticationPartitionAccessor.Get(request.HttpContext));
+        var localRequest = CodexClientTokenFactory.CreateRequest(RawLocalApiKey, null);
+        Assert.True((await authenticator.AuthenticateAsync(localRequest)).IsAuthenticated);
+        Assert.Equal(GatewayAuthenticationPartition.ForLocalApiKey("auth-test-key"), GatewayAuthenticationPartitionAccessor.Get(localRequest.HttpContext));
+        Assert.NotEqual(codexPartition, GatewayAuthenticationPartitionAccessor.Get(localRequest.HttpContext));
         await new SqliteGatewayConfigurationRepository(_directories).SetAppSettingAsync("Codex.AcceptClientToken", "false");
         await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
         Assert.False((await authenticator.AuthenticateAsync(request)).IsAuthenticated);

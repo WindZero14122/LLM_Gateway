@@ -1,4 +1,4 @@
-# ACP API 接入：0.72.0
+# ACP API 接入：0.73.0
 
 ## 已交付范围
 
@@ -49,9 +49,19 @@
 - 请求体仍受既有 20 MiB 限制；转换后 ACP 会话文本另有 8 MiB 上限。stdout 单行 1 MiB，回答文本 4 Mi 字符，诊断流缓存有界；不输出 stderr、凭据或思考内容。
 - Responses 的 `previous_response_id` 沿用网关原有调用方隔离和缓存时限。ACP 的 `store=false` 不写网关完成历史；**这不控制官方 CLI 自身的会话和日志留存**，CLI 可能将请求存入独立 profile。
 
+
+## ACP 工具桥基础设施
+
+- 新增独立 `LLMGateway.AcpMcpBridge` stdio MCP 进程。它只声明提供给当前 ACP 会话的工具，`tools/call` 必须匹配已声明名称，并把调用回调到网关；桥不自行执行文件、终端或网络工具。
+- 短期会话回调令牌只通过子进程环境变量 `LLMGATEWAY_ACP_BRIDGE_TOKEN` 传递，不进入命令行。回调端点必须是回环 HTTP URL；工具清单限制为 1 MiB、最多 128 个唯一合法名称，每个工具必须有对象类型 `inputSchema`。
+- 协议输入限制单行 2 MiB，输出响应限制 2 MiB；解析错误 `-32700`、无效请求 `-32600`、未知方法 `-32601`、无效参数 `-32602` 均按 JSON-RPC 返回。下游回调非 2xx、返回格式不合法或超限时，以 MCP `isError=true` 返回给 Agent，进程继续服务。
+- 上述桥自身测试仅证明本地 stdio MCP 协议、白名单与失败关闭。生产 ACP 适配器仍发送空 `mcpServers`，任何函数工具或工具历史继续返回 `acp_tools_unverified`。开放工具前仍必须在已认证且明确允许的测试账号上证明：官方 Agent 启动外部 MCP、禁用内置工具、在 MCP 调用处挂起、跨 HTTP 请求提交结果并在同一 ACP 会话续答。
+- 本机隐藏回调位于 `POST /internal/acp/tool-call`，只允许回环请求和 `X-Acp-Bridge-Token`；公开 Local API Key 不能替代桥令牌。回调 body 使用统一有界读取器限制为 2 MiB，等待超时会取消 invocation，迟到结果不能形成续答。
+- 认证分区对 Local API Key 与已验证的 Codex 客户端令牌使用不同来源前缀；同一身份可稳定复现，跨来源与跨账号不可复用。认证失败或重新认证会清理上一身份在 `HttpContext` 的状态。
+
 ## 与确认方案的调整
 
-按照方案中的能力门禁，工具桥和有状态工具续答未实现、未开放。原因：本机 1.5.4 initialize 未声明 HTTP MCP 能力，官方权限文档同时说明既有 allow 规则可以跳过审批；仅靠客户端拒绝权限回调不足以证明全部工具由下游执行。后续必须先验证官方版本的工具隔离、MCP 接入、挂起和恢复行为，再增加跨 HTTP 工具续答存储。
+按照方案中的能力门禁，生产 ACP 工具接入和有状态工具续答未实现、未开放；独立 stdio MCP 桥、回环回调与本机 pending 基础设施已交付且保持 fail-closed。原因：本机 1.5.4 initialize 未声明 HTTP MCP 能力，官方权限文档同时说明既有 allow 规则可以跳过审批；仅靠客户端拒绝权限回调不足以证明全部工具由下游执行。后续必须先验证官方版本的工具隔离、MCP 接入、挂起和恢复行为，再增加跨 HTTP 工具续答存储。
 
 本版也不自动读取需认证的模型目录、不保留活跃聊天会话、不替换现有 OAuth 账号。对其他 ACP Agent，需要另行验证启动配置和权限策略，当前管理的 profile/flags 是 Antigravity CLI 配置。
 
@@ -59,8 +69,9 @@
 
 - 官方 CLI 1.5.4：使用隔离 `--gemini-dir` 完成真实 `initialize`，返回 protocolVersion=1、Antigravity ACP Server 1.5.4。未发送 authenticate、session/new 或 session/prompt。
 - 本地 .NET 模拟 ACP 进程覆盖双 API 四种文字形态、精确正文、用量、思考过滤、权限拒绝、认证失败、非 v1 协议、缺失模型、断流、超时、意外工具、取消、并发释放、持久化、历史隔离与 store=false。模拟程序不联网、不使用账号。
-- 最终全量 Release：2640/2640，通过且 0 跳过，其中 ACP 定向 26 项。
-- 完整解决方案 Release 构建通过；版本门禁通过 0.72.0 / 0.72.0.0。构建存在既有 WMC1506，测试重新编译存在既有三项 CS8602。vstest 需要在沙箱外运行以使用回环通信；WinUI 资源构建使用工作树内临时目录。
+- 0.73.0 全量 Release：2653/2653，通过且 0 跳过；ACP 工具桥、pending、回调端点与认证分区的定向测试全部通过。
+- stdio 桥通过真实子进程覆盖 initialize、tools/list、tools/call、未声明工具、错误 JSON-RPC、回调非 2xx 后继续服务；回调端点通过实际 HTTP 网关覆盖成功结果、错误令牌、跨分区、过期、chunked 超限、非法 JSON 与短超时取消。
+- 构建存在既有 WMC1506，测试重新编译存在既有三项 CS8602。vstest 需要在沙箱外运行以使用回环通信；WinUI 资源构建使用工作树内临时目录。
 - 新增对话框已按 winui-code-review 审查：复用 ContentDialog/ScrollViewer、默认焦点和异步 deferral，新增交互入口有 AutomationId，没有硬编码颜色；未运行实时 UI 自动化。
 - 未进行真实模型推理、真实原生工具隔离、安装后桌面交互和真实下游客户端验收。构建/模拟通过不能代替这些验收。
 
@@ -74,13 +85,13 @@
 
 ## 安装器交付
 
-最终安装器已通过自包含运行时、资源、PE 架构与 FileVersion 0.72.0.0 门禁，仅构建、未安装：
+最终安装器已通过自包含运行时、资源、PE 架构与 FileVersion 0.73.0.0 门禁，仅构建、未安装：
 
 | 架构 | 文件 | 字节数 |
 | --- | --- | ---: |
-| x64 | LLMGateway-Setup-0.72.0-x64.exe | 67,379,846 |
-| ARM64 | LLMGateway-Setup-0.72.0-arm64.exe | 62,499,772 |
+| x64 | LLMGateway-Setup-0.73.0-x64.exe | 67,393,759 |
+| ARM64 | LLMGateway-Setup-0.73.0-arm64.exe | 62,512,212 |
 
-两份安装器均已上传 OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway` 并复核名称与大小；没有上传哈希清单或校验数据。x64 最初临时包已被最终修正版替换。修正版使桌面模型测试与 API 请求复用同一个 ACP 适配器和并发限制，桌面 Release 再编译通过。
+两份安装器均已上传 OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway`，远端名称和字节数与本地一致；没有上传哈希清单或校验数据。安装器未运行、未安装，真实模型推理、真实官方工具隔离、安装后桌面交互和真实下游客户端验收仍待执行。
 
-本机打包需要沙箱外执行现有脚本，沙箱内多节点 MSBuild 会静默退出。x64 第一次发布的构建临时清理报告分析器文件占用，未强删临时文件；安装器生成和验证均成功。未删除任何历史安装器或用户文件。
+本机打包需要沙箱外执行现有脚本。沙箱内 `dotnet` 和 vstest 在初始化或回环连接阶段受限；正式构建按单 RID 依次还原和打包，避免最后一次还原覆盖另一架构的项目资产。未删除任何历史安装器或用户文件。

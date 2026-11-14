@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前源码版本：`0.72.0`。新增独立 ACP 供应商，通过官方 `agy acp` 提供文字 Chat / Responses API（流式与非流式）；工具与媒体能力保持关闭。配置、认证和兼容边界见 [ACP 接入说明](docs/acp-api-0720.md)。保留现有 Antigravity OAuth 与统一主线功能。
+当前源码版本：`0.73.0`。在 0.72.0 独立 ACP 文字 API 基础上加入 stdio MCP 工具桥基础设施、短期会话回调令牌、有界 pending 状态与调用方隔离；工具能力仍保持关闭，直到真实官方 CLI 验证内置工具隔离和跨请求续答。配置与边界见 [ACP 接入说明](docs/acp-api-0720.md)。
 
 0.70.14 引入：将供应商并发与超时设置移至供应商详情页“请求限制”，随供应商配置保存；“测试所有模型”弹窗仅选择测试范围。修复 Chat Completions 转 Responses 流在供应商超时或传输中断后缺失失败终止事件：发送明确的 `response.failed`，超时记录为 504，保留已完成输出及客户端取消行为。修复 Codex 客户端长会话命中本地网关 20 MiB 请求体上限时的 413：仅对有效 Codex Client Token 认证的超限 Responses 请求改返回可触发上下文压缩的 HTTP 400 `context_length_exceeded`，普通 Local API Key 客户端仍为 413 `request_too_large`，保留 20 MiB 硬限制与 400k/360k 自动压缩阈值。保留 0.70.11 的加密子代理账号来源匹配修复。
 

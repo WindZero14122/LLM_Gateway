@@ -15,6 +15,22 @@ public sealed record GatewayAuthenticationResult(GatewayAuthenticationStatus Sta
     public bool IsAuthenticated => Status == GatewayAuthenticationStatus.Authenticated;
 }
 
+/// <summary>Stable caller partition for state that spans API requests.</summary>
+public sealed record GatewayAuthenticationPartition(string Key)
+{
+    public static GatewayAuthenticationPartition ForLocalApiKey(string keyId)
+        => new("local-api-key:" + keyId);
+
+    public static GatewayAuthenticationPartition ForCodexClientToken(string accountId)
+        => new("codex-client:" + accountId.ToLowerInvariant());
+}
+
+public static class GatewayAuthenticationPartitionAccessor
+{
+    public static GatewayAuthenticationPartition? Get(HttpContext context)
+        => context.Items.TryGetValue(typeof(GatewayAuthenticationPartition), out var value) ? value as GatewayAuthenticationPartition : null;
+}
+
 /// <summary>
 /// Checks the hash-only Local API Key stored in local application data, and
 /// optionally the ChatGPT token a local Codex client presents when its
@@ -54,6 +70,7 @@ public sealed class GatewayAuthenticator(
     {
         ArgumentNullException.ThrowIfNull(request);
         request.HttpContext.Items.Remove(typeof(OAuth.CodexClientToken));
+        request.HttpContext.Items.Remove(typeof(GatewayAuthenticationPartition));
         var bearerHeader = request.Headers.Authorization.ToString();
         var bearer = bearerHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
             ? bearerHeader["Bearer ".Length..].Trim()
@@ -75,8 +92,10 @@ public sealed class GatewayAuthenticator(
         var matchedKey = _configuration.VerifyLocalApiKey(apiKey);
         if (matchedKey is not null)
         {
+            request.HttpContext.Items[typeof(GatewayAuthenticationPartition)] =
+                GatewayAuthenticationPartition.ForLocalApiKey(matchedKey.Id);
             Diagnostics.DiagnosticSession.Current?.Set("auth.kind", "local_api_key");
-            Diagnostics.DiagnosticSession.Current?.Set("auth.partition.sha256", Diagnostics.DiagnosticSession.Fingerprint(matchedKey.Id));
+            Diagnostics.DiagnosticSession.Current?.Set("auth.partition.sha256", Diagnostics.DiagnosticSession.Fingerprint(GatewayAuthenticationPartition.ForLocalApiKey(matchedKey.Id).Key));
             if (ShouldFlushUsage(matchedKey.Id))
             {
                 try
@@ -100,6 +119,9 @@ public sealed class GatewayAuthenticator(
         {
             Diagnostics.DiagnosticSession.Current?.Set("auth.kind", "codex_client_token");
             request.HttpContext.Items[typeof(OAuth.CodexClientToken)] = clientToken;
+            var partition = GatewayAuthenticationPartition.ForCodexClientToken(clientToken.AccountId);
+            request.HttpContext.Items[typeof(GatewayAuthenticationPartition)] = partition;
+            Diagnostics.DiagnosticSession.Current?.Set("auth.partition.sha256", Diagnostics.DiagnosticSession.Fingerprint(partition.Key));
             return new GatewayAuthenticationResult(GatewayAuthenticationStatus.Authenticated);
         }
 

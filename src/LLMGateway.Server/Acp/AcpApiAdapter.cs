@@ -68,7 +68,7 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
             client = new AcpProcessClient(start);
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             startup.CancelAfter(TimeSpan.FromSeconds(options.StartupTimeoutSeconds));
-            var initialized = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway", version = "0.72.0" } }, startup.Token);
+            var initialized = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway", version = "0.73.0" } }, startup.Token);
             if (!initialized.TryGetProperty("protocolVersion", out var protocol) || protocol.GetInt32() != 1)
                 throw new AcpApiException(502, "acp_protocol_unsupported", "This ACP protocol version is not supported.");
             if (options.AuthenticationMethod != "cached")

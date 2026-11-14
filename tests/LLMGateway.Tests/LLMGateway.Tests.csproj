@@ -61,9 +61,14 @@
   </ItemGroup>
 
   <ItemGroup><ProjectReference Include="../../tools/LLMGateway.AcpTestAgent/LLMGateway.AcpTestAgent.csproj" ReferenceOutputAssembly="false" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../tools/LLMGateway.AcpMcpBridge/LLMGateway.AcpMcpBridge.csproj" ReferenceOutputAssembly="false" /></ItemGroup>
   <Target Name="CopyAcpPeer" AfterTargets="Build">
     <ItemGroup><AcpPeerFiles Include="../../tools/LLMGateway.AcpTestAgent/bin/$(Configuration)/net10.0/LLMGateway.AcpTestAgent.*" /></ItemGroup>
     <Copy SourceFiles="@(AcpPeerFiles)" DestinationFolder="$(OutDir)AcpPeer" />
+  </Target>
+  <Target Name="CopyAcpMcpBridge" AfterTargets="Build">
+    <ItemGroup><AcpMcpBridgeFiles Include="../../tools/LLMGateway.AcpMcpBridge/bin/$(Configuration)/net10.0/LLMGateway.AcpMcpBridge.*" /></ItemGroup>
+    <Copy SourceFiles="@(AcpMcpBridgeFiles)" DestinationFolder="$(OutDir)AcpMcpBridge" />
   </Target>
 </Project>
 
