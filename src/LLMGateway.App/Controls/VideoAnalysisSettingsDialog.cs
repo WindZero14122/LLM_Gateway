@@ -96,7 +96,8 @@ internal sealed class VideoAnalysisSettingsDialog
         Dialog = new ContentDialog
         {
             XamlRoot = xamlRoot, Title = "视频分析设置", PrimaryButtonText = "保存", CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary, Content = new ScrollViewer { Content = panel, MaxHeight = 560 }
+            DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled, Content = panel }
         };
         ModelCombo = modelCombo; ProfileCombo = profileCombo; AudioVerified = audioVerified;
         InlineBox = inlineBox; ConcurrencyBox = concurrencyBox; TimeoutBox = timeoutBox;
@@ -140,5 +141,5 @@ internal sealed class VideoAnalysisSettingsDialog
     }
 
     public async Task<VideoAnalysisSettings?> ShowAsync()
-        => await Dialog.ShowAsync() == ContentDialogResult.Primary ? Draft : null;
+        => await GatewayDialog.ShowWorkAsync(Dialog, Dialog.XamlRoot) == ContentDialogResult.Primary ? Draft : null;
 }

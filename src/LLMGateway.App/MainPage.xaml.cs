@@ -2237,12 +2237,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             DefaultButton = ContentDialogButton.Primary,
             Content = new ScrollViewer
             {
-                MaxHeight = 480,
+                HorizontalScrollMode = ScrollMode.Disabled,
                 Content = new StackPanel
                 {
                     Spacing = 8,
-                Children =
-                {
+                    Children =
+                    {
                         new TextBlock { Text = "供应商名称" }, nameBox,
                         new TextBlock { Text = "API Base URL" }, urlBox,
                         new TextBlock { Text = "Provider API Key" }, keyBox
@@ -2251,7 +2251,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -5662,6 +5662,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         panel.Children.Add(modeCombo);
         panel.Children.Add(usedBox);
 
+        var dialogContent = new ScrollViewer
+        {
+            HorizontalScrollMode = ScrollMode.Disabled,
+            Content = panel
+        };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -5669,9 +5674,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "应用校准",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = panel
+            Content = dialogContent
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -6346,7 +6351,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             DefaultButton = ContentDialogButton.Close,
             Content = ModelTestPresentation.CreateBatchResultsViewer(statusText, resultDetails)
         };
-        var showTask = dialog.ShowAsync();
+        var showTask = GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
         try
         {
             var domainProvider = ToDomain(provider);
@@ -6596,6 +6601,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         contentPanel.Children.Add(recoverHint);
         contentPanel.Children.Add(manualBox);
 
+        var contentViewer = new ScrollViewer
+        {
+            HorizontalScrollMode = ScrollMode.Disabled,
+            Content = contentPanel
+        };
         dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -6603,11 +6613,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "导入并完成",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer
-            {
-                MaxHeight = 540,
-                Content = contentPanel
-            }
+            Content = contentViewer
         };
 
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -6717,7 +6723,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
         };
 
-        var showTask = dialog.ShowAsync();
+        var showTask = GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
         if (supportsModelDiscovery)
         {
             await FetchIntoListAsync();
@@ -6809,6 +6815,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         reasoningPolicyCombo.Items.Add("强制覆盖（总是用配置档）");
         reasoningPolicyCombo.SelectedIndex = (int)GatewayConfigurationJson.DeserializeReasoningHandling(model.ReasoningHandlingJson).Policy;
 
+        var dialogContent = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    displayNameBox, protocolCombo,
+                    modelTypeEditor.Root,
+                    capabilitySection,
+                    new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
+                    pricingPanel,
+                    reasoningPolicyCombo,
+                    performancePanel
+                }
+            }
+        };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -6816,27 +6841,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer
-            {
-                MaxHeight = 620,
-                Content = new StackPanel
-                {
-                    Spacing = 8,
-                    Children =
-                    {
-                        displayNameBox, protocolCombo,
-                        modelTypeEditor.Root,
-                        capabilitySection,
-                        new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
-                        pricingPanel,
-                        reasoningPolicyCombo,
-                        performancePanel
-                    }
-                }
-            }
+            Content = dialogContent
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -7184,7 +7192,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             DefaultButton = ContentDialogButton.Primary,
             Content = new ScrollViewer
             {
-                MaxHeight = 560,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 HorizontalScrollMode = ScrollMode.Disabled,
@@ -7274,7 +7281,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
         };
 
-        await dialog.ShowAsync();
+        await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
         await ReloadAsync();
     }
 
@@ -9085,10 +9092,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer { MaxHeight = 520, Content = panel }
+            Content = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled, Content = panel }
         };
 
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) == ContentDialogResult.Primary)
         {
             var name = nameBox.Text.Trim();
             if (string.IsNullOrWhiteSpace(name))

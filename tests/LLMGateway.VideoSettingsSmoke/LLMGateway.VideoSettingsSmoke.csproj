@@ -16,5 +16,6 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
     <ProjectReference Include="../../src/LLMGateway.Server/LLMGateway.Server.csproj" />
     <Compile Include="../../src/LLMGateway.App/Controls/VideoAnalysisSettingsDialog.cs" Link="Controls/VideoAnalysisSettingsDialog.cs" />
+    <Compile Include="../../src/LLMGateway.App/GatewayDialog.cs" Link="GatewayDialog.cs" />
   </ItemGroup>
 </Project>

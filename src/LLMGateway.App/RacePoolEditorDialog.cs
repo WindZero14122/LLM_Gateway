@@ -58,7 +58,7 @@ public sealed partial class MainPage
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer { MaxHeight = 640, HorizontalScrollMode = ScrollMode.Disabled, Content = root }
+            Content = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled, Content = root }
         };
         var saveSucceeded = false;
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -110,7 +110,7 @@ public sealed partial class MainPage
             }
         };
 
-        var result = await dialog.ShowAsync();
+        var result = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
         return result == ContentDialogResult.Primary && saveSucceeded;
     }
 
@@ -149,10 +149,7 @@ public sealed partial class MainPage
             HorizontalScrollMode = ScrollMode.Disabled,
             Content = results
         };
-        // A bounded Grid lets the model list take whatever height the dialog has left after
-        // the search box, notice, and import row, so a short app window shrinks the list
-        // instead of pushing its bottom rows out of view.
-        var content = new Grid { RowSpacing = 10, MinWidth = 360 };
+        var content = new Grid { RowSpacing = 10 };
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 96 });
@@ -272,21 +269,6 @@ public sealed partial class MainPage
                 results.Children.Add(new TextBlock { Text = "没有匹配的模型。可先在下方导入供应商模型。", Opacity = 0.75 });
         }
 
-        void UpdateContentHeightBudget()
-        {
-            if (XamlRoot is null)
-                return;
-            // Reserve room for the dialog title, action buttons, padding, and outer margin so
-            // the measured content never exceeds what the host window can show.
-            const double chromeBudget = 220d;
-            const double minimumContentHeight = 240d;
-            content.MaxHeight = Math.Max(minimumContentHeight, XamlRoot.Size.Height - chromeBudget);
-        }
-
-        Windows.Foundation.TypedEventHandler<XamlRoot, XamlRootChangedEventArgs> resizeHandler = (_, _) => UpdateContentHeightBudget();
-        UpdateContentHeightBudget();
-        XamlRoot.Changed += resizeHandler;
-
         search.TextChanged += (_, _) => RenderResults();
         dialog = new ContentDialog
         {
@@ -300,8 +282,7 @@ public sealed partial class MainPage
         };
         UpdateSelectionButton();
         RenderResults();
-        var result = await dialog.ShowAsync();
-        XamlRoot.Changed -= resizeHandler;
+        var result = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
         if (!string.IsNullOrWhiteSpace(requestedImportProviderId))
             return (new RacePoolPickerResult(null, requestedImportProviderId), removedIds);
         return result == ContentDialogResult.Primary
