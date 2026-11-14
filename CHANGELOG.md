@@ -5,6 +5,7 @@
 - 统一复杂表单和复杂选择器的 ContentDialog 工作尺寸：常规宿主下为 760 × 720 DIP，窗口不足时同步收缩，内容区保持可滚动并可随宿主继续缩小。
 - 接入模型编辑、竞争池编辑、竞争池模型选择、模型导入、批量与单模型测试、供应商添加、额度校准、搜索源编辑、视频分析设置和灵感图片附件管理；短确认框、提示框、媒体预览与登录特例维持独立尺寸。
 - 更新真实 WinUI 验收 fixture，直接校验 ContentDialog 模板背景的实际宽高及滚动容器边界。
+- 验证：全量 Release 测试 2620/2620 通过，完整解决方案 Release 构建 0 错误（仅既有 WMC1506 与 3 条测试可空警告），真实 WinUI 冒烟 33/33 通过；x64 与 ARM64 自包含安装器通过版本、运行时、XBF/PRI、资源和 PE 架构门禁，并发布到 GitHub Release。
 
 > 当前与后续版本记录写入本文件。由旧 `AGENTS.md` 提取的历史版本记录见 [docs/history/AGENTS-change-history.md](docs/history/AGENTS-change-history.md)，整理前全文归档见 [docs/history/agents-legacy-20261114.md](docs/history/agents-legacy-20261114.md)。
 
