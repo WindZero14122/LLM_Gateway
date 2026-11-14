@@ -66,4 +66,25 @@ public sealed class UpstreamRequestTimeoutPolicyTests
 
         Assert.Equal(10, UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
     }
+
+    [Theory]
+    [InlineData(10, 300)]
+    [InlineData(299, 300)]
+    [InlineData(300, 300)]
+    [InlineData(600, 600)]
+    public void Compatible_provider_compaction_raises_only_short_timeouts(int configured, int expected)
+    {
+        var provider = new Provider("third-party", "Third party", "https://example.test/v1",
+            timeoutSeconds: configured);
+
+        Assert.Equal(expected, UpstreamRequestTimeoutPolicy.ResolveSeconds(provider, isCompactionTurn: true));
+    }
+
+    [Fact]
+    public void Compaction_preserves_an_unlimited_timeout()
+    {
+        var provider = new Provider("third-party", "Third party", "https://example.test/v1");
+
+        Assert.Null(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider, isCompactionTurn: true));
+    }
 }

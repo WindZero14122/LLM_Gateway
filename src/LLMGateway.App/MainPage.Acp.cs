@@ -57,7 +57,7 @@ public sealed partial class MainPage
     }
     private async void AddAcpProvider_Click(object sender, RoutedEventArgs e) => await ShowAcpConfigurationAsync(null);
     private async void ConfigureAcp_Click(object sender, RoutedEventArgs e) => await ShowAcpConfigurationAsync(_currentProvider);
-    private async Task ShowAcpConfigurationAsync(StoredProvider? provider)
+    private async Task ShowAcpConfigurationAsync(StoredProvider? provider, string? newProviderId = null)
     {
         var store = new AcpAgentConfigurationStore(_dataDirectories);
         AcpAgentOptions current = new();
@@ -92,8 +92,11 @@ public sealed partial class MainPage
                 var options = Read(); options.Validate();
                 if (string.IsNullOrWhiteSpace(name.Text)) throw new ArgumentException("请填写供应商名称。");
                 var snapshot = await _repository.LoadAsync();
-                var saved = provider is null ? new StoredProvider("provider-acp-" + Guid.NewGuid().ToString("N"), name.Text.Trim(), "", "", true, snapshot.Providers.Count * 10, 2, null, ProviderKind.AcpAgent)
-                    : provider with { Name = name.Text.Trim() };
+                var providerId = provider?.Id ?? newProviderId ?? "provider-acp-" + Guid.NewGuid().ToString("N");
+                var existing = snapshot.Providers.FirstOrDefault(candidate => string.Equals(candidate.Id, providerId, StringComparison.OrdinalIgnoreCase));
+                var saved = (provider ?? existing) is { } currentProvider
+                    ? currentProvider with { Name = name.Text.Trim() }
+                    : new StoredProvider(providerId, name.Text.Trim(), "", "", true, snapshot.Providers.Count * 10, 2, null, ProviderKind.AcpAgent);
                 store.Save(saved.Id, options);
                 await _repository.UpsertProviderAsync(saved);
             }
@@ -120,7 +123,7 @@ public sealed partial class MainPage
         foreach (var arg in new[] { "--gemini-dir", directory, "--disable-telemetry", "--include-default-customizations=false" }) start.ArgumentList.Add(arg);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(options.StartupTimeoutSeconds));
         await using var client = new AcpProcessClient(start);
-        var result = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway probe", version = "0.73.0" } }, timeout.Token);
+        var result = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway probe", version = "0.73.1" } }, timeout.Token);
         return result.GetProperty("protocolVersion").GetInt32() == 1 ? "ACP v1 握手成功。尚未验证登录、模型推理和工具隔离。" : "该 ACP 协议版本暂不支持。";
     }
 }

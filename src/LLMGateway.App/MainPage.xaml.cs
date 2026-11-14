@@ -903,13 +903,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Providers.Add(new ProviderCard(provider, isPersisted: true, hasConfiguredApiKey: HasConfiguredApiKey(provider)));
             }
 
-            var configuredKinds = snapshot.Providers.Select(static provider => provider.Kind).ToHashSet();
-            foreach (var provider in CreateBuiltInProviderPlaceholders(snapshot.Providers.Count * 10))
+            foreach (var provider in CreateBuiltInProviderPlaceholders(snapshot.Providers, snapshot.Providers.Count * 10))
             {
-                if (!configuredKinds.Contains(provider.Kind))
-                {
-                    Providers.Add(new ProviderCard(provider, isPersisted: false, hasConfiguredApiKey: false));
-                }
+                Providers.Add(new ProviderCard(provider, isPersisted: false, hasConfiguredApiKey: false));
             }
 
             ApplyProviderCardOrder(await _repository.GetAppSettingAsync(SqliteGatewayConfigurationRepository.ProviderCardOrderSettingKey));
@@ -2287,19 +2283,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private const string UnconfiguredProviderApiKeyMarker = ProviderApiKeyConstants.UnconfiguredMarker;
 
-    private IReadOnlyList<StoredProvider> CreateBuiltInProviderPlaceholders(int sortOrder)
+    private IReadOnlyList<StoredProvider> CreateBuiltInProviderPlaceholders(IReadOnlyCollection<StoredProvider> persistedProviders, int sortOrder)
     {
         var protectedPlaceholderKey = _secretProtector.Protect(UnconfiguredProviderApiKeyMarker);
-        return
-        [
-            new("provider-builtin-opencode-zen", "OpenCode Zen", "https://opencode.ai/zen/v1", protectedPlaceholderKey, false, sortOrder, 4, 10, ProviderKind.OpenCodeZenApiKey),
-            new("provider-builtin-opencode-go", "OpenCode Go", OpenCodeProviderEndpoints.GoBaseUrl, protectedPlaceholderKey, false, sortOrder + 1, 4, 10, ProviderKind.OpenCodeGoApiKey),
-            new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 4, null, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
-            new("provider-builtin-commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1", protectedPlaceholderKey, false, sortOrder + 3, 4, null, ProviderKind.CommandCodeApiKey),
-            new("provider-builtin-codex-oauth", "GPT OAuth", string.Empty, string.Empty, true, sortOrder + 4, 4, null, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
-            new("provider-builtin-antigravity-oauth", "Gemini OAuth", string.Empty, string.Empty, true, sortOrder + 5, 4, null, ProviderKind.AntigravityOAuth),
-            new("provider-builtin-workbuddy-oauth", "WorkBuddy", "https://copilot.tencent.com", string.Empty, true, sortOrder + 6, 4, null, ProviderKind.WorkBuddyOAuth)
-        ];
+        return BuiltInProviderCatalog.CreateMissingPlaceholders(persistedProviders, sortOrder, protectedPlaceholderKey);
     }
 
     private static bool IsOAuthProviderKind(ProviderKind providerKind)
@@ -2369,11 +2356,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
-    private static bool IsBuiltInProvider(ProviderKind providerKind)
-        => providerKind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
+    private static bool IsBuiltInProvider(StoredProvider provider)
+        => provider.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
             or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey
             or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.CommandCodeApiKey
-            or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
+            or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
+           || string.Equals(provider.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase);
 
     private async Task<UsagePerformanceSnapshot> GetRecentUsagePerformanceSnapshotAsync()
     {
@@ -2524,6 +2512,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var provider = card.Source;
         if (!card.IsPersisted)
         {
+            if (string.Equals(provider.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase))
+            {
+                await ShowAcpConfigurationAsync(null, provider.Id);
+                return;
+            }
+
             try
             {
                 await _repository.UpsertProviderAsync(provider);
@@ -3506,7 +3500,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var isOAuth = IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent;
         var isCodexOAuth = provider.Kind == ProviderKind.CodexOAuth;
         var isWorkBuddy = provider.Kind == ProviderKind.WorkBuddyOAuth;
-        var isBuiltIn = IsBuiltInProvider(provider.Kind);
+        var isBuiltIn = IsBuiltInProvider(provider);
         DetailNameBox.Text = provider.Name;
         ConfigureAcpButton.Visibility = provider.Kind == ProviderKind.AcpAgent ? Visibility.Visible : Visibility.Collapsed;
         DetailUrlBox.Text = provider.BaseUrl;
@@ -3994,7 +3988,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        if (IsBuiltInProvider(_currentProvider.Kind))
+        if (IsBuiltInProvider(_currentProvider))
         {
             await ShowMessageAsync("内置供应商不可删除", "内置供应商可以停用，但不能从供应商列表中删除。", null);
             return;
@@ -6025,7 +6019,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return;
         }
 
-        if (IsBuiltInProvider(provider.Kind))
+        if (IsBuiltInProvider(provider))
         {
             await ShowMessageAsync("内置供应商不可删除", "内置供应商可以停用，但不能从供应商列表中删除。", null);
             return;
@@ -9859,15 +9853,17 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
         or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey
         or ProviderKind.CommandCodeApiKey
-        or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
+        or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
+        || string.Equals(_source.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase);
+    public bool IsAcp => _source.Kind == ProviderKind.AcpAgent;
     public Visibility ApiProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey) ? Visibility.Collapsed : Visibility.Visible;
     public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ToggleProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey)
         ? Visibility.Collapsed
         : Visibility.Visible;
     public string SetupStatus => !IsPersisted
-        ? (IsOAuth ? "点击卡片配置并登录" : "尚未配置 · 点击卡片设置")
-        : (!IsOAuth && !HasConfiguredApiKey ? "缺少 API Key · 点击卡片设置" : string.Empty);
+        ? (IsAcp ? "点击卡片配置 CLI" : IsOAuth ? "点击卡片配置并登录" : "尚未配置 · 点击卡片设置")
+        : (IsAcp ? "点击卡片配置 CLI，配置后添加模型" : !IsOAuth && !HasConfiguredApiKey ? "缺少 API Key · 点击卡片设置" : string.Empty);
     public Visibility SetupStatusVisibility => string.IsNullOrEmpty(SetupStatus) ? Visibility.Collapsed : Visibility.Visible;
     public string Name => _source.Kind switch
     {

@@ -128,6 +128,44 @@ public sealed class ResponsesProviderDeadlineTests
         Assert.Equal(LogicalRequestStatus.Cancelled, record.FinalStatus);
     }
 
+    [Fact]
+    public async Task Compaction_turn_does_not_use_the_short_provider_timeout()
+    {
+        await using var fixture = await TestFixture.CreateAsync(
+            timeoutSeconds: 1, portableContext: true);
+        using var handler = new WaitingHandler();
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        using var requestCancellation = new CancellationTokenSource();
+        var ledger = new InMemoryUsageLedger();
+        var context = fixture.CreateContext(requestCancellation.Token);
+        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            model = fixture.Catalog.GetEnabledModels().Single().PublicModelId,
+            stream = false,
+            input = new object[]
+            {
+                new { type = "message", role = "user", content = "compact this conversation" },
+                new { type = "compaction_trigger" }
+            }
+        })));
+
+        var request = ResponsesEndpoint.HandleAsync(context,
+            fixture.Services.GetRequiredService<GatewayAuthenticator>(), fixture.Runtime, fixture.Catalog,
+            httpClientFactory, ledger, fixture.Services.GetRequiredService<ILoggerFactory>(),
+            fixture.Services.GetRequiredService<ResponsesChatCompletionsAdapter>(),
+            fixture.Services.GetRequiredService<ICodexResponsesExecutor>(),
+            new CodexAccountResolver(fixture.Services.GetRequiredService<IOAuthCredentialRepository>()),
+            fixture.Services.GetRequiredService<AntigravityResponsesAdapter>());
+
+        await handler.RequestStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(TimeSpan.FromMilliseconds(1500));
+        Assert.False(handler.RequestCancellationToken.IsCancellationRequested);
+
+        requestCancellation.Cancel();
+        await request.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(handler.RequestCancellationToken.IsCancellationRequested);
+    }
+
     private sealed class TestFixture : IAsyncDisposable
     {
         private readonly string _root;
@@ -145,12 +183,16 @@ public sealed class ResponsesProviderDeadlineTests
         public GatewayRuntimeConfiguration Runtime { get; }
         public GatewayCatalog Catalog { get; }
 
-        public static async Task<TestFixture> CreateAsync(int? timeoutSeconds, UpstreamProtocol protocol = UpstreamProtocol.Responses)
+        public static async Task<TestFixture> CreateAsync(int? timeoutSeconds, UpstreamProtocol protocol = UpstreamProtocol.Responses, bool portableContext = false)
         {
             var root = Path.Combine(Path.GetTempPath(), "llmgateway-responses-deadline-" + Guid.NewGuid().ToString("N"));
             var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
             var repository = new SqliteGatewayConfigurationRepository(directories);
             await repository.InitializeAsync();
+            if (portableContext)
+            {
+                await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+            }
 
             var secretProtector = new WindowsDpapiSecretProtector();
             await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(

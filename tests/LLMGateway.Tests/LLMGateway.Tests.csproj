@@ -52,6 +52,7 @@
     <Compile Include="..\..\src\LLMGateway.App\OAuthModelCatalogRecovery.cs" Link="OAuth\OAuthModelCatalogRecovery.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolMutationCoordinator.cs" Link="RacePools\RacePoolMutationCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CardInteractiveRules.cs" Link="UI\CardInteractiveRules.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\BuiltInProviderCatalog.cs" Link="Providers\BuiltInProviderCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesContracts.cs" Link="SidebarFiles\SidebarFilesContracts.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileAccessPolicy.cs" Link="SidebarFiles\ProjectFileAccessPolicy.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesSession.cs" Link="SidebarFiles\SidebarFilesSession.cs" />

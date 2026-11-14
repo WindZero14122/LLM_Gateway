@@ -1,8 +1,8 @@
-# ACP API 接入：0.73.0
+# ACP API 接入：0.73.1
 
 ## 已交付范围
 
-新增独立的 `ProviderKind.AcpAgent`，对下游仍提供 `/v1/chat/completions` 与 `/v1/responses`。网关作为 ACP v1 客户端，使用官方 `agy acp` 子进程，不读取或转用原有 Antigravity OAuth Token。旧供应商保持独立。
+新增独立的 `ProviderKind.AcpAgent`，供应商列表提供 `Antigravity ACP` 内置入口，也允许手动添加其他 ACP Agent；对下游仍提供 `/v1/chat/completions` 与 `/v1/responses`。网关作为 ACP v1 客户端，使用官方 `agy acp` 子进程，不读取或转用原有 Antigravity OAuth Token。旧供应商保持独立。
 
 支持文字单轮、完整文字历史、流式和非流式输出、模型精确选择、超时、客户端取消、并发限制与上游实际报告的 token。未知用量及未配置价格保持未知；不套用模型 API 的默认价格。
 
@@ -10,7 +10,8 @@
 
 ## 使用
 
-1. 在供应商页选择“添加 ACP 供应商”。填写已经安装的官方 CLI 的完整路径，参数保持 `["acp"]`。网关不会安装 CLI。
+1. 在供应商页选择内置的 `Antigravity ACP` 卡片，或选择“添加 ACP 供应商”配置其他 ACP Agent。填写已经安装的官方 CLI 的完整路径，参数保持 `["acp"]`。网关不会安装 CLI。
+   内置 `Antigravity ACP` 使用固定供应商 ID 独立去重；已添加其他 ACP Agent 时仍会显示，保存后也不会重复出现占位卡。
 2. “测试握手”只发送 `initialize`，不登录、不创建会话、不调用模型。实际 CLI 返回协议版本 1 才算通过；通过不代表账号、推理或工具隔离验收通过。
 3. 保存后，在供应商详情的“ACP 本机配置”读取独立 profile 路径。默认使用 `gemini-api-key`，不会自动尝试个人账号登录。`cached` 会使用官方 CLI 缓存认证，系统密钥环是否按 profile 隔离未完成验证，不能保证与日常 CLI 账号独立；仅在明确确认官方 CLI 所用账号后选择。需要登录时，手动以官方 CLI 的 `--gemini-dir <profile>` 进行。网关不自动打开浏览器或切换账号。
 4. API Key 方式选择 `gemini-api-key`，从启动网关进程的 `GEMINI_API_KEY` 环境变量读取；Key 不填入启动参数，不存入网关 JSON。`agent-platform` 使用官方 CLI 支持的应用默认凭据。此功能不保证任何个人订阅转 API 用法获得允许。
@@ -69,7 +70,7 @@
 
 - 官方 CLI 1.5.4：使用隔离 `--gemini-dir` 完成真实 `initialize`，返回 protocolVersion=1、Antigravity ACP Server 1.5.4。未发送 authenticate、session/new 或 session/prompt。
 - 本地 .NET 模拟 ACP 进程覆盖双 API 四种文字形态、精确正文、用量、思考过滤、权限拒绝、认证失败、非 v1 协议、缺失模型、断流、超时、意外工具、取消、并发释放、持久化、历史隔离与 store=false。模拟程序不联网、不使用账号。
-- 0.73.0 全量 Release：2653/2653，通过且 0 跳过；ACP 工具桥、pending、回调端点与认证分区的定向测试全部通过。
+- 0.73.1 全量 Release：2662/2662，通过且 0 跳过；内置供应商目录定向 3/3，覆盖 Antigravity ACP 存在、已有自定义 ACP 时仍可见、保存内置项后不重复。ACP 工具桥、pending、回调端点与认证分区的定向测试全部通过。
 - stdio 桥通过真实子进程覆盖 initialize、tools/list、tools/call、未声明工具、错误 JSON-RPC、回调非 2xx 后继续服务；回调端点通过实际 HTTP 网关覆盖成功结果、错误令牌、跨分区、过期、chunked 超限、非法 JSON 与短超时取消。
 - 构建存在既有 WMC1506，测试重新编译存在既有三项 CS8602。vstest 需要在沙箱外运行以使用回环通信；WinUI 资源构建使用工作树内临时目录。
 - 新增对话框已按 winui-code-review 审查：复用 ContentDialog/ScrollViewer、默认焦点和异步 deferral，新增交互入口有 AutomationId，没有硬编码颜色；未运行实时 UI 自动化。
@@ -85,13 +86,13 @@
 
 ## 安装器交付
 
-最终安装器已通过自包含运行时、资源、PE 架构与 FileVersion 0.73.0.0 门禁，仅构建、未安装：
+最终安装器已通过自包含运行时、资源、PE 架构与 FileVersion 0.73.1.0 门禁，仅构建、未安装：
 
 | 架构 | 文件 | 字节数 |
 | --- | --- | ---: |
-| x64 | LLMGateway-Setup-0.73.0-x64.exe | 67,393,759 |
-| ARM64 | LLMGateway-Setup-0.73.0-arm64.exe | 62,512,212 |
+| x64 | LLMGateway-Setup-0.73.1-x64.exe | 67,403,331 |
+| ARM64 | LLMGateway-Setup-0.73.1-arm64.exe | 62,544,928 |
 
-两份安装器均已上传 OpenList `/天翼家庭盘/WindowsSoftware/LLM Gateway`，远端名称和字节数与本地一致；没有上传哈希清单或校验数据。安装器未运行、未安装，真实模型推理、真实官方工具隔离、安装后桌面交互和真实下游客户端验收仍待执行。
+两份安装器位于当前工作树的 `artifacts/`，尚未安装；真实模型推理、真实官方工具隔离、安装后桌面交互和真实下游客户端验收仍待执行。
 
 本机打包需要沙箱外执行现有脚本。沙箱内 `dotnet` 和 vstest 在初始化或回环连接阶段受限；正式构建按单 RID 依次还原和打包，避免最后一次还原覆盖另一架构的项目资产。未删除任何历史安装器或用户文件。
