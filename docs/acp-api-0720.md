@@ -73,8 +73,9 @@
 - 0.73.1 全量 Release：2662/2662，通过且 0 跳过；内置供应商目录定向 3/3，覆盖 Antigravity ACP 存在、已有自定义 ACP 时仍可见、保存内置项后不重复。ACP 工具桥、pending、回调端点与认证分区的定向测试全部通过。
 - stdio 桥通过真实子进程覆盖 initialize、tools/list、tools/call、未声明工具、错误 JSON-RPC、回调非 2xx 后继续服务；回调端点通过实际 HTTP 网关覆盖成功结果、错误令牌、跨分区、过期、chunked 超限、非法 JSON 与短超时取消。
 - 构建存在既有 WMC1506，测试重新编译存在既有三项 CS8602。vstest 需要在沙箱外运行以使用回环通信；WinUI 资源构建使用工作树内临时目录。
+- Release 版本使用隔离数据目录启动并通过 UIA 验收：供应商页显示 `Antigravity ACP`，滚动后 `isOffscreen=false`；未安装安装器。
 - 新增对话框已按 winui-code-review 审查：复用 ContentDialog/ScrollViewer、默认焦点和异步 deferral，新增交互入口有 AutomationId，没有硬编码颜色；未运行实时 UI 自动化。
-- 未进行真实模型推理、真实原生工具隔离、安装后桌面交互和真实下游客户端验收。构建/模拟通过不能代替这些验收。
+- 未进行真实模型推理、真实原生工具隔离、安装后桌面交互和真实下游客户端验收。构建/模拟和运行态 UIA 通过不能代替这些验收。
 
 ## 官方参考
 
