@@ -69,6 +69,76 @@ public sealed class AcpApiTests : IDisposable
         Assert.True(result.IsSuccessStatusCode, result.Body);
     }
     [Theory]
+    [InlineData("ok", "test-model")]
+    [InlineData("config", "test-model")]
+    [InlineData("catalog-empty", "")]
+    [InlineData("catalog-duplicates", "alpha,beta")]
+    public async Task Model_catalog_uses_session_new_without_prompt(string mode, string expected)
+    {
+        Configure(mode);
+        var trace = Path.Combine(_root, "catalog-" + Guid.NewGuid().ToString("N") + ".trace");
+        Environment.SetEnvironmentVariable("LLMGATEWAY_ACP_TEST_TRACE", trace);
+        try
+        {
+            var models = await new AcpApiAdapter(Store).GetModelsAsync(
+                new Provider("test", "ACP", "", ProviderKind.AcpAgent),
+                CancellationToken.None);
+
+            Assert.Equal(
+                expected.Split(',', StringSplitOptions.RemoveEmptyEntries),
+                models.Select(static model => model.ModelId));
+            var methods = await File.ReadAllLinesAsync(trace);
+            Assert.Equal(["initialize", "session/new"], methods);
+            Assert.DoesNotContain("session/prompt", methods);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LLMGATEWAY_ACP_TEST_TRACE", null);
+        }
+    }
+
+    [Fact]
+    public void Model_catalog_parser_ignores_malformed_entries_and_non_model_options()
+    {
+        using var document = JsonDocument.Parse("""
+            {
+              "models": { "availableModels": [
+                { "modelId": "first", "name": "First" },
+                { "modelId": "FIRST", "name": "Duplicate" },
+                { "modelId": "" },
+                { "modelId": 42 }
+              ] },
+              "configOptions": [
+                { "category": "model", "options": [
+                  { "value": "first", "name": "Again" },
+                  { "value": "second" },
+                  { "value": "" }
+                ] },
+                { "category": "reasoning", "options": [ { "value": "ignored" } ] }
+              ]
+            }
+            """);
+
+        var models = AcpModelCatalog.Parse(document.RootElement);
+
+        Assert.Equal(["first", "second"], models.Select(static model => model.ModelId));
+        Assert.Equal("First", models[0].DisplayName);
+        Assert.Null(models[1].DisplayName);
+    }
+
+    [Fact]
+    public async Task Model_catalog_authentication_error_does_not_leak_upstream_text()
+    {
+        Configure("auth");
+        var exception = await Assert.ThrowsAsync<AcpApiException>(() => new AcpApiAdapter(Store).GetModelsAsync(
+            new Provider("test", "ACP", "", ProviderKind.AcpAgent),
+            CancellationToken.None));
+
+        Assert.Equal(401, exception.Status);
+        Assert.Equal("acp_authentication_required", exception.Code);
+        Assert.DoesNotContain("secret", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+    [Theory]
     [InlineData("{\"tools\":[{\"type\":\"function\"}]}", "acp_tools_unverified")]
     [InlineData("{\"temperature\":0.5}", "acp_parameter_unsupported")]
     [InlineData("{\"tool_choice\":\"auto\"}", "acp_tools_unverified")]
@@ -179,6 +249,24 @@ public sealed class AcpApiTests : IDisposable
         Assert.Equal(CapabilityState.Supported, profile.GetState(Capability.TextGeneration));
         Assert.Equal(CapabilityState.Unsupported, profile.GetState(Capability.ToolCalling));
         Assert.Equal(CapabilityState.Unsupported, profile.GetState(Capability.Vision));
+    }
+
+
+    [Fact]
+    public void Builtin_cached_login_uses_official_cli_profile()
+    {
+        var profile = AcpAgentOptions.ResolveProfileDirectory(
+            Path.Combine(_root, "acp", "config"),
+            new AcpAgentOptions
+            {
+                ExecutablePath = FindDotnet(),
+                AuthenticationMethod = "cached",
+                UseIsolatedProfile = false
+            });
+
+        Assert.Equal(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini"),
+            profile);
     }
     public void Dispose() { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); if (Directory.Exists(_root)) Directory.Delete(_root, true); }
 }

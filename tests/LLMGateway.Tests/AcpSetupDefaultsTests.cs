@@ -83,8 +83,37 @@ public sealed class AcpSetupDefaultsTests
         var options = AcpSetupDefaults.CreateDefaultAntigravityOptions();
 
         Assert.Equal("cached", options.AuthenticationMethod);
+        Assert.False(options.UseIsolatedProfile);
         Assert.False(string.IsNullOrWhiteSpace(options.ExecutablePath));
         Assert.True(File.Exists(options.ExecutablePath));
+    }
+
+    [Fact]
+    public void Provider_specific_defaults_reuse_official_login_for_builtin_only()
+    {
+        var builtIn = AcpSetupDefaults.CreateOptionsForProvider(BuiltInProviderCatalog.AntigravityAcpProviderId);
+        var custom = AcpSetupDefaults.CreateOptionsForProvider("provider-acp-custom");
+
+        Assert.False(builtIn.UseIsolatedProfile);
+        Assert.True(custom.UseIsolatedProfile);
+    }
+
+    [Fact]
+    public void Existing_builtin_options_preserve_login_but_use_official_profile()
+    {
+        var saved = new AcpAgentOptions
+        {
+            ExecutablePath = "C:\\missing\\agy.exe",
+            AuthenticationMethod = "gemini-api-key",
+            UseIsolatedProfile = true
+        };
+
+        var options = AcpSetupDefaults.CreateOptionsForProvider(
+            BuiltInProviderCatalog.AntigravityAcpProviderId,
+            saved);
+
+        Assert.Equal("gemini-api-key", options.AuthenticationMethod);
+        Assert.False(options.UseIsolatedProfile);
     }
 
     [Fact]

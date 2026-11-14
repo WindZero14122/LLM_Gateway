@@ -16,7 +16,94 @@ namespace LLMGateway.Server.Acp;
 public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
 {
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _slots = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _catalogGate = new(1, 1);
     private static readonly object ProfileGate = new();
+
+    public async Task<IReadOnlyList<AcpModelCatalogEntry>> GetModelsAsync(Provider provider, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        if (provider.Kind != ProviderKind.AcpAgent)
+        {
+            throw new ArgumentException("Model discovery is only available for ACP providers.", nameof(provider));
+        }
+
+        AcpAgentOptions options;
+        try { options = configuration.Load(provider.Id); }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException or JsonException)
+        {
+            throw new AcpApiException(503, "acp_not_configured", "Configure this ACP provider on this computer before use.");
+        }
+
+        var gateAcquired = false;
+        try
+        {
+            await _catalogGate.WaitAsync(cancellationToken);
+            gateAcquired = true;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(options.StartupTimeoutSeconds));
+            var profile = ResolveLaunchProfile(configuration.GetDirectory(provider.Id), options);
+            var workspace = Path.Combine(Path.GetTempPath(), "LLMGateway", "acp-model-discovery", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(workspace);
+            try
+            {
+                var start = new ProcessStartInfo(options.ExecutablePath) { WorkingDirectory = workspace };
+                foreach (var argument in options.Arguments) start.ArgumentList.Add(argument);
+                foreach (var argument in new[] { "--gemini-dir", profile, "--include-default-customizations=false", "--disable-telemetry" })
+                    start.ArgumentList.Add(argument);
+
+                await using var client = new AcpProcessClient(start);
+                var initialized = await client.RequestAsync(
+                    "initialize",
+                    new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway", version = "0.73.3" } },
+                    deadline.Token);
+                if (!initialized.TryGetProperty("protocolVersion", out var protocolVersion) || protocolVersion.GetInt32() != 1)
+                    throw new AcpApiException(502, "acp_protocol_unsupported", "This ACP protocol version is not supported.");
+
+                if (options.AuthenticationMethod != "cached")
+                {
+                    if (options.AuthenticationMethod == "gemini-api-key" &&
+                        string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GEMINI_API_KEY")))
+                    {
+                        throw new AcpApiException(503, "acp_api_key_missing", "Set GEMINI_API_KEY before reading this ACP model catalog.");
+                    }
+
+                    try
+                    {
+                        await client.RequestAsync("authenticate", new { methodId = options.AuthenticationMethod }, deadline.Token);
+                    }
+                    catch (Exception exception) when (exception is AcpProtocolException or JsonException or InvalidOperationException)
+                    {
+                        throw new AcpApiException(401, "acp_authentication_failed", "The ACP catalog authentication was rejected.");
+                    }
+                }
+
+                var session = await client.RequestAsync(
+                    "session/new",
+                    new { cwd = workspace, mcpServers = Array.Empty<object>() },
+                    deadline.Token);
+                return AcpModelCatalog.Parse(session);
+            }
+            finally
+            {
+                // Directory.Delete is non-recursive: preserve unexpected CLI-created files for inspection.
+                try { Directory.Delete(workspace); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (AcpProtocolException exception) when (exception.Code == "acp_authentication_required")
+        {
+            throw new AcpApiException(401, "acp_authentication_required", "Sign in to the official ACP CLI, then retry model discovery.");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new AcpApiException(504, "acp_catalog_timeout", "The ACP model catalog request timed out.");
+        }
+        finally
+        {
+            if (gateAcquired) _catalogGate.Release();
+        }
+    }
+
     public async Task<ResponsesChatCompletionsResult> ExecuteAsync(HttpContext context, Provider provider,
         string rawJson, string downstreamModel, string upstreamModel, bool streaming, bool responses, CancellationToken cancellationToken)
     {
@@ -58,7 +145,7 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
             slots = _slots.GetOrAdd(provider.Id, _ => new SemaphoreSlim(options.MaxConcurrency));
             acquired = await slots.WaitAsync(0, deadline.Token);
             if (!acquired) throw new AcpApiException(429, "acp_busy", "The ACP provider is at its concurrency limit.");
-            var profile = PrepareProfile(configuration.GetDirectory(provider.Id));
+            var profile = ResolveLaunchProfile(configuration.GetDirectory(provider.Id), options);
             var workspace = Path.Combine(profile, "requests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(workspace);
             requestWorkspace = workspace;
@@ -68,7 +155,7 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
             client = new AcpProcessClient(start);
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             startup.CancelAfter(TimeSpan.FromSeconds(options.StartupTimeoutSeconds));
-            var initialized = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway", version = "0.73.0" } }, startup.Token);
+            var initialized = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway", version = "0.73.3" } }, startup.Token);
             if (!initialized.TryGetProperty("protocolVersion", out var protocol) || protocol.GetInt32() != 1)
                 throw new AcpApiException(502, "acp_protocol_unsupported", "This ACP protocol version is not supported.");
             if (options.AuthenticationMethod != "cached")
@@ -269,6 +356,13 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
             return profile;
         }
     }
+
+    internal static string ResolveLaunchProfile(string configurationDirectory, AcpAgentOptions options)
+    {
+        var profile = AcpAgentOptions.ResolveProfileDirectory(configurationDirectory, options);
+        return options.UseIsolatedProfile ? PrepareProfile(profile) : profile;
+    }
+
     private static UsageTokens ReadUsage(JsonElement usage)
     {
         long? Read(string name) => usage.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var count) && count >= 0 ? count : null;

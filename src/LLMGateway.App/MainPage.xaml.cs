@@ -23,6 +23,7 @@ using LLMGateway.Providers.Codex;
 using LLMGateway.App.Controls;
 using LLMGateway.Server.Testing;
 using LLMGateway.Server;
+using LLMGateway.Server.Acp;
 using LLMGateway.Server.OAuth;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -6483,12 +6484,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 ? "OpenAI 模型列表需要单独授权；授权凭据只用于获取列表，不用于推理。"
                 : "OAuth 模型目录会通过本机网关使用已登录账号获取，不会把访问令牌交给桌面 UI。";
         }
-        else if (provider.Kind is ProviderKind.SenseNovaLegacyApiKey or ProviderKind.AcpAgent)
+        else if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
         {
             supportsModelDiscovery = false;
             fetchButton.Visibility = Visibility.Collapsed;
             modelList.Visibility = Visibility.Collapsed;
-            statusText.Text = provider.Kind == ProviderKind.AcpAgent ? "请手动填写官方 ACP 会话提供的精确模型 ID；网关不会补充预置模型。" : "旧版融合模态接口没有兼容的模型目录端点，请在下方手动填写模型 ID。";
+            statusText.Text = "旧版融合模态接口没有兼容的模型目录端点，请在下方手动填写模型 ID。";
+        }
+        else if (provider.Kind == ProviderKind.AcpAgent)
+        {
+            statusText.Text = "正在从 ACP 会话读取模型目录；目录获取失败时仍可在下方手动填写精确模型 ID。";
         }
 
         var commandCodeEntries = new Dictionary<string, CommandCodeModelCatalogEntry>(StringComparer.OrdinalIgnoreCase);
@@ -6525,6 +6530,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 {
                     models = await FetchOAuthProviderModelsAsync(provider);
                 }
+                else if (provider.Kind == ProviderKind.AcpAgent)
+                {
+                    models = (await ((App)Application.Current).GetAcpApiAdapter().GetModelsAsync(
+                            new Provider(provider.Id, provider.Name, string.Empty, ProviderKind.AcpAgent),
+                            CancellationToken.None))
+                        .Select(static model => new OAuthModelOption(
+                            model.ModelId,
+                            string.IsNullOrWhiteSpace(model.DisplayName) ? model.ModelId : $"{model.DisplayName} ({model.ModelId})"))
+                        .ToArray();
+                }
                 else if (provider.Kind == ProviderKind.CommandCodeApiKey || CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl))
                 {
                     var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
@@ -6553,7 +6568,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
                 RestoreCatalogSelection(models);
                 statusText.Text = models.Length == 0
-                    ? IsOAuthProviderKind(provider.Kind)
+                    ? provider.Kind == ProviderKind.AcpAgent
+                        ? "ACP 会话没有返回可用模型；请确认官方 CLI 已登录，或手动填写精确模型 ID。"
+                        : IsOAuthProviderKind(provider.Kind)
                         ? "OAuth 账号返回的可用模型列表为空；请确认账号已登录且当前账号有可用模型权限。"
                         : "未获取到模型。请确认 Base URL 正确、API Key 有效，供应商需提供 OpenAI 兼容的 GET /models 接口。"
                     : $"共 {models.Length} 个模型，勾选后点「导入并完成」；或在手动输入中直接填写。";
@@ -6564,7 +6581,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 pendingRecoveryAction = OAuthModelCatalogRecovery.ResolveAction(provider.Kind, code);
                 RestoreCatalogSelection(Array.Empty<OAuthModelOption>());
                 statusText.Text = pendingRecoveryAction == OAuthModelCatalogRecoveryAction.None
-                    ? "获取失败：" + exception.Message
+                    ? (provider.Kind == ProviderKind.AcpAgent
+                        ? "ACP 模型目录获取失败：" + GetAcpCatalogFailureMessage(exception) + " 可在下方手动填写精确模型 ID。"
+                        : "获取失败：" + exception.Message)
                     : exception.Message + (pendingRecoveryAction == OAuthModelCatalogRecoveryAction.CatalogAuthorization
                         ? " 可点击下方“完成 OpenAI 模型目录授权”后重试。"
                         : " 可点击下方“完成账号登录”后重试。");
@@ -9183,7 +9202,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private async Task<string[]> FetchProviderModelsAsync(StoredProvider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        if (provider.Kind == ProviderKind.AcpAgent) throw new InvalidOperationException("ACP 模型目录由会话提供；当前请手动填写经官方 CLI 确认的精确模型 ID。");
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
             throw new InvalidOperationException("OAuth 供应商不提供 API-key /models 探测；请手动添加 Responses 模型 ID。");
@@ -9270,6 +9288,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 .ToArray();
         }
     }
+
+    private static string GetAcpCatalogFailureMessage(Exception exception)
+        => exception switch
+        {
+            AcpApiException { Code: "acp_authentication_required" } => "官方 CLI 尚未登录，或当前登录已失效。",
+            AcpApiException { Code: "acp_not_configured" } => "请先保存 ACP 本机配置。",
+            AcpApiException { Code: "acp_api_key_missing" } => "尚未设置 GEMINI_API_KEY。",
+            AcpApiException { Code: "acp_catalog_timeout" } => "读取模型目录超时。",
+            _ => exception.Message
+        };
 
     private async Task<OAuthModelOption[]> FetchOAuthProviderModelsAsync(StoredProvider provider)
     {

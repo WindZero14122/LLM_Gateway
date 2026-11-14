@@ -2,6 +2,14 @@
 
 > 当前与后续版本记录写入本文件。由旧 `AGENTS.md` 提取的历史版本记录见 [docs/history/AGENTS-change-history.md](docs/history/AGENTS-change-history.md)，整理前全文归档见 [docs/history/agents-legacy-20261114.md](docs/history/agents-legacy-20261114.md)。
 
+## 0.73.3（2026-11-14）
+
+- 修复已保存 ACP 供应商详情页点击“ACP 本机配置”时的闪退：高级设置控件改为只挂载到单一父级，不再替换 `Expander.Content` 或重复添加已有控件；配置窗口增加防重入与顶层异常边界。
+- “同步模型”现可从 ACP `session/new` 自动读取 `models.availableModels` 与 `configOptions` 中的模型目录，不发送 `session/prompt`；支持去重、显示名称，并在未配置、未登录、空目录或读取失败时保留手动填写模型 ID 的兜底。
+- 内置 `Antigravity ACP` 默认复用官方 `~/.gemini` 登录目录；模型发现临时工作区改到系统临时目录，不在用户登录目录创建请求目录，也不复制或导出令牌。
+- 验证：ACP 与内置供应商定向 68/68，完整 Release 2688/2688；完整解决方案 Release 构建 0 错误（仅既有 `WMC1506`、3 个 `CS8602` 与受限网络 `NU1900`）。隔离 Release 应用真实打开首次配置与已保存供应商详情页配置，未新增 WER 崩溃；自动模型目录读取返回 23 项并成功导入 `gemini-4-argon-medium`，重复导入未产生重复项。
+- 双架构安装器通过自包含、资源、PE 架构与 FileVersion 门禁，仅构建、未安装：x64 67,410,612 字节，ARM64 62,564,625 字节。
+
 ## 0.73.2（2026-11-14）
 
 - 简化 `Antigravity ACP` 本机配置：自动探测 PATH、`%LOCALAPPDATA%\agy\bin` 和常见安装目录，默认复用已登录的官方 CLI；用户无需先填写内部路径或认证值。

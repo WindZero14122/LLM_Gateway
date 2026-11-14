@@ -90,12 +90,28 @@ public static class AcpSetupDefaults
         };
     }
 
+    public static AcpAgentOptions CreateOptionsForProvider(string? providerId, AcpAgentOptions? saved = null)
+    {
+        var isAntigravity = string.Equals(providerId, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase);
+        return isAntigravity
+            ? (saved is null ? CreateDefaultAntigravityOptions() : CreateExistingAntigravityOptions(saved))
+            : CreateDefaultOptions(saved?.ExecutablePath, saved);
+    }
+
     public static string DefaultAuthenticationMethod => CachedAuthenticationMethod;
 
     public static AcpAgentOptions CreateDefaultAntigravityOptions(AcpAgentOptions? template = null)
         => CreateDefaultOptions(template: template ?? new AcpAgentOptions()) with
         {
-            AuthenticationMethod = CachedAuthenticationMethod
+            AuthenticationMethod = CachedAuthenticationMethod,
+            UseIsolatedProfile = false
+        };
+
+    public static AcpAgentOptions CreateExistingAntigravityOptions(AcpAgentOptions saved) =>
+        saved with
+        {
+            ExecutablePath = FindPreferredExecutable(saved.ExecutablePath) ?? saved.ExecutablePath,
+            UseIsolatedProfile = false
         };
 
     private static IEnumerable<string> BuildSearchDirectories(IEnumerable<string>? searchDirectories, bool includeMachineSearchLocations)

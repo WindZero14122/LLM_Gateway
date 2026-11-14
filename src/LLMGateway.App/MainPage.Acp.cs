@@ -17,6 +17,8 @@ namespace LLMGateway.App;
 
 public sealed partial class MainPage
 {
+    private bool _acpConfigurationDialogOpen;
+
     private async Task<IReadOnlyDictionary<string, ModelTestResult>> RunAcpModelTestsAsync(Provider provider, ProviderModel model, IReadOnlyCollection<string> keys)
     {
         var results = new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
@@ -56,9 +58,57 @@ public sealed partial class MainPage
         }
         return results;
     }
-    private async void AddAcpProvider_Click(object sender, RoutedEventArgs e) => await ShowAcpConfigurationAsync(null);
-    private async void ConfigureAcp_Click(object sender, RoutedEventArgs e) => await ShowAcpConfigurationAsync(_currentProvider);
+    private async void AddAcpProvider_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ShowAcpConfigurationAsync(null);
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog("Unable to open ACP provider configuration: " + exception);
+        }
+    }
+
+    private async void ConfigureAcp_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ShowAcpConfigurationAsync(_currentProvider);
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog("Unable to open ACP provider configuration: " + exception);
+        }
+    }
+
     private async Task ShowAcpConfigurationAsync(StoredProvider? provider, string? newProviderId = null)
+    {
+        if (_acpConfigurationDialogOpen)
+        {
+            return;
+        }
+
+        _acpConfigurationDialogOpen = true;
+        try
+        {
+            await ShowAcpConfigurationCoreAsync(provider, newProviderId);
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog("ACP configuration dialog failed: " + exception);
+            GatewayInfoBar.Severity = InfoBarSeverity.Error;
+            GatewayInfoBar.Title = "无法打开 ACP 本机配置";
+            GatewayInfoBar.Message = "ACP 配置窗口未能打开。请重试；如果问题持续，请查看应用日志。";
+            GatewayInfoBar.IsOpen = true;
+        }
+        finally
+        {
+            _acpConfigurationDialogOpen = false;
+        }
+    }
+
+    private async Task ShowAcpConfigurationCoreAsync(StoredProvider? provider, string? newProviderId)
     {
         var store = new AcpAgentConfigurationStore(_dataDirectories);
         AcpAgentOptions current = new();
@@ -73,14 +123,11 @@ public sealed partial class MainPage
                     : null;
             }
         }
-        var isAntigravity = string.Equals(provider?.Id ?? newProviderId, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase);
+        var providerId = provider?.Id ?? newProviderId;
+        var isAntigravity = string.Equals(providerId, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase);
         current = loadError is null
-            ? AcpSetupDefaults.CreateDefaultOptions(savedPath: provider is null ? null : current.ExecutablePath, template: current)
+            ? AcpSetupDefaults.CreateOptionsForProvider(providerId, provider is null ? null : current)
             : current;
-        if (isAntigravity && provider is null)
-        {
-            current = AcpSetupDefaults.CreateDefaultAntigravityOptions();
-        }
         var name = new TextBox { Header = "供应商名称", Text = provider?.Name ?? "Antigravity ACP" };
         var executable = new TextBox { Header = "ACP 可执行文件", Text = current.ExecutablePath, PlaceholderText = "未找到，请浏览选择" };
         var browse = new Button { Content = "浏览…", VerticalAlignment = VerticalAlignment.Bottom };
@@ -143,44 +190,38 @@ public sealed partial class MainPage
         if (!isAntigravity)
         {
             panel.Children.Add(name);
-            panel.Children.Add(executableRow);
         }
+        var advancedPanel = new StackPanel { Spacing = 12 };
+        advancedPanel.Children.Add(executableRow);
+        advancedPanel.Children.Add(arguments);
+        advancedPanel.Children.Add(concurrency);
+        advancedPanel.Children.Add(timeout);
+        if (provider is not null && current.UseIsolatedProfile)
+        {
+            advancedPanel.Children.Add(new TextBox
+            {
+                Header = "独立配置目录（登录时使用 --gemini-dir）",
+                Text = System.IO.Path.Combine(store.GetDirectory(provider.Id), "profile"),
+                IsReadOnly = true
+            });
+        }
+        else if (provider is not null)
+        {
+            advancedPanel.Children.Add(new TextBlock
+            {
+                Text = "复用官方 CLI 的 ~/.gemini 登录目录；不会把登录令牌写入网关。",
+                Opacity = 0.68,
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
         var advanced = new Expander
         {
             Header = "高级设置",
             IsExpanded = false,
-            Content = new StackPanel
-            {
-                Spacing = 12,
-                Children =
-                {
-                    executableRow,
-                    arguments,
-                    concurrency,
-                    timeout
-                }
-            }
+            Content = advancedPanel
         };
-        if (provider is not null)
-        {
-            advanced.Content = new StackPanel
-            {
-                Spacing = 12,
-                Children =
-                {
-                    executableRow,
-                    arguments,
-                    concurrency,
-                    timeout,
-                    new TextBox
-                    {
-                        Header = "独立配置目录（登录时使用 --gemini-dir）",
-                        Text = System.IO.Path.Combine(store.GetDirectory(provider.Id), "profile"),
-                        IsReadOnly = true
-                    }
-                }
-            };
-        }
         panel.Children.Add(advanced);
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap }; panel.Children.Add(error);
         AutomationProperties.SetAutomationId(executable, "AcpExecutablePath");
@@ -215,7 +256,8 @@ public sealed partial class MainPage
             AuthenticationMethod = authenticationChoices[
                 authentication.SelectedIndex is >= 0 and var index && index < authenticationChoices.Count ? index : 0].Value,
             MaxConcurrency = (int)concurrency.Value,
-            RequestTimeoutSeconds = (int)timeout.Value
+            RequestTimeoutSeconds = (int)timeout.Value,
+            UseIsolatedProfile = current.UseIsolatedProfile
         };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
@@ -273,12 +315,13 @@ public sealed partial class MainPage
         options.Validate();
         var directory = _dataDirectories.GetFilePath(System.IO.Path.Combine("acp", "probe", Guid.NewGuid().ToString("N")));
         System.IO.Directory.CreateDirectory(directory);
+        var profile = AcpAgentOptions.ResolveProfileDirectory(directory, options);
         var start = new ProcessStartInfo(options.ExecutablePath) { WorkingDirectory = directory };
         foreach (var arg in options.Arguments) start.ArgumentList.Add(arg);
-        foreach (var arg in new[] { "--gemini-dir", directory, "--disable-telemetry", "--include-default-customizations=false" }) start.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "--gemini-dir", profile, "--disable-telemetry", "--include-default-customizations=false" }) start.ArgumentList.Add(arg);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(options.StartupTimeoutSeconds));
         await using var client = new AcpProcessClient(start);
-        var result = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway probe", version = "0.73.2" } }, timeout.Token);
+        var result = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway probe", version = "0.73.3" } }, timeout.Token);
         return result.GetProperty("protocolVersion").GetInt32() == 1 ? "ACP v1 握手成功。尚未验证登录、模型推理和工具隔离。" : "该 ACP 协议版本暂不支持。";
     }
 }
