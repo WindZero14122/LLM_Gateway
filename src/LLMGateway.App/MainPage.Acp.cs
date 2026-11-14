@@ -11,6 +11,7 @@ using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Media;
 
 namespace LLMGateway.App;
 
@@ -61,32 +62,177 @@ public sealed partial class MainPage
     {
         var store = new AcpAgentConfigurationStore(_dataDirectories);
         AcpAgentOptions current = new();
-        if (provider is not null) { try { current = store.Load(provider.Id); } catch (Exception) { } }
+        string? loadError = null;
+        if (provider is not null)
+        {
+            try { current = store.Load(provider.Id); }
+            catch (Exception exception)
+            {
+                loadError = store.Exists(provider.Id)
+                    ? $"读取本机 ACP 配置失败：{exception.Message}"
+                    : null;
+            }
+        }
+        var isAntigravity = string.Equals(provider?.Id ?? newProviderId, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase);
+        current = loadError is null
+            ? AcpSetupDefaults.CreateDefaultOptions(savedPath: provider is null ? null : current.ExecutablePath, template: current)
+            : current;
+        if (isAntigravity && provider is null)
+        {
+            current = AcpSetupDefaults.CreateDefaultAntigravityOptions();
+        }
         var name = new TextBox { Header = "供应商名称", Text = provider?.Name ?? "Antigravity ACP" };
-        var executable = new TextBox { Header = "官方 CLI 完整路径", Text = current.ExecutablePath, PlaceholderText = @"D:\Tools\agy.exe" };
+        var executable = new TextBox { Header = "ACP 可执行文件", Text = current.ExecutablePath, PlaceholderText = "未找到，请浏览选择" };
+        var browse = new Button { Content = "浏览…", VerticalAlignment = VerticalAlignment.Bottom };
+        AutomationProperties.SetAutomationId(browse, "AcpExecutableBrowse");
+        AutomationProperties.SetName(browse, "浏览选择 ACP 可执行文件");
         var arguments = new TextBox { Header = "启动参数（JSON 数组）", Text = JsonSerializer.Serialize(current.Arguments) };
-        var authentication = new ComboBox { Header = "认证方式", HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = new[] { "cached", "gemini-api-key", "agent-platform" }, SelectedItem = current.AuthenticationMethod };
+        var authentication = new ComboBox
+        {
+            Header = "登录方式",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var authenticationChoices = AcpSetupDefaults.AuthenticationChoices.ToList();
+        var savedAuthentication = AcpSetupDefaults.ResolveAuthenticationChoice(current.AuthenticationMethod);
+        if (!authenticationChoices.Contains(savedAuthentication))
+        {
+            authenticationChoices.Insert(0, savedAuthentication);
+        }
+        foreach (var choice in authenticationChoices)
+        {
+            authentication.Items.Add(choice.DisplayName);
+        }
+        authentication.SelectedIndex = AcpSetupDefaults.IndexOf(savedAuthentication, authenticationChoices);
         var concurrency = new NumberBox { Header = "最大并发（修改后重启网关）", Minimum = 1, Maximum = 8, Value = current.MaxConcurrency };
         var timeout = new NumberBox { Header = "请求超时（秒）", Minimum = 1, Maximum = 1800, Value = current.RequestTimeoutSeconds };
-        var detail = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = "支持文字 Chat / Responses 与流式输出。工具、图片和生成参数尚未开放。角色作为带标签的上下文传递。CLI 使用独立配置；默认 API Key 从网关进程的 GEMINI_API_KEY 环境变量读取。cached 复用 CLI 缓存，可能关联系统密钥环；仅在明确确认登录账号后使用。CLI 自身可能保存会话历史。" };
-        var panel = new StackPanel { Spacing = 12 };
-        var controls = new FrameworkElement[] { detail, name, executable, arguments, authentication, concurrency, timeout };
-        for (var index = 0; index < controls.Length; index++)
+        var detail = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.8,
+            Text = isAntigravity
+                ? "已自动查找本机 ACP CLI。默认复用官方 CLI 的登录状态；只有需要 API Key 时才切换到 Gemini API Key。"
+                : "配置 ACP 可执行文件后会探测本机路径。自定义 Agent 可能需要手动选择文件和启动参数。"
+        };
+        var panel = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 0, 8) };
+        var executableRow = new Grid { ColumnSpacing = 8 };
+        executableRow.ColumnDefinitions.Add(new ColumnDefinition());
+        executableRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        executableRow.Children.Add(executable);
+        Grid.SetColumn(browse, 1);
+        executableRow.Children.Add(browse);
+
+        var controls = new List<FrameworkElement> { detail };
+        if (loadError is not null)
+        {
+            var loadErrorText = new TextBlock
+            {
+                Text = loadError + " 请修复或备份原配置后再保存。",
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"]
+            };
+            AutomationProperties.SetAutomationId(loadErrorText, "AcpConfigurationLoadError");
+            controls.Add(loadErrorText);
+        }
+
+        controls.Add(authentication);
+        for (var index = 0; index < controls.Count; index++)
         {
             AutomationProperties.SetAutomationId(controls[index], "AcpConfiguration" + index);
             panel.Children.Add(controls[index]);
         }
+        if (!isAntigravity)
+        {
+            panel.Children.Add(name);
+            panel.Children.Add(executableRow);
+        }
+        var advanced = new Expander
+        {
+            Header = "高级设置",
+            IsExpanded = false,
+            Content = new StackPanel
+            {
+                Spacing = 12,
+                Children =
+                {
+                    executableRow,
+                    arguments,
+                    concurrency,
+                    timeout
+                }
+            }
+        };
         if (provider is not null)
-            panel.Children.Add(new TextBox { Header = "独立配置目录（登录时使用 --gemini-dir）", Text = System.IO.Path.Combine(store.GetDirectory(provider.Id), "profile"), IsReadOnly = true });
+        {
+            advanced.Content = new StackPanel
+            {
+                Spacing = 12,
+                Children =
+                {
+                    executableRow,
+                    arguments,
+                    concurrency,
+                    timeout,
+                    new TextBox
+                    {
+                        Header = "独立配置目录（登录时使用 --gemini-dir）",
+                        Text = System.IO.Path.Combine(store.GetDirectory(provider.Id), "profile"),
+                        IsReadOnly = true
+                    }
+                }
+            };
+        }
+        panel.Children.Add(advanced);
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap }; panel.Children.Add(error);
+        AutomationProperties.SetAutomationId(executable, "AcpExecutablePath");
+        AutomationProperties.SetAutomationId(arguments, "AcpArguments");
+        AutomationProperties.SetAutomationId(concurrency, "AcpMaxConcurrency");
+        AutomationProperties.SetAutomationId(timeout, "AcpRequestTimeout");
+        AutomationProperties.SetAutomationId(error, "AcpConfigurationError");
         var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "ACP 本机配置", PrimaryButtonText = "保存", SecondaryButtonText = "测试握手", CloseButtonText = "取消",
-            Content = new ScrollViewer { MaxHeight = 620, Content = panel }, DefaultButton = ContentDialogButton.Primary };
-        AcpAgentOptions Read() => current with { ExecutablePath = executable.Text.Trim(), Arguments = JsonSerializer.Deserialize<string[]>(arguments.Text) ?? [],
-            AuthenticationMethod = authentication.SelectedItem as string ?? "gemini-api-key", MaxConcurrency = (int)concurrency.Value, RequestTimeoutSeconds = (int)timeout.Value };
+            Content = new ScrollViewer { MaxHeight = 680, Content = panel }, DefaultButton = ContentDialogButton.Primary };
+        browse.Click += async (_, _) =>
+        {
+            try
+            {
+                var picker = new Windows.Storage.Pickers.FileOpenPicker();
+                picker.FileTypeFilter.Add("*");
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, ((App)Application.Current).MainWindowHandle);
+                var file = await picker.PickSingleFileAsync();
+                if (file is not null)
+                {
+                    executable.Text = file.Path;
+                }
+            }
+            catch (Exception exception)
+            {
+                error.Text = exception.Message;
+            }
+        };
+        AcpAgentOptions Read() => current with
+        {
+            ExecutablePath = executable.Text.Trim(),
+            Arguments = JsonSerializer.Deserialize<string[]>(arguments.Text) ?? [],
+            AuthenticationMethod = authenticationChoices[
+                authentication.SelectedIndex is >= 0 and var index && index < authenticationChoices.Count ? index : 0].Value,
+            MaxConcurrency = (int)concurrency.Value,
+            RequestTimeoutSeconds = (int)timeout.Value
+        };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             var deferral = args.GetDeferral();
+            if (loadError is not null)
+            {
+                args.Cancel = true;
+                error.Text = loadError + " 为避免覆盖原配置，本次保存已阻止。";
+                deferral.Complete();
+                return;
+            }
+
+            var detected = AcpSetupDefaults.FindPreferredExecutable(executable.Text);
+            if (detected is not null && !string.Equals(executable.Text, detected, StringComparison.OrdinalIgnoreCase))
+            {
+                executable.Text = detected;
+            }
             try
             {
                 var options = Read(); options.Validate();
@@ -97,10 +243,19 @@ public sealed partial class MainPage
                 var saved = (provider ?? existing) is { } currentProvider
                     ? currentProvider with { Name = name.Text.Trim() }
                     : new StoredProvider(providerId, name.Text.Trim(), "", "", true, snapshot.Providers.Count * 10, 2, null, ProviderKind.AcpAgent);
-                store.Save(saved.Id, options);
-                await _repository.UpsertProviderAsync(saved);
+                await AcpConfigurationTransaction.SaveAsync(
+                    store,
+                    saved.Id,
+                    options,
+                    () => _repository.UpsertProviderAsync(saved));
             }
-            catch (Exception exception) { args.Cancel = true; error.Text = exception is ArgumentException or JsonException ? exception.Message : "本机配置未保存，请检查路径和数据目录。"; }
+            catch (Exception exception)
+            {
+                args.Cancel = true;
+                error.Text = exception is ArgumentException or JsonException or AcpConfigurationTransactionException or AcpConfigurationStorageException
+                    ? exception.Message
+                    : "本机配置未保存，请检查路径和数据目录。";
+            }
             finally { deferral.Complete(); }
         };
         dialog.SecondaryButtonClick += async (_, args) =>
@@ -123,7 +278,7 @@ public sealed partial class MainPage
         foreach (var arg in new[] { "--gemini-dir", directory, "--disable-telemetry", "--include-default-customizations=false" }) start.ArgumentList.Add(arg);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(options.StartupTimeoutSeconds));
         await using var client = new AcpProcessClient(start);
-        var result = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway probe", version = "0.73.1" } }, timeout.Token);
+        var result = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway probe", version = "0.73.2" } }, timeout.Token);
         return result.GetProperty("protocolVersion").GetInt32() == 1 ? "ACP v1 握手成功。尚未验证登录、模型推理和工具隔离。" : "该 ACP 协议版本暂不支持。";
     }
 }

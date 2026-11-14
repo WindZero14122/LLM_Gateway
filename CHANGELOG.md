@@ -2,6 +2,15 @@
 
 > 当前与后续版本记录写入本文件。由旧 `AGENTS.md` 提取的历史版本记录见 [docs/history/AGENTS-change-history.md](docs/history/AGENTS-change-history.md)，整理前全文归档见 [docs/history/agents-legacy-20261114.md](docs/history/agents-legacy-20261114.md)。
 
+## 0.73.2（2026-11-14）
+
+- 简化 `Antigravity ACP` 本机配置：自动探测 PATH、`%LOCALAPPDATA%\agy\bin` 和常见安装目录，默认复用已登录的官方 CLI；用户无需先填写内部路径或认证值。
+- 登录方式改为可读选项，默认显示“使用已登录的 CLI 账号（推荐）”；Gemini API Key 和 Google Agent Platform 仍可显式选择，持久化协议值保持不变。
+- 启动参数、可执行文件、并发、超时和独立配置目录收进“高级设置”；自定义 ACP Agent 仍显示名称与可执行文件选项，并支持浏览选择。
+- 未找到 CLI 时给出可操作提示；自动探测只接受官方 `agy`，避免把不兼容的 `gemini` 命令与 `acp` 参数组合。未知或损坏的已有认证配置会保留并阻止静默覆盖；本机配置先暂存，供应商写入成功后才原子提交。删除自定义 ACP 供应商会清理独立 profile，数据库删除失败时恢复。
+- 新增自动发现、缺失路径、认证映射、未知认证保留、暂存提交、删除与回滚回归。内置 `Antigravity ACP` 仍默认推荐缓存登录，Core 对自定义 Agent 保留原默认值。
+- 验证：简化配置、内置供应商与 ACP 定向 46/46，完整 Release 2679/2679；隔离 Release 应用通过 UIA 与截图确认供应商列表显示 `Antigravity ACP`，首屏仅保留登录方式与高级设置，展开后自动路径和参数正确，真实 ACP v1 `initialize` 握手成功且配置可保存。x64 与 ARM64 安装器通过自包含、资源、PE 架构和 FileVersion 门禁，仅构建、未安装。
+
 ## 0.73.1（2026-11-14）
 
 - 将独立 ACP 文字 API 接入 0.71.2 发布线，并在供应商列表提供可见的 `Antigravity ACP` 内置入口；首次打开可直接配置本机 CLI 路径、独立 profile 与认证方式。

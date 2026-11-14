@@ -61,4 +61,17 @@ public sealed class BuiltInProviderCatalogTests
         Assert.DoesNotContain(providers, provider =>
             string.Equals(provider.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Builtin_antigravity_acp_can_be_configured_directly_by_saved_id()
+    {
+        var savedBuiltinId = BuiltInProviderCatalog.AntigravityAcpProviderId;
+
+        var visible = BuiltInProviderCatalog.CreateMissingPlaceholders(
+            [],
+            0,
+            "dpapi:v1:placeholder");
+        var acp = Assert.Single(visible, provider => provider.Id == savedBuiltinId);
+        Assert.Equal(ProviderKind.AcpAgent, acp.Kind);
+    }
 }

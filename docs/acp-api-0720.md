@@ -1,4 +1,4 @@
-# ACP API 接入：0.73.1
+# ACP API 接入：0.73.2
 
 ## 已交付范围
 
@@ -10,10 +10,10 @@
 
 ## 使用
 
-1. 在供应商页选择内置的 `Antigravity ACP` 卡片，或选择“添加 ACP 供应商”配置其他 ACP Agent。填写已经安装的官方 CLI 的完整路径，参数保持 `["acp"]`。网关不会安装 CLI。
-   内置 `Antigravity ACP` 使用固定供应商 ID 独立去重；已添加其他 ACP Agent 时仍会显示，保存后也不会重复出现占位卡。
+1. 在供应商页选择内置的 `Antigravity ACP` 卡片，或选择“添加 ACP 供应商”配置其他 ACP Agent。内置入口会自动探测 `agy`，默认复用已登录的官方 CLI；只有需要 API Key 时才切换登录方式。网关不会安装 CLI。
+   启动参数、可执行文件、并发、超时和独立配置目录位于“高级设置”。未检测到 CLI 时可在高级设置中浏览选择；自定义 ACP Agent 仍会显示名称与可执行文件选项。内置 `Antigravity ACP` 使用固定供应商 ID 独立去重；已添加其他 ACP Agent 时仍会显示，保存后也不会重复出现占位卡。
 2. “测试握手”只发送 `initialize`，不登录、不创建会话、不调用模型。实际 CLI 返回协议版本 1 才算通过；通过不代表账号、推理或工具隔离验收通过。
-3. 保存后，在供应商详情的“ACP 本机配置”读取独立 profile 路径。默认使用 `gemini-api-key`，不会自动尝试个人账号登录。`cached` 会使用官方 CLI 缓存认证，系统密钥环是否按 profile 隔离未完成验证，不能保证与日常 CLI 账号独立；仅在明确确认官方 CLI 所用账号后选择。需要登录时，手动以官方 CLI 的 `--gemini-dir <profile>` 进行。网关不自动打开浏览器或切换账号。
+3. 保存后，在供应商详情的“ACP 本机配置”读取独立 profile 路径。内置 `Antigravity ACP` 首次配置默认推荐 `cached`，复用已登录的官方 CLI；系统密钥环是否按 profile 隔离未完成验证，不能保证与日常 CLI 账号独立，仅在明确确认官方 CLI 所用账号后使用。自定义 ACP Agent 的 Core 默认仍为 `gemini-api-key`；需要登录时，手动以官方 CLI 的 `--gemini-dir <profile>` 进行。网关不自动打开浏览器或切换账号。
 4. API Key 方式选择 `gemini-api-key`，从启动网关进程的 `GEMINI_API_KEY` 环境变量读取；Key 不填入启动参数，不存入网关 JSON。`agent-platform` 使用官方 CLI 支持的应用默认凭据。此功能不保证任何个人订阅转 API 用法获得允许。
 5. 手动添加官方会话实际提供的精确模型 ID，并运行“文字”或“流式”模型测试。模型切换必须被 Agent 确认，不存在时返回错误，不悄悄使用默认模型。
 6. 在现有下游选择该模型，继续使用网关 Local API Key。示例：
@@ -71,6 +71,7 @@
 - 官方 CLI 1.5.4：使用隔离 `--gemini-dir` 完成真实 `initialize`，返回 protocolVersion=1、Antigravity ACP Server 1.5.4。未发送 authenticate、session/new 或 session/prompt。
 - 本地 .NET 模拟 ACP 进程覆盖双 API 四种文字形态、精确正文、用量、思考过滤、权限拒绝、认证失败、非 v1 协议、缺失模型、断流、超时、意外工具、取消、并发释放、持久化、历史隔离与 store=false。模拟程序不联网、不使用账号。
 - 0.73.1 全量 Release：2662/2662，通过且 0 跳过；内置供应商目录定向 3/3，覆盖 Antigravity ACP 存在、已有自定义 ACP 时仍可见、保存内置项后不重复。ACP 工具桥、pending、回调端点与认证分区的定向测试全部通过。
+- 0.73.2 简化配置定向：自动发现、未知认证保留、暂存提交、删除回滚、目录所有权与失败补偿等 46/46 通过；隔离 Release 应用的 UIA 截图确认首屏默认显示“使用已登录的 CLI 账号（推荐）”，高级设置展开后自动填入本机 `agy.exe`、参数和请求限制。
 - stdio 桥通过真实子进程覆盖 initialize、tools/list、tools/call、未声明工具、错误 JSON-RPC、回调非 2xx 后继续服务；回调端点通过实际 HTTP 网关覆盖成功结果、错误令牌、跨分区、过期、chunked 超限、非法 JSON 与短超时取消。
 - 构建存在既有 WMC1506，测试重新编译存在既有三项 CS8602。vstest 需要在沙箱外运行以使用回环通信；WinUI 资源构建使用工作树内临时目录。
 - Release 版本使用隔离数据目录启动并通过 UIA 验收：供应商页显示 `Antigravity ACP`，滚动后 `isOffscreen=false`；未安装安装器。
@@ -87,13 +88,13 @@
 
 ## 安装器交付
 
-最终安装器已通过自包含运行时、资源、PE 架构与 FileVersion 0.73.1.0 门禁，仅构建、未安装：
+最终安装器已通过自包含运行时、资源、PE 架构与 FileVersion 0.73.2.0 门禁，仅构建、未安装：
 
 | 架构 | 文件 | 字节数 |
 | --- | --- | ---: |
-| x64 | LLMGateway-Setup-0.73.1-x64.exe | 67,403,331 |
-| ARM64 | LLMGateway-Setup-0.73.1-arm64.exe | 62,544,928 |
+| x64 | LLMGateway-Setup-0.73.2-x64.exe | 67,434,573 |
+| ARM64 | LLMGateway-Setup-0.73.2-arm64.exe | 62,539,895 |
 
-两份安装器位于当前工作树的 `artifacts/`，尚未安装；真实模型推理、真实官方工具隔离、安装后桌面交互和真实下游客户端验收仍待执行。
+两份安装器的 FileVersion 均为 `0.73.2.0`，SHA-256 分别为 `A5872D672DA6385B5B7AF62DBF33BFD86E6CBC23B00D483F74F916F85DDDBF2E`（x64）和 `8CC2D45B1FE6CD37F29071137268BA32CFCA6E4A40257FD3B6CE6DBABE052984`（ARM64），校验清单为 `LLMGateway-Setup-0.73.2-SHA256SUMS.txt`。安装器位于当前工作树的 `artifacts/`，仅构建、未安装；真实模型推理、真实官方工具隔离、安装后桌面交互和真实下游客户端验收仍待执行。
 
 本机打包需要沙箱外执行现有脚本。沙箱内 `dotnet` 和 vstest 在初始化或回环连接阶段受限；正式构建按单 RID 依次还原和打包，避免最后一次还原覆盖另一架构的项目资产。未删除任何历史安装器或用户文件。

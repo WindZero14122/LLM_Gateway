@@ -15,7 +15,7 @@ public sealed record AcpAgentOptions
     public void Validate()
     {
         if (!Path.IsPathFullyQualified(ExecutablePath) || !File.Exists(ExecutablePath))
-            throw new ArgumentException("Choose an existing absolute ACP executable path.");
+            throw new ArgumentException("未找到 ACP CLI，请安装官方 CLI，或在高级设置中浏览选择可执行文件。");
         if (Arguments is null || Arguments.Length > 32 || Arguments.Any(a => a is null || a.Length > 4096))
             throw new ArgumentException("Invalid ACP argument array.");
         // The runtime owns profile, working directory and permission flags.

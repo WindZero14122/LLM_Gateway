@@ -4013,7 +4013,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 return;
             }
 
-            await _repository.DeleteProviderAsync(provider.Id);
+            if (provider.Kind == ProviderKind.AcpAgent)
+            {
+                await AcpConfigurationTransaction.DeleteAsync(
+                    new AcpAgentConfigurationStore(_dataDirectories),
+                    provider.Id,
+                    () => _repository.DeleteProviderAsync(provider.Id));
+            }
+            else
+            {
+                await _repository.DeleteProviderAsync(provider.Id);
+            }
             _quotaRefreshTimer.Stop();
             _quotaLoadVersion++;
             _oauthQuotaLoadVersion++;
@@ -6041,7 +6051,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 return;
             }
 
-            await _repository.DeleteProviderAsync(provider.Id);
+            if (provider.Kind == ProviderKind.AcpAgent)
+            {
+                await AcpConfigurationTransaction.DeleteAsync(
+                    new AcpAgentConfigurationStore(_dataDirectories),
+                    provider.Id,
+                    () => _repository.DeleteProviderAsync(provider.Id));
+            }
+            else
+            {
+                await _repository.DeleteProviderAsync(provider.Id);
+            }
             await AfterSaveAsync();
         }
         catch (Exception exception)
