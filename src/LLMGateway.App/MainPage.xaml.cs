@@ -6929,6 +6929,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private async void ProviderModelEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: StoredProviderModel model })
+        {
+            await EditProviderModelAsync(model);
+        }
+    }
+
     private void ProviderModelToggleSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleSwitch toggle || toggle.Tag is not StoredProviderModel modelAtEvent)
@@ -9611,9 +9619,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var panel = new StackPanel { Spacing = 8 };
         var visionSwitch = CreateCapabilityToggle(
             "ModelCapabilityVision",
-            "图片能力",
+            "图片输入",
             ModelCapabilityEditorDefaults.IsEnabled(Capability.Vision, profile.GetState(Capability.Vision)));
-        panel.Children.Add(BuildToggleRow("图片", visionSwitch));
+        panel.Children.Add(BuildToggleRow("图片输入", visionSwitch));
 
         var configuredEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
         var defaultEfforts = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
@@ -9625,8 +9633,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             profile.GetState(Capability.Reasoning));
         var reasoningSwitch = CreateCapabilityToggle("ModelCapabilityReasoning", "思考能力", reasoningEnabled);
         var reasoningSwitches = new List<ToggleSwitch>(ReasoningEffortLabels.Length);
-        var reasoningPanel = new StackPanel { Spacing = 4 };
-        reasoningPanel.Children.Add(new TextBlock { Text = "支持的思考强度", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
+        var reasoningStrengthPanel = new StackPanel { Spacing = 4 };
+        reasoningStrengthPanel.Children.Add(new TextBlock { Text = "支持的思考强度", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
         foreach (var (effort, label) in ReasoningEffortLabels)
         {
             var toggle = CreateCapabilityToggle(
@@ -9634,93 +9642,42 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 "思考强度 " + label,
                 selectedEfforts.Contains(effort),
                 effort);
-            toggle.IsEnabled = reasoningEnabled;
             reasoningSwitches.Add(toggle);
-            reasoningPanel.Children.Add(BuildToggleRow(label, toggle));
+            reasoningStrengthPanel.Children.Add(BuildToggleRow(label, toggle));
         }
-        var reasoningPanelExpander = new StackPanel { Spacing = 4 };
-        reasoningPanelExpander.Children.Add(reasoningPanel);
-        var applyingReasoningDefaults = false;
-        void UpdateReasoningControls(bool applyDefaults)
+        var reasoningExpanderContent = new StackPanel { Spacing = 8 };
+        reasoningExpanderContent.Children.Add(BuildToggleRow("思考", reasoningSwitch));
+        var reasoningStrengthContainer = new Border
         {
+            Child = reasoningStrengthPanel,
+            IsHitTestVisible = reasoningEnabled,
+            Opacity = reasoningEnabled ? 1 : 0.45
+        };
+        reasoningExpanderContent.Children.Add(reasoningStrengthContainer);
+        void SetReasoningControlAvailability(bool isEnabled)
+        {
+            reasoningStrengthContainer.IsHitTestVisible = isEnabled;
+            reasoningStrengthContainer.Opacity = isEnabled ? 1 : 0.45;
             foreach (var toggle in reasoningSwitches)
             {
-                toggle.IsEnabled = reasoningSwitch.IsOn;
-            }
-
-            if (!reasoningSwitch.IsOn)
-            {
-                if (applyDefaults)
-                {
-                    applyingReasoningDefaults = true;
-                    try
-                    {
-                        foreach (var toggle in reasoningSwitches)
-                        {
-                            toggle.IsOn = false;
-                        }
-                    }
-                    finally
-                    {
-                        applyingReasoningDefaults = false;
-                    }
-                }
-                return;
-            }
-
-            if (!applyDefaults || reasoningSwitches.Any(static toggle => toggle.IsOn))
-            {
-                return;
-            }
-
-            applyingReasoningDefaults = true;
-            try
-            {
-                var enabledDefaults = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
-                    CapabilityState.Supported,
-                    configuredEfforts: null);
-                foreach (var toggle in reasoningSwitches)
-                {
-                    toggle.IsOn = toggle.Tag is ReasoningEffort effort && enabledDefaults.Contains(effort);
-                }
-            }
-            finally
-            {
-                applyingReasoningDefaults = false;
+                toggle.IsEnabled = isEnabled;
             }
         }
 
-        reasoningSwitch.Toggled += (_, _) => UpdateReasoningControls(applyDefaults: true);
-        foreach (var toggle in reasoningSwitches)
-        {
-            toggle.Toggled += (_, _) =>
-            {
-                if (!applyingReasoningDefaults && reasoningSwitch.IsOn &&
-                    reasoningSwitches.All(static candidate => !candidate.IsOn))
-                {
-                    reasoningSwitch.IsOn = false;
-                }
-            };
-        }
-        var reasoningExpander = new Expander
-        {
-            Header = BuildToggleRow("思考", reasoningSwitch),
-            IsExpanded = reasoningEnabled,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Content = reasoningPanelExpander
-        };
-        AutomationProperties.SetAutomationId(reasoningExpander, "ModelCapabilityReasoningExpander");
         reasoningSwitch.Toggled += (_, _) =>
         {
-            reasoningExpander.IsExpanded = reasoningSwitch.IsOn;
-            AutomationProperties.SetHelpText(reasoningExpander, reasoningSwitch.IsOn
-                ? "展开或折叠思考强度"
-                : "开启思考后可展开思考强度");
+            SetReasoningControlAvailability(reasoningSwitch.IsOn);
         };
-        AutomationProperties.SetHelpText(reasoningExpander, reasoningEnabled
-            ? "展开或折叠思考强度"
-            : "开启思考后可展开思考强度");
+        SetReasoningControlAvailability(reasoningEnabled);
+        var reasoningExpander = new Expander
+        {
+            Header = "思考",
+            IsExpanded = true,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = reasoningExpanderContent
+        };
+        AutomationProperties.SetAutomationId(reasoningExpander, "ModelCapabilityReasoningExpander");
         panel.Children.Add(reasoningExpander);
         var contextWindowCombo = new ComboBox
         {
@@ -9838,13 +9795,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     private static IReadOnlyList<ReasoningEffort> ReadReasoningEfforts(ModelCapabilityEditor editor)
-        => editor.ReasoningSwitch.IsOn
-            ? editor.ReasoningEffortSwitches
-                .Where(static toggle => toggle.IsOn)
-                .Select(static toggle => (ReasoningEffort)toggle.Tag!)
-                .Distinct()
-                .ToArray()
-            : Array.Empty<ReasoningEffort>();
+        => editor.ReasoningEffortSwitches
+            .Where(static toggle => toggle.IsOn)
+            .Select(static toggle => (ReasoningEffort)toggle.Tag!)
+            .Distinct()
+            .ToArray();
 
     private static int ReadContextWindow(ModelCapabilityEditor editor)
         => editor.ContextWindowCombo.SelectedItem is ComboBoxItem { Tag: int tokenCount }

@@ -549,6 +549,7 @@
                                                                     <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" Padding="8,4" FontSize="12" />
                                                                     <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" Padding="8,4" FontSize="12" />
                                                                     <Button Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" Padding="8,4" FontSize="12" />
+                                                                    <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" AutomationProperties.Name="编辑模型" />
                                                                 </StackPanel>
                                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
                                                                     <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast tier；Codex OAuth 使用兼容值 priority。实际速度与额度倍率视模型和账号可用性而定。" />

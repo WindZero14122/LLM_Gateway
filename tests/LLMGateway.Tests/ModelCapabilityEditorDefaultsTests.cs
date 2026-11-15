@@ -22,6 +22,29 @@ public sealed class ModelCapabilityEditorDefaultsTests
     }
 
     [Fact]
+    public void Reasoning_editor_unlocks_configured_strengths_when_supported()
+    {
+        var configured = new[] { ReasoningEffort.Low, ReasoningEffort.High };
+        var editorValues = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
+            CapabilityState.Supported,
+            configured);
+        Assert.Equal(configured, editorValues);
+        Assert.True(ModelCapabilityEditorDefaults.IsEnabled(Capability.Reasoning, CapabilityState.Supported));
+        Assert.False(ModelCapabilityEditorDefaults.IsEnabled(Capability.Reasoning, CapabilityState.Unsupported));
+    }
+
+    [Fact]
+    public void Reasoning_editor_preserves_configured_strengths_while_disabled()
+    {
+        var configured = new[] { ReasoningEffort.Medium, ReasoningEffort.Max };
+        var editorValues = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
+            CapabilityState.Unsupported,
+            configured);
+
+        Assert.Equal(configured, editorValues);
+    }
+
+    [Fact]
     public void Text_model_editor_sets_text_support_and_preserves_other_states()
     {
         var stored = CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
