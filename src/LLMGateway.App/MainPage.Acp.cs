@@ -321,7 +321,7 @@ public sealed partial class MainPage
         foreach (var arg in new[] { "--gemini-dir", profile, "--disable-telemetry", "--include-default-customizations=false" }) start.ArgumentList.Add(arg);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(options.StartupTimeoutSeconds));
         await using var client = new AcpProcessClient(start);
-        var result = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway probe", version = "0.73.6" } }, timeout.Token);
+        var result = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway probe", version = "0.73.7" } }, timeout.Token);
         return result.GetProperty("protocolVersion").GetInt32() == 1 ? "ACP v1 握手成功。尚未验证登录、模型推理和工具隔离。" : "该 ACP 协议版本暂不支持。";
     }
 }

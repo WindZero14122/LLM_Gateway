@@ -9576,6 +9576,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         StackPanel Root,
         IReadOnlyDictionary<Capability, ComboBox> CapabilityCombos,
         ToggleSwitch VisionSwitch,
+        ToggleSwitch ReasoningSwitch,
         IReadOnlyList<ToggleSwitch> ReasoningEffortSwitches,
         ComboBox ContextWindowCombo);
 
@@ -9608,59 +9609,119 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var profile = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
         var capabilityCombos = new Dictionary<Capability, ComboBox>();
         var panel = new StackPanel { Spacing = 8 };
-        var visionSwitch = new ToggleSwitch
-        {
-            Header = "图片",
-            IsOn = ModelCapabilityEditorDefaults.IsEnabled(Capability.Vision, profile.GetState(Capability.Vision)),
-            OnContent = string.Empty,
-            OffContent = string.Empty,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            MinWidth = 0
-        };
-        AutomationProperties.SetAutomationId(visionSwitch, "ModelCapabilityVision");
-        AutomationProperties.SetName(visionSwitch, "图片能力");
-        panel.Children.Add(visionSwitch);
+        var visionSwitch = CreateCapabilityToggle(
+            "ModelCapabilityVision",
+            "图片能力",
+            ModelCapabilityEditorDefaults.IsEnabled(Capability.Vision, profile.GetState(Capability.Vision)));
+        panel.Children.Add(BuildToggleRow("图片", visionSwitch));
 
         var configuredEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
         var defaultEfforts = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
             profile.GetState(Capability.Reasoning),
             configuredEfforts);
         var selectedEfforts = new HashSet<ReasoningEffort>(defaultEfforts);
+        var reasoningEnabled = ModelCapabilityEditorDefaults.IsEnabled(
+            Capability.Reasoning,
+            profile.GetState(Capability.Reasoning));
+        var reasoningSwitch = CreateCapabilityToggle("ModelCapabilityReasoning", "思考能力", reasoningEnabled);
         var reasoningSwitches = new List<ToggleSwitch>(ReasoningEffortLabels.Length);
         var reasoningPanel = new StackPanel { Spacing = 4 };
         reasoningPanel.Children.Add(new TextBlock { Text = "支持的思考强度", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
-        var reasoningGrid = new Grid { ColumnSpacing = 8, RowSpacing = 2 };
-        for (var column = 0; column < 3; column++)
+        foreach (var (effort, label) in ReasoningEffortLabels)
         {
-            reasoningGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        }
-        for (var index = 0; index < ReasoningEffortLabels.Length; index++)
-        {
-            var (effort, label) = ReasoningEffortLabels[index];
-            var toggle = new ToggleSwitch
-            {
-                Header = label,
-                IsOn = selectedEfforts.Contains(effort),
-                Tag = effort,
-                OnContent = string.Empty,
-                OffContent = string.Empty,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                MinWidth = 0
-            };
+            var toggle = CreateCapabilityToggle(
+                "ModelCapabilityReasoning" + effort,
+                "思考强度 " + label,
+                selectedEfforts.Contains(effort),
+                effort);
+            toggle.IsEnabled = reasoningEnabled;
             reasoningSwitches.Add(toggle);
-            var row = index / 3;
-            if (reasoningGrid.RowDefinitions.Count <= row)
+            reasoningPanel.Children.Add(BuildToggleRow(label, toggle));
+        }
+        var reasoningPanelExpander = new StackPanel { Spacing = 4 };
+        reasoningPanelExpander.Children.Add(reasoningPanel);
+        var applyingReasoningDefaults = false;
+        void UpdateReasoningControls(bool applyDefaults)
+        {
+            foreach (var toggle in reasoningSwitches)
             {
-                reasoningGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                toggle.IsEnabled = reasoningSwitch.IsOn;
             }
 
-            Grid.SetRow(toggle, row);
-            Grid.SetColumn(toggle, index % 3);
-            reasoningGrid.Children.Add(toggle);
+            if (!reasoningSwitch.IsOn)
+            {
+                if (applyDefaults)
+                {
+                    applyingReasoningDefaults = true;
+                    try
+                    {
+                        foreach (var toggle in reasoningSwitches)
+                        {
+                            toggle.IsOn = false;
+                        }
+                    }
+                    finally
+                    {
+                        applyingReasoningDefaults = false;
+                    }
+                }
+                return;
+            }
+
+            if (!applyDefaults || reasoningSwitches.Any(static toggle => toggle.IsOn))
+            {
+                return;
+            }
+
+            applyingReasoningDefaults = true;
+            try
+            {
+                var enabledDefaults = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
+                    CapabilityState.Supported,
+                    configuredEfforts: null);
+                foreach (var toggle in reasoningSwitches)
+                {
+                    toggle.IsOn = toggle.Tag is ReasoningEffort effort && enabledDefaults.Contains(effort);
+                }
+            }
+            finally
+            {
+                applyingReasoningDefaults = false;
+            }
         }
 
-        reasoningPanel.Children.Add(reasoningGrid);
-        panel.Children.Add(reasoningPanel);
+        reasoningSwitch.Toggled += (_, _) => UpdateReasoningControls(applyDefaults: true);
+        foreach (var toggle in reasoningSwitches)
+        {
+            toggle.Toggled += (_, _) =>
+            {
+                if (!applyingReasoningDefaults && reasoningSwitch.IsOn &&
+                    reasoningSwitches.All(static candidate => !candidate.IsOn))
+                {
+                    reasoningSwitch.IsOn = false;
+                }
+            };
+        }
+        var reasoningExpander = new Expander
+        {
+            Header = BuildToggleRow("思考", reasoningSwitch),
+            IsExpanded = reasoningEnabled,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = reasoningPanelExpander
+        };
+        AutomationProperties.SetAutomationId(reasoningExpander, "ModelCapabilityReasoningExpander");
+        reasoningSwitch.Toggled += (_, _) =>
+        {
+            reasoningExpander.IsExpanded = reasoningSwitch.IsOn;
+            AutomationProperties.SetHelpText(reasoningExpander, reasoningSwitch.IsOn
+                ? "展开或折叠思考强度"
+                : "开启思考后可展开思考强度");
+        };
+        AutomationProperties.SetHelpText(reasoningExpander, reasoningEnabled
+            ? "展开或折叠思考强度"
+            : "开启思考后可展开思考强度");
+        panel.Children.Add(reasoningExpander);
         var contextWindowCombo = new ComboBox
         {
             Header = "上下文",
@@ -9690,8 +9751,46 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             panel,
             capabilityCombos,
             visionSwitch,
+            reasoningSwitch,
             reasoningSwitches,
             contextWindowCombo);
+    }
+
+    private static ToggleSwitch CreateCapabilityToggle(
+        string automationId,
+        string automationName,
+        bool isOn,
+        object? tag = null)
+    {
+        var toggle = new ToggleSwitch
+        {
+            IsOn = isOn,
+            Tag = tag,
+            OnContent = string.Empty,
+            OffContent = string.Empty,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            MinWidth = 0
+        };
+        AutomationProperties.SetAutomationId(toggle, automationId);
+        AutomationProperties.SetName(toggle, automationName);
+        return toggle;
+    }
+
+    private static Grid BuildToggleRow(string label, ToggleSwitch toggle)
+    {
+        var row = new Grid { ColumnSpacing = 12, MinHeight = 40 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(new TextBlock
+        {
+            Text = label,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap
+        });
+        Grid.SetColumn(toggle, 1);
+        row.Children.Add(toggle);
+        return row;
     }
 
     private static Grid BuildCapabilityComboGrid(
@@ -9739,11 +9838,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     }
 
     private static IReadOnlyList<ReasoningEffort> ReadReasoningEfforts(ModelCapabilityEditor editor)
-        => editor.ReasoningEffortSwitches
-            .Where(static toggle => toggle.IsOn)
-            .Select(static toggle => (ReasoningEffort)toggle.Tag!)
-            .Distinct()
-            .ToArray();
+        => editor.ReasoningSwitch.IsOn
+            ? editor.ReasoningEffortSwitches
+                .Where(static toggle => toggle.IsOn)
+                .Select(static toggle => (ReasoningEffort)toggle.Tag!)
+                .Distinct()
+                .ToArray()
+            : Array.Empty<ReasoningEffort>();
 
     private static int ReadContextWindow(ModelCapabilityEditor editor)
         => editor.ContextWindowCombo.SelectedItem is ComboBoxItem { Tag: int tokenCount }
@@ -9760,7 +9861,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             static pair => pair.Value.SelectedItem is ComboBoxItem { Tag: CapabilityState state }
                 ? state
                 : CapabilityState.Unknown);
-        states[Capability.Reasoning] = ReadReasoningEfforts(editor).Count > 0
+        states[Capability.Reasoning] = editor.ReasoningSwitch.IsOn
             ? CapabilityState.Supported
             : CapabilityState.Unsupported;
         return ModelCapabilityEditorDefaults.ResolveEditedCapabilities(

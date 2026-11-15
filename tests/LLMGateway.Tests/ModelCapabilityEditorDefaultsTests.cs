@@ -14,6 +14,14 @@ public sealed class ModelCapabilityEditorDefaultsTests
     }
 
     [Fact]
+    public void Reasoning_switch_defaults_to_disabled_until_explicitly_supported()
+    {
+        Assert.False(ModelCapabilityEditorDefaults.IsEnabled(Capability.Reasoning, CapabilityState.Unknown));
+        Assert.True(ModelCapabilityEditorDefaults.IsEnabled(Capability.Reasoning, CapabilityState.Supported));
+        Assert.False(ModelCapabilityEditorDefaults.IsEnabled(Capability.Reasoning, CapabilityState.Unsupported));
+    }
+
+    [Fact]
     public void Text_model_editor_sets_text_support_and_preserves_other_states()
     {
         var stored = CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>

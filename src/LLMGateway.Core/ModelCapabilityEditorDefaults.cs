@@ -22,7 +22,7 @@ public static class ModelCapabilityEditorDefaults
         {
             CapabilityState.Supported => true,
             CapabilityState.Unsupported => false,
-            _ => capability is not Capability.Video
+            _ => capability is not (Capability.Video or Capability.Reasoning)
         };
 
     /// <summary>
