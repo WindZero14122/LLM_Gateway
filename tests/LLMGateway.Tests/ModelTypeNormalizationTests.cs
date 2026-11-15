@@ -57,31 +57,24 @@ public sealed class ModelTypeNormalizationTests
     }
 
     [Fact]
-    public void Model_type_editor_primary_follows_selection_and_requires_a_selected_type()
+    public void Model_type_editor_initial_selection_prefers_a_valid_stored_primary()
     {
         var selected = new[] { ModelType.Embedding, ModelType.Rerank };
 
-        Assert.Equal(ModelType.Rerank, ModelTypeEditorPolicy.ResolvePrimary(ModelType.Rerank, selected));
-        Assert.Equal(ModelType.Embedding, ModelTypeEditorPolicy.ResolvePrimary(ModelType.TextGeneration, selected));
-        Assert.Equal(ModelType.TextGeneration, ModelTypeEditorPolicy.ResolvePrimary(ModelType.Decision, Array.Empty<ModelType>()));
+        Assert.Equal(ModelType.Rerank, ModelTypeEditorPolicy.ResolveInitialType(selected, ModelType.Rerank));
+        Assert.Equal(ModelType.Embedding, ModelTypeEditorPolicy.ResolveInitialType(selected, ModelType.TextGeneration));
+        Assert.Equal(ModelType.Embedding, ModelTypeEditorPolicy.ResolveInitialType(selected, null));
     }
 
     [Fact]
-    public void Model_type_editor_selection_removes_duplicates_and_invalid_values()
+    public void Model_type_editor_initial_selection_ignores_invalid_values_and_defaults_to_TextGeneration()
     {
-        var selected = ModelTypeEditorPolicy.NormalizeSelection(
-            new[] { ModelType.Decision, ModelType.Embedding, ModelType.Decision, (ModelType)999 });
-
-        Assert.Equal(new[] { ModelType.Decision, ModelType.Embedding }, selected);
+        Assert.Equal(
+            ModelType.Decision,
+            ModelTypeEditorPolicy.ResolveInitialType(new[] { (ModelType)999, ModelType.Decision }, null));
+        Assert.Equal(
+            ModelType.TextGeneration,
+            ModelTypeEditorPolicy.ResolveInitialType(Array.Empty<ModelType>(), ModelType.Embedding));
         Assert.Equal("向量嵌入", ModelTypeEditorPolicy.LabelFor(ModelType.Embedding));
-    }
-
-    [Fact]
-    public void Model_type_editor_summary_describes_current_selection()
-    {
-        Assert.Equal("请选择模型类型", ModelTypeEditorPolicy.FormatSelection(Array.Empty<ModelType>()));
-        Assert.Equal("向量嵌入", ModelTypeEditorPolicy.FormatSelection(new[] { ModelType.Embedding }));
-        Assert.Equal("向量嵌入 等 2 项", ModelTypeEditorPolicy.FormatSelection(
-            new[] { ModelType.Embedding, ModelType.Rerank, ModelType.Embedding }));
     }
 }

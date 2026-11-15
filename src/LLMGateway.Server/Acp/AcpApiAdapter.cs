@@ -54,7 +54,7 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
                 await using var client = new AcpProcessClient(start);
                 var initialized = await client.RequestAsync(
                     "initialize",
-                    new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway", version = "0.73.4" } },
+                    new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway", version = "0.73.5" } },
                     deadline.Token);
                 if (!initialized.TryGetProperty("protocolVersion", out var protocolVersion) || protocolVersion.GetInt32() != 1)
                     throw new AcpApiException(502, "acp_protocol_unsupported", "This ACP protocol version is not supported.");
@@ -155,7 +155,7 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
             client = new AcpProcessClient(start);
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             startup.CancelAfter(TimeSpan.FromSeconds(options.StartupTimeoutSeconds));
-            var initialized = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway", version = "0.73.4" } }, startup.Token);
+            var initialized = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway", version = "0.73.5" } }, startup.Token);
             if (!initialized.TryGetProperty("protocolVersion", out var protocol) || protocol.GetInt32() != 1)
                 throw new AcpApiException(502, "acp_protocol_unsupported", "This ACP protocol version is not supported.");
             if (options.AuthenticationMethod != "cached")

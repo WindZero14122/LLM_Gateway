@@ -6834,15 +6834,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         capabilitySection.Children.Add(capabilityEditor.Root);
         void UpdateCapabilitySectionVisibility()
         {
-            capabilitySection.Visibility = ReadModelTypes(modelTypeEditor).Contains(ModelType.TextGeneration)
+            capabilitySection.Visibility = ReadModelType(modelTypeEditor) == ModelType.TextGeneration
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         }
-        foreach (var typeCheck in modelTypeEditor.TypeChecks.Values)
-        {
-            typeCheck.Checked += (_, _) => UpdateCapabilitySectionVisibility();
-            typeCheck.Unchecked += (_, _) => UpdateCapabilitySectionVisibility();
-        }
+        modelTypeEditor.Selector.SelectionChanged += (_, _) => UpdateCapabilitySectionVisibility();
         UpdateCapabilitySectionVisibility();
         var pricingPanel = BuildPricingEditor(model);
         var reasoningPolicyCombo = new ComboBox { Header = "Reasoning 参数处理", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -6892,11 +6888,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         try
         {
-            var modelTypes = ReadModelTypes(modelTypeEditor);
-            var preferredPrimary = modelTypeEditor.PrimaryTypeCombo.SelectedItem is ComboBoxItem { Tag: ModelType selectedPrimary }
-                ? selectedPrimary
-                : (ModelType?)null;
-            var primaryModelType = ModelTypeEditorPolicy.ResolvePrimary(preferredPrimary, modelTypes);
+            var primaryModelType = ReadModelType(modelTypeEditor);
+            var modelTypes = new[] { primaryModelType };
             var efforts = ReadReasoningEfforts(capabilityEditor);
             var policy = reasoningPolicyCombo.SelectedIndex switch
             {
@@ -9540,104 +9533,43 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     // ---------- 能力与价格编辑器 ----------
 
-    private sealed record ModelTypeEditor(
-        StackPanel Root,
-        DropDownButton Selector,
-        IReadOnlyDictionary<ModelType, CheckBox> TypeChecks,
-        ComboBox PrimaryTypeCombo);
+    private sealed record ModelTypeEditor(StackPanel Root, ComboBox Selector);
 
     private static ModelTypeEditor BuildModelTypeEditor(StoredProviderModel model)
     {
-        var selectedTypes = GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson).ToHashSet();
-        var typeChecks = new Dictionary<ModelType, CheckBox>();
-        var typeOptions = new StackPanel { Spacing = 2, MinWidth = 240 };
+        var storedTypes = GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson);
+        var selectedType = ModelTypeEditorPolicy.ResolveInitialType(storedTypes, model.PrimaryModelType);
+        var selector = new ComboBox
+        {
+            Header = "模型类型",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinHeight = 36
+        };
         foreach (var (type, label) in ModelTypeEditorPolicy.Labels)
         {
-            var checkBox = new CheckBox
+            var comboItem = new ComboBoxItem { Content = label, Tag = type };
+            selector.Items.Add(comboItem);
+            if (type == selectedType)
             {
-                Content = label,
-                IsChecked = selectedTypes.Contains(type),
-                Tag = type,
-                MinWidth = 0,
-                HorizontalAlignment = HorizontalAlignment.Stretch
-            };
-            AutomationProperties.SetAutomationId(checkBox, $"ModelType{type}");
-            AutomationProperties.SetName(checkBox, label);
-            typeChecks[type] = checkBox;
-            typeOptions.Children.Add(checkBox);
+                selector.SelectedItem = comboItem;
+            }
         }
-
-        var typeFlyout = new Flyout
+        if (selector.SelectedItem is null)
         {
-            Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
-            ShouldConstrainToRootBounds = true,
-            Content = typeOptions
-        };
-        var selector = new DropDownButton
-        {
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            MinHeight = 36,
-            Content = string.Empty,
-            Flyout = typeFlyout
-        };
+            selector.SelectedIndex = 0;
+        }
         AutomationProperties.SetAutomationId(selector, "ModelTypeSelector");
-        AutomationProperties.SetName(selector, "模型类型");
+        AutomationProperties.SetName(selector, "模型类型：" + ModelTypeEditorPolicy.LabelFor(selectedType));
 
-        var primaryCombo = new ComboBox
-        {
-            Header = "主展示类型",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
         var panel = new StackPanel { Spacing = 4 };
-        panel.Children.Add(new TextBlock { Text = "模型类型", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(selector);
-        panel.Children.Add(primaryCombo);
-
-        void RefreshSelection()
-        {
-            var selectedPrimary = primaryCombo.SelectedItem is ComboBoxItem { Tag: ModelType current } ? current : model.PrimaryModelType;
-            var selected = ModelTypeEditorPolicy.Labels
-                .Where(item => typeChecks[item.Type].IsChecked == true)
-                .Select(item => item.Type)
-                .ToArray();
-            primaryCombo.Items.Clear();
-            foreach (var type in selected)
-            {
-                var label = ModelTypeEditorPolicy.LabelFor(type);
-                var comboItem = new ComboBoxItem { Content = label, Tag = type };
-                primaryCombo.Items.Add(comboItem);
-                if (type == selectedPrimary)
-                {
-                    primaryCombo.SelectedItem = comboItem;
-                }
-            }
-
-            if (primaryCombo.SelectedItem is null && primaryCombo.Items.Count > 0)
-            {
-                primaryCombo.SelectedIndex = 0;
-            }
-
-            var selectionSummary = ModelTypeEditorPolicy.FormatSelection(selected);
-            selector.Content = selectionSummary;
-            AutomationProperties.SetName(selector, "模型类型：" + selectionSummary);
-        }
-
-        foreach (var checkBox in typeChecks.Values)
-        {
-            checkBox.Checked += (_, _) => RefreshSelection();
-            checkBox.Unchecked += (_, _) => RefreshSelection();
-        }
-        RefreshSelection();
-
-        return new ModelTypeEditor(panel, selector, typeChecks, primaryCombo);
+        return new ModelTypeEditor(panel, selector);
     }
 
-    private static IReadOnlyList<ModelType> ReadModelTypes(ModelTypeEditor editor)
-        => ModelTypeEditorPolicy.Labels
-            .Where(item => editor.TypeChecks[item.Type].IsChecked == true)
-            .Select(static item => item.Type)
-            .ToArray();
+    private static ModelType ReadModelType(ModelTypeEditor editor)
+        => editor.Selector.SelectedItem is ComboBoxItem { Tag: ModelType selected }
+            ? selected
+            : ModelType.TextGeneration;
 
     private sealed record ModelCapabilityEditor(
         StackPanel Root,

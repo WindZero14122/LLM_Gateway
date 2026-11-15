@@ -2,6 +2,12 @@
 
 > 当前与后续版本记录写入本文件。由旧 `AGENTS.md` 提取的历史版本记录见 [docs/history/AGENTS-change-history.md](docs/history/AGENTS-change-history.md)，整理前全文归档见 [docs/history/agents-legacy-20261114.md](docs/history/agents-legacy-20261114.md)。
 
+## 0.73.5（2026-11-15）
+
+- 编辑模型弹窗将“模型类型”收紧为单选下拉菜单，并移除“主展示类型”；切换分类后文本生成配置立即联动显隐。
+- 保存时将所选分类同时写入 `ModelTypesJson` 和 `PrimaryModelType`，已有单类型与多类型模型的回显优先使用有效主类型，不需要数据库迁移。
+- 新增单选回显选择的回归测试；版本同步到 0.73.5。
+
 ## 0.73.4（2026-11-15）
 
 - 编辑模型弹窗的模型类型由 8 个独立开关改为可多选下拉菜单，按钮直接显示当前分类摘要；展开面板后可连续勾选多项，不再占用大块纵向表单空间。

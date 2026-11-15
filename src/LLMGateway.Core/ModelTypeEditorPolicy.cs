@@ -15,38 +15,18 @@ public static class ModelTypeEditorPolicy
         (ModelType.Decision, "判断 / 决策")
     });
 
-    /// <summary>Returns the selectable primary type for a current selection.</summary>
-    public static ModelType ResolvePrimary(ModelType? preferred, IEnumerable<ModelType> selected)
-    {
-        var types = NormalizeSelection(selected);
-        return preferred is { } value && types.Contains(value) ? value : types[0];
-    }
-
-    /// <summary>Drops unknown enum values, removes duplicates, and guarantees at least one type.</summary>
-    public static IReadOnlyList<ModelType> NormalizeSelection(IEnumerable<ModelType> selected)
+    /// <summary>Selects the stored primary type when possible, otherwise the first valid type.</summary>
+    public static ModelType ResolveInitialType(IEnumerable<ModelType> selected, ModelType? preferred)
     {
         var types = selected
             .Where(static type => Enum.IsDefined(type))
             .Distinct()
             .ToArray();
-        return types.Length == 0 ? new[] { ModelType.TextGeneration } : types;
+        return preferred is { } value && types.Contains(value)
+            ? value
+            : types.FirstOrDefault(ModelType.TextGeneration);
     }
 
     public static string LabelFor(ModelType type)
         => Labels.First(item => item.Type == type).Label;
-
-    /// <summary>Builds the compact summary shown by the model type selector.</summary>
-    public static string FormatSelection(IEnumerable<ModelType> selected)
-    {
-        var types = selected
-            .Where(static type => Enum.IsDefined(type))
-            .Distinct()
-            .ToArray();
-        return types.Length switch
-        {
-            0 => "请选择模型类型",
-            1 => LabelFor(types[0]),
-            _ => LabelFor(types[0]) + $" 等 {types.Length} 项"
-        };
-    }
 }
