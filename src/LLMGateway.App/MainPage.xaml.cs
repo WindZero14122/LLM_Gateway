@@ -6834,13 +6834,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         capabilitySection.Children.Add(capabilityEditor.Root);
         void UpdateCapabilitySectionVisibility()
         {
-            capabilitySection.Visibility = modelTypeEditor.TypeSwitches[ModelType.TextGeneration].IsOn
+            capabilitySection.Visibility = ReadModelTypes(modelTypeEditor).Contains(ModelType.TextGeneration)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         }
-        foreach (var typeSwitch in modelTypeEditor.TypeSwitches.Values)
+        foreach (var typeCheck in modelTypeEditor.TypeChecks.Values)
         {
-            typeSwitch.Toggled += (_, _) => UpdateCapabilitySectionVisibility();
+            typeCheck.Checked += (_, _) => UpdateCapabilitySectionVisibility();
+            typeCheck.Unchecked += (_, _) => UpdateCapabilitySectionVisibility();
         }
         UpdateCapabilitySectionVisibility();
         var pricingPanel = BuildPricingEditor(model);
@@ -9541,43 +9542,47 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private sealed record ModelTypeEditor(
         StackPanel Root,
-        IReadOnlyDictionary<ModelType, ToggleSwitch> TypeSwitches,
+        DropDownButton Selector,
+        IReadOnlyDictionary<ModelType, CheckBox> TypeChecks,
         ComboBox PrimaryTypeCombo);
 
     private static ModelTypeEditor BuildModelTypeEditor(StoredProviderModel model)
     {
         var selectedTypes = GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson).ToHashSet();
-        var typeSwitches = new Dictionary<ModelType, ToggleSwitch>();
-        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 2 };
-        for (var column = 0; column < 2; column++)
+        var typeChecks = new Dictionary<ModelType, CheckBox>();
+        var typeOptions = new StackPanel { Spacing = 2, MinWidth = 240 };
+        foreach (var (type, label) in ModelTypeEditorPolicy.Labels)
         {
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        }
-
-        for (var index = 0; index < ModelTypeEditorPolicy.Labels.Count; index++)
-        {
-            var (type, label) = ModelTypeEditorPolicy.Labels[index];
-            var toggle = new ToggleSwitch
+            var checkBox = new CheckBox
             {
-                Header = label,
-                IsOn = selectedTypes.Contains(type),
+                Content = label,
+                IsChecked = selectedTypes.Contains(type),
                 Tag = type,
-                OnContent = string.Empty,
-                OffContent = string.Empty,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                MinWidth = 0
+                MinWidth = 0,
+                HorizontalAlignment = HorizontalAlignment.Stretch
             };
-            typeSwitches[type] = toggle;
-            var row = index / 2;
-            if (grid.RowDefinitions.Count <= row)
-            {
-                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            }
-
-            Grid.SetRow(toggle, row);
-            Grid.SetColumn(toggle, index % 2);
-            grid.Children.Add(toggle);
+            AutomationProperties.SetAutomationId(checkBox, $"ModelType{type}");
+            AutomationProperties.SetName(checkBox, label);
+            typeChecks[type] = checkBox;
+            typeOptions.Children.Add(checkBox);
         }
+
+        var typeFlyout = new Flyout
+        {
+            Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
+            ShouldConstrainToRootBounds = true,
+            Content = typeOptions
+        };
+        var selector = new DropDownButton
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            MinHeight = 36,
+            Content = string.Empty,
+            Flyout = typeFlyout
+        };
+        AutomationProperties.SetAutomationId(selector, "ModelTypeSelector");
+        AutomationProperties.SetName(selector, "模型类型");
 
         var primaryCombo = new ComboBox
         {
@@ -9586,14 +9591,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         };
         var panel = new StackPanel { Spacing = 4 };
         panel.Children.Add(new TextBlock { Text = "模型类型", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
-        panel.Children.Add(grid);
+        panel.Children.Add(selector);
         panel.Children.Add(primaryCombo);
 
-        void RefreshPrimaryTypeOptions()
+        void RefreshSelection()
         {
             var selectedPrimary = primaryCombo.SelectedItem is ComboBoxItem { Tag: ModelType current } ? current : model.PrimaryModelType;
             var selected = ModelTypeEditorPolicy.Labels
-                .Where(item => typeSwitches[item.Type].IsOn)
+                .Where(item => typeChecks[item.Type].IsChecked == true)
                 .Select(item => item.Type)
                 .ToArray();
             primaryCombo.Items.Clear();
@@ -9612,20 +9617,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 primaryCombo.SelectedIndex = 0;
             }
+
+            var selectionSummary = ModelTypeEditorPolicy.FormatSelection(selected);
+            selector.Content = selectionSummary;
+            AutomationProperties.SetName(selector, "模型类型：" + selectionSummary);
         }
 
-        foreach (var toggle in typeSwitches.Values)
+        foreach (var checkBox in typeChecks.Values)
         {
-            toggle.Toggled += (_, _) => RefreshPrimaryTypeOptions();
+            checkBox.Checked += (_, _) => RefreshSelection();
+            checkBox.Unchecked += (_, _) => RefreshSelection();
         }
-        RefreshPrimaryTypeOptions();
+        RefreshSelection();
 
-        return new ModelTypeEditor(panel, typeSwitches, primaryCombo);
+        return new ModelTypeEditor(panel, selector, typeChecks, primaryCombo);
     }
 
     private static IReadOnlyList<ModelType> ReadModelTypes(ModelTypeEditor editor)
         => ModelTypeEditorPolicy.Labels
-            .Where(item => editor.TypeSwitches[item.Type].IsOn)
+            .Where(item => editor.TypeChecks[item.Type].IsChecked == true)
             .Select(static item => item.Type)
             .ToArray();
 

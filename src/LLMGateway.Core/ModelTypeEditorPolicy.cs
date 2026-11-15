@@ -34,4 +34,19 @@ public static class ModelTypeEditorPolicy
 
     public static string LabelFor(ModelType type)
         => Labels.First(item => item.Type == type).Label;
+
+    /// <summary>Builds the compact summary shown by the model type selector.</summary>
+    public static string FormatSelection(IEnumerable<ModelType> selected)
+    {
+        var types = selected
+            .Where(static type => Enum.IsDefined(type))
+            .Distinct()
+            .ToArray();
+        return types.Length switch
+        {
+            0 => "请选择模型类型",
+            1 => LabelFor(types[0]),
+            _ => LabelFor(types[0]) + $" 等 {types.Length} 项"
+        };
+    }
 }

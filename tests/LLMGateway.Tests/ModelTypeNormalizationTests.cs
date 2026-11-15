@@ -75,4 +75,13 @@ public sealed class ModelTypeNormalizationTests
         Assert.Equal(new[] { ModelType.Decision, ModelType.Embedding }, selected);
         Assert.Equal("向量嵌入", ModelTypeEditorPolicy.LabelFor(ModelType.Embedding));
     }
+
+    [Fact]
+    public void Model_type_editor_summary_describes_current_selection()
+    {
+        Assert.Equal("请选择模型类型", ModelTypeEditorPolicy.FormatSelection(Array.Empty<ModelType>()));
+        Assert.Equal("向量嵌入", ModelTypeEditorPolicy.FormatSelection(new[] { ModelType.Embedding }));
+        Assert.Equal("向量嵌入 等 2 项", ModelTypeEditorPolicy.FormatSelection(
+            new[] { ModelType.Embedding, ModelType.Rerank, ModelType.Embedding }));
+    }
 }
