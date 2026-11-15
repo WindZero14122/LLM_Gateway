@@ -159,7 +159,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(95, implicitModel.GetProperty("effective_context_window_percent").GetInt32());
         Assert.Equal(ModelContextWindowTiers.DefaultTokenCount * 9 / 10,
             implicitModel.GetProperty("auto_compact_token_limit").GetInt32());
-        Assert.Equal(new[] { "text" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
+        Assert.Equal(new[] { "text", "image" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
 
         var oauthModel = models[4];
@@ -235,7 +235,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(new[] { "low", "high", "max" }, model.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));
         Assert.Null(model.GetProperty("default_reasoning_level").GetString());
-        Assert.Equal(new[] { "text" }, model.GetProperty("input_modalities").EnumerateArray()
+        Assert.Equal(new[] { "text", "image" }, model.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
     }
 

@@ -6901,7 +6901,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var updated = model with
             {
                 DisplayName = displayName,
-                CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(ReadCapabilityEditor(capabilityEditor)),
+                CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(
+                    ReadCapabilityEditor(capabilityEditor, model, primaryModelType)),
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
@@ -9574,14 +9575,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private sealed record ModelCapabilityEditor(
         StackPanel Root,
         IReadOnlyDictionary<Capability, ComboBox> CapabilityCombos,
+        ToggleSwitch VisionSwitch,
         IReadOnlyList<ToggleSwitch> ReasoningEffortSwitches,
         ComboBox ContextWindowCombo);
-
-    private static readonly (Capability Capability, string Label)[] CoreCapabilityLabels =
-    [
-        (Capability.TextGeneration, "文本"),
-        (Capability.Vision, "图片")
-    ];
 
     private static readonly (Capability Capability, string Label)[] AdditionalCapabilityLabels =
     [
@@ -9612,7 +9608,18 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var profile = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
         var capabilityCombos = new Dictionary<Capability, ComboBox>();
         var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(BuildCapabilityComboGrid(CoreCapabilityLabels, profile, capabilityCombos));
+        var visionSwitch = new ToggleSwitch
+        {
+            Header = "图片",
+            IsOn = ModelCapabilityEditorDefaults.IsEnabled(Capability.Vision, profile.GetState(Capability.Vision)),
+            OnContent = string.Empty,
+            OffContent = string.Empty,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinWidth = 0
+        };
+        AutomationProperties.SetAutomationId(visionSwitch, "ModelCapabilityVision");
+        AutomationProperties.SetName(visionSwitch, "图片能力");
+        panel.Children.Add(visionSwitch);
 
         var configuredEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
         var defaultEfforts = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
@@ -9679,7 +9686,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Content = BuildCapabilityComboGrid(AdditionalCapabilityLabels, profile, capabilityCombos)
         });
 
-        return new ModelCapabilityEditor(panel, capabilityCombos, reasoningSwitches, contextWindowCombo);
+        return new ModelCapabilityEditor(
+            panel,
+            capabilityCombos,
+            visionSwitch,
+            reasoningSwitches,
+            contextWindowCombo);
     }
 
     private static Grid BuildCapabilityComboGrid(
@@ -9738,7 +9750,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ? ModelContextWindowTiers.Normalize(tokenCount)
             : ModelContextWindowTiers.DefaultTokenCount;
 
-    private static CapabilityProfile ReadCapabilityEditor(ModelCapabilityEditor editor)
+    private static CapabilityProfile ReadCapabilityEditor(
+        ModelCapabilityEditor editor,
+        StoredProviderModel model,
+        ModelType modelType)
     {
         var states = editor.CapabilityCombos.ToDictionary(
             static pair => pair.Key,
@@ -9748,7 +9763,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         states[Capability.Reasoning] = ReadReasoningEfforts(editor).Count > 0
             ? CapabilityState.Supported
             : CapabilityState.Unsupported;
-        return new CapabilityProfile(states);
+        return ModelCapabilityEditorDefaults.ResolveEditedCapabilities(
+            GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson),
+            modelType,
+            states,
+            editor.VisionSwitch.IsOn);
     }
 
     private static StackPanel BuildPricingEditor(StoredProviderModel model)
