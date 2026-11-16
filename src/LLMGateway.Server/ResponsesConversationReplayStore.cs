@@ -422,14 +422,22 @@ public sealed class ResponsesConversationReplayStore
             if (sources[callId] != ToolCallSource.ForeignRoute) continue;
             if (blockers?.Count > 0)
                 throw NativeToolContextUnavailable("foreign_round_native_barrier");
-            if (!HasSelfContainedToolRound(expandedDocument.RootElement, callId))
+            var expandedRound = InspectSelfContainedToolRound(expandedDocument.RootElement, callId);
+            if (!expandedRound.IsComplete)
+            {
+                RecordToolRoundRejection(expandedRound, "ForeignRoute", "foreign_route");
                 throw NativeToolContextUnavailable("foreign_round_incomplete", "ForeignRoute");
+            }
             if (rawReasoningAnchors.TryGetValue(callId, out var groupReasoning))
             {
                 foreach (var member in rawReasoningAnchors.Where(pair => ReferenceEquals(pair.Value, groupReasoning)))
                 {
-                    if (!HasSelfContainedToolRound(expandedDocument.RootElement, member.Key))
+                    var groupedRound = InspectSelfContainedToolRound(expandedDocument.RootElement, member.Key);
+                    if (!groupedRound.IsComplete)
+                    {
+                        RecordToolRoundRejection(groupedRound, "ForeignRoute", "foreign_route");
                         throw NativeToolContextUnavailable("foreign_group_incomplete", "ForeignRoute");
+                    }
                     if (sources.GetValueOrDefault(member.Key) == ToolCallSource.SelectedRoute)
                         throw NativeToolContextUnavailable("reasoning_group_source_conflict");
                     portableForeignCalls.Add(member.Key);
@@ -457,9 +465,14 @@ public sealed class ResponsesConversationReplayStore
                 // provenance; after a process restart only an internally
                 // complete first-party tool round may stand in for it, and a
                 // different stored route still wins the conflict.
-                if (sources[callId] != ToolCallSource.SelectedRoute && !HasSelfContainedToolRound(rawRoot, callId))
+                if (sources[callId] != ToolCallSource.SelectedRoute)
                 {
-                    throw NativeToolContextUnavailable("native_reasoning_unverified");
+                    var rawRound = InspectSelfContainedToolRound(rawRoot, callId);
+                    if (!rawRound.IsComplete)
+                    {
+                        RecordToolRoundRejection(rawRound, sources[callId].ToString(), "missing");
+                        throw NativeToolContextUnavailable("native_reasoning_unverified");
+                    }
                 }
 
                 if (!restoredRawReasoning.Add(rawReasoning))
@@ -1173,18 +1186,19 @@ public sealed class ResponsesConversationReplayStore
         return -1;
     }
 
-    private static bool HasSelfContainedToolRound(JsonElement root, string callId)
+    private static ToolRoundInspection InspectSelfContainedToolRound(JsonElement root, string callId)
     {
         if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
         {
-            return false;
+            return ToolRoundInspection.Incomplete("tool_round_missing_input");
         }
 
-        var functionCallIndex = -1;
-        var functionOutputIndex = -1;
-        var customCallIndex = -1;
-        var customOutputIndex = -1;
-        var matchingItems = 0;
+        var callIndex = -1;
+        var callType = string.Empty;
+        var callCount = 0;
+        var functionOutputCount = 0;
+        var customOutputCount = 0;
+        var earliestOutputIndex = -1;
         var index = 0;
         foreach (var item in input.EnumerateArray())
         {
@@ -1196,16 +1210,77 @@ public sealed class ResponsesConversationReplayStore
                 continue;
             }
 
-            if (string.Equals(type, "function_call", StringComparison.Ordinal)) functionCallIndex = index;
-            else if (string.Equals(type, "function_call_output", StringComparison.Ordinal)) functionOutputIndex = index;
-            else if (string.Equals(type, "custom_tool_call", StringComparison.Ordinal)) customCallIndex = index;
-            else if (string.Equals(type, "custom_tool_call_output", StringComparison.Ordinal)) customOutputIndex = index;
-            if (IsToolCallType(type) || IsToolCallOutputType(type)) matchingItems++;
+            if (IsToolCallType(type))
+            {
+                callCount++;
+                if (callCount == 1)
+                {
+                    callIndex = index;
+                    callType = type!;
+                }
+            }
+            else if (string.Equals(type, "function_call_output", StringComparison.Ordinal))
+            {
+                functionOutputCount++;
+                earliestOutputIndex = earliestOutputIndex < 0 ? index : earliestOutputIndex;
+            }
+            else if (string.Equals(type, "custom_tool_call_output", StringComparison.Ordinal))
+            {
+                customOutputCount++;
+                earliestOutputIndex = earliestOutputIndex < 0 ? index : earliestOutputIndex;
+            }
             index++;
         }
 
-        return matchingItems == 2 && ((functionCallIndex >= 0 && functionOutputIndex > functionCallIndex) ||
-               (customCallIndex >= 0 && customOutputIndex > customCallIndex));
+        var outputCount = functionOutputCount + customOutputCount;
+        if (callCount == 0)
+            return ToolRoundInspection.Incomplete("tool_round_missing_call",
+                outputCount: outputCount,
+                functionOutputs: functionOutputCount, customOutputs: customOutputCount);
+        if (callCount > 1)
+            return ToolRoundInspection.Incomplete("tool_round_duplicate_call",
+                callIndex: callIndex, callType: callType,
+                outputCount: outputCount,
+                functionOutputs: functionOutputCount, customOutputs: customOutputCount);
+
+        var expectedOutputType = callType == "function_call" ? "function_call_output" : "custom_tool_call_output";
+        var expectedOutputCount = callType == "function_call" ? functionOutputCount : customOutputCount;
+        var mismatchedOutputCount = callType == "function_call" ? customOutputCount : functionOutputCount;
+        var rejection = ToolRoundInspection.Incomplete(
+            reason: "tool_round_missing_output",
+            callIndex: callIndex,
+            callType: callType,
+            outputCount: outputCount,
+            functionOutputs: functionOutputCount,
+            customOutputs: customOutputCount,
+            expectedOutputType: expectedOutputType);
+        if (mismatchedOutputCount > 0)
+            return rejection with { Reason = "tool_round_mismatched_output" };
+        if (expectedOutputCount == 0)
+            return rejection;
+        if (earliestOutputIndex < callIndex)
+            return rejection with { Reason = "tool_round_output_before_call" };
+
+        return new(true, "complete", callIndex, callType, outputCount,
+            functionOutputCount, customOutputCount, expectedOutputType);
+    }
+
+    private static void RecordToolRoundRejection(
+        ToolRoundInspection inspection,
+        string source,
+        string attachment)
+    {
+        var diagnostics = Diagnostics.DiagnosticSession.Current;
+        if (diagnostics is null) return;
+        diagnostics.Set("replay.tool_round.reason", inspection.Reason);
+        diagnostics.Set("replay.tool_round.tool_source", source);
+        diagnostics.Set("replay.tool_round.call_index", inspection.CallIndex);
+        diagnostics.Set("replay.tool_round.call_type", inspection.CallType);
+        diagnostics.Set("replay.tool_round.output_type", inspection.ExpectedOutputType);
+        diagnostics.Set("replay.tool_round.output_count", inspection.OutputCount);
+        diagnostics.Set("replay.tool_round.function_output_count", inspection.FunctionOutputCount);
+        diagnostics.Set("replay.tool_round.custom_output_count", inspection.CustomOutputCount);
+        diagnostics.Set("replay.native_reasoning_attachment", attachment);
     }
 
     private static IReadOnlyList<NativeReasoningAttachment> ExtractNativeReasoningAttachments(JsonElement response, string routeKey)
@@ -1666,6 +1741,28 @@ public sealed class ResponsesConversationReplayStore
         => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    private readonly record struct ToolRoundInspection(
+        bool IsComplete,
+        string Reason,
+        int CallIndex,
+        string CallType,
+        int OutputCount,
+        int FunctionOutputCount,
+        int CustomOutputCount,
+        string ExpectedOutputType)
+    {
+        internal static ToolRoundInspection Incomplete(
+            string reason,
+            int callIndex = -1,
+            string callType = "unknown",
+            int outputCount = 0,
+            int functionOutputs = 0,
+            int customOutputs = 0,
+            string expectedOutputType = "unknown") =>
+            new(false, reason, callIndex, callType, outputCount,
+                functionOutputs, customOutputs, expectedOutputType);
+    }
 
     private sealed record Entry(
         string CacheKey,
