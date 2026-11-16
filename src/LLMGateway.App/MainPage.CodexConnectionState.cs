@@ -23,6 +23,7 @@ public sealed partial class MainPage
         CodexIntegrationApplyButton.IsEnabled = !blocked && SubagentConfiguration.IsLoaded &&
             status.ConfigStatus != CodexUserConfigStatus.Invalid && subagent.ConfigStatus != CodexSubagentConfigStatus.Invalid &&
             (!status.IsApplied || status.SupportFilesPresent);
+        UpdateCodexModelOrderButtons();
         UpdateCodexSubagentAvailability();
     }
 

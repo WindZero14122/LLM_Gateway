@@ -25,6 +25,9 @@ public sealed partial class MainPage
     private bool _savingCodexQuotaProtection;
     private bool _codexQuotaProtectionSavePending;
     private readonly DispatcherTimer _codexQuotaProtectionSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private bool _updatingCodexModelOrder;
+    private bool _savingCodexModelOrder;
+    private string? _savedCodexModelOrder;
 
     private async Task LoadCodexPortableContextSettingAsync()
     {
@@ -34,6 +37,7 @@ public sealed partial class MainPage
             var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey).ConfigureAwait(true);
             CodexPortableContextSwitch.IsOn = string.Equals(value, "true", StringComparison.Ordinal);
             await LoadCodexUnifiedContextSettingAsync().ConfigureAwait(true);
+            await LoadCodexModelOrderAsync().ConfigureAwait(true);
         }
         finally
         {
@@ -425,12 +429,16 @@ public sealed partial class MainPage
             RequestGatewayReload();
 
             var syncService = new CodexModelCatalogSyncService(_dataDirectories, SharedHttpClient);
-            var result = await syncService.SynchronizeAsync(app.GatewayPort, localApiKey);
+            var modelSelectorOrder = await _repository
+                .GetAppSettingAsync(CodexModelSelectorOrder.SettingKey)
+                .ConfigureAwait(true);
+            var result = await syncService.SynchronizeAsync(app.GatewayPort, localApiKey, modelSelectorOrder: modelSelectorOrder);
             var catalogJson = await File.ReadAllTextAsync(result.CatalogPath);
 
             await SubagentConfiguration.ApplyIntegrationAsync(
                 protectedEnvelope, catalogJson, app.GatewayPort, applyConfiguration, requested);
             await RefreshCodexSubagentStatusAsync();
+            await RefreshCodexModelOrderListAsync().ConfigureAwait(true);
             if (applyConfiguration)
             {
                 CodexIntegrationStatusText.Text = $"已连接、应用子代理配置并同步 {result.ModelCount} 个模型（Codex CLI {result.CliVersion}）。重启 Codex 后可在同一会话中切换 Gateway 上游模型。";

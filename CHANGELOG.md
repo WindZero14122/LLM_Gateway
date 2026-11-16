@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.74.0（2026-11-16）
+
+- Codex 连接页新增“Codex 模型选择器顺序”：列出已同步到 Codex 的可见模型，支持拖动、上移/下移、刷新、恢复默认顺序和保存。
+- 顺序保存为最终 Codex 目录 slug 的 JSON 数组；已知模型按保存顺序显示，新发现模型稳定追加到末尾，已失效 slug 自动忽略。保存同时透传到 `/v1/models/codex` 与最终合并的 `models.json`，并重写行 `priority`，保证两条 Codex 目录读取路径一致。
+- 未保存自定义顺序时保持原始目录原样；清空顺序在 Gateway 热重载后仍能生效。界面在其他 Codex 连接/同步操作期间禁用排序控件，保存后自动同步目录并提示重启 Codex。
+- 本版本基于 0.73.8 主线整合，保留 ACP、MCP、模型能力编辑与远程 compact 超时保护等既有功能。
+- 修正发布基线：0.74.0 从最新主线 0.73.8 继续递增，不再基于旧版 0.71.3 分支发布；既有的 v0.72.0 标签与 Release 保留不改写。
+- 验证：定向 Release 测试 35/35 通过；全量 Release 测试 2701/2701 通过；完整 Release 构建 0 错误（仅既有 WMC1506 与 3 条测试可空警告）。版本门禁及 x64/ARM64 自包含安装器门禁通过；x64 67,464,765 字节、ARM64 62,593,549 字节。安装器仅构建，未运行或安装；实际 Codex 选择器拖拽与重启验收仍待执行。
+
 > 当前与后续版本记录写入本文件。由旧 `AGENTS.md` 提取的历史版本记录见 [docs/history/AGENTS-change-history.md](docs/history/AGENTS-change-history.md)，整理前全文归档见 [docs/history/agents-legacy-20261114.md](docs/history/agents-legacy-20261114.md)。
 
 ## 0.73.8（2026-11-15）

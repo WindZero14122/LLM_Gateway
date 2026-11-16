@@ -1,5 +1,6 @@
 using LLMGateway.Core;
 using LLMGateway.Server.OAuth;
+using System.Text.Json;
 
 namespace LLMGateway.Server;
 
@@ -108,7 +109,12 @@ public static class CodexModelCatalogEndpoint
             models.Add(internalModel);
         }
 
-        await Results.Json(new { models }).ExecuteAsync(context).ConfigureAwait(false);
+        var catalogJson = JsonSerializer.Serialize(new { models });
+        var orderedCatalogJson = CodexModelSelectorOrder.Apply(
+            catalogJson,
+            await runtimeConfiguration.GetCodexModelSelectorOrderAsync(context.RequestAborted).ConfigureAwait(false));
+        context.Response.ContentType = "application/json; charset=utf-8";
+        await context.Response.WriteAsync(orderedCatalogJson, context.RequestAborted).ConfigureAwait(false);
     }
 
     private static CodexCatalogModel? CreateModelInfo(ExposedModel exposedModel, GatewayCatalog catalog)
