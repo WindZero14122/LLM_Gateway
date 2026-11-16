@@ -25,6 +25,9 @@ public sealed partial class MainPage
     private bool _savingCodexQuotaProtection;
     private bool _codexQuotaProtectionSavePending;
     private readonly DispatcherTimer _codexQuotaProtectionSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private bool _updatingCodexModelOrder;
+    private bool _savingCodexModelOrder;
+    private string? _savedCodexModelOrder;
 
     private async Task LoadCodexPortableContextSettingAsync()
     {
@@ -34,6 +37,7 @@ public sealed partial class MainPage
             var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey).ConfigureAwait(true);
             CodexPortableContextSwitch.IsOn = string.Equals(value, "true", StringComparison.Ordinal);
             await LoadCodexUnifiedContextSettingAsync().ConfigureAwait(true);
+            await LoadCodexModelOrderAsync().ConfigureAwait(true);
         }
         finally
         {
@@ -425,8 +429,12 @@ public sealed partial class MainPage
             RequestGatewayReload();
 
             var syncService = new CodexModelCatalogSyncService(_dataDirectories, SharedHttpClient);
-            var result = await syncService.SynchronizeAsync(app.GatewayPort, localApiKey);
+            var modelSelectorOrder = await _repository
+                .GetAppSettingAsync(CodexModelSelectorOrder.SettingKey)
+                .ConfigureAwait(true);
+            var result = await syncService.SynchronizeAsync(app.GatewayPort, localApiKey, modelSelectorOrder: modelSelectorOrder);
             var catalogJson = await File.ReadAllTextAsync(result.CatalogPath);
+            await RefreshCodexModelOrderListAsync().ConfigureAwait(true);
 
             await SubagentConfiguration.ApplyIntegrationAsync(
                 protectedEnvelope, catalogJson, app.GatewayPort, applyConfiguration, requested);

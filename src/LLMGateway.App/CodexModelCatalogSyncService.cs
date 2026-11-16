@@ -41,7 +41,8 @@ public sealed class CodexModelCatalogSyncService
     public async Task<CodexModelCatalogSyncResult> SynchronizeAsync(
         int gatewayPort,
         string localApiKey,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? modelSelectorOrder = null)
     {
         if (gatewayPort is < 1 or > 65535)
         {
@@ -77,7 +78,8 @@ public sealed class CodexModelCatalogSyncService
             throw new InvalidOperationException("The Codex and Gateway model catalogs could not be merged safely.");
         }
 
-        var (modelCount, normalizedCatalog) = ValidateAndNormalizeCatalog(mergedCatalog);
+        var orderedCatalog = CodexModelSelectorOrder.Apply(mergedCatalog, modelSelectorOrder);
+        var (modelCount, normalizedCatalog) = ValidateAndNormalizeCatalog(orderedCatalog);
         var declarations = ValidateContextDeclarations(gatewayCatalog, normalizedCatalog);
         var catalogPath = _directories.GetFilePath(Path.Combine("CodexIntegration", "models.json"));
         await WriteAtomicallyAsync(catalogPath, normalizedCatalog, cancellationToken).ConfigureAwait(false);

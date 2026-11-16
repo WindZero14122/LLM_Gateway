@@ -30,6 +30,55 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             row => row.GetProperty("slug").GetString() == "gpt-6-luna");
     }
 
+    [Fact]
+    public async Task Catalog_applies_saved_model_order_to_rows_and_priority_after_reload()
+    {
+        await SaveOrderedModelsAsync("order", "Order", ["order-alpha", "order-beta", "order-gamma"], 0);
+        var repository = _app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var runtime = _app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        await repository.SetAppSettingAsync(
+            CodexModelSelectorOrder.SettingKey,
+            CodexModelSelectorOrder.Serialize(
+                [CodexModelIdAlias.ToStableSlug("order-exposed-2"), CodexModelIdAlias.ToStableSlug("order-exposed-0")]));
+        await runtime.ReloadAsync();
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var models = document.RootElement.GetProperty("models").EnumerateArray().ToArray();
+
+        var expectedSlugs = new[]
+        {
+            CodexModelIdAlias.ToStableSlug("order-exposed-2"),
+            CodexModelIdAlias.ToStableSlug("order-exposed-0"),
+            CodexModelIdAlias.ToStableSlug("order-exposed-1")
+        };
+        Assert.Equal(expectedSlugs, models.Take(3).Select(static model => model.GetProperty("slug").GetString()));
+        Assert.Equal([0, 1, 2], models.Take(3).Select(static model => model.GetProperty("priority").GetInt32()));
+    }
+
+    [Fact]
+    public async Task Catalog_clears_saved_order_after_runtime_reload()
+    {
+        await SaveOrderedModelsAsync("order-clear", "Order clear", ["clear-alpha", "clear-beta"], 100);
+        var repository = _app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var runtime = _app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        await repository.SetAppSettingAsync(CodexModelSelectorOrder.SettingKey, """["clear-beta","clear-alpha"]""");
+        await runtime.ReloadAsync();
+        await repository.SetAppSettingAsync(CodexModelSelectorOrder.SettingKey, "[]");
+        await runtime.ReloadAsync();
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+        var slugs = document.RootElement.GetProperty("models").EnumerateArray()
+            .Select(static model => model.GetProperty("slug").GetString()!)
+            .Take(2)
+            .ToArray();
+        Assert.Equal(
+            [CodexModelIdAlias.ToStableSlug("order-clear-exposed-0"), CodexModelIdAlias.ToStableSlug("order-clear-exposed-1")],
+            slugs);
+    }
+
     [Theory]
     [InlineData(true, true, false)]
     [InlineData(true, false, false)]
@@ -518,6 +567,44 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
                 Assert.Equal(expected * 9 / 10, row.GetProperty("auto_compact_token_limit").GetInt32());
                 Assert.Equal(95, row.GetProperty("effective_context_window_percent").GetInt32());
             });
+        }
+    }
+
+    private async Task SaveOrderedModelsAsync(
+        string providerId,
+        string providerName,
+        IReadOnlyList<string> slugs,
+        int exposedSortOrder)
+    {
+        var repository = _app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        await repository.UpsertProviderAsync(new StoredProvider(
+            providerId,
+            providerName,
+            "https://example.test/v1",
+            new WindowsDpapiSecretProtector().Protect("fixture-key"),
+            true,
+            0));
+        for (var index = 0; index < slugs.Count; index++)
+        {
+            var slug = slugs[index];
+            await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                $"{providerId}-model-{index}",
+                providerId,
+                slug,
+                slug,
+                GatewayConfigurationJson.SerializeCapabilities(
+                    CapabilityProfile.FromSupported(Capability.TextGeneration)),
+                true,
+                index));
+            await repository.UpsertExposedModelAsync(new StoredExposedModel(
+                $"{providerId}-exposed-{index}",
+                slug,
+                slug,
+                ExposedModelKind.Direct.ToString(),
+                $"{providerId}-model-{index}",
+                null,
+                true,
+                exposedSortOrder + index));
         }
     }
 

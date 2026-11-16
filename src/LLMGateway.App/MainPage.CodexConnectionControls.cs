@@ -36,6 +36,13 @@ public sealed partial class MainPage
         CodexSubagentApplyButton.Click += CodexSubagentApplyButton_Click;
         CodexUnifiedContextSwitch.Toggled += CodexUnifiedContextSwitch_Toggled;
         CodexUnifiedContextComboBox.SelectionChanged += CodexUnifiedContextComboBox_SelectionChanged;
+        CodexModelOrderRefreshButton.Click += CodexModelOrderRefreshButton_Click;
+        CodexModelOrderMoveUpButton.Click += CodexModelOrderMoveUpButton_Click;
+        CodexModelOrderMoveDownButton.Click += CodexModelOrderMoveDownButton_Click;
+        CodexModelOrderResetButton.Click += CodexModelOrderResetButton_Click;
+        CodexModelOrderSaveButton.Click += CodexModelOrderSaveButton_Click;
+        CodexModelOrderList.SelectionChanged += CodexModelOrderList_SelectionChanged;
+        CodexModelOrderList.DragItemsCompleted += CodexModelOrderList_DragItemsCompleted;
     }
 
     private Button CodexIntegrationApplyButton => CodexConnectionView.CodexIntegrationApplyButton;
@@ -46,6 +53,13 @@ public sealed partial class MainPage
     private ToggleSwitch CodexUnifiedContextSwitch => CodexConnectionView.CodexUnifiedContextSwitch;
     private ComboBox CodexUnifiedContextComboBox => CodexConnectionView.CodexUnifiedContextComboBox;
     private TextBlock CodexUnifiedContextStatusText => CodexConnectionView.CodexUnifiedContextStatusText;
+    private Button CodexModelOrderRefreshButton => CodexConnectionView.CodexModelOrderRefreshButton;
+    private ListView CodexModelOrderList => CodexConnectionView.CodexModelOrderList;
+    private Button CodexModelOrderMoveUpButton => CodexConnectionView.CodexModelOrderMoveUpButton;
+    private Button CodexModelOrderMoveDownButton => CodexConnectionView.CodexModelOrderMoveDownButton;
+    private Button CodexModelOrderResetButton => CodexConnectionView.CodexModelOrderResetButton;
+    private Button CodexModelOrderSaveButton => CodexConnectionView.CodexModelOrderSaveButton;
+    private TextBlock CodexModelOrderStatusText => CodexConnectionView.CodexModelOrderStatusText;
     private ComboBox CodexNativeContextComboBox => CodexConnectionView.CodexNativeContextComboBox;
     private StackPanel CodexNativeContextActions => CodexConnectionView.CodexNativeContextActions;
     private Button CodexNativeContextApplyButton => CodexConnectionView.CodexNativeContextApplyButton;

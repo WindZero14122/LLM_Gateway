@@ -91,6 +91,35 @@
 
                 <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
+                <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="Codex 模型选择器顺序" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="按显示顺序排列已同步到 Codex 的模型；未列出的新模型自动追加到末尾。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+                        </StackPanel>
+                        <Button x:Name="CodexModelOrderRefreshButton" x:FieldModifier="public" Grid.Column="1" Content="刷新列表" VerticalAlignment="Top" AutomationProperties.AutomationId="CodexModelOrderRefreshButton" />
+                    </Grid>
+                    <ListView x:Name="CodexModelOrderList" x:FieldModifier="public" MaxHeight="240" SelectionMode="Single" CanDragItems="True" CanReorderItems="True" AllowDrop="True" AutomationProperties.Name="Codex 模型选择器顺序" AutomationProperties.AutomationId="CodexModelOrderList">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Padding="4,2">
+                                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1" Text="{Binding DetailText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="CodexModelOrderMoveUpButton" x:FieldModifier="public" Content="上移" AutomationProperties.AutomationId="CodexModelOrderMoveUpButton" />
+                        <Button x:Name="CodexModelOrderMoveDownButton" x:FieldModifier="public" Content="下移" AutomationProperties.AutomationId="CodexModelOrderMoveDownButton" />
+                        <Button x:Name="CodexModelOrderResetButton" x:FieldModifier="public" Content="恢复默认顺序" AutomationProperties.AutomationId="CodexModelOrderResetButton" />
+                        <Button x:Name="CodexModelOrderSaveButton" x:FieldModifier="public" Content="保存顺序" Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="CodexModelOrderSaveButton" />
+                    </StackPanel>
+                    <TextBlock x:Name="CodexModelOrderStatusText" x:FieldModifier="public" Text="读取中…" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
+                </StackPanel>
+
+                <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
                 <StackPanel x:Name="CodexSubagentControlsPanel" x:FieldModifier="public" Spacing="12">
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
                         <StackPanel Spacing="4">

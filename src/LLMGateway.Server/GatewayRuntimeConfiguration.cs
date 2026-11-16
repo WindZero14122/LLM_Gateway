@@ -31,6 +31,7 @@ public sealed class GatewayRuntimeConfiguration(
     public bool DiagnosticsEnabled { get { lock (_sync) return _diagnosticsEnabled; } }
 
     public const string PortableContextSettingKey = "Codex.PortableContextEnabled";
+    public const string CodexModelSelectorOrderSettingKey = CodexModelSelectorOrder.SettingKey;
     public const string QuotaProtectionSettingKey = "Codex.QuotaProtectionEnabled";
     public const string QuotaProtectionFiveHourThresholdSettingKey = "Codex.QuotaProtection.FiveHourThresholdPercent";
     public const string QuotaProtectionWeeklyThresholdSettingKey = "Codex.QuotaProtection.WeeklyThresholdPercent";
@@ -60,6 +61,8 @@ public sealed class GatewayRuntimeConfiguration(
     private bool _acceptCodexClientToken;
     private bool _portableContextEnabled;
     private CodexContextWindowSettings _codexContextWindowSettings = new();
+    private string? _codexModelSelectorOrder;
+    private bool _codexModelSelectorOrderLoaded;
     private CodexQuotaProtectionSettings _quotaProtection = CodexQuotaProtectionSettings.Default;
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
@@ -237,6 +240,7 @@ public sealed class GatewayRuntimeConfiguration(
         var portableContextSetting = await _repository.GetAppSettingAsync(PortableContextSettingKey, cancellationToken).ConfigureAwait(false);
         var contextWindowValues = await _repository.GetAppSettingsAsync(CodexContextWindowSettings.SettingKeys, cancellationToken).ConfigureAwait(false);
         var contextWindowSettings = CodexContextWindowSettings.FromSettings(contextWindowValues);
+        var codexModelSelectorOrder = await _repository.GetAppSettingAsync(CodexModelSelectorOrderSettingKey, cancellationToken).ConfigureAwait(false);
         var quotaProtectionSetting = await _repository.GetAppSettingAsync(QuotaProtectionSettingKey, cancellationToken).ConfigureAwait(false);
         var quotaProtectionFiveHourThresholdSetting = await _repository.GetAppSettingAsync(QuotaProtectionFiveHourThresholdSettingKey, cancellationToken).ConfigureAwait(false);
         var quotaProtectionWeeklyThresholdSetting = await _repository.GetAppSettingAsync(QuotaProtectionWeeklyThresholdSettingKey, cancellationToken).ConfigureAwait(false);
@@ -339,6 +343,8 @@ public sealed class GatewayRuntimeConfiguration(
             _acceptCodexClientToken = string.Equals(codexClientTokenSetting, "true", StringComparison.OrdinalIgnoreCase);
             _portableContextEnabled = string.Equals(portableContextSetting, "true", StringComparison.Ordinal);
             _codexContextWindowSettings = contextWindowSettings;
+            _codexModelSelectorOrder = codexModelSelectorOrder;
+            _codexModelSelectorOrderLoaded = true;
             _quotaProtection = quotaProtection;
         }
     }
@@ -407,6 +413,19 @@ public sealed class GatewayRuntimeConfiguration(
                 return _codexContextWindowSettings;
             }
         }
+    }
+
+    public async Task<string?> GetCodexModelSelectorOrderAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            if (_codexModelSelectorOrderLoaded)
+            {
+                return _codexModelSelectorOrder;
+            }
+        }
+
+        return await _repository.GetAppSettingAsync(CodexModelSelectorOrderSettingKey, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>OpenAI OAuth quota reserve settings, reloaded atomically from app settings.</summary>
