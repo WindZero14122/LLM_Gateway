@@ -397,6 +397,72 @@ public sealed class CodexPortableContextEndpointTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task First_party_multi_result_tool_history_reaches_upstream(bool streaming)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-multi-result-endpoint-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Multi-result replay endpoint tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth", "OpenAI", "", "", true, 0, TimeoutSeconds: 10, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("codex-model", "codex-oauth", "gpt-test", "GPT test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var modelId = catalog.GetEnabledModels().Single().PublicModelId;
+            var history = new JsonArray
+            {
+                new JsonObject { ["type"] = "reasoning", ["id"] = "r-exec", ["encrypted_content"] = "exec-native-state" },
+                new JsonObject { ["type"] = "custom_tool_call", ["id"] = "ctc-exec", ["call_id"] = "call-exec", ["name"] = "exec", ["input"] = "{}" },
+                new JsonObject { ["type"] = "custom_tool_call_output", ["call_id"] = "call-exec", ["output"] = "first" },
+                new JsonObject { ["type"] = "custom_tool_call_output", ["call_id"] = "call-exec", ["output"] = "second" },
+                new JsonObject { ["type"] = "reasoning", ["id"] = "r-wait", ["encrypted_content"] = "wait-native-state" },
+                new JsonObject { ["type"] = "function_call", ["id"] = "fc-wait", ["call_id"] = "call-wait", ["name"] = "wait", ["arguments"] = "{}" },
+                new JsonObject { ["type"] = "function_call_output", ["call_id"] = "call-wait", ["output"] = "waited" },
+                new JsonObject { ["type"] = "custom_tool_call_output", ["call_id"] = "call-exec", ["output"] = "third" }
+            };
+            var request = new JsonObject { ["stream"] = streaming, ["input"] = history.DeepClone() };
+            var upstreamResponse = streaming
+                ? "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-multi-result\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"continued\"}]}]}}\n\n"
+                : """{"id":"resp-multi-result","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"continued"}]}]}""";
+            var executor = new RecordingCodexExecutor(upstreamResponse);
+
+            var response = await SendAsync(request.ToJsonString(), modelId, services, runtime, catalog,
+                new InMemoryUsageLedger(), executor);
+
+            Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
+            Assert.Single(executor.Requests);
+            Assert.Equal(streaming, executor.StreamingRequests[0]);
+            using var upstream = JsonDocument.Parse(executor.Requests[0]);
+            var upstreamInput = upstream.RootElement.GetProperty("input");
+            Assert.Equal(8, upstreamInput.GetArrayLength());
+            Assert.Equal(new[] { "first", "second", "third" }, upstreamInput.EnumerateArray()
+                .Where(item => item.GetProperty("type").GetString() == "custom_tool_call_output")
+                .Select(item => item.GetProperty("output").GetString())
+                .ToArray());
+            Assert.Equal(2, upstreamInput.EnumerateArray().Count(item =>
+                item.GetProperty("type").GetString() == "reasoning" &&
+                item.TryGetProperty("encrypted_content", out _)));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Foreign_encrypted_tool_history_reaches_first_party_without_source_reasoning(bool streaming)
     {
         var root = Path.Combine(Path.GetTempPath(), "llmgateway-summary-replay-endpoint-" + Guid.NewGuid().ToString("N"));
