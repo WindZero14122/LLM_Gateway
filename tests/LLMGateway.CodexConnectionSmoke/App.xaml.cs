@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
+using System.Collections.ObjectModel;
 
 namespace LLMGateway.CodexConnectionSmoke;
 
@@ -20,10 +21,13 @@ public partial class App : Application
     private readonly List<string> _screenshots = [];
     private readonly List<string> _captureWarnings = [];
     private readonly List<object> _layouts = [];
+    private readonly List<string> _modelOrder = [];
+    private readonly List<string> _dragTrace = [];
     private Window? _window;
     private string _report = Path.Combine(AppContext.BaseDirectory, "last-result.json");
     private bool _finished;
     private bool _interactive;
+    private bool _internalModelDrag;
 
     public App()
     {
@@ -36,6 +40,7 @@ public partial class App : Application
         var arguments = Environment.GetCommandLineArgs();
         _report = Path.GetFullPath(Argument(arguments, "--report") ?? _report);
         _interactive = arguments.Contains("--interactive", StringComparer.Ordinal);
+        _internalModelDrag = arguments.Contains("--internal-model-drag", StringComparer.Ordinal);
         try
         {
             var panel = new CodexConnectionPanel();
@@ -47,6 +52,15 @@ public partial class App : Application
             foreach (var effort in new[] { "默认", "low", "medium", "high" })
                 panel.CodexSubagentReasoningEffortComboBox.Items.Add(effort);
             panel.CodexSubagentReasoningEffortComboBox.SelectedIndex = 0;
+            var modelOrder = new ObservableCollection<ModelOrderFixture>
+            {
+                new("alpha", "Alpha 模型"),
+                new("beta", "Beta 模型"),
+                new("gamma", "Gamma 模型")
+            };
+            panel.CodexModelOrderList.ItemsSource = modelOrder;
+            panel.ModelOrderChanged += (_, args) =>
+                _dragTrace.Add($"changed:{args.SourceIndex}->{args.TargetIndex}:{string.Join(",", modelOrder.Select(item => item.Slug))}");
 
             var scroll = new ScrollViewer
             {
@@ -78,6 +92,34 @@ public partial class App : Application
             Check(panel.CodexSubagentControlsPanel.Visibility == Visibility.Visible, "子代理配置区域常显");
             Check(AutomationProperties.GetLiveSetting(panel.CodexSubagentStatusText) == AutomationLiveSetting.Polite,
                 "子代理状态使用Polite实时播报");
+            await UntilAsync(() => panel.CodexModelOrderList.Items.Count == 3 &&
+                panel.CodexModelOrderList.ContainerFromIndex(0) is not null, "模型卡片视图生成");
+            Check(!panel.CodexModelOrderList.CanDragItems && !panel.CodexModelOrderList.CanReorderItems &&
+                !panel.CodexModelOrderList.AllowDrop, "模型列表使用显式指针拖拽而非平台整项拖拽");
+            Check(panel.ModelOrderScrollerForTest is not null, "模型卡片自动滚动复用列表内部 ScrollViewer");
+            Check(modelOrder.Select(item => item.Slug).SequenceEqual(["alpha", "beta", "gamma"]), "模型卡片初始顺序");
+            var firstContainer = (ListViewItem)panel.CodexModelOrderList.ContainerFromIndex(0);
+            var firstPoint = firstContainer.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
+            var listPoint = panel.CodexModelOrderList.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
+            Check(firstContainer.ActualHeight >= 36 && panel.CodexModelOrderList.ActualHeight >= 120,
+                $"模型卡片具有可拖动高度：card={firstContainer.ActualHeight:F1}, list={panel.CodexModelOrderList.ActualHeight:F1}");
+            _layouts.Add(new { ModelCardHeight = firstContainer.ActualHeight, ModelListHeight = panel.CodexModelOrderList.ActualHeight,
+                ModelCardX = firstPoint.X, ModelCardY = firstPoint.Y, ModelListX = listPoint.X, ModelListY = listPoint.Y,
+                RasterizationScale = root.XamlRoot.RasterizationScale });
+            scroll.ChangeView(null, null, 0, true);
+            await Task.Delay(150);
+            await CaptureAsync(root, "model-order-cards");
+            if (_internalModelDrag)
+            {
+                await VerifyInternalModelDragCommitAsync(panel, modelOrder);
+            }
+            else
+            {
+                await WaitForExternalModelDragAsync(modelOrder);
+                _checks.Add("外部指针拖拽已验证生产卡片事件");
+            }
+            Check(modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"]), "拖动模型卡片同步集合顺序");
+            _modelOrder.AddRange(modelOrder.Select(item => item.Slug));
 
             foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
             {
@@ -211,6 +253,35 @@ public partial class App : Application
         throw new TimeoutException(name + "超时");
     }
 
+    private async Task WaitForExternalModelDragAsync(ObservableCollection<ModelOrderFixture> modelOrder)
+    {
+        var markerPath = Path.ChangeExtension(_report, ".drag-result.json");
+        if (File.Exists(markerPath)) File.Delete(markerPath);
+        await File.WriteAllTextAsync(Path.ChangeExtension(_report, ".drag-ready"), "ready");
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (!File.Exists(markerPath) && DateTime.UtcNow < deadline)
+        {
+            var reordered = modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"]);
+            if (reordered) break;
+            await Task.Delay(100);
+        }
+        if (File.Exists(markerPath)) File.Delete(markerPath);
+        File.Delete(Path.ChangeExtension(_report, ".drag-ready"));
+        if (!modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"]))
+        {
+            throw new TimeoutException("外部模型卡片拖动未改变集合顺序；事件=" + string.Join(" | ", _dragTrace));
+        }
+    }
+
+    private async Task VerifyInternalModelDragCommitAsync(CodexConnectionPanel panel, ObservableCollection<ModelOrderFixture> modelOrder)
+    {
+        panel.VerifyModelOrderDragCommitForTest(0, 1);
+        await UntilAsync(() => modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"]),
+            "内部指针拖拽路径同步集合顺序");
+        Check(ReferenceEquals(panel.CodexModelOrderList.SelectedItem, modelOrder[1]), "内部指针拖拽同步选中卡片");
+        Check(_dragTrace.Any(entry => entry.StartsWith("changed:0->1:", StringComparison.Ordinal)), "内部指针拖拽触发顺序变更事件");
+    }
+
     private void Finish(Exception? error)
     {
         if (_finished) return;
@@ -219,10 +290,18 @@ public partial class App : Application
         File.WriteAllText(_report, JsonSerializer.Serialize(new
         {
             Passed = error is null, Checks = _checks, Error = error?.ToString(), Screenshots = _screenshots,
-            CaptureWarnings = _captureWarnings, Layouts = _layouts, Interactive = _interactive,
+            CaptureWarnings = _captureWarnings, Layouts = _layouts, ModelOrder = _modelOrder, DragTrace = _dragTrace, Interactive = _interactive,
             VisualReviewRequired = true,
-            Scope = "Linked product UserControl and actual MainPage.CodexContextWindow Load/Save implementation + Core. Test-only MainPage dependency shell with memory repository and integration/reload/sync/message ports; no production MainPage, user database, Codex configuration, gateway or upstream. Keyboard checks cover focusability; no synthetic keyboard input."
+            ModelDragVerification = _internalModelDrag
+                ? "Internal commit-path fallback only; real pointer input was not exercised."
+                : "External winapp pointer drag against the production card handlers.",
+            Scope = "Linked product UserControl and actual MainPage.CodexContextWindow Load/Save implementation + Core. Test-only MainPage dependency shell with memory repository and integration/reload/sync/message ports; no production MainPage, user database, Codex configuration, gateway or upstream. Keyboard checks cover focusability."
         }, new JsonSerializerOptions { WriteIndented = true }));
         if (error is not null || !_interactive) Environment.Exit(error is null ? 0 : 1);
     }
+}
+
+internal sealed record ModelOrderFixture(string Slug, string DisplayName)
+{
+    public string DetailText => Slug;
 }

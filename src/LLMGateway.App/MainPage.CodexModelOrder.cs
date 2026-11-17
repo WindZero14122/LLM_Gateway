@@ -65,7 +65,7 @@ public sealed partial class MainPage
         }
         CodexModelOrderStatusText.Text = items.Count == 0
             ? "当前没有可排序的 Codex 模型。"
-            : $"共 {items.Count} 个模型。拖动或使用“上移/下移”调整，保存后需重启 Codex。";
+            : $"共 {items.Count} 个模型。拖动卡片或使用“上移/下移”调整，保存后需重启 Codex。";
         if (items.Count > 0)
         {
             CodexModelOrderList.SelectedIndex = 0;
@@ -79,7 +79,7 @@ public sealed partial class MainPage
         await LoadCodexModelOrderAsync();
     }
 
-    private void CodexModelOrderList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    private void CodexConnectionView_ModelOrderChanged(object? sender, Controls.CodexModelOrderChangedEventArgs args)
         => UpdateCodexModelOrderButtons();
 
     private void CodexModelOrderList_SelectionChanged(object sender, SelectionChangedEventArgs args)

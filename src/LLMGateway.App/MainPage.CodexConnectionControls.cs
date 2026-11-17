@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls;
 
 namespace LLMGateway.App;
 
@@ -42,7 +42,7 @@ public sealed partial class MainPage
         CodexModelOrderResetButton.Click += CodexModelOrderResetButton_Click;
         CodexModelOrderSaveButton.Click += CodexModelOrderSaveButton_Click;
         CodexModelOrderList.SelectionChanged += CodexModelOrderList_SelectionChanged;
-        CodexModelOrderList.DragItemsCompleted += CodexModelOrderList_DragItemsCompleted;
+        CodexConnectionView.ModelOrderChanged += CodexConnectionView_ModelOrderChanged;
     }
 
     private Button CodexIntegrationApplyButton => CodexConnectionView.CodexIntegrationApplyButton;

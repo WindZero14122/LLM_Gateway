@@ -99,13 +99,36 @@
                         </StackPanel>
                         <Button x:Name="CodexModelOrderRefreshButton" x:FieldModifier="public" Grid.Column="1" Content="刷新列表" VerticalAlignment="Top" AutomationProperties.AutomationId="CodexModelOrderRefreshButton" />
                     </Grid>
-                    <ListView x:Name="CodexModelOrderList" x:FieldModifier="public" MaxHeight="240" SelectionMode="Single" CanDragItems="True" CanReorderItems="True" AllowDrop="True" AutomationProperties.Name="Codex 模型选择器顺序" AutomationProperties.AutomationId="CodexModelOrderList">
+                    <ListView x:Name="CodexModelOrderList" x:FieldModifier="public" MaxHeight="300" SelectionMode="Single" AutomationProperties.Name="Codex 模型选择器顺序" AutomationProperties.AutomationId="CodexModelOrderList">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="Margin" Value="0,0,8,8" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                                <Setter Property="Background" Value="Transparent" />
+                                <Setter Property="BorderThickness" Value="0" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
                             <DataTemplate>
-                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Padding="4,2">
-                                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1" Text="{Binding DetailText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                </Grid>
+                                <Border x:Name="CodexModelOrderCard" Padding="12,10" CornerRadius="6"
+                                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                                        Loaded="ModelOrderCard_Loaded" Unloaded="ModelOrderCard_Unloaded"
+                                        AutomationProperties.HelpText="拖动卡片调整顺序；也可使用下方上移和下移按钮。"
+                                        AutomationProperties.Name="{Binding DisplayName}">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                        <FontIcon Glyph="&#xE700;" FontSize="16" VerticalAlignment="Center"
+                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                  AutomationProperties.AccessibilityView="Raw"
+                                                  ToolTipService.ToolTip="拖动卡片调整顺序" />
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding DetailText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
