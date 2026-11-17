@@ -18,5 +18,9 @@
     <Page Include="../../src/LLMGateway.App/Controls/CodexConnectionPanel.xaml" Link="Controls/CodexConnectionPanel.xaml" />
     <Compile Include="../../src/LLMGateway.App/Controls/CodexConnectionPanel.xaml.cs" Link="Controls/CodexConnectionPanel.xaml.cs" />
     <Compile Include="../../src/LLMGateway.App/MainPage.CodexContextWindow.cs" Link="MainPage.CodexContextWindow.cs" />
+    <Compile Include="../../src/LLMGateway.App/CardDragHitTest.cs" Link="CardDragHitTest.cs" />
+    <Compile Include="../../src/LLMGateway.App/CodexModelOrderDragRules.cs" Link="CodexModelOrderDragRules.cs" />
+    <Compile Include="../../src/LLMGateway.App/RacePoolDragRules.cs" Link="RacePoolDragRules.cs" />
+    <Compile Include="../../src/LLMGateway.App/ReorderPreviewAnimator.cs" Link="ReorderPreviewAnimator.cs" />
   </ItemGroup>
 </Project>

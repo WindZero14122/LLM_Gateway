@@ -47,6 +47,7 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostDataSource.cs" Link="Sidebar\SidebarCostDataSource.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RequestLogModelText.cs" Link="RequestLog\RequestLogModelText.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolDragRules.cs" Link="RacePools\RacePoolDragRules.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\CodexModelOrderDragRules.cs" Link="Codex\CodexModelOrderDragRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerCatalog.cs" Link="RacePools\RacePoolPickerCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerSelectionState.cs" Link="RacePools\RacePoolPickerSelectionState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthModelCatalogRecovery.cs" Link="OAuth\OAuthModelCatalogRecovery.cs" />

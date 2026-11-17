@@ -79,7 +79,7 @@ public sealed partial class MainPage
         await LoadCodexModelOrderAsync();
     }
 
-    private void CodexModelOrderList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    private void CodexConnectionView_ModelOrderChanged(object? sender, Controls.CodexModelOrderChangedEventArgs args)
         => UpdateCodexModelOrderButtons();
 
     private void CodexModelOrderList_SelectionChanged(object sender, SelectionChangedEventArgs args)

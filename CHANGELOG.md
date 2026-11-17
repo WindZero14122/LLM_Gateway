@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.74.3（2026-11-17）
+
+- Codex 模型选择器顺序页改为可拖动卡片：直接拖动卡片调整已同步目录顺序，上移/下移保留为键盘回退；保存、目录同步、热重载和重启提示继续复用 0.74.x 既有链路。
+- 显式指针拖动支持 8 DIP 启动阈值、指针捕获、目标预览、边缘自动滚动、虚拟化列表边界和拖动中卡片重新挂载恢复；只有释放到另一卡片时才提交集合移动。
+- 验证：完整 Release 构建 0 错误（仅既有 `WMC1506`、3 条测试可空警告与离线 NuGet 漏洞源提示），全量 Release 测试 2729/2729 通过。真实隔离 WinUI 宿主通过外部 WinApp 指针拖动：`press → drag-start → target → release → commit → moved` 完整链路成功，`alpha,beta,gamma` 变为 `beta,alpha,gamma`；74 项检查通过，9 张截图且无捕获警告。x64 安装器 `LLMGateway-Setup-0.74.3-x64.exe` 为 67,453,867 字节（SHA-256 `032B5CF0D620709718F092919E21CD246CF569B5F23D0AD281422E3E184FBC0C`），ARM64 安装器 `LLMGateway-Setup-0.74.3-arm64.exe` 为 62,592,347 字节（SHA-256 `3C0A8B6A620325F626C651EA1AC6F2EC23C47FE93F58C77310880A7409EDF19E`）；两者均通过版本、自包含、XBF/PRI、资源和 PE 架构门禁。
+
 ## 0.74.2（2026-11-17）
 
 - 修复 Codex 多图片长会话在 Gateway 解压请求体超过 20 MiB 时被误报为上下文 token 超限：已认证 Codex 原生 Responses 路径采用 64 MiB 有限请求预算，普通客户端与非原生路径保留 20 MiB。
