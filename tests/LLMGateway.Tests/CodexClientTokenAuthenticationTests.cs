@@ -1,12 +1,17 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers;
 using LLMGateway.Server;
+using LLMGateway.Server.OAuth;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using ZstdSharp;
 
 namespace LLMGateway.Tests;
 
@@ -23,6 +28,7 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     private HttpClient _client = null!;
     private readonly string _trustedToken = CodexClientTokenFactory.Create();
     private SqliteOAuthCredentialRepository _oauthRepository = null!;
+    private RecordingCodexExecutor _executor = null!;
 
     public async Task InitializeAsync()
     {
@@ -38,6 +44,7 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
             null));
         await repository.SetAppSettingAsync("Codex.AcceptClientToken", "true");
         await repository.UpsertProviderAsync(new StoredProvider("auth-provider", "Auth test", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("auth-model", "auth-provider", "gpt-test", "GPT test", "{}", true, 0));
         _oauthRepository = new SqliteOAuthCredentialRepository(_directories);
         var expires = DateTimeOffset.UtcNow.AddHours(1);
         var account = new OAuthAccount(CodexClientTokenFactory.AccountId, "auth-provider", OAuthProviderKind.Codex,
@@ -46,6 +53,14 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
             null, null, "Bearer", expires, null, 1));
 
         _app = GatewayHost.CreateHost("http://127.0.0.1:0", _directories);
+        _executor = new RecordingCodexExecutor();
+        _app.Use(async (context, next) =>
+        {
+            var services = context.RequestServices;
+            context.RequestServices = new ExecutorOverrideServiceProvider(services, _executor);
+            try { await next(); }
+            finally { context.RequestServices = services; }
+        });
         await _app.StartAsync();
         _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
     }
@@ -81,20 +96,103 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task An_oversized_codex_client_request_is_a_recoverable_context_limit()
+    public async Task An_oversized_codex_client_request_over_64_mib_returns_a_non_recoverable_413()
     {
-        const long maxRequestBodyBytes = 20L * 1024 * 1024;
+        const long maxRequestBodyBytes = ResponsesRequestBodyBudget.CodexLimitBytes;
         var (statusCode, error) = await ResponsesOversizeTestSupport.SendOversizedAsync(
             _app.Services, "Bearer " + _trustedToken, CodexClientTokenFactory.AccountId, maxRequestBodyBytes + 1);
 
-        Assert.Equal((int)HttpStatusCode.BadRequest, statusCode);
-        Assert.Equal("context_length_exceeded", error.GetProperty("code").GetString());
+        Assert.Equal((int)HttpStatusCode.RequestEntityTooLarge, statusCode);
+        Assert.Equal("request_too_large", error.GetProperty("code").GetString());
         var details = error.GetProperty("details");
         Assert.Equal("request_too_large", details.GetProperty("gateway_code").GetString());
         Assert.Equal(maxRequestBodyBytes, details.GetProperty("limit_bytes").GetInt64());
         Assert.Equal(maxRequestBodyBytes + 1, details.GetProperty("observed_bytes_lower_bound").GetInt64());
         Assert.Equal("content_length", details.GetProperty("failure_phase").GetString());
-        Assert.True(details.GetProperty("retry_after_compaction").GetBoolean());
+        Assert.False(details.GetProperty("retry_after_compaction").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Chunked_codex_request_over_64_mib_returns_structured_413()
+    {
+        const int chunkSize = 1024 * 1024;
+        const int chunkCount = 65;
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")
+        {
+            Version = HttpVersion.Version11,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Content = new ChunkedZeroContent(chunkSize, chunkCount)
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        request.Headers.TransferEncodingChunked = true;
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _trustedToken);
+        request.Headers.Add("chatgpt-account-id", CodexClientTokenFactory.AccountId);
+        Assert.Null(request.Content.Headers.ContentLength);
+
+        using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        var responseBody = await response.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        using var document = JsonDocument.Parse(responseBody);
+        var error = document.RootElement.GetProperty("error");
+        Assert.Equal("request_too_large", error.GetProperty("code").GetString());
+        var details = error.GetProperty("details");
+        Assert.Equal("request_too_large", details.GetProperty("gateway_code").GetString());
+        Assert.Equal(ResponsesRequestBodyBudget.CodexLimitBytes, details.GetProperty("limit_bytes").GetInt64());
+        Assert.True(details.GetProperty("observed_bytes_lower_bound").GetInt64() > ResponsesRequestBodyBudget.CodexLimitBytes);
+        Assert.Equal("request_body", details.GetProperty("failure_phase").GetString());
+        Assert.False(details.GetProperty("retry_after_compaction").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Codex_client_can_send_a_zstd_image_body_over_20_mib_and_continue()
+    {
+        const int imageBytes = 32 * 1024 * 1024;
+        var image = new byte[imageBytes];
+        RandomNumberGenerator.Fill(image);
+        var modelId = Assert.Single(_app.Services.GetRequiredService<GatewayCatalog>().GetEnabledModels()).PublicModelId;
+        var firstBody = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            model = modelId,
+            input = new[] { new { type = "message", role = "user", content = new object[] {
+                new { type = "input_text", text = "Inspect this image" },
+                new { type = "input_image", image_url = "data:image/png;base64," + Convert.ToBase64String(image) }
+            } } }
+        });
+        var compressed = CompressZstd(firstBody);
+        Assert.True(firstBody.Length > 30 * 1024 * 1024);
+        Assert.True(compressed.Length > 20 * 1024 * 1024);
+        Assert.True(compressed.Length > 30 * 1024 * 1024);
+
+        using var firstRequest = CreateCodexRequest(compressed, zstd: true);
+        using var firstResponse = await _client.SendAsync(firstRequest);
+        var firstResponseBody = await firstResponse.Content.ReadAsStringAsync();
+        Assert.True(firstResponse.IsSuccessStatusCode, firstResponseBody);
+        using var firstResponseJson = JsonDocument.Parse(firstResponseBody);
+        var responseId = firstResponseJson.RootElement.GetProperty("id").GetString();
+        Assert.Equal("resp-mock-1", responseId);
+
+        using var continuation = CreateCodexRequest(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            model = modelId,
+            previous_response_id = responseId,
+            input = "Continue with the image findings."
+        })));
+        using var continuationResponse = await _client.SendAsync(continuation);
+        var continuationBody = await continuationResponse.Content.ReadAsStringAsync();
+
+        // The bounded replay store deliberately cannot retain this image history.
+        Assert.Equal(HttpStatusCode.Conflict, continuationResponse.StatusCode);
+        Assert.Contains("previous_response_unavailable", continuationBody);
+        Assert.Single(_executor.Requests);
+
+        // A full-history client can continue without depending on the rejected snapshot.
+        var fullHistory = System.Text.Json.Nodes.JsonNode.Parse(firstBody)!.AsObject();
+        fullHistory["input"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse(
+            "{\"type\":\"message\",\"role\":\"user\",\"content\":\"Continue with the image findings.\"}"));
+        using var fullRequest = CreateCodexRequest(CompressZstd(Encoding.UTF8.GetBytes(fullHistory.ToJsonString())), zstd: true);
+        using var fullResponse = await _client.SendAsync(fullRequest);
+        Assert.True(fullResponse.IsSuccessStatusCode, await fullResponse.Content.ReadAsStringAsync());
+        Assert.Equal(2, _executor.Requests.Count);
     }
 
     [Fact]
@@ -144,6 +242,59 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         if (accountHeader is not null) request.Headers.Add("chatgpt-account-id", accountHeader);
         return await _client.SendAsync(request);
+    }
+
+    private HttpRequestMessage CreateCodexRequest(byte[] body, bool zstd = false)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/v1/responses") { Content = new ByteArrayContent(body) };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        if (zstd) request.Content.Headers.ContentEncoding.Add("zstd");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _trustedToken);
+        request.Headers.Add("chatgpt-account-id", CodexClientTokenFactory.AccountId);
+        return request;
+    }
+
+    private static byte[] CompressZstd(byte[] bytes)
+    {
+        using var compressor = new Compressor();
+        return compressor.Wrap(bytes).ToArray();
+    }
+
+    private sealed class ChunkedZeroContent(int chunkSize, int chunkCount) : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            var buffer = new byte[chunkSize];
+            for (var index = 0; index < chunkCount; index++)
+                await stream.WriteAsync(buffer);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
+    private sealed class ExecutorOverrideServiceProvider(IServiceProvider inner, ICodexResponsesExecutor executor) : IServiceProvider
+    {
+        public object? GetService(Type serviceType) => serviceType == typeof(ICodexResponsesExecutor) ? executor : inner.GetService(serviceType);
+    }
+
+    private sealed class RecordingCodexExecutor : ICodexResponsesExecutor
+    {
+        public List<string> Requests { get; } = [];
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(rawJson);
+            var id = "resp-mock-" + Requests.Count;
+            var response = $$"""{"id":"{{id}}","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}""";
+            return Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(response, Encoding.UTF8, "application/json")
+            }));
+        }
     }
 
     [Fact]

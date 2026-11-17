@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -179,6 +179,32 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
         var preparedJson = CodexFastModeRequest.Apply(rawJson, useFastMode);
         var normalizedJson = CodexResponsesRequestNormalizer.Normalize(preparedJson);
+        var maxNativeRequestBytes = executionCapture?.RequestBodyLimitBytes ?? ResponsesRequestBodyBudget.CodexLimitBytes;
+        var normalizedBytes = System.Text.Encoding.UTF8.GetByteCount(normalizedJson);
+        if (normalizedBytes > maxNativeRequestBytes)
+        {
+            const string code = "request_too_large";
+            executionCapture?.FailureReason = code;
+            DiagnosticSession.Current?.Set("request_body.limit_bytes", maxNativeRequestBytes);
+            DiagnosticSession.Current?.Set("request_body.observed_bytes_lower_bound", normalizedBytes);
+            DiagnosticSession.Current?.Set("request_body.failure_phase", "serialized_body");
+            DiagnosticSession.Current?.Set("request_body.upstream_sent", false);
+            DiagnosticSession.Current?.Fail(413, code, "request_prepare");
+            return new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.RequestEntityTooLarge)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    error = new
+                    {
+                        message = $"The normalized Codex request exceeds the {maxNativeRequestBytes / (1024 * 1024)} MiB gateway limit.",
+                        type = "invalid_request_error", code,
+                        details = new { limit_bytes = maxNativeRequestBytes, observed_bytes_lower_bound = normalizedBytes,
+                            failure_phase = "serialized_body", retry_after_compaction = false }
+                    }
+                }), System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+
         if (executionCapture is not null)
         {
             executionCapture.RawRequestJson = normalizedJson;

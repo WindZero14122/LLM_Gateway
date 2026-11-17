@@ -1,4 +1,4 @@
-﻿using LLMGateway.Core.Usage;
+using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 
 namespace LLMGateway.Server.OAuth;
@@ -8,6 +8,7 @@ namespace LLMGateway.Server.OAuth;
 /// </summary>
 public sealed class CodexExecutionCapture
 {
+    internal long RequestBodyLimitBytes { get; init; } = ResponsesRequestBodyBudget.CodexLimitBytes;
     public string? RawRequestJson { get; internal set; }
     public UsageTokens Tokens { get; internal set; } = UsageTokens.Unknown;
     public long? TimeToFirstMeaningfulOutputMilliseconds { get; internal set; }

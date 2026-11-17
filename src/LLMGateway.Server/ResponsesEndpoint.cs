@@ -1,9 +1,10 @@
-﻿using System.Net.Http.Headers;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text;
 using LLMGateway.Providers;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers.Protocols;
@@ -22,7 +23,6 @@ namespace LLMGateway.Server;
 /// </summary>
 public static class ResponsesEndpoint
 {
-    private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection",
@@ -113,23 +113,26 @@ public static class ResponsesEndpoint
         }
 
         var codexClientRequest = CodexClientToken.GetAuthenticated(context) is not null;
+        var ingressBodyLimit = ResponsesRequestBodyBudget.GetIngressLimit(codexClientRequest);
+        if (codexClientRequest && context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } maxRequestBodySizeFeature)
+        {
+            maxRequestBodySizeFeature.MaxRequestBodySize = ResponsesRequestBodyBudget.CodexLimitBytes;
+        }
         string rawJson;
         try
         {
-            rawJson = await RequestBodyReader.ReadUtf8Async(context.Request, MaxRequestBodyBytes, context.RequestAborted).ConfigureAwait(false);
+            rawJson = await RequestBodyReader.ReadUtf8Async(context.Request, ingressBodyLimit, context.RequestAborted).ConfigureAwait(false);
         }
         catch (RequestBodyTooLargeException exception)
         {
-            var statusCode = codexClientRequest
-                ? StatusCodes.Status400BadRequest
-                : StatusCodes.Status413PayloadTooLarge;
-            var code = codexClientRequest ? "context_length_exceeded" : "request_too_large";
-            var details = CreateRequestBodyTooLargeDetails(context.Request, exception, codexClientRequest);
-            CaptureRequestBodyTooLarge(context, exception, statusCode, code, codexClientRequest);
-            var message = codexClientRequest
-                ? "The Responses request exceeds the gateway request-body limit. Compact the conversation and retry."
-                : "Request body exceeds the 20 MiB gateway limit.";
-            await WriteErrorAsync(context, statusCode, message, code, details: details).ConfigureAwait(false);
+            await RejectRequestBodyTooLargeAsync(context, exception, "request_read").ConfigureAwait(false);
+            return;
+        }
+        catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            await RejectRequestBodyTooLargeAsync(context,
+                new RequestBodyTooLargeException(ingressBodyLimit, ingressBodyLimit + 1,
+                    RequestBodyTooLargeFailurePhase.RequestBody), "request_read").ConfigureAwait(false);
             return;
         }
         catch (UnsupportedRequestBodyEncodingException)
@@ -258,6 +261,16 @@ public static class ResponsesEndpoint
         // persisting the canonical exposed ID in the usage ledger.
         publicModelId = exposedModel.PublicModelId;
 
+        var rawBodyBytes = ResponsesRequestBodyBudget.GetUtf8ByteCount(rawJson);
+        if (exposedModel.IsRace && rawBodyBytes > ResponsesRequestBodyBudget.OrdinaryLimitBytes)
+        {
+            await RejectRequestBodyTooLargeAsync(context,
+                ResponsesRequestBodyBudget.CreateRoutedBodyTooLargeException(
+                    rawBodyBytes, ResponsesRequestBodyBudget.OrdinaryLimitBytes),
+                "route_resolution").ConfigureAwait(false);
+            return;
+        }
+
         if (exposedModel.IsRace)
         {
             await context.RequestServices.GetRequiredService<RaceResponsesRelay>()
@@ -286,6 +299,15 @@ public static class ResponsesEndpoint
         if (provider is null || !provider.IsEnabled)
         {
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider is unavailable.", "provider_unavailable").ConfigureAwait(false);
+            return;
+        }
+
+        var routedBodyLimit = ResponsesRequestBodyBudget.GetRoutedLimit(codexClientRequest, provider.Kind);
+        if (rawBodyBytes > routedBodyLimit)
+        {
+            await RejectRequestBodyTooLargeAsync(context,
+                ResponsesRequestBodyBudget.CreateRoutedBodyTooLargeException(rawBodyBytes, routedBodyLimit),
+                "route_resolution").ConfigureAwait(false);
             return;
         }
 
@@ -418,6 +440,15 @@ public static class ResponsesEndpoint
             return;
         }
 
+        var preparedJsonBytes = ResponsesRequestBodyBudget.GetUtf8ByteCount(preparedJson);
+        if (preparedJsonBytes > routedBodyLimit)
+        {
+            await RejectRequestBodyTooLargeAsync(context,
+                ResponsesRequestBodyBudget.CreateSerializedBodyTooLargeException(preparedJsonBytes, routedBodyLimit),
+                "replay_prepare").ConfigureAwait(false);
+            return;
+        }
+
         if (portableRequest?.NativeAgentMessageCount is > 0)
             Diagnostics.DiagnosticSession.Current?.Set(
                 "replay.native_agent_message_count",
@@ -473,7 +504,7 @@ public static class ResponsesEndpoint
         
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
-            codexExecutionCapture = new CodexExecutionCapture();
+            codexExecutionCapture = new CodexExecutionCapture { RequestBodyLimitBytes = routedBodyLimit };
             if (requestWasStreaming)
             {
                 usageCapture.Delivery = new ResponsesDeliveryTracker(streaming: true);
@@ -945,7 +976,9 @@ public static class ResponsesEndpoint
                     ? null
                     : CostCalculator.Calculate(usageCapture.Tokens, selectedProviderModel.Pricing);
                 IReadOnlyList<UsageAttempt> attempts;
-                if (selectedProvider is null || selectedProviderModel is null)
+                if (selectedProvider is null || selectedProviderModel is null ||
+                    context.Items.ContainsKey(typeof(ResponsesRequestBodyBudget)) ||
+                    (codexExecutionCapture?.FailureReason == "request_too_large" && usageCapture.Attempts is not { Count: > 0 }))
                 {
                     attempts = Array.Empty<UsageAttempt>();
                 }
@@ -1459,7 +1492,8 @@ public static class ResponsesEndpoint
         RequestBodyTooLargeException exception,
         int statusCode,
         string code,
-        bool retryAfterCompaction)
+        bool retryAfterCompaction,
+        string diagnosticStage)
     {
         var session = Diagnostics.DiagnosticSession.Current;
         if (session is null)
@@ -1476,7 +1510,23 @@ public static class ResponsesEndpoint
         session.Set("request_body.gateway_code", "request_too_large");
         session.Set("request_body.retry_after_compaction", retryAfterCompaction);
         session.Set("request_body.upstream_sent", false);
-        session.Fail(statusCode, code, "request_read");
+        session.Fail(statusCode, code, diagnosticStage);
+    }
+
+    private static async Task RejectRequestBodyTooLargeAsync(
+        HttpContext context,
+        RequestBodyTooLargeException exception,
+        string diagnosticStage)
+    {
+        context.Items[typeof(ResponsesRequestBodyBudget)] = true;
+        const int statusCode = StatusCodes.Status413PayloadTooLarge;
+        const string code = "request_too_large";
+        const bool retryAfterCompaction = false;
+        var details = CreateRequestBodyTooLargeDetails(context.Request, exception, retryAfterCompaction);
+        CaptureRequestBodyTooLarge(context, exception, statusCode, code, retryAfterCompaction, diagnosticStage);
+        await WriteErrorAsync(context, statusCode,
+            $"The Responses request exceeds the {exception.MaxBytes / (1024 * 1024)} MiB gateway request-body limit.",
+            code, details: details).ConfigureAwait(false);
     }
 
     private static string? SafeReportedContentEncoding(string? contentEncoding)
