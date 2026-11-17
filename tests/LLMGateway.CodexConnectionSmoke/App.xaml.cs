@@ -23,16 +23,22 @@ public partial class App : Application
     private readonly List<object> _layouts = [];
     private readonly List<string> _modelOrder = [];
     private readonly List<string> _dragTrace = [];
+    private IReadOnlyList<string> _panelDragTrace = [];
     private Window? _window;
     private string _report = Path.Combine(AppContext.BaseDirectory, "last-result.json");
     private bool _finished;
+    private bool _windowClosed;
     private bool _interactive;
     private bool _internalModelDrag;
 
     public App()
     {
         InitializeComponent();
-        UnhandledException += (_, args) => Finish(args.Exception);
+        UnhandledException += (_, args) =>
+        {
+            TryWriteProgressReport("unhandled");
+            Finish(args.Exception);
+        };
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
@@ -59,6 +65,7 @@ public partial class App : Application
                 new("gamma", "Gamma 模型")
             };
             panel.CodexModelOrderList.ItemsSource = modelOrder;
+            _panelDragTrace = panel.ModelOrderDragTraceForTest;
             panel.ModelOrderChanged += (_, args) =>
                 _dragTrace.Add($"changed:{args.SourceIndex}->{args.TargetIndex}:{string.Join(",", modelOrder.Select(item => item.Slug))}");
 
@@ -71,6 +78,11 @@ public partial class App : Application
             };
             var root = new Border { Padding = new Thickness(24), Child = scroll, Style = (Style)Resources["WindowRootStyle"] };
             _window = new Window { Title = "Codex connection UI acceptance (isolated)", Content = root };
+            _window.Closed += (_, _) =>
+            {
+                _windowClosed = true;
+                TryWriteProgressReport("window-closed");
+            };
             _window.Activate();
             await UntilAsync(() => panel.IsLoaded && panel.XamlRoot is not null, "真实共享组件载入");
 
@@ -115,6 +127,7 @@ public partial class App : Application
             }
             else
             {
+                TryWriteProgressReport("before-external-drag");
                 await WaitForExternalModelDragAsync(modelOrder);
                 _checks.Add("外部指针拖拽已验证生产卡片事件");
             }
@@ -255,12 +268,14 @@ public partial class App : Application
 
     private async Task WaitForExternalModelDragAsync(ObservableCollection<ModelOrderFixture> modelOrder)
     {
+        await File.WriteAllTextAsync(Path.ChangeExtension(_report, ".drag-ready"), "ready");
         var markerPath = Path.ChangeExtension(_report, ".drag-result.json");
         if (File.Exists(markerPath)) File.Delete(markerPath);
-        await File.WriteAllTextAsync(Path.ChangeExtension(_report, ".drag-ready"), "ready");
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var deadline = DateTime.UtcNow.AddSeconds(60);
         while (!File.Exists(markerPath) && DateTime.UtcNow < deadline)
         {
+            if (_windowClosed)
+                throw new InvalidOperationException("外部拖动期间测试窗口被关闭；面板状态=" + string.Join(" | ", _panelDragTrace));
             var reordered = modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"]);
             if (reordered) break;
             await Task.Delay(100);
@@ -269,7 +284,8 @@ public partial class App : Application
         File.Delete(Path.ChangeExtension(_report, ".drag-ready"));
         if (!modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"]))
         {
-            throw new TimeoutException("外部模型卡片拖动未改变集合顺序；事件=" + string.Join(" | ", _dragTrace));
+            throw new TimeoutException("外部模型卡片拖动未改变集合顺序；事件=" + string.Join(" | ", _dragTrace) +
+                "；面板状态=" + string.Join(" | ", _panelDragTrace));
         }
     }
 
@@ -286,18 +302,32 @@ public partial class App : Application
     {
         if (_finished) return;
         _finished = true;
+        WriteReport(error, "finished");
+        if (error is not null || !_interactive) Environment.Exit(error is null ? 0 : 1);
+    }
+
+    private void TryWriteProgressReport(string stage)
+    {
+        if (_finished) return;
+        try { WriteReport(null, stage); }
+        catch { }
+    }
+
+    private void WriteReport(Exception? error, string stage)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(_report)!);
         File.WriteAllText(_report, JsonSerializer.Serialize(new
         {
-            Passed = error is null, Checks = _checks, Error = error?.ToString(), Screenshots = _screenshots,
+            Passed = _finished && error is null, Checks = _checks, Error = error?.ToString(), Screenshots = _screenshots,
             CaptureWarnings = _captureWarnings, Layouts = _layouts, ModelOrder = _modelOrder, DragTrace = _dragTrace, Interactive = _interactive,
+            Stage = stage, WindowClosed = _windowClosed, Complete = _finished,
             VisualReviewRequired = true,
+            DragDiagnostics = _panelDragTrace,
             ModelDragVerification = _internalModelDrag
                 ? "Internal commit-path fallback only; real pointer input was not exercised."
                 : "External winapp pointer drag against the production card handlers.",
             Scope = "Linked product UserControl and actual MainPage.CodexContextWindow Load/Save implementation + Core. Test-only MainPage dependency shell with memory repository and integration/reload/sync/message ports; no production MainPage, user database, Codex configuration, gateway or upstream. Keyboard checks cover focusability."
         }, new JsonSerializerOptions { WriteIndented = true }));
-        if (error is not null || !_interactive) Environment.Exit(error is null ? 0 : 1);
     }
 }
 

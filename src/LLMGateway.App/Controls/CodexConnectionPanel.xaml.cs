@@ -14,6 +14,9 @@ public sealed record CodexModelOrderChangedEventArgs(int SourceIndex, int Target
 /// <summary>The shared native connection surface; persistence and integration stay with MainPage.</summary>
 public sealed partial class CodexConnectionPanel : UserControl
 {
+    private const string ModelOrderDragHelpText = "正在拖动，释放鼠标以放置卡片。";
+    private const string ModelOrderIdleHelpText = "拖动卡片调整顺序；也可使用下方上移和下移按钮。";
+
     public CodexConnectionPanel()
     {
         InitializeComponent();
@@ -51,10 +54,13 @@ public sealed partial class CodexConnectionPanel : UserControl
     private const double ModelOrderDragThreshold = 8;
     private readonly Dictionary<UIElement, ModelOrderHandleRegistration> _modelOrderHandles = new();
     private readonly DispatcherTimer _modelOrderDragScroll = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private readonly List<string> _modelOrderDragTrace = [];
     private ModelOrderDragSession? _modelOrderDrag;
     private bool _modelOrderReleasingCapture;
 
     public event EventHandler<CodexModelOrderChangedEventArgs>? ModelOrderChanged;
+
+    internal IReadOnlyList<string> ModelOrderDragTraceForTest => _modelOrderDragTrace;
 
     private void InitializeModelOrderDrag()
     {
@@ -77,6 +83,7 @@ public sealed partial class CodexConnectionPanel : UserControl
             ReferenceEquals(card.DataContext, session.Item))
         {
             session.CardAttached = true;
+            ApplyModelOrderCardVisual(session, card, session.Dragging);
         }
         if (_modelOrderHandles.ContainsKey(card)) return;
         var registration = new ModelOrderHandleRegistration(card, this);
@@ -88,7 +95,11 @@ public sealed partial class CodexConnectionPanel : UserControl
     {
         if (sender is not FrameworkElement card) return;
         if (_modelOrderDrag is { } session && ReferenceEquals(session.Card, card))
+        {
             session.CardAttached = false;
+            RestoreModelOrderCardVisual(card, session.SourceOpacity);
+            TraceModelOrderDrag("card-unloaded");
+        }
         if (!_modelOrderHandles.Remove(card, out var registration)) return;
         card.RemoveHandler(PointerPressedEvent, registration.PointerPressedHandler);
     }
@@ -112,6 +123,7 @@ public sealed partial class CodexConnectionPanel : UserControl
         if (sourceIndex < 0) return;
         _modelOrderDrag = new ModelOrderDragSession(item, sourceIndex, card, card.Opacity, e.Pointer,
             e.GetCurrentPoint(this).Position);
+        TraceModelOrderDrag($"press:{sourceIndex}");
     }
 
     private void ModelOrder_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -129,6 +141,7 @@ public sealed partial class CodexConnectionPanel : UserControl
         {
             if (!BeginModelOrderDrag(e.Pointer))
             {
+                TraceModelOrderDrag($"capture-failed:{session.SourceIndex}");
                 return;
             }
         }
@@ -136,7 +149,10 @@ public sealed partial class CodexConnectionPanel : UserControl
 
         EnsureModelOrderScroller(session);
         if (session.Scroller is { } scroller) session.ScrollPoint = e.GetCurrentPoint(scroller).Position;
+        var previousTarget = session.TargetIndex;
         session.TargetIndex = ResolveModelTargetIndex(session, e.GetCurrentPoint(CodexModelOrderList).Position);
+        if (session.TargetIndex != previousTarget)
+            TraceModelOrderDrag($"target:{session.TargetIndex?.ToString() ?? "none"}");
         UpdateModelOrderPreview(session);
         if (!_modelOrderDragScroll.IsEnabled) _modelOrderDragScroll.Start();
         e.Handled = true;
@@ -190,24 +206,25 @@ public sealed partial class CodexConnectionPanel : UserControl
         }
         var wasDragging = session.Dragging;
         if (wasDragging) e.Handled = true;
+        if (wasDragging) TraceModelOrderDrag($"release:{session.TargetIndex?.ToString() ?? "none"}");
         CompleteModelOrderDrag(session);
     }
 
     private void ModelOrder_PointerCanceled(object sender, PointerRoutedEventArgs e)
     {
-        if (_modelOrderDrag?.Pointer?.PointerId == e.Pointer.PointerId) CancelModelOrderDrag();
+        if (_modelOrderDrag?.Pointer?.PointerId == e.Pointer.PointerId) CancelModelOrderDrag("pointer-canceled");
     }
 
     private void ModelOrder_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
     {
         if (!_modelOrderReleasingCapture && _modelOrderDrag?.Pointer?.PointerId == e.Pointer.PointerId)
-            CancelModelOrderDrag();
+            CancelModelOrderDrag("capture-lost");
     }
 
     private void ModelOrder_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key != VirtualKey.Escape || _modelOrderDrag is null) return;
-        CancelModelOrderDrag();
+        CancelModelOrderDrag("escape");
         e.Handled = true;
     }
 
@@ -257,8 +274,8 @@ public sealed partial class CodexConnectionPanel : UserControl
     {
         if (_modelOrderDrag is not { } session || !CapturePointer(pointer)) return false;
         session.Dragging = true;
-        session.Card.Opacity = 0.35;
-        AutomationProperties.SetHelpText(session.Card, "正在拖动，释放鼠标以放置卡片。");
+        ApplyModelOrderCardVisual(session, session.Card, true);
+        TraceModelOrderDrag($"drag-start:{session.SourceIndex}");
         return true;
     }
 
@@ -267,13 +284,14 @@ public sealed partial class CodexConnectionPanel : UserControl
         var shouldMove = session.Dragging && session.TargetIndex is { } target && session.SourceIndex != target;
         var sourceIndex = session.SourceIndex;
         var targetIndex = session.TargetIndex;
-        CancelModelOrderDrag();
+        CancelModelOrderDrag(shouldMove ? "commit" : "unchanged");
         if (!shouldMove || targetIndex is null) return;
 
         var items = CodexModelOrderList.ItemsSource;
         if (items is null || sourceIndex < 0 || sourceIndex >= CodexModelOrderList.Items.Count) return;
         MoveModelOrderItem(items, sourceIndex, targetIndex.Value);
         CodexModelOrderList.SelectedIndex = targetIndex.Value;
+        TraceModelOrderDrag($"moved:{sourceIndex}->{targetIndex.Value}");
         ModelOrderChanged?.Invoke(this, new CodexModelOrderChangedEventArgs(sourceIndex, targetIndex.Value));
     }
 
@@ -317,21 +335,38 @@ public sealed partial class CodexConnectionPanel : UserControl
         CodexModelOrderList.Items.Insert(insertionIndex, item);
     }
 
-    private void CancelModelOrderDrag()
+    private void CancelModelOrderDrag(string reason = "canceled")
     {
         if (_modelOrderDrag is not { } session) return;
+        TraceModelOrderDrag($"{reason}:{session.SourceIndex}->{session.TargetIndex?.ToString() ?? "none"}");
         _modelOrderDrag = null;
         _modelOrderDragScroll.Stop();
         session.Preview.Restore();
-        if (session.CardAttached)
-        {
-            session.Card.Opacity = session.SourceOpacity;
-            AutomationProperties.SetHelpText(session.Card, "拖动卡片调整顺序；也可使用下方上移和下移按钮。");
-        }
+        if (session.CardAttached) RestoreModelOrderCardVisual(session.Card, session.SourceOpacity);
         _modelOrderReleasingCapture = true;
         if (session.Pointer is { } pointer) ReleasePointerCapture(pointer);
         _modelOrderReleasingCapture = false;
     }
+
+    private static void ApplyModelOrderCardVisual(ModelOrderDragSession session, FrameworkElement card, bool dragging)
+    {
+        card.Opacity = dragging ? 0.35 : session.SourceOpacity;
+        AutomationProperties.SetHelpText(card, dragging ? ModelOrderDragHelpText : ModelOrderIdleHelpText);
+    }
+
+    private static void RestoreModelOrderCardVisual(FrameworkElement card, double opacity)
+    {
+        card.Opacity = opacity;
+        AutomationProperties.SetHelpText(card, ModelOrderIdleHelpText);
+    }
+
+    private void TraceModelOrderDrag(string state)
+    {
+        if (_modelOrderDragTrace.Count >= 256) _modelOrderDragTrace.RemoveAt(0);
+        _modelOrderDragTrace.Add(state);
+    }
+
+    internal void TraceModelOrderDragForTest(string state) => TraceModelOrderDrag(state);
 
     private sealed class ModelOrderDragSession(
         object item,
