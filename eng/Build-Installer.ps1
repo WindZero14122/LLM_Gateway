@@ -39,17 +39,18 @@ $msBuildPlatform = switch ($Architecture) {
 }
 
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
-$artifactsPrefix = $artifactsRoot + '\'
+$releaseRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'Release')).TrimEnd('\')
+$releasePrefix = $releaseRoot + '\'
 if ([string]::IsNullOrWhiteSpace($Output)) {
-    $Output = Join-Path $artifactsRoot "LLMGateway-Setup-$version-$Architecture.exe"
+    $Output = Join-Path $releaseRoot "LLMGateway-Setup-$version-$Architecture.exe"
 }
 $resolvedOutput = if ([System.IO.Path]::IsPathRooted($Output) -and [System.IO.Path]::GetPathRoot($Output) -match "^[a-zA-Z]:\\") {
     [System.IO.Path]::GetFullPath($Output)
 } else {
     [System.IO.Path]::GetFullPath((Join-Path $repo $Output))
 }
-if (-not $resolvedOutput.StartsWith($artifactsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "Installer output must be a file below $artifactsRoot."
+if (-not $resolvedOutput.StartsWith($releasePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Installer output must be a file below $releaseRoot."
 }
 if ([System.IO.Path]::GetExtension($resolvedOutput) -ne '.exe') {
     throw 'Installer output must use the .exe extension.'
@@ -68,20 +69,26 @@ function Assert-DirectoryWithoutReparsePoint {
 function Assert-PathIsChildOf {
     param(
         [Parameter(Mandatory = $true)][string]$Root,
-        [Parameter(Mandatory = $true)][string]$Candidate,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Candidate,
         [Parameter(Mandatory = $true)][string]$Description
     )
     $relativePath = [System.IO.Path]::GetRelativePath($Root, $Candidate)
-    if ([System.IO.Path]::IsPathRooted($relativePath) -or
+    if ([string]::IsNullOrEmpty($relativePath) -or
+        [System.IO.Path]::IsPathRooted($relativePath) -or
         $relativePath -eq '..' -or
         $relativePath.StartsWith('..' + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::Ordinal) -or
         $relativePath.StartsWith('..' + [System.IO.Path]::AltDirectorySeparatorChar, [System.StringComparison]::Ordinal)) {
-        throw "$Description must be below $Root; resolved path was $Candidate."
+        throw "$Description must be a child of $Root; resolved path was $Candidate."
     }
 }
 
 Assert-PathIsChildOf -Root $repo -Candidate $artifactsRoot -Description 'Artifacts root'
+Assert-PathIsChildOf -Root $repo -Candidate $releaseRoot -Description 'Release root'
 Assert-DirectoryWithoutReparsePoint -Path $repo
+if (-not (Test-Path -LiteralPath $releaseRoot)) {
+    New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
+}
+Assert-DirectoryWithoutReparsePoint -Path $releaseRoot
 if (-not (Test-Path -LiteralPath $artifactsRoot)) {
     New-Item -ItemType Directory -Path $artifactsRoot -Force | Out-Null
 }

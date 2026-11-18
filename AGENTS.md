@@ -76,7 +76,7 @@ pwsh -File eng/Build-Installer.ps1
 - `main` 是集成与发布线，只接收已验证的提交。开发在 `codex/<主题>` 分支或已登记的隔离 worktree 中进行，不在 `main` 上直接开发；不 force push、不强制 rebase，也不使用 `git reset --hard`、`git clean -fd`、`filter-repo` 或其他历史重写操作。
 - 开工前保留其他会话和工作区已有的修改；只暂存当前任务文件。不得把无关改动、用户数据或生成产物混入提交。
 - 任务分支合并前先对齐最新 `main`，再重新运行匹配验证。出现冲突、鉴权失败、远端分叉或目标不明确时保留本地工作并报告阻塞。
-- `bin/`、`obj/`、`artifacts/`、`.worktrees/`、`work-temp/`、`.dsh-collab/`、临时隔离目录和用户运行数据不提交。
+- `bin/`、`obj/`、`artifacts/`、`Release/`、`.worktrees/`、`work-temp/`、`.dsh-collab/`、临时隔离目录和用户运行数据不提交。
 - 任何分支构建不得覆盖正在运行实例的默认输出或用户数据库；使用隔离数据目录和独立端口验证。
 - 候选安装器、验证证据、测试数据库和仍有真实未提交修改的 worktree 不属于过期产物。清理前必须确认其归属、用途和变更状态；不确定时保留并报告。
 
@@ -84,7 +84,7 @@ pwsh -File eng/Build-Installer.ps1
 
 - 版本源是根目录 `Directory.Build.props`；App 清单与相关发布元数据必须同步，`eng/Validate-Project.ps1` 必须通过。
 - 小修复和小调整递增补丁版本；跨模块功能、协议或架构更新提升次版本。只修改文档、规则或开发脚本的维护提交不构成产品版本更新，不需要安装器。
-- 产品更新必须生成并验证 x64 与 ARM64 两个原生自包含安装器，命名遵循 `artifacts/LLMGateway-Setup-<version>-<arch>.exe`。ARM64 交付必须包含原生 ARM64 二进制，不能用 x64 模拟运行替代。
+- 产品更新必须生成并验证 x64 与 ARM64 两个原生自包含安装器，命名遵循 `Release/LLMGateway-Setup-<version>-<arch>.exe`。ARM64 交付必须包含原生 ARM64 二进制，不能用 x64 模拟运行替代。
 - 安装器发布前必须通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁；记录文件名、大小和验证结果。正式交付不使用 loose publish 或 `bin/Release` 下的非自包含 apphost。
 - 本地可再生的安装器与发布压缩包最多保留当前版本和上一版本。只有当前产物已验证、提交、推送并存在后，才允许清理更早产物；不确定归属时保留并报告。
 - 每次产品发布在 GitHub 仓库 `WindZero14122/llm-gateway` 创建或更新对应版本的 GitHub Release，上传全部架构安装器和更新说明，并核对标签、文件名、大小与页面可访问性。更新说明包含主要变更、兼容性、验证结果和已知限制。

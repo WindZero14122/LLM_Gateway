@@ -2,7 +2,7 @@
 
 ## Installer staging and child process temporary files
 
-`eng/Build-Installer.ps1` publishes into a unique directory below `artifacts/installer-staging/`. The path must be a direct child of that directory with the expected product version, architecture, and random suffix. The script rejects reparse points at the artifact and staging roots, and its `finally` block re-resolves the exact stage path and checks the tree for reparse points before deleting it. `-KeepStaging` retains that one publish directory for inspection.
+`eng/Build-Installer.ps1` publishes into a unique directory below `artifacts/installer-staging/` and writes the final installer to `Release/`. The staging path must be a direct child of that directory with the expected product version, architecture, and random suffix. The script rejects reparse points at the artifact, release, and staging roots, and its `finally` block re-resolves the exact stage path and checks the tree for reparse points before deleting it. `-KeepStaging` retains that one publish directory for inspection. `eng/Prune-Installers.ps1` applies the same current-and-previous-version retention rule to installers under `Release/`; `artifacts/` is disposable and can be cleared when no build or test command is using it.
 
 Build, restore, and Inno Setup child processes use `eng/ProjectScopedCommand.ps1`. Dot-source it in a PowerShell session and invoke each command with the repository root:
 

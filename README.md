@@ -127,7 +127,7 @@ pwsh -File eng/Build-Installer.ps1 -Architecture x64
 pwsh -File eng/Build-Installer.ps1 -Architecture arm64
 ```
 
-脚本在系统临时目录发布对应 RID 的 self-contained 应用，检查版本、XBF/PRI、.NET Runtime 和入口/原生 DLL 架构，再输出 `artifacts\LLMGateway-Setup-<version>-x64.exe` 或 `artifacts\LLMGateway-Setup-<version>-arm64.exe`。安装包默认按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。安装完成页的“启动 Gateway”默认勾选，用户可取消；静默安装不自动启动。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `artifacts` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
+脚本在系统临时目录发布对应 RID 的 self-contained 应用，检查版本、XBF/PRI、.NET Runtime 和入口/原生 DLL 架构，再输出 `Release\LLMGateway-Setup-<version>-x64.exe` 或 `Release\LLMGateway-Setup-<version>-arm64.exe`。安装包默认按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。安装完成页的“启动 Gateway”默认勾选，用户可取消；静默安装不自动启动。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `Release` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
 
 简体中文安装界面使用仓库内 `installer\ChineseSimplified.isl`（Inno Setup 6.5.0+ 翻译，MIT）；更新该文件时同步保留 `installer\ChineseSimplified.LICENSE.txt` 的来源与许可证说明。
 

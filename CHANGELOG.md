@@ -1,5 +1,9 @@
 # Changelog
 
+## 维护记录（2026-11-18）
+
+- 最终安装器输出目录改为仓库根目录 `Release/`；`artifacts/` 仅保留可再生的构建、测试和启动冒烟暂存。安装器保留规则仍为当前版本与上一版本，脚本变更不构成产品版本更新。
+- 已清空历史 `artifacts/` 内容，包括不再跟踪的旧校验清单；Git 历史保留原始记录。`Release/` 与 `artifacts/` 均不提交。
 ## 0.74.5（2026-11-18）
 
 - 修复 Codex 原生 Responses 续聊在 `replay_prepare` 阶段将带有合法 opaque 字段的 `web_search_call` 误判为 `invalid_native_input_item`。现场追溯码 `GW-7e68d04e91444d38a57f66d04ee9f83e` 显示版本 0.74.4、输入 `input[16]`、请求尚未发送上游。
