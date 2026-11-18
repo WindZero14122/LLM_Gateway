@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.74.5（2026-11-18）
+
+- 修复 Codex 原生 Responses 续聊在 `replay_prepare` 阶段将带有合法 opaque 字段的 `web_search_call` 误判为 `invalid_native_input_item`。现场追溯码 `GW-7e68d04e91444d38a57f66d04ee9f83e` 显示版本 0.74.4、输入 `input[16]`、请求尚未发送上游。
+- `web_search_call`、`local_shell_call`、`local_shell_call_output` 和 `item_reference` 不参与跨供应商语义回放，现在会在原生项校验前丢弃；真正需要原生续跑的 `shell_call` 等 opaque 工具项继续严格校验，来源路由与认证分区边界不变。
+- 验证：`ResponsesNativeReplayTests` 定向回归 44/44；完整 Release 构建 0 错误（既有 WMC1506 与 3 条 CS8602 警告），版本门禁通过。全量 Release 测试首次 2734/2735，唯一失败为既有的 64 MiB chunked 请求发送连接重置；该项单跑连续通过，带 TRX 的完整复跑 2735/2735。详见 `docs/codex-native-web-search-replay-0745.md`。
+
+- 安装器：x64 `LLMGateway-Setup-0.74.5-x64.exe` 为 67,452,020 字节（SHA-256 `45DA3ED6627C79E16ACDD20DE0DCD3FE66717E618FD5C8F2507636ABC35E3910`），原生 ARM64 `LLMGateway-Setup-0.74.5-arm64.exe` 为 62,589,681 字节（SHA-256 `F9A05E42DBD0F8368F844E50BB0E8BB27439E6BC042C598F78658B20BE744275`）；均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未运行安装器。
+
 ## 0.74.4（2026-11-18）
 
 - 修复 OpenAI / Codex 登录账号获取不到 GPT-6.2 系列的客户端版本门槛：目录与推理兼容版本由 `0.159.3` 同步更新为官方稳定版 `0.169.1`，满足官方 GPT-6.2 Sol / Astra 目录条目声明的最低版本 `0.166.0`。

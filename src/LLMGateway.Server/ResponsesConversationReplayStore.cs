@@ -84,6 +84,7 @@ public sealed class ResponsesConversationReplayStore
             {
                 var item = inputItems[index];
                 var type = ReadString(item, "type");
+                if (ResponsesNativeItemPolicy.IsReplayOnlyDroppable(item)) return null;
                 if (allowNativeOnlyItems && ResponsesNativeItemPolicy.IsNativeTool(type))
                 {
                     ResponsesNativeItemPolicy.Validate(item, $"input[{index}]");
@@ -866,6 +867,8 @@ public sealed class ResponsesConversationReplayStore
                 target.Add(JsonNode.Parse(item.GetRawText()));
                 continue;
             }
+            if (ResponsesNativeItemPolicy.IsReplayOnlyDroppable(item))
+                continue;
             if (ResponsesNativeItemPolicy.IsNativeTool(type))
                 ResponsesNativeItemPolicy.Validate(item, $"input[{sourceIndex}]");
             if (ResponsesNativeItemPolicy.RequiresNativeReplay(item))
@@ -1005,6 +1008,8 @@ public sealed class ResponsesConversationReplayStore
         {
             outputIndex++;
             var type = ReadString(item, "type");
+            if (ResponsesNativeItemPolicy.IsReplayOnlyDroppable(item))
+                continue;
             if (ResponsesNativeItemPolicy.IsNativeTool(type))
                 ResponsesNativeItemPolicy.Validate(item, $"output[{outputIndex}]");
             if (ResponsesNativeItemPolicy.RequiresNativeReplay(item))
@@ -1695,6 +1700,11 @@ public sealed class ResponsesConversationReplayStore
         var index = 0;
         foreach (var item in input.EnumerateArray())
         {
+            if (ResponsesNativeItemPolicy.IsReplayOnlyDroppable(item))
+            {
+                index++;
+                continue;
+            }
             if (ResponsesNativeItemPolicy.IsNativeTool(ReadString(item, "type")))
             {
                 ResponsesNativeItemPolicy.Validate(item, $"input[{index}]");
