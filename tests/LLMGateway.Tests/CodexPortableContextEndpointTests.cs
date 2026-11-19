@@ -17,6 +17,115 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexPortableContextEndpointTests
 {
+    private static readonly string LocalReplayPartition = GatewayAuthenticationPartition.ForLocalApiKey("local").Key;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Filtering_foreign_reasoning_does_not_depend_on_the_portability_switch(bool portable)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codex-foreign-reasoning-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Replay test", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider("vendor", "Vendor", "https://upstream.invalid/v1",
+            new WindowsDpapiSecretProtector().Protect("fixture-provider-key"), true, 0, Protocol: UpstreamProtocol.Responses));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("m", "vendor", "m", "Test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, portable ? "true" : "false");
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var model = Assert.Single(catalog.GetEnabledModels()).PublicModelId;
+            var handler = new CapturingResponsesHandler();
+            using var client = new HttpClient(handler);
+            var result = await SendAsync("""
+                {"input":[{"type":"reasoning","id":"rs_old","encrypted_content":"fixture-opaque-state"},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"keep this user message"}]}]}
+                """, model, services, runtime, catalog, new InMemoryUsageLedger(), new RecordingCodexExecutor(),
+                httpClientFactory: new FixedHttpClientFactory(client));
+
+            Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+            var forwarded = Assert.Single(handler.Bodies);
+            Assert.Contains("keep this user message", forwarded, StringComparison.Ordinal);
+            Assert.DoesNotContain("encrypted_content", forwarded, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rebinding_an_oauth_provider_never_reuses_the_previous_accounts_native_response_id(bool portable)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codex-replay-account-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Replay test", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider("codex-oauth", "OpenAI", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("m", "codex-oauth", "m", "Test", "{}", true, 0));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, portable ? "true" : "false");
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var model = Assert.Single(catalog.GetEnabledModels()).PublicModelId;
+            var ledger = new InMemoryUsageLedger();
+            var executor = new RecordingCodexExecutor(
+                """{"id":"resp-old","object":"response","status":"completed","output":[{"type":"reasoning","encrypted_content":"old-native-state"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"portable answer"}]}]}""",
+                """{"id":"resp-new","object":"response","status":"completed","output":[]}""",
+                """{"id":"resp-full","object":"response","status":"completed","output":[]}""");
+
+            var first = await SendAsync("""{"input":"old question"}""", model, services, runtime, catalog, ledger, executor,
+                accountResolver: new CodexAccountResolver(new FakeAccounts("workspace-a", "subject-a")));
+            var second = await SendAsync("""
+                {"previous_response_id":"resp-old","input":[{"type":"reasoning","encrypted_content":"old-native-state"},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"new question"}]}]}
+                """, model, services, runtime, catalog, ledger, executor,
+                accountResolver: new CodexAccountResolver(new FakeAccounts("workspace-b", "subject-b")),
+                authorization: "bearer sk-portable-test");
+
+            Assert.Equal(StatusCodes.Status200OK, first.StatusCode);
+            Assert.Equal(StatusCodes.Status200OK, second.StatusCode);
+            Assert.Equal(2, executor.Requests.Count);
+            var forwarded = executor.Requests[^1];
+            Assert.DoesNotContain("previous_response_id", forwarded, StringComparison.Ordinal);
+            Assert.DoesNotContain("old-native-state", forwarded, StringComparison.Ordinal);
+            Assert.Contains("portable answer", forwarded, StringComparison.Ordinal);
+            Assert.Contains("new question", forwarded, StringComparison.Ordinal);
+
+            var full = await SendAsync("""
+                {"input":[{"type":"reasoning","encrypted_content":"old-native-state"},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"full history"}]}]}
+                """, model, services, runtime, catalog, ledger, executor,
+                accountResolver: new CodexAccountResolver(new FakeAccounts("workspace-b", "subject-b")));
+            Assert.Equal(StatusCodes.Status200OK, full.StatusCode);
+            Assert.DoesNotContain("old-native-state", executor.Requests[^1], StringComparison.Ordinal);
+            Assert.Contains("full history", executor.Requests[^1], StringComparison.Ordinal);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
     [Fact]
     public async Task First_party_context_budget_is_not_rejected_when_the_codex_normalizer_removes_it()
     {
@@ -265,7 +374,7 @@ public sealed class CodexPortableContextEndpointTests
             var thirdParty = stores.Portable.PreparePortableRequest(
                 """{"model":"vendor","previous_response_id":"resp-tool-result","input":"And tomorrow?"}""",
                 "vendor/model",
-                "Bearer sk-portable-test",
+                LocalReplayPartition,
                 includeNativeToolReasoning: false);
             Assert.DoesNotContain("source-route-state", thirdParty.UpstreamRequestJson, StringComparison.Ordinal);
             Assert.DoesNotContain("encrypted_content", thirdParty.UpstreamRequestJson, StringComparison.Ordinal);
@@ -297,7 +406,7 @@ public sealed class CodexPortableContextEndpointTests
             var afterCompaction = stores.Portable.PreparePortableRequest(
                 $$"""{"model":"vendor","previous_response_id":"{{compactResponseId}}","input":"And tomorrow?"}""",
                 "vendor/model",
-                "Bearer sk-portable-test",
+                LocalReplayPartition,
                 includeNativeToolReasoning: false);
             Assert.Contains("The forecast remains clear.", afterCompaction.UpstreamRequestJson, StringComparison.Ordinal);
             Assert.Equal(4, (await ledger.GetRecentAsync()).Count);
@@ -345,10 +454,10 @@ public sealed class CodexPortableContextEndpointTests
                 ["input"] = history.DeepClone()
             };
             var preparedVendor = stores.Portable.PreparePortableRequest(
-                vendorRequest.ToJsonString(), "vendor/flash", "Bearer sk-portable-test", false);
+                vendorRequest.ToJsonString(), "vendor/flash", LocalReplayPartition, false);
             const string vendorResponse = """{"id":"resp-vendor-summary-history","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"vendor answer"}]}]}""";
             Assert.True(stores.Portable.TryStorePortableCompleted(
-                preparedVendor, vendorResponse, false, "vendor/flash", "Bearer sk-portable-test"));
+                preparedVendor, vendorResponse, false, "vendor/flash", LocalReplayPartition));
 
             var request = new JsonObject
             {
@@ -377,7 +486,7 @@ public sealed class CodexPortableContextEndpointTests
 
             var portable = stores.Portable.PreparePortableRequest(
                 """{"model":"vendor/flash","previous_response_id":"resp-native-summary-history","input":"continue"}""",
-                "vendor/flash", "Bearer sk-portable-test", false);
+                "vendor/flash", LocalReplayPartition, false);
             Assert.DoesNotContain("summary_text", portable.UpstreamRequestJson, StringComparison.Ordinal);
             Assert.DoesNotContain("vendor summary", portable.UpstreamRequestJson, StringComparison.Ordinal);
             using var portableDocument = JsonDocument.Parse(portable.UpstreamRequestJson);
@@ -495,9 +604,9 @@ public sealed class CodexPortableContextEndpointTests
                 ["input"] = history.DeepClone()
             };
             var preparedVendor = stores.Portable.PreparePortableRequest(
-                vendorRequest.ToJsonString(), "vendor/flash", "Bearer sk-portable-test", false);
+                vendorRequest.ToJsonString(), "vendor/flash", LocalReplayPartition, false);
             Assert.True(stores.Portable.TryStorePortableCompleted(
-                preparedVendor, new JsonObject { ["object"] = "response", ["id"] = "resp-vendor-summary-history", ["status"] = "completed", ["output"] = new JsonArray(history[0]!.DeepClone(), history[1]!.DeepClone()) }.ToJsonString(), false, "vendor/flash", "Bearer sk-portable-test", true));
+                preparedVendor, new JsonObject { ["object"] = "response", ["id"] = "resp-vendor-summary-history", ["status"] = "completed", ["output"] = new JsonArray(history[0]!.DeepClone(), history[1]!.DeepClone()) }.ToJsonString(), false, "vendor/flash", LocalReplayPartition, true));
 
             var request = new JsonObject
             {
@@ -526,7 +635,7 @@ public sealed class CodexPortableContextEndpointTests
 
             var portable = stores.Portable.PreparePortableRequest(
                 """{"model":"vendor/flash","previous_response_id":"resp-native-summary-history","input":"continue"}""",
-                "vendor/flash", "Bearer sk-portable-test", false);
+                "vendor/flash", LocalReplayPartition, false);
             Assert.DoesNotContain("foreign-secret", portable.UpstreamRequestJson, StringComparison.Ordinal);
             Assert.DoesNotContain("vendor summary", portable.UpstreamRequestJson, StringComparison.Ordinal);
             using var portableDocument = JsonDocument.Parse(portable.UpstreamRequestJson);
@@ -552,7 +661,10 @@ public sealed class CodexPortableContextEndpointTests
         IUsageLedger ledger,
         ICodexResponsesExecutor executor,
         string? requestMetadata = null,
-        CodexInternalModelRouteResolver? internalRouteResolver = null)
+        CodexInternalModelRouteResolver? internalRouteResolver = null,
+        CodexAccountResolver? accountResolver = null,
+        IHttpClientFactory? httpClientFactory = null,
+        string authorization = "Bearer sk-portable-test")
     {
         using var parsed = JsonDocument.Parse(requestBody);
         var input = parsed.RootElement.TryGetProperty("model", out _) ? requestBody : AddModel(requestBody, modelId);
@@ -564,7 +676,7 @@ public sealed class CodexPortableContextEndpointTests
         };
         context.Request.Method = HttpMethods.Post;
         context.Request.ContentType = "application/json";
-        context.Request.Headers.Authorization = "Bearer sk-portable-test";
+        context.Request.Headers.Authorization = authorization;
         if (requestMetadata is not null)
         {
             context.Request.Headers["x-codex-turn-metadata"] = requestMetadata;
@@ -578,12 +690,12 @@ public sealed class CodexPortableContextEndpointTests
             services.GetRequiredService<GatewayAuthenticator>(),
             runtime,
             catalog,
-            services.GetRequiredService<IHttpClientFactory>(),
+            httpClientFactory ?? services.GetRequiredService<IHttpClientFactory>(),
             ledger,
             services.GetRequiredService<ILoggerFactory>(),
             services.GetRequiredService<ResponsesChatCompletionsAdapter>(),
             executor,
-            new CodexAccountResolver(new FakeAccounts()),
+            accountResolver ?? new CodexAccountResolver(new FakeAccounts()),
             services.GetRequiredService<AntigravityResponsesAdapter>(),
             internalRouteResolver: internalRouteResolver);
 
@@ -669,11 +781,32 @@ public sealed class CodexPortableContextEndpointTests
             return Task.FromResult(new UpstreamResponse(response));
         }
     }
-    private sealed class FakeAccounts : IOAuthCredentialRepository
+    private sealed class FixedHttpClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
+    }
+
+    private sealed class CapturingResponsesHandler : HttpMessageHandler
+    {
+        public List<string> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"id":"resp-vendor","object":"response","status":"completed","output":[]}""",
+                    Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private sealed class FakeAccounts(string? workspace = null, string? subject = null) : IOAuthCredentialRepository
     {
         public Task<OAuthAccount?> FindAccountAsync(string id, CancellationToken cancellationToken = default)
             => Task.FromResult<OAuthAccount?>(new OAuthAccount("account", "codex-oauth", OAuthProviderKind.Codex,
-                "Test", null, null, true, OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}"));
+                "Test", null, subject, true, OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null,
+                workspace is null ? "{}" : JsonSerializer.Serialize(new { chatgptAccountId = workspace })));
         public Task<OAuthCredential?> GetCredentialAsync(string id, CancellationToken cancellationToken = default)
             => Task.FromResult<OAuthCredential?>(new OAuthCredential(id, "protected", null, null, "Bearer",
                 DateTimeOffset.UtcNow.AddHours(1), null, 1));

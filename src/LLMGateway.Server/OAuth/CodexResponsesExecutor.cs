@@ -218,6 +218,9 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
         while (true)
         {
+            if (executionCapture?.ReplayAccountBinding is { } binding && !binding.Matches(lease))
+                throw new OAuthTokenException("oauth_account_changed", "The Codex OAuth account changed before the request was sent. Retry with the current account.");
+
             if (!sendBudget.TryBegin(out var attemptIndex))
             {
                 throw new CodexTransportException(

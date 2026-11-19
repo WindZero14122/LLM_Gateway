@@ -96,6 +96,18 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_valid_codex_client_token_is_rejected_by_codex_admin_oauth_endpoints()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/admin/oauth/codex/configuration");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _trustedToken);
+        request.Headers.Add("chatgpt-account-id", CodexClientTokenFactory.AccountId);
+
+        using var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
     public async Task An_oversized_codex_client_request_over_64_mib_returns_a_non_recoverable_413()
     {
         const long maxRequestBodyBytes = ResponsesRequestBodyBudget.CodexLimitBytes;
@@ -116,12 +128,11 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     public async Task Chunked_codex_request_over_64_mib_returns_structured_413()
     {
         const int chunkSize = 1024 * 1024;
-        const int chunkCount = 65;
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")
         {
             Version = HttpVersion.Version11,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            Content = new ChunkedZeroContent(chunkSize, chunkCount)
+            Content = new ChunkedZeroContent(chunkSize, ResponsesRequestBodyBudget.CodexLimitBytes + 1)
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.TransferEncodingChunked = true;
@@ -260,13 +271,13 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         return compressor.Wrap(bytes).ToArray();
     }
 
-    private sealed class ChunkedZeroContent(int chunkSize, int chunkCount) : HttpContent
+    private sealed class ChunkedZeroContent(int chunkSize, long byteCount) : HttpContent
     {
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
         {
             var buffer = new byte[chunkSize];
-            for (var index = 0; index < chunkCount; index++)
-                await stream.WriteAsync(buffer);
+            for (var remaining = byteCount; remaining > 0; remaining -= chunkSize)
+                await stream.WriteAsync(buffer.AsMemory(0, (int)Math.Min(remaining, chunkSize)));
         }
 
         protected override bool TryComputeLength(out long length)
@@ -306,6 +317,32 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Rotated_direct_codex_credential_rejects_old_bearer_and_accepts_current_bearer()
+    {
+        const string rotatedSubject = "rotated-codex-subject";
+        var accountId = CodexClientTokenFactory.AccountId;
+        var account = (await _oauthRepository.FindAccountAsync(accountId))!;
+        var credential = (await _oauthRepository.GetCredentialAsync(accountId))!;
+        var rotatedToken = CodexClientTokenFactory.Create(accountId, subject: rotatedSubject);
+        var protector = new OAuthSecretProtector();
+
+        await _oauthRepository.SaveAsync(
+            account with { SubjectId = rotatedSubject },
+            credential with
+            {
+                ProtectedAccessToken = protector.Protect(rotatedToken),
+                ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1),
+                Revision = 1
+            });
+
+        using var oldTokenResponse = await PostResponsesAsync(_trustedToken, accountId);
+        Assert.Equal(HttpStatusCode.Unauthorized, oldTokenResponse.StatusCode);
+
+        using var currentTokenResponse = await PostResponsesAsync(rotatedToken, accountId);
+        Assert.Equal(HttpStatusCode.NotFound, currentTokenResponse.StatusCode);
+    }
+
+    [Fact]
     public async Task An_unknown_account_cannot_self_authorize()
     {
         using var response = await PostResponsesAsync(CodexClientTokenFactory.Create(accountId: "unknown-review-account"), "unknown-review-account");
@@ -331,7 +368,10 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         Assert.True((await authenticator.AuthenticateAsync(request)).IsAuthenticated);
         Assert.NotNull(LLMGateway.Server.OAuth.CodexClientToken.GetAuthenticated(request.HttpContext));
         var codexPartition = GatewayAuthenticationPartitionAccessor.Get(request.HttpContext);
-        Assert.Equal(GatewayAuthenticationPartition.ForCodexClientToken(CodexClientTokenFactory.AccountId), codexPartition);
+        var authenticatedToken = LLMGateway.Server.OAuth.CodexClientToken.GetAuthenticated(request.HttpContext)!;
+        Assert.Equal(
+            GatewayAuthenticationPartition.ForCodexClientToken(CodexClientTokenFactory.AccountId, authenticatedToken.SubjectId),
+            codexPartition);
         Assert.False((await authenticator.AuthenticateAnthropicMessagesAsync(request)).IsAuthenticated);
         Assert.Null(LLMGateway.Server.OAuth.CodexClientToken.GetAuthenticated(request.HttpContext));
         Assert.Null(GatewayAuthenticationPartitionAccessor.Get(request.HttpContext));
@@ -342,6 +382,103 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         await new SqliteGatewayConfigurationRepository(_directories).SetAppSettingAsync("Codex.AcceptClientToken", "false");
         await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
         Assert.False((await authenticator.AuthenticateAsync(request)).IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task Provider_keyed_codex_credential_requires_exact_account_subject_and_bearer()
+    {
+        const string effectiveAccountId = "provider-keyed-chatgpt-account";
+        const string providerId = "auth-provider";
+        const string subjectId = "provider-keyed-subject";
+        var token = CodexClientTokenFactory.Create(effectiveAccountId, subjectId);
+        var protector = new OAuthSecretProtector();
+        var expiresAt = DateTimeOffset.UtcNow.AddHours(1);
+        var account = new OAuthAccount(
+            providerId,
+            providerId,
+            OAuthProviderKind.Codex,
+            "Provider keyed account",
+            "provider-keyed@example.test",
+            subjectId,
+            true,
+            OAuthAccountState.Ready,
+            expiresAt,
+            null,
+            null,
+            null,
+            null,
+            null,
+            $$"""{"chatgptAccountId":"{{effectiveAccountId}}"}""");
+        var credential = new OAuthCredential(
+            providerId,
+            protector.Protect(token),
+            null,
+            null,
+            "Bearer",
+            expiresAt,
+            null,
+            1);
+        await _oauthRepository.SaveAsync(account, credential);
+        var validator = new CodexClientTokenValidator(_oauthRepository, protector, () => null);
+        var request = CodexClientTokenFactory.CreateRequest(token, effectiveAccountId);
+        request.HttpContext.Connection.RemoteIpAddress = IPAddress.Loopback;
+
+        Assert.NotNull(await validator.ValidateAsync(request));
+
+        await _oauthRepository.SaveAsync(
+            account with { MetadataJson = """{"chatgptAccountId":"different-account"}""" },
+            credential);
+        Assert.Null(await validator.ValidateAsync(request));
+
+        await _oauthRepository.SaveAsync(
+            account with { SubjectId = "different-subject" },
+            credential);
+        Assert.Null(await validator.ValidateAsync(request));
+
+        var missingSubjectToken = CodexClientTokenFactory.Create(effectiveAccountId, subject: null);
+        await _oauthRepository.SaveAsync(
+            account,
+            credential with { ProtectedAccessToken = protector.Protect(missingSubjectToken) });
+        request.Headers.Authorization = "Bearer " + missingSubjectToken;
+        Assert.Null(await validator.ValidateAsync(request));
+
+        await _oauthRepository.SaveAsync(account, credential);
+        var differentBearer = token[..(token.LastIndexOf('.') + 1)] + "different-signature";
+        request.Headers.Authorization = "Bearer " + differentBearer;
+        Assert.Null(await validator.ValidateAsync(request));
+    }
+
+    [Fact]
+    public async Task Legacy_codex_credential_uses_the_same_identity_as_exact_route_resolution()
+    {
+        var account = (await _oauthRepository.FindAccountAsync(CodexClientTokenFactory.AccountId))!;
+        var credential = (await _oauthRepository.GetCredentialAsync(account.Id))!;
+        var validator = new CodexClientTokenValidator(_oauthRepository, new OAuthSecretProtector(), () => null);
+        var request = CodexClientTokenFactory.CreateRequest(_trustedToken, account.Id);
+        request.HttpContext.Connection.RemoteIpAddress = IPAddress.Loopback;
+
+        var claims = Assert.IsType<CodexClientToken>(await validator.ValidateAsync(request));
+        await _oauthRepository.SaveAsync(account with { SubjectId = claims.SubjectId }, credential);
+        Assert.NotNull(await validator.ValidateAsync(request));
+
+        await _oauthRepository.SaveAsync(account with { SubjectId = "different-subject" }, credential);
+        Assert.Null(await validator.ValidateAsync(request));
+
+        await _oauthRepository.SaveAsync(account with { MetadataJson = """{"chatgptAccountId":"different-account"}""" }, credential);
+        Assert.Null(await validator.ValidateAsync(request));
+    }
+
+    [Fact]
+    public void Codex_client_authentication_partitions_distinguish_subjects_and_are_stable()
+    {
+        var first = GatewayAuthenticationPartition.ForCodexClientToken("account", "subject-a");
+        var same = GatewayAuthenticationPartition.ForCodexClientToken("account", "subject-a");
+        var other = GatewayAuthenticationPartition.ForCodexClientToken("account", "subject-b");
+        var legacy = GatewayAuthenticationPartition.ForCodexClientToken("account");
+
+        Assert.Equal(first, same);
+        Assert.NotEqual(first, other);
+        Assert.NotEqual(first, legacy);
     }
 
     [Fact]

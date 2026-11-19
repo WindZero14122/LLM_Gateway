@@ -315,16 +315,17 @@ public static class ResponsesEndpoint
         Diagnostics.DiagnosticSession.Current?.Set("gateway.portable_context_enabled", portableContextEnabled);
         string apiKey = string.Empty;
         string? oauthAccountId = null;
+        CodexReplayAccountBinding? codexAccountBinding = null;
         try
         {
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                // A locally installed Codex client presents its own ChatGPT
-                // token when its built-in provider points here, so bill the
-                // account it actually authenticated with.
                 var clientToken = CodexClientToken.GetAuthenticated(context);
-                oauthAccountId = internalRoute?.AccountId ??
-                    await codexAccountResolver.ResolveAsync(provider, clientToken, context.RequestAborted).ConfigureAwait(false);
+                codexAccountBinding = internalRoute?.AccountBinding;
+                if (internalRoute is null && await codexAccountResolver.ResolveBoundAccountAsync(
+                        provider, clientToken, context.RequestAborted).ConfigureAwait(false) is { } account)
+                    codexAccountBinding = CodexReplayAccountBinding.FromAccount(account);
+                oauthAccountId = codexAccountBinding?.AccountId;
                 if (oauthAccountId is not null) Diagnostics.DiagnosticSession.Current?.Set("auth.upstream_account.sha256", Diagnostics.DiagnosticSession.Fingerprint(oauthAccountId));
                 if (oauthAccountId is null)
                 {
@@ -368,7 +369,8 @@ public static class ResponsesEndpoint
             _ => providerModel.ProtocolOverride ?? provider.Protocol
         };
         var upstreamModelId = directMapping.ResolveModelId(providerModel);
-        var preserveNativeState = provider.Kind == ProviderKind.CodexOAuth ||
+        var isFirstParty = provider.Kind == ProviderKind.CodexOAuth;
+        var supportsNativeContinuation = isFirstParty ||
             (provider.Kind != ProviderKind.AntigravityOAuth && provider.Kind != ProviderKind.WorkBuddyOAuth && upstreamProtocol == UpstreamProtocol.Responses &&
              provider.Kind != ProviderKind.SenseNovaResponsesApiKey && !CommandCodeProviderIdentity.IsCommandCode(provider));
         // A remote compaction turn needs the Gateway's own synthetic item, so it
@@ -385,25 +387,14 @@ public static class ResponsesEndpoint
         // old route is replayed instead of being sent to a different endpoint.
         // Hash the descriptor because a configured BaseUrl may contain query
         // parameters that should not be retained verbatim in the cache key.
-        var routeDescriptor = JsonSerializer.Serialize(new
-        {
-            ProviderId = provider.Id,
-            ProviderKind = provider.Kind,
-            ProviderModelId = providerModel.Id,
-            UpstreamModelId = upstreamModelId,
-            BaseUrl = provider.BaseUrl,
-            Protocol = upstreamProtocol,
-            OAuthAccountId = oauthAccountId
-        });
         Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModelId, upstreamProtocol.ToString());
-        var routeKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(routeDescriptor)));
+        var routeKey = ResponsesReplayStores.CreateRouteKey(provider, providerModel, upstreamModelId, upstreamProtocol,
+            oauthAccountId, codexAccountBinding);
         var replayStores = context.RequestServices.GetRequiredService<ResponsesReplayStores>();
         var replayStore = portableContextEnabled ? replayStores.Portable : replayStores.DirectLegacy;
         PreparedResponsesContext? portableRequest = null;
         string preparedJson;
-        // Partition replay history per authenticated Local API Key without
-        // retaining the raw credential in memory-cache keys or logs.
-        var conversationPartition = context.Request.Headers.Authorization.ToString();
+        var conversationPartition = ResponsesReplayStores.GetAuthenticatedPartition(context);
         try
         {
             if (portableContextEnabled)
@@ -412,8 +403,8 @@ public static class ResponsesEndpoint
                     rawJson,
                     routeKey,
                     conversationPartition,
-                    includeNativeToolReasoning: preserveNativeState, preserveNativeIfSameRoute: preserveNativeState,
-                    allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
+                    includeNativeToolReasoning: isFirstParty, preserveNativeIfSameRoute: supportsNativeContinuation,
+                    allowNativeOnlyItems: isFirstParty);
                 preparedJson = portableRequest.UpstreamRequestJson;
             }
             else
@@ -486,7 +477,7 @@ public static class ResponsesEndpoint
         }
         bool StorePortableReplay(string payload, bool streaming) => replayStore.TryStorePortableCompleted(
             portableRequest!, payload, streaming, routeKey, conversationPartition,
-            captureNativeToolReasoning: preserveNativeState, onRejected: SnapshotRejected,
+            captureNativeToolReasoning: isFirstParty, onRejected: SnapshotRejected,
             isSyntheticCheckpoint: isCompactionTurn, disablesNativeContinuation: isCompactionTurn);
         usageCapture.StoreCompletedReplay = (payload, streaming) => portableRequest is not null
             ? StorePortableReplay(payload, streaming)
@@ -504,7 +495,11 @@ public static class ResponsesEndpoint
         
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
-            codexExecutionCapture = new CodexExecutionCapture { RequestBodyLimitBytes = routedBodyLimit };
+            codexExecutionCapture = new CodexExecutionCapture
+            {
+                RequestBodyLimitBytes = routedBodyLimit,
+                ReplayAccountBinding = codexAccountBinding
+            };
             if (requestWasStreaming)
             {
                 usageCapture.Delivery = new ResponsesDeliveryTracker(streaming: true);
@@ -1080,7 +1075,21 @@ public static class ResponsesEndpoint
         CodexExecutionCapture? executionCapture = null,
         string? sessionId = null)
     {
-        await using var response = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode, allowTransportRetry: true, executionCapture, sessionId, cancellationToken).ConfigureAwait(false);
+        UpstreamResponse upstream;
+        try
+        {
+            upstream = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode,
+                allowTransportRetry: true, executionCapture, sessionId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OAuthTokenException exception) when (exception.Code == "oauth_account_changed")
+        {
+            if (executionCapture is not null) executionCapture.FailureReason = exception.Code;
+            await WriteErrorAsync(context, StatusCodes.Status409Conflict,
+                "The Codex OAuth account changed before the request could be sent. Retry with the current account.",
+                exception.Code).ConfigureAwait(false);
+            return;
+        }
+        await using var response = upstream;
         context.Response.StatusCode = response.StatusCode;
         foreach (var header in response.Message.Headers)
         {

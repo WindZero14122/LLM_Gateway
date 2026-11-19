@@ -268,7 +268,7 @@ public sealed class RaceResponsesRelayTests
     }
 
     [Fact]
-    public async Task Replay_is_partitioned_by_authorization_and_never_forwards_previous_id()
+    public async Task Replay_uses_authenticated_partition_across_token_rotation_and_never_forwards_previous_id()
     {
         var observedContinuation = string.Empty;
         var upstream = new RecordingUpstreamClient((request, _) =>
@@ -278,10 +278,12 @@ public sealed class RaceResponsesRelayTests
         });
         var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)]);
         var first = NewContext("Bearer account-a");
+        first.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForCodexClientToken("a");
         await fixture.Relay.ForwardAsync(first, fixture.Pool, Request("original"));
         using var firstResponse = JsonDocument.Parse(ReadBody(first));
         var responseId = firstResponse.RootElement.GetProperty("id").GetString();
-        var followup = NewContext("Bearer account-a");
+        var followup = NewContext("Bearer refreshed-account-a");
+        followup.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForCodexClientToken("a");
         await fixture.Relay.ForwardAsync(followup, fixture.Pool, $"{{\"model\":\"race\",\"previous_response_id\":\"{responseId}\",\"input\":\"follow-up\"}}");
 
         Assert.Equal(StatusCodes.Status200OK, followup.Response.StatusCode);
@@ -292,7 +294,8 @@ public sealed class RaceResponsesRelayTests
             Assert.Contains("answer", observedContinuation);
         }
 
-        var spoofedPartition = NewContext("Bearer account-b");
+        var spoofedPartition = NewContext("Bearer refreshed-account-a");
+        spoofedPartition.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForCodexClientToken("b");
         await fixture.Relay.ForwardAsync(spoofedPartition, fixture.Pool, $"{{\"model\":\"race\",\"previous_response_id\":\"{responseId}\",\"input\":\"follow-up\"}}");
         Assert.Equal(StatusCodes.Status409Conflict, spoofedPartition.Response.StatusCode);
         Assert.Collection(upstream.Requests, _ => { }, _ => { });
@@ -613,6 +616,7 @@ public sealed class RaceResponsesRelayTests
         context.Request.Headers["chatgpt-account-id"] = accountId;
         context.Items[typeof(CodexClientToken)] = new CodexClientToken(
             accountId, subjectId, null, DateTimeOffset.UtcNow.AddHours(1));
+        context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForCodexClientToken(accountId);
         return context;
     }
 
@@ -708,6 +712,7 @@ public sealed class RaceResponsesRelayTests
             Response = { Body = responseBody ?? new MemoryStream() }
         };
         context.Request.Headers.Authorization = authorization;
+        context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForLocalApiKey(authorization);
         context.TraceIdentifier = Guid.NewGuid().ToString("N");
         return context;
     }

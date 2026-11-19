@@ -37,7 +37,7 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                 accountId,
                 _protector.Unprotect(credential.ProtectedAccessToken),
                 credential.ExpiresAtUtc,
-                ReadChatGptAccountId(account.MetadataJson),
+                CodexReplayAccountBinding.ReadChatGptAccountId(account.MetadataJson),
                 ParseMetadata(account.MetadataJson),
                 account.SubjectId);
         }
@@ -54,7 +54,7 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                     accountId,
                     _protector.Unprotect(credential.ProtectedAccessToken),
                     credential.ExpiresAtUtc,
-                    ReadChatGptAccountId(account.MetadataJson),
+                    CodexReplayAccountBinding.ReadChatGptAccountId(account.MetadataJson),
                     ParseMetadata(account.MetadataJson),
                     account.SubjectId);
             }
@@ -92,7 +92,7 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
                     accountId,
                     _protector.Unprotect(next.ProtectedAccessToken),
                     next.ExpiresAtUtc,
-                    ReadChatGptAccountId(account.MetadataJson),
+                    CodexReplayAccountBinding.ReadChatGptAccountId(account.MetadataJson),
                     ParseMetadata(account.MetadataJson),
                     account.SubjectId);
             }
@@ -157,7 +157,7 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
             EnsureUsable(account);
             var credential = await _repository.GetCredentialAsync(accountId, cancellationToken).ConfigureAwait(false)
                 ?? throw new OAuthTokenException("oauth_credential_missing", "The OAuth credential is not configured.");
-            if (account.Kind != OAuthProviderKind.Antigravity) return (account, credential);
+            if (account.Kind is not (OAuthProviderKind.Antigravity or OAuthProviderKind.Codex)) return (account, credential);
             var confirmed = await _repository.FindAccountAsync(accountId, cancellationToken).ConfigureAwait(false)
                 ?? throw new OAuthTokenException("oauth_account_missing", "The OAuth account was not found.");
             if (SameAccountBinding(account, confirmed)) return (confirmed, credential);
@@ -231,27 +231,6 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
         }
     }
 
-    private static string? ReadChatGptAccountId(string json)
-    {
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return null;
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            return document.RootElement.TryGetProperty("chatgptAccountId", out var value) &&
-                   value.ValueKind == JsonValueKind.String &&
-                   !string.IsNullOrWhiteSpace(value.GetString())
-                ? value.GetString()
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
 }
 
 public interface IOAuthTokenCoordinator

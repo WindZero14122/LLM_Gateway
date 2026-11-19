@@ -111,6 +111,33 @@ public sealed class AnthropicMessagesProtocolAdapterTests
         Assert.DoesNotContain(chunks.Concat(terminal), item => item.Event == "message_stop");
     }
 
+    [Theory]
+    [InlineData("max_tokens", true, "response.incomplete")]
+    [InlineData("model_context_window_exceeded", true, "response.incomplete")]
+    [InlineData("refusal", true, "response.incomplete")]
+    [InlineData("end_turn", true, "response.completed")]
+    [InlineData("end_turn", false, "response.failed")]
+    public void Anthropic_bridge_preserves_the_terminal_state_and_requires_message_stop(
+        string reason, bool hasMessageStop, string expectedTerminal)
+    {
+        var chat = new AnthropicMessagesChatCompletionsStreamAdapter("public");
+        var responses = new ChatCompletionsResponsesStreamAdapter("public", collectTrailingUsage: true);
+        var output = new List<ServerSentEvent>();
+        void Push(string json) => output.AddRange(chat.Convert(new ServerSentEvent(json)).SelectMany(responses.Convert));
+
+        Push("""{"type":"message_start","message":{"id":"msg_test","usage":{"input_tokens":2}}}""");
+        Push("""{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial reply"}}""");
+        Push(JsonSerializer.Serialize(new { type = "message_delta", delta = new { stop_reason = reason }, usage = new { output_tokens = 3 } }));
+        Assert.DoesNotContain(output, item => item.Event is "response.completed" or "response.incomplete" or "response.failed");
+        if (hasMessageStop) Push("""{"type":"message_stop"}""");
+        output.AddRange(chat.Complete().SelectMany(responses.Convert));
+        output.AddRange(responses.Complete());
+
+        var terminal = Assert.Single(output, item => item.Event is "response.completed" or "response.incomplete" or "response.failed");
+        Assert.Equal(expectedTerminal, terminal.Event);
+        Assert.Contains(output, item => item.Event == "response.output_text.delta" && item.Data.Contains("partial reply", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ChatStream_WaitsForUsageChunkAfterFinishReason()
     {

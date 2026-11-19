@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace LLMGateway.Server;
 
@@ -22,7 +24,16 @@ public sealed record GatewayAuthenticationPartition(string Key)
         => new("local-api-key:" + keyId);
 
     public static GatewayAuthenticationPartition ForCodexClientToken(string accountId)
-        => new("codex-client:" + accountId.ToLowerInvariant());
+        => ForCodexClientToken(accountId, subjectId: null);
+
+    public static GatewayAuthenticationPartition ForCodexClientToken(string accountId, string? subjectId)
+    {
+        var key = "codex-client:" + accountId.ToLowerInvariant();
+        return string.IsNullOrWhiteSpace(subjectId)
+            ? new GatewayAuthenticationPartition(key)
+            : new GatewayAuthenticationPartition(key + ":subject:" +
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(subjectId))));
+    }
 }
 
 public static class GatewayAuthenticationPartitionAccessor
@@ -50,6 +61,10 @@ public sealed class GatewayAuthenticator(
 
     public Task<GatewayAuthenticationResult> AuthenticateAsync(HttpRequest request, CancellationToken cancellationToken = default)
         => AuthenticateCoreAsync(request, allowApiKeyHeader: false, allowCodexClientToken: true, cancellationToken);
+
+    /// <summary>Authenticates only a configured Bearer Local API Key.</summary>
+    public Task<GatewayAuthenticationResult> AuthenticateLocalApiKeyAsync(HttpRequest request, CancellationToken cancellationToken = default)
+        => AuthenticateCoreAsync(request, allowApiKeyHeader: false, allowCodexClientToken: false, cancellationToken);
 
     /// <summary>
     /// Authentication variant for DSH's Anthropic-compatible web-search provider.
@@ -119,7 +134,7 @@ public sealed class GatewayAuthenticator(
         {
             Diagnostics.DiagnosticSession.Current?.Set("auth.kind", "codex_client_token");
             request.HttpContext.Items[typeof(OAuth.CodexClientToken)] = clientToken;
-            var partition = GatewayAuthenticationPartition.ForCodexClientToken(clientToken.AccountId);
+            var partition = GatewayAuthenticationPartition.ForCodexClientToken(clientToken.AccountId, clientToken.SubjectId);
             request.HttpContext.Items[typeof(GatewayAuthenticationPartition)] = partition;
             Diagnostics.DiagnosticSession.Current?.Set("auth.partition.sha256", Diagnostics.DiagnosticSession.Fingerprint(partition.Key));
             return new GatewayAuthenticationResult(GatewayAuthenticationStatus.Authenticated);
