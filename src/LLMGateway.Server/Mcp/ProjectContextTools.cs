@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text.Json;
 using LLMGateway.Core.ProjectContext;
 using ModelContextProtocol.Protocol;
@@ -37,15 +38,17 @@ public sealed class ProjectContextTools(
     private readonly ProjectContext.ProjectContextService _service = service ?? throw new ArgumentNullException(nameof(service));
 
     [McpServerTool(Name = ProjectContextMcpConstants.OpenToolName, Title = "Open Project Context")]
+    [Description("Call first in a new workspace. Returns core standards, current objective, latest checkpoint, required documents and a handoff workflow.")]
     public async Task<string> OpenContextAsync(
-        string workspaceId,
-        string clientSessionKey,
+        [Description("Registered workspace ID; omit when passing workspacePath.")] string? workspaceId = null,
+        [Description("Optional stable key for this session; omit for a fresh session.")] string? clientSessionKey = null,
         string? workstreamId = null,
         string? task = null,
         string? phase = null,
         string[]? moduleTags = null,
         string[]? targetPaths = null,
         string? harnessName = null,
+        [Description("Absolute registered workspace root on the gateway host; pass this instead of workspaceId.")] string? workspacePath = null,
         CancellationToken cancellationToken = default)
     {
         var credential = ProjectContextMcpAccessFilter.CurrentCredential
@@ -59,7 +62,8 @@ public sealed class ProjectContextTools(
             moduleTags,
             targetPaths,
             clientSessionKey,
-            harnessName);
+            harnessName,
+            workspacePath);
 
         var (response, error) = await _service.OpenAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
@@ -168,10 +172,12 @@ public sealed class ProjectContextTools(
     }
 
     [McpServerTool(Name = ProjectContextMcpConstants.StoreMemoryToolName, Title = "Store Project Vector Memory")]
+    [Description("Store durable project knowledge or workspace notes. Approved project standards tagged development-standard appear in the startup bundle.")]
     public async Task<string> StoreMemoryAsync(
         string sessionId,
         string content,
         string[]? tags = null,
+        [Description("workspace (default) binds to this workspace; project shares with every workspace.")] string scope = "workspace",
         CancellationToken cancellationToken = default)
     {
         var credential = ProjectContextMcpAccessFilter.CurrentCredential
@@ -182,7 +188,8 @@ public sealed class ProjectContextTools(
             sessionId,
             content,
             tags,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            scope).ConfigureAwait(false);
 
         if (error is not null)
             throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
@@ -191,6 +198,7 @@ public sealed class ProjectContextTools(
     }
 
     [McpServerTool(Name = ProjectContextMcpConstants.SearchMemoryToolName, Title = "Search Project Vector Memories")]
+    [Description("Search the project. Workspace filtering includes both the current workspace and project-shared memories.")]
     public async Task<string> SearchMemoriesAsync(
         string sessionId,
         string query,

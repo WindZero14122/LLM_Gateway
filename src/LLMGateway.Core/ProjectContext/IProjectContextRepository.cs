@@ -141,6 +141,10 @@ public interface IProjectContextRepository
         string? workspaceId = null,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<ProjectCoreStandard>> ListCoreStandardsAsync(
+        string projectId,
+        CancellationToken cancellationToken = default);
+
     Task<bool> ForgetMemoryAsync(
         string projectId,
         string memoryId,

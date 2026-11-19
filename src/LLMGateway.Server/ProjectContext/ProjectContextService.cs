@@ -12,6 +12,12 @@ public sealed class ProjectContextService(
 {
     private readonly IProjectContextRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     private readonly IProjectContextEmbedder? _embedder = embedder;
+    private static readonly IReadOnlyList<string> BootstrapWorkflow = Array.AsReadOnly(new[]
+    {
+        "Before editing, read each RequiredDocuments entry with project_document_read (follow NextPageToken). Follow the core standards and continue the active focus; ask before changing scope.",
+        "At handoff, call project_checkpoint_append with this SessionId, a fresh idempotency key, verified progress, blockers and next steps.",
+        "Use project_memory_store with scope=project and the development-standard tag only for approved, durable standards. Propose changes to official documents or objectives with project_change_propose. Never store secrets."
+    });
 
     public async Task<(ProjectContextOpenResponse? Response, ProjectContextError? Error)> OpenAsync(
         ContextCredential credential,
@@ -21,12 +27,39 @@ public sealed class ProjectContextService(
         ArgumentNullException.ThrowIfNull(credential);
         ArgumentNullException.ThrowIfNull(request);
 
-        if (string.IsNullOrWhiteSpace(request.WorkspaceId))
-            return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "WorkspaceId is required."));
-        if (string.IsNullOrWhiteSpace(request.ClientSessionKey))
-            return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "ClientSessionKey is required."));
+        if (!CanReadContext(credential))
+            return (null, new ProjectContextError(ProjectContextErrorCodes.AccessDenied, "Credential lacks context.read scope."));
 
-        var workspace = await _repository.GetWorkspaceAsync(request.WorkspaceId, cancellationToken).ConfigureAwait(false);
+        var hasWorkspaceId = !string.IsNullOrWhiteSpace(request.WorkspaceId);
+        var hasWorkspacePath = !string.IsNullOrWhiteSpace(request.WorkspacePath);
+        if (hasWorkspaceId == hasWorkspacePath)
+            return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "Pass exactly one of workspaceId or workspacePath (the absolute registered workspace root)."));
+
+        ContextWorkspace? workspace;
+        if (hasWorkspaceId)
+        {
+            workspace = await _repository.GetWorkspaceAsync(request.WorkspaceId!, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            string normalizedPath;
+            try
+            {
+                if (!Path.IsPathFullyQualified(request.WorkspacePath!))
+                    return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "workspacePath must be absolute."));
+                normalizedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.WorkspacePath!)).ToUpperInvariant();
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "workspacePath is invalid."));
+            }
+
+            var projectWorkspaces = await _repository.ListWorkspacesAsync(credential.ProjectId, cancellationToken).ConfigureAwait(false);
+            var matches = projectWorkspaces.Where(w => w.IsActive && w.NormalizedRootPath == normalizedPath).Take(2).ToArray();
+            if (matches.Length > 1)
+                return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "More than one registered workspace matches this path. Pass workspaceId."));
+            workspace = matches.SingleOrDefault();
+        }
         if (workspace is null || !workspace.IsActive)
             return (null, new ProjectContextError(ProjectContextErrorCodes.WorkspaceNotRegistered, "Workspace is not registered or is inactive."));
 
@@ -39,7 +72,6 @@ public sealed class ProjectContextService(
 
         var workstreams = await _repository.ListWorkstreamsAsync(project.Id, activeOnly: true, cancellationToken).ConfigureAwait(false);
 
-        string? resolvedWorkstreamId = null;
         ContextWorkstream? activeWorkstream = null;
         IReadOnlyList<WorkstreamCandidate>? availableCandidates = null;
         var warnings = new List<string>();
@@ -49,20 +81,19 @@ public sealed class ProjectContextService(
             activeWorkstream = workstreams.FirstOrDefault(w => w.Id == request.WorkstreamId);
             if (activeWorkstream is null)
                 return (null, new ProjectContextError(ProjectContextErrorCodes.ScopeMismatch, $"Specified workstream {request.WorkstreamId} not found in project."));
-            resolvedWorkstreamId = activeWorkstream.Id;
         }
         else
         {
-            var workspaceStreams = workstreams.Where(w => w.WorkspaceId == workspace.Id).ToList();
-            if (workspaceStreams.Count == 1)
+            activeWorkstream = workstreams.FirstOrDefault(w => w.Id == project.DefaultWorkstreamId);
+            var candidates = workstreams.Where(w => w.WorkspaceId == workspace.Id).ToArray();
+            if (candidates.Length == 0)
+                candidates = workstreams.Where(w => w.WorkspaceId is null).ToArray();
+            if (activeWorkstream is null && candidates.Length == 1)
+                activeWorkstream = candidates[0];
+            else if (activeWorkstream is null && candidates.Length > 1)
             {
-                activeWorkstream = workspaceStreams[0];
-                resolvedWorkstreamId = activeWorkstream.Id;
-            }
-            else if (workspaceStreams.Count > 1)
-            {
-                availableCandidates = workspaceStreams.Select(ToCandidate).ToList();
-                return (new ProjectContextOpenResponse(
+                availableCandidates = candidates.Select(ToCandidate).ToList();
+                return BoundOpenResponse(new ProjectContextOpenResponse(
                     ProjectContextConstants.CurrentSchemaVersion,
                     string.Empty,
                     project.Id,
@@ -76,16 +107,13 @@ public sealed class ProjectContextService(
                     0,
                     ["Multiple active workstreams exist for this workspace. Please select one explicitly."],
                     availableCandidates,
-                    Ready: false), null);
-            }
-            else if (!string.IsNullOrWhiteSpace(project.DefaultWorkstreamId))
-            {
-                activeWorkstream = workstreams.FirstOrDefault(w => w.Id == project.DefaultWorkstreamId);
-                resolvedWorkstreamId = activeWorkstream?.Id;
+                    Ready: false));
             }
         }
 
-        var session = await _repository.FindSessionByClientKeyAsync(credential.Id, request.ClientSessionKey, cancellationToken).ConfigureAwait(false);
+        var resolvedWorkstreamId = activeWorkstream?.Id;
+        var clientSessionKey = string.IsNullOrWhiteSpace(request.ClientSessionKey) ? Guid.NewGuid().ToString("N") : request.ClientSessionKey;
+        var session = await _repository.FindSessionByClientKeyAsync(credential.Id, clientSessionKey, cancellationToken).ConfigureAwait(false);
         if (session is null)
         {
             session = await _repository.CreateSessionAsync(
@@ -93,13 +121,15 @@ public sealed class ProjectContextService(
                 workspace.Id,
                 resolvedWorkstreamId,
                 credential.Id,
-                request.ClientSessionKey,
+                clientSessionKey,
                 request.HarnessName ?? "generic",
                 ProjectContextConstants.CurrentSchemaVersion,
                 cancellationToken).ConfigureAwait(false);
         }
         else
         {
+            if (session.WorkspaceId != workspace.Id || session.WorkstreamId != resolvedWorkstreamId)
+                return (null, new ProjectContextError(ProjectContextErrorCodes.ScopeMismatch, "ClientSessionKey is already bound to another workspace or workstream; omit it to open a new session."));
             await _repository.TouchSessionAsync(session.Id, cancellationToken).ConfigureAwait(false);
         }
 
@@ -157,7 +187,15 @@ public sealed class ProjectContextService(
         }
 
         var latestCheckpoint = await _repository.GetLatestCheckpointAsync(project.Id, resolvedWorkstreamId, cancellationToken).ConfigureAwait(false);
+        if (resolvedWorkstreamId is null && latestCheckpoint?.WorkstreamId is not null)
+            latestCheckpoint = null;
+        var standards = await _repository.ListCoreStandardsAsync(project.Id, cancellationToken).ConfigureAwait(false);
         var latestCursor = await _repository.GetLatestEventCursorAsync(project.Id, cancellationToken).ConfigureAwait(false);
+        var bootstrap = new ProjectContextBootstrap(standards,
+            new ProjectContextFocus(resolvedWorkstreamId, Preview(activeWorkstream?.Title, 160),
+                Preview(activeWorkstream?.Objective, 512), Preview(activeWorkstream?.Phase, 80),
+                latestCheckpoint?.Id, Preview(latestCheckpoint?.Payload.Summary, 512), latestCheckpoint?.CreatedAtUtc),
+            BootstrapWorkflow);
 
         var response = new ProjectContextOpenResponse(
             ProjectContextConstants.CurrentSchemaVersion,
@@ -176,9 +214,44 @@ public sealed class ProjectContextService(
             latestCursor,
             warnings,
             availableCandidates,
-            Ready: true);
+            Ready: true,
+            Bootstrap: bootstrap);
 
-        return (response, null);
+        return BoundOpenResponse(response);
+    }
+
+    private static bool CanReadContext(ContextCredential credential) =>
+        credential.Scopes.Contains(ProjectContextScopes.ContextRead) || credential.Scopes.Contains("context:read") || credential.Scopes.Contains("*");
+
+    private static string? Preview(string? value, int limit)
+    {
+        if (value is null || value.Length <= limit)
+            return value;
+        var end = char.IsHighSurrogate(value[limit - 1]) ? limit - 1 : limit;
+        return value[..end] + "...";
+    }
+
+    private static (ProjectContextOpenResponse?, ProjectContextError?) BoundOpenResponse(ProjectContextOpenResponse response)
+    {
+        static bool Fits(ProjectContextOpenResponse value) =>
+            JsonSerializer.SerializeToUtf8Bytes(value).Length <= ProjectContextConstants.MaxOpenContextBudgetBytes;
+
+        if (Fits(response))
+            return (response, null);
+
+        var checkpoint = response.LatestCheckpoint;
+        response = response with
+        {
+            ConfirmedPlan = Preview(response.ConfirmedPlan, 512),
+            LatestCheckpoint = checkpoint is null ? null : new CheckpointPayload(
+                Preview(checkpoint.Summary, 512)!, [], [], [],
+                checkpoint.NextSteps.Take(3).Select(step => Preview(step, 160)!).ToArray(), [], [], null),
+            Warnings = response.Warnings.Take(4).Select(warning => Preview(warning, 160)!)
+                .Append("Context exceeded the startup budget; optional details were shortened. RequiredDocuments are complete.").ToArray()
+        };
+        return Fits(response)
+            ? (response, null)
+            : (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "Required context exceeds the startup budget. Select a workstream or narrow applicable documents for this task."));
     }
 
     public async Task<(ProjectDocumentReadResponse? Response, ProjectContextError? Error)> ReadDocumentAsync(
@@ -529,7 +602,8 @@ public sealed class ProjectContextService(
         string sessionId,
         string content,
         string[]? tags = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string scope = "workspace")
     {
         if (!credential.Scopes.Contains(ProjectContextScopes.MemoryStore) &&
             !credential.Scopes.Contains(ProjectContextScopes.CheckpointAppend) &&
@@ -538,6 +612,8 @@ public sealed class ProjectContextService(
 
         if (string.IsNullOrWhiteSpace(sessionId))
             return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "SessionId is required."));
+        if (scope is not ("project" or "workspace"))
+            return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "Memory scope must be project or workspace."));
 
         if (string.IsNullOrWhiteSpace(content) || System.Text.Encoding.UTF8.GetByteCount(content) > ProjectContextConstants.MaxMemoryContentBytes)
             return (null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, "Content is required and must be at most 16 KiB in UTF-8."));
@@ -577,8 +653,8 @@ public sealed class ProjectContextService(
 
         var item = await _repository.StoreMemoryAsync(
             credential.ProjectId,
-            session.WorkspaceId,
-            session.WorkstreamId,
+            scope == "project" ? null : session.WorkspaceId,
+            scope == "project" ? null : session.WorkstreamId,
             content,
             modelKey,
             embedding,

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.75.0 (Cross-Harness project bootstrap)
+
+- Add explicit project/workspace memory scope while preserving the workspace default and existing records. Workspace-filtered searches include shared project entries.
+- Add a bounded Project Context startup bundle with approved core standards, the active objective and latest checkpoint, and tool-based workflow instructions. Registered absolute workspace paths and generated session keys remove ID setup from the first call.
+- Update the Codex, OpenCode, Claude Code and Cursor HTTP MCP templates and shared starter prompt. No new SQLite schema migration.
+
 ## 维护记录（2026-11-18）
 
 - 最终安装器输出目录改为仓库根目录 `Release/`；`artifacts/` 仅保留可再生的构建、测试和启动冒烟暂存。安装器保留规则仍为当前版本与上一版本，脚本变更不构成产品版本更新。
