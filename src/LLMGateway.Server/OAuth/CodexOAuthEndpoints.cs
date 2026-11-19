@@ -41,7 +41,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -60,7 +60,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -118,7 +118,7 @@ public static class CodexOAuthEndpoints
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false)) return Results.Empty;
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false)) return Results.Empty;
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false)) return Results.Empty;
 
         var timeout = ParseTimeout(context.Request.Query["timeoutSeconds"]);
         var requestedProviderId = context.Request.Query["providerId"].ToString();
@@ -196,7 +196,7 @@ public static class CodexOAuthEndpoints
         CodexOAuthBrowserLoginSessionStore sessions)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false)) return Results.Empty;
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false)) return Results.Empty;
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false)) return Results.Empty;
         if (!sessions.TryGet(transactionId, out var session) || session is null)
         {
             return Results.NotFound(OpenAiApiErrorResponse.Create(
@@ -214,7 +214,7 @@ public static class CodexOAuthEndpoints
         CodexOAuthBrowserLoginSessionStore sessions)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false)) return Results.Empty;
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false)) return Results.Empty;
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false)) return Results.Empty;
         if (!sessions.TryRemove(transactionId, out var session) || session is null)
         {
             return Results.NotFound(OpenAiApiErrorResponse.Create(
@@ -242,7 +242,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -363,7 +363,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -590,7 +590,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -726,7 +726,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -813,7 +813,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -839,7 +839,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -869,7 +869,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -948,7 +948,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -974,7 +974,7 @@ public static class CodexOAuthEndpoints
         {
             return Results.Empty;
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }

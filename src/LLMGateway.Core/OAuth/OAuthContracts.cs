@@ -221,6 +221,12 @@ public interface IOAuthCredentialRepository
     Task DeleteAsync(string accountId, CancellationToken cancellationToken = default);
 }
 
+/// <summary>Optional read-only lookup for Codex accounts stored under their provider IDs.</summary>
+public interface ICodexOAuthAccountLookup
+{
+    Task<IReadOnlyList<OAuthAccount>> ListProviderKeyedCodexAccountsAsync(CancellationToken cancellationToken = default);
+}
+
 /// <summary>Redacts OAuth/API secrets before values reach logs or diagnostics.</summary>
 public interface ISensitiveDataRedactor
 {

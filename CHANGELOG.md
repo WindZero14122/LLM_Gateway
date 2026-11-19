@@ -5,6 +5,24 @@
 - Add explicit project/workspace memory scope while preserving the workspace default and existing records. Workspace-filtered searches include shared project entries.
 - Add a bounded Project Context startup bundle with approved core standards, the active objective and latest checkpoint, and tool-based workflow instructions. Registered absolute workspace paths and generated session keys remove ID setup from the first call.
 - Update the Codex, OpenCode, Claude Code and Cursor HTTP MCP templates and shared starter prompt. No new SQLite schema migration.
+- Verification: 2,764 Release tests passed against the 0.74.7 integration baseline with this change. The isolated Kestrel/SQLite handoff test uses two independent MCP HTTP clients, two credentials and separate workspaces. Client B finds the project standard and default focus with only open and workspace-scoped search. This does not validate the four client UIs or an installed Gateway.
+- Test runner diagnosis: the Windows sandbox denied testhost's loopback connection with socket error 10013. The same baseline test assembly and the new suite ran successfully outside the sandbox; no VSTest timeout changes were needed.
+
+## 0.74.7（2026-11-19）
+
+- 修复阿里云 Token Plan Responses 上游拒绝 Codex 自动附带的页面上下文，返回 `Invalid 'call_id'` 的问题。只在 Token Plan 的出站 Responses 请求中将已识别的无 `call_id` 页面项转换成不可信参考文本；保留真实工具轮次、结果顺序与原会话历史，不伪造调用 ID。其他上游及协议保持不变。
+- 验证：现有 Release 全量测试 2754/2754，新增定向测试 6/6。模拟上游对原请求返回 400，对转换后的请求返回 200；多结果工具轮次、非目标路由及陌生无 ID 项不被改写。完整 Release 构建零错误，保留既有 WMC1506 和三条 CS8602 警告。
+- 安装器：x64 `LLMGateway-Setup-0.74.7-x64.exe`，67,481,490 字节，SHA-256 `2C98B02FA670DC2EA86D8A811944800B33307624A2E98CDC2B43B957861A8B40`；原生 ARM64 `LLMGateway-Setup-0.74.7-arm64.exe`，62,616,090 字节，SHA-256 `F1FD57591071D48FCB081E1F81B81C83F13E92FC94580A7480B59DE38B1B4FE8`。两者均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁。x64 发布产物通过独立数据目录和独立端口启动检查；未执行安装器或重发真实阿里云请求。
+
+## 0.74.6（2026-11-19）
+
+- Codex OAuth 管理操作只接受 Local API Key；数据面继续接受与本机或登记的有效凭据精确匹配的 Codex token。
+- Responses Direct 和 Race 使用已认证的调用方分区，保留同账号 token 刷新后的会话。第一方原生回放同时绑定真实的上游账号和身份；换绑后仅可回放语义历史，不会续用旧账号的原生响应 ID。
+- 无论是否开启跨模型上下文兼容，第三方都不会收到原生加密 reasoning。不能移植的加密压缩摘要仍明确拒绝。
+- 修复第三方流式转换中的 Anthropic 截断终态、工具名分片、以及工具先于正文时的文本输出索引。
+- 验证：Release 构建 0 错误，保留既有 WMC1506 和 3 条 CS8602 警告；串行全量测试 2754/2754。64 MiB 分块测试改为刚好超限 1 字节，仍验证真实 HTTP 的结构化 413。并行运行曾出现 SQLite 连接被其他用例释放，串行复跑通过。隔离网关报告 `0.74.6`，未认证的 `/v1/models` 和 `/mcp` 均返回 401。
+- 安装器：x64 `LLMGateway-Setup-0.74.6-x64.exe`，67,477,423 字节，SHA-256 `A4F49139544EC6229E4F3F647B923F16B4C507C6DEE875DBDAE3C1D643200A8C`；原生 ARM64 `LLMGateway-Setup-0.74.6-arm64.exe`，62,594,498 字节，SHA-256 `8B11F2D1E4F4992E61446239D3E0A78050CCD9F4E10C214BE96CDCFD55490A75`。两者均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁。
+- 未执行安装器，也未用真实 Codex 账号或第三方上游现场验证续聊、换绑和工具流式调用。
 
 ## 维护记录（2026-11-18）
 

@@ -8,10 +8,22 @@ internal static class GatewayEndpointAuthentication
 {
     /// <returns><see langword="true"/> when an error response was written.</returns>
     public static async Task<bool> TryAuthenticateAsync(HttpContext context, GatewayAuthenticator authenticator)
+        => await TryAuthenticateAsync(context, authenticator, strictLocalApiKeyOnly: false).ConfigureAwait(false);
+
+    /// <summary>Requires a Local API Key and never accepts a Codex client token.</summary>
+    public static async Task<bool> TryAuthenticateLocalApiKeyAsync(HttpContext context, GatewayAuthenticator authenticator)
+        => await TryAuthenticateAsync(context, authenticator, strictLocalApiKeyOnly: true).ConfigureAwait(false);
+
+    private static async Task<bool> TryAuthenticateAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        bool strictLocalApiKeyOnly)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(authenticator);
-        var result = await authenticator.AuthenticateAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
+        var result = strictLocalApiKeyOnly
+            ? await authenticator.AuthenticateLocalApiKeyAsync(context.Request, context.RequestAborted).ConfigureAwait(false)
+            : await authenticator.AuthenticateAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
         if (result.IsAuthenticated)
         {
             return false;

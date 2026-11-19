@@ -45,7 +45,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             return;
         }
 
-        var partition = context.Request.Headers.Authorization.ToString();
+        var partition = ResponsesReplayStores.GetAuthenticatedPartition(context);
         var routeKey = "race:" + pool.PublicModelId;
         var replayStore = portableContextEnabled ? _replayStores.Portable : _replayStores.RaceLegacy;
         var compactionTurn = CodexCompaction.IsCompactionTurn(rawResponsesJson);
@@ -204,7 +204,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         bool storeCompletedReplay = true)
     {
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.reason", rejection?.Code ?? "native_route_probe");
-        var selections = new List<(Provider Provider, ProviderModel Model, RaceCandidate Candidate, string AccountId)>();
+        var selections = new List<(Provider Provider, ProviderModel Model, RaceCandidate Candidate, CodexReplayAccountBinding Binding)>();
         var rejectedReasons = new List<string>();
 
         // Only explicit members of this pool may receive the encrypted task. A
@@ -234,15 +234,15 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                 continue;
             }
 
-            var accountId = await resolver.ResolveExactAsync(provider, clientToken, context.RequestAborted)
+            var account = await resolver.ResolveExactAccountAsync(provider, clientToken, context.RequestAborted)
                 .ConfigureAwait(false);
-            if (accountId is null)
+            if (account is null)
             {
                 rejectedReasons.Add("account_provenance_mismatch");
                 continue;
             }
 
-            selections.Add((provider, model, new RaceCandidate(member, model), accountId));
+            selections.Add((provider, model, new RaceCandidate(member, model), CodexReplayAccountBinding.FromAccount(account)));
         }
 
         foreach (var reason in rejectedReasons.Distinct(StringComparer.Ordinal).Take(16))
@@ -267,19 +267,9 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         var selected = selections[0];
         var upstreamModelId = selected.Candidate.UpstreamModelId;
         var upstreamProtocol = selected.Model.ProtocolOverride ?? selected.Provider.Protocol;
-        var routeDescriptor = JsonSerializer.Serialize(new
-        {
-            ProviderId = selected.Provider.Id,
-            ProviderKind = selected.Provider.Kind,
-            ProviderModelId = selected.Model.Id,
-            UpstreamModelId = upstreamModelId,
-            BaseUrl = selected.Provider.BaseUrl,
-            Protocol = upstreamProtocol,
-            OAuthAccountId = selected.AccountId,
-        });
-        var routeKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            Encoding.UTF8.GetBytes(routeDescriptor)));
-        var partition = context.Request.Headers.Authorization.ToString();
+        var routeKey = ResponsesReplayStores.CreateRouteKey(selected.Provider, selected.Model, upstreamModelId,
+            upstreamProtocol, selected.Binding.AccountId, selected.Binding);
+        var partition = ResponsesReplayStores.GetAuthenticatedPartition(context);
         var replayStore = _replayStores.Portable;
         PreparedResponsesContext portableRequest;
         try
@@ -321,13 +311,13 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.third_party_sent", false);
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.encrypted_preserved", true);
 
-        var capture = new CodexExecutionCapture();
+        var capture = new CodexExecutionCapture { ReplayAccountBinding = selected.Binding };
         context.Items[typeof(NativeRaceExecution)] = new NativeRaceExecution(
             selected.Provider, selected.Model, usage, capture);
         await ResponsesEndpoint.ForwardCodexAsync(
             context,
             selected.Provider,
-            selected.AccountId,
+            selected.Binding.AccountId,
             upstreamJson,
             downstreamStreaming,
             context.RequestServices.GetRequiredService<ICodexResponsesExecutor>(),

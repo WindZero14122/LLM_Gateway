@@ -216,8 +216,12 @@ public sealed class ResponsesConversationReplayStore
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
 
+        var partitionKey = CreatePartitionKey(conversationPartition);
+        if (preserveNativeCompaction)
+            rawJson = FilterKnownForeignOpaqueState(rawJson, routeKey, partitionKey);
         var portableJson = ResponsesInputPortability.NormalizeRequest(
-            ResponsesAgentMessagePortability.NormalizeRequest(rawJson, preserveNativeAgentMessages), preserveNativeCompaction);
+            ResponsesAgentMessagePortability.NormalizeRequest(rawJson, preserveNativeAgentMessages), preserveNativeCompaction,
+            stripOpaqueReasoning: !preserveNativeCompaction);
         using var document = ParseRequest(portableJson);
         var root = document.RootElement;
         ResponsesConfigurationUpdatePolicy.ValidateInput(root);
@@ -227,9 +231,10 @@ public sealed class ResponsesConversationReplayStore
             return preserveNativeAgentMessages ? portableJson : ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(portableJson);
         }
 
-        var history = ReadHistory(previousId, CreatePartitionKey(conversationPartition));
+        var history = ReadHistory(previousId, partitionKey);
+        var sameRoute = string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal);
         if (!statelessUpstream && !history[^1].DisablesNativeContinuation &&
-            string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
+            sameRoute)
         {
             if (preserveNativeAgentMessages)
             {
@@ -269,7 +274,7 @@ public sealed class ResponsesConversationReplayStore
         }
 
         AppendConversationInput(root, expandedInput);
-        _ = ResponsesInputPortability.NormalizeInput(expandedInput, preserveNativeCompaction);
+        _ = ResponsesInputPortability.NormalizeInput(expandedInput, preserveNativeCompaction && sameRoute);
         var request = JsonNode.Parse(portableJson)!.AsObject();
         request.Remove("previous_response_id");
         // Current instructions remain a stable prefix, but are never inherited into snapshots.
@@ -366,7 +371,8 @@ public sealed class ResponsesConversationReplayStore
         var portableJson = portableRequest.ToJsonString();
 
         PreparedResponsesContext NativeContext(string upstreamJson) => new(portableJson,
-            allowNativeOnlyItems ? upstreamJson : ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(upstreamJson, expandedInput))
+            allowNativeOnlyItems ? FilterKnownForeignOpaqueState(upstreamJson, routeKey, partitionKey) :
+                ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(upstreamJson, expandedInput))
         {
             PortabilityBlocker = blockers?.FirstOrDefault(),
             AllowNativeOnlyItems = allowNativeOnlyItems,
@@ -381,13 +387,15 @@ public sealed class ResponsesConversationReplayStore
             string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
         {
             var nativeUpstreamJson = ResponsesAgentMessagePortability.NormalizeRequest(
-                ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true),
+                ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: allowNativeOnlyItems,
+                    stripOpaqueReasoning: !includeNativeToolReasoning),
                 preserveNativeAgentMessages: allowNativeOnlyItems);
             return NativeContext(nativeUpstreamJson);
         }
         if (preserveNativeIfSameRoute && !hasForeignInputCalls && history.Count == 0 &&
             PrepareNativeFullInput(rawJson, rawRoot, routeKey, partitionKey, allowNativeOnlyItems) is { } nativeFullInput)
-            return NativeContext(nativeFullInput);
+            return NativeContext(includeNativeToolReasoning ? nativeFullInput :
+                ResponsesInputPortability.NormalizeRequest(nativeFullInput, preserveNativeCompaction: false, stripOpaqueReasoning: true));
 
         // A partial semantic transcript must never masquerade as a complete portable request.
         var unhandledNativeBlocker = blockers?.FirstOrDefault(blocker =>
@@ -673,11 +681,12 @@ public sealed class ResponsesConversationReplayStore
             }
 
             var portabilityBlocker = blockers?.FirstOrDefault();
-            var nativeItemIdentities = allowNativeOnlyItems && !isCompactionReset
-                ? (nativeInputIdentities ?? ExtractNativeItemIdentities(requestRoot, "input")
+            var nativeItemIdentities = allowNativeOnlyItems
+                ? (isCompactionReset ? [] : nativeInputIdentities ?? ExtractNativeItemIdentities(requestRoot, "input")
                         .Select(identity => new NativeItemIdentity(routeKey, identity)).ToArray())
                     .Concat(ExtractNativeItemIdentities(response.Value, "output")
                         .Select(identity => new NativeItemIdentity(routeKey, identity)))
+                    .Concat(ExtractOpaqueOutputIdentities(response.Value).Select(identity => new NativeItemIdentity(routeKey, identity)))
                     .Concat(foldHistory ? history!.SelectMany(static entry => entry.NativeItemIdentities) : [])
                     .Distinct().ToArray()
                 : [];
@@ -1730,6 +1739,54 @@ public sealed class ResponsesConversationReplayStore
         => root.TryGetProperty(property, out var items) && items.ValueKind == JsonValueKind.Array
             ? items.EnumerateArray().SelectMany(ResponsesNativeItemPolicy.IdentityHashes).Distinct(StringComparer.Ordinal).ToArray()
             : [];
+
+    private static IEnumerable<string> ExtractOpaqueOutputIdentities(JsonElement root)
+        => root.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array
+            ? items.EnumerateArray().Select(OpaqueOutputIdentity).OfType<string>()
+            : [];
+
+    private static string? OpaqueOutputIdentity(JsonElement item)
+    {
+        var type = ReadString(item, "type");
+        var reasoning = string.Equals(type, "reasoning", StringComparison.OrdinalIgnoreCase);
+        if (!reasoning && !CodexCompactionText.IsCompactionItemType(type)) return null;
+        if (ReadString(item, "encrypted_content") is not { Length: > 0 } opaque ||
+            (!reasoning && CodexCompactionText.IsGatewayEnvelope(opaque))) return null;
+        return "opaque:" + (reasoning ? "reasoning:" : "compaction:") +
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(opaque)));
+    }
+
+    private string FilterKnownForeignOpaqueState(string rawJson, string routeKey, string partitionKey)
+    {
+        using var document = ParseRequest(rawJson);
+        if (!document.RootElement.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
+            return rawJson;
+
+        var candidates = input.EnumerateArray().Select((item, index) => (Item: item, Index: index, Hash: OpaqueOutputIdentity(item)))
+            .Where(item => item.Hash is not null).ToArray();
+        if (candidates.Length == 0) return rawJson;
+
+        var partitionPrefix = partitionKey + ":";
+        HashSet<string> foreignHashes;
+        lock (_gate)
+        {
+            PruneExpired(UtcNow());
+            foreignHashes = _entries.Values.Where(entry => entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal))
+                .SelectMany(entry => entry.NativeItemIdentities)
+                .Where(identity => identity.RouteKey != routeKey && identity.Hash.StartsWith("opaque:", StringComparison.Ordinal))
+                .Select(identity => identity.Hash).ToHashSet(StringComparer.Ordinal);
+        }
+        var foreignItems = candidates.Where(item => foreignHashes.Contains(item.Hash!)).ToArray();
+        if (foreignItems.Length == 0) return rawJson;
+        if (foreignItems.Any(item => CodexCompactionText.IsCompactionItemType(ReadString(item.Item, "type"))))
+            throw new ProtocolAdapterException("opaque_compaction_not_portable",
+                "This compacted history belongs to a different source route. Continue with the original model and account.", "input");
+
+        var request = JsonNode.Parse(rawJson)!.AsObject();
+        var currentInput = request["input"]!.AsArray();
+        for (var i = foreignItems.Length - 1; i >= 0; i--) currentInput.RemoveAt(foreignItems[i].Index);
+        return request.ToJsonString();
+    }
 
     private static string CreatePartitionKey(string? partition)
     {

@@ -10,10 +10,8 @@ public sealed class AnthropicMessagesChatCompletionsStreamAdapter
     private readonly string _fallbackId = "chatcmpl-anthropic-" + Guid.NewGuid().ToString("N");
     private readonly Dictionary<int, ToolState> _tools = [];
     private string? _id;
-    private int? _finishReason;
+    private string? _finishReason;
     private bool _started;
-    private bool _sawMessageDelta;
-    private bool _hasStopReason;
 
     public AnthropicMessagesChatCompletionsStreamAdapter(string downstreamModelId)
         => _model = string.IsNullOrWhiteSpace(downstreamModelId) ? throw new ArgumentException("A model is required.", nameof(downstreamModelId)) : downstreamModelId;
@@ -59,25 +57,19 @@ public sealed class AnthropicMessagesChatCompletionsStreamAdapter
                     ConvertDelta(root, output);
                     break;
                 case "message_delta":
-                    _sawMessageDelta = true;
                     if (root.TryGetProperty("usage", out var deltaUsage)) Tokens = AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(Tokens, AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(deltaUsage));
                     if (root.TryGetProperty("delta", out var delta))
                     {
                         var stopReason = ReadString(delta, "stop_reason");
                         if (!string.IsNullOrWhiteSpace(stopReason))
-                        {
-                            _hasStopReason = true;
-                            if (_finishReason is null)
-                            {
-                                _finishReason = MapFinish(stopReason);
-                                output.Add(Chunk(new JsonObject(), _finishReason));
-                            }
-                        }
+                            _finishReason ??= AnthropicMessagesProtocolAdapter.MapStopReason(stopReason);
                     }
                     break;
                 case "message_stop":
-                    if (!_sawMessageDelta || !_hasStopReason) return Fail("The Anthropic stream ended without message_delta.stop_reason.");
+                    if (_finishReason is null) return Fail("The Anthropic stream ended without message_delta.stop_reason.");
                     Completed = true;
+                    // A finish chunk closes downstream adapters, so wait for the upstream terminator.
+                    output.Add(Chunk(new JsonObject(), _finishReason));
                     output.Add(new ServerSentEvent("[DONE]"));
                     break;
             }
@@ -138,9 +130,9 @@ public sealed class AnthropicMessagesChatCompletionsStreamAdapter
         return [new ServerSentEvent(AnthropicMessagesProtocolAdapter.AnthropicErrorToOpenAiError(message, message), "error"), new ServerSentEvent("[DONE]")];
     }
 
-    private ServerSentEvent Chunk(JsonObject delta, object? finish)
+    private ServerSentEvent Chunk(JsonObject delta, string? finish)
     {
-        var choice = new JsonObject { ["index"] = 0, ["delta"] = delta, ["finish_reason"] = finish is null ? null : JsonValue.Create(finish) };
+        var choice = new JsonObject { ["index"] = 0, ["delta"] = delta, ["finish_reason"] = finish };
         var chunk = new JsonObject { ["id"] = _id ?? _fallbackId, ["object"] = "chat.completion.chunk", ["created"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ["model"] = _model, ["choices"] = new JsonArray(choice) };
         if (Tokens != UsageTokens.Unknown) chunk["usage"] = UsageToOpenAi();
         return new ServerSentEvent(chunk.ToJsonString());
@@ -156,7 +148,6 @@ public sealed class AnthropicMessagesChatCompletionsStreamAdapter
         return result;
     }
 
-    private static int MapFinish(string? reason) => reason switch { "end_turn" or "stop_sequence" => 1, "max_tokens" => 2, "tool_use" => 3, _ => 1 };
     private static string? ReadString(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String ? property.GetString() : null;
     private static int ReadInt(JsonElement value, string name) => value.TryGetProperty(name, out var property) && property.TryGetInt32(out var index) ? index : 0;
     private sealed record ToolState(string Id, string Name);

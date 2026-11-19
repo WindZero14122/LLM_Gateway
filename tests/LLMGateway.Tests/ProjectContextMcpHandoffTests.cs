@@ -118,6 +118,7 @@ public sealed class ProjectContextMcpHandoffTests
             {
                 ["workspaceId"] = registeredWorkspaceA.Id,
                 ["clientSessionKey"] = "client-a-session",
+                ["workstreamId"] = workspaceAWorkstream.Id,
                 ["harnessName"] = "codex",
                 ["task"] = "Store the standard and hand off the current focus"
             });
@@ -212,8 +213,8 @@ public sealed class ProjectContextMcpHandoffTests
             DisposeHttpClient(httpB);
             if (app is not null)
             {
-                await TryCleanupAsync(() => app.StopAsync(cleanupTimeout.Token));
-                await TryCleanupAsync(() => app.DisposeAsync().AsTask());
+                await TryCleanupAsync(() => app.StopAsync(cleanupTimeout.Token).WaitAsync(cleanupTimeout.Token));
+                await TryCleanupAsync(() => app.DisposeAsync().AsTask().WaitAsync(cleanupTimeout.Token));
             }
             DeleteVerifiedTemporaryRoot(root);
         }

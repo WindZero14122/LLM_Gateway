@@ -549,7 +549,7 @@ public static class AnthropicMessagesProtocolAdapter
         return string.Empty;
     }
 
-    private static string? MapStopReason(string? reason) => reason switch { "end_turn" or "stop_sequence" => "stop", "max_tokens" or "model_context_window_exceeded" => "length", "tool_use" => "tool_calls", "refusal" => "content_filter", null => null, _ => "stop" };
+    internal static string? MapStopReason(string? reason) => reason switch { "end_turn" or "stop_sequence" => "stop", "max_tokens" or "model_context_window_exceeded" => "length", "tool_use" => "tool_calls", "refusal" => "content_filter", null => null, _ => "stop" };
 
     private static JsonObject ToOpenAiUsage(UsageTokens tokens)
     {

@@ -39,7 +39,7 @@ public sealed class OAuthCredentialRepositoryTests
         }
         finally
         {
-            SqliteConnection.ClearAllPools();
+            ClearDatabasePool(directories);
             Directory.Delete(root, recursive: true);
         }
     }
@@ -71,7 +71,7 @@ public sealed class OAuthCredentialRepositoryTests
         }
         finally
         {
-            SqliteConnection.ClearAllPools();
+            ClearDatabasePool(directories);
             Directory.Delete(root, recursive: true);
         }
     }
@@ -98,7 +98,50 @@ public sealed class OAuthCredentialRepositoryTests
         }
         finally
         {
-            SqliteConnection.ClearAllPools();
+            ClearDatabasePool(directories);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Codex_relogin_advances_credential_revision_and_blocks_stale_refresh_cas()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "LLMGateway-OAuth-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalDataDirectoryProvider(dataDirectory: root);
+        var repository = new SqliteOAuthCredentialRepository(directories);
+        var configuration = new SqliteGatewayConfigurationRepository(directories);
+        var expiresAt = DateTimeOffset.UtcNow.AddHours(1);
+        var account = Account() with { Id = "provider", SubjectId = "old-subject", ExpiresAtUtc = expiresAt };
+        var oldCredential = new OAuthCredential("provider", "old-access", "old-refresh", null, "Bearer", expiresAt, null, 1);
+        var replacementCredential = oldCredential with
+        {
+            ProtectedAccessToken = "new-access",
+            ProtectedRefreshToken = "new-refresh"
+        };
+
+        try
+        {
+            await configuration.InitializeAsync();
+            await EnsureProviderAsync(directories);
+            await repository.SaveAsync(account, oldCredential);
+            await repository.SaveAsync(account with { SubjectId = "new-subject" }, replacementCredential);
+
+            var persisted = await repository.GetCredentialAsync("provider");
+            Assert.Equal(2, persisted!.Revision);
+            Assert.Equal("new-access", persisted.ProtectedAccessToken);
+            Assert.Equal("new-refresh", persisted.ProtectedRefreshToken);
+
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => repository.UpdateCredentialAsync(
+                oldCredential with { ProtectedAccessToken = "stale-refresh-access", Revision = 2 },
+                expectedRevision: oldCredential.Revision));
+
+            persisted = await repository.GetCredentialAsync("provider");
+            Assert.Equal(2, persisted!.Revision);
+            Assert.Equal("new-access", persisted.ProtectedAccessToken);
+        }
+        finally
+        {
+            ClearDatabasePool(directories);
             Directory.Delete(root, recursive: true);
         }
     }
@@ -124,7 +167,7 @@ public sealed class OAuthCredentialRepositoryTests
         }
         finally
         {
-            SqliteConnection.ClearAllPools();
+            ClearDatabasePool(directories);
             Directory.Delete(root, recursive: true);
         }
     }
@@ -151,6 +194,12 @@ public sealed class OAuthCredentialRepositoryTests
             UpdatedAtUtc = DateTime.UtcNow
         });
         await db.SaveChangesAsync();
+    }
+
+    private static void ClearDatabasePool(LocalDataDirectoryProvider directories)
+    {
+        using var connection = new SqliteConnection($"Data Source={directories.GetFilePath("gateway.db")}");
+        SqliteConnection.ClearPool(connection);
     }
 
     private sealed class TestSecretProtector : IBytesSecretProtector

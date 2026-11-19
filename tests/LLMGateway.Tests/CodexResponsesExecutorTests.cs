@@ -51,6 +51,33 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(1, tokens.InvalidateCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_lease_for_a_rebound_account_is_never_sent(bool rebindOnRetry)
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("{}") };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var tokens = new FakeTokens(attempt => rebindOnRetry && attempt == 1 ? "old-workspace" : "new-workspace");
+        var executor = new CodexResponsesExecutor(tokens, client);
+        var capture = new CodexExecutionCapture
+        {
+            ReplayAccountBinding = new CodexReplayAccountBinding("a", "old-workspace", null)
+        };
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() => executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{}", false,
+            useFastMode: false, allowTransportRetry: false, executionCapture: capture, sessionId: null));
+        Assert.Equal("oauth_account_changed", exception.Code);
+        Assert.Equal(rebindOnRetry ? 1 : 0, calls);
+    }
+
     [Fact]
     public async Task Removes_codex_unsupported_max_output_tokens_before_sending()
     {
@@ -300,12 +327,13 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal("Hello", input[1].GetProperty("content")[0].GetProperty("text").GetString());
     }
 
-    private sealed class FakeTokens : IOAuthTokenCoordinator
+    private sealed class FakeTokens(Func<int, string?>? getWorkspace = null) : IOAuthTokenCoordinator
     {
         public int AcquireCount { get; private set; }
         public int InvalidateCount { get; private set; }
         public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
-            => Task.FromResult(new OAuthAccessTokenLease(accountId, "access-" + ++AcquireCount, DateTimeOffset.UtcNow.AddHours(1)));
+            => Task.FromResult(new OAuthAccessTokenLease(accountId, "access-" + ++AcquireCount, DateTimeOffset.UtcNow.AddHours(1),
+                getWorkspace?.Invoke(AcquireCount)));
         public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
         {
             InvalidateCount++;

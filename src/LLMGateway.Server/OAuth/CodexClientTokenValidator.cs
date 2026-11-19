@@ -46,16 +46,81 @@ public sealed class CodexClientTokenValidator
 
         try
         {
-            var account = await _repository.FindAccountAsync(claims.AccountId, cancellationToken).ConfigureAwait(false);
-            if (account is null || account.Kind != OAuthProviderKind.Codex || !account.IsUsable(DateTimeOffset.UtcNow)) return null;
-            var credential = await _repository.GetCredentialAsync(account.Id, cancellationToken).ConfigureAwait(false);
-            if (credential is null || credential.ExpiresAtUtc <= DateTimeOffset.UtcNow) return null;
-            return SameSecret(bearer, _protector.Unprotect(credential.ProtectedAccessToken)) ? claims : null;
+            var now = DateTimeOffset.UtcNow;
+            var legacyAccount = await _repository.FindAccountAsync(claims.AccountId, cancellationToken).ConfigureAwait(false);
+            if (legacyAccount is not null)
+            {
+                try
+                {
+                    if (await MatchesPersistedAccountAsync(
+                            legacyAccount,
+                            claims,
+                            bearer,
+                            now,
+                            cancellationToken).ConfigureAwait(false))
+                    {
+                        return claims;
+                    }
+                }
+                catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException or ArgumentException)
+                {
+                    // A corrupt legacy credential must not hide another matching Codex registration.
+                }
+            }
+
+            if (_repository is ICodexOAuthAccountLookup codexAccountLookup)
+            {
+                var providerKeyedAccounts = await codexAccountLookup
+                    .ListProviderKeyedCodexAccountsAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                foreach (var account in providerKeyedAccounts)
+                {
+                    try
+                    {
+                        if (string.Equals(account.Id, account.ProviderId, StringComparison.Ordinal) &&
+                            await MatchesPersistedAccountAsync(
+                                account,
+                                claims,
+                                bearer,
+                                now,
+                                cancellationToken).ConfigureAwait(false))
+                        {
+                            return claims;
+                        }
+                    }
+                    catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException or ArgumentException)
+                    {
+                        // A corrupt stored credential must not hide another valid matching Codex registration.
+                    }
+                }
+            }
+
+            return null;
         }
         catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException or ArgumentException)
         {
             return null;
         }
+    }
+
+    private async Task<bool> MatchesPersistedAccountAsync(
+        OAuthAccount account,
+        CodexClientToken claims,
+        string bearer,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (account.Kind != OAuthProviderKind.Codex || !account.IsUsable(now) ||
+            !CodexAccountResolver.MatchesClientIdentity(account, claims))
+        {
+            return false;
+        }
+
+        var credential = await _repository.GetCredentialAsync(account.Id, cancellationToken).ConfigureAwait(false);
+        return credential is not null &&
+            string.Equals(credential.AccountId, account.Id, StringComparison.Ordinal) &&
+            credential.ExpiresAtUtc > now &&
+            SameSecret(bearer, _protector.Unprotect(credential.ProtectedAccessToken));
     }
 
     private async Task<bool> MatchesLocalProfileAsync(string bearer, string accountId, CancellationToken cancellationToken)

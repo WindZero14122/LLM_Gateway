@@ -276,7 +276,8 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
         var added = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"lookup\"}}]},\"finish_reason\":null}]}"));
         var delta = adapter.Convert(new ServerSentEvent("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"id\\\":1}\"}}]},\"finish_reason\":null}]}"));
 
-        Assert.Contains(added, item => item.Event == "response.output_item.added");
+        Assert.DoesNotContain(added, item => item.Event == "response.output_item.added");
+        Assert.Contains(delta, item => item.Event == "response.output_item.added");
         Assert.Contains(delta, item => item.Event == "response.function_call_arguments.delta");
     }
 
@@ -374,6 +375,52 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
         var indices = deltas.Where(e => e.Event == "response.function_call_arguments.delta")
             .Select(e => JsonDocument.Parse(e.Data).RootElement.GetProperty("output_index").GetInt32()).ToArray();
         Assert.Equal(new[] { 0, 1 }, indices);
+    }
+
+    [Fact]
+    public void Fragmented_alias_never_publishes_an_incomplete_tool_name()
+    {
+        var names = new ResponsesToolNameMap();
+        var tool = names.Add("workspace", "lookup", isCustom: false);
+        Assert.Equal("gateway_tool_0", tool.ChatName);
+        var adapter = new ChatCompletionsResponsesStreamAdapter("model", names);
+
+        var first = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_lookup","function":{"name":"gateway_"}}]}}]}"""));
+        Assert.DoesNotContain(first, item => item.Event == "response.output_item.added");
+        var second = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"tool_0","arguments":"{}"}}]}}]}"""));
+        var final = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"""));
+        foreach (var item in new[]
+                 {
+                     Assert.Single(second, item => item.Event == "response.output_item.added"),
+                     Assert.Single(final, item => item.Event == "response.output_item.done")
+                 })
+        {
+            using var document = JsonDocument.Parse(item.Data);
+            var call = document.RootElement.GetProperty("item");
+            Assert.Equal("lookup", call.GetProperty("name").GetString());
+            Assert.Equal("workspace", call.GetProperty("namespace").GetString());
+            Assert.Equal("call_lookup", call.GetProperty("call_id").GetString());
+        }
+    }
+
+    [Fact]
+    public void Text_events_keep_the_message_index_when_a_tool_was_emitted_first()
+    {
+        var names = new ResponsesToolNameMap();
+        names.Add(null, "lookup", isCustom: false);
+        var adapter = new ChatCompletionsResponsesStreamAdapter("model", names);
+        var tool = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_lookup","function":{"name":"lookup","arguments":"{}"}}]}}]}"""));
+        var text = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"content":"text follows tool"}}]}"""));
+        var final = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"""));
+
+        using var toolAdded = JsonDocument.Parse(Assert.Single(tool, item => item.Event == "response.output_item.added").Data);
+        Assert.Equal(0, toolAdded.RootElement.GetProperty("output_index").GetInt32());
+        using var messageAdded = JsonDocument.Parse(Assert.Single(text, item => item.Event == "response.output_item.added").Data);
+        using var messageDelta = JsonDocument.Parse(Assert.Single(text, item => item.Event == "response.output_text.delta").Data);
+        using var messageDone = JsonDocument.Parse(Assert.Single(final,
+            item => item.Event == "response.output_item.done" && item.Data.Contains("text follows tool", StringComparison.Ordinal)).Data);
+        foreach (var message in new[] { messageAdded, messageDelta, messageDone })
+            Assert.Equal(1, message.RootElement.GetProperty("output_index").GetInt32());
     }
 
     [Fact]
