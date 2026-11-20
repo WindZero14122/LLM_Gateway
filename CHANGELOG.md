@@ -7,7 +7,9 @@
 - 项目共享记忆可保存为 `scope=project`，不绑定工作区；工作区筛选同时返回当前工作区和项目共享的记忆。GUI 的“作为开发规范”会自动附加 `development-standard` 标签，使新增条目进入 `project_context_open` 启动包。
 - Project Context CLI 增加 `memory list`、`memory store` 和 `memory forget`。CLI 写入保留文本并明确标记为 text-only，向量由网关服务生成。
 - 修复窄窗口与主页面滚动容器中的项目记忆页面裁切，增加已知宽窄窗口布局、新增/归档对话框、主题资源和 AutomationId 覆盖。
-- 验证：ProjectMemoryManagementServiceTests 7/7 通过；真实双 MCP 客户端接力 1/1 通过；WinUI 隔离页面 smoke 29/29 通过并以退出码 0 完成；WinApp UIA 与真实屏幕捕获确认详情正文、标签和元数据可见。Release 全量门禁与双架构安装器结果见发布记录。
+- 验证：ProjectMemoryManagementServiceTests 7/7 与真实双 MCP 客户端接力 1/1 均在本轮宿主环境通过；最终 Release WinUI 页面 smoke 29/29 通过并以退出码 0 完成。完整 Release 构建零错误，全量测试 2793/2793，版本门禁与 x64/原生 ARM64 安装器门禁通过；安装器均未运行或安装。
+- 安装器：x64 LLMGateway-Setup-0.75.3-x64.exe，67,535,164 字节，SHA-256 A6E58940DFFF586BB4422999988B835AE4F8D7A60217B45E4D9E7E7527F53F23；原生 ARM64 LLMGateway-Setup-0.75.3-arm64.exe，62,647,955 字节，SHA-256 F4EAE1848EECE772149F816E3A8A808007CB858E4C3FC1A27B4A83CC576A62D0。两者均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁，但仅构建。
+
 ## 0.75.2（2026-11-20）
 
 - 保留竞争池中原生 Responses 胜出成员的 `end_turn`。Codex 收到明确要求续轮的 `end_turn=false` 时不会因网关两次协议转换而把本次响应结束当作任务结束；普通 Chat 成员及落选成员不能写入此字段。
