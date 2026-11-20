@@ -383,6 +383,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                 "The race pool returned an invalid Chat Completions response.", exception.Code).ConfigureAwait(false);
             return;
         }
+        if (!compactionTurn && synthetic.Features.Get<RaceResponsesTurnBoundary>() is { } turnBoundary)
+            responseJson = turnBoundary.Apply(responseJson, streaming: false);
         string completedPayload = responseJson;
         var completedStreaming = false;
         if (compactionTurn)
@@ -662,7 +664,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         {
             _downstream = downstream;
             _raceContext = raceContext;
-            _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames, failEmptyCompletion, collectTrailingUsage: true);
+            _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames, failEmptyCompletion,
+                requireTrustedFinish: true, collectTrailingUsage: true);
             _onCompleted = onCompleted;
         }
 
@@ -793,6 +796,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             var isComplete = item.Event == "response.completed";
             var isFailed = item.Event == "response.failed";
             var isIncomplete = item.Event == "response.incomplete";
+            if (isComplete && _raceContext.Features.Get<RaceResponsesTurnBoundary>() is { } turnBoundary)
+                item = item with { Data = turnBoundary.Apply(item.Data, streaming: true) };
             var serialized = SerializeEvent(item);
             var data = Encoding.UTF8.GetBytes(serialized);
             await WriteDownstreamAsync(data, cancellationToken).ConfigureAwait(false);

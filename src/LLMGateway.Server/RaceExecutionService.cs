@@ -135,12 +135,26 @@ public sealed class RaceExecutionService(
                 {
                     session.Cancellation.Cancel();
                 }
+                else if (session.TransportResponse?.TurnBoundary is { } turnBoundary)
+                {
+                    context.Features.Set(turnBoundary);
+                }
             }
 
             if (winner.IsStreaming)
             {
                 var responseBody = await CopyWinningStreamAsync(context, winner, context.RequestAborted).ConfigureAwait(false);
-                outputSucceeded = true;
+                if (context.Features.Get<IRaceStreamDeliveryFeature>() is { } delivery)
+                {
+                    await delivery.CompleteAsync(context.RequestAborted).ConfigureAwait(false);
+                    if (delivery.DeliveredTerminal is RaceStreamTerminalKind.Failed or RaceStreamTerminalKind.Incomplete)
+                    {
+                        outputFailed = true;
+                        winner.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+                        winner.Outcome.FailureReason = "incomplete_response";
+                    }
+                }
+                outputSucceeded = !outputFailed;
                 winner.Outcome.DurationMilliseconds = winner.Stopwatch.ElapsedMilliseconds;
                 if (_runtimeConfiguration?.DetailedRequestLoggingEnabled == true)
                 {

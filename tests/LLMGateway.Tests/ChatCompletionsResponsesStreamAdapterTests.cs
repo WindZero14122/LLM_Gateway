@@ -253,6 +253,149 @@ public sealed class ChatCompletionsResponsesStreamAdapterTests
     }
 
     [Fact]
+    public void Tool_finish_without_a_tool_item_fails_without_a_completion()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"""));
+
+        Assert.True(adapter.HasError);
+        var failed = Assert.Single(events, item => item.Event == "response.failed");
+        Assert.Contains("without a tool item", failed.Data, StringComparison.Ordinal);
+        Assert.DoesNotContain(events, item => item.Event == "response.completed");
+        Assert.Empty(adapter.Complete());
+    }
+
+    [Theory]
+    [InlineData("length")]
+    [InlineData("content_filter")]
+    public void Incomplete_tool_finish_keeps_tools_in_progress_without_item_done(string reason)
+    {
+        var names = new ResponsesToolNameMap();
+        names.Add(null, "exec_command", isCustom: false);
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model", names);
+        var events = adapter.Convert(new ServerSentEvent(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_partial","function":{"name":"exec_command","arguments":"{\"cmd\":"}}]},"finish_reason":null}]}"""));
+        events = events.Concat(adapter.Convert(new ServerSentEvent(
+            """{"choices":[{"delta":{},"finish_reason":""" + JsonSerializer.Serialize(reason) + """}]}"""))).ToArray();
+
+        Assert.False(adapter.HasError);
+        var incomplete = Assert.Single(events, item => item.Event == "response.incomplete");
+        Assert.DoesNotContain(events, item => item.Event == "response.function_call_arguments.done");
+        Assert.DoesNotContain(events, item => item.Event == "response.output_item.done");
+        using var json = JsonDocument.Parse(incomplete.Data);
+        var call = Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.Equal("in_progress", call.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void Completed_function_finish_with_partial_arguments_fails_before_item_done()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Convert(new ServerSentEvent(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_partial","function":{"name":"exec_command","arguments":"{\"cmd\":\"echo hi\""}}]},"finish_reason":"tool_calls"}]}"""));
+
+        Assert.True(adapter.HasError);
+        Assert.Single(events, item => item.Event == "response.failed");
+        Assert.DoesNotContain(events, item => item.Event == "response.function_call_arguments.done");
+        Assert.DoesNotContain(events, item => item.Event == "response.output_item.done");
+        Assert.DoesNotContain(events, item => item.Event == "response.completed");
+    }
+
+    [Fact]
+    public void Empty_tool_arguments_still_complete()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Convert(new ServerSentEvent(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_empty","function":{"name":"lookup"}}]},"finish_reason":"tool_calls"}]}"""));
+
+        Assert.False(adapter.HasError);
+        var completed = Assert.Single(events, item => item.Event == "response.completed");
+        using var json = JsonDocument.Parse(completed.Data);
+        var call = Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.Equal(string.Empty, call.GetProperty("arguments").GetString());
+    }
+
+    [Fact]
+    public void Normal_tool_finish_accepts_complete_non_object_json_arguments()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Convert(new ServerSentEvent(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_array","function":{"name":"legacy_tool","arguments":"[1]"}}]},"finish_reason":"tool_calls"}]}"""));
+
+        Assert.False(adapter.HasError);
+        var completed = Assert.Single(events, item => item.Event == "response.completed");
+        using var json = JsonDocument.Parse(completed.Data);
+        var call = Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.Equal("[1]", call.GetProperty("arguments").GetString());
+    }
+
+    [Fact]
+    public void Normal_custom_tool_finish_accepts_freeform_input()
+    {
+        var names = new ResponsesToolNameMap();
+        names.Add(null, "exec", isCustom: true);
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model", names);
+        var events = adapter.Convert(new ServerSentEvent(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_custom","function":{"name":"gateway_tool_0","arguments":"loose text"}}]},"finish_reason":"tool_calls"}]}"""));
+
+        Assert.False(adapter.HasError);
+        var completed = Assert.Single(events, item => item.Event == "response.completed");
+        using var json = JsonDocument.Parse(completed.Data);
+        var call = Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.Equal("custom_tool_call", call.GetProperty("type").GetString());
+        Assert.Equal("loose text", call.GetProperty("input").GetString());
+    }
+
+    [Theory]
+    [InlineData("length")]
+    [InlineData("content_filter")]
+    public void Incomplete_tool_finish_does_not_complete_valid_tool_arguments(string reason)
+    {
+        var names = new ResponsesToolNameMap();
+        names.Add(null, "exec_command", isCustom: false);
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model", names);
+        var events = adapter.Convert(new ServerSentEvent(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_valid","function":{"name":"exec_command","arguments":"{\"cmd\":\"echo hi\"}"}}]},"finish_reason":""" + JsonSerializer.Serialize(reason) + """}]}"""));
+
+        Assert.False(adapter.HasError);
+        var incomplete = Assert.Single(events, item => item.Event == "response.incomplete");
+        Assert.DoesNotContain(events, item => item.Event == "response.function_call_arguments.done");
+        Assert.DoesNotContain(events, item => item.Event == "response.output_item.done");
+        using var json = JsonDocument.Parse(incomplete.Data);
+        var call = Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray());
+        Assert.Equal("in_progress", call.GetProperty("status").GetString());
+        Assert.Equal(reason, json.RootElement.GetProperty("response").GetProperty("incomplete_details").GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public void Incomplete_custom_tool_does_not_publish_or_parse_its_input()
+    {
+        var names = new ResponsesToolNameMap();
+        names.Add(null, "exec", isCustom: true);
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model", names);
+        var events = adapter.Convert(new ServerSentEvent(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_custom","function":{"name":"gateway_tool_0","arguments":"loose text"}}]},"finish_reason":"content_filter"}]}"""));
+
+        Assert.False(adapter.HasError);
+        var incomplete = Assert.Single(events, item => item.Event == "response.incomplete");
+        Assert.DoesNotContain(events, item => item.Event == "response.output_item.done");
+        using var json = JsonDocument.Parse(incomplete.Data);
+        Assert.Equal("in_progress", Assert.Single(json.RootElement.GetProperty("response").GetProperty("output").EnumerateArray()).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void Length_text_response_remains_incomplete()
+    {
+        var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");
+        var events = adapter.Convert(new ServerSentEvent("""{"choices":[{"delta":{"content":"partial text"},"finish_reason":"length"}]}"""));
+
+        Assert.False(adapter.HasError);
+        var incomplete = Assert.Single(events, item => item.Event == "response.incomplete");
+        using var json = JsonDocument.Parse(incomplete.Data);
+        Assert.Equal("length", json.RootElement.GetProperty("response").GetProperty("incomplete_details").GetProperty("reason").GetString());
+    }
+
+    [Fact]
     public void Chat_sse_with_non_null_error_emits_failed_response()
     {
         var adapter = new ChatCompletionsResponsesStreamAdapter("public-model");

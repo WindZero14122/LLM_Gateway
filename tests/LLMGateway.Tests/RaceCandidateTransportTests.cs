@@ -23,6 +23,85 @@ namespace LLMGateway.Tests;
 
 public sealed class RaceCandidateTransportTests
 {
+    [Theory]
+    [InlineData(true, UpstreamProtocol.Responses, "false", false)]
+    [InlineData(true, UpstreamProtocol.Responses, "true", true)]
+    [InlineData(false, UpstreamProtocol.Responses, "false", false)]
+    [InlineData(true, UpstreamProtocol.Responses, "null", null)]
+    [InlineData(true, UpstreamProtocol.Responses, "\"false\"", null)]
+    [InlineData(true, UpstreamProtocol.ChatCompletions, "false", null)]
+    public async Task Responses_pool_preserves_only_the_native_winners_explicit_turn_boundary(
+        bool streaming, UpstreamProtocol protocol, string upstreamEndTurn, bool? expectedEndTurn)
+    {
+        var provider = new Provider("aliyun", "Aliyun", "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1", protocol: protocol);
+        var model = new ProviderModel("member", provider.Id, "deepseek-v4.1-flash-1017", protocolOverride: protocol);
+        var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30);
+        var nativeResponse = JsonNode.Parse("""
+            {"id":"resp-native","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"progress"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}
+            """)!.AsObject();
+        nativeResponse["end_turn"] = JsonNode.Parse(upstreamEndTurn);
+        harness.Upstream.Respond = (_, _) => Task.FromResult(protocol == UpstreamProtocol.ChatCompletions
+            ? Response(new MemoryStream(Concat(
+                Sse($$"""{"choices":[{"delta":{"content":"progress"},"finish_reason":"stop"}],"end_turn":{{upstreamEndTurn}}}"""),
+                Sse("[DONE]"))), "text/event-stream")
+            : Response(new MemoryStream(Concat(
+                ResponsesEvent("response.output_text.delta", new JsonObject { ["delta"] = "progress" }),
+                ResponsesEvent("response.completed", new JsonObject { ["response"] = nativeResponse }))), "text/event-stream"));
+        using var services = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForLocalApiKey("race-test-key");
+        using var body = new MemoryStream();
+        context.Response.Body = body;
+        var request = JsonSerializer.Serialize(new { model = "race", stream = streaming, input = "continue" });
+
+        await harness.Relay.ForwardAsync(context, harness.Race, request);
+
+        var result = await ReadBodyAsync(context);
+        Assert.True(context.Response.StatusCode == StatusCodes.Status200OK, result);
+        using var document = JsonDocument.Parse(streaming ? result.Split('\n')
+            .Single(line => line.StartsWith("data:", StringComparison.Ordinal) && line.Contains("\"type\":\"response.completed\"", StringComparison.Ordinal))[5..] : result);
+        var terminal = streaming ? document.RootElement.GetProperty("response") : document.RootElement;
+        if (expectedEndTurn is { } expected)
+            Assert.Equal(expected, terminal.GetProperty("end_turn").GetBoolean());
+        else
+            Assert.False(terminal.TryGetProperty("end_turn", out _));
+        Assert.Contains("progress", terminal.GetProperty("output").GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(LogicalRequestStatus.Succeeded, Assert.Single(await harness.Ledger.GetRecentAsync()).FinalStatus);
+        Assert.Single(harness.Upstream.Requests);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("tool_calls")]
+    public async Task Responses_pool_does_not_report_missing_chat_terminal_or_tool_as_completed(string? finishReason)
+    {
+        var provider = new Provider("bailian", "Bailian", "https://maas.qianwenaiapi.com/compatible-mode/v1");
+        var model = new ProviderModel("member", provider.Id, "qwen3.8-flash");
+        var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30);
+        harness.Upstream.Respond = (_, _) => Task.FromResult(Response(new MemoryStream(Concat(
+            Sse(ChatChunk("""{"content":"progress"}""")),
+            Sse(ChatChunk("{}", finishReason, usage: true)),
+            Sse("[DONE]"))), "text/event-stream"));
+        var context = new DefaultHttpContext();
+        context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForLocalApiKey("race-test-key");
+        using var body = new MemoryStream();
+        context.Response.Body = body;
+
+        await harness.Relay.ForwardAsync(context, harness.Race, """{"model":"race","stream":true,"input":"continue"}""");
+
+        var result = await ReadBodyAsync(context);
+        Assert.Contains("response.output_text.delta", result, StringComparison.Ordinal);
+        Assert.Contains("response.failed", result, StringComparison.Ordinal);
+        Assert.DoesNotContain("response.completed", result, StringComparison.Ordinal);
+        var record = Assert.Single(await harness.Ledger.GetRecentAsync());
+        Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+        Assert.Equal(502, record.FinalStatusCode);
+        var attempt = Assert.Single(record.Attempts);
+        Assert.True(attempt.IsWinner);
+        Assert.Equal(5, attempt.Tokens.TotalTokens);
+        Assert.Single(harness.Upstream.Requests);
+    }
+
     [Fact]
     public async Task Responses_candidate_keeps_codex_cache_key_and_reports_cached_tokens_after_round_trip()
     {
@@ -708,12 +787,14 @@ public sealed class RaceCandidateTransportTests
                 antigravity);
             deferredProvider.Proxy = proxy;
             Service = raceService;
+            Relay = new RaceResponsesRelay(catalog, raceService);
         }
 
         public ExposedModel Race { get; }
         public InMemoryUsageLedger Ledger { get; }
         public ConcurrentUpstreamClient Upstream { get; }
         public RaceExecutionService Service { get; }
+        public RaceResponsesRelay Relay { get; }
 
     }
 
