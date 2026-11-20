@@ -1,0 +1,433 @@
+using System.Text.Json;
+using LLMGateway.Core.ProjectContext;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server.ProjectContext;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+
+namespace LLMGateway.ProjectMemorySmoke;
+
+public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjectMemoryGatewayStatus, LLMGateway.App.IEmbeddedGatewayServicesProvider
+{
+    private readonly List<string> _checks = [];
+    private readonly List<string> _screenshots = [];
+    private readonly string _root = Path.Combine(AppContext.BaseDirectory, "fixtures", Guid.NewGuid().ToString("N"));
+    private Window? _window;
+    private bool _completed;
+    private string _report = string.Empty;
+    private string _stage = "created";
+
+    public bool GatewayRunning => true;
+    public event Action? GatewayStatusChanged { add { } remove { } }
+    public IServiceProvider? GetEmbeddedGatewayServices() => null;
+
+    public ProjectMemorySmokeApp()
+    {
+        InitializeComponent();
+        UnhandledException += (_, args) => {
+            WriteStageMarker("unhandled: " + args.Exception);
+            Finish(args.Exception);
+        };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            if (!_completed && !string.IsNullOrEmpty(_report))
+                Finish(new InvalidOperationException("The smoke host exited before completing its checks."));
+        };
+    }
+
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        var interactive = string.Equals(
+            Environment.GetEnvironmentVariable("LLMGATEWAY_PROJECT_MEMORY_SMOKE_INTERACTIVE"),
+            "1",
+            StringComparison.Ordinal);
+        _report = Path.Combine(AppContext.BaseDirectory, "last-result.json");
+        WriteStageMarker("on-launched");
+        try
+        {
+            TryWriteProgressReport("fixture-start");
+            Directory.CreateDirectory(_root);
+            var directories = new LocalAppDataDirectoryProvider("data", _root);
+            var config = new SqliteGatewayConfigurationRepository(directories);
+            await config.InitializeAsync();
+            TryWriteProgressReport("database-ready");
+            var repository = new SqliteProjectContextRepository(directories);
+            var embedder = new FixtureEmbedder();
+            var management = new ProjectMemoryManagementService(repository, embedder);
+
+            var project = await repository.CreateProjectAsync("GUI acceptance project");
+            var workspaceA = await repository.RegisterWorkspaceAsync(project.Id, Environment.MachineName, Path.Combine(_root, "workspace-a"));
+            var workspaceB = await repository.RegisterWorkspaceAsync(project.Id, Environment.MachineName, Path.Combine(_root, "workspace-b"));
+            await management.StoreMemoryAsync(project.Id, "Project shared architecture standard", "project", null, [ProjectContextConstants.CoreStandardTag]);
+            await management.StoreMemoryAsync(project.Id, "Workspace A private acceptance note", "workspace", workspaceA.Id, ["temporary"]);
+            await management.StoreMemoryAsync(project.Id, "Workspace B private acceptance note", "workspace", workspaceB.Id, ["temporary"]);
+            TryWriteProgressReport("fixtures-ready");
+
+            var host = new FixtureHost(repository, management);
+            var page = LLMGateway.App.ProjectMemorySmokeAccess.Create(host);
+            var root = new Grid();
+            root.Children.Add(page);
+            _window = new Window { Title = "LLM Gateway project memory acceptance (isolated)", Content = root };
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1200, 900));
+            _window.Activate();
+            if (interactive)
+            {
+                TryWriteProgressReport("interactive-ready");
+                return;
+            }
+
+            await UntilAsync(() => page.XamlRoot is not null, "窗口载入");
+            TryWriteProgressReport("window-loaded");
+            TryWriteProgressReport("before-controls");
+            var projectCombo = Control<ComboBox>(page, "ProjectCombo");
+            var workspaceCombo = Control<ComboBox>(page, "WorkspaceCombo");
+            var search = Control<TextBox>(page, "SearchBox");
+            var newButton = Control<Button>(page, "NewMemoryButton");
+            var refreshButton = Control<Button>(page, "RefreshButton");
+            var list = Control<ListView>(page, "MemoriesList");
+            var details = Control<Border>(page, "DetailsCard");
+            var count = Control<TextBlock>(page, "MemoryCountText");
+            var content = Control<TextBlock>(page, "MemoryContentText");
+            var contentShell = Control<Grid>(page, "ContentShell");
+            var contentGrid = Control<Grid>(page, "ContentGrid");
+            var status = Control<InfoBar>(page, "StatusBar");
+            TryWriteProgressReport("controls-resolved");
+
+            await UntilAsync(() => projectCombo.Items.Count == 1 && workspaceCombo.Items.Count >= 4, "项目与工作区选择器加载");
+            TryWriteProgressReport("selectors-loaded");
+            await UntilAsync(() =>
+                    projectCombo.ActualHeight > 0 && workspaceCombo.ActualHeight > 0 && search.ActualHeight > 0 &&
+                    newButton.ActualHeight > 0 && refreshButton.ActualHeight > 0,
+                "页面控件完成视觉测量");
+            Check(projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y <
+                  workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y &&
+                  workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y <
+                  search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y &&
+                  search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y <
+                  list.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y,
+                "列表控件按项目、工作区、搜索、记忆顺序排列");
+            try
+            {
+                await UntilAsync(() => list.Items.Count == 3 && count.Text == "3", "项目共享与全部工作区记忆加载");
+            }
+            catch (TimeoutException exception)
+            {
+                throw new TimeoutException($"项目共享与全部工作区记忆加载超时: list={list.Items.Count}, count={count.Text}, statusOpen={status.IsOpen}, status={status.Message}, detail={host.LastListDetail}", exception);
+            }
+            TryWriteProgressReport("memories-loaded");
+            if (interactive)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(90));
+                Finish(null);
+                return;
+            }
+            TryWriteProgressReport("initial-content-verified");
+            Check(details.Visibility == Visibility.Visible, "详情默认选中首条");
+            Check(content.Text.Length > 0, "详情内容可见");
+            Check(contentShell.ActualWidth > 0 && contentShell.ActualHeight > 0, "内容区域完成布局");
+            Check(contentGrid.ActualWidth > 0 && contentGrid.ActualHeight > 0, "记忆网格完成布局");
+            WriteLayoutSnapshot(page, "initial", projectCombo, workspaceCombo, search, newButton, refreshButton, list, details, content);
+            TryWriteProgressReport("opened");
+
+            var sharedOption = workspaceCombo.Items.Cast<object>().First(item => item.ToString()!.StartsWith("仅项目共享", StringComparison.Ordinal));
+            workspaceCombo.SelectedItem = sharedOption;
+            await UntilAsync(() => list.Items.Count == 1, "仅项目共享筛选");
+            Check(content.Text == "Project shared architecture standard", "共享详情正确");
+            TryWriteProgressReport("opened");
+
+            var allOption = workspaceCombo.Items.Cast<object>().First(item => item.ToString()!.StartsWith("所有工作区", StringComparison.Ordinal));
+            workspaceCombo.SelectedItem = allOption;
+            await UntilAsync(() => list.Items.Count == 3, "恢复全部记忆");
+            search.Text = "architecture";
+            await UntilAsync(() => list.Items.Count == 1, "服务端内容过滤");
+            Check(content.Text == "Project shared architecture standard", "搜索结果详情正确");
+            search.Text = string.Empty;
+            await UntilAsync(() => list.Items.Count == 3, "清空搜索恢复列表");
+            TryWriteProgressReport("filters-verified");
+
+            await ExerciseNewMemoryDialogAsync(page, projectCombo, list, count);
+            TryWriteProgressReport("create-verified");
+            await ExerciseArchiveDialogAsync(page, list, count);
+            TryWriteProgressReport("archive-verified");
+
+            await Capture(page, "wide");
+            WriteLayoutSnapshot(page, "wide", projectCombo, workspaceCombo, search, newButton, refreshButton, list, details, content);
+            TryWriteProgressReport("wide-captured");
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(680, 900));
+            await UntilAsync(() => page.ActualWidth < 760, "窄窗口布局生效");
+            await Capture(page, "compact");
+            TryWriteProgressReport("compact-captured");
+            Check(Control<Grid>(page, "ContentGrid").ActualWidth > 0, "窄窗口内容区有界");
+            var compactDetailsTop = details.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            Check(compactDetailsTop >= 0, "窄窗口详情位于页面流内");
+            var detailsRight = details.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(details.ActualWidth, 0)).X;
+            Check(detailsRight <= page.ActualWidth + 1, "窄窗口详情未横向溢出");
+            var compactListTop = list.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            var compactListBottom = list.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, list.ActualHeight)).Y;
+            Check(compactListTop > 0 && compactListBottom > compactListTop, "窄窗口记忆列表实际可见");
+
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1200, 900));
+            await UntilAsync(() => page.ActualWidth >= 760, "恢复宽窗口布局");
+            var detailsTop = details.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            Check(details.ActualHeight > 260, "宽窗口详情区域具有可读高度");
+            Check(content.ActualHeight > 0 && content.ActualWidth > 0, "宽窗口记忆正文完成测量");
+            Check(detailsTop >= 0, "宽窗口详情位于页面流内");
+            var detailsBorderTop = details.TransformToVisual(Control<Grid>(page, "ContentGrid")).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            var scopeTop = Control<TextBlock>(page, "MemoryScopeText").TransformToVisual(details).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            var contentTop = content.TransformToVisual(details).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            Check(detailsBorderTop <= 1 && scopeTop >= 0 && scopeTop < 80 && contentTop > scopeTop && contentTop < details.ActualHeight,
+                "宽窗口详情内容从顶部显示");
+            await Capture(page, "wide-final");
+            TryWriteProgressReport("wide-final-captured");
+            Finish(null);
+        }
+        catch (Exception exception)
+        {
+            Finish(exception);
+        }
+    }
+
+    private static T Control<T>(FrameworkElement page, string name) where T : class =>
+        page.FindName(name) as T ?? throw new InvalidOperationException($"Missing control: {name}");
+
+    private async Task ExerciseNewMemoryDialogAsync(FrameworkElement page, ComboBox projectCombo, ListView list, TextBlock count)
+    {
+        Check(projectCombo.SelectedItem is not null, "新增前项目已选择");
+        Invoke(Control<Button>(page, "NewMemoryButton"));
+        var dialog = await UntilDialogAsync(page, "新增项目记忆");
+        var input = Find<TextBox>(dialog, "MemoryContentInput") ?? throw new InvalidOperationException("Missing MemoryContentInput");
+        var tags = Find<TextBox>(dialog, "MemoryTagsInput") ?? throw new InvalidOperationException("Missing MemoryTagsInput");
+        var standard = Find<CheckBox>(dialog, "MemoryDevelopmentStandardCheckBox") ?? throw new InvalidOperationException("Missing MemoryDevelopmentStandardCheckBox");
+        input.Text = "GUI created current focus";
+        tags.Text = "focus";
+        standard.IsChecked = true;
+        InvokeDialogButton(dialog, "PrimaryButton");
+        await UntilAsync(() => list.Items.Count == 4 && count.Text == "4", "新增记忆后列表刷新");
+            list.SelectedItem = list.Items.Cast<LLMGateway.App.ProjectMemoryListItem>().First(item => item.Content == "GUI created current focus");
+        await UntilAsync(() => Control<TextBlock>(page, "MemoryContentText").Text == "GUI created current focus", "新增记忆详情可见");
+    }
+
+    private async Task ExerciseArchiveDialogAsync(FrameworkElement page, ListView list, TextBlock count)
+    {
+        list.SelectedItem = list.Items.Cast<LLMGateway.App.ProjectMemoryListItem>().First(item => item.Content == "GUI created current focus");
+        Invoke(Control<Button>(page, "ForgetMemoryButton"));
+        var dialog = await UntilDialogAsync(page, "归档这条记忆？");
+        InvokeDialogButton(dialog, "PrimaryButton");
+        await UntilAsync(() => list.Items.Count == 3 && count.Text == "3", "归档记忆后列表刷新");
+    }
+
+    private static void Invoke(Button button) =>
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+
+    private static void InvokeDialogButton(ContentDialog dialog, string name) =>
+        Invoke(Find<Button>(dialog, name) ?? throw new InvalidOperationException("Missing dialog button: " + name));
+
+    private async Task<ContentDialog> UntilDialogAsync(FrameworkElement page, string title)
+    {
+        for (var attempt = 0; attempt < 120; attempt++)
+        {
+            var dialog = (page as LLMGateway.App.ProjectMemoryPage)?.ActiveDialog;
+            if (dialog?.Title?.ToString() == title && dialog.IsLoaded &&
+                Find<Button>(dialog, "PrimaryButton") is not null)
+            {
+                return dialog;
+            }
+            await Task.Delay(50);
+        }
+        throw new TimeoutException("ContentDialog 未出现：" + title);
+    }
+
+    private static T? Find<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        return FindWithDepth<T>(root, name, 0);
+    }
+
+    private static T? FindWithDepth<T>(DependencyObject root, string name, int depth) where T : FrameworkElement
+    {
+        if (depth > 32) return null;
+        if (root is T element && element.Name == name) return element;
+        for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var found = FindWithDepth<T>(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, index), name, depth + 1);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    private void Check(bool condition, string name)
+    {
+        if (!condition) throw new InvalidOperationException(name + "失败");
+        _checks.Add(name);
+    }
+
+    private async Task UntilAsync(Func<bool> condition, string name)
+    {
+        for (var attempt = 0; attempt < 120; attempt++)
+        {
+            if (condition()) { _checks.Add(name); return; }
+            await Task.Delay(50);
+        }
+        throw new TimeoutException(name + "超时");
+    }
+
+    private async Task Capture(FrameworkElement content, string label)
+    {
+        await Task.Delay(100);
+        content.UpdateLayout();
+        var bitmap = new RenderTargetBitmap();
+        await bitmap.RenderAsync(content);
+        var pixels = await bitmap.GetPixelsAsync();
+        var data = new byte[pixels.Length];
+        using (var reader = DataReader.FromBuffer(pixels)) reader.ReadBytes(data);
+        using var stream = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+            (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, data);
+        await encoder.FlushAsync();
+        stream.Seek(0);
+        using var output = new DataReader(stream.GetInputStreamAt(0));
+        await output.LoadAsync((uint)stream.Size);
+        var bytes = new byte[(int)stream.Size];
+        output.ReadBytes(bytes);
+        var path = Path.Combine(Path.GetDirectoryName(_report)!, Path.GetFileNameWithoutExtension(_report) + "-" + label + ".png");
+        await File.WriteAllBytesAsync(path, bytes);
+        _screenshots.Add(path);
+    }
+
+    private static void WriteLayoutSnapshot(
+        FrameworkElement page,
+        string label,
+        params FrameworkElement[] elements)
+    {
+        string Describe(FrameworkElement element)
+        {
+            var point = element.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0));
+            return $"{element.Name}: x={point.X:F1}, y={point.Y:F1}, w={element.ActualWidth:F1}, h={element.ActualHeight:F1}, " +
+                   $"vis={element.Visibility}, opacity={element.Opacity:F1}, z={Microsoft.UI.Xaml.Controls.Canvas.GetZIndex(element)}";
+        }
+
+        var lines = new List<string>
+        {
+            $"page: w={page.ActualWidth:F1}, h={page.ActualHeight:F1}, clip={page.Clip}",
+            Describe(elements[0]),
+            Describe(elements[1]),
+            Describe(elements[2]),
+            Describe(elements[3]),
+            Describe(elements[4]),
+            Describe(elements[5]),
+            Describe(elements[6]),
+            Describe(elements[7])
+        };
+        File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, $"layout-{label}.txt"), lines);
+    }
+
+    private void Finish(Exception? error)
+    {
+        if (_completed || string.IsNullOrEmpty(_report)) return;
+        _stage = error is null ? "finished" : "failed";
+        File.WriteAllText(_report, JsonSerializer.Serialize(new
+        {
+            Passed = error is null,
+            Stage = _stage,
+            Checks = _checks,
+            Screenshots = _screenshots,
+            Error = error?.ToString(),
+            FixtureRoot = _root
+        }, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "last-stage.txt"), "finished");
+        _completed = true;
+        _window?.Close();
+    }
+
+    private void TryWriteProgressReport(string stage)
+    {
+        if (string.IsNullOrEmpty(_report)) return;
+        _stage = stage;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_report)!);
+            File.WriteAllText(_report, JsonSerializer.Serialize(new
+            {
+                Passed = false,
+                Stage = _stage,
+                Checks = _checks,
+                Screenshots = _screenshots,
+                Error = (string?)null,
+                FixtureRoot = _root
+            }, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch
+        {
+        }
+    }
+
+    private void WriteStageMarker(string stage)
+    {
+        try
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "last-stage.txt"), stage + Environment.NewLine + Environment.StackTrace);
+        }
+        catch
+        {
+        }
+    }
+
+    private sealed class FixtureEmbedder : IProjectContextEmbedder
+    {
+        public Task<(float[]? Embedding, string? ModelKey, string? Warning)> GenerateAsync(
+            string text, CancellationToken cancellationToken = default) =>
+            Task.FromResult<(float[]?, string?, string?)>(([1f, 0f, 0f], "fixture/model", null));
+    }
+
+    private sealed class FixtureHost(
+        IProjectContextRepository repository,
+        ProjectMemoryManagementService management) : LLMGateway.App.IProjectMemoryPageHost
+    {
+        public bool IsAvailable => true;
+        public string LastListDetail { get; private set; } = "not called";
+
+        public async Task<LLMGateway.App.ProjectMemoryProjectsResult> ListProjectsAsync(CancellationToken cancellationToken) =>
+            LLMGateway.App.ProjectMemoryProjectsResult.Ok(await repository.ListProjectsAsync(cancellationToken: cancellationToken).ConfigureAwait(false));
+
+        public async Task<LLMGateway.App.ProjectMemoryWorkspacesResult> ListWorkspacesAsync(string projectId, CancellationToken cancellationToken) =>
+            LLMGateway.App.ProjectMemoryWorkspacesResult.Ok(await repository.ListWorkspacesAsync(projectId, cancellationToken).ConfigureAwait(false));
+
+        public async Task<LLMGateway.App.ProjectMemoryListResult> ListMemoriesAsync(
+            string projectId, string? workspaceId, string? query, bool includeWorkspaceMemories,
+            int limit, CancellationToken cancellationToken)
+        {
+            var (response, error) = await management.ListMemoriesAsync(
+                projectId, workspaceId, query, includeWorkspaceMemories, limit, cancellationToken).ConfigureAwait(false);
+            LastListDetail = $"workspace={workspaceId ?? "<null>"}, include={includeWorkspaceMemories}, query={query ?? "<null>"}, count={response?.Memories.Count ?? -1}, error={error?.Code ?? "none>"}";
+            return error is null && response is not null
+                ? LLMGateway.App.ProjectMemoryListResult.Ok(response.Memories)
+                : LLMGateway.App.ProjectMemoryListResult.Failed(error?.Message ?? "读取项目记忆失败。");
+        }
+
+        public async Task<LLMGateway.App.ProjectMemoryStoreResult> StoreMemoryAsync(
+            string projectId, string content, string scope, string? workspaceId,
+            string[] tags, CancellationToken cancellationToken)
+        {
+            var (response, error) = await management.StoreMemoryAsync(
+                projectId, content, scope, workspaceId, tags, cancellationToken).ConfigureAwait(false);
+            return error is null && response is not null
+                ? LLMGateway.App.ProjectMemoryStoreResult.Ok(response.Warning)
+                : LLMGateway.App.ProjectMemoryStoreResult.Failed(error?.Message ?? "保存项目记忆失败。");
+        }
+
+        public async Task<LLMGateway.App.ProjectMemoryForgetResult> ForgetMemoryAsync(
+            string projectId, string memoryId, CancellationToken cancellationToken)
+        {
+            var (forgotten, error) = await management.ForgetMemoryAsync(projectId, memoryId, cancellationToken).ConfigureAwait(false);
+            return error is null && forgotten
+                ? LLMGateway.App.ProjectMemoryForgetResult.Ok()
+                : LLMGateway.App.ProjectMemoryForgetResult.Failed(error?.Message ?? "归档项目记忆失败。");
+        }
+    }
+}

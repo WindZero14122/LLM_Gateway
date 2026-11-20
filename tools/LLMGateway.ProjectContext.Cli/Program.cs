@@ -34,6 +34,7 @@ public static class Program
                 "doc" => await HandleDocAsync(repo, args[1..]).ConfigureAwait(false),
                 "credential" or "cred" => await HandleCredentialAsync(repo, credService, args[1..]).ConfigureAwait(false),
                 "checkpoint" => await HandleCheckpointAsync(repo, args[1..]).ConfigureAwait(false),
+                "memory" => await HandleMemoryAsync(repo, args[1..]).ConfigureAwait(false),
                 _ => UnknownCommand(command)
             };
         }
@@ -74,6 +75,15 @@ Commands:
 
   checkpoint <projectId> <summary> [--completed <items>] [--remaining <items>]
       Append a progress checkpoint for the project.
+
+  memory list <projectId> [--workspace <workspaceId>] [--query <text>] [--limit <n>]
+      List active project-shared and selected-workspace memories.
+
+  memory store <projectId> <content> [--scope project|workspace] [--workspace <workspaceId>] [--tags <a,b>]
+      Store a text-only memory when the gateway Embedding service is not involved.
+
+  memory forget <projectId> <memoryId>
+      Archive a memory within the selected project.
 ");
     }
 
@@ -403,5 +413,117 @@ Commands:
 
         Console.WriteLine($"Checkpoint appended: {cp.Id} at {cp.CreatedAtUtc:yyyy-MM-dd HH:mm:ss} UTC");
         return 0;
+    }
+
+    private static async Task<int> HandleMemoryAsync(IProjectContextRepository repo, string[] args)
+    {
+        if (args.Length == 0)
+        {
+            Console.Error.WriteLine("Usage: memory list|store|forget ...");
+            return 1;
+        }
+
+        var sub = args[0].ToLowerInvariant();
+        if (sub == "list")
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("Usage: memory list <projectId> [--workspace <workspaceId>] [--query <text>] [--limit <n>]");
+                return 1;
+            }
+            var projectId = args[1];
+            string? workspaceId = null;
+            string? query = null;
+            var limit = 200;
+            for (var i = 2; i < args.Length; i++)
+            {
+                if (args[i] == "--workspace" && i + 1 < args.Length)
+                    workspaceId = args[++i];
+                else if (args[i] == "--query" && i + 1 < args.Length)
+                    query = args[++i];
+                else if (args[i] == "--limit" && i + 1 < args.Length && int.TryParse(args[++i], out var parsed))
+                    limit = Math.Clamp(parsed, 1, 200);
+            }
+            var memories = await repo.ListMemoriesAsync(projectId, workspaceId, limit: limit).ConfigureAwait(false);
+            var filtered = string.IsNullOrWhiteSpace(query)
+                ? memories
+                : memories.Where(item => item.Content.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    item.Tags.Any(tag => tag.Contains(query, StringComparison.OrdinalIgnoreCase))).ToArray();
+            Console.WriteLine($"Memories for project {projectId} ({filtered.Count}):");
+            foreach (var item in filtered)
+            {
+                var scope = item.WorkspaceId is null ? "project" : "workspace:" + item.WorkspaceId;
+                Console.WriteLine($"  - {item.Id} [{scope}] Created: {item.CreatedAtUtc:yyyy-MM-dd HH:mm:ss} Tags: {string.Join(',', item.Tags)}");
+                Console.WriteLine("    " + item.Content.ReplaceLineEndings(" "));
+            }
+            return 0;
+        }
+
+        if (sub == "store")
+        {
+            if (args.Length < 3)
+            {
+                Console.Error.WriteLine("Usage: memory store <projectId> <content> [--scope project|workspace] [--workspace <workspaceId>] [--tags <a,b>]");
+                return 1;
+            }
+            var projectId = args[1];
+            var content = args[2];
+            var scope = "project";
+            string? workspaceId = null;
+            string[] tags = [];
+            for (var i = 3; i < args.Length; i++)
+            {
+                if (args[i] == "--scope" && i + 1 < args.Length)
+                    scope = args[++i].ToLowerInvariant();
+                else if (args[i] == "--workspace" && i + 1 < args.Length)
+                    workspaceId = args[++i];
+                else if (args[i] == "--tags" && i + 1 < args.Length)
+                    tags = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+            if (scope is not ("project" or "workspace"))
+            {
+                Console.Error.WriteLine("Scope must be project or workspace.");
+                return 1;
+            }
+            if (scope == "workspace")
+            {
+                if (string.IsNullOrWhiteSpace(workspaceId))
+                {
+                    Console.Error.WriteLine("--workspace is required for workspace scope.");
+                    return 1;
+                }
+                var workspace = await repo.GetWorkspaceAsync(workspaceId).ConfigureAwait(false);
+                if (workspace is null || workspace.ProjectId != projectId)
+                {
+                    Console.Error.WriteLine("Workspace does not belong to the selected project.");
+                    return 1;
+                }
+            }
+            var item = await repo.StoreMemoryAsync(
+                projectId,
+                scope == "project" ? null : workspaceId,
+                null,
+                content,
+                null,
+                null,
+                tags).ConfigureAwait(false);
+            Console.WriteLine($"Memory stored: {item.Id} [{scope}] (text-only; vector indexing is handled by the gateway)." );
+            return 0;
+        }
+
+        if (sub == "forget")
+        {
+            if (args.Length < 3)
+            {
+                Console.Error.WriteLine("Usage: memory forget <projectId> <memoryId>");
+                return 1;
+            }
+            var archived = await repo.ForgetMemoryAsync(args[1], args[2]).ConfigureAwait(false);
+            Console.WriteLine(archived ? "Memory archived." : "Memory not found in this project.");
+            return archived ? 0 : 1;
+        }
+
+        Console.Error.WriteLine($"Unknown memory subcommand: {sub}");
+        return 1;
     }
 }

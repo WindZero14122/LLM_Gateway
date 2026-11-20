@@ -34,6 +34,7 @@
                 </NavigationViewItem.Icon>
             </NavigationViewItem>
             <NavigationViewItem x:Name="NavItemSkills" Content="技能" Icon="Document" Tag="skills" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemProjectMemory" Content="项目记忆" Icon="Library" Tag="project-memory" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemSettings" Content="设置" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
 <NavigationViewItem x:Name="NavItemAbout" Content="关于" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
         </NavigationView.MenuItems>
@@ -634,7 +635,14 @@
 
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
-                                <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
+                                </Grid>
                                 <TextBlock Text="为跨会话项目记忆生成向量。保存和搜索记忆时，文本会发送给所选上游 Embedding 模型。更换模型后，旧记忆仍保留并可通过关键词召回。"
                                            Opacity="0.68" TextWrapping="Wrap" />
                                 <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
@@ -1241,6 +1249,11 @@
                     <StackPanel x:Name="SkillsSection" Spacing="12" Visibility="Collapsed">
                         <Frame x:Name="SkillsFrame" Height="780" HorizontalAlignment="Stretch" />
                     </StackPanel>
+
+                    <!-- ============ 项目记忆 ============ -->
+                    <Grid x:Name="ProjectMemorySection" MinHeight="780" Visibility="Collapsed">
+                        <Frame x:Name="ProjectMemoryFrame" MinHeight="760" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" AutomationProperties.AutomationId="ProjectMemoryFrame" />
+                    </Grid>
 
                     <!-- ============ 设置 ============ -->
                     <StackPanel x:Name="SettingsSection" Spacing="12" Visibility="Collapsed">

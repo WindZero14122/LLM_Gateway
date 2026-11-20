@@ -1,10 +1,10 @@
 # LLM Gateway
 
-## Project Context 0.75.0
+## Project Context 0.75.1
 
 New Harness sessions can open a registered workspace by absolute root path and receive the approved core standards, active objective, latest checkpoint summary, and handoff instructions in one MCP call. See the [Project Context specification](docs/project-context-spec.md) for setup and the starter prompt.
 
-当前源码版本：`0.75.0`。保留 `0.74.7` 对以下问题的修复： Codex 会话使用阿里云 Token Plan Responses 时，客户端页面上下文缺少 `call_id` 导致上游拒绝续聊的问题。此前版本的变化见 [CHANGELOG.md](CHANGELOG.md)。
+当前源码版本：`0.75.1`。新增桌面端“项目记忆”管理页和设置页直达入口，可浏览、筛选、搜索、新增及归档项目共享与工作区记忆；项目规范可通过“作为开发规范”标记进入新 Harness 的启动包。此前版本的变化见 [CHANGELOG.md](CHANGELOG.md)。保留 `0.74.7` 对以下问题的修复： Codex 会话使用阿里云 Token Plan Responses 时，客户端页面上下文缺少 `call_id` 导致上游拒绝续聊的问题。
 
 此前版本（截至 `0.74.5`）：修复 Codex 原生 Responses 续聊中，`web_search_call`、`local_shell_call`、`local_shell_call_output` 和 `item_reference` 携带合法 opaque 字段时被本地校验误判为畸形项的问题；这些不参与语义回放的项会在原生校验前被丢弃，而真正需要原生续跑的 opaque 工具项仍会严格拒绝。OpenAI / Codex 登录账号的内置目录与推理兼容版本同步到官方 Codex `0.169.1`，满足 GPT-6.2 Sol / Astra 的最低客户端版本 `0.166.0`；更新后需在供应商模型导入页重新获取并导入。Codex 连接页的模型选择器顺序采用可拖动卡片，上移/下移保留为键盘回退；调整后保存会同步到 `/v1/models/codex` 与 Codex 的 `models.json`，重启 Codex 后生效。已认证 Codex 的原生 Responses 请求采用 64 MiB 有限传输与解压预算；其他路径仍为 20 MiB。本地请求体超限统一返回 413 `request_too_large`，真实模型上下文超限保留原语义。修复第一方 Responses 工具历史在一条调用带有多条有序结果时被误判为不完整并返回 `409 native_tool_context_unavailable`；所有结果、穿插消息和原生 reasoning 的来源路由边界保持不变。编辑模型页面的模型类型使用单选下拉菜单，图片输入使用开关；思考改为折叠菜单，展开后首行控制思考总开关，关闭时思考强度保持可见但锁定为灰色。文本生成能力由所选模型类型隐式写入，不再单独展示。在 0.72.0 独立 ACP 文字 API 与 0.73.0 MCP 工具桥基础上，将 `Antigravity ACP` 作为可见的内置供应商入口，并简化本机配置：自动发现 CLI、默认复用已登录账号、高级参数折叠、从 ACP 会话自动读取模型目录。保留 0.71.2 的远程 compact 超时保护；ACP 工具仍保持关闭，配置与边界见 [ACP 接入说明](docs/acp-api-0720.md)。
 
@@ -21,8 +21,9 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - **标准 MCP 协议服务**：在 /mcp 端点开放项目上下文、交接、提案及长期记忆工具；
 - **项目专用凭据与隔离**：支持 sk-project- 专用凭据，结合 ProjectContextMcpAccessFilter 拦截工具发现与调用，仅向外部 Agent 暴露项目上下文工具，有效保护宿主私有资源；
 - **多 Harness 无缝漫游**：附带通用 Skill 模板、AGENTS.md 规则注入片段及主流工具（Codex、OpenCode、Claude Code、Cursor）接入配置；
-- **管理 CLI 工具**：交付 	ools/LLMGateway.ProjectContext.Cli 命令行工具，支持工程初始化、工作区绑定、文档管理、凭据发放与状态查询；
+- **管理 CLI 工具**：交付 `tools/LLMGateway.ProjectContext.Cli` 命令行工具，支持工程初始化、工作区绑定、文档管理、凭据发放、状态查询以及 `memory list/store/forget`；
 - **项目长期记忆**：`project_memory_store` 和 `project_memory_search` 使用已配置的 Embedding 模型自动向量化，`project_memory_forget` 可归档记忆；数据按项目隔离，可选限制到当前工作区，向量不可用时按关键词回退。
+- **桌面管理入口**：主窗口“项目记忆”页和设置页“管理记忆”按钮使用同一内嵌管理服务，支持项目共享、指定工作区、全部工作区筛选，以及新增、搜索和归档；GUI 写入与 CLI 均复用现有项目记忆存储和 Embedding 能力。
 
 ## 用户级技能管理
 

@@ -655,6 +655,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 else
                     _ = ((SkillsPage)SkillsFrame.Content).RefreshAsync();
             }
+            else if (tag == "project-memory")
+            {
+                if (ProjectMemoryFrame.Content is not ProjectMemoryPage)
+                    ProjectMemoryFrame.Navigate(typeof(ProjectMemoryPage));
+                else
+                    _ = ((ProjectMemoryPage)ProjectMemoryFrame.Content).RefreshAsync();
+            }
         }
     }
 
@@ -673,6 +680,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         SearchSection.Visibility = selectedTag == "search" ? Visibility.Visible : Visibility.Collapsed;
         ConnectionsSection.Visibility = selectedTag == "connections" ? Visibility.Visible : Visibility.Collapsed;
         SkillsSection.Visibility = selectedTag == "skills" ? Visibility.Visible : Visibility.Collapsed;
+        ProjectMemorySection.Visibility = selectedTag == "project-memory" ? Visibility.Visible : Visibility.Collapsed;
         SettingsSection.Visibility = selectedTag == "settings" ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = selectedTag == "about" ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -1235,6 +1243,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             await ShowMessageAsync("未能保存设置", "Agent 长期记忆的 Embedding 模型选择未保存，请重试。", exception);
         }
+    }
+
+    private void ProjectMemoryManageButton_Click(object sender, RoutedEventArgs e)
+    {
+        RootNavView.SelectedItem = NavItemProjectMemory;
     }
 
     private async void McpEnabledSwitch_Toggled(object sender, RoutedEventArgs e)

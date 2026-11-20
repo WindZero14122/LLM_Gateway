@@ -14,7 +14,7 @@
 - **工作区安全路径策略**：沿用经过严格门禁的路径判定规则，防止跨目录路径穿越与敏感文件泄露；
 - **项目长期记忆**：在 SQLite 中保留项目记忆文本和模型标识向量；由网关通过配置的 Embedding 模型生成向量，MCP 客户端只传文本。
 
-### Quick Start (0.75.0)
+### Quick Start (0.75.1)
 
 Register the workspace roots in the same gateway project, set its default active workstream, and issue project credentials. Enable MCP in the gateway; select the [Harness config template](../templates/harness-configs), set `LLM_GATEWAY_PROJECT_KEY` in the client process, and use this first message:
 
@@ -26,6 +26,20 @@ Pass exactly one of `workspacePath` (an exact, registered root on the gateway ho
 - `Bootstrap.Focus` comes from the selected active workstream and its last checkpoint. Selection prefers an explicit ID, then the project default, then an unambiguous workspace or project-wide workstream. `Bootstrap.Workflow` explains documents, checkpoints, and proposals.
 - `project_memory_store` defaults to `scope=workspace` as before; `scope=project` saves with null workspace and workstream IDs. `restrictToWorkspace=true` includes this workspace and project-shared items in both search modes. Unfiltered search still covers the full project. No SQLite migration is needed.
 - A successful `open` payload is limited to 32 KiB. Optional legacy plan/checkpoint details may be shortened with a warning; mandatory document entries are not silently dropped.
+
+### Desktop and CLI administration
+
+The desktop app exposes **项目记忆** in the navigation pane and a **管理记忆** shortcut in Settings. The page lists project-shared and workspace-scoped records, supports project and workspace filters, content/tag search, creation, and archive, and uses `ProjectMemoryManagementService` from the embedded gateway. It never writes SQLite directly. Choosing **作为开发规范** stores a project-shared memory with the `development-standard` tag, which makes it eligible for the bounded `project_context_open` startup bundle.
+
+For headless administration, the Project Context CLI accepts:
+
+```text
+memory list <projectId> [--workspace <workspaceId>] [--query <text>] [--limit <n>]
+memory store <projectId> <content> [--scope project|workspace] [--workspace <workspaceId>] [--tags <a,b>]
+memory forget <projectId> <memoryId>
+```
+
+CLI stores are text-only by design. The gateway generates and records embeddings through the existing configured Embedding model; a missing or failed embedder preserves the text and reports the keyword-search fallback warning.
 
 ---
 

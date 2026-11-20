@@ -237,6 +237,10 @@ public sealed record ContextMemoryItem(
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc);
 
+public sealed record ContextMemoryListResponse(
+    int SchemaVersion,
+    IReadOnlyList<ContextMemoryItem> Memories);
+
 public sealed record ContextMemorySearchResult(
     string MemoryId,
     string Content,

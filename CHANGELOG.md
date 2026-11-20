@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.75.1（2026-11-20）
+
+- 新增“项目记忆”管理页：按项目、工作区范围、内容和标签浏览、搜索、新增与归档长期记忆；设置页“Agent 长期记忆”提供直接入口。页面通过 App 内嵌网关的 `ProjectMemoryManagementService` 访问数据，不直接操作 SQLite，也不新增独立管理 HTTP 路由。
+- 项目共享记忆可保存为 `scope=project`，不绑定工作区；工作区筛选同时返回当前工作区和项目共享的记忆。GUI 的“作为开发规范”会自动附加 `development-standard` 标签，使新增条目进入 `project_context_open` 启动包。
+- Project Context CLI 增加 `memory list`、`memory store` 和 `memory forget`。CLI 写入保留文本并明确标记为 text-only，向量由网关服务生成。
+- 修复窄窗口与主页面滚动容器中的项目记忆页面裁切，增加已知宽窄窗口布局、新增/归档对话框、主题资源和 AutomationId 覆盖。
+- 验证：ProjectMemoryManagementServiceTests 7/7 通过；真实双 MCP 客户端接力 1/1 通过；WinUI 隔离页面 smoke 29/29 通过并以退出码 0 完成；WinApp UIA 与真实屏幕捕获确认详情正文、标签和元数据可见。Release 全量门禁与双架构安装器结果见发布记录。
+
 ## 0.75.0 (Cross-Harness project bootstrap)
 
 - Add explicit project/workspace memory scope while preserving the workspace default and existing records. Workspace-filtered searches include shared project entries.

@@ -958,6 +958,30 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
             .ToArray();
     }
 
+    public async Task<IReadOnlyList<ContextMemoryItem>> ListMemoriesAsync(
+        string projectId,
+        string? workspaceId = null,
+        bool includeWorkspaceMemories = true,
+        int limit = 200,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        limit = Math.Clamp(limit, 1, ProjectContextConstants.MaxMemorySearchCandidates);
+        await using var db = new GatewayDbContext(_options);
+        var query = db.ProjectContextMemories.AsNoTracking()
+            .Where(row => row.ProjectId == projectId && !row.IsArchived);
+        if (!includeWorkspaceMemories)
+            query = query.Where(row => row.WorkspaceId == null);
+        else if (!string.IsNullOrWhiteSpace(workspaceId))
+            query = query.Where(row => row.WorkspaceId == null || row.WorkspaceId == workspaceId);
+
+        var rows = await query.OrderByDescending(row => row.CreatedAtUtc)
+            .ThenBy(row => row.Id)
+            .Take(limit)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return rows.Select(ToContract).ToArray();
+    }
+
     public async Task<IReadOnlyList<ProjectCoreStandard>> ListCoreStandardsAsync(
         string projectId,
         CancellationToken cancellationToken = default)

@@ -91,6 +91,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<ProjectContext.ProjectContextEmbeddingService>();
         builder.Services.AddSingleton<ProjectContext.IProjectContextEmbedder>(static services => services.GetRequiredService<ProjectContext.ProjectContextEmbeddingService>());
         builder.Services.AddSingleton<ProjectContext.ProjectContextService>();
+        builder.Services.AddSingleton<ProjectContext.ProjectMemoryManagementService>();
         builder.Services.AddSingleton<ProjectContextTools>();
         builder.Services.AddSingleton<SqliteInspirationProjectRepository>();
         builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationProjectRepository>(static services => services.GetRequiredService<SqliteInspirationProjectRepository>());

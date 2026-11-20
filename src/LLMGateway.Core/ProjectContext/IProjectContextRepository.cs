@@ -141,6 +141,13 @@ public interface IProjectContextRepository
         string? workspaceId = null,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<ContextMemoryItem>> ListMemoriesAsync(
+        string projectId,
+        string? workspaceId = null,
+        bool includeWorkspaceMemories = true,
+        int limit = 200,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<ProjectCoreStandard>> ListCoreStandardsAsync(
         string projectId,
         CancellationToken cancellationToken = default);
