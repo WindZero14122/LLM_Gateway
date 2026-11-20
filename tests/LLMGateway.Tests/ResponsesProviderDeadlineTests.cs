@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -17,6 +18,66 @@ namespace LLMGateway.Tests;
 
 public sealed class ResponsesProviderDeadlineTests
 {
+    [Fact]
+    public async Task Single_concurrency_covers_stream_body_multiple_models_and_cancelled_waiters()
+    {
+        await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: null, singleConcurrency: true);
+        using var handler = new HeldResponsesHandler();
+        using var factory = new FakeHttpClientFactory(handler);
+        using var cancelledWaiter = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancelledRequest = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancelledWaiter.Token);
+        var ledger = new InMemoryUsageLedger();
+        var models = fixture.Catalog.GetEnabledModels().OrderBy(model => model.PublicModelId).ToArray();
+        Assert.Equal(2, models.Length);
+
+        Task InvokeAsync(DefaultHttpContext context) => ResponsesEndpoint.HandleAsync(context,
+            fixture.Services.GetRequiredService<GatewayAuthenticator>(), fixture.Runtime, fixture.Catalog,
+            factory, ledger, fixture.Services.GetRequiredService<ILoggerFactory>(),
+            fixture.Services.GetRequiredService<ResponsesChatCompletionsAdapter>(),
+            fixture.Services.GetRequiredService<ICodexResponsesExecutor>(),
+            fixture.Services.GetRequiredService<CodexAccountResolver>(),
+            fixture.Services.GetRequiredService<AntigravityResponsesAdapter>());
+
+        var first = fixture.CreateContext(deadline.Token, models[0].PublicModelId, stream: true);
+        var firstTask = InvokeAsync(first);
+        await handler.BodyStarted.WaitAsync(deadline.Token);
+        var cancelled = fixture.CreateContext(cancelledRequest.Token, models[1].PublicModelId);
+        var cancelledTask = InvokeAsync(cancelled);
+        var queued = Enumerable.Range(0, 7)
+            .Select(_ => InvokeAsync(fixture.CreateContext(deadline.Token, models[1].PublicModelId)))
+            .ToArray();
+
+        try
+        {
+            var overflow = fixture.CreateContext(deadline.Token, models[1].PublicModelId);
+            await InvokeAsync(overflow).WaitAsync(deadline.Token);
+            Assert.Equal(StatusCodes.Status429TooManyRequests, overflow.Response.StatusCode);
+            Assert.Contains("provider_queue_full", Encoding.UTF8.GetString(((MemoryStream)overflow.Response.Body).ToArray()), StringComparison.Ordinal);
+            Assert.Equal(1, handler.Sends);
+            Assert.All(queued, task => Assert.False(task.IsCompleted));
+
+            cancelledWaiter.Cancel();
+            await cancelledTask.WaitAsync(deadline.Token);
+            var records = await ledger.GetRecentAsync();
+            var cancelledRecord = Assert.Single(records, record => record.RequestId == cancelled.TraceIdentifier);
+            Assert.Equal(499, cancelledRecord.FinalStatusCode);
+            Assert.Empty(cancelledRecord.Attempts);
+            var rejectedRecord = Assert.Single(records, record => record.RequestId == overflow.TraceIdentifier);
+            Assert.Equal(LogicalRequestStatus.Rejected, rejectedRecord.FinalStatus);
+            Assert.Empty(rejectedRecord.Attempts);
+        }
+        finally
+        {
+            handler.ReleaseBody();
+            await Task.WhenAll([firstTask, cancelledTask, .. queued]).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.Equal(StatusCodes.Status200OK, first.Response.StatusCode);
+        Assert.Equal(8, handler.Sends);
+        Assert.Equal(8, (await ledger.GetRecentAsync()).Count(record => record.FinalStatus == LogicalRequestStatus.Succeeded));
+    }
+
     [Fact]
     public async Task Chat_stream_deadline_delivers_failure_and_records_504()
     {
@@ -183,7 +244,8 @@ public sealed class ResponsesProviderDeadlineTests
         public GatewayRuntimeConfiguration Runtime { get; }
         public GatewayCatalog Catalog { get; }
 
-        public static async Task<TestFixture> CreateAsync(int? timeoutSeconds, UpstreamProtocol protocol = UpstreamProtocol.Responses, bool portableContext = false)
+        public static async Task<TestFixture> CreateAsync(int? timeoutSeconds, UpstreamProtocol protocol = UpstreamProtocol.Responses,
+            bool portableContext = false, bool singleConcurrency = false)
         {
             var root = Path.Combine(Path.GetTempPath(), "llmgateway-responses-deadline-" + Guid.NewGuid().ToString("N"));
             var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
@@ -200,10 +262,14 @@ public sealed class ResponsesProviderDeadlineTests
             await repository.UpsertProviderAsync(new StoredProvider(
                 "provider", "Responses test provider", "https://upstream.invalid/v1",
                 secretProtector.Protect("provider-test-key"), true, 0,
+                TestConcurrency: singleConcurrency ? 1 : 4,
                 TimeoutSeconds: timeoutSeconds,
                 Protocol: protocol));
             await repository.UpsertProviderModelAsync(new StoredProviderModel(
                 "provider-model", "provider", "upstream-model", "Responses test model", "{}", true, 0));
+            if (singleConcurrency)
+                await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                    "other-model", "provider", "other-upstream-model", "Other test model", "{}", true, 1));
 
             var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
             try
@@ -220,9 +286,9 @@ public sealed class ResponsesProviderDeadlineTests
             }
         }
 
-        public DefaultHttpContext CreateContext(CancellationToken requestAborted)
+        public DefaultHttpContext CreateContext(CancellationToken requestAborted, string? modelId = null, bool stream = false)
         {
-            var modelId = Catalog.GetEnabledModels().Single().PublicModelId;
+            modelId ??= Catalog.GetEnabledModels().Single().PublicModelId;
             var context = new DefaultHttpContext
             {
                 RequestServices = Services,
@@ -230,7 +296,7 @@ public sealed class ResponsesProviderDeadlineTests
             };
             context.Request.Headers.Authorization = "Bearer sk-deadline-test";
             context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(
-                JsonSerializer.Serialize(new { model = modelId, input = "deadline test" })));
+                JsonSerializer.Serialize(new { model = modelId, input = "deadline test", stream })));
             context.Response.Body = new MemoryStream();
             return context;
         }
@@ -270,6 +336,38 @@ public sealed class ResponsesProviderDeadlineTests
         }
 
         public void Dispose() => _client.Dispose();
+    }
+
+    private sealed class HeldResponsesHandler : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _sends;
+
+        public Task BodyStarted => _started.Task;
+        public int Sends => Volatile.Read(ref _sends);
+        public void ReleaseBody() => _release.TrySetResult();
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var send = Interlocked.Increment(ref _sends);
+            var completed = JsonSerializer.Serialize(new { id = $"resp_{send}", status = "completed", output = Array.Empty<object>() });
+            HttpContent content = send == 1
+                ? new StreamContent(new HeldBodyStream(Encoding.UTF8.GetBytes($"event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{completed}}}\n\n"), _started, _release.Task))
+                : new StringContent(completed, Encoding.UTF8, "application/json");
+            if (send == 1) content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
+
+        private sealed class HeldBodyStream(byte[] body, TaskCompletionSource started, Task release) : MemoryStream(body)
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                started.TrySetResult();
+                await release.WaitAsync(cancellationToken);
+                return await base.ReadAsync(buffer, cancellationToken);
+            }
+        }
     }
 
     private sealed class WaitingHandler : HttpMessageHandler

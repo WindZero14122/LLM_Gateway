@@ -38,6 +38,7 @@ public sealed class RaceExecutionService(
     private readonly IUsageLedger _usageLedger = usageLedger ?? throw new ArgumentNullException(nameof(usageLedger));
     // 竞争候选复用按 Provider 的并发闸门（与测试中心同一套），防止大池 + 高 QPS 打爆上游。
     private readonly TestConcurrencyGate _concurrencyGate = concurrencyGate ?? throw new ArgumentNullException(nameof(concurrencyGate));
+    internal TestConcurrencyGate ConcurrencyGate => _concurrencyGate;
     private readonly GatewayRuntimeConfiguration? _runtimeConfiguration = runtimeConfiguration;
     private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
     private readonly RaceCandidateTransport? _candidateTransport = candidateTransport;
@@ -134,12 +135,26 @@ public sealed class RaceExecutionService(
                 {
                     session.Cancellation.Cancel();
                 }
+                else if (session.TransportResponse?.TurnBoundary is { } turnBoundary)
+                {
+                    context.Features.Set(turnBoundary);
+                }
             }
 
             if (winner.IsStreaming)
             {
                 var responseBody = await CopyWinningStreamAsync(context, winner, context.RequestAborted).ConfigureAwait(false);
-                outputSucceeded = true;
+                if (context.Features.Get<IRaceStreamDeliveryFeature>() is { } delivery)
+                {
+                    await delivery.CompleteAsync(context.RequestAborted).ConfigureAwait(false);
+                    if (delivery.DeliveredTerminal is RaceStreamTerminalKind.Failed or RaceStreamTerminalKind.Incomplete)
+                    {
+                        outputFailed = true;
+                        winner.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+                        winner.Outcome.FailureReason = "incomplete_response";
+                    }
+                }
+                outputSucceeded = !outputFailed;
                 winner.Outcome.DurationMilliseconds = winner.Stopwatch.ElapsedMilliseconds;
                 if (_runtimeConfiguration?.DetailedRequestLoggingEnabled == true)
                 {

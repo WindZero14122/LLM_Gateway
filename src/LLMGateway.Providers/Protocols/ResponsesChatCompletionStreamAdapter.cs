@@ -34,6 +34,8 @@ public sealed class ResponsesChatCompletionStreamAdapter
 
     public bool HasError { get; private set; }
 
+    public bool? EndTurn { get; private set; }
+
     public IReadOnlyList<ServerSentEvent> Start()
     {
         if (_started)
@@ -247,6 +249,13 @@ public sealed class ResponsesChatCompletionStreamAdapter
         }
 
         _finished = true;
+        if (response is { ValueKind: JsonValueKind.Object } completed &&
+            (!completed.TryGetProperty("status", out var status) || status.ValueKind == JsonValueKind.String && status.ValueEquals("completed")) &&
+            (!completed.TryGetProperty("error", out var error) || error.ValueKind == JsonValueKind.Null) &&
+            completed.TryGetProperty("end_turn", out var endTurn) && endTurn.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            EndTurn = endTurn.GetBoolean();
+        }
         yield return Chunk(new JsonObject(), _hasToolCall ? "tool_calls" : "stop");
         yield return new ServerSentEvent("[DONE]");
     }

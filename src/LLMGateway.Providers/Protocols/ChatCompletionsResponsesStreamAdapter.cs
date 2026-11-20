@@ -138,6 +138,11 @@ public sealed class ChatCompletionsResponsesStreamAdapter
                 string.IsNullOrWhiteSpace(_toolChatNames.GetValueOrDefault(index))))
             return [Failure("The upstream Chat Completions stream ended without a tool name or call ID.")];
         var hasToolCall = _toolCalls.Count > 0;
+        var isIncomplete = finishReason is "length" or "content_filter";
+        if (!isIncomplete && string.Equals(finishReason, "tool_calls", StringComparison.Ordinal) && !hasToolCall)
+            return [Failure("The upstream Chat Completions stream reported tool calls without a tool item.")];
+        if (!isIncomplete && _toolCalls.Any(pair => IsTruncatedFunctionArguments(pair.Key, pair.Value)))
+            return [Failure("The upstream Chat Completions stream ended with incomplete tool arguments.")];
         if (_failEmptyCompletion && _messageOutputIndex is null && !hasToolCall)
         {
             if (_reasoningText.Length > 0)
@@ -164,19 +169,22 @@ public sealed class ChatCompletionsResponsesStreamAdapter
 
         _finished = true;
         var events = new List<ServerSentEvent>();
-        foreach (var (index, toolCall) in _toolCalls)
+        if (!isIncomplete)
         {
-            if (!_toolOutputIndices.ContainsKey(index))
+            foreach (var (index, toolCall) in _toolCalls)
             {
-                var outputIndex = AddTool(index, toolCall, _toolChatNames[index], events);
-                AddToolArgumentsDelta(toolCall, outputIndex, toolCall["arguments"]?.GetValue<string>(), events);
+                if (!_toolOutputIndices.ContainsKey(index))
+                {
+                    var outputIndex = AddTool(index, toolCall, _toolChatNames[index], events);
+                    AddToolArgumentsDelta(toolCall, outputIndex, toolCall["arguments"]?.GetValue<string>(), events);
+                }
             }
         }
 
         if (_messageOutputIndex is { } messageOutputIndex)
         {
             var message = _output[messageOutputIndex];
-            message["status"] = "completed";
+            message["status"] = isIncomplete ? "incomplete" : "completed";
             message["content"] = new JsonArray(new JsonObject
             {
                 ["type"] = "output_text",
@@ -192,38 +200,60 @@ public sealed class ChatCompletionsResponsesStreamAdapter
             }.ToJsonString(), "response.output_item.done"));
         }
 
-        foreach (var (index, toolCall) in _toolCalls)
+        if (!isIncomplete)
         {
-            toolCall["status"] = "completed";
-            var outputIndex = _toolOutputIndices[index];
-            if (toolCall["type"]?.GetValue<string>() == "custom_tool_call")
+            foreach (var (index, toolCall) in _toolCalls)
             {
-                toolCall["input"] = OpenAiProtocolAdapter.CustomToolInput(toolCall["arguments"]?.GetValue<string>() ?? "{}");
-                toolCall.Remove("arguments");
-            }
-            if (toolCall["type"]?.GetValue<string>() == "function_call")
-            {
+                toolCall["status"] = "completed";
+                var outputIndex = _toolOutputIndices[index];
+                if (toolCall["type"]?.GetValue<string>() == "custom_tool_call")
+                {
+                    toolCall["input"] = OpenAiProtocolAdapter.CustomToolInput(toolCall["arguments"]?.GetValue<string>() ?? "{}");
+                    toolCall.Remove("arguments");
+                }
+                if (toolCall["type"]?.GetValue<string>() == "function_call")
+                {
+                    events.Add(new ServerSentEvent(new JsonObject
+                    {
+                        ["type"] = "response.function_call_arguments.done", ["response_id"] = _responseId,
+                        ["item_id"] = toolCall["id"]?.GetValue<string>(), ["output_index"] = outputIndex,
+                        ["arguments"] = toolCall["arguments"]?.GetValue<string>()
+                    }.ToJsonString(), "response.function_call_arguments.done"));
+                }
                 events.Add(new ServerSentEvent(new JsonObject
                 {
-                    ["type"] = "response.function_call_arguments.done", ["response_id"] = _responseId,
-                    ["item_id"] = toolCall["id"]?.GetValue<string>(), ["output_index"] = outputIndex,
-                    ["arguments"] = toolCall["arguments"]?.GetValue<string>()
-                }.ToJsonString(), "response.function_call_arguments.done"));
+                    ["type"] = "response.output_item.done", ["response_id"] = _responseId,
+                    ["output_index"] = outputIndex, ["item"] = toolCall.DeepClone()
+                }.ToJsonString(), "response.output_item.done"));
             }
-            events.Add(new ServerSentEvent(new JsonObject
-            {
-                ["type"] = "response.output_item.done", ["response_id"] = _responseId,
-                ["output_index"] = outputIndex, ["item"] = toolCall.DeepClone()
-            }.ToJsonString(), "response.output_item.done"));
         }
 
-        var response = ResponseObject(finishReason is "length" or "content_filter" ? "incomplete" : "completed");
+        var response = ResponseObject(isIncomplete ? "incomplete" : "completed");
         response["output"] = new JsonArray(_output.Select(static item => item.DeepClone()).ToArray());
-        if (finishReason is "length" or "content_filter") response["incomplete_details"] = new JsonObject { ["reason"] = finishReason };
+        if (isIncomplete) response["incomplete_details"] = new JsonObject { ["reason"] = finishReason };
         if (ConvertUsage(Tokens) is { } usage) response["usage"] = usage;
-        var terminalEvent = finishReason is "length" or "content_filter" ? "response.incomplete" : "response.completed";
+        var terminalEvent = isIncomplete ? "response.incomplete" : "response.completed";
         events.Add(new ServerSentEvent(new JsonObject { ["type"] = terminalEvent, ["response"] = response }.ToJsonString(), terminalEvent));
         return events;
+    }
+
+    private bool IsTruncatedFunctionArguments(int index, JsonObject toolCall)
+        => _toolNames.Resolve(_toolChatNames[index])?.IsCustom != true &&
+           toolCall["arguments"]?.GetValue<string>() is { } arguments &&
+           arguments.Length > 0 &&
+           !IsCompleteJson(arguments);
+
+    private static bool IsCompleteJson(string value)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(value);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private void ProcessChatPayload(JsonElement payload, List<ServerSentEvent> output)

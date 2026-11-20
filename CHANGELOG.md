@@ -1,12 +1,23 @@
 # Changelog
 
-## 0.75.1（2026-11-20）
+## 0.75.3（2026-11-20）
+这次发布在已发布的 0.75.1 供应商并发限制和 0.75.2 Responses 续轮终态修复之上，加入项目记忆桌面管理页、GUI 入口和 CLI 管理命令。
 
 - 新增“项目记忆”管理页：按项目、工作区范围、内容和标签浏览、搜索、新增与归档长期记忆；设置页“Agent 长期记忆”提供直接入口。页面通过 App 内嵌网关的 `ProjectMemoryManagementService` 访问数据，不直接操作 SQLite，也不新增独立管理 HTTP 路由。
 - 项目共享记忆可保存为 `scope=project`，不绑定工作区；工作区筛选同时返回当前工作区和项目共享的记忆。GUI 的“作为开发规范”会自动附加 `development-standard` 标签，使新增条目进入 `project_context_open` 启动包。
 - Project Context CLI 增加 `memory list`、`memory store` 和 `memory forget`。CLI 写入保留文本并明确标记为 text-only，向量由网关服务生成。
 - 修复窄窗口与主页面滚动容器中的项目记忆页面裁切，增加已知宽窄窗口布局、新增/归档对话框、主题资源和 AutomationId 覆盖。
 - 验证：ProjectMemoryManagementServiceTests 7/7 通过；真实双 MCP 客户端接力 1/1 通过；WinUI 隔离页面 smoke 29/29 通过并以退出码 0 完成；WinApp UIA 与真实屏幕捕获确认详情正文、标签和元数据可见。Release 全量门禁与双架构安装器结果见发布记录。
+## 0.75.2（2026-11-20）
+
+- 保留竞争池中原生 Responses 胜出成员的 `end_turn`。Codex 收到明确要求续轮的 `end_turn=false` 时不会因网关两次协议转换而把本次响应结束当作任务结束；普通 Chat 成员及落选成员不能写入此字段。
+- 竞争池在将 Chat 流转换为 Responses 时要求有效的结束原因；仅有 `[DONE]` 或 EOF 不算成功。`tool_calls` 无工具项、普通函数参数 JSON 不完整时明确失败；长度或内容限制时保持 `response.incomplete`，不将工具标记为可执行。竞争池账本按实际下游终态记录结果。
+- 验证：109 项定向回归、2,786 项全量 Release 测试、版本门禁均通过；完整 Release 构建零错误，保留 WMC1506 和三条既有 CS8602 警告。回归使用模拟上游，未用真实阿里云账号重放原会话。
+
+## 0.75.1（2026-11-20）
+
+- Codex 的 Responses 直连（含标题和压缩请求）以及竞争池的 Codex 原生回退遵守供应商最大并发。相同供应商的多个模型共享名额，流式响应结束或取消后才释放。
+- Responses 直连和原生回退最多允许八个请求在同一供应商队列中等待；队满返回 `429 provider_queue_full`。取消排队不会发上游请求或记录上游尝试；排队时间不计入直连的上游超时。
 
 ## 0.75.0 (Cross-Harness project bootstrap)
 
