@@ -147,6 +147,18 @@ if (-not $installDeleteSection.Success -or $installDeleteSection.Groups['content
     throw 'Installer must define exact obsolete payload deletions without wildcard paths.'
 }
 $expectedObsoleteFiles = @(
+    'App.xbf',
+    'InspirationPage.xbf',
+    'InspirationWindow.xbf',
+    'MainPage.xbf',
+    'MainWindow.xbf',
+    'OAuthQuotaReferenceView.xbf',
+    'ProjectMemoryPage.xbf',
+    'SidebarCostPage.xbf',
+    'SidebarCostQuotaCard.xbf',
+    'SidebarFilesPage.xbf',
+    'SkillsPage.xbf',
+    'LLMGateway.pri',
     'onnxruntime.dll',
     'DirectML.dll',
     'LLMGateway.pdb',
@@ -158,7 +170,7 @@ $expectedObsoleteFiles = @(
 $actualObsoleteFiles = @([regex]::Matches($installDeleteSection.Groups['content'].Value, '(?m)^Type:\s*files;\s*Name:\s*"\{app\}\\([^"\r\n]+)"\s*$') | ForEach-Object { $_.Groups[1].Value })
 if ($actualObsoleteFiles.Count -ne $expectedObsoleteFiles.Count -or
     (@($actualObsoleteFiles | Sort-Object) -join "`n") -ne (@($expectedObsoleteFiles | Sort-Object) -join "`n")) {
-    throw 'Installer [InstallDelete] must match the exact obsolete ONNX/DirectML/PDB file allowlist.'
+    throw 'Installer [InstallDelete] must match the exact obsolete XAML/ONNX/DirectML/PDB file allowlist.'
 }
 
 $compiler = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
@@ -240,6 +252,25 @@ try {
     }
     Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath 'dotnet' -ArgumentList $publishArgs
 
+    foreach ($requiredResource in @('MainPage.xbf', 'ProjectMemoryPage.xbf', 'LLMGateway.pri')) {
+        $resourcePath = Join-Path $stageDirectory $requiredResource
+        if (-not (Test-Path -LiteralPath $resourcePath -PathType Leaf)) {
+            throw "Published app is missing UI resource $requiredResource."
+        }
+        if ((Get-Item -LiteralPath $resourcePath).Length -le 0) {
+            throw "Published UI resource $requiredResource is empty."
+        }
+    }
+    $publishedProjectMemoryPage = Get-Item -LiteralPath (Join-Path $stageDirectory 'ProjectMemoryPage.xbf')
+    $projectMemorySource = Get-Item -LiteralPath (Join-Path $repo 'src\LLMGateway.App\ProjectMemoryPage.xaml')
+    if ($publishedProjectMemoryPage.LastWriteTimeUtc -lt $projectMemorySource.LastWriteTimeUtc) {
+        throw 'Published ProjectMemoryPage.xbf is older than its XAML source; refusing to build an installer with stale UI resources.'
+    }
+    $publishedMainPage = Get-Item -LiteralPath (Join-Path $stageDirectory 'MainPage.xbf')
+    $mainPageSource = Get-Item -LiteralPath (Join-Path $repo 'src\LLMGateway.App\MainPage.xaml')
+    if ($publishedMainPage.LastWriteTimeUtc -lt $mainPageSource.LastWriteTimeUtc) {
+        throw 'Published MainPage.xbf is older than its XAML source; refusing to build an installer with stale UI resources.'
+    }
     & $validateScript -PublishDirectory $stageDirectory -Architecture $Architecture
 
     $pdbFiles = @(Get-ChildItem -LiteralPath $stageDirectory -Filter '*.pdb' -File -Recurse -Force)

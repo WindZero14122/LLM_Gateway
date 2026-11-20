@@ -131,6 +131,43 @@ public sealed class ProjectMemoryManagementService(
             : (false, new ProjectContextError(ProjectContextErrorCodes.MemoryNotFound, "Memory was not found in this project."));
     }
 
+    public async Task<(ContextProject? Project, ContextWorkstream? Workstream, ProjectContextError? Error)> CreateProjectAsync(
+        string name,
+        string rootPath,
+        string machineId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return (null, null, Invalid("Project name is required."));
+        if (string.IsNullOrWhiteSpace(rootPath) || !Path.IsPathFullyQualified(rootPath))
+            return (null, null, Invalid("Workspace root must be an absolute path."));
+        if (string.IsNullOrWhiteSpace(machineId))
+            return (null, null, Invalid("Machine ID is required."));
+
+        var pathProbe = ProjectPathPolicy.ResolveForEnumeration(rootPath, string.Empty);
+        if (!pathProbe.Allowed)
+            return (null, null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, pathProbe.Message ?? "Workspace root is not safe."));
+
+        var project = await _repository.CreateProjectAsync(name.Trim(), cancellationToken: cancellationToken).ConfigureAwait(false);
+        var workspace = await _repository.RegisterWorkspaceAsync(project.Id, machineId.Trim(), Path.GetFullPath(rootPath), cancellationToken).ConfigureAwait(false);
+        var workstream = await _repository.CreateWorkstreamAsync(
+            project.Id,
+            "Main Development",
+            $"Active focus for {name.Trim()}",
+            "Development",
+            new[] { "general" },
+            new[] { "Focused verification complete", "Changes documented" },
+            workspaceId: workspace.Id,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        project = await _repository.UpdateProjectAsync(
+            project.Id,
+            project.Revision,
+            newName: null,
+            newDefaultWorkstreamId: workstream.Id,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        return (project, workstream, null);
+    }
+
     private static ProjectContextError Invalid(string message) =>
         new(ProjectContextErrorCodes.InvalidArgument, message);
 }

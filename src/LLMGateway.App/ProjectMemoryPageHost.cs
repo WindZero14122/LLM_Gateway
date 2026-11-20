@@ -9,6 +9,7 @@ internal interface IProjectMemoryPageHost
 {
     bool IsAvailable { get; }
     Task<ProjectMemoryProjectsResult> ListProjectsAsync(CancellationToken cancellationToken);
+    Task<ProjectMemoryProjectResult> CreateProjectAsync(string name, string rootPath, CancellationToken cancellationToken);
     Task<ProjectMemoryWorkspacesResult> ListWorkspacesAsync(string projectId, CancellationToken cancellationToken);
     Task<ProjectMemoryListResult> ListMemoriesAsync(string projectId, string? workspaceId, string? query, bool includeWorkspaceMemories, int limit, CancellationToken cancellationToken);
     Task<ProjectMemoryStoreResult> StoreMemoryAsync(string projectId, string content, string scope, string? workspaceId, string[] tags, CancellationToken cancellationToken);
@@ -24,6 +25,10 @@ internal interface IProjectMemoryGatewayStatus
 internal interface IEmbeddedGatewayServicesProvider
 {
     IServiceProvider? GetEmbeddedGatewayServices();
+}
+
+internal interface IProjectMemoryWindowHost
+{
 }
 
 internal sealed class EmbeddedGatewayProjectMemoryHost : IProjectMemoryPageHost
@@ -45,6 +50,36 @@ internal sealed class EmbeddedGatewayProjectMemoryHost : IProjectMemoryPageHost
         catch (Exception exception)
         {
             return ProjectMemoryProjectsResult.Failed(exception.Message);
+        }
+    }
+
+    public async Task<ProjectMemoryProjectResult> CreateProjectAsync(string name, string rootPath, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return ProjectMemoryProjectResult.Failed("项目名称不能为空。");
+            if (string.IsNullOrWhiteSpace(rootPath))
+                return ProjectMemoryProjectResult.Failed("请选择一个工作区目录。");
+            rootPath = Path.GetFullPath(rootPath.Trim());
+            if (!Directory.Exists(rootPath))
+                return ProjectMemoryProjectResult.Failed("工作区目录不存在或不可访问。");
+            var probe = ProjectPathPolicy.ResolveForEnumeration(rootPath, string.Empty);
+            if (!probe.Allowed)
+                return ProjectMemoryProjectResult.Failed(probe.Message ?? "工作区目录不安全。");
+
+            var services = Services;
+            if (services is null) return ProjectMemoryProjectResult.Unavailable();
+            var service = services.GetRequiredService<ProjectMemoryManagementService>();
+            var (project, workstream, error) = await service.CreateProjectAsync(
+                name, rootPath, Environment.MachineName, cancellationToken).ConfigureAwait(false);
+            return error is null && project is not null && workstream is not null
+                ? ProjectMemoryProjectResult.Ok(project, workstream)
+                : ProjectMemoryProjectResult.Failed(error?.Message ?? "创建项目失败。");
+        }
+        catch (Exception exception)
+        {
+            return ProjectMemoryProjectResult.Failed(exception.Message);
         }
     }
 
@@ -123,6 +158,13 @@ internal sealed record ProjectMemoryProjectsResult(bool Success, IReadOnlyList<C
     public static ProjectMemoryProjectsResult Ok(IReadOnlyList<ContextProject> projects) => new(true, projects, null);
     public static ProjectMemoryProjectsResult Failed(string error) => new(false, Array.Empty<ContextProject>(), error);
     public static ProjectMemoryProjectsResult Unavailable() => Failed("网关未运行，无法访问项目记忆。");
+}
+
+internal sealed record ProjectMemoryProjectResult(bool Success, ContextProject? Project, ContextWorkstream? Workstream, string? Error)
+{
+    public static ProjectMemoryProjectResult Ok(ContextProject project, ContextWorkstream workstream) => new(true, project, workstream, null);
+    public static ProjectMemoryProjectResult Failed(string error) => new(false, null, null, error);
+    public static ProjectMemoryProjectResult Unavailable() => Failed("网关未运行，无法访问项目记忆。");
 }
 
 internal sealed record ProjectMemoryWorkspacesResult(bool Success, IReadOnlyList<ContextWorkspace> Workspaces, string? Error)

@@ -6,6 +6,32 @@ using ModelContextProtocol.Server;
 
 namespace LLMGateway.Server.Mcp;
 
+internal static class ProjectContextToolError
+{
+    public static string Format(ProjectContextError error, string? projectId = null)
+    {
+        var guidance = error.Code switch
+        {
+            ProjectContextErrorCodes.WorkspaceNotRegistered =>
+                "Register this absolute workspace root under the authorized project in Gateway > Project Memory (create the project if none exists), then retry with workspacePath or the returned workspace ID.",
+            ProjectContextErrorCodes.WorkstreamSelectionRequired =>
+                "Pass one WorkstreamId from AvailableCandidates or make one active workstream the project default.",
+            _ when string.IsNullOrWhiteSpace(projectId) =>
+                "The project context credential is not associated with a project.",
+            _ => null
+        };
+        var payload = new
+        {
+            code = error.Code,
+            message = error.Message,
+            projectId,
+            guidance,
+            details = error.Details
+        };
+        return JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = false });
+    }
+}
+
 public static class ProjectContextMcpConstants
 {
     public const string OpenToolName = "project_context_open";
@@ -67,7 +93,7 @@ public sealed class ProjectContextTools(
 
         var (response, error) = await _service.OpenAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -85,7 +111,7 @@ public sealed class ProjectContextTools(
         var request = new ProjectDocumentReadRequest(sessionId, documentId, pageToken);
         var (response, error) = await _service.ReadDocumentAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -103,7 +129,7 @@ public sealed class ProjectContextTools(
         var request = new ProjectContextChangesRequest(sessionId, afterCursor, limit);
         var (response, error) = await _service.GetChangesAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -136,7 +162,7 @@ public sealed class ProjectContextTools(
         var request = new ProjectCheckpointAppendRequest(sessionId, idempotencyKey, payload);
         var (response, error) = await _service.AppendCheckpointAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -166,7 +192,7 @@ public sealed class ProjectContextTools(
 
         var (response, error) = await _service.ProposeChangeAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -192,7 +218,7 @@ public sealed class ProjectContextTools(
             scope).ConfigureAwait(false);
 
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -220,7 +246,7 @@ public sealed class ProjectContextTools(
             cancellationToken).ConfigureAwait(false);
 
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -240,7 +266,7 @@ public sealed class ProjectContextTools(
             memoryId,
             cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(new { forgotten = response }, JsonOptions);
     }

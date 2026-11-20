@@ -16,6 +16,7 @@ public sealed partial class ProjectMemoryPage : Page
 {
     private const int PageSize = 50;
     private readonly IProjectMemoryPageHost _host;
+    private string? _projectRootHint;
     private readonly List<ProjectMemoryListItem> _allItems = new();
     private bool _loaded;
     private bool _subscribed;
@@ -41,6 +42,8 @@ public sealed partial class ProjectMemoryPage : Page
     {
     }
 
+    internal void SetProjectRootHint(string? rootPath) => _projectRootHint = rootPath;
+
     internal ProjectMemoryPage(IProjectMemoryPageHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -53,6 +56,8 @@ public sealed partial class ProjectMemoryPage : Page
         _subscribed = true;
         if (Application.Current is IProjectMemoryGatewayStatus status)
             status.GatewayStatusChanged += OnGatewayStatusChanged;
+        if (string.IsNullOrEmpty(ProjectCombo.Header as string))
+            ProjectCombo.Header = "项目";
         _loaded = true;
         await InitializeAsync();
     }
@@ -270,10 +275,38 @@ public sealed partial class ProjectMemoryPage : Page
         var visible = _allItems.Take(_visibleLimit).ToArray();
         MemoriesList.ItemsSource = visible;
         UpdateCountLabel();
+        var noProjects = _projects.Count == 0;
+        var hasProjectsWithoutWorkspace = !noProjects && _workspaces.Count == 0;
+        CreateProjectButton.Visibility = noProjects ? Visibility.Visible : Visibility.Collapsed;
+        NewMemoryButton.Visibility = noProjects ? Visibility.Collapsed : Visibility.Visible;
+        EmptyStatePanel.Visibility = _allItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyStateText.Visibility = _allItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyStateText.Text = string.IsNullOrWhiteSpace(SearchBox.Text)
-            ? "当前范围还没有记忆。"
-            : "没有匹配的记忆。";
+        EmptyStateHintText.Visibility = Visibility.Visible;
+        if (noProjects)
+        {
+            EmptyStateText.Text = "还没有项目";
+            EmptyStateHintText.Text = "创建项目并绑定当前工作区目录，即可开始沉淀项目规范与工作记忆。";
+            EmptyCreateProjectButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            if (hasProjectsWithoutWorkspace)
+            {
+                EmptyStateText.Text = "项目还没有绑定工作区";
+                EmptyStateHintText.Text = "绑定工作区并建立默认聚焦工作后，新的 Harness 才能直接接管当前工作。";
+                EmptyCreateProjectButton.Content = "绑定工作区";
+                EmptyCreateProjectButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                EmptyStateText.Text = _allItems.Count == 0 ? "当前范围还没有记忆。" : "没有匹配的记忆。";
+                EmptyStateHintText.Text = _allItems.Count == 0
+                    ? "点击“新增”写入项目规范或当前工作记忆。"
+                    : "调整搜索内容或工作区范围后再试。";
+                EmptyCreateProjectButton.Content = "创建项目并绑定工作区";
+                EmptyCreateProjectButton.Visibility = Visibility.Collapsed;
+            }
+        }
         LoadMoreButton.Visibility = !_allLoaded || _allItems.Count > visible.Length
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -376,6 +409,114 @@ public sealed partial class ProjectMemoryPage : Page
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await LoadMemoriesAsync();
+
+    private async Task CreateProjectAsync()
+    {
+        if (_dialogOpen)
+            return;
+        var fileName = new TextBox
+        {
+            Name = "NewProjectNameInput",
+            Header = "项目名称",
+            PlaceholderText = "例如：LLM Gateway",
+            Text = "LLM Gateway"
+        };
+        AutomationProperties.SetAutomationId(fileName, "NewProjectNameInput");
+        var path = new TextBox
+        {
+            Name = "NewProjectPathInput",
+            Header = "工作区目录",
+            PlaceholderText = "选择项目根目录",
+            IsReadOnly = true
+        };
+        path.Text = _projectRootHint ?? string.Empty;
+        AutomationProperties.SetAutomationId(path, "NewProjectPathInput");
+        var pick = new Button { Content = "选择目录" };
+        AutomationProperties.SetAutomationId(pick, "NewProjectPickFolderButton");
+        pick.Click += async (_, _) =>
+        {
+            var picker = new Windows.Storage.Pickers.FolderPicker();
+            picker.SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.ComputerFolder;
+            picker.FileTypeFilter.Add("*");
+            if (Application.Current is not IProjectMemoryWindowHost app) return;
+            var handleMember = ((object)app).GetType().GetProperty(
+                "MainWindowHandle",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            if (handleMember?.GetValue(app) is not IntPtr handle || handle == IntPtr.Zero) return;
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder is not null)
+                path.Text = folder.Path;
+        };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
+        panel.Children.Add(fileName);
+        panel.Children.Add(path);
+        panel.Children.Add(pick);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "创建后会绑定当前工作区，并建立默认聚焦工作，供新 Harness 直接接手。",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.68
+        });
+        var dialog = new ContentDialog
+        {
+            Title = "创建项目",
+            Content = panel,
+            PrimaryButtonText = "创建",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+        _activeDialog = dialog;
+        _dialogOpen = true;
+        ContentDialogResult dialogResult;
+        try
+        {
+            dialogResult = await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogOpen = false;
+            _activeDialog = null;
+        }
+        if (dialogResult != ContentDialogResult.Primary)
+            return;
+        if (string.IsNullOrWhiteSpace(fileName.Text))
+        {
+            ShowStatus("项目名称不能为空。", InfoBarSeverity.Warning);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(path.Text) || !Directory.Exists(path.Text))
+        {
+            ShowStatus("请选择存在且可访问的工作区目录。", InfoBarSeverity.Warning);
+            return;
+        }
+
+        SetBusy(true);
+        try
+        {
+            var result = await _host.CreateProjectAsync(fileName.Text, path.Text, CancellationToken.None);
+            if (!result.Success || result.Project is null)
+            {
+                ShowStatus(result.Error ?? "创建项目失败。", InfoBarSeverity.Error);
+                return;
+            }
+            ShowStatus(result.Workstream is null
+                ? "项目已创建并绑定工作区。"
+                : "项目已创建并绑定工作区，默认聚焦工作已启用。", InfoBarSeverity.Success);
+            await InitializeAsync();
+        }
+        catch (Exception exception)
+        {
+            ShowStatus("创建项目失败：" + exception.Message, InfoBarSeverity.Error);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async void CreateProjectButton_Click(object sender, RoutedEventArgs e) => await CreateProjectAsync();
 
     private async void NewMemoryButton_Click(object sender, RoutedEventArgs e)
     {
@@ -556,6 +697,8 @@ public sealed partial class ProjectMemoryPage : Page
         LoadingRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         LoadingText.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         NewMemoryButton.IsEnabled = !busy;
+        CreateProjectButton.IsEnabled = !busy;
+        EmptyCreateProjectButton.IsEnabled = !busy;
         RefreshButton.IsEnabled = !busy;
         ProjectCombo.IsEnabled = !busy;
         WorkspaceCombo.IsEnabled = !busy;

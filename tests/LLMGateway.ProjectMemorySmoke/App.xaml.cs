@@ -18,6 +18,7 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
     private readonly List<string> _checks = [];
     private readonly List<string> _screenshots = [];
     private readonly string _root = Path.Combine(AppContext.BaseDirectory, "fixtures", Guid.NewGuid().ToString("N"));
+    private readonly string _projectRoot = Path.Combine(AppContext.BaseDirectory, "fixtures", Guid.NewGuid().ToString("N"), "project");
     private Window? _window;
     private bool _completed;
     private string _report = string.Empty;
@@ -61,16 +62,27 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             var embedder = new FixtureEmbedder();
             var management = new ProjectMemoryManagementService(repository, embedder);
 
-            var project = await repository.CreateProjectAsync("GUI acceptance project");
+            var seedExistingProject = !string.Equals(
+                Environment.GetEnvironmentVariable("LLMGATEWAY_PROJECT_MEMORY_SMOKE_EMPTY"),
+                "1",
+                StringComparison.Ordinal);
+            ContextProject? seededProject = seedExistingProject
+                ? await repository.CreateProjectAsync("GUI acceptance project")
+                : null;
+            if (seedExistingProject)
+            {
+            var project = seededProject!;
             var workspaceA = await repository.RegisterWorkspaceAsync(project.Id, Environment.MachineName, Path.Combine(_root, "workspace-a"));
             var workspaceB = await repository.RegisterWorkspaceAsync(project.Id, Environment.MachineName, Path.Combine(_root, "workspace-b"));
             await management.StoreMemoryAsync(project.Id, "Project shared architecture standard", "project", null, [ProjectContextConstants.CoreStandardTag]);
             await management.StoreMemoryAsync(project.Id, "Workspace A private acceptance note", "workspace", workspaceA.Id, ["temporary"]);
             await management.StoreMemoryAsync(project.Id, "Workspace B private acceptance note", "workspace", workspaceB.Id, ["temporary"]);
+            }
             TryWriteProgressReport("fixtures-ready");
 
             var host = new FixtureHost(repository, management);
             var page = LLMGateway.App.ProjectMemorySmokeAccess.Create(host);
+            page.SetProjectRootHint(_projectRoot);
             var root = new Grid();
             root.Children.Add(page);
             _window = new Window { Title = "LLM Gateway project memory acceptance (isolated)", Content = root };
@@ -99,7 +111,31 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             var status = Control<InfoBar>(page, "StatusBar");
             TryWriteProgressReport("controls-resolved");
 
-            await UntilAsync(() => projectCombo.Items.Count == 1 && workspaceCombo.Items.Count >= 4, "项目与工作区选择器加载");
+            if (!seedExistingProject)
+            {
+                var emptyCreate = Control<Button>(page, "EmptyCreateProjectButton");
+                var emptyText = Control<TextBlock>(page, "EmptyStateText");
+                await UntilAsync(() => emptyText.Text == "还没有项目" && emptyText.Visibility == Visibility.Visible,
+                    "空库显示项目初始化说明");
+                await UntilAsync(() => emptyCreate.Visibility == Visibility.Visible && emptyCreate.ActualHeight > 0, "空库显示创建项目入口");
+                Check(newButton.Visibility == Visibility.Collapsed, "空库隐藏无项目的添加按钮");
+                Invoke(emptyCreate);
+                var createDialog = await UntilDialogAsync(page, "创建项目");
+                var nameInput = Find<TextBox>(createDialog, "NewProjectNameInput") ?? throw new InvalidOperationException("Missing NewProjectNameInput");
+                var pathInput = Find<TextBox>(createDialog, "NewProjectPathInput") ?? throw new InvalidOperationException("Missing NewProjectPathInput");
+                nameInput.Text = "Created from empty page";
+                pathInput.Text = _projectRoot;
+                Directory.CreateDirectory(_projectRoot);
+                InvokeDialogButton(createDialog, "PrimaryButton");
+                await UntilAsync(() => projectCombo.Items.Count == 1 && workspaceCombo.Items.Count >= 3, "创建项目后选择器刷新");
+                Check(projectCombo.Items.Cast<object>().Single().ToString() == "Created from empty page", "创建后的项目已选中");
+                Check(workspaceCombo.Items.Count >= 3, "创建项目同时绑定工作区");
+                TryWriteProgressReport("empty-project-created");
+            }
+
+            await UntilAsync(() => projectCombo.Items.Count == 1 &&
+                    (seedExistingProject ? workspaceCombo.Items.Count >= 4 : workspaceCombo.Items.Count >= 3),
+                "项目与工作区选择器加载");
             TryWriteProgressReport("selectors-loaded");
             await UntilAsync(() =>
                     projectCombo.ActualHeight > 0 && workspaceCombo.ActualHeight > 0 && search.ActualHeight > 0 &&
@@ -112,6 +148,8 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
                   search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y <
                   list.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y,
                 "列表控件按项目、工作区、搜索、记忆顺序排列");
+            if (seedExistingProject)
+            {
             try
             {
                 await UntilAsync(() => list.Items.Count == 3 && count.Text == "3", "项目共享与全部工作区记忆加载");
@@ -120,7 +158,22 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             {
                 throw new TimeoutException($"项目共享与全部工作区记忆加载超时: list={list.Items.Count}, count={count.Text}, statusOpen={status.IsOpen}, status={status.Message}, detail={host.LastListDetail}", exception);
             }
+            }
             TryWriteProgressReport("memories-loaded");
+            if (!seedExistingProject)
+            {
+                Check(projectCombo.Items.Count == 1, "空库项目没有遗留虚假选中项");
+                Check(workspaceCombo.Items.Count >= 3, "空库工作区选择器显示已绑定目录");
+                var createdProject = (LLMGateway.Core.ProjectContext.ContextProject)projectCombo.SelectedItem.GetType().GetProperty("Project")!.GetValue(projectCombo.SelectedItem)!;
+                var activeWorkstreams = await repository.ListWorkstreamsAsync(createdProject.Id);
+                Check(activeWorkstreams.Count == 1 && activeWorkstreams[0].Title == "Main Development", "空库项目创建默认聚焦工作");
+                await UntilAsync(() => list.Items.Count == 0 && count.Text == "0", "新项目没有记忆时保持空列表");
+                Check(details.Visibility == Visibility.Collapsed, "空项目未伪造详情");
+                Check(contentShell.ActualWidth > 0 && contentShell.ActualHeight > 0, "空项目内容区域完成布局");
+                await Capture(page, "empty-created");
+                Finish(null);
+                return;
+            }
             if (interactive)
             {
                 await Task.Delay(TimeSpan.FromSeconds(90));
@@ -394,6 +447,15 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
 
         public async Task<LLMGateway.App.ProjectMemoryProjectsResult> ListProjectsAsync(CancellationToken cancellationToken) =>
             LLMGateway.App.ProjectMemoryProjectsResult.Ok(await repository.ListProjectsAsync(cancellationToken: cancellationToken).ConfigureAwait(false));
+
+        public async Task<LLMGateway.App.ProjectMemoryProjectResult> CreateProjectAsync(string name, string rootPath, CancellationToken cancellationToken)
+        {
+            var (project, workstream, error) = await management.CreateProjectAsync(
+                name, rootPath, Environment.MachineName, cancellationToken).ConfigureAwait(false);
+            return error is null && project is not null && workstream is not null
+                ? LLMGateway.App.ProjectMemoryProjectResult.Ok(project, workstream)
+                : LLMGateway.App.ProjectMemoryProjectResult.Failed(error?.Message ?? "创建项目失败。");
+        }
 
         public async Task<LLMGateway.App.ProjectMemoryWorkspacesResult> ListWorkspacesAsync(string projectId, CancellationToken cancellationToken) =>
             LLMGateway.App.ProjectMemoryWorkspacesResult.Ok(await repository.ListWorkspacesAsync(projectId, cancellationToken).ConfigureAwait(false));

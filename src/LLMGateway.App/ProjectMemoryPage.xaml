@@ -35,6 +35,9 @@
                         <TextBlock Text="新增" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
+                <Button x:Name="CreateProjectButton" AutomationProperties.AutomationId="MemoryCreateProjectButton" Style="{StaticResource MemoryIconButtonStyle}" Click="CreateProjectButton_Click" ToolTipService.ToolTip="创建项目并绑定工作区目录" AutomationProperties.Name="创建项目并绑定工作区目录" Visibility="Collapsed">
+                    <SymbolIcon Symbol="Add" />
+                </Button>
                 <Button x:Name="RefreshButton" AutomationProperties.AutomationId="MemoryRefreshButton" Style="{StaticResource MemoryIconButtonStyle}" Click="RefreshButton_Click" ToolTipService.ToolTip="刷新记忆列表" AutomationProperties.Name="刷新记忆列表">
                     <SymbolIcon Symbol="Refresh" />
                 </Button>
@@ -95,8 +98,18 @@
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
-                        <TextBlock x:Name="EmptyStateText" Grid.Row="3" Text="当前范围还没有记忆。" HorizontalAlignment="Center"
-                                   VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Opacity="0.7" Visibility="Collapsed" />
+                        <StackPanel x:Name="EmptyStatePanel" Grid.Row="3" Spacing="8" HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" MaxWidth="280" Visibility="Collapsed">
+                            <TextBlock x:Name="EmptyStateText" Text="当前范围还没有记忆。" HorizontalAlignment="Center"
+                                       TextWrapping="Wrap" TextAlignment="Center" Opacity="0.7" />
+                            <TextBlock x:Name="EmptyStateHintText" Text="创建项目后会绑定工作区并建立默认聚焦工作，随后即可写入项目规范或工作区记忆。"
+                                       HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"
+                                       Opacity="0.62" Style="{ThemeResource CaptionTextBlockStyle}" />
+                            <Button x:Name="EmptyCreateProjectButton" Content="创建项目并绑定工作区"
+                                    AutomationProperties.AutomationId="MemoryEmptyCreateProjectButton"
+                                    Click="CreateProjectButton_Click" Style="{ThemeResource AccentButtonStyle}"
+                                    HorizontalAlignment="Center" />
+                        </StackPanel>
                         <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="8">
                             <Button x:Name="LoadMoreButton" Content="加载更多" AutomationProperties.AutomationId="MemoryLoadMoreButton" Click="LoadMoreButton_Click" Visibility="Collapsed" />
                             <ProgressRing x:Name="LoadingRing" IsActive="False" Width="20" Height="20" />

@@ -635,28 +635,6 @@
 
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
-                                    <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
-                                </Grid>
-                                <TextBlock Text="为跨会话项目记忆生成向量。保存和搜索记忆时，文本会发送给所选上游 Embedding 模型。更换模型后，旧记忆仍保留并可通过关键词召回。"
-                                           Opacity="0.68" TextWrapping="Wrap" />
-                                <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
-                                          Header="Embedding 模型"
-                                          SelectionChanged="ProjectMemoryEmbeddingModelCombo_SelectionChanged"
-                                          Tapped="InteractiveControl_Tapped"
-                                          HorizontalAlignment="Stretch"
-                                          MinWidth="0" />
-                                <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="0.68" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                            <StackPanel Spacing="10">
                                 <TextBlock Text="灵感评审模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                 <TextBlock Text="灵感窗口的手动与自动评审使用此处选择的网关模型。模型变更会立即同步到已打开的灵感窗口。"
                                            Opacity="0.68" TextWrapping="Wrap" />
@@ -1258,6 +1236,28 @@
                     <!-- ============ 设置 ============ -->
                     <StackPanel x:Name="SettingsSection" Spacing="12" Visibility="Collapsed">
                         <TextBlock Text="设置" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" AutomationProperties.AutomationId="ProjectMemorySettingsCard">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
+                                </Grid>
+                                <TextBlock Text="为跨会话项目记忆生成向量，并在不同 Harness 和工作区之间共享项目规范与当前聚焦状态。"
+                                           Opacity="0.68" TextWrapping="Wrap" />
+                                <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
+                                          Header="Embedding 模型"
+                                          AutomationProperties.AutomationId="ProjectMemoryEmbeddingModelCombo"
+                                          SelectionChanged="ProjectMemoryEmbeddingModelCombo_SelectionChanged"
+                                          Tapped="InteractiveControl_Tapped"
+                                          HorizontalAlignment="Stretch"
+                                          MinWidth="0" />
+                                <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="0.68" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
                         <controls:DiagnosticsPanel x:Name="DiagnosticsSettingsPanel" />
                         <controls:WebDavSyncPanel x:Name="WebDavSyncSettingsPanel" />
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">

@@ -143,6 +143,59 @@ public sealed class ProjectMemoryManagementServiceTests
         Assert.Contains(ProjectContextConstants.CoreStandardTag, item.Tags, StringComparer.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task Create_project_normalizes_valid_workspace_root_before_persisting()
+    {
+        await using var fixture = await Fixture.CreateAsync(createWorkspaces: false);
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+        var baseRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.MemoryManagement", Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(baseRoot, "workspace");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var (project, workstream, error) = await service.CreateProjectAsync(
+                "Normalized GUI root", root + Path.DirectorySeparatorChar + "..", "memory-management-machine");
+
+            Assert.NotNull(project);
+            Assert.NotNull(workstream);
+            Assert.Null(error);
+            Assert.Equal(Path.GetFullPath(baseRoot), Assert.Single(await fixture.Repository.ListWorkspacesAsync(project.Id)).RootPath);
+        }
+        finally
+        {
+            if (Directory.Exists(baseRoot)) Directory.Delete(baseRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Create_project_initializes_workspace_and_default_active_workstream()
+    {
+        await using var fixture = await Fixture.CreateAsync(createWorkspaces: false);
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+        var root = Path.Combine(Path.GetTempPath(), "LLMGateway.MemoryManagement", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var (project, workstream, error) = await service.CreateProjectAsync(
+                "GUI bootstrap project", root, "memory-management-machine");
+
+            Assert.Null(error);
+            Assert.NotNull(project);
+            Assert.NotNull(workstream);
+            Assert.Equal(workstream.Id, project.DefaultWorkstreamId);
+            Assert.Equal("Main Development", workstream.Title);
+            Assert.Equal(ProjectContextWorkstreamStatus.Active, workstream.Status);
+            var workspaces = await fixture.Repository.ListWorkspacesAsync(project.Id);
+            var workspace = Assert.Single(workspaces);
+            Assert.Equal(Path.GetFullPath(root), workspace.RootPath);
+            Assert.Equal(workstream.Id, Assert.Single(await fixture.Repository.ListWorkstreamsAsync(project.Id)).Id);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
     private sealed class FakeEmbedder : IProjectContextEmbedder
     {
         public Task<(float[]? Embedding, string? ModelKey, string? Warning)> GenerateAsync(
@@ -180,7 +233,7 @@ public sealed class ProjectMemoryManagementServiceTests
         public string WorkspaceA { get; }
         public string WorkspaceB { get; }
 
-        public static async Task<Fixture> CreateAsync()
+        public static async Task<Fixture> CreateAsync(bool createWorkspaces = true)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -192,6 +245,8 @@ public sealed class ProjectMemoryManagementServiceTests
             var project = await repository.CreateProjectAsync("Memory management project");
             var rootA = Path.Combine(Path.GetTempPath(), "LLMGateway.MemoryManagement", Guid.NewGuid().ToString("N"), "a");
             var rootB = Path.Combine(Path.GetTempPath(), "LLMGateway.MemoryManagement", Guid.NewGuid().ToString("N"), "b");
+            if (!createWorkspaces)
+                return new Fixture(connection, repository, project.Id, string.Empty, string.Empty, rootA, rootB);
             Directory.CreateDirectory(rootA);
             Directory.CreateDirectory(rootB);
             var workspaceA = await repository.RegisterWorkspaceAsync(project.Id, "memory-management-machine", rootA);

@@ -18,7 +18,7 @@ namespace LLMGateway.App;
 /// The Kestrel gateway is hosted in this process so a single exe serves both the
 /// management UI and the OpenAI-compatible API.
 /// </summary>
-public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGatewayServicesProvider
+public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGatewayServicesProvider, IProjectMemoryWindowHost
 {
     private Window? _window;
     private InspirationWindow? _inspirationWindow;

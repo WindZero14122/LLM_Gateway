@@ -14,7 +14,7 @@
 - **工作区安全路径策略**：沿用经过严格门禁的路径判定规则，防止跨目录路径穿越与敏感文件泄露；
 - **项目长期记忆**：在 SQLite 中保留项目记忆文本和模型标识向量；由网关通过配置的 Embedding 模型生成向量，MCP 客户端只传文本。
 
-### Quick Start (0.75.3)
+### Quick Start (0.75.5)
 
 Register the workspace roots in the same gateway project, set its default active workstream, and issue project credentials. Enable MCP in the gateway; select the [Harness config template](../templates/harness-configs), set `LLM_GATEWAY_PROJECT_KEY` in the client process, and use this first message:
 
