@@ -10,6 +10,7 @@ using LLMGateway.Core.Usage;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Server.OAuth;
+using LLMGateway.Server.Testing;
 using LLMGateway.Providers.Antigravity;
 
 namespace LLMGateway.Server;
@@ -23,6 +24,8 @@ namespace LLMGateway.Server;
 /// </summary>
 public static class ResponsesEndpoint
 {
+    private const int MaxQueuedRequestsPerProvider = 8;
+
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection",
@@ -97,6 +100,8 @@ public static class ResponsesEndpoint
         var publicModelId = "unknown_model";
         var requestWasStreaming = false;
         var upstreamResponseTooLarge = false;
+        var rejectedByProviderAdmission = false;
+        long? directExecutionStarted = null;
         var logger = loggerFactory.CreateLogger("LLMGateway.Server.Responses");
         Provider? selectedProvider = null;
         ProviderModel? selectedProviderModel = null;
@@ -549,24 +554,7 @@ public static class ResponsesEndpoint
             return;
         }
 
-        if (isCompactionTurn)
-        {
-            originalResponseBody = context.Response.Body;
-            compactionBuffer = new MemoryStream();
-            context.Response.Body = compactionBuffer;
-        }
-
-        var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
         CancellationTokenSource? providerTimeout = null;
-        var upstreamCancellationToken = context.RequestAborted;
-        var timeoutSeconds = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider, isCompactionTurn);
-        Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_timeout_seconds", timeoutSeconds);
-        if (timeoutSeconds is int seconds)
-        {
-            providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-            providerTimeout.CancelAfter(TimeSpan.FromSeconds(seconds));
-            upstreamCancellationToken = providerTimeout.Token;
-        }
 
         void RestoreResponseBuffers()
         {
@@ -580,6 +568,32 @@ public static class ResponsesEndpoint
         }
         try
         {
+            using var gateLease = await AcquireProviderSlotAsync(context, provider,
+                context.RequestServices.GetRequiredService<TestConcurrencyGate>()).ConfigureAwait(false);
+            if (gateLease is null)
+            {
+                rejectedByProviderAdmission = true;
+                return;
+            }
+
+            if (isCompactionTurn)
+            {
+                originalResponseBody = context.Response.Body;
+                compactionBuffer = new MemoryStream();
+                context.Response.Body = compactionBuffer;
+            }
+
+            directExecutionStarted = Stopwatch.GetTimestamp();
+            var upstreamCancellationToken = context.RequestAborted;
+            var timeoutSeconds = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider, isCompactionTurn);
+            Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_timeout_seconds", timeoutSeconds);
+            if (timeoutSeconds is int seconds)
+            {
+                providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                providerTimeout.CancelAfter(TimeSpan.FromSeconds(seconds));
+                upstreamCancellationToken = providerTimeout.Token;
+            }
+
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
                 var downstreamSessionId = ExtractDownstreamSessionId(context, rawJson);
@@ -682,6 +696,7 @@ public static class ResponsesEndpoint
             }
             else
             {
+                var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
                 await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture, upstreamModelId,
                     allowCompactionServerErrorRetry: isCompactionTurn &&
                         upstreamProtocol == UpstreamProtocol.Responses &&
@@ -970,8 +985,11 @@ public static class ResponsesEndpoint
                 var cost = selectedProviderModel is null
                     ? null
                     : CostCalculator.Calculate(usageCapture.Tokens, selectedProviderModel.Pricing);
+                var attemptDuration = directExecutionStarted is long timestamp
+                    ? (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds
+                    : stopwatch.ElapsedMilliseconds;
                 IReadOnlyList<UsageAttempt> attempts;
-                if (selectedProvider is null || selectedProviderModel is null ||
+                if (rejectedByProviderAdmission || selectedProvider is null || selectedProviderModel is null ||
                     context.Items.ContainsKey(typeof(ResponsesRequestBodyBudget)) ||
                     (codexExecutionCapture?.FailureReason == "request_too_large" && usageCapture.Attempts is not { Count: > 0 }))
                 {
@@ -982,7 +1000,7 @@ public static class ResponsesEndpoint
                     attempts = CodexUsageAttemptMapper.Map(
                         selectedProvider.Id, selectedProviderModel.Id, selectedProviderModel.ModelId,
                         statusCode, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
-                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, attemptDuration,
                         selectedProviderModel.Pricing, usageCapture.Attempts ?? [], usageCapture.FailureReason,
                         usageCapture.OAuthAccountScopeKey);
                 }
@@ -991,7 +1009,7 @@ public static class ResponsesEndpoint
                     attempts = AntigravityUsageAttemptMapper.Map(
                         selectedProvider.Id, selectedProviderModel.Id, selectedProviderModel.ModelId,
                         statusCode, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
-                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, attemptDuration,
                         selectedProviderModel.Pricing, usageCapture.Attempts ?? [], usageCapture.FailureReason,
                         usageCapture.OAuthAccountScopeKey);
                 }
@@ -1005,7 +1023,7 @@ public static class ResponsesEndpoint
                         statusCode == StatusCodes.Status499ClientClosedRequest,
                         usageCapture.Tokens,
                         usageCapture.TimeToFirstMeaningfulOutputMilliseconds,
-                        stopwatch.ElapsedMilliseconds,
+                        attemptDuration,
                         selectedProviderModel.Pricing,
                         usageCapture.Attempts ?? [],
                         usageCapture.FailureReason,
@@ -1015,7 +1033,7 @@ public static class ResponsesEndpoint
                     ? LogicalRequestStatus.Cancelled
                     : statusCode is >= 200 and < 300
                         ? LogicalRequestStatus.Succeeded
-                        : selectedProvider is null
+                        : rejectedByProviderAdmission || selectedProvider is null
                             ? LogicalRequestStatus.Rejected
                             : LogicalRequestStatus.Failed;
                 // Race responses are already accounted for by RaceExecutionService.
@@ -1546,6 +1564,41 @@ public static class ResponsesEndpoint
                 "identity" or "gzip" or "zstd" => contentEncoding.Trim().ToLowerInvariant(),
                 _ => "other"
             };
+
+    internal static async Task<IDisposable?> AcquireProviderSlotAsync(
+        HttpContext context, Provider provider, TestConcurrencyGate gate)
+    {
+        var cancellationToken = context.RequestAborted;
+        var queueStarted = Stopwatch.GetTimestamp();
+        try
+        {
+            var acquisition = gate.TryAcquireAsync(provider.Id, provider.TestConcurrency,
+                MaxQueuedRequestsPerProvider, cancellationToken);
+            if (acquisition is null)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status429TooManyRequests,
+                    "The provider request queue is full. Try again after an active request finishes.",
+                    "provider_queue_full").ConfigureAwait(false);
+                return null;
+            }
+
+            var lease = await acquisition.ConfigureAwait(false);
+            if (!cancellationToken.IsCancellationRequested)
+                return lease;
+
+            lease.Dispose();
+            return null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_queue_ms",
+                (long)Stopwatch.GetElapsedTime(queueStarted).TotalMilliseconds);
+        }
+    }
 
     private static async Task WriteErrorAsync(
         HttpContext context,

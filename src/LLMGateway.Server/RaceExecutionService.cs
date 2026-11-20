@@ -38,6 +38,7 @@ public sealed class RaceExecutionService(
     private readonly IUsageLedger _usageLedger = usageLedger ?? throw new ArgumentNullException(nameof(usageLedger));
     // 竞争候选复用按 Provider 的并发闸门（与测试中心同一套），防止大池 + 高 QPS 打爆上游。
     private readonly TestConcurrencyGate _concurrencyGate = concurrencyGate ?? throw new ArgumentNullException(nameof(concurrencyGate));
+    internal TestConcurrencyGate ConcurrencyGate => _concurrencyGate;
     private readonly GatewayRuntimeConfiguration? _runtimeConfiguration = runtimeConfiguration;
     private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
     private readonly RaceCandidateTransport? _candidateTransport = candidateTransport;

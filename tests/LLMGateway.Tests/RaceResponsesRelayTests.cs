@@ -401,7 +401,7 @@ public sealed class RaceResponsesRelayTests
             {
                 services.AddSingleton<ICodexResponsesExecutor>(executor);
                 services.AddSingleton(new CodexAccountResolver(new FixedCodexAccounts(accounts)));
-            });
+            }, testConcurrency: 1);
         var (context, store, session) = AuthenticatedContextWithDiagnostics(fixture, "account", "subject-a");
         var encrypted = EncryptedAgentMessageRequest(streaming);
 
@@ -409,7 +409,12 @@ public sealed class RaceResponsesRelayTests
         DiagnosticExecution.Current = session;
         try
         {
-            await fixture.Relay.ForwardAsync(context, fixture.Pool, encrypted, portableContextEnabled: portable);
+            using var occupied = await fixture.ConcurrencyGate.AcquireAsync("codex-model", 1, CancellationToken.None);
+            var recovery = fixture.Relay.ForwardAsync(context, fixture.Pool, encrypted, portableContextEnabled: portable);
+            Assert.False(recovery.IsCompleted);
+            Assert.Empty(executor.Requests);
+            occupied.Dispose();
+            await recovery.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally
         {
@@ -581,7 +586,8 @@ public sealed class RaceResponsesRelayTests
         CapabilityProfile? capabilities = null,
         Func<string, ProviderKind>? providerKind = null,
         Func<string, string>? providerId = null,
-        Action<IServiceCollection>? services = null)
+        Action<IServiceCollection>? services = null,
+        int testConcurrency = 4)
     {
         var catalog = new GatewayCatalog();
         var ids = members.Select(member => member.ProviderModelId).Distinct(StringComparer.Ordinal).ToArray();
@@ -590,18 +596,19 @@ public sealed class RaceResponsesRelayTests
             var kind = providerKind?.Invoke(id) ?? ProviderKind.OpenAiCompatibleApiKey;
             var resolvedProviderId = providerId?.Invoke(id) ?? id;
             catalog.UpsertProvider(kind == ProviderKind.CodexOAuth
-                ? new Provider(resolvedProviderId, resolvedProviderId, string.Empty, kind)
-                : new Provider(resolvedProviderId, resolvedProviderId, $"https://{id}.example/v1", kind));
+                ? new Provider(resolvedProviderId, resolvedProviderId, string.Empty, kind, testConcurrency: testConcurrency)
+                : new Provider(resolvedProviderId, resolvedProviderId, $"https://{id}.example/v1", kind, testConcurrency: testConcurrency));
             catalog.UpsertProviderModel(new ProviderModel(id, resolvedProviderId, id,
                 capabilities ?? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.ToolCalling, Capability.Vision)));
         }
 
         var ledger = new InMemoryUsageLedger();
+        var concurrencyGate = new TestConcurrencyGate();
         var service = new RaceExecutionService(catalog, new TestCredentialResolver(), upstream,
-            new MeaningfulOutputDetector(), new TestAuditSink(), ledger, new TestConcurrencyGate());
+            new MeaningfulOutputDetector(), new TestAuditSink(), ledger, concurrencyGate);
         var replayStores = new ResponsesReplayStores();
         return new Fixture(new RaceResponsesRelay(catalog, service, replayStores),
-            ExposedModel.Race("race", "Race", new RaceModelConfig(members)), ledger, services, replayStores);
+            ExposedModel.Race("race", "Race", new RaceModelConfig(members)), ledger, concurrencyGate, services, replayStores);
     }
 
     private static RaceModelMember Member(string modelId, RaceMemberStage stage, Capability? capability = null)
@@ -783,6 +790,7 @@ public sealed class RaceResponsesRelayTests
         RaceResponsesRelay Relay,
         ExposedModel Pool,
         InMemoryUsageLedger Ledger,
+        TestConcurrencyGate ConcurrencyGate,
         Action<IServiceCollection>? ConfigureServices = null,
         ResponsesReplayStores? ReplayStores = null);
 

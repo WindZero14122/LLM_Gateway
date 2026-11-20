@@ -307,6 +307,14 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.first_party_candidates", 1);
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.account_sha256",
             Diagnostics.DiagnosticSession.Fingerprint(CodexClientToken.GetAuthenticated(context)!.AccountId));
+        using var gateLease = await ResponsesEndpoint.AcquireProviderSlotAsync(context, selected.Provider,
+            _raceService.ConcurrencyGate).ConfigureAwait(false);
+        if (gateLease is null)
+        {
+            Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.upstream_sent", false);
+            return;
+        }
+
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.upstream_sent", true);
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.third_party_sent", false);
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.encrypted_preserved", true);

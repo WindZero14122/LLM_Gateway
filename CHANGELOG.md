@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.75.1（2026-11-20）
+
+- Codex 的 Responses 直连（含标题和压缩请求）以及竞争池的 Codex 原生回退遵守供应商最大并发。相同供应商的多个模型共享名额，流式响应结束或取消后才释放。
+- Responses 直连和原生回退最多允许八个请求在同一供应商队列中等待；队满返回 `429 provider_queue_full`。取消排队不会发上游请求或记录上游尝试；排队时间不计入直连的上游超时。
+
 ## 0.75.0 (Cross-Harness project bootstrap)
 
 - Add explicit project/workspace memory scope while preserving the workspace default and existing records. Workspace-filtered searches include shared project entries.
