@@ -23,6 +23,7 @@ using LLMGateway.Providers.Codex;
 using LLMGateway.App.Controls;
 using LLMGateway.Server.Testing;
 using LLMGateway.Server;
+using LLMGateway.Server.Mcp;
 using LLMGateway.Server.Acp;
 using LLMGateway.Server.OAuth;
 using Microsoft.UI.Xaml;
@@ -593,6 +594,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             UpdateGatewayStatus();
             if (_snapshot is not null)
                 _ = RefreshInspirationReviewModelComboAsync();
+            if (((App)Application.Current).GatewayRunning && _mcpManagementLoaded)
+            {
+                _ = RefreshMcpManagementAfterGatewayStartAsync();
+            }
         });
     }
 
@@ -1012,7 +1017,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             await LoadMicrosoftToDoSettingsAsync();
 
-            // 模型选择器：MCP 总开关回填（默认开，显式 false 才关）。
+            // 连接页“MCP管理”：MCP 总开关回填（默认开，显式 false 才关）。
             _updatingMcpEnabled = true;
             try
             {
@@ -1375,18 +1380,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private string BuildMcpConfigJson(string apiKey)
     {
         var port = ((App)Application.Current).GatewayPort;
-        return JsonSerializer.Serialize(new Dictionary<string, object?>
-        {
-            ["mcpServers"] = new Dictionary<string, object?>
-            {
-                ["Image-Recognition"] = new Dictionary<string, object?>
-                {
-                    ["type"] = "streamable_http",
-                    ["url"] = GatewayHost.BuildMcpEndpointUrl(port),
-                    ["headers"] = new Dictionary<string, string> { ["Authorization"] = "Bearer " + apiKey }
-                }
-            }
-        }, new JsonSerializerOptions { WriteIndented = true });
+        return ResolveMcpCatalog().GenerateConnectionJson(port, McpCredentialKind.LocalApiKey, apiKey);
     }
 
     /// <summary>取第一个已启用的 Local API Key 明文：会话缓存优先，否则解密 DPAPI 密文。</summary>

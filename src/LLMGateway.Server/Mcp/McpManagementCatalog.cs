@@ -1,0 +1,185 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using LLMGateway.Core.ProjectContext;
+using LLMGateway.Infrastructure;
+
+namespace LLMGateway.Server.Mcp;
+
+public enum McpCredentialKind
+{
+    LocalApiKey,
+    ProjectCredential
+}
+
+public enum McpSettingsDestination
+{
+    VisionModels,
+    SearchProxy,
+    InspirationSidebar,
+    ProjectMemory,
+    McpGeneral,
+    None
+}
+
+public enum McpConnectionFormat
+{
+    ClaudeJson,
+    CodexJson,
+    CodexToml
+}
+
+public sealed record McpToolCatalogItem(
+    string ToolName,
+    string DisplayName,
+    string Description,
+    McpCredentialKind CredentialKind,
+    string ParameterSummary,
+    McpSettingsDestination SettingsDestination);
+
+public sealed class McpManagementCatalog
+{
+    private const string LocalServerName = "LLMGateway-MCP";
+    private const string ProjectServerName = "LLMGateway-Project";
+    public const string WorkspaceIdHeaderName = "X-LLMGateway-Workspace-Id";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true
+    };
+
+    private static readonly ImmutableArray<McpToolCatalogItem> CatalogItems =
+    [
+        new("describe_image", "识别图片", "读取图片并返回结构化内容描述。", McpCredentialKind.LocalApiKey,
+            "image 必填；prompt 可选。", McpSettingsDestination.VisionModels),
+        new("web_search", "网页搜索", "聚合已配置的搜索来源，返回网页结果与可选正文。", McpCredentialKind.LocalApiKey,
+            "query 必填；count、searchDepth、timeRange、includeRawContent 可选。", McpSettingsDestination.SearchProxy),
+        new("list_inspiration_projects", "列出灵感项目", "列出可用于归档灵感的侧边栏项目。", McpCredentialKind.LocalApiKey,
+            "无参数。", McpSettingsDestination.InspirationSidebar),
+        new("create_inspiration", "创建灵感", "将灵感内容保存到网关的灵感库。", McpCredentialKind.LocalApiKey,
+            "body 必填；title、priority、projectId 可选。", McpSettingsDestination.InspirationSidebar),
+        new(ProjectContextMcpConstants.OpenToolName, "打开项目上下文", "为当前工作区建立项目上下文会话并返回规范、目标和交接摘要。", McpCredentialKind.ProjectCredential,
+            "workspaceId 或 workspacePath；clientSessionKey、workstreamId、task、phase、moduleTags、targetPaths、harnessName 可选。", McpSettingsDestination.None),
+        new(ProjectContextMcpConstants.ReadDocumentToolName, "读取项目文档", "按会话读取已登记项目文档，支持分页。", McpCredentialKind.ProjectCredential,
+            "sessionId、documentId 必填；pageToken 可选。", McpSettingsDestination.None),
+        new(ProjectContextMcpConstants.ChangesToolName, "读取项目变更", "按事件游标读取项目上下文变更。", McpCredentialKind.ProjectCredential,
+            "sessionId、afterCursor 必填；limit 可选。", McpSettingsDestination.None),
+        new(ProjectContextMcpConstants.AppendCheckpointToolName, "追加开发检查点", "记录工作流检查点、完成项、阻塞和后续步骤。", McpCredentialKind.ProjectCredential,
+            "sessionId、idempotencyKey、summary 必填；completed、remaining、blockers、nextSteps、changedPaths 可选。", McpSettingsDestination.None),
+        new(ProjectContextMcpConstants.ProposeChangeToolName, "提议项目变更", "提交带目标版本校验的项目上下文变更提案。", McpCredentialKind.ProjectCredential,
+            "sessionId、idempotencyKey、targetKind、proposedPayloadJson、justification、expectedRevision 必填；targetId 可选。", McpSettingsDestination.None),
+        new(ProjectContextMcpConstants.StoreMemoryToolName, "保存项目记忆", "保存项目共享或当前工作区范围的长期记忆。", McpCredentialKind.ProjectCredential,
+            "sessionId、content 必填；tags、scope 可选。", McpSettingsDestination.ProjectMemory),
+        new(ProjectContextMcpConstants.SearchMemoryToolName, "搜索项目记忆", "按语义和关键词检索项目记忆。", McpCredentialKind.ProjectCredential,
+            "sessionId、query 必填；limit、minScore、restrictToWorkspace 可选。", McpSettingsDestination.ProjectMemory),
+        new(ProjectContextMcpConstants.ForgetMemoryToolName, "归档项目记忆", "在当前项目范围内归档指定记忆。", McpCredentialKind.ProjectCredential,
+            "sessionId、memoryId 必填。", McpSettingsDestination.ProjectMemory)
+    ];
+
+    public ImmutableArray<McpToolCatalogItem> Items => CatalogItems;
+
+    public string GenerateConnectionJson(
+        int port,
+        McpCredentialKind credentialKind,
+        string bearerKey,
+        string? workspaceId = null,
+        McpConnectionFormat format = McpConnectionFormat.ClaudeJson)
+    {
+        if (format == McpConnectionFormat.CodexToml)
+            return GenerateCodexToml(port, credentialKind, bearerKey, workspaceId);
+
+        if (!Enum.IsDefined(format))
+            throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown MCP connection format.");
+        ValidateConnectionArguments(port, credentialKind, bearerKey, workspaceId);
+
+        var isProjectCredential = credentialKind == McpCredentialKind.ProjectCredential;
+        var headers = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Authorization"] = "Bearer " + bearerKey
+        };
+        if (isProjectCredential)
+        {
+            // Keep the selected workspace with the server definition so a
+            // Harness can pass it to the first workspace-scoped tool call.
+            headers[WorkspaceIdHeaderName] = workspaceId!;
+        }
+
+        var server = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["type"] = "http",
+            ["url"] = GatewayHost.BuildMcpEndpointUrl(port),
+            ["headers"] = headers
+        };
+
+        var serverName = isProjectCredential ? ProjectServerName : LocalServerName;
+        var configuration = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["mcpServers"] = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                [serverName] = server
+            }
+        };
+
+        return JsonSerializer.Serialize(configuration, JsonOptions);
+    }
+
+    public string GenerateConnectionText(
+        int port,
+        McpCredentialKind credentialKind,
+        string bearerKey,
+        string? workspaceId = null,
+        McpConnectionFormat format = McpConnectionFormat.ClaudeJson) =>
+        format == McpConnectionFormat.CodexToml
+            ? GenerateCodexToml(port, credentialKind, bearerKey, workspaceId)
+            : GenerateConnectionJson(port, credentialKind, bearerKey, workspaceId, format);
+
+    private static string GenerateCodexToml(
+        int port,
+        McpCredentialKind credentialKind,
+        string bearerKey,
+        string? workspaceId)
+    {
+        ValidateConnectionArguments(port, credentialKind, bearerKey, workspaceId);
+        var serverName = credentialKind == McpCredentialKind.ProjectCredential ? ProjectServerName : LocalServerName;
+        var lines = new List<string>
+        {
+            $"[mcp_servers.{serverName}]",
+            $"url = \"{GatewayHost.BuildMcpEndpointUrl(port)}\"",
+            "enabled = true"
+        };
+        if (credentialKind == McpCredentialKind.ProjectCredential)
+        {
+            lines.Add(string.Empty);
+            lines.Add($"[mcp_servers.{serverName}.http_headers]");
+            lines.Add($"Authorization = \"Bearer {EscapeToml(bearerKey)}\"");
+            lines.Add($"{WorkspaceIdHeaderName} = \"{EscapeToml(workspaceId!)}\"");
+        }
+        else
+        {
+            lines.Add($"http_headers = {{ Authorization = \"Bearer {EscapeToml(bearerKey)}\" }}");
+        }
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static void ValidateConnectionArguments(
+        int port,
+        McpCredentialKind credentialKind,
+        string bearerKey,
+        string? workspaceId)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(port, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65_535);
+        if (!Enum.IsDefined(credentialKind))
+            throw new ArgumentOutOfRangeException(nameof(credentialKind), credentialKind, "Unknown MCP credential kind.");
+        ArgumentException.ThrowIfNullOrWhiteSpace(bearerKey);
+        var expectedPrefix = credentialKind == McpCredentialKind.ProjectCredential
+            ? ProjectContextConstants.ProjectCredentialPrefix
+            : LocalApiKeyService.Prefix;
+        if (!bearerKey.StartsWith(expectedPrefix, StringComparison.Ordinal))
+            throw new ArgumentException("The bearer key prefix does not match the selected credential kind.", nameof(bearerKey));
+        if (credentialKind == McpCredentialKind.ProjectCredential && string.IsNullOrWhiteSpace(workspaceId))
+            throw new ArgumentException("A workspace ID is required for project credentials.", nameof(workspaceId));
+    }
+
+    private static string EscapeToml(string value) =>
+        value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+}

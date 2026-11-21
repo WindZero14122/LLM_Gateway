@@ -82,6 +82,8 @@ public sealed class ProjectContextTools(
     {
         var credential = ProjectContextMcpAccessFilter.CurrentCredential
             ?? throw new InvalidOperationException("Project context authentication required.");
+        if (string.IsNullOrWhiteSpace(workspaceId) && string.IsNullOrWhiteSpace(workspacePath))
+            workspaceId = ProjectContextMcpAccessFilter.CurrentWorkspaceId;
 
         var syncWarning = await TrySynchronizeWorkspaceAsync(
             workspacePath,

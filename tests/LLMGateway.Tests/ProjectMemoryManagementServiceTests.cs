@@ -1,5 +1,7 @@
+using System.Text.Json;
 using LLMGateway.Core.ProjectContext;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Infrastructure.ProjectContext;
 using LLMGateway.Server.ProjectContext;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -99,6 +101,35 @@ public sealed class ProjectMemoryManagementServiceTests
     }
 
     [Fact]
+    public async Task Workspace_list_rejects_unknown_project()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+
+        var (workspaces, error) = await service.ListWorkspacesAsync("missing-project");
+
+        Assert.Null(workspaces);
+        Assert.Equal(ProjectContextErrorCodes.InvalidArgument, error?.Code);
+        Assert.Equal("Project was not found.", error?.Message);
+    }
+
+    [Fact]
+    public async Task Workspace_list_returns_all_project_workspaces()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+
+        var (workspaces, error) = await service.ListWorkspacesAsync(fixture.ProjectId);
+
+        Assert.Null(error);
+        Assert.NotNull(workspaces);
+        Assert.Equal(2, workspaces.Count);
+        Assert.All(workspaces, workspace => Assert.Equal(fixture.ProjectId, workspace.ProjectId));
+        Assert.Contains(workspaces, workspace => workspace.Id == fixture.WorkspaceA);
+        Assert.Contains(workspaces, workspace => workspace.Id == fixture.WorkspaceB);
+    }
+
+    [Fact]
     public async Task Store_and_forget_are_available_to_host_management_service()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -141,6 +172,165 @@ public sealed class ProjectMemoryManagementServiceTests
         Assert.Null(listError);
         var item = Assert.Single(listed!.Memories);
         Assert.Contains(ProjectContextConstants.CoreStandardTag, item.Tags, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Issue_credential_returns_key_once_and_list_contains_only_safe_metadata()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+        var expiresAtUtc = DateTime.UtcNow.AddDays(7);
+
+        var (issued, issueError) = await service.IssueCredentialAsync(
+            fixture.ProjectId,
+            "  Codex worktree  ",
+            expiresAtUtc);
+
+        Assert.Null(issueError);
+        Assert.NotNull(issued);
+        Assert.StartsWith(ProjectContextConstants.ProjectCredentialPrefix, issued.RawKey);
+        Assert.Equal("Codex worktree", issued.Credential.Name);
+        Assert.Equal(ProjectContextScopes.DefaultScopes, issued.Credential.Scopes);
+        Assert.True(issued.Credential.IsActive);
+        Assert.False(issued.Credential.IsExpired);
+        Assert.False(issued.Credential.IsRevoked);
+        Assert.Equal(expiresAtUtc, issued.Credential.ExpiresAtUtc);
+
+        var stored = await fixture.Repository.GetCredentialByIdAsync(issued.Credential.Id);
+        Assert.NotNull(stored);
+        Assert.NotEqual(issued.RawKey, stored.KeyHash);
+        Assert.True(ProjectContextCredentialService.VerifyCredential(issued.RawKey, stored.KeyHash));
+
+        var (listed, listError) = await service.ListCredentialsAsync(fixture.ProjectId);
+        Assert.Null(listError);
+        Assert.NotNull(listed);
+        var listedJson = JsonSerializer.Serialize(listed);
+        Assert.DoesNotContain(issued.RawKey, listedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(stored.KeyHash, listedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("KeyHash", listedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("RawKey", listedJson, StringComparison.Ordinal);
+        var listedCredential = Assert.Single(listed);
+        Assert.Equal(issued.Credential.Id, listedCredential.Id);
+        Assert.Equal(issued.Credential.ProjectId, listedCredential.ProjectId);
+        Assert.Equal(issued.Credential.Name, listedCredential.Name);
+        Assert.Equal(issued.Credential.Scopes, listedCredential.Scopes);
+        Assert.Equal(issued.Credential.IsActive, listedCredential.IsActive);
+        Assert.Equal(issued.Credential.IsExpired, listedCredential.IsExpired);
+        Assert.Equal(issued.Credential.IsRevoked, listedCredential.IsRevoked);
+        Assert.Equal(issued.Credential.CreatedAtUtc, listedCredential.CreatedAtUtc);
+        Assert.Equal(issued.Credential.ExpiresAtUtc, listedCredential.ExpiresAtUtc);
+    }
+
+    [Fact]
+    public async Task Credential_list_reports_expired_and_revoked_states()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+        var (active, activeError) = await service.IssueCredentialAsync(
+            fixture.ProjectId, "active", DateTime.UtcNow.AddDays(1));
+        var (expired, expiredError) = await service.IssueCredentialAsync(
+            fixture.ProjectId, "expired", DateTime.UtcNow.AddMinutes(-1));
+        var (revoked, revokedError) = await service.IssueCredentialAsync(
+            fixture.ProjectId, "revoked", DateTime.UtcNow.AddDays(1));
+
+        Assert.Null(activeError);
+        Assert.Null(expiredError);
+        Assert.Null(revokedError);
+        Assert.NotNull(active);
+        Assert.NotNull(expired);
+        Assert.NotNull(revoked);
+        var (didRevoke, revokeError) = await service.RevokeCredentialAsync(fixture.ProjectId, revoked.Credential.Id);
+        Assert.True(didRevoke);
+        Assert.Null(revokeError);
+
+        var (credentials, listError) = await service.ListCredentialsAsync(fixture.ProjectId);
+        Assert.Null(listError);
+        Assert.NotNull(credentials);
+        Assert.True(Assert.Single(credentials, item => item.Id == active.Credential.Id).IsActive);
+        var expiredInfo = Assert.Single(credentials, item => item.Id == expired.Credential.Id);
+        Assert.False(expiredInfo.IsActive);
+        Assert.True(expiredInfo.IsExpired);
+        Assert.False(expiredInfo.IsRevoked);
+        var revokedInfo = Assert.Single(credentials, item => item.Id == revoked.Credential.Id);
+        Assert.False(revokedInfo.IsActive);
+        Assert.False(revokedInfo.IsExpired);
+        Assert.True(revokedInfo.IsRevoked);
+    }
+
+    [Fact]
+    public async Task Revoke_credential_requires_project_ownership_and_rejects_repeat_revocation()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var otherProject = await fixture.Repository.CreateProjectAsync("Other project");
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+        var (issued, issueError) = await service.IssueCredentialAsync(fixture.ProjectId, "worktree");
+        Assert.Null(issueError);
+        Assert.NotNull(issued);
+
+        var (crossProjectRevoked, crossProjectError) = await service.RevokeCredentialAsync(
+            otherProject.Id, issued.Credential.Id);
+        Assert.False(crossProjectRevoked);
+        Assert.Equal(ProjectContextErrorCodes.ScopeMismatch, crossProjectError?.Code);
+        var stored = await fixture.Repository.GetCredentialByIdAsync(issued.Credential.Id);
+        Assert.NotNull(stored);
+        Assert.DoesNotContain(issued.RawKey, crossProjectError!.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(stored.KeyHash, crossProjectError.Message, StringComparison.Ordinal);
+        Assert.True(stored.IsActive);
+
+        var (revoked, revokeError) = await service.RevokeCredentialAsync(fixture.ProjectId, issued.Credential.Id);
+        Assert.True(revoked);
+        Assert.Null(revokeError);
+
+        var (revokedAgain, repeatError) = await service.RevokeCredentialAsync(fixture.ProjectId, issued.Credential.Id);
+        Assert.False(revokedAgain);
+        Assert.Equal(ProjectContextErrorCodes.InvalidArgument, repeatError?.Code);
+        Assert.Contains("already been revoked", repeatError!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Issue_credential_rejects_empty_and_overlong_names()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+
+        var (emptyName, emptyError) = await service.IssueCredentialAsync(fixture.ProjectId, "  ");
+        var (longName, longError) = await service.IssueCredentialAsync(fixture.ProjectId, new string('x', 256));
+        var (trimmedLongName, trimmedLongError) = await service.IssueCredentialAsync(
+            fixture.ProjectId,
+            " " + new string('x', 257) + " ");
+
+        Assert.Null(emptyName);
+        Assert.Equal(ProjectContextErrorCodes.InvalidArgument, emptyError?.Code);
+        Assert.Null(longName);
+        Assert.Equal(ProjectContextErrorCodes.InvalidArgument, longError?.Code);
+        Assert.Null(trimmedLongName);
+        Assert.Equal(ProjectContextErrorCodes.InvalidArgument, trimmedLongError?.Code);
+        Assert.Empty(await fixture.Repository.ListCredentialsAsync(fixture.ProjectId));
+    }
+
+    [Fact]
+    public async Task Issue_credential_rejects_unknown_and_archived_projects()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+
+        var (missing, missingError) = await service.IssueCredentialAsync("missing-project", "worktree");
+        var project = await fixture.Repository.GetProjectAsync(fixture.ProjectId);
+        Assert.NotNull(project);
+        await fixture.Repository.UpdateProjectAsync(
+            fixture.ProjectId,
+            project.Revision,
+            newName: null,
+            newDefaultWorkstreamId: null,
+            isArchived: true);
+        var (archived, archivedError) = await service.IssueCredentialAsync(fixture.ProjectId, "worktree");
+
+        Assert.Null(missing);
+        Assert.Equal(ProjectContextErrorCodes.InvalidArgument, missingError?.Code);
+        Assert.Null(archived);
+        Assert.Equal(ProjectContextErrorCodes.InvalidArgument, archivedError?.Code);
+        Assert.Contains("archived", archivedError!.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(await fixture.Repository.ListCredentialsAsync(fixture.ProjectId));
     }
 
     [Fact]

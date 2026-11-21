@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.76.0（2026-11-21）
+
+- 连接页新增“MCP管理”卡片，展示 12 个 MCP 工具的名称、简介、凭据参数和设置入口；MCP 总开关迁入连接页并控制 `/mcp`，并提供识图、搜索、灵感和项目记忆设置跳转。
+- 导入配置支持 Claude JSON、Codex JSON 和 Codex TOML。Local API Key 的配置预览默认遮罩敏感值；项目上下文凭据支持选择项目和工作区、签发 `sk-project-` 凭据（仅显示一次）、查看安全元数据，并在撤销时校验凭据所属项目。
+- 项目 MCP 连接配置同时携带认证头和 `X-LLMGateway-Workspace-Id`，`project_context_open` 在未显式传 `workspaceId` 时使用该连接工作区。`McpManagementCatalog` 集中维护工具目录和配置描述，不新增网络路由。
+- 验证：MCP 目录、项目记忆管理和双真实 MCP 客户端接力定向测试 30/30 通过；App Release 构建在宿主环境通过，0 错误，仅保留既有 WMC1506 警告。
+
 ## 0.75.8（2026-11-21）
 
 - Codex“帮我批准”成功解析到内置 `codex-auto-review` OAuth 路由后，跳过网关本地 5 小时和周额度阈值预检。账号匹配、认证和上游限额不变；普通对话、标题、竞争池和公开同名映射不豁免。

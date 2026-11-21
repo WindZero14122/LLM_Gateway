@@ -4,6 +4,21 @@ using LLMGateway.Infrastructure.ProjectContext;
 
 namespace LLMGateway.Server.ProjectContext;
 
+public sealed record ProjectMemoryCredentialInfo(
+    string Id,
+    string ProjectId,
+    string Name,
+    IReadOnlyList<string> Scopes,
+    bool IsActive,
+    bool IsExpired,
+    bool IsRevoked,
+    DateTime CreatedAtUtc,
+    DateTime? ExpiresAtUtc);
+
+public sealed record ProjectMemoryCredentialIssue(
+    ProjectMemoryCredentialInfo Credential,
+    string RawKey);
+
 /// <summary>
 /// Host-local project-memory administration. MCP callers continue to use
 /// ProjectContextService with project credentials; the desktop UI uses this
@@ -14,6 +29,8 @@ public sealed class ProjectMemoryManagementService(
     IProjectContextEmbedder embedder,
     ProjectCatalogSynchronizer? catalogSynchronizer = null)
 {
+    private const int MaxCredentialNameLength = 255;
+
     private readonly IProjectContextRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     private readonly IProjectContextEmbedder _embedder = embedder ?? throw new ArgumentNullException(nameof(embedder));
     private readonly ProjectCatalogSynchronizer? _catalogSynchronizer = catalogSynchronizer;
@@ -52,6 +69,87 @@ public sealed class ProjectMemoryManagementService(
                 new ProjectContextError(ProjectContextErrorCodes.InvalidArgument,
                     "Could not read project memory projects: " + exception.Message));
         }
+    }
+
+    public async Task<(IReadOnlyList<ProjectMemoryCredentialInfo>? Credentials, ProjectContextError? Error)> ListCredentialsAsync(
+        string projectId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(projectId))
+            return (null, Invalid("ProjectId is required."));
+        if (await _repository.GetProjectAsync(projectId, cancellationToken).ConfigureAwait(false) is null)
+            return (null, Invalid("Project was not found."));
+
+        var credentials = await _repository.ListCredentialsAsync(projectId, cancellationToken).ConfigureAwait(false);
+        var nowUtc = DateTime.UtcNow;
+        return (credentials.Select(credential => ToCredentialInfo(credential, nowUtc)).ToArray(), null);
+    }
+
+    public async Task<(IReadOnlyList<ContextWorkspace>? Workspaces, ProjectContextError? Error)> ListWorkspacesAsync(
+        string projectId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(projectId))
+            return (null, Invalid("ProjectId is required."));
+        if (await _repository.GetProjectAsync(projectId, cancellationToken).ConfigureAwait(false) is null)
+            return (null, Invalid("Project was not found."));
+
+        return (await _repository.ListWorkspacesAsync(projectId, cancellationToken).ConfigureAwait(false), null);
+    }
+
+    public async Task<(ProjectMemoryCredentialIssue? Credential, ProjectContextError? Error)> IssueCredentialAsync(
+        string projectId,
+        string name,
+        DateTime? expiresAtUtc = null,
+        CancellationToken cancellationToken = default)
+    {
+        var trimmedName = name?.Trim();
+        if (string.IsNullOrWhiteSpace(projectId))
+            return (null, Invalid("ProjectId is required."));
+        if (string.IsNullOrWhiteSpace(trimmedName) || trimmedName.Length > MaxCredentialNameLength)
+            return (null, Invalid($"Credential name is required and must be at most {MaxCredentialNameLength} characters."));
+
+        var project = await _repository.GetProjectAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (project is null)
+            return (null, Invalid("Project was not found."));
+        if (project.IsArchived)
+            return (null, Invalid("Cannot issue a credential for an archived project."));
+
+        var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential();
+        var created = await _repository.CreateCredentialAsync(
+            projectId,
+            trimmedName,
+            keyHash,
+            ProjectContextScopes.DefaultScopes,
+            expiresAtUtc,
+            cancellationToken).ConfigureAwait(false);
+        var info = ToCredentialInfo(created, DateTime.UtcNow);
+        return (new ProjectMemoryCredentialIssue(info, rawKey), null);
+    }
+
+    public async Task<(bool Revoked, ProjectContextError? Error)> RevokeCredentialAsync(
+        string projectId,
+        string credentialId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(credentialId))
+            return (false, Invalid("ProjectId and CredentialId are required."));
+        if (await _repository.GetProjectAsync(projectId, cancellationToken).ConfigureAwait(false) is null)
+            return (false, Invalid("Project was not found."));
+
+        var credential = await _repository.GetCredentialByIdAsync(credentialId, cancellationToken).ConfigureAwait(false);
+        if (credential is null)
+            return (false, Invalid("Credential was not found in this project."));
+        if (!string.Equals(credential.ProjectId, projectId, StringComparison.Ordinal))
+            return (false, new ProjectContextError(ProjectContextErrorCodes.ScopeMismatch,
+                "Credential does not belong to the selected project."));
+        if (!credential.IsActive)
+            return (false, Invalid("Credential has already been revoked."));
+
+        var revoked = await _repository.RevokeCredentialAsync(credentialId, cancellationToken).ConfigureAwait(false);
+        return revoked
+            ? (true, null)
+            : (false, Invalid("Credential was not found in this project."));
     }
 
     public async Task<(ContextMemoryListResponse? Response, ProjectContextError? Error)> ListMemoriesAsync(
@@ -300,6 +398,21 @@ public sealed class ProjectMemoryManagementService(
 
     private static ProjectContextError Invalid(string message) =>
         new(ProjectContextErrorCodes.InvalidArgument, message);
+
+    private static ProjectMemoryCredentialInfo ToCredentialInfo(ContextCredential credential, DateTime nowUtc)
+    {
+        var isExpired = credential.ExpiresAtUtc is { } expiresAtUtc && expiresAtUtc <= nowUtc;
+        return new ProjectMemoryCredentialInfo(
+            credential.Id,
+            credential.ProjectId,
+            credential.Name,
+            credential.Scopes.ToArray(),
+            credential.IsActive && !isExpired,
+            isExpired,
+            !credential.IsActive,
+            credential.CreatedAtUtc,
+            credential.ExpiresAtUtc);
+    }
 
     private static string NormalizePathKey(string path) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)).ToUpperInvariant();

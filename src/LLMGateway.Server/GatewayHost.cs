@@ -93,6 +93,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<ProjectContext.IProjectContextEmbedder>(static services => services.GetRequiredService<ProjectContext.ProjectContextEmbeddingService>());
         builder.Services.AddSingleton<ProjectContext.ProjectContextService>();
         builder.Services.AddSingleton<ProjectContext.ProjectMemoryManagementService>();
+        builder.Services.AddSingleton<McpManagementCatalog>();
         builder.Services.AddSingleton<ProjectContextTools>();
         builder.Services.AddSingleton<SqliteInspirationProjectRepository>();
         builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationProjectRepository>(static services => services.GetRequiredService<SqliteInspirationProjectRepository>());
@@ -322,7 +323,8 @@ public static class GatewayHost
             .WithTools<LLMGateway.Server.Mcp.ImageRecognitionTools>()
             .WithTools<LLMGateway.Server.Mcp.SearchTools>()
             .WithTools<LLMGateway.Server.Mcp.InspirationTools>()
-            .WithTools<LLMGateway.Server.Mcp.ProjectContextTools>();
+            .WithTools<LLMGateway.Server.Mcp.ProjectContextTools>()
+            .WithProjectContextAccessFilters();
 
         builder.Services.AddSingleton<LLMGateway.Core.Diagnostics.IDiagnosticStore>(services => new LLMGateway.Infrastructure.Diagnostics.FileDiagnosticStore(services.GetRequiredService<IDataDirectoryProvider>()));
         builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.DiagnosticCleanupService>();
