@@ -503,7 +503,8 @@ public static class ResponsesEndpoint
             codexExecutionCapture = new CodexExecutionCapture
             {
                 RequestBodyLimitBytes = routedBodyLimit,
-                ReplayAccountBinding = codexAccountBinding
+                ReplayAccountBinding = codexAccountBinding,
+                IsAutoReviewRequest = isAutoReviewRequest && internalRoute is not null
             };
             if (requestWasStreaming)
             {
