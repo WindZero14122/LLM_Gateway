@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前源码版本：`0.76.0`。连接页新增“MCP管理”，集中展示 MCP 工具、导入配置和设置入口，支持项目上下文专用凭据签发与撤销。
+当前源码版本：`0.76.1`。修复 Codex 直连阿里云 Token Plan Responses 时，上下文事件被当成缺少 `call_id` 的工具结果发送的问题。
 
 ## Project Context 0.75.6
 

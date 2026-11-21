@@ -49,11 +49,6 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
         {
             rawJson = CommandCodeRequestPolicy.NormalizeResponsesRequest(rawJson, execution.UpstreamModelId);
         }
-        else if (execution is { Kind: ProviderKind.OpenAiCompatibleApiKey, Protocol: UpstreamProtocol.Responses } &&
-                 AlibabaTokenPlanResponsesRequestPolicy.Matches(request.Endpoint))
-        {
-            rawJson = AlibabaTokenPlanResponsesRequestPolicy.Normalize(rawJson);
-        }
 
         var transient400RetryEnabled = commandCode && execution!.AllowRetry && modelMatchesRetryPolicy;
         var transportRetryEnabled = commandCode && execution is { AllowRetry: true };

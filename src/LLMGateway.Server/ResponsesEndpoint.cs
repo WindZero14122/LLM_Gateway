@@ -101,6 +101,7 @@ public static class ResponsesEndpoint
         var requestWasStreaming = false;
         var upstreamResponseTooLarge = false;
         var rejectedByProviderAdmission = false;
+        var rejectedByToolOutputValidation = false;
         long? directExecutionStarted = null;
         var logger = loggerFactory.CreateLogger("LLMGateway.Server.Responses");
         Provider? selectedProvider = null;
@@ -425,9 +426,17 @@ public static class ResponsesEndpoint
                     preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth,
                     preserveNativeAgentMessages: provider.Kind == ProviderKind.CodexOAuth);
             }
+
+            if (codexClientRequest && provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
+                upstreamProtocol == UpstreamProtocol.Responses &&
+                Compatibility.AlibabaTokenPlanResponsesRequestPolicy.Matches(provider.BaseUrl))
+            {
+                preparedJson = Compatibility.AlibabaTokenPlanResponsesRequestPolicy.Normalize(preparedJson);
+            }
         }
         catch (ProtocolAdapterException exception)
         {
+            rejectedByToolOutputValidation = exception.Code == Compatibility.AlibabaTokenPlanResponsesRequestPolicy.InvalidCallIdCode;
             ResponsesReplayDiagnostics.LogRejected(logger, rawJson, exception, requestId,
                 provider.Kind == ProviderKind.CodexOAuth, portableContextEnabled, routeKey);
             Diagnostics.DiagnosticSession.Current?.CaptureReplayRejected(rawJson, exception);
@@ -994,7 +1003,7 @@ public static class ResponsesEndpoint
                     ? (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds
                     : stopwatch.ElapsedMilliseconds;
                 IReadOnlyList<UsageAttempt> attempts;
-                if (rejectedByProviderAdmission || selectedProvider is null || selectedProviderModel is null ||
+                if (rejectedByProviderAdmission || rejectedByToolOutputValidation || selectedProvider is null || selectedProviderModel is null ||
                     context.Items.ContainsKey(typeof(ResponsesRequestBodyBudget)) ||
                     (codexExecutionCapture?.FailureReason == "request_too_large" && usageCapture.Attempts is not { Count: > 0 }))
                 {

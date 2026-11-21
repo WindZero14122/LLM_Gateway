@@ -60,7 +60,7 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
 
     public static int ProtocolAdapterStatus(ProtocolAdapterException exception)
         => exception.Code is "invalid_native_input_item" or "invalid_protocol_payload" or
-            "invalid_protocol_parameter" or "invalid_compaction_envelope"
+            "invalid_protocol_parameter" or "invalid_compaction_envelope" or Compatibility.AlibabaTokenPlanResponsesRequestPolicy.InvalidCallIdCode
             ? StatusCodes.Status400BadRequest
             : StatusCodes.Status409Conflict;
 
