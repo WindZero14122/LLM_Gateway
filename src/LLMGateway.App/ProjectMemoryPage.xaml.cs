@@ -495,7 +495,7 @@ public sealed partial class ProjectMemoryPage : Page
         SetBusy(true);
         try
         {
-            var result = await _host.CreateProjectAsync(fileName.Text, path.Text, CancellationToken.None);
+            var result = await _host.CreateProjectAsync(fileName.Text, path.Text, null, CancellationToken.None);
             if (!result.Success || result.Project is null)
             {
                 ShowStatus(result.Error ?? "创建项目失败。", InfoBarSeverity.Error);

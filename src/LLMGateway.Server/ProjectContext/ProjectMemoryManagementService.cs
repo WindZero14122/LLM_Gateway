@@ -1,5 +1,6 @@
 using System.Text;
 using LLMGateway.Core.ProjectContext;
+using LLMGateway.Infrastructure.ProjectContext;
 
 namespace LLMGateway.Server.ProjectContext;
 
@@ -10,10 +11,48 @@ namespace LLMGateway.Server.ProjectContext;
 /// </summary>
 public sealed class ProjectMemoryManagementService(
     IProjectContextRepository repository,
-    IProjectContextEmbedder embedder)
+    IProjectContextEmbedder embedder,
+    ProjectCatalogSynchronizer? catalogSynchronizer = null)
 {
     private readonly IProjectContextRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     private readonly IProjectContextEmbedder _embedder = embedder ?? throw new ArgumentNullException(nameof(embedder));
+    private readonly ProjectCatalogSynchronizer? _catalogSynchronizer = catalogSynchronizer;
+
+    public async Task<(IReadOnlyList<ContextProject> Projects, ProjectCatalogSyncResult? Sync, ProjectContextError? Error)> ListProjectsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ProjectCatalogSyncResult? sync = null;
+        if (_catalogSynchronizer is not null)
+        {
+            try
+            {
+                sync = await _catalogSynchronizer.SynchronizeAllAsync(Environment.MachineName, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                return (Array.Empty<ContextProject>(), sync,
+                    new ProjectContextError(ProjectContextErrorCodes.InvalidArgument,
+                        "Could not reconcile sidebar projects into project memory: " + exception.Message));
+            }
+        }
+
+        try
+        {
+            var projects = await _repository.ListProjectsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            return (projects, sync, null);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return (Array.Empty<ContextProject>(), sync,
+                new ProjectContextError(ProjectContextErrorCodes.InvalidArgument,
+                    "Could not read project memory projects: " + exception.Message));
+        }
+    }
 
     public async Task<(ContextMemoryListResponse? Response, ProjectContextError? Error)> ListMemoriesAsync(
         string projectId,
@@ -135,6 +174,7 @@ public sealed class ProjectMemoryManagementService(
         string name,
         string rootPath,
         string machineId,
+        string? inspirationProjectId = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -148,26 +188,119 @@ public sealed class ProjectMemoryManagementService(
         if (!pathProbe.Allowed)
             return (null, null, new ProjectContextError(ProjectContextErrorCodes.InvalidArgument, pathProbe.Message ?? "Workspace root is not safe."));
 
-        var project = await _repository.CreateProjectAsync(name.Trim(), cancellationToken: cancellationToken).ConfigureAwait(false);
-        var workspace = await _repository.RegisterWorkspaceAsync(project.Id, machineId.Trim(), Path.GetFullPath(rootPath), cancellationToken).ConfigureAwait(false);
-        var workstream = await _repository.CreateWorkstreamAsync(
-            project.Id,
-            "Main Development",
-            $"Active focus for {name.Trim()}",
-            "Development",
-            new[] { "general" },
-            new[] { "Focused verification complete", "Changes documented" },
-            workspaceId: workspace.Id,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-        project = await _repository.UpdateProjectAsync(
-            project.Id,
-            project.Revision,
-            newName: null,
-            newDefaultWorkstreamId: workstream.Id,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        ContextProject project;
+        ContextWorkspace workspace;
+        ContextWorkstream workstream;
+        if (string.IsNullOrWhiteSpace(inspirationProjectId) && _catalogSynchronizer is not null)
+        {
+            var created = await _catalogSynchronizer.CreateProjectAsync(
+                name.Trim(), Path.GetFullPath(rootPath), machineId.Trim(), cancellationToken).ConfigureAwait(false);
+            project = await LoadCreatedProjectAsync(created, cancellationToken).ConfigureAwait(false);
+            workspace = await LoadCreatedWorkspaceAsync(created, cancellationToken).ConfigureAwait(false);
+            workstream = await LoadCreatedWorkstreamAsync(created, cancellationToken).ConfigureAwait(false);
+        }
+        else if (!string.IsNullOrWhiteSpace(inspirationProjectId) && _catalogSynchronizer is not null)
+        {
+            var sync = await _catalogSynchronizer.SynchronizeProjectAsync(
+                inspirationProjectId.Trim(), machineId.Trim(), cancellationToken).ConfigureAwait(false);
+            if (sync.Warnings is { Count: > 0 })
+                return (null, null, Invalid(string.Join(" ", sync.Warnings)));
+            project = await LoadProjectAsync(inspirationProjectId.Trim(), "Sidebar project was not imported into project memory.", cancellationToken).ConfigureAwait(false);
+            workspace = await LoadWorkspaceAsync(project, rootPath, cancellationToken).ConfigureAwait(false);
+            workstream = await LoadDefaultWorkstreamAsync(project, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            project = await _repository.CreateProjectAsync(name.Trim(), cancellationToken: cancellationToken).ConfigureAwait(false);
+            workspace = await _repository.RegisterWorkspaceAsync(project.Id, machineId.Trim(), Path.GetFullPath(rootPath), cancellationToken).ConfigureAwait(false);
+            workstream = await _repository.CreateWorkstreamAsync(
+                project.Id,
+                "Main Development",
+                $"Active focus for {name.Trim()}",
+                "Development",
+                new[] { "general" },
+                new[] { "Focused verification complete", "Changes documented" },
+                workspaceId: workspace.Id,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            project = await UpdateDefaultWorkstreamAsync(project, workstream.Id, cancellationToken).ConfigureAwait(false);
+        }
         return (project, workstream, null);
     }
 
+    public Task<(ContextProject? Project, ContextWorkstream? Workstream, ProjectContextError? Error)> CreateProjectAsync(
+        string name,
+        string rootPath,
+        string machineId,
+        CancellationToken cancellationToken) =>
+        CreateProjectAsync(name, rootPath, machineId, inspirationProjectId: null, cancellationToken);
+
+    private async Task<ContextProject> LoadCreatedProjectAsync(
+        ProjectCatalogCreateResult created,
+        CancellationToken cancellationToken) =>
+        await LoadProjectAsync(created.ContextProjectId, "Project was not created in project memory.", cancellationToken)
+            .ConfigureAwait(false);
+
+    private async Task<ContextWorkspace> LoadCreatedWorkspaceAsync(
+        ProjectCatalogCreateResult created,
+        CancellationToken cancellationToken)
+    {
+        var workspace = await _repository.GetWorkspaceAsync(created.WorkspaceId, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Project workspace was not created.");
+        if (workspace.ProjectId != created.ContextProjectId)
+            throw new InvalidOperationException("Project workspace was not linked to the created project.");
+        return workspace;
+    }
+
+    private async Task<ContextWorkstream> LoadCreatedWorkstreamAsync(
+        ProjectCatalogCreateResult created,
+        CancellationToken cancellationToken)
+    {
+        var workstream = await _repository.GetWorkstreamAsync(created.WorkstreamId, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Project focus was not created.");
+        if (workstream.ProjectId != created.ContextProjectId || workstream.Status != ProjectContextWorkstreamStatus.Active)
+            throw new InvalidOperationException("Project focus was not active or linked to the created project.");
+        return workstream;
+    }
+
+    private async Task<ContextProject> LoadProjectAsync(
+        string projectId,
+        string missingMessage,
+        CancellationToken cancellationToken) =>
+        await _repository.GetProjectAsync(projectId, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException(missingMessage);
+
+    private async Task<ContextWorkspace> LoadWorkspaceAsync(
+        ContextProject project,
+        string rootPath,
+        CancellationToken cancellationToken)
+    {
+        var normalizedPath = NormalizePathKey(rootPath);
+        return (await _repository.ListWorkspacesAsync(project.Id, cancellationToken).ConfigureAwait(false))
+            .FirstOrDefault(item => item.NormalizedRootPath == normalizedPath)
+            ?? throw new InvalidOperationException("Sidebar project folder was not registered as a workspace.");
+    }
+
+    private async Task<ContextWorkstream> LoadDefaultWorkstreamAsync(
+        ContextProject project,
+        CancellationToken cancellationToken) =>
+        (await _repository.ListWorkstreamsAsync(project.Id, activeOnly: true, cancellationToken).ConfigureAwait(false))
+        .FirstOrDefault(item => item.Id == project.DefaultWorkstreamId)
+        ?? throw new InvalidOperationException("Project focus was not initialized.");
+
+    private async Task<ContextProject> UpdateDefaultWorkstreamAsync(
+        ContextProject project,
+        string workstreamId,
+        CancellationToken cancellationToken) =>
+        await _repository.UpdateProjectAsync(
+            project.Id,
+            project.Revision,
+            newName: null,
+            newDefaultWorkstreamId: workstreamId,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
     private static ProjectContextError Invalid(string message) =>
         new(ProjectContextErrorCodes.InvalidArgument, message);
+
+    private static string NormalizePathKey(string path) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)).ToUpperInvariant();
 }

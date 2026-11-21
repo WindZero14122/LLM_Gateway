@@ -9,7 +9,7 @@ internal interface IProjectMemoryPageHost
 {
     bool IsAvailable { get; }
     Task<ProjectMemoryProjectsResult> ListProjectsAsync(CancellationToken cancellationToken);
-    Task<ProjectMemoryProjectResult> CreateProjectAsync(string name, string rootPath, CancellationToken cancellationToken);
+    Task<ProjectMemoryProjectResult> CreateProjectAsync(string name, string rootPath, string? inspirationProjectId, CancellationToken cancellationToken);
     Task<ProjectMemoryWorkspacesResult> ListWorkspacesAsync(string projectId, CancellationToken cancellationToken);
     Task<ProjectMemoryListResult> ListMemoriesAsync(string projectId, string? workspaceId, string? query, bool includeWorkspaceMemories, int limit, CancellationToken cancellationToken);
     Task<ProjectMemoryStoreResult> StoreMemoryAsync(string projectId, string content, string scope, string? workspaceId, string[] tags, CancellationToken cancellationToken);
@@ -44,8 +44,11 @@ internal sealed class EmbeddedGatewayProjectMemoryHost : IProjectMemoryPageHost
         {
             var services = Services;
             if (services is null) return ProjectMemoryProjectsResult.Unavailable();
-            var repository = services.GetRequiredService<IProjectContextRepository>();
-            return ProjectMemoryProjectsResult.Ok(await repository.ListProjectsAsync(cancellationToken: cancellationToken).ConfigureAwait(false));
+            var service = services.GetRequiredService<ProjectMemoryManagementService>();
+            var (projects, _, error) = await service.ListProjectsAsync(cancellationToken).ConfigureAwait(false);
+            return error is null
+                ? ProjectMemoryProjectsResult.Ok(projects)
+                : ProjectMemoryProjectsResult.Failed(error.Message);
         }
         catch (Exception exception)
         {
@@ -53,7 +56,11 @@ internal sealed class EmbeddedGatewayProjectMemoryHost : IProjectMemoryPageHost
         }
     }
 
-    public async Task<ProjectMemoryProjectResult> CreateProjectAsync(string name, string rootPath, CancellationToken cancellationToken)
+    public async Task<ProjectMemoryProjectResult> CreateProjectAsync(
+        string name,
+        string rootPath,
+        string? inspirationProjectId,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -71,8 +78,15 @@ internal sealed class EmbeddedGatewayProjectMemoryHost : IProjectMemoryPageHost
             var services = Services;
             if (services is null) return ProjectMemoryProjectResult.Unavailable();
             var service = services.GetRequiredService<ProjectMemoryManagementService>();
+            var sidebarProject = string.IsNullOrWhiteSpace(inspirationProjectId)
+                ? null
+                : (await services.GetRequiredService<LLMGateway.Core.Inspirations.IInspirationProjectRepository>()
+                    .ListAsync(cancellationToken).ConfigureAwait(false))
+                    .FirstOrDefault(project => string.Equals(project.Id, inspirationProjectId, StringComparison.Ordinal));
+            if (!string.IsNullOrWhiteSpace(inspirationProjectId) && sidebarProject is null)
+                return ProjectMemoryProjectResult.Failed("侧边栏项目已不存在，无法创建对应的项目记忆。");
             var (project, workstream, error) = await service.CreateProjectAsync(
-                name, rootPath, Environment.MachineName, cancellationToken).ConfigureAwait(false);
+                name, rootPath, Environment.MachineName, sidebarProject?.Id, cancellationToken).ConfigureAwait(false);
             return error is null && project is not null && workstream is not null
                 ? ProjectMemoryProjectResult.Ok(project, workstream)
                 : ProjectMemoryProjectResult.Failed(error?.Message ?? "创建项目失败。");

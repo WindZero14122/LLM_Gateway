@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using LLMGateway.Core.ProjectContext;
+using LLMGateway.Infrastructure.ProjectContext;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -58,10 +59,12 @@ public static class ProjectContextMcpConstants
 
 [McpServerToolType]
 public sealed class ProjectContextTools(
-    ProjectContext.ProjectContextService service)
+    ProjectContext.ProjectContextService service,
+    ProjectCatalogSynchronizer? catalogSynchronizer = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
     private readonly ProjectContext.ProjectContextService _service = service ?? throw new ArgumentNullException(nameof(service));
+    private readonly ProjectCatalogSynchronizer? _catalogSynchronizer = catalogSynchronizer;
 
     [McpServerTool(Name = ProjectContextMcpConstants.OpenToolName, Title = "Open Project Context")]
     [Description("Call first in a new workspace. Returns core standards, current objective, latest checkpoint, required documents and a handoff workflow.")]
@@ -80,6 +83,11 @@ public sealed class ProjectContextTools(
         var credential = ProjectContextMcpAccessFilter.CurrentCredential
             ?? throw new InvalidOperationException("Project context authentication required.");
 
+        var syncWarning = await TrySynchronizeWorkspaceAsync(
+            workspacePath,
+            credential.ProjectId,
+            cancellationToken).ConfigureAwait(false);
+
         var request = new ProjectContextOpenRequest(
             workspaceId,
             workstreamId,
@@ -93,9 +101,45 @@ public sealed class ProjectContextTools(
 
         var (response, error) = await _service.OpenAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
+        {
+            var details = syncWarning is null
+                ? error.Details
+                : new { error.Details, workspaceSyncWarning = syncWarning };
+            throw new InvalidOperationException(ProjectContextToolError.Format(error with { Details = details }, credential.ProjectId));
+        }
 
         return JsonSerializer.Serialize(response, JsonOptions);
+    }
+
+    private async Task<string?> TrySynchronizeWorkspaceAsync(
+        string? workspacePath,
+        string projectId,
+        CancellationToken cancellationToken)
+    {
+        if (_catalogSynchronizer is null || string.IsNullOrWhiteSpace(workspacePath))
+            return null;
+
+        try
+        {
+            if (!Path.IsPathFullyQualified(workspacePath))
+                return "workspacePath must be absolute; the workspace was not synchronized.";
+            var sync = await _catalogSynchronizer.SynchronizeWorkspacePathAsync(
+                Environment.MachineName,
+                workspacePath,
+                projectId,
+                cancellationToken).ConfigureAwait(false);
+            return sync.Warnings is { Count: > 0 }
+                ? string.Join(" ", sync.Warnings)
+                : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            return "Workspace synchronization did not complete: " + exception.Message;
+        }
     }
 
     [McpServerTool(Name = ProjectContextMcpConstants.ReadDocumentToolName, Title = "Read Project Document")]
@@ -235,7 +279,6 @@ public sealed class ProjectContextTools(
     {
         var credential = ProjectContextMcpAccessFilter.CurrentCredential
             ?? throw new InvalidOperationException("Project context authentication required.");
-
         var (response, error) = await _service.SearchMemoriesAsync(
             credential,
             sessionId,

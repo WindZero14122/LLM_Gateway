@@ -196,6 +196,31 @@ public sealed class ProjectMemoryManagementServiceTests
         }
     }
 
+    [Fact]
+    public async Task Legacy_create_project_overload_still_resolves_with_default_token()
+    {
+        await using var fixture = await Fixture.CreateAsync(createWorkspaces: false);
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+        var root = Path.Combine(Path.GetTempPath(), "LLMGateway.MemoryManagement", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var (project, workstream, error) = await service.CreateProjectAsync(
+                "Legacy overload",
+                root,
+                "memory-management-machine",
+                default);
+
+            Assert.Null(error);
+            Assert.NotNull(project);
+            Assert.NotNull(workstream);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
     private sealed class FakeEmbedder : IProjectContextEmbedder
     {
         public Task<(float[]? Embedding, string? ModelKey, string? Warning)> GenerateAsync(

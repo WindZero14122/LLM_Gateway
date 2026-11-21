@@ -14,7 +14,7 @@
 - **工作区安全路径策略**：沿用经过严格门禁的路径判定规则，防止跨目录路径穿越与敏感文件泄露；
 - **项目长期记忆**：在 SQLite 中保留项目记忆文本和模型标识向量；由网关通过配置的 Embedding 模型生成向量，MCP 客户端只传文本。
 
-### Quick Start (0.75.5)
+### Quick Start (0.75.6)
 
 Register the workspace roots in the same gateway project, set its default active workstream, and issue project credentials. Enable MCP in the gateway; select the [Harness config template](../templates/harness-configs), set `LLM_GATEWAY_PROJECT_KEY` in the client process, and use this first message:
 
@@ -26,6 +26,7 @@ Pass exactly one of `workspacePath` (an exact, registered root on the gateway ho
 - `Bootstrap.Focus` comes from the selected active workstream and its last checkpoint. Selection prefers an explicit ID, then the project default, then an unambiguous workspace or project-wide workstream. `Bootstrap.Workflow` explains documents, checkpoints, and proposals.
 - `project_memory_store` defaults to `scope=workspace` as before; `scope=project` saves with null workspace and workstream IDs. `restrictToWorkspace=true` includes this workspace and project-shared items in both search modes. Unfiltered search still covers the full project. No SQLite migration is needed.
 - A successful `open` payload is limited to 32 KiB. Optional legacy plan/checkpoint details may be shortened with a warning; mandatory document entries are not silently dropped.
+- Sidebar projects are reconciled into project memory through the `inspiration_project_context_links` mapping table. The sidebar project ID is the durable identity; deleting a sidebar project archives its project-context project and keeps a tombstone so a later sync cannot recreate it. The project-memory page creates both sides, the workspace, the default active workstream, and the mapping in one SQLite transaction.
 
 ### Desktop and CLI administration
 

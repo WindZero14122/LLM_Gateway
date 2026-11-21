@@ -448,10 +448,14 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
         public async Task<LLMGateway.App.ProjectMemoryProjectsResult> ListProjectsAsync(CancellationToken cancellationToken) =>
             LLMGateway.App.ProjectMemoryProjectsResult.Ok(await repository.ListProjectsAsync(cancellationToken: cancellationToken).ConfigureAwait(false));
 
-        public async Task<LLMGateway.App.ProjectMemoryProjectResult> CreateProjectAsync(string name, string rootPath, CancellationToken cancellationToken)
+        public async Task<LLMGateway.App.ProjectMemoryProjectResult> CreateProjectAsync(
+            string name,
+            string rootPath,
+            string? inspirationProjectId,
+            CancellationToken cancellationToken)
         {
             var (project, workstream, error) = await management.CreateProjectAsync(
-                name, rootPath, Environment.MachineName, cancellationToken).ConfigureAwait(false);
+                name, rootPath, Environment.MachineName, inspirationProjectId, cancellationToken).ConfigureAwait(false);
             return error is null && project is not null && workstream is not null
                 ? LLMGateway.App.ProjectMemoryProjectResult.Ok(project, workstream)
                 : LLMGateway.App.ProjectMemoryProjectResult.Failed(error?.Message ?? "创建项目失败。");

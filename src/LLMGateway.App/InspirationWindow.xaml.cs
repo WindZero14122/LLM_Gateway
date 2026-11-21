@@ -1,5 +1,6 @@
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Infrastructure.ProjectContext;
 using LLMGateway.Core.Inspirations;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Automation;
@@ -21,6 +22,7 @@ public sealed partial class InspirationWindow : Window
     private const string SelectedProjectSettingKey = "Inspiration.SelectedProjectId";
     private SqliteGatewayConfigurationRepository? _settingsRepository;
     private SqliteInspirationProjectRepository? _projectRepository;
+    private ProjectCatalogSynchronizer? _catalogSynchronizer;
     private ISidebarPageNavigation _navigationPage;
     private readonly IProjectScopeAwarePage _projectScopePage;
     private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
@@ -88,6 +90,7 @@ public sealed partial class InspirationWindow : Window
         _settingsRepository = new SqliteGatewayConfigurationRepository(directories);
         var inspirationRepository = new SqliteInspirationRepository(directories);
         _projectRepository = new SqliteInspirationProjectRepository(directories);
+        _catalogSynchronizer = new ProjectCatalogSynchronizer(directories, _settingsRepository);
         PageContent.Initialize(inspirationRepository, _projectRepository, directories);
         FilesPageContent.Initialize(new LocalProjectFileSource(), new ProjectFileShellService());
         CostPageContent.Initialize(
@@ -189,6 +192,8 @@ public sealed partial class InspirationWindow : Window
         {
             await _settingsRepository!.InitializeAsync();
             await _projectRepository!.InitializeAsync();
+            if (_catalogSynchronizer is not null)
+                await _catalogSynchronizer.SynchronizeAllAsync(Environment.MachineName);
             var projects = await _projectRepository.ListAsync();
             var selectedProjectId = await _settingsRepository.GetAppSettingAsync(SelectedProjectSettingKey);
             var selectedProject = projects.FirstOrDefault(project =>
@@ -447,7 +452,18 @@ public sealed partial class InspirationWindow : Window
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null) return;
 
-            var project = await _projectRepository!.CreateAsync(folder.Name, folder.Path);
+            LLMGateway.Core.Inspirations.InspirationProject project;
+            if (_catalogSynchronizer is not null)
+            {
+                var created = await _catalogSynchronizer.CreateProjectAsync(
+                    folder.Name, folder.Path, Environment.MachineName);
+                project = (await _projectRepository!.ListAsync())
+                    .First(item => item.Id == created.InspirationProjectId);
+            }
+            else
+            {
+                project = await _projectRepository!.CreateAsync(folder.Name, folder.Path);
+            }
             await RefreshProjectCardsAsync();
             await TrySelectProjectAsync(project, persistSelection: true);
         }
@@ -468,7 +484,17 @@ public sealed partial class InspirationWindow : Window
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null) return;
 
-            var bound = await _projectRepository.BindFolderAsync(project.Id, folder.Path);
+            LLMGateway.Core.Inspirations.InspirationProject bound;
+            if (_catalogSynchronizer is not null)
+            {
+                await _catalogSynchronizer.SynchronizeWorkspaceAsync(project.Id, Environment.MachineName, folder.Path);
+                bound = (await _projectRepository.ListAsync())
+                    .First(item => item.Id == project.Id);
+            }
+            else
+            {
+                bound = await _projectRepository.BindFolderAsync(project.Id, folder.Path);
+            }
             await RefreshProjectCardsAsync();
             if (string.Equals(_projectScopePage.CurrentProjectScopeId, InspirationWorkspace.ForProject(project.Id), StringComparison.Ordinal))
             {
@@ -603,7 +629,9 @@ public sealed partial class InspirationWindow : Window
                 !await TrySelectProjectAsync(null, persistSelection: true))
                 return;
 
-            var deletion = await _projectRepository.DeleteAndArchiveAsync(project.Id);
+            var deletion = _catalogSynchronizer is null
+                ? await DeleteSidebarProjectOnlyAsync(project.Id)
+                : await DeleteSidebarProjectAndContextAsync(project.Id);
             if (!deletion.ProjectDeleted)
             {
                 await ShowProjectErrorAsync("项目已不存在", "刷新项目列表后重试。");
@@ -649,6 +677,16 @@ public sealed partial class InspirationWindow : Window
         button.Content = "确认";
         timer.Start();
     }
+
+    private async Task<LLMGateway.Core.Inspirations.InspirationProjectDeletionResult> DeleteSidebarProjectAndContextAsync(string projectId)
+    {
+        return _catalogSynchronizer is null
+            ? await _projectRepository!.DeleteAndArchiveAsync(projectId)
+            : await _catalogSynchronizer.DeleteSidebarProjectAsync(projectId);
+    }
+
+    private async Task<LLMGateway.Core.Inspirations.InspirationProjectDeletionResult> DeleteSidebarProjectOnlyAsync(string projectId) =>
+        await _projectRepository!.DeleteAndArchiveAsync(projectId);
 
     private async Task ShowProjectErrorAsync(string title, string message)
     {

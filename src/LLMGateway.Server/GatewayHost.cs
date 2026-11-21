@@ -83,6 +83,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<ILocalApiKeyService, LocalApiKeyService>();
         builder.Services.AddSingleton<IAuditSink, JsonFileAuditSink>();
         builder.Services.AddSingleton<SqliteGatewayConfigurationRepository>();
+        builder.Services.AddSingleton<ProjectCatalogSynchronizer>();
         builder.Services.AddSingleton<SqliteInspirationRepository>();
         builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationRepository>(static services => services.GetRequiredService<SqliteInspirationRepository>());
                 builder.Services.AddSingleton<SqliteProjectContextRepository>();

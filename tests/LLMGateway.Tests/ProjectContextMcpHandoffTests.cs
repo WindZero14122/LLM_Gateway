@@ -220,6 +220,73 @@ public sealed class ProjectContextMcpHandoffTests
         }
     }
 
+    [Fact]
+    public async Task Project_context_open_imports_a_sidebar_workspace_before_the_project_memory_page_loads()
+    {
+        using var timeout = new CancellationTokenSource(AcceptanceTimeout);
+        var cancellationToken = timeout.Token;
+        var root = Directory.CreateTempSubdirectory("llmgateway-project-mcp-sidebar-import-").FullName;
+        var workspace = Path.Combine(root, "workspace");
+        var dataDirectories = new LocalAppDataDirectoryProvider("LLMGateway", Path.Combine(root, "data"));
+
+        WebApplication? app = null;
+        McpClient? client = null;
+        HttpClient? http = null;
+        try
+        {
+            Directory.CreateDirectory(workspace);
+            var configurationRepository = new SqliteGatewayConfigurationRepository(dataDirectories);
+            await configurationRepository.InitializeAsync(cancellationToken);
+            await configurationRepository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+                "setting-up-key",
+                "Project context sidebar import setup",
+                LocalApiKey.ComputeSecretHash("sk-local-mcp-sidebar-import-setup"),
+                true,
+                DateTime.UtcNow,
+                null), cancellationToken);
+
+            var sidebarRepository = new SqliteInspirationProjectRepository(dataDirectories);
+            var sidebarProject = await sidebarRepository.CreateAsync("Sidebar only project", workspace, cancellationToken);
+            var projectRepository = new SqliteProjectContextRepository(dataDirectories);
+            var credentialService = new ProjectContextCredentialService();
+            var (rawKey, hash) = credentialService.GenerateCredential();
+            await projectRepository.CreateCredentialAsync(
+                sidebarProject.Id,
+                "Fresh client",
+                hash,
+                ProjectContextScopes.DefaultScopes,
+                cancellationToken: cancellationToken);
+
+            app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
+            await app.StartAsync(cancellationToken);
+            (client, http) = await ConnectMcpClientAsync(app, rawKey, "sidebar-import-client", cancellationToken);
+
+            var open = await CallToolAsync(client, ProjectContextMcpConstants.OpenToolName, cancellationToken,
+                new Dictionary<string, object?>
+                {
+                    ["workspacePath"] = workspace,
+                    ["harnessName"] = "fresh-default-harness"
+                });
+
+            Assert.Equal(sidebarProject.Id, open.GetProperty("ProjectId").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(open.GetProperty("WorkspaceId").GetString()));
+            Assert.Equal("Development",
+                open.GetProperty("Bootstrap").GetProperty("Focus").GetProperty("Phase").GetString());
+        }
+        finally
+        {
+            using var cleanupTimeout = new CancellationTokenSource(CleanupTimeout);
+            await DisposeClientAsync(client);
+            DisposeHttpClient(http);
+            if (app is not null)
+            {
+                await TryCleanupAsync(() => app.StopAsync(cleanupTimeout.Token).WaitAsync(cleanupTimeout.Token));
+                await TryCleanupAsync(() => app.DisposeAsync().AsTask().WaitAsync(cleanupTimeout.Token));
+            }
+            DeleteVerifiedTemporaryRoot(root);
+        }
+    }
+
     private static async Task<(McpClient Client, HttpClient TransportHttpClient)> ConnectMcpClientAsync(
         WebApplication app,
         string apiKey,

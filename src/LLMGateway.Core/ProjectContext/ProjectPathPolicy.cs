@@ -59,6 +59,9 @@ public static class ProjectPathPolicy
 
         if (!followReparsePoints)
         {
+            var rootLink = GetReparsePointMessage(root, Path.GetFileName(root) is { Length: > 0 } name ? name : root);
+            if (rootLink is not null)
+                return ProjectPathAccessResult.Deny(ProjectPathAccessDenial.LinkOrReparsePoint, rootLink);
             var loop = FindReparsePoint(root, target);
             if (loop is not null)
                 return ProjectPathAccessResult.Deny(ProjectPathAccessDenial.LinkOrReparsePoint, loop);
@@ -139,6 +142,34 @@ public static class ProjectPathPolicy
             }
         }
         return null;
+    }
+
+    private static string? GetReparsePointMessage(string path, string displayName)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                return $"链接或重解析点已跳过（{displayName}）。";
+            FileSystemInfo info = (attributes & FileAttributes.Directory) != 0
+                ? new DirectoryInfo(path)
+                : new FileInfo(path);
+            if (!string.IsNullOrEmpty(info.LinkTarget))
+                return $"符号链接已跳过（{displayName}）。";
+            return null;
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (Exception exception) when (IsPathOrAccessException(exception))
+        {
+            return $"无法确认目录是否为链接（{displayName}）。";
+        }
     }
 
     public static bool IsPathOrAccessException(Exception exception) =>
