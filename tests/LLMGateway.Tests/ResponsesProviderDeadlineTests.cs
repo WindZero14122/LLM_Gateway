@@ -79,6 +79,71 @@ public sealed class ResponsesProviderDeadlineTests
     }
 
     [Fact]
+    public async Task Single_concurrency_openai_responses_compaction_retries_rate_limit_and_returns_checkpoint()
+    {
+        await using var fixture = await TestFixture.CreateAsync(
+            timeoutSeconds: null, portableContext: true, singleConcurrency: true);
+        using var handler = new RateLimitedResponsesHandler(recoverAfterFirst: true);
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var model = Assert.Single(fixture.Catalog.GetEnabledModels(),
+            item => item.DirectMapping?.ProviderModelId == "provider-model");
+        var provider = Assert.IsType<Provider>(fixture.Catalog.FindProviderById("provider"));
+
+        Assert.True(model.IsDirect);
+        Assert.Equal(ProviderKind.OpenAiCompatibleApiKey, provider.Kind);
+        Assert.Equal(1, provider.TestConcurrency);
+
+        var context = fixture.CreateCompactionContext(CancellationToken.None, model.PublicModelId);
+        await InvokeEndpointAsync(fixture, context, httpClientFactory, ledger);
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Equal(2, handler.RequestBodies.Count);
+        Assert.Equal(handler.RequestBodies[0], handler.RequestBodies[1]);
+        Assert.DoesNotContain("compaction_trigger", handler.RequestBodies[0], StringComparison.Ordinal);
+        Assert.Contains("compact this conversation", handler.RequestBodies[0], StringComparison.Ordinal);
+
+        context.Response.Body.Position = 0;
+        using var compactResponse = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal("completed", compactResponse.RootElement.GetProperty("status").GetString());
+        Assert.StartsWith("resp_compact_", compactResponse.RootElement.GetProperty("id").GetString());
+        var compactItem = Assert.Single(compactResponse.RootElement.GetProperty("output").EnumerateArray());
+        Assert.Equal("compaction", compactItem.GetProperty("type").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(compactItem.GetProperty("encrypted_content").GetString()));
+
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
+        Assert.Equal(StatusCodes.Status200OK, record.FinalStatusCode);
+        Assert.Equal(
+            new[] { StatusCodes.Status429TooManyRequests, StatusCodes.Status200OK },
+            record.Attempts.Select(attempt => attempt.StatusCode).ToArray());
+    }
+
+    [Fact]
+    public async Task Single_concurrency_openai_responses_normal_inference_does_not_retry_rate_limit()
+    {
+        await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: null, singleConcurrency: true);
+        using var handler = new RateLimitedResponsesHandler(recoverAfterFirst: false);
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var model = Assert.Single(fixture.Catalog.GetEnabledModels(),
+            item => item.DirectMapping?.ProviderModelId == "provider-model");
+        var context = fixture.CreateContext(CancellationToken.None, model.PublicModelId);
+
+        await InvokeEndpointAsync(fixture, context, httpClientFactory, ledger);
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, context.Response.StatusCode);
+        Assert.Single(handler.RequestBodies);
+        context.Response.Body.Position = 0;
+        using var error = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal("rate_limit_error", error.RootElement.GetProperty("error").GetProperty("type").GetString());
+
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status429TooManyRequests, record.FinalStatusCode);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.Single(record.Attempts).StatusCode);
+    }
+
+    [Fact]
     public async Task Chat_stream_deadline_delivers_failure_and_records_504()
     {
         await using var fixture = await TestFixture.CreateAsync(1, UpstreamProtocol.ChatCompletions);
@@ -264,7 +329,8 @@ public sealed class ResponsesProviderDeadlineTests
                 secretProtector.Protect("provider-test-key"), true, 0,
                 TestConcurrency: singleConcurrency ? 1 : 4,
                 TimeoutSeconds: timeoutSeconds,
-                Protocol: protocol));
+                Protocol: protocol,
+                Kind: ProviderKind.OpenAiCompatibleApiKey));
             await repository.UpsertProviderModelAsync(new StoredProviderModel(
                 "provider-model", "provider", "upstream-model", "Responses test model", "{}", true, 0));
             if (singleConcurrency)
@@ -298,6 +364,26 @@ public sealed class ResponsesProviderDeadlineTests
             context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(
                 JsonSerializer.Serialize(new { model = modelId, input = "deadline test", stream })));
             context.Response.Body = new MemoryStream();
+            return context;
+        }
+
+        public DefaultHttpContext CreateCompactionContext(CancellationToken requestAborted, string modelId)
+        {
+            var context = CreateContext(requestAborted, modelId);
+            context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+            {
+                model = modelId,
+                stream = false,
+                input = new object[]
+                {
+                    new { type = "message", role = "user", content = "compact this conversation" },
+                    new { type = "compaction_trigger" }
+                },
+                client_metadata = new Dictionary<string, string>
+                {
+                    ["x-codex-turn-metadata"] = "{\"request_kind\":\"compaction\"}"
+                }
+            })));
             return context;
         }
 
@@ -337,6 +423,49 @@ public sealed class ResponsesProviderDeadlineTests
 
         public void Dispose() => _client.Dispose();
     }
+
+    private sealed class RateLimitedResponsesHandler(bool recoverAfterFirst) : HttpMessageHandler
+    {
+        public List<string> RequestBodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            RequestBodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            if (!recoverAfterFirst || RequestBodies.Count == 1)
+            {
+                return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent(
+                        "{\"error\":{\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\",\"message\":\"Try again later.\"}}",
+                        Encoding.UTF8,
+                        "application/json")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"id\":\"resp-summary\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"A concise summary of the conversation.\"}]}]}",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        }
+    }
+
+    private static Task InvokeEndpointAsync(
+        TestFixture fixture,
+        DefaultHttpContext context,
+        IHttpClientFactory httpClientFactory,
+        InMemoryUsageLedger ledger)
+        => ResponsesEndpoint.HandleAsync(context,
+            fixture.Services.GetRequiredService<GatewayAuthenticator>(), fixture.Runtime, fixture.Catalog,
+            httpClientFactory, ledger, fixture.Services.GetRequiredService<ILoggerFactory>(),
+            fixture.Services.GetRequiredService<ResponsesChatCompletionsAdapter>(),
+            fixture.Services.GetRequiredService<ICodexResponsesExecutor>(),
+            fixture.Services.GetRequiredService<CodexAccountResolver>(),
+            fixture.Services.GetRequiredService<AntigravityResponsesAdapter>());
 
     private sealed class HeldResponsesHandler : HttpMessageHandler
     {
