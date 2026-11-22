@@ -93,7 +93,7 @@ CLI stores are text-only by design. The gateway generates and records embeddings
 
 ## 3. 标准 MCP 工具定义
 
-MCP Server 挂载于网关 `/mcp` 端点，客户端使用 `Authorization: Bearer sk-project-...` 鉴权。
+从桌面「项目记忆」组生成的新配置使用 `/mcp/project-memory`，旧 `/mcp` 配置仍兼容。客户端使用 `Authorization: Bearer sk-project-...` 鉴权；桌面生成的配置携带所选工作区的 `X-LLMGateway-Workspace-Id`。
 
 | 工具名 | 用途 | 关键参数 | 返回值 |
 |---|---|---|---|

@@ -337,6 +337,7 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
     private static string SafePath(string? path)
     {
         if (path is "/v1/models" or "/v1/responses" or "/v1/chat/completions" or "/v1/messages" or "/v1/search" or "/v1/search/messages" or "/mcp") return path;
+        if (path is "/mcp/vision" or "/mcp/search" or "/mcp/inspiration" or "/mcp/project-memory") return path;
         return "/[other-route]";
     }
 }

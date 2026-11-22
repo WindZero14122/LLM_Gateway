@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using LLMGateway.Core.ProjectContext;
 using LLMGateway.Infrastructure.ProjectContext;
 using Microsoft.AspNetCore.Http;
@@ -11,6 +9,7 @@ public sealed class ProjectContextMcpCredentialState
 {
     public ContextCredential? Credential { get; init; }
     public string? WorkspaceId { get; init; }
+    public McpToolGroup? Group { get; init; }
 }
 
 
@@ -29,8 +28,8 @@ public static class ProjectContextMcpAccessFilter
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
 
-        var path = context.Request.Path.Value ?? string.Empty;
-        if (!path.StartsWith("/mcp", StringComparison.OrdinalIgnoreCase))
+        var route = context.GetEndpoint()?.Metadata.GetMetadata<McpRoute>() ?? McpEndpoint.FindRoute(context.Request.Path.Value);
+        if (route is null)
         {
             await next().ConfigureAwait(false);
             return;
@@ -64,8 +63,16 @@ public static class ProjectContextMcpAccessFilter
             return;
         }
 
+        var isProjectKey = token.StartsWith(ProjectContextConstants.ProjectCredentialPrefix, StringComparison.OrdinalIgnoreCase);
+        if (route.Group is { } group && isProjectKey != (McpManagementCatalog.GetGroupConnection(group).CredentialKind == McpCredentialKind.ProjectCredential))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await context.Response.WriteAsJsonAsync(new { error = "mcp_credential_kind_mismatch" }, context.RequestAborted).ConfigureAwait(false);
+            return;
+        }
+
         ContextCredential? projectCredential = null;
-        if (token.StartsWith(ProjectContextConstants.ProjectCredentialPrefix, StringComparison.OrdinalIgnoreCase))
+        if (isProjectKey)
         {
             var repository = context.RequestServices.GetRequiredService<IProjectContextRepository>();
             var keyHash = ProjectContextCredentialService.ComputeKeyHash(token);
@@ -84,7 +91,9 @@ public static class ProjectContextMcpAccessFilter
         else
         {
             var authenticator = context.RequestServices.GetRequiredService<GatewayAuthenticator>();
-            var result = await authenticator.AuthenticateAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
+            var result = await (route.Group is null
+                ? authenticator.AuthenticateAsync(context.Request, context.RequestAborted)
+                : authenticator.AuthenticateLocalApiKeyAsync(context.Request, context.RequestAborted)).ConfigureAwait(false);
             if (!result.IsAuthenticated)
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -96,17 +105,24 @@ public static class ProjectContextMcpAccessFilter
 
         var state = new ProjectContextMcpCredentialState
         {
+            Group = route.Group,
             Credential = projectCredential,
             WorkspaceId = projectCredential is null
                 ? null
                 : context.Request.Headers[McpManagementCatalog.WorkspaceIdHeaderName].ToString().Trim()
         };
-        CurrentStateHolder.Value = state;
         context.Items[typeof(ProjectContextMcpCredentialState).FullName!] = state;
         context.Items["ProjectContext.Credential"] = projectCredential;
 
-        // Local API keys have full access. Project-scoped credentials are restricted by the
-        // MCP protocol filters registered from GatewayHost.
-        await next().ConfigureAwait(false);
+        var previous = CurrentStateHolder.Value;
+        CurrentStateHolder.Value = state;
+        try
+        {
+            await next().ConfigureAwait(false);
+        }
+        finally
+        {
+            CurrentStateHolder.Value = previous;
+        }
     }
 }

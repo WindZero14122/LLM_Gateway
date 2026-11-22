@@ -10,27 +10,32 @@ public static class ProjectContextMcpOptionsExtensions
     public static IMcpServerBuilder WithProjectContextAccessFilters(this IMcpServerBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        builder.Services.AddHttpContextAccessor();
         return builder.WithRequestFilters(filters =>
         {
             filters.AddListToolsFilter(next => (request, cancellationToken) =>
             {
-                BindState(request);
-                if (ResolveState(request)?.Credential is null)
+                var state = ResolveState(request);
+                if (state is { Credential: null, Group: null })
                     return next(request, cancellationToken);
 
-                return FilterProjectToolsAsync(next, request, cancellationToken);
+                return FilterToolsAsync(next, request, state, cancellationToken);
             });
             filters.AddCallToolFilter(next => (request, cancellationToken) =>
             {
-                BindState(request);
-                if (ResolveState(request)?.Credential is not null &&
-                    request.Params is { Name: var toolName } &&
-                    !ProjectContextMcpConstants.AllToolNames.Contains(toolName))
+                var state = ResolveState(request);
+                var toolName = request.Params?.Name;
+                if (state is null || (toolName is not null && !IsAllowed(state, toolName)))
                 {
                     return ValueTask.FromResult(new CallToolResult
                     {
                         IsError = true,
-                        Content = [new TextContentBlock { Text = "Tool " + toolName + " is not accessible with project-scoped credentials." }]
+                        Content = [new TextContentBlock { Text = state switch
+                        {
+                            { Group: not null } => "Tool is not accessible in this MCP group.",
+                            { Credential: not null } => $"Tool {toolName} is not accessible with project-scoped credentials.",
+                            _ => "Tool is not accessible without MCP authorization."
+                        } }]
                     });
                 }
 
@@ -39,14 +44,18 @@ public static class ProjectContextMcpOptionsExtensions
         });
     }
 
-    private static async ValueTask<ListToolsResult> FilterProjectToolsAsync(
+    private static async ValueTask<ListToolsResult> FilterToolsAsync(
         McpRequestHandler<ListToolsRequestParams, ListToolsResult> next,
         RequestContext<ListToolsRequestParams> request,
+        ProjectContextMcpCredentialState? state,
         CancellationToken cancellationToken)
     {
+        if (state is null)
+            return new ListToolsResult { Tools = [] };
+
         var result = await next(request, cancellationToken).ConfigureAwait(false);
         var tools = result.Tools
-            .Where(tool => ProjectContextMcpConstants.AllToolNames.Contains(tool.Name))
+            .Where(tool => IsAllowed(state, tool.Name))
             .ToArray();
         return tools.Length == result.Tools.Count ? result : new ListToolsResult
         {
@@ -57,25 +66,15 @@ public static class ProjectContextMcpOptionsExtensions
         };
     }
 
-    private static void BindState<TParams>(RequestContext<TParams> request)
-    {
-        if (request.Items.ContainsKey(typeof(ProjectContextMcpCredentialState).FullName!))
-            return;
-
-        var httpContext = request.Services?.GetService<IHttpContextAccessor>()?.HttpContext;
-        if (httpContext?.Items.TryGetValue(typeof(ProjectContextMcpCredentialState).FullName!, out var item) == true &&
-            item is ProjectContextMcpCredentialState state)
-        {
-            request.Items[typeof(ProjectContextMcpCredentialState).FullName!] = state;
-        }
-    }
+    private static bool IsAllowed(ProjectContextMcpCredentialState state, string name) =>
+        (state.Credential is null || ProjectContextMcpConstants.AllToolNames.Contains(name)) &&
+        (state.Group is not { } group || McpManagementCatalog.IsToolInGroup(group, name));
 
     private static ProjectContextMcpCredentialState? ResolveState<TParams>(RequestContext<TParams> request)
     {
-        BindState(request);
-        return request.Items.TryGetValue(typeof(ProjectContextMcpCredentialState).FullName!, out var item) &&
-            item is ProjectContextMcpCredentialState state
-            ? state
-            : ProjectContextMcpAccessFilter.CurrentState;
+        var httpContext = request.Services?.GetService<IHttpContextAccessor>()?.HttpContext;
+        return httpContext?.Items.TryGetValue(typeof(ProjectContextMcpCredentialState).FullName!, out var item) == true
+            ? item as ProjectContextMcpCredentialState
+            : null;
     }
 }

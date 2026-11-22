@@ -287,6 +287,42 @@ public sealed class McpManagementCatalogTests
             _catalog.GenerateConnectionJson(8317, McpCredentialKind.ProjectCredential, "sk-local-test-key", "workspace-123"));
     }
 
+    [Fact]
+    public void GroupedExports_HaveUniqueServerNamesAndEndpointsAcrossAllFormats()
+    {
+        var groups = new[]
+        {
+            (McpToolGroup.Vision, "LLMGateway-Vision", "/mcp/vision"),
+            (McpToolGroup.Search, "LLMGateway-Search", "/mcp/search"),
+            (McpToolGroup.Inspiration, "LLMGateway-Inspiration", "/mcp/inspiration"),
+            (McpToolGroup.ProjectMemory, "LLMGateway-ProjectMemory", "/mcp/project-memory")
+        };
+        Assert.Equal(_catalog.Items.Select(item => item.ToolName).Order(StringComparer.Ordinal),
+            groups.SelectMany(group => _catalog.ItemsForGroup(group.Item1)).Select(item => item.ToolName).Order(StringComparer.Ordinal));
+        foreach (var (group, serverName, path) in groups)
+        foreach (var format in Enum.GetValues<McpConnectionFormat>())
+        {
+            var project = group == McpToolGroup.ProjectMemory;
+            var credential = project ? McpCredentialKind.ProjectCredential : McpCredentialKind.LocalApiKey;
+            var text = _catalog.GenerateConnectionText(9234, credential, project ? "sk-project-test" : "sk-local-test", "workspace-123", format, group);
+            var url = "http://127.0.0.1:9234" + path;
+            if (format == McpConnectionFormat.CodexToml)
+            {
+                Assert.StartsWith($"[mcp_servers.{serverName}]", text, StringComparison.Ordinal);
+                Assert.Contains($"url = \"{url}\"", text, StringComparison.Ordinal);
+            }
+            else
+            {
+                using var json = JsonDocument.Parse(text);
+                var server = Assert.Single(json.RootElement.GetProperty("mcpServers").EnumerateObject());
+                Assert.Equal(serverName, server.Name);
+                Assert.Equal(url, server.Value.GetProperty("url").GetString());
+            }
+            Assert.Equal(project, text.Contains(McpManagementCatalog.WorkspaceIdHeaderName, StringComparison.Ordinal));
+        }
+        Assert.Throws<ArgumentException>(() => _catalog.GenerateConnectionText(9234, McpCredentialKind.LocalApiKey, "sk-local-test", group: McpToolGroup.ProjectMemory));
+    }
+
     private McpToolCatalogItem Find(string name) => _catalog.Items.Single(item => item.ToolName == name);
 
     private static string ProtocolName(string methodName)

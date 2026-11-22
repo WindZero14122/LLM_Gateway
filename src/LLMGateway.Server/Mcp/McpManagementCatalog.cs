@@ -28,6 +28,8 @@ public enum McpConnectionFormat
     CodexToml
 }
 
+public enum McpToolGroup { Vision, Search, Inspiration, ProjectMemory }
+
 public sealed record McpToolCatalogItem(
     string ToolName,
     string DisplayName,
@@ -77,19 +79,53 @@ public sealed class McpManagementCatalog
 
     public ImmutableArray<McpToolCatalogItem> Items => CatalogItems;
 
+    public ImmutableArray<McpToolCatalogItem> ItemsForGroup(McpToolGroup group) =>
+        CatalogItems.Where(item => IsToolInGroup(group, item.ToolName)).ToImmutableArray();
+
+    internal static bool IsToolInGroup(McpToolGroup group, string name) => group switch
+    {
+        McpToolGroup.Vision => name == "describe_image",
+        McpToolGroup.Search => name == "web_search",
+        McpToolGroup.Inspiration => name is "list_inspiration_projects" or "create_inspiration",
+        McpToolGroup.ProjectMemory => ProjectContextMcpConstants.AllToolNames.Contains(name),
+        _ => false
+    };
+
+    internal static (string Path, string ServerName, McpCredentialKind CredentialKind) GetGroupConnection(McpToolGroup group) => group switch
+    {
+        McpToolGroup.Vision => ("/mcp/vision", "LLMGateway-Vision", McpCredentialKind.LocalApiKey),
+        McpToolGroup.Search => ("/mcp/search", "LLMGateway-Search", McpCredentialKind.LocalApiKey),
+        McpToolGroup.Inspiration => ("/mcp/inspiration", "LLMGateway-Inspiration", McpCredentialKind.LocalApiKey),
+        McpToolGroup.ProjectMemory => ("/mcp/project-memory", "LLMGateway-ProjectMemory", McpCredentialKind.ProjectCredential),
+        _ => throw new ArgumentOutOfRangeException(nameof(group))
+    };
+
+    private static (string Url, string ServerName) GetConnection(int port, McpCredentialKind credentialKind, McpToolGroup? group)
+    {
+        if (group is not { } toolGroup)
+            return (GatewayHost.BuildMcpEndpointUrl(port), credentialKind == McpCredentialKind.ProjectCredential ? ProjectServerName : LocalServerName);
+
+        var connection = GetGroupConnection(toolGroup);
+        if (connection.CredentialKind != credentialKind)
+            throw new ArgumentException("The credential kind does not match the MCP tool group.", nameof(credentialKind));
+        return (GatewayHost.BuildListenUrl(port) + connection.Path, connection.ServerName);
+    }
+
     public string GenerateConnectionJson(
         int port,
         McpCredentialKind credentialKind,
         string bearerKey,
         string? workspaceId = null,
-        McpConnectionFormat format = McpConnectionFormat.ClaudeJson)
+        McpConnectionFormat format = McpConnectionFormat.ClaudeJson,
+        McpToolGroup? group = null)
     {
         if (format == McpConnectionFormat.CodexToml)
-            return GenerateCodexToml(port, credentialKind, bearerKey, workspaceId);
+            return GenerateCodexToml(port, credentialKind, bearerKey, workspaceId, group);
 
         if (!Enum.IsDefined(format))
             throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown MCP connection format.");
         ValidateConnectionArguments(port, credentialKind, bearerKey, workspaceId);
+        var (url, serverName) = GetConnection(port, credentialKind, group);
 
         var isProjectCredential = credentialKind == McpCredentialKind.ProjectCredential;
         var headers = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -106,11 +142,10 @@ public sealed class McpManagementCatalog
         var server = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["type"] = "http",
-            ["url"] = GatewayHost.BuildMcpEndpointUrl(port),
+            ["url"] = url,
             ["headers"] = headers
         };
 
-        var serverName = isProjectCredential ? ProjectServerName : LocalServerName;
         var configuration = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["mcpServers"] = new Dictionary<string, object>(StringComparer.Ordinal)
@@ -127,23 +162,25 @@ public sealed class McpManagementCatalog
         McpCredentialKind credentialKind,
         string bearerKey,
         string? workspaceId = null,
-        McpConnectionFormat format = McpConnectionFormat.ClaudeJson) =>
+        McpConnectionFormat format = McpConnectionFormat.ClaudeJson,
+        McpToolGroup? group = null) =>
         format == McpConnectionFormat.CodexToml
-            ? GenerateCodexToml(port, credentialKind, bearerKey, workspaceId)
-            : GenerateConnectionJson(port, credentialKind, bearerKey, workspaceId, format);
+            ? GenerateCodexToml(port, credentialKind, bearerKey, workspaceId, group)
+            : GenerateConnectionJson(port, credentialKind, bearerKey, workspaceId, format, group);
 
     private static string GenerateCodexToml(
         int port,
         McpCredentialKind credentialKind,
         string bearerKey,
-        string? workspaceId)
+        string? workspaceId,
+        McpToolGroup? group)
     {
         ValidateConnectionArguments(port, credentialKind, bearerKey, workspaceId);
-        var serverName = credentialKind == McpCredentialKind.ProjectCredential ? ProjectServerName : LocalServerName;
+        var (url, serverName) = GetConnection(port, credentialKind, group);
         var lines = new List<string>
         {
             $"[mcp_servers.{serverName}]",
-            $"url = \"{GatewayHost.BuildMcpEndpointUrl(port)}\"",
+            $"url = \"{url}\"",
             "enabled = true"
         };
         if (credentialKind == McpCredentialKind.ProjectCredential)

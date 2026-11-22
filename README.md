@@ -1,6 +1,13 @@
 # LLM Gateway
 
-当前源码版本：`0.77.1`。MCP 管理按本地工具和项目上下文工具分组，每组只需导入一次连接配置。刷新成功提示在 3 秒后自动关闭。Codex 网关合成压缩保留有预算的续跑检查点和自动降级。
+当前源码版本：`0.78.0`。MCP 管理分为识图、网页搜索、灵感库和项目记忆，每组只需导入一次连接配置。刷新成功提示仍在 3 秒后自动关闭，旧 `/mcp` 配置仍兼容。
+
+| MCP 分组 | 端点 | 凭据 |
+| --- | --- | --- |
+| 识图 | `/mcp/vision` | Local API Key |
+| 网页搜索 | `/mcp/search` | Local API Key |
+| 灵感库 | `/mcp/inspiration` | Local API Key |
+| 项目记忆 | `/mcp/project-memory` | 项目凭据（桌面导出时绑定所选工作区） |
 
 ## Project Context 0.75.6
 

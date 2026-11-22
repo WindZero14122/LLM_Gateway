@@ -456,6 +456,41 @@ public sealed class ProjectContextMcpHandoffTests
             Assert.Contains("create_inspiration", localToolNames);
             Assert.All(ProjectContextMcpConstants.AllToolNames, name => Assert.Contains(name, localToolNames));
 
+            (string Path, string Key, string[] Names, string DeniedTool)[] groups =
+            [
+                ("/mcp/vision", "sk-local-mcp-tool-scope", ["describe_image"], "web_search"),
+                ("/mcp/search", "sk-local-mcp-tool-scope", ["web_search"], "list_inspiration_projects"),
+                ("/mcp/inspiration", "sk-local-mcp-tool-scope", ["create_inspiration", "list_inspiration_projects"], "describe_image"),
+                ("/mcp/project-memory", rawKey, ProjectContextMcpConstants.AllToolNames.Order(StringComparer.Ordinal).ToArray(), "web_search")
+            ];
+            foreach (var (path, key, names, deniedTool) in groups)
+            {
+                var (groupClient, groupHttp) = await ConnectMcpClientAsync(app, key, "group-client", cancellationToken, path: path);
+                try
+                {
+                    var groupTools = await groupClient.ListToolsAsync(cancellationToken: cancellationToken);
+                    Assert.Equal(names, groupTools.Select(tool => tool.Name).Order(StringComparer.Ordinal));
+                    var rejection = await groupClient.CallToolAsync(deniedTool, new Dictionary<string, object?>(), cancellationToken: cancellationToken);
+                    Assert.True(rejection.IsError);
+                    Assert.Equal("Tool is not accessible in this MCP group.", Assert.Single(rejection.Content.OfType<TextContentBlock>()).Text);
+                }
+                finally
+                {
+                    await DisposeClientAsync(groupClient);
+                    DisposeHttpClient(groupHttp);
+                }
+            }
+
+            foreach (var (path, key) in new[] { ("/mcp/vision", rawKey), ("/mcp/project-memory", "sk-local-mcp-tool-scope") })
+            {
+                using var invalid = new HttpRequestMessage(HttpMethod.Get, app.Urls.First() + path);
+                invalid.Headers.Authorization = new("Bearer", key);
+                using var response = await localHttp.SendAsync(invalid, cancellationToken);
+                Assert.Equal(System.Net.HttpStatusCode.Forbidden, response.StatusCode);
+            }
+            using var unknown = await localHttp.GetAsync(app.Urls.First() + "/mcp/unknown-group", cancellationToken);
+            Assert.Equal(System.Net.HttpStatusCode.NotFound, unknown.StatusCode);
+
             var projectToolNames = (await projectClient.ListToolsAsync(cancellationToken: cancellationToken))
                 .Select(tool => tool.Name)
                 .OrderBy(name => name, StringComparer.Ordinal)
@@ -558,7 +593,7 @@ public sealed class ProjectContextMcpHandoffTests
                 new Dictionary<string, string>
                 {
                     [McpManagementCatalog.WorkspaceIdHeaderName] = registeredWorkspace.Id
-                });
+                }, path: "/mcp/project-memory");
 
             var open = await CallToolAsync(client, ProjectContextMcpConstants.OpenToolName, cancellationToken,
                 new Dictionary<string, object?>
@@ -679,7 +714,8 @@ public sealed class ProjectContextMcpHandoffTests
         string apiKey,
         string clientName,
         CancellationToken cancellationToken,
-        IReadOnlyDictionary<string, string>? additionalHeaders = null)
+        IReadOnlyDictionary<string, string>? additionalHeaders = null,
+        string path = "/mcp")
     {
         var headers = new Dictionary<string, string>
         {
@@ -693,7 +729,7 @@ public sealed class ProjectContextMcpHandoffTests
         var transport = new HttpClientTransport(
             new HttpClientTransportOptions
             {
-                Endpoint = new Uri(app.Urls.First() + "/mcp"),
+                Endpoint = new Uri(app.Urls.First() + path),
                 TransportMode = HttpTransportMode.StreamableHttp,
                 Name = clientName,
                 ConnectionTimeout = TimeSpan.FromSeconds(15),

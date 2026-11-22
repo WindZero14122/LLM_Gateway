@@ -25,6 +25,7 @@ public sealed partial class MainPage
     private bool _loadingMcpWorkspaceSelection;
     private bool _mcpManagementRefreshRunning;
     private bool _projectCredentialOperationRunning;
+    private bool _mcpLocalConfigRunning;
     private ContentDialog? _mcpActiveContentDialog;
     private DispatcherQueueTimer? _mcpRefreshStatusTimer;
     private bool _mcpManagementResponsiveNarrow;
@@ -32,11 +33,12 @@ public sealed partial class MainPage
     private int _mcpProjectLoadVersion;
     private int _mcpSelectionChangedLoadVersion;
 
-    public ObservableCollection<McpToolRow> McpLocalTools { get; } = [];
+    public ObservableCollection<McpLocalGroupRow> McpLocalGroups { get; } = [];
     public ObservableCollection<McpToolRow> McpProjectTools { get; } = [];
     public ObservableCollection<McpProjectRow> McpProjects => _mcpProjects;
     public ObservableCollection<McpWorkspaceRow> McpWorkspaces => _mcpWorkspaces;
     public ObservableCollection<McpCredentialRow> McpCredentialItems => _mcpCredentialItems;
+    private int McpToolCount => McpLocalGroups.Sum(group => group.Tools.Count) + McpProjectTools.Count;
 
     private async void McpManagementCard_Loaded(object sender, RoutedEventArgs e)
     {
@@ -88,13 +90,13 @@ public sealed partial class MainPage
             McpManagementRefreshButton.IsEnabled = false;
             var services = app.GetEmbeddedGatewayServices();
             var catalog = services?.GetService<McpManagementCatalog>() ?? new McpManagementCatalog();
-            McpLocalTools.Clear();
+            McpLocalGroups.Clear();
+            McpLocalGroups.Add(new(McpToolGroup.Vision, "识图", catalog));
+            McpLocalGroups.Add(new(McpToolGroup.Search, "网页搜索", catalog));
+            McpLocalGroups.Add(new(McpToolGroup.Inspiration, "灵感库", catalog));
             McpProjectTools.Clear();
-            foreach (var item in catalog.Items)
-            {
-                var group = item.CredentialKind == McpCredentialKind.ProjectCredential ? McpProjectTools : McpLocalTools;
-                group.Add(new McpToolRow(item));
-            }
+            foreach (var item in catalog.ItemsForGroup(McpToolGroup.ProjectMemory))
+                McpProjectTools.Add(new McpToolRow(item));
 
             if (services is null)
             {
@@ -166,7 +168,7 @@ public sealed partial class MainPage
         else
         {
             ClearMcpProjectDetails();
-            SetMcpManagementStatus(InfoBarSeverity.Informational, "暂无项目", $"已加载 {McpLocalTools.Count + McpProjectTools.Count} 个 MCP 工具。打开项目记忆页创建或关联项目。");
+            SetMcpManagementStatus(InfoBarSeverity.Informational, "暂无项目", $"已加载 {McpToolCount} 个 MCP 工具。打开项目记忆页创建或关联项目。");
         }
     }
 
@@ -272,7 +274,7 @@ public sealed partial class MainPage
             else if (selectedWorkspace is null)
                 SetMcpManagementStatus(InfoBarSeverity.Informational, "没有可用工作区", "项目凭据配置需要一个活动工作区；可从项目记忆页面登记工作区。");
             else
-                SetMcpManagementStatus(InfoBarSeverity.Success, "已刷新", $"已加载 {McpLocalTools.Count + McpProjectTools.Count} 个 MCP 工具和 {credentials?.Count ?? 0} 个项目凭据。", dismissAfterRefresh: true);
+                SetMcpManagementStatus(InfoBarSeverity.Success, "已刷新", $"已加载 {McpToolCount} 个 MCP 工具和 {credentials?.Count ?? 0} 个项目凭据。", dismissAfterRefresh: true);
 
             ApplyMcpManagementResponsiveLayout();
         }
@@ -325,7 +327,7 @@ public sealed partial class MainPage
 
     private async void McpIssueCredentialButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_projectCredentialOperationRunning || _mcpManagementRefreshRunning || _mcpActiveContentDialog is not null)
+        if (_projectCredentialOperationRunning || _mcpManagementRefreshRunning || _mcpLocalConfigRunning || _mcpActiveContentDialog is not null)
             return;
 
         if (McpProjectCombo.SelectedItem is not McpProjectRow projectRow ||
@@ -386,7 +388,8 @@ public sealed partial class MainPage
             McpCredentialKind.ProjectCredential,
             issue.RawKey,
             workspaceId,
-            GetSelectedMcpConnectionFormat(format));
+            GetSelectedMcpConnectionFormat(format),
+            McpToolGroup.ProjectMemory);
         var configurationPreview = CreateSecretTextBlock(configurationText);
         var content = new StackPanel { Spacing = 10 };
         content.Children.Add(new InfoBar
@@ -420,7 +423,8 @@ public sealed partial class MainPage
                 McpCredentialKind.ProjectCredential,
                 issue.RawKey,
                 workspaceId,
-                GetSelectedMcpConnectionFormat(format));
+                GetSelectedMcpConnectionFormat(format),
+                McpToolGroup.ProjectMemory);
             configurationPreview.Text = configurationText;
         };
 
@@ -491,29 +495,36 @@ public sealed partial class MainPage
 
     private async void McpLocalConfigButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_projectCredentialOperationRunning || _mcpActiveContentDialog is not null)
+        if (_projectCredentialOperationRunning || _mcpLocalConfigRunning || _mcpActiveContentDialog is not null ||
+            sender is not Button { Tag: McpLocalGroupRow group })
             return;
 
+        _mcpLocalConfigRunning = true;
         try
         {
             var rawKey = await PickLocalApiKeyAsync();
             if (!string.IsNullOrWhiteSpace(rawKey))
-                await ShowLocalMcpConfigAsync(rawKey);
+                await ShowLocalMcpConfigAsync(group, rawKey);
         }
         catch (Exception exception)
         {
             SetMcpManagementStatus(InfoBarSeverity.Error, "配置生成失败", exception.Message);
         }
+        finally
+        {
+            _mcpLocalConfigRunning = false;
+        }
     }
 
-    private async Task ShowLocalMcpConfigAsync(string rawKey)
+    private async Task ShowLocalMcpConfigAsync(McpLocalGroupRow group, string rawKey)
     {
         var format = CreateMcpConnectionFormatComboBox("McpConnectionFormatComboBox");
         var configurationText = GenerateMcpConnectionText(
             McpCredentialKind.LocalApiKey,
             rawKey,
             null,
-            GetSelectedMcpConnectionFormat(format));
+            GetSelectedMcpConnectionFormat(format),
+            group.Group);
         var maskedConfigurationText = MaskSecretText(configurationText, rawKey);
         var preview = CreateSecretTextBlock(maskedConfigurationText);
         var reveal = new CheckBox { Content = "显示密钥", IsChecked = false };
@@ -530,7 +541,7 @@ public sealed partial class MainPage
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "MCP 导入配置：本地工具",
+            Title = $"MCP 导入配置：{group.DisplayName}",
             PrimaryButtonText = "复制完整配置",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
@@ -543,7 +554,8 @@ public sealed partial class MainPage
                 McpCredentialKind.LocalApiKey,
                 rawKey,
                 null,
-                GetSelectedMcpConnectionFormat(format));
+                GetSelectedMcpConnectionFormat(format),
+                group.Group);
             maskedConfigurationText = MaskSecretText(configurationText, rawKey);
             preview.Text = reveal.IsChecked == true ? configurationText : maskedConfigurationText;
         };
@@ -557,9 +569,10 @@ public sealed partial class MainPage
 
     private void McpToolSettingsButton_Loaded(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || !TryGetToolCatalogItem(button.Tag, out var item))
+        if (sender is not Button { Tag: McpToolRow row } button)
             return;
 
+        var item = row.Item;
         AutomationProperties.SetAutomationId(button, "McpToolSettingsButton_" + item.ToolName);
         AutomationProperties.SetName(button, GetMcpSettingsButtonName(item.SettingsDestination));
         button.Content = GetMcpSettingsButtonName(item.SettingsDestination);
@@ -579,8 +592,8 @@ public sealed partial class MainPage
 
     private void McpToolSettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (TryGetToolCatalogItem((sender as FrameworkElement)?.Tag, out var item))
-            NavigateToMcpSettings(item.SettingsDestination);
+        if (!_projectCredentialOperationRunning && sender is Button { Tag: McpToolRow row })
+            NavigateToMcpSettings(row.Item.SettingsDestination);
     }
 
     private void NavigateToMcpSettings(McpSettingsDestination destination)
@@ -630,13 +643,15 @@ public sealed partial class MainPage
         McpCredentialKind credentialKind,
         string bearerKey,
         string? workspaceId,
-        McpConnectionFormat format) =>
+        McpConnectionFormat format,
+        McpToolGroup group) =>
         ResolveMcpCatalog().GenerateConnectionText(
             ((App)Application.Current).GatewayPort,
             credentialKind,
             bearerKey,
             workspaceId,
-            format);
+            format,
+            group);
 
     private static McpConnectionFormat GetSelectedMcpConnectionFormat(ComboBox format)
     {
@@ -662,15 +677,6 @@ public sealed partial class MainPage
         AutomationProperties.SetAutomationId(combo, automationId);
         AutomationProperties.SetName(combo, "选择 Harness 的 MCP 配置格式");
         return combo;
-    }
-
-    private bool TryGetToolCatalogItem(object? tag, out McpToolCatalogItem item)
-    {
-        var row = tag is string toolName
-            ? McpLocalTools.Concat(McpProjectTools).FirstOrDefault(candidate => candidate.ToolName == toolName)
-            : tag as McpToolRow;
-        item = row?.Item!;
-        return row is not null;
     }
 
     public static string GetMcpToolDisplayAutomationId(string toolName) => "McpToolDisplay_" + toolName;
@@ -729,9 +735,8 @@ public sealed partial class MainPage
         McpIssueCredentialButton.IsEnabled = !isBusy &&
             McpProjectCombo.SelectedItem is McpProjectRow selectedProject && !selectedProject.Project.IsArchived &&
             McpWorkspaceCombo.SelectedItem is McpWorkspaceRow selectedWorkspace && selectedWorkspace.Workspace.IsActive;
-        McpToolCatalogItemsControl.IsHitTestVisible = !isBusy;
+        McpToolCatalogItemsControl.IsEnabled = !isBusy;
         McpToolCatalogItemsControl.Opacity = isBusy ? 0.72 : 1.0;
-        McpLocalConfigButton.IsEnabled = !isBusy;
     }
 
     private async Task<ContentDialogResult> ShowMcpContentDialogAsync(ContentDialog dialog)
@@ -851,6 +856,24 @@ public sealed partial class MainPage
         _mcpRefreshStatusTimer = timer;
         timer.Start();
     }
+}
+
+public sealed class McpLocalGroupRow
+{
+    internal McpLocalGroupRow(McpToolGroup group, string displayName, McpManagementCatalog catalog)
+    {
+        Group = group;
+        DisplayName = displayName;
+        ConfigButtonAutomationId = "McpConfigButton_" + group;
+        ConfigButtonName = $"导入{displayName} MCP 配置";
+        Tools = catalog.ItemsForGroup(group).Select(item => new McpToolRow(item)).ToArray();
+    }
+
+    internal McpToolGroup Group { get; }
+    public string DisplayName { get; }
+    public string ConfigButtonAutomationId { get; }
+    public string ConfigButtonName { get; }
+    public IReadOnlyList<McpToolRow> Tools { get; }
 }
 
 public sealed class McpToolRow
