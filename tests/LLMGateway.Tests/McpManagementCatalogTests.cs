@@ -194,6 +194,80 @@ public sealed class McpManagementCatalogTests
     }
 
     [Theory]
+    [InlineData(McpCredentialKind.LocalApiKey, "LLMGateway-MCP", "sk-local-test-key")]
+    [InlineData(McpCredentialKind.ProjectCredential, "LLMGateway-Project", "sk-project-test-key")]
+    public void GenerateConnectionText_Produces_One_Stable_Server_Per_Credential_Kind_In_Each_Format(
+        McpCredentialKind credentialKind,
+        string expectedServerName,
+        string bearerKey)
+    {
+        const int port = 9234;
+        const string workspaceId = "workspace-123";
+        var expectedUrl = GatewayHost.BuildMcpEndpointUrl(port);
+
+        foreach (var format in Enum.GetValues<McpConnectionFormat>())
+        {
+            var text = _catalog.GenerateConnectionText(port, credentialKind, bearerKey, workspaceId, format);
+            string actualServerName;
+            string? actualUrl;
+
+            if (format == McpConnectionFormat.CodexToml)
+            {
+                var lines = text.Split(Environment.NewLine, StringSplitOptions.None);
+                var serverNames = lines
+                    .Where(line => line.StartsWith("[mcp_servers.", StringComparison.Ordinal) &&
+                                   line.EndsWith("]", StringComparison.Ordinal))
+                    .Select(line => line["[mcp_servers.".Length..^1])
+                    .Where(name => !name.Contains('.', StringComparison.Ordinal))
+                    .ToArray();
+
+                Assert.Equal(new[] { expectedServerName }, serverNames);
+                actualServerName = Assert.Single(serverNames);
+
+                var urlLine = Assert.Single(lines, line => line.StartsWith("url = ", StringComparison.Ordinal));
+                const string urlPrefix = "url = \"";
+                Assert.StartsWith(urlPrefix, urlLine, StringComparison.Ordinal);
+                Assert.EndsWith("\"", urlLine, StringComparison.Ordinal);
+                actualUrl = urlLine[urlPrefix.Length..^1];
+
+                if (credentialKind == McpCredentialKind.ProjectCredential)
+                {
+                    Assert.Contains($"[mcp_servers.{expectedServerName}.http_headers]", lines);
+                    Assert.Contains(
+                        McpManagementCatalog.WorkspaceIdHeaderName + $" = \"{workspaceId}\"",
+                        lines);
+                }
+                else
+                {
+                    Assert.DoesNotContain(lines, line =>
+                        line.StartsWith(McpManagementCatalog.WorkspaceIdHeaderName + " = ", StringComparison.Ordinal));
+                }
+            }
+            else
+            {
+                using var json = JsonDocument.Parse(text);
+                var server = Assert.Single(json.RootElement.GetProperty("mcpServers").EnumerateObject());
+                actualServerName = server.Name;
+                actualUrl = server.Value.GetProperty("url").GetString();
+
+                var headers = server.Value.GetProperty("headers");
+                if (credentialKind == McpCredentialKind.ProjectCredential)
+                {
+                    Assert.Equal(workspaceId,
+                        headers.GetProperty(McpManagementCatalog.WorkspaceIdHeaderName).GetString());
+                }
+                else
+                {
+                    Assert.False(headers.TryGetProperty(McpManagementCatalog.WorkspaceIdHeaderName, out _));
+                }
+            }
+
+            Assert.Equal(expectedServerName, actualServerName);
+            Assert.Equal(expectedUrl, actualUrl);
+        }
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(65536)]
     public void GenerateConnectionJson_Rejects_Invalid_Ports(int port)

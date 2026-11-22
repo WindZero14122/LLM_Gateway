@@ -1143,25 +1143,32 @@
                                          AutomationProperties.AutomationId="McpManagementInfoBar"
                                          AutomationProperties.Name="MCP 管理状态" />
 
-                                <TextBlock Text="向下游暴露的工具" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="导入配置会根据所选 Harness 生成 Claude JSON、Codex JSON 或 Codex TOML；工具实际挂载在同一个 /mcp 端点，由凭据类型限制可见范围。"
-                                           Opacity="0.68"
-                                           TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="本地工具" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock Text="凭据：Local API Key" TextWrapping="Wrap" Opacity="0.72" />
+                                    </StackPanel>
+                                    <Button x:Name="McpLocalConfigButton" Grid.Column="1" Content="导入配置"
+                                            Click="McpLocalConfigButton_Click"
+                                            AutomationProperties.AutomationId="McpLocalConfigButton"
+                                            AutomationProperties.Name="导入本地 MCP 工具组配置" />
+                                </Grid>
                                 <ItemsControl x:Name="McpToolCatalogItemsControl"
-                                              ItemsSource="{x:Bind McpManagementItems}"
+                                              ItemsSource="{x:Bind McpLocalTools}"
                                               AutomationProperties.AutomationId="McpToolCatalogItemsControl"
-                                              AutomationProperties.Name="MCP 工具目录">
+                                              AutomationProperties.Name="本地 MCP 工具目录">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="local:McpToolRow">
                                             <StackPanel>
                                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" Padding="4,10">
                                                     <StackPanel Spacing="4">
-                                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <StackPanel Spacing="2">
                                                             <TextBlock Text="{x:Bind DisplayName}"
                                                                        Style="{ThemeResource BodyStrongTextBlockStyle}"
                                                                        AutomationProperties.AutomationId="{x:Bind local:MainPage.GetMcpToolDisplayAutomationId(ToolName)}"
                                                                        AutomationProperties.Name="{x:Bind DisplayName}" />
                                                             <TextBlock Text="{x:Bind ToolName}"
+                                                                       TextWrapping="Wrap"
                                                                        FontFamily="Consolas"
                                                                        FontSize="12"
                                                                        Opacity="0.72"
@@ -1173,12 +1180,6 @@
                                                                    Opacity="0.78"
                                                                    AutomationProperties.AutomationId="{x:Bind local:MainPage.GetMcpToolDescriptionAutomationId(ToolName)}"
                                                                    AutomationProperties.Name="{x:Bind Description}" />
-                                                        <TextBlock Text="{x:Bind local:MainPage.GetMcpCredentialKindLabel(CredentialKind)}"
-                                                                   TextWrapping="Wrap"
-                                                                   FontSize="12"
-                                                                   Opacity="0.72"
-                                                                   AutomationProperties.AutomationId="{x:Bind local:MainPage.GetMcpToolCredentialAutomationId(ToolName)}"
-                                                                   AutomationProperties.Name="{x:Bind local:MainPage.GetMcpCredentialKindLabel(CredentialKind)}" />
                                                         <TextBlock Text="{x:Bind ParameterSummary}"
                                                                    TextWrapping="Wrap"
                                                                    FontSize="12"
@@ -1187,12 +1188,6 @@
                                                                    AutomationProperties.Name="{x:Bind ParameterSummary}" />
                                                     </StackPanel>
                                                     <StackPanel Grid.Column="1" Orientation="Vertical" Spacing="6" VerticalAlignment="Center">
-                                                        <Button Content="导入配置"
-                                                                Tag="{x:Bind ToolName}"
-                                                                Click="McpToolConfigButton_Click"
-                                                                Loaded="McpToolActionButton_Loaded"
-                                                                            HorizontalAlignment="Stretch"
-                                                                AutomationProperties.AutomationId="McpToolConfigButton" />
                                                         <Button Content="设置"
                                                                 Tag="{x:Bind ToolName}"
                                                                 Click="McpToolSettingsButton_Click"
@@ -1208,13 +1203,13 @@
                                 </ItemsControl>
 
                                 <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
-                                    <Grid x:Name="McpProjectContextPanel" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="10"
+                                    <Grid x:Name="McpProjectContextPanel" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="10"
                                       AutomationProperties.AutomationId="McpProjectContextPanel"
                                       AutomationProperties.Name="项目上下文 MCP 凭据管理">
                                     <Grid x:Name="McpProjectContextHeaderGrid" Grid.Row="0" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12">
                                         <StackPanel Spacing="4">
-                                            <TextBlock Text="项目上下文" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                            <TextBlock Text="项目凭据仅访问项目上下文工具；工作区 ID 会写入导入配置。"
+                                            <TextBlock Text="项目上下文工具" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                            <TextBlock Text="凭据：项目凭据 · 按工作区生成配置"
                                                        TextWrapping="Wrap" Opacity="0.72" />
                                         </StackPanel>
                                         <Button x:Name="McpProjectMemoryManageButton"
@@ -1307,13 +1302,6 @@
                                                                        AutomationProperties.Name="{x:Bind ScopesText}" />
                                                         </StackPanel>
                                                         <StackPanel Grid.Column="1" Orientation="Vertical" Spacing="6" VerticalAlignment="Center">
-                                                            <Button Content="导入配置"
-                                                                    Tag="{x:Bind}"
-                                                                    Click="McpCredentialExportButton_Click"
-                                                                    Loaded="McpCredentialActionButton_Loaded"
-                                                                    IsEnabled="{x:Bind CanExportConnection}"
-                                                                    HorizontalAlignment="Stretch"
-                                                                    AutomationProperties.AutomationId="McpCredentialExportButton" />
                                                             <Button Content="撤销"
                                                                     Tag="{x:Bind}"
                                                                     Click="McpCredentialRevokeButton_Click"
@@ -1328,6 +1316,13 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
+                                    <Expander Grid.Row="9" Header="项目上下文工具目录" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                              AutomationProperties.AutomationId="McpProjectToolsExpander">
+                                        <ItemsControl ItemsSource="{x:Bind McpProjectTools}"
+                                                      ItemTemplate="{x:Bind McpToolCatalogItemsControl.ItemTemplate}"
+                                                      AutomationProperties.AutomationId="McpProjectToolCatalogItemsControl"
+                                                      AutomationProperties.Name="项目上下文 MCP 工具目录" />
+                                    </Expander>
                                 </Grid>
                             </StackPanel>
                         </Border>
