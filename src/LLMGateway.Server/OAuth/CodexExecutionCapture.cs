@@ -9,6 +9,7 @@ namespace LLMGateway.Server.OAuth;
 public sealed class CodexExecutionCapture
 {
     internal long RequestBodyLimitBytes { get; init; } = ResponsesRequestBodyBudget.CodexLimitBytes;
+    internal bool IsAutoReviewRequest { get; init; }
     public string? RawRequestJson { get; internal set; }
     public UsageTokens Tokens { get; internal set; } = UsageTokens.Unknown;
     public long? TimeToFirstMeaningfulOutputMilliseconds { get; internal set; }

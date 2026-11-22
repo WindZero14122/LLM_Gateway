@@ -504,7 +504,11 @@ public static class ResponsesEndpoint
         
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
-            codexExecutionCapture = new CodexExecutionCapture { RequestBodyLimitBytes = routedBodyLimit };
+            codexExecutionCapture = new CodexExecutionCapture
+            {
+                RequestBodyLimitBytes = routedBodyLimit,
+                IsAutoReviewRequest = isAutoReviewRequest
+            };
             if (requestWasStreaming)
             {
                 usageCapture.Delivery = new ResponsesDeliveryTracker(streaming: true);

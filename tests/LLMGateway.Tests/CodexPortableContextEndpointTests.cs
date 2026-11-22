@@ -165,11 +165,23 @@ public sealed class CodexPortableContextEndpointTests
                 JsonDocument.Parse(reviewRequest).RootElement.GetProperty("model").GetString());
             Assert.Equal("codex-oauth", Assert.Single(reviewExecutor.Providers).Id);
             Assert.Equal("account", Assert.Single(reviewExecutor.AccountIds));
+            Assert.True(Assert.Single(reviewExecutor.ExecutionCaptures)!.IsAutoReviewRequest);
 
             var missingReviewResolver = await SendAsync(request, CodexInternalModels.AutoReview, services, runtime, catalog,
                 new InMemoryUsageLedger(), new RecordingCodexExecutor(reviewResponse), requestMetadata: null,
                 internalRouteResolver: new CodexInternalModelRouteResolver(new MissingCredentialAccounts()));
             Assert.Equal(StatusCodes.Status503ServiceUnavailable, missingReviewResolver.StatusCode);
+
+            await repository.UpsertExposedModelAsync(new StoredExposedModel(
+                "explicit-review", CodexInternalModels.AutoReview, "Explicit review alias", "Direct",
+                "codex-model", null, true, 0));
+            await runtime.ReloadAsync();
+            var explicitReviewExecutor = new RecordingCodexExecutor(reviewResponse);
+            var explicitReviewRoute = await SendAsync(request, CodexInternalModels.AutoReview, services, runtime, catalog,
+                new InMemoryUsageLedger(), explicitReviewExecutor, requestMetadata: null,
+                internalRouteResolver: new CodexInternalModelRouteResolver(new FakeAccounts()));
+            Assert.Equal(StatusCodes.Status200OK, explicitReviewRoute.StatusCode);
+            Assert.False(Assert.Single(explicitReviewExecutor.ExecutionCaptures)!.IsAutoReviewRequest);
 
             await repository.UpsertExposedModelAsync(new StoredExposedModel(
                 "explicit-title", CodexInternalModels.ThreadTitle, "Explicit title", "Direct",
@@ -610,12 +622,14 @@ public sealed class CodexPortableContextEndpointTests
         public List<string?> Sessions { get; } = [];
         public List<Provider> Providers { get; } = [];
         public List<string> AccountIds { get; } = [];
+        public List<CodexExecutionCapture?> ExecutionCaptures { get; } = [];
 
         public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
             bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
             CancellationToken cancellationToken = default)
         {
             Sessions.Add(sessionId);
+            ExecutionCaptures.Add(executionCapture);
             return ExecuteAsync(provider, accountId, rawJson, streaming, cancellationToken);
         }
 

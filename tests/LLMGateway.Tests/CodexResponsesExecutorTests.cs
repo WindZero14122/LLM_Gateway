@@ -415,6 +415,43 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(1, tokens.AcquireCount);
     }
 
+    [Fact]
+    public async Task Quota_protection_allows_resolved_auto_review_request_below_threshold()
+    {
+        var tokens = new FakeTokens();
+        var sends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            sends++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        })),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
+            DateTimeOffset.UtcNow,
+            "pro",
+            "pro",
+            new CodexOAuthUsageWindow(97.5m, 300, DateTimeOffset.UtcNow.AddHours(2)),
+            null,
+            null));
+        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+        var capture = new CodexExecutionCapture { IsAutoReviewRequest = true };
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"codex-auto-review\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            executionCapture: capture,
+            sessionId: null);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Null(capture.FailureReason);
+        Assert.Equal(1, tokens.AcquireCount);
+        Assert.Equal(1, sends);
+    }
+
     private sealed class FakeQuotaHistoryStore(CodexOAuthUsageSnapshot? snapshot) : ICodexOAuthQuotaHistoryStore
     {
         public Task RecordAsync(string providerId, string accountId, CodexOAuthUsageSnapshot s, CancellationToken cancellationToken = default) => Task.CompletedTask;

@@ -143,7 +143,9 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         }
 
         // 额度保护：5 小时窗口和周窗口分别与自己的阈值比较，任一触发即拦截。
-        if (_runtimeConfiguration?.QuotaProtection.Enabled != false && _historyStore is not null)
+        if (executionCapture?.IsAutoReviewRequest != true &&
+            _runtimeConfiguration?.QuotaProtection.Enabled != false &&
+            _historyStore is not null)
         {
             var latestSnapshot = await _historyStore.GetLatestAsync(provider.Id, accountId, cancellationToken).ConfigureAwait(false);
             var decision = CodexQuotaProtectionRules.Evaluate(
