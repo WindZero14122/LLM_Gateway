@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前源码版本：`0.76.1`。修复 Codex 直连阿里云 Token Plan Responses 时，上下文事件被当成缺少 `call_id` 的工具结果发送的问题。
+当前源码版本：`0.77.0`。Codex 网关合成压缩采用有预算的续跑检查点，并可在摘要超限或临时失败时自动降级。
 
 ## Project Context 0.75.6
 
@@ -84,7 +84,7 @@ Authorization: Bearer <local-api-key>
 - `GET /v1/models/codex`：Gateway 模型目录。模型编辑页的思考挡位、图片模态、上下文窗口与按窗口 90% 计算的自动压缩阈值会同步到 Codex 模型目录；上下文选项只声明给客户端，不限制上游请求本身。编辑窗口后需刷新目录并重启 Codex；全局窗口/压缩配置可能覆盖模型默认值。
 - **设置页 → DSH 思考强度同步**：选择 `%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml` 和 `llm-pi-ai` 下的 provider 路由 ID，预览后把网关模型档位写入匹配模型的 `reasoningEfforts`。只更新已存在模型，写入前校验文件哈希，并保留 `cordis.patch.yml.bak-llm-gateway`；不新增或删除模型，不修改 URL、密钥与兼容参数。目录声明只代表网关配置，不证明上游已实测接受每个档位。
 
-Codex 第三方 Chat/Responses 路由的远程压缩由网关向目标模型请求文本摘要，再包装为单一压缩项。网关摘要可在后续路由转换为文本；第一方原生加密摘要只保留给 Codex OAuth 路由，第三方无法读取时明确拒绝，不用占位文字丢弃历史。已经压缩的原始全文不会因切换到更大窗口而自动恢复。具体边界与审查证据见 `docs/research/codex-context-portability-2026-10-03.md`。
+Codex 网关合成压缩返回单一续跑检查点，优先保留任务阶段、下一步、用户约束与验证门禁。摘要无效、超预算或上游暂时不可用时，只要已有可读历史，就自动生成更短的检查点，不额外发送摘要请求。回放正文预算与 Codex 压缩后的总输入大小不同。旧网关摘要仍可读；原生 Codex OAuth 压缩与原生加密状态的来源约束保持不变。已经压缩的原始全文不会因切换到更大窗口而恢复。
 
 “跨模型上下文兼容”沿用上述明确失败边界，并把语义历史回放统一应用于所有 Responses 路由。会话快照保存在网关进程内，按认证凭据分区，容量与有效期有界；关闭选项时继续使用原有路由相关上下文策略。此选项不会解密或转发第一方原生摘要，也不会把第一方原生 reasoning 状态泄露给第三方。
 - `/mcp`：Streamable HTTP MCP Server，包含 `describe_image`、`web_search` 与只创建不删除的 `create_inspiration` 工具。

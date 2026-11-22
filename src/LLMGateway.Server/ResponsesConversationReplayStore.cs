@@ -211,7 +211,8 @@ public sealed class ResponsesConversationReplayStore
         bool statelessUpstream,
         string? conversationPartition = null,
         bool preserveNativeCompaction = false,
-        bool preserveNativeAgentMessages = false)
+        bool preserveNativeAgentMessages = false,
+        Action<string>? observeCheckpoint = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
@@ -219,15 +220,18 @@ public sealed class ResponsesConversationReplayStore
         var partitionKey = CreatePartitionKey(conversationPartition);
         if (preserveNativeCompaction)
             rawJson = FilterKnownForeignOpaqueState(rawJson, routeKey, partitionKey);
+        string? currentCheckpoint = null;
+        Action<string>? captureCurrent = observeCheckpoint is null ? null : value => currentCheckpoint = value;
         var portableJson = ResponsesInputPortability.NormalizeRequest(
             ResponsesAgentMessagePortability.NormalizeRequest(rawJson, preserveNativeAgentMessages), preserveNativeCompaction,
-            stripOpaqueReasoning: !preserveNativeCompaction);
+            stripOpaqueReasoning: !preserveNativeCompaction, observeCheckpoint: captureCurrent);
         using var document = ParseRequest(portableJson);
         var root = document.RootElement;
         ResponsesConfigurationUpdatePolicy.ValidateInput(root);
         var previousId = ReadString(root, "previous_response_id");
         if (string.IsNullOrWhiteSpace(previousId))
         {
+            if (currentCheckpoint is not null) observeCheckpoint?.Invoke(currentCheckpoint);
             return preserveNativeAgentMessages ? portableJson : ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(portableJson);
         }
 
@@ -274,7 +278,8 @@ public sealed class ResponsesConversationReplayStore
         }
 
         AppendConversationInput(root, expandedInput);
-        _ = ResponsesInputPortability.NormalizeInput(expandedInput, preserveNativeCompaction && sameRoute);
+        _ = ResponsesInputPortability.NormalizeInput(expandedInput, preserveNativeCompaction && sameRoute, observeCheckpoint: observeCheckpoint);
+        if (currentCheckpoint is not null) observeCheckpoint?.Invoke(currentCheckpoint);
         var request = JsonNode.Parse(portableJson)!.AsObject();
         request.Remove("previous_response_id");
         // Current instructions remain a stable prefix, but are never inherited into snapshots.
@@ -300,15 +305,18 @@ public sealed class ResponsesConversationReplayStore
         string? conversationPartition,
         bool includeNativeToolReasoning,
         bool preserveNativeIfSameRoute,
-        bool allowNativeOnlyItems = false)
+        bool allowNativeOnlyItems = false,
+        Action<string>? observeCheckpoint = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
 
+        string? currentCheckpoint = null;
+        Action<string>? captureCurrent = observeCheckpoint is null ? null : value => currentCheckpoint = value;
         var normalizedJson = ResponsesInputPortability.NormalizeRequest(
             rawJson,
             preserveNativeCompaction: false,
-            stripNativeReasoning: true);
+            stripNativeReasoning: true, observeCheckpoint: captureCurrent);
         using var rawDocument = ParseRequest(rawJson);
         var rawRoot = rawDocument.RootElement;
         ResponsesConfigurationUpdatePolicy.ValidateInput(rawRoot);
@@ -363,7 +371,8 @@ public sealed class ResponsesConversationReplayStore
         _ = ResponsesInputPortability.NormalizeInput(
             expandedInput,
             preserveNativeCompaction: false,
-            stripNativeReasoning: true);
+            stripNativeReasoning: true, observeCheckpoint: observeCheckpoint);
+        if (currentCheckpoint is not null) observeCheckpoint?.Invoke(currentCheckpoint);
         var portableRequest = JsonNode.Parse(normalizedJson)!.AsObject();
         portableRequest.Remove("previous_response_id");
         portableRequest.Remove("instructions");
@@ -1119,7 +1128,8 @@ public sealed class ResponsesConversationReplayStore
     {
         if (!IsCompactionResetResponse(response)) return false;
         var encryptedContent = ReadString(response.GetProperty("output")[0], "encrypted_content");
-        return CodexCompactionText.Decode(encryptedContent) is not null ||
+        return CodexResumeCheckpoint.TryDecode(encryptedContent, out _) ||
+               CodexCompactionText.Decode(encryptedContent) is not null ||
                CodexCompactionText.TryDecodeCheckpoint(encryptedContent, out _) ||
                CodexCompactionText.TryDecodeMergedCheckpoint(encryptedContent, out _);
     }

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
 
@@ -11,6 +12,61 @@ namespace LLMGateway.Server;
 internal static class CodexCompactionRelay
 {
     internal sealed record ReplayPayload(string ResponsePayload, bool Streaming);
+    internal sealed record ResumePayload(ReplayPayload Payload, bool IsLocal);
+
+    internal static bool TryBuildResume(
+        string validatedHistory, string? priorEnvelope, string? upstreamPayload, bool upstreamStreaming,
+        bool downstreamStreaming, string publicModelId, string? fallbackReason, out ResumePayload result)
+    {
+        result = null!;
+        using var document = JsonDocument.Parse(validatedHistory);
+        var input = document.RootElement.TryGetProperty("input", out var history) ? history : default;
+        if (input.ValueKind == JsonValueKind.String)
+            input = JsonSerializer.SerializeToElement(new[] { new { type = "message", role = "user", content = input.GetString() } });
+        var previous = CodexResumeCheckpoint.ReadPrior(priorEnvelope);
+        ResumeCheckpoint? claims = null;
+        if (upstreamPayload is not null && CodexCompaction.IsSuccessfulSummarizerResponse(upstreamPayload, upstreamStreaming))
+        {
+            var summary = CodexCompaction.ExtractAssistantText(upstreamPayload, upstreamStreaming).Trim();
+            var bytes = Encoding.UTF8.GetByteCount(summary);
+            if (bytes > CodexCompactionText.MaxCheckpointJsonBytes) fallbackReason = "summary_too_large";
+            else if (!CodexResumeCheckpoint.TryParseModelClaims(summary, out claims))
+            {
+                if (summary.Length > 0 && !LooksLikeStructuredJson(summary) && !summary.StartsWith('['))
+                    claims = new ResumeCheckpoint("", "", "", [], [], [], [summary]);
+                else fallbackReason = "summary_invalid";
+            }
+        }
+        else
+        {
+            fallbackReason ??= "summary_incomplete";
+        }
+
+        var local = claims is null;
+        var checkpoint = CodexCompactionEvidence.Extract(input, previous is null ? [] : [previous], claims);
+        if (checkpoint.Goal.Length == 0 && checkpoint.Phase.Length == 0 && checkpoint.NextStep.Length == 0 &&
+            checkpoint.Gates.Count == 0 && checkpoint.Context.Count == 0 && checkpoint.Constraints.Count == 0 && checkpoint.Decisions.Count == 0)
+            return false;
+        if (!CodexResumeCheckpoint.TryCurateAndEncode(checkpoint, minimalOnly: local, out var encoded, out var tier, out var replayBytes))
+            return false;
+
+        var item = new JsonObject
+        {
+            ["type"] = "compaction",
+            ["id"] = "cmp_" + Guid.NewGuid().ToString("N"),
+            ["encrypted_content"] = encoded,
+        };
+        var response = BuildResponseObject("resp_compact_" + Guid.NewGuid().ToString("N"), publicModelId, item,
+            upstreamPayload is not null && !local ? upstreamPayload : "{}", upstreamStreaming && !local);
+        result = new ResumePayload(downstreamStreaming ? new ReplayPayload(BuildStream(response), true)
+            : new ReplayPayload(response.ToJsonString(), false), local);
+        var diagnostics = Diagnostics.DiagnosticSession.Current;
+        diagnostics?.Set("compaction_checkpoint.tier", tier.ToString());
+        diagnostics?.Set("compaction_checkpoint.reason", fallbackReason ?? (tier == ResumeCheckpointTier.Standard ? "none" : "budget"));
+        diagnostics?.Set("compaction_checkpoint.replay_utf8_bytes", replayBytes);
+        diagnostics?.Set("compaction_checkpoint.gate_count", checkpoint.Gates.Count);
+        return true;
+    }
 
     /// <summary>
     /// Builds the downstream body for a compaction turn whose upstream answer has
@@ -126,13 +182,38 @@ internal static class CodexCompactionRelay
             ? new ReplayPayload(BuildStream(response), Streaming: true)
             : new ReplayPayload(response.ToJsonString(), Streaming: false);
 
-        if (Environment.GetEnvironmentVariable("LLMGATEWAY_COMPACTION_PROBE") == "1")
-        {
-            Console.WriteLine($"[compaction-probe] downstream payload = {payload.ResponsePayload}");
-        }
-
         errorMessage = string.Empty;
         return true;
+    }
+
+    internal static bool IsTransientStatus(int statusCode) => statusCode is 500 or 502 or 503 or 504;
+
+    internal static bool IsNonRecoverableAttempt(int status, string? reason) =>
+        status is 400 or 401 or 403 or 409 or 413 or 422 or 429 ||
+        reason is not null && (reason.Contains("quota", StringComparison.OrdinalIgnoreCase) ||
+            reason.Contains("credential", StringComparison.OrdinalIgnoreCase) ||
+            reason.Contains("too_large", StringComparison.OrdinalIgnoreCase) ||
+            reason.StartsWith("oauth_", StringComparison.OrdinalIgnoreCase));
+
+    internal static bool IsRecoverableSummaryFailure(int statusCode, string? payload)
+    {
+        if (!IsTransientStatus(statusCode)) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(payload ?? "{}");
+            if (!document.RootElement.TryGetProperty("error", out var error) ||
+                error.ValueKind != JsonValueKind.Object ||
+                !error.TryGetProperty("code", out var code) || code.ValueKind != JsonValueKind.String)
+                return true;
+            var value = code.GetString()!;
+            return value is not ("upstream_response_too_large" or "response_too_large" or "request_too_large" or
+                "upstream_unreachable" or "authorization_error" or "permission_denied" or "insufficient_quota" or "invalid_api_key") &&
+                !value.StartsWith("oauth_", StringComparison.OrdinalIgnoreCase) &&
+                !value.Contains("quota", StringComparison.OrdinalIgnoreCase) &&
+                !value.Contains("credential", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (JsonException) { return true; }
+        catch (InvalidOperationException) { return true; }
     }
 
     internal static void CaptureBudgetDiagnostic(CodexCompactionText.CheckpointBudgetDiagnostic? diagnostic)

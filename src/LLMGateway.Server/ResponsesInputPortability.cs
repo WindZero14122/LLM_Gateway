@@ -8,14 +8,14 @@ namespace LLMGateway.Server;
 internal static class ResponsesInputPortability
 {
     internal static string NormalizeRequest(string rawJson, bool preserveNativeCompaction, bool stripNativeReasoning = false,
-        bool stripOpaqueReasoning = false)
+        bool stripOpaqueReasoning = false, Action<string>? observeCheckpoint = null)
     {
         if (JsonNode.Parse(rawJson) is not JsonObject request)
         {
             throw new ProtocolAdapterException("invalid_protocol_payload", "The Responses request must be a JSON object.");
         }
 
-        if (request["input"] is not JsonArray input || !NormalizeInput(input, preserveNativeCompaction, stripNativeReasoning, stripOpaqueReasoning))
+        if (request["input"] is not JsonArray input || !NormalizeInput(input, preserveNativeCompaction, stripNativeReasoning, stripOpaqueReasoning, observeCheckpoint))
         {
             return rawJson;
         }
@@ -24,7 +24,7 @@ internal static class ResponsesInputPortability
     }
 
     internal static bool NormalizeInput(JsonArray input, bool preserveNativeCompaction, bool stripNativeReasoning = false,
-        bool stripOpaqueReasoning = false)
+        bool stripOpaqueReasoning = false, Action<string>? observeCheckpoint = null)
     {
         var changed = false;
         for (var index = 0; index < input.Count; index++)
@@ -70,6 +70,7 @@ internal static class ResponsesInputPortability
                         "input");
                 }
 
+                observeCheckpoint?.Invoke(encryptedContent!);
                 input[index] = new JsonObject
                 {
                     ["type"] = "message",

@@ -138,7 +138,7 @@ public sealed class RaceResponsesRelayTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Race_compaction_uses_the_same_typed_error_for_an_oversized_merged_checkpoint(bool streaming)
+    public async Task Race_compaction_bounds_oversized_history_without_rejecting(bool streaming)
     {
         var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("small summary")));
         var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)]);
@@ -159,11 +159,33 @@ public sealed class RaceResponsesRelayTests
         await fixture.Relay.ForwardAsync(context, fixture.Pool, request);
 
         var response = ReadBody(context);
-        Assert.Equal(StatusCodes.Status502BadGateway, context.Response.StatusCode);
-        Assert.Contains("compaction_checkpoint_too_large", response, StringComparison.Ordinal);
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Contains("lgw4:", response, StringComparison.Ordinal);
+        Assert.True(response.Length < 150_000);
         Assert.DoesNotContain(sensitivePrefix, response, StringComparison.Ordinal);
         Assert.DoesNotContain("small summary", response, StringComparison.Ordinal);
         Assert.Single(upstream.Requests);
+    }
+
+    [Fact]
+    public async Task Race_compaction_can_deliver_locally_without_changing_failed_attempt_accounting()
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Failure()));
+        var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)]);
+        var context = NewContext("Bearer account-a");
+
+        await fixture.Relay.ForwardAsync(context, fixture.Pool,
+            """{"model":"race","input":[{"type":"message","role":"user","content":"Finish building the release."},{"type":"compaction_trigger"}],"stream":true}""");
+
+        Assert.Equal(200, context.Response.StatusCode);
+        Assert.Contains("lgw4:", ReadBody(context), StringComparison.Ordinal);
+        Assert.Single(upstream.Requests);
+        var logical = Assert.Single(await fixture.Ledger.GetRecentAsync());
+        Assert.Equal(200, logical.FinalStatusCode);
+        Assert.True(logical.IsStreaming);
+        var attempt = Assert.Single(logical.Attempts);
+        Assert.Equal(503, attempt.StatusCode);
+        Assert.False(attempt.IsWinner);
     }
 
     [Fact]
