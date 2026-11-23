@@ -8,7 +8,8 @@
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
-    <Grid x:Name="WindowRoot" RowDefinitions="Auto,44,*">
+    <Grid x:Name="WindowRoot" RowDefinitions="Auto,44,*"
+          HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
         <TitleBar x:Name="WindowTitleBar" Title="侧边栏-未绑定" />
         <Grid x:Name="TabHeader" Grid.Row="1" ColumnDefinitions="Auto,*,Auto"
               Padding="6,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
@@ -44,21 +45,36 @@
                         CornerRadius="8"
                         PointerEntered="ProjectPickerBorder_PointerEntered"
                         PointerExited="ProjectPickerBorder_PointerExited">
-                    <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="8">
-                        <Button Content="打开主窗口" Click="OpenMainWindowButton_Click"
-                                HorizontalAlignment="Stretch"
-                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
-                        <Button Grid.Row="1" Content="＋ 添加项目" Click="AddProjectButton_Click"
-                                HorizontalAlignment="Stretch"
-                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
-                        <Button Grid.Row="2" Content="未绑定"
-                                Click="SelectUnboundProjectButton_Click"
-                                HorizontalAlignment="Stretch"
-                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
-                        <ListView x:Name="ProjectListView" Grid.Row="3"
+                    <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+                        <Grid ColumnDefinitions="*,8,Auto">
+                            <Button Content="主窗口" Click="OpenMainWindowButton_Click"
+                                    HorizontalAlignment="Stretch"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    AutomationProperties.AutomationId="SidebarMainWindowButton" />
+                            <ToggleButton x:Name="LayoutLockButton" Grid.Column="2" Content="锁定布局"
+                                          Click="LayoutLockButton_Click"
+                                          HorizontalAlignment="Stretch"
+                                          Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                          BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                          ToolTipService.ToolTip="锁定侧边栏位置和尺寸"
+                                          AutomationProperties.AutomationId="SidebarLayoutLockButton"
+                                          AutomationProperties.Name="锁定布局" />
+                        </Grid>
+                        <Grid Grid.Row="1" ColumnDefinitions="*,8,*">
+                            <Button Content="添加项目" Click="AddProjectButton_Click"
+                                    HorizontalAlignment="Stretch"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    AutomationProperties.AutomationId="SidebarAddProjectButton" />
+                            <Button Grid.Column="2" Content="未绑定事项"
+                                    Click="SelectUnboundProjectButton_Click"
+                                    HorizontalAlignment="Stretch"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    AutomationProperties.AutomationId="SidebarUnboundButton" />
+                        </Grid>
+                        <ListView x:Name="ProjectListView" Grid.Row="2"
                                   ItemsSource="{x:Bind ProjectCards}"
                                   SelectionMode="None" MaxHeight="390"
                                   Padding="0" BorderThickness="0"

@@ -6,9 +6,9 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
 using System.Collections.ObjectModel;
 using System.IO;
-using System.Text.Json;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
 
@@ -16,7 +16,7 @@ namespace LLMGateway.App;
 
 public sealed partial class InspirationWindow : Window
 {
-    private const string BoundsSettingKey = "Inspiration.WindowBounds";
+    internal const string BoundsSettingKey = "Inspiration.WindowBounds";
     private const string PinSettingKey = "Inspiration.AlwaysOnTop";
     private const string SelectedProjectSettingKey = "Inspiration.SelectedProjectId";
     private SqliteGatewayConfigurationRepository? _settingsRepository;
@@ -34,6 +34,14 @@ public sealed partial class InspirationWindow : Window
     private Task _initializationTask = Task.CompletedTask;
     private long _projectMenuRequestVersion;
     private bool _windowClosed;
+    private bool _layoutLocked;
+    private bool _initialWindowSettingsRestored;
+    private bool _restoringWindowSettings;
+    private bool _applyingLayoutLock;
+    private SidebarWindowBounds _committedBounds = new();
+    private readonly InputNonClientPointerSource? _nonClientPointerSource;
+    private readonly SidebarWindowGeometryGuard _geometryGuard;
+    private readonly SemaphoreSlim _layoutPersistenceLock = new(1, 1);
     private readonly DispatcherQueueTimer _boundsDebounceTimer;
 
     public ObservableCollection<ProjectPickerCard> ProjectCards => _projectCards;
@@ -69,6 +77,10 @@ public sealed partial class InspirationWindow : Window
         presenter.IsResizable = true;
         presenter.IsAlwaysOnTop = false;
         AppWindow.SetPresenter(presenter);
+        _nonClientPointerSource = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+        _nonClientPointerSource.WindowRectChanging += NonClientPointerSource_WindowRectChanging;
+        _geometryGuard = new SidebarWindowGeometryGuard(
+            WinRT.Interop.WindowNative.GetWindowHandle(this));
         ApplyPreferredMinimumSize(presenter);
         PageContent.Loaded += (_, _) => ApplyPreferredMinimumSize(presenter);
         ContentHost.SizeChanged += (_, _) => UpdateProjectPickerLayout();
@@ -100,12 +112,17 @@ public sealed partial class InspirationWindow : Window
         _boundsDebounceTimer.Tick += (_, _) =>
         {
             _boundsDebounceTimer.Stop();
-            _ = PersistWindowSettingsAsync();
+            if (_initialWindowSettingsRestored && !_layoutLocked)
+                _ = PersistWindowSettingsAsync();
         };
         AppWindow.Changed += OnAppWindowChanged;
         Closed += (_, _) =>
         {
             _windowClosed = true;
+            _boundsDebounceTimer.Stop();
+            if (_nonClientPointerSource is not null)
+                _nonClientPointerSource.WindowRectChanging -= NonClientPointerSource_WindowRectChanging;
+            _geometryGuard.Dispose();
             CostPageContent.Shutdown();
             FilesPageContent.Shutdown();
             FilesPageContent.SetActive(false);
@@ -121,8 +138,17 @@ public sealed partial class InspirationWindow : Window
 
     public InspirationPage Page => PageContent;
 
-    public void Reveal()
+    public async Task RevealAsync()
     {
+        try
+        {
+            await _initializationTask;
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog("Sidebar layout restore failed: " + exception);
+        }
+
         var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         ShowWindow(handle, 5 /* SW_SHOW */);
         ShowWindow(handle, 9 /* SW_RESTORE */);
@@ -131,12 +157,12 @@ public sealed partial class InspirationWindow : Window
         if (_selectedTab == SidebarTab.Inspiration) PageContent.Refresh();
     }
 
-    public void CloseForApplicationExit()
+    public async Task CloseForApplicationExitAsync()
     {
         _allowClose = true;
         CostPageContent.Shutdown();
         FilesPageContent.Shutdown();
-        _ = PersistWindowSettingsAsync();
+        await PersistWindowSettingsAsync();
         Close();
     }
 
@@ -187,6 +213,7 @@ public sealed partial class InspirationWindow : Window
     {
         try
         {
+            _restoringWindowSettings = true;
             await _settingsRepository!.InitializeAsync();
             await _projectRepository!.InitializeAsync();
             var projects = await _projectRepository.ListAsync();
@@ -201,50 +228,169 @@ public sealed partial class InspirationWindow : Window
             if (AppWindow.Presenter is OverlappedPresenter presenter)
                 presenter.IsAlwaysOnTop = pinEnabled;
             PageContent.SetAlwaysOnTop(pinEnabled);
-            if (string.IsNullOrWhiteSpace(saved)) return;
-            var bounds = JsonSerializer.Deserialize<WindowBounds>(saved);
-            if (bounds is null) return;
-
-            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
-            if (area is null) return;
-            var work = area.WorkArea;
-            var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
-            var minimumWidth = Math.Min((int)Math.Ceiling(320 * scale), work.Width);
-            var minimumHeight = Math.Min((int)Math.Ceiling(480 * scale), work.Height);
-            var width = Math.Clamp(bounds.Width, minimumWidth, Math.Max(minimumWidth, work.Width));
-            var height = Math.Clamp(bounds.Height, minimumHeight, Math.Max(minimumHeight, work.Height));
-            var x = Math.Clamp(bounds.X, work.X, Math.Max(work.X, work.X + work.Width - width));
-            var y = Math.Clamp(bounds.Y, work.Y, Math.Max(work.Y, work.Y + work.Height - height));
-            AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+            var bounds = SidebarWindowLayout.ParseBounds(saved);
+            if (bounds is not null)
+                RestoreWindowBounds(bounds);
+            SetLayoutLocked(bounds?.Locked == true);
         }
         catch
         {
             // Bad or stale window preferences must never prevent the sidebar from opening.
         }
+        finally
+        {
+            _initialWindowSettingsRestored = true;
+            _restoringWindowSettings = false;
+        }
     }
 
-    private async Task PersistWindowSettingsAsync()
+    private void RestoreWindowBounds(SidebarWindowBounds bounds)
     {
+        var area = DisplayArea.GetFromPoint(
+            new PointInt32(bounds.X, bounds.Y),
+            DisplayAreaFallback.Nearest);
+        if (area is null) return;
+        var work = area.WorkArea;
+        var (x, y, width, height) = SidebarWindowLayout.ClampBounds(
+            bounds.X,
+            bounds.Y,
+            bounds.Width,
+            bounds.Height,
+            work.X,
+            work.Y,
+            work.Width,
+            work.Height);
+        AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+        _committedBounds = bounds with { X = x, Y = y, Width = width, Height = height };
+    }
+
+    private async Task<bool> PersistWindowSettingsAsync()
+    {
+        SidebarWindowBounds snapshot;
         try
         {
-            if (_settingsRepository is null) return;
-            await _settingsRepository.InitializeAsync();
             var position = AppWindow.Position;
             var size = AppWindow.Size;
-            var json = JsonSerializer.Serialize(new WindowBounds(position.X, position.Y, size.Width, size.Height));
-            await _settingsRepository.SetAppSettingAsync(BoundsSettingKey, json);
+            snapshot = _committedBounds with
+            {
+                X = position.X,
+                Y = position.Y,
+                Width = size.Width,
+                Height = size.Height,
+                Locked = _layoutLocked
+            };
+            _committedBounds = snapshot;
         }
-        catch
+        catch (Exception exception)
         {
-            // Saving a window preference is best-effort; it is not user content.
+            App.WriteDiagnosticLog("Sidebar window bounds capture failed: " + exception);
+            return false;
         }
+
+        try
+        {
+            if (_settingsRepository is null) return false;
+            await _settingsRepository.InitializeAsync();
+            await _layoutPersistenceLock.WaitAsync();
+            try
+            {
+                await _settingsRepository.SetAppSettingAsync(
+                    BoundsSettingKey,
+                    SidebarWindowLayout.SerializeBounds(snapshot));
+                return true;
+            }
+            finally
+            {
+                _layoutPersistenceLock.Release();
+            }
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog("Sidebar window bounds save failed: " + exception);
+            return false;
+        }
+    }
+
+    private void NonClientPointerSource_WindowRectChanging(
+        InputNonClientPointerSource sender,
+        WindowRectChangingEventArgs args)
+    {
+        if (!SidebarWindowLayout.ShouldBlockGeometryMessage(
+                _layoutLocked && !_restoringWindowSettings && !_applyingLayoutLock,
+                SidebarWindowGeometryGuard.WindowPosChanging))
+            return;
+        args.AllowRectChange = false;
     }
 
     private void ApplyPreferredMinimumSize(OverlappedPresenter presenter)
     {
         var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
+        if (_layoutLocked) return;
         presenter.PreferredMinimumWidth = (int)Math.Ceiling(320 * scale);
         presenter.PreferredMinimumHeight = (int)Math.Ceiling(480 * scale);
+    }
+
+    private async void LayoutLockButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialWindowSettingsRestored || _restoringWindowSettings) return;
+        var previousLocked = _layoutLocked;
+        var requestedLocked = LayoutLockButton.IsChecked == true;
+        try
+        {
+            SetLayoutLocked(requestedLocked);
+            _boundsDebounceTimer.Stop();
+            if (await PersistWindowSettingsAsync()) return;
+
+            SetLayoutLocked(previousLocked);
+            await ShowLayoutLockFailureAsync();
+        }
+        catch (Exception exception)
+        {
+            SetLayoutLocked(previousLocked);
+            await ShowLayoutLockFailureAsync(exception);
+        }
+    }
+
+    private void SetLayoutLocked(bool locked)
+    {
+        if (_applyingLayoutLock) return;
+        _applyingLayoutLock = true;
+        try
+        {
+            if (AppWindow.Presenter is not OverlappedPresenter presenter) return;
+
+            presenter.IsResizable = !locked;
+            presenter.IsMaximizable = !locked;
+            _geometryGuard.IsLocked = locked;
+            _layoutLocked = locked;
+            if (locked)
+            {
+                presenter.PreferredMinimumWidth = null;
+                presenter.PreferredMinimumHeight = null;
+                presenter.PreferredMaximumWidth = null;
+                presenter.PreferredMaximumHeight = null;
+            }
+            else
+            {
+                ApplyPreferredMinimumSize(presenter);
+            }
+
+            _committedBounds = _committedBounds with
+            {
+                X = AppWindow.Position.X,
+                Y = AppWindow.Position.Y,
+                Width = AppWindow.Size.Width,
+                Height = AppWindow.Size.Height,
+                Locked = locked
+            };
+            LayoutLockButton.IsChecked = locked;
+            ToolTipService.SetToolTip(LayoutLockButton, SidebarWindowLayout.GetLockToolTip(locked));
+            AutomationProperties.SetName(LayoutLockButton, SidebarWindowLayout.GetLockAutomationName(locked));
+        }
+        finally
+        {
+            _applyingLayoutLock = false;
+        }
     }
 
     private async void PageNavigationButton_Click(object sender, RoutedEventArgs e)
@@ -395,20 +541,39 @@ public sealed partial class InspirationWindow : Window
     private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
         UpdatePageActivation();
-        if (!_windowClosed && !_allowClose && AppWindow.IsVisible && (args.DidPositionChange || args.DidSizeChange))
+        if (!_windowClosed && !_allowClose && !_restoringWindowSettings && AppWindow.IsVisible &&
+            (args.DidPositionChange || args.DidSizeChange))
         {
             _boundsDebounceTimer.Stop();
-            _boundsDebounceTimer.Start();
+            if (!_layoutLocked) _boundsDebounceTimer.Start();
         }
     }
 
     public async Task ApplyCustomDimensionsAsync(int widthDip, int heightDip)
     {
+        await _initializationTask;
+        if (_layoutLocked)
+            throw new SidebarLayoutLockedException();
         var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
-        var targetW = (int)Math.Clamp(Math.Round(widthDip * scale), 320 * scale, 3840 * scale);
-        var targetH = (int)Math.Clamp(Math.Round(heightDip * scale), 480 * scale, 2160 * scale);
+        var (targetW, targetH) = SidebarWindowLayout.ScaleAndClampSize(widthDip, heightDip, scale);
         AppWindow.Resize(new SizeInt32(targetW, targetH));
+        _committedBounds = _committedBounds with
+        {
+            X = AppWindow.Position.X,
+            Y = AppWindow.Position.Y,
+            Width = targetW,
+            Height = targetH,
+            Locked = false
+        };
         await PersistWindowSettingsAsync();
+    }
+
+    private async Task ShowLayoutLockFailureAsync(Exception? exception = null)
+    {
+        var message = exception is null
+            ? "锁定状态未能保存，当前布局仍保持可调整。请检查本机数据目录后重试。"
+            : "锁定状态未能保存，当前布局仍保持可调整。请检查本机数据目录后重试。\n\n" + exception.Message;
+        await ShowProjectErrorAsync("未能保存锁定布局", message);
     }
 
     private void OpenMainWindowButton_Click(object sender, RoutedEventArgs e)
@@ -670,14 +835,20 @@ public sealed partial class InspirationWindow : Window
         }
     }
 
-    private sealed record WindowBounds(int X, int Y, int Width, int Height);
-
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int command);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool IsIconic(IntPtr hWnd);
+}
+
+public sealed class SidebarLayoutLockedException : InvalidOperationException
+{
+    public SidebarLayoutLockedException()
+        : base("侧边栏布局已锁定，请先解除锁定再调整尺寸。")
+    {
+    }
 }
 
 public sealed class ProjectPickerCard

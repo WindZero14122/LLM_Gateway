@@ -256,20 +256,48 @@ public partial class App : Application
         }
     }
 
-    /// <summary>Opens or restores the independent floating Inspiration window.</summary>
-    public async Task TryResizeInspirationWindowAsync(int widthDip, int heightDip)
+    /// <summary>Applies sidebar dimensions live, or persists the unlocked preference when it is closed.</summary>
+    public async Task<SidebarResizeResult> TryResizeInspirationWindowAsync(
+        int widthDip,
+        int heightDip,
+        string? persistedBoundsJson = null)
     {
         if (_inspirationWindow is { } window)
         {
-            await window.ApplyCustomDimensionsAsync(widthDip, heightDip);
+            try
+            {
+                await window.ApplyCustomDimensionsAsync(widthDip, heightDip);
+                return SidebarResizeResult.Applied;
+            }
+            catch (SidebarLayoutLockedException exception)
+            {
+                ShowMainWindow();
+                await Task.Yield();
+                if (_window is MainWindow { CurrentPage: { } page })
+                    await page.ShowLayoutLockedMessageAsync(exception.Message);
+                return SidebarResizeResult.Locked;
+            }
         }
+
+        var saved = persistedBoundsJson ??
+            await _configurationRepository.GetAppSettingAsync(InspirationWindow.BoundsSettingKey);
+        if (SidebarWindowLayout.ParseBounds(saved)?.Locked == true)
+        {
+            ShowMainWindow();
+            await Task.Yield();
+            if (_window is MainWindow { CurrentPage: { } page })
+                await page.ShowLayoutLockedMessageAsync("侧边栏布局已锁定，请先打开侧边栏并解除锁定再调整尺寸。");
+            return SidebarResizeResult.Locked;
+        }
+
+        return SidebarResizeResult.PersistedWithoutLiveWindow;
     }
 
     public void ShowInspirationWindow()
     {
         var mainWindow = _window;
         if (mainWindow is null || _isExiting) return;
-        mainWindow.DispatcherQueue.TryEnqueue(() =>
+        mainWindow.DispatcherQueue.TryEnqueue(async () =>
         {
             if (_isExiting) return;
             if (_inspirationWindow is null)
@@ -283,7 +311,7 @@ public partial class App : Application
                 _inspirationWindow = window;
             }
 
-            _inspirationWindow.Reveal();
+            await _inspirationWindow.RevealAsync();
         });
     }
 
@@ -368,7 +396,8 @@ public partial class App : Application
         }
         finally
         {
-            _inspirationWindow?.CloseForApplicationExit();
+            if (_inspirationWindow is { } inspirationWindow)
+                await inspirationWindow.CloseForApplicationExitAsync();
             _inspirationWindow = null;
             _window?.Close();
         }
@@ -553,7 +582,23 @@ public partial class App : Application
         if (_isExiting || !CloseToTrayEnabled)
         {
             _isExiting = true;
-            _inspirationWindow?.CloseForApplicationExit();
+            _ = CompleteWindowClosedAsync();
+        }
+    }
+
+    private async Task CompleteWindowClosedAsync()
+    {
+        try
+        {
+            if (_inspirationWindow is { } inspirationWindow)
+                await inspirationWindow.CloseForApplicationExitAsync();
+        }
+        catch (Exception exception)
+        {
+            WriteDiagnosticLog("Sidebar close during application exit failed: " + exception);
+        }
+        finally
+        {
             _inspirationWindow = null;
             _trayIcon?.Dispose();
             _trayIcon = null;

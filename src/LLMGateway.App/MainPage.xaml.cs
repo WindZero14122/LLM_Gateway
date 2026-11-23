@@ -8403,36 +8403,52 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     {
         var w = (int)Math.Clamp(Math.Round(SidebarWidthBox.Value), 320, 3840);
         var h = (int)Math.Clamp(Math.Round(SidebarHeightBox.Value), 480, 2160);
-        await ApplySidebarDimensionsAsync(w, h);
-        await ShowMessageAsync("已应用尺寸", $"外置侧边栏尺寸已设置为 {w}×{h} 像素。", null);
+        var applied = await ApplySidebarDimensionsAsync(w, h);
+        if (applied)
+            await ShowMessageAsync("已应用尺寸", $"外置侧边栏尺寸已设置为 {w}×{h} 像素。", null);
     }
 
-    private async Task ApplySidebarDimensionsAsync(int width, int height)
+    private async Task<bool> ApplySidebarDimensionsAsync(int width, int height)
     {
         try
         {
             var existingJson = await _repository.GetAppSettingAsync("Inspiration.WindowBounds");
-            int x = 100, y = 100;
-            if (!string.IsNullOrWhiteSpace(existingJson))
-            {
-                try
-                {
-                    using var doc = System.Text.Json.JsonDocument.Parse(existingJson);
-                    if (doc.RootElement.TryGetProperty("X", out var xProp) && xProp.TryGetInt32(out var xVal)) x = xVal;
-                    if (doc.RootElement.TryGetProperty("Y", out var yProp) && yProp.TryGetInt32(out var yVal)) y = yVal;
-                }
-                catch { }
-            }
-            var boundsObj = new { X = x, Y = y, Width = width, Height = height };
-            await _repository.SetAppSettingAsync("Inspiration.WindowBounds", System.Text.Json.JsonSerializer.Serialize(boundsObj));
             if (Application.Current is App app)
             {
-                await app.TryResizeInspirationWindowAsync(width, height);
+                var result = await app.TryResizeInspirationWindowAsync(width, height, existingJson);
+                if (result == SidebarResizeResult.Locked)
+                    return false;
+                if (result == SidebarResizeResult.Applied)
+                    return true;
             }
+            int x = 100, y = 100;
+            var locked = false;
+            if (!string.IsNullOrWhiteSpace(existingJson))
+            {
+                if (SidebarWindowLayout.ParseBounds(existingJson) is { } existingBounds)
+                {
+                    x = existingBounds.X;
+                    y = existingBounds.Y;
+                    locked = existingBounds.Locked;
+                }
+            }
+            var bounds = new SidebarWindowBounds
+            {
+                X = x,
+                Y = y,
+                Width = width,
+                Height = height,
+                Locked = locked
+            };
+            await _repository.SetAppSettingAsync(
+                "Inspiration.WindowBounds",
+                SidebarWindowLayout.SerializeBounds(bounds));
+            return true;
         }
         catch (Exception exception)
         {
             await ShowMessageAsync("未能保存侧边栏尺寸", exception.Message, exception);
+            return false;
         }
     }
 
@@ -9539,6 +9555,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         };
         await dialog.ShowAsync();
     }
+
+    internal Task ShowLayoutLockedMessageAsync(string message)
+        => ShowMessageAsync("侧边栏布局已锁定", message, null);
 
     // ---------- 能力与价格编辑器 ----------
 
