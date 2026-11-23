@@ -38,6 +38,7 @@ public sealed partial class InspirationWindow : Window
     private bool _initialWindowSettingsRestored;
     private bool _restoringWindowSettings;
     private bool _applyingLayoutLock;
+    private bool _layoutLockSaveInFlight;
     private SidebarWindowBounds _committedBounds = new();
     private readonly InputNonClientPointerSource? _nonClientPointerSource;
     private readonly SidebarWindowGeometryGuard _geometryGuard;
@@ -332,7 +333,9 @@ public sealed partial class InspirationWindow : Window
 
     private async void LayoutLockButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!_initialWindowSettingsRestored || _restoringWindowSettings) return;
+        if (!_initialWindowSettingsRestored || _restoringWindowSettings || _layoutLockSaveInFlight) return;
+        _layoutLockSaveInFlight = true;
+        LayoutLockButton.IsEnabled = false;
         var previousLocked = _layoutLocked;
         var requestedLocked = LayoutLockButton.IsChecked == true;
         try
@@ -348,6 +351,11 @@ public sealed partial class InspirationWindow : Window
         {
             SetLayoutLocked(previousLocked);
             await ShowLayoutLockFailureAsync(exception);
+        }
+        finally
+        {
+            LayoutLockButton.IsEnabled = true;
+            _layoutLockSaveInFlight = false;
         }
     }
 
