@@ -126,18 +126,14 @@ public sealed class CommandCodeResponsesEndpointTests
 
         var compactionItem = Assert.Single(output.EnumerateArray());
         Assert.Equal("compaction", compactionItem.GetProperty("type").GetString());
-        Assert.True(CodexCompactionText.TryDecodeCheckpoint(
-            compactionItem.GetProperty("encrypted_content").GetString(), out var checkpoint));
-        Assert.Contains(checkpoint.RecentContext, static fact =>
-            fact.Text == "Compacted task summary." && fact.SourceRole == "assistant" && fact.Status == "legacy_summary");
-        Assert.Contains(checkpoint.RecentContext, static fact =>
-            fact.Text == "history to summarize" && fact.SourceRole == "user" && fact.Status == "verbatim");
+        var replay = CodexCompactionText.ToReplayText(compactionItem.GetProperty("encrypted_content").GetString());
+        Assert.Contains("history to summarize", replay, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Command_code_compaction_returns_a_typed_error_when_the_merged_checkpoint_exceeds_one_mib(bool streaming)
+    public async Task Command_code_compaction_bounds_oversized_history_without_rejecting(bool streaming)
     {
         await using var fixture = await TestFixture.CreateAsync();
         using var handler = new CapturingHandler(
@@ -160,8 +156,9 @@ public sealed class CommandCodeResponsesEndpointTests
 
         var result = await fixture.SendAsync(factory, new InMemoryUsageLedger(), request);
 
-        Assert.Equal(StatusCodes.Status502BadGateway, result.StatusCode);
-        Assert.Contains("compaction_checkpoint_too_large", result.Body, StringComparison.Ordinal);
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
+        Assert.Contains("lgw4:", result.Body, StringComparison.Ordinal);
+        Assert.True(result.Body.Length < 150_000);
         Assert.DoesNotContain(sensitivePrefix, result.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("small summary", result.Body, StringComparison.Ordinal);
         Assert.Single(handler.RequestBodies);
@@ -231,7 +228,7 @@ public sealed class CommandCodeResponsesEndpointTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Command_code_deepseek_compaction_stops_after_one_server_error_retry(bool streaming)
+    public async Task Command_code_deepseek_compaction_falls_back_locally_after_one_server_error_retry(bool streaming)
     {
         await using var fixture = await TestFixture.CreateAsync("deepseek/deepseek-v4.1-flash");
         using var handler = new CapturingHandler(
@@ -244,19 +241,20 @@ public sealed class CommandCodeResponsesEndpointTests
         using var factory = new FakeHttpClientFactory(handler);
         var ledger = new InMemoryUsageLedger();
         var request = """
-            {"model":"commandcode-public","input":[{"type":"compaction_trigger"}],"stream":__STREAM__}
+            {"model":"commandcode-public","input":[{"type":"message","role":"user","content":"Finish the build."},{"type":"compaction_trigger"}],"stream":__STREAM__}
             """.Replace("__STREAM__", streaming.ToString().ToLowerInvariant(), StringComparison.Ordinal);
 
         var result = await fixture.SendAsync(factory, ledger, request);
 
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
         Assert.Equal(2, handler.RequestBodies.Count);
-        Assert.Contains("last failure", result.Body, StringComparison.Ordinal);
+        Assert.Contains("lgw4:", result.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("last failure", result.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("compaction_summary_unavailable", result.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("must not be sent", result.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain("response.completed", result.Body, StringComparison.Ordinal);
+        Assert.Equal(streaming, result.Body.Contains("response.completed", StringComparison.Ordinal));
         var usage = Assert.Single(await ledger.GetRecentAsync());
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, usage.FinalStatusCode);
+        Assert.Equal(StatusCodes.Status200OK, usage.FinalStatusCode);
         Assert.Collection(usage.Attempts,
             attempt => { Assert.Equal(502, attempt.StatusCode); Assert.Equal("compaction_server_error_transient", attempt.FailureReason); Assert.False(attempt.IsWinner); },
             attempt => { Assert.Equal(503, attempt.StatusCode); Assert.Null(attempt.FailureReason); Assert.False(attempt.IsWinner); });

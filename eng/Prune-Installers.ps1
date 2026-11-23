@@ -12,8 +12,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$artifactRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot 'artifacts')).TrimEnd('\')
-$artifactPrefix = $artifactRoot + '\'
+$releaseRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot 'Release')).TrimEnd('\')
+$releasePrefix = $releaseRoot + '\'
 
 function Get-VerifiedRemoteCommit {
     param(
@@ -47,13 +47,13 @@ function Get-VerifiedRemoteCommit {
     return $remoteFields[0]
 }
 
-if (-not (Test-Path -LiteralPath $artifactRoot -PathType Container)) {
-    throw "Installer directory does not exist: $artifactRoot"
+if (-not (Test-Path -LiteralPath $releaseRoot -PathType Container)) {
+    throw "Installer directory does not exist: $releaseRoot"
 }
 
-$artifactDirectory = Get-Item -LiteralPath $artifactRoot -Force
-if (($artifactDirectory.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-    throw "Refusing to prune through a linked artifacts directory: $artifactRoot"
+$releaseDirectory = Get-Item -LiteralPath $releaseRoot -Force
+if (($releaseDirectory.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "Refusing to prune through a linked Release directory: $releaseRoot"
 }
 
 # Require a live remote match before even presenting candidates. A failed or
@@ -61,7 +61,7 @@ if (($artifactDirectory.Attributes -band [System.IO.FileAttributes]::ReparsePoin
 $verifiedCommit = Get-VerifiedRemoteCommit -ExpectedCommit $UploadedCommit -TargetBranch $Branch
 
 $installers = @(
-    foreach ($file in Get-ChildItem -LiteralPath $artifactRoot -File -Filter 'LLMGateway-Setup-*.exe') {
+    foreach ($file in Get-ChildItem -LiteralPath $releaseRoot -File -Filter 'LLMGateway-Setup-*.exe') {
         if ($file.Name -notmatch '^LLMGateway-Setup-(\d+\.\d+\.\d+)(?:-(x64|arm64))?\.exe$') {
             throw "Unexpected installer filename; refusing to guess its age: $($file.FullName)"
         }
@@ -130,14 +130,14 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 
 foreach ($installer in $remove) {
     $resolvedFile = (Resolve-Path -LiteralPath $installer.Path).Path
-    if (-not $resolvedFile.StartsWith($artifactPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to move a file outside the artifacts directory: $resolvedFile"
+    if (-not $resolvedFile.StartsWith($releasePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to move a file outside the Release directory: $resolvedFile"
     }
 
     $fileItem = Get-Item -LiteralPath $resolvedFile -Force
     if ($fileItem.PSIsContainer -or
         ($fileItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or
-        $fileItem.DirectoryName -ine $artifactRoot) {
+        $fileItem.DirectoryName -ine $releaseRoot) {
         throw "Refusing to move an unexpected target: $resolvedFile"
     }
 

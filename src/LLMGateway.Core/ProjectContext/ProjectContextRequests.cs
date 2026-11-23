@@ -27,14 +27,15 @@ public sealed record ProjectContextError(
     object? Details = null);
 
 public sealed record ProjectContextOpenRequest(
-    string WorkspaceId,
+    string? WorkspaceId,
     string? WorkstreamId,
     string? Task,
     string? Phase,
     IReadOnlyList<string>? ModuleTags,
     IReadOnlyList<string>? TargetPaths,
-    string ClientSessionKey,
-    string? HarnessName);
+    string? ClientSessionKey,
+    string? HarnessName,
+    string? WorkspacePath = null);
 
 public sealed record RequiredDocumentItem(
     string DocumentId,
@@ -54,6 +55,22 @@ public sealed record WorkstreamCandidate(
     string? TargetBranch,
     int Revision);
 
+public sealed record ProjectCoreStandard(string MemoryId, string Summary, bool Truncated);
+
+public sealed record ProjectContextFocus(
+    string? WorkstreamId,
+    string? Title,
+    string? Objective,
+    string? Phase,
+    string? CheckpointId,
+    string? CheckpointSummary,
+    DateTime? CheckpointAtUtc);
+
+public sealed record ProjectContextBootstrap(
+    IReadOnlyList<ProjectCoreStandard> CoreStandards,
+    ProjectContextFocus Focus,
+    IReadOnlyList<string> Workflow);
+
 public sealed record ProjectContextOpenResponse(
     int SchemaVersion,
     string SessionId,
@@ -71,7 +88,8 @@ public sealed record ProjectContextOpenResponse(
     long EventCursor,
     IReadOnlyList<string> Warnings,
     IReadOnlyList<WorkstreamCandidate>? AvailableWorkstreams = null,
-    bool Ready = true);
+    bool Ready = true,
+    ProjectContextBootstrap? Bootstrap = null);
 
 public sealed record ProjectDocumentReadRequest(
     string SessionId,

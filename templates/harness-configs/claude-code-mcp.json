@@ -1,9 +1,10 @@
-﻿{
+{
   "mcpServers": {
     "llm-gateway-project": {
+      "type": "http",
       "url": "http://127.0.0.1:8317/mcp",
       "headers": {
-        "Authorization": "Bearer <PROJECT_CREDENTIAL_KEY>"
+        "Authorization": "Bearer ${LLM_GATEWAY_PROJECT_KEY}"
       }
     }
   }

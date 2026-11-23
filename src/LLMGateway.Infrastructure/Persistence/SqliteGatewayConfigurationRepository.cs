@@ -119,6 +119,8 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     private const string GeminiOAuthProviderName = "Gemini OAuth";
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> MigrationLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly DbContextOptions<GatewayDbContext> _options;
+
+    internal DbContextOptions<GatewayDbContext> DatabaseOptions => _options;
     private readonly string _databasePath;
 
     public SqliteGatewayConfigurationRepository(IDataDirectoryProvider dataDirectories)
@@ -185,6 +187,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             migrationLock.Release();
         }
     }
+
 
     public async Task<StoredGatewaySnapshot> LoadAsync(CancellationToken cancellationToken = default)
     {

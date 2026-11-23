@@ -71,6 +71,7 @@ public static class CodexCompactionText
         type is not null && CompactionItemTypes.Contains(type, StringComparer.OrdinalIgnoreCase);
 
     public static bool IsGatewayEnvelope(string? encryptedContent) =>
+        encryptedContent?.StartsWith(CodexResumeCheckpoint.Prefix, StringComparison.Ordinal) == true ||
         encryptedContent?.StartsWith(EnvelopePrefix, StringComparison.Ordinal) == true ||
         encryptedContent?.StartsWith(StructuredEnvelopePrefix, StringComparison.Ordinal) == true ||
         encryptedContent?.StartsWith(MergedEnvelopePrefix, StringComparison.Ordinal) == true;
@@ -190,6 +191,8 @@ public static class CodexCompactionText
 
     public static string ToReplayText(string? encryptedContent)
     {
+        if (CodexResumeCheckpoint.TryDecode(encryptedContent, out var resume))
+            return CodexResumeCheckpoint.Render(resume);
         if (TryDecodeCheckpoint(encryptedContent, out var checkpoint, out var merged))
         {
             var markerPrefix = merged ? MergedReplayMarkerPrefix : ReplayMarkerPrefix;

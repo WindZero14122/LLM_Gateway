@@ -12,8 +12,8 @@ public sealed class CodexOAuthClientTests
     [Fact]
     public void BuiltInCodexCompatibilityProfile_UsesCurrentClientVersion()
     {
-        Assert.Equal("0.159.3", CodexOAuthDefaults.ClientVersion);
-        Assert.Equal("codex_cli_rs/0.159.3", CodexOAuthDefaults.UserAgent);
+        Assert.Equal("0.169.1", CodexOAuthDefaults.ClientVersion);
+        Assert.Equal("codex_cli_rs/0.169.1", CodexOAuthDefaults.UserAgent);
         Assert.Equal(CodexOAuthDefaults.ClientVersion, CodexOAuthDefaults.ModelsClientVersion);
     }
 

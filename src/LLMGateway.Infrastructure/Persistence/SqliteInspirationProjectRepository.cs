@@ -97,6 +97,18 @@ public sealed class SqliteInspirationProjectRepository : IInspirationProjectRepo
         string id,
         string folderPath,
         CancellationToken cancellationToken = default)
+        => await BindFolderAsync(id, folderPath, updateProjectRowPath: false, cancellationToken)
+            .ConfigureAwait(false);
+
+    /// <summary>
+    /// Rebinds a sidebar project. The project catalog synchronizer updates the
+    /// legacy project-row path in the same transaction as the workspace mapping.
+    /// </summary>
+    public async Task<InspirationProject> BindFolderAsync(
+        string id,
+        string folderPath,
+        bool updateProjectRowPath,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(folderPath);
@@ -120,6 +132,11 @@ public sealed class SqliteInspirationProjectRepository : IInspirationProjectRepo
         binding.NormalizedFolderPath = pathKey;
         binding.BoundAtUtc = DateTime.UtcNow;
         if (db.Entry(binding).State == EntityState.Detached) db.InspirationProjectBindings.Add(binding);
+        if (updateProjectRowPath)
+        {
+            row.FolderPath = fullPath;
+            row.NormalizedFolderPath = pathKey;
+        }
         try
         {
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -140,12 +157,36 @@ public sealed class SqliteInspirationProjectRepository : IInspirationProjectRepo
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
+        var result = await DeleteAndArchiveCoreAsync(db, id, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>
+    /// Deletes sidebar rows on a caller-owned context. The caller remains
+    /// responsible for committing the surrounding transaction.
+    /// </summary>
+    public static async Task<InspirationProjectDeletionResult> DeleteAndArchiveAsync(
+        GatewayDbContext db,
+        string id,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        return await DeleteAndArchiveCoreAsync(db, id, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<InspirationProjectDeletionResult> DeleteAndArchiveCoreAsync(
+        GatewayDbContext db,
+        string id,
+        CancellationToken cancellationToken)
+    {
+
         var project = await db.InspirationProjects.SingleOrDefaultAsync(
             row => row.Id == id,
             cancellationToken).ConfigureAwait(false);
         if (project is null)
         {
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return new InspirationProjectDeletionResult(false, Array.Empty<string>());
         }
 
@@ -213,7 +254,6 @@ public sealed class SqliteInspirationProjectRepository : IInspirationProjectRepo
         var binding = await db.InspirationProjectBindings.FindAsync([id], cancellationToken).ConfigureAwait(false);
         if (binding is not null) db.InspirationProjectBindings.Remove(binding);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new InspirationProjectDeletionResult(true, Array.AsReadOnly(itemIds.ToArray()));
     }
 

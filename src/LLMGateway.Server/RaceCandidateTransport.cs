@@ -55,6 +55,8 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
             TraceIdentifier = requestId
         };
         context.RequestAborted = lifetime.Token;
+        var turnBoundary = new RaceResponsesTurnBoundary();
+        context.Features.Set(turnBoundary);
         context.Request.Method = HttpMethods.Post;
         context.Request.ContentType = "application/json";
         foreach (var headerName in ForwardedHeaders)
@@ -106,7 +108,7 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
             {
                 responseMessage.Headers.TryAddWithoutValidation("Retry-After", retryAfter.ToArray());
             }
-            return new RaceCandidateResponse(new UpstreamResponse(responseMessage), producer, lifetime, pipe.Reader, context);
+            return new RaceCandidateResponse(new UpstreamResponse(responseMessage), producer, lifetime, pipe.Reader, context, turnBoundary);
         }
         catch
         {
@@ -185,18 +187,22 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
             Task producer,
             CancellationTokenSource lifetime,
             PipeReader reader,
-            HttpContext context)
+            HttpContext context,
+            RaceResponsesTurnBoundary turnBoundary)
         {
             Response = response;
             _producer = producer;
             _lifetime = lifetime;
             _reader = reader;
             _context = context;
+            TurnBoundary = turnBoundary;
         }
 
         public UpstreamResponse Response { get; }
 
         public UsageRecord? Usage => ChatCompletionProxy.GetCapturedUsage(_context);
+
+        internal RaceResponsesTurnBoundary TurnBoundary { get; }
 
         public async ValueTask DisposeAsync()
         {

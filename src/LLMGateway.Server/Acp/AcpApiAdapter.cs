@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
@@ -105,15 +106,17 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
     }
 
     public async Task<ResponsesChatCompletionsResult> ExecuteAsync(HttpContext context, Provider provider,
-        string rawJson, string downstreamModel, string upstreamModel, bool streaming, bool responses, CancellationToken cancellationToken)
+        string rawJson, string downstreamModel, string upstreamModel, bool streaming, bool responses, CancellationToken cancellationToken,
+        AcpExecutionCapture? capture = null)
     {
+        capture ??= new();
         var watch = Stopwatch.StartNew();
         var body = new StringBuilder();
         var text = new StringBuilder();
         var tokens = UsageTokens.Unknown;
         long? firstOutput = null;
         var status = 200;
-        string? failure = null;
+        string? failureMessage = null;
         var started = false;
         var responseId = "chatcmpl-acp-" + Guid.NewGuid().ToString("N");
         var includeUsage = responses;
@@ -122,6 +125,7 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
         string? sessionId = null;
         string? requestWorkspace = null;
         AcpProcessClient? client = null;
+        Task<JsonElement>? promptTask = null;
         SemaphoreSlim? slots = null;
         var acquired = false;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -146,7 +150,9 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
             acquired = await slots.WaitAsync(0, deadline.Token);
             if (!acquired) throw new AcpApiException(429, "acp_busy", "The ACP provider is at its concurrency limit.");
             var profile = ResolveLaunchProfile(configuration.GetDirectory(provider.Id), options);
-            var workspace = Path.Combine(profile, "requests", Guid.NewGuid().ToString("N"));
+            var requestsDirectory = Path.Combine(profile, "requests");
+            EnsurePlainDirectory(requestsDirectory);
+            var workspace = Path.Combine(requestsDirectory, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(workspace);
             requestWorkspace = workspace;
             var start = new ProcessStartInfo(options.ExecutablePath) { WorkingDirectory = workspace };
@@ -168,6 +174,8 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
             sessionId = session.GetProperty("sessionId").GetString() ?? throw new JsonException();
             await SelectModelAsync(client, session, sessionId, upstreamModel, startup.Token);
             if (streaming && responses) bridge = new(downstreamModel, toolNames, requireTrustedFinish: true);
+            // Keep the ACP reader off the HTTP response. One owner writes SSE, even on timeout.
+            var deltas = Channel.CreateBounded<string>(new BoundedChannelOptions(8) { SingleWriter = true, SingleReader = true });
             client.Update = async update =>
             {
                 if (!update.TryGetProperty("sessionId", out var sid) || sid.GetString() != sessionId) throw new AcpProtocolException("acp_session_mismatch", "The agent emitted an update for another session.");
@@ -180,25 +188,42 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
                     var content = payload.GetProperty("content");
                     if (content.GetProperty("type").GetString() != "text") throw new AcpProtocolException("acp_output_unsupported", "The ACP agent returned non-text output.");
                     var delta = content.GetProperty("text").GetString() ?? string.Empty;
-                    if (text.Length + delta.Length > 4 * 1024 * 1024) throw new AcpProtocolException("acp_output_too_large", "The ACP output limit was exceeded.");
-                    text.Append(delta);
-                    if (delta.Length != 0) firstOutput ??= watch.ElapsedMilliseconds;
-                    if (streaming) await WriteChunkAsync(new { content = delta }, null);
+                    if (delta.Length != 0)
+                        await deltas.Writer.WriteAsync(delta, deadline.Token);
                 }
                 // Thoughts, plans and local paths are not public model output.
             };
-            if (streaming) await WriteChunkAsync(new { role = "assistant" }, null);
-            var terminal = await client.RequestAsync("session/prompt", new { sessionId, prompt = new[] { new { type = "text", text = prompt } } }, deadline.Token);
+            promptTask = PromptAsync();
+            var roleSent = false;
+            await foreach (var delta in deltas.Reader.ReadAllAsync(deadline.Token))
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                if (text.Length + delta.Length > 4 * 1024 * 1024)
+                    throw new AcpProtocolException("acp_output_too_large", "The ACP output limit was exceeded.");
+                text.Append(delta);
+                firstOutput ??= watch.ElapsedMilliseconds;
+                capture.TimeToFirstMeaningfulOutputMilliseconds = firstOutput;
+                if (!streaming) continue;
+                if (!roleSent)
+                {
+                    await WriteChunkAsync(new { role = "assistant" }, null);
+                    roleSent = true;
+                }
+                await WriteChunkAsync(new { content = delta }, null);
+            }
+            var terminal = await promptTask;
             var reason = terminal.GetProperty("stopReason").GetString();
             if (reason is not ("end_turn" or "max_tokens" or "refusal"))
                 throw new AcpProtocolException("acp_turn_incomplete", "The ACP turn did not finish successfully.");
             if (terminal.TryGetProperty("usage", out var usage)) tokens = ReadUsage(usage);
+            capture.Tokens = tokens;
             var finish = reason == "max_tokens" ? "length" : "stop";
             if (streaming)
             {
+                if (!roleSent) await WriteChunkAsync(new { role = "assistant" }, null);
                 await WriteChunkAsync(new { }, finish);
-                if (bridge is not null) foreach (var item in bridge.Complete()) await WriteEventAsync(item);
-                else await WriteEventAsync(new ServerSentEvent("[DONE]"));
+                if (bridge is not null) foreach (var item in bridge.Complete()) await WriteEventAsync(item, deadline.Token);
+                else await WriteEventAsync(new ServerSentEvent("[DONE]"), deadline.Token);
             }
             else
             {
@@ -206,42 +231,87 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
                     choices = new[] { new { index = 0, message = new { role = "assistant", content = text.ToString() }, finish_reason = finish } }, usage = ChatUsage(tokens) });
                 if (responses) result = OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(result, downstreamModel, toolNames);
                 context.Response.ContentType = "application/json";
-                await context.Response.WriteAsync(result, context.RequestAborted);
+                await context.Response.WriteAsync(result, deadline.Token);
                 body.Append(result);
             }
+            capture.Completed = true;
+
+            async Task<JsonElement> PromptAsync()
+            {
+                try
+                {
+                    return await client.RequestAsync("session/prompt", new { sessionId, prompt = new[] { new { type = "text", text = prompt } } },
+                        deadline.Token, () => capture.PromptSent = true);
+                }
+                finally { deltas.Writer.TryComplete(); }
+            }
         }
-        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { throw; }
-        catch (Exception exception) when (exception is AcpApiException or AcpProtocolException or OperationCanceledException or IOException or InvalidOperationException or ArgumentException or JsonException or KeyNotFoundException or System.ComponentModel.Win32Exception)
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            capture.FailureCode = "client_cancelled";
+            throw;
+        }
+        catch (Exception exception) when (exception is AcpApiException or AcpProtocolException or OperationCanceledException or IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or JsonException or KeyNotFoundException or System.ComponentModel.Win32Exception)
         {
             status = exception is AcpApiException api ? api.Status : exception is OperationCanceledException ? 504 : 502;
-            failure = exception is AcpApiException a ? a.Code : exception is AcpProtocolException p ? p.Code : exception is OperationCanceledException ? "acp_timeout" : "acp_unavailable";
-            var message = exception is AcpApiException or AcpProtocolException ? exception.Message : "The ACP request could not be completed. Check the local ACP configuration and authentication.";
-            if (!started)
-            {
-                context.Response.StatusCode = status;
-                context.Response.ContentType = "application/json";
-                var error = JsonSerializer.Serialize(new { error = new { message, type = "invalid_request_error", code = failure } });
-                await context.Response.WriteAsync(error, context.RequestAborted);
-                body.Append(error);
-            }
-            else if (bridge is not null) foreach (var item in bridge.Fail(message, failure)) await WriteEventAsync(item);
-            else await WriteEventAsync(new ServerSentEvent(JsonSerializer.Serialize(new { error = new { message, code = failure } })));
+            capture.FailureCode = exception is AcpApiException a ? a.Code : exception is AcpProtocolException p ? p.Code : exception is OperationCanceledException ? "acp_timeout" : "acp_unavailable";
+            failureMessage = exception is AcpApiException or AcpProtocolException ? exception.Message : "The ACP request could not be completed. Check the local ACP configuration and authentication.";
         }
         finally
         {
-            if (client is not null)
+            try
             {
-                if (sessionId is not null && (failure is not null || context.RequestAborted.IsCancellationRequested))
+                deadline.Cancel();
+                if (client is not null)
                 {
-                    using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                    try { await client.NotifyAsync("session/cancel", new { sessionId }, cancel.Token); } catch (Exception) { }
+                    if (sessionId is not null && !capture.Completed)
+                    {
+                        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                        try { await client.NotifyAsync("session/cancel", new { sessionId }, cancel.Token); } catch (Exception) { }
+                    }
+                    await client.DisposeAsync();
                 }
-                await client.DisposeAsync();
+                if (promptTask is not null)
+                    try { await promptTask; } catch (Exception) { /* The request outcome was already determined. */ }
             }
-            if (acquired) slots!.Release();
-            // Remove only this request's empty directory. Preserve unexpected CLI-created files for inspection.
-            if (requestWorkspace is not null)
-                try { Directory.Delete(requestWorkspace); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            finally
+            {
+                if (acquired) slots!.Release();
+                if (requestWorkspace is not null)
+                    try { Directory.Delete(requestWorkspace); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+        if (failureMessage is { } message)
+        {
+            using var delivery = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            delivery.CancelAfter(TimeSpan.FromSeconds(1));
+            var failure = capture.FailureCode;
+            try
+            {
+                if (!started && !context.Response.HasStarted)
+                {
+                    context.Response.StatusCode = status;
+                    context.Response.ContentType = "application/json";
+                    var error = JsonSerializer.Serialize(new { error = new { message, type = "invalid_request_error", code = failure } });
+                    await context.Response.WriteAsync(error, delivery.Token);
+                    body.Append(error);
+                }
+                else if (bridge is not null && started)
+                {
+                    var errors = bridge.Fail(message, failure!);
+                    if (errors.Count == 0) context.Abort();
+                    else foreach (var item in errors) await WriteEventAsync(item, delivery.Token);
+                }
+                else if (started)
+                {
+                    await WriteEventAsync(new ServerSentEvent(JsonSerializer.Serialize(new { error = new { message, code = failure } })), delivery.Token);
+                }
+                else context.Abort();
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or IOException)
+            {
+                context.Abort();
+            }
         }
         return new(status, status is >= 200 and < 300, tokens, firstOutput, body.ToString());
 
@@ -249,10 +319,10 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
         {
             var chunk = JsonSerializer.Serialize(new { id = responseId, @object = "chat.completion.chunk", created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), model = downstreamModel,
                 choices = new[] { new { index = 0, delta, finish_reason = finish } }, usage = finish is null || !includeUsage ? null : ChatUsage(tokens) });
-            if (bridge is not null) foreach (var item in bridge.Convert(new ServerSentEvent(chunk))) await WriteEventAsync(item);
-            else await WriteEventAsync(new ServerSentEvent(chunk));
+            if (bridge is not null) foreach (var item in bridge.Convert(new ServerSentEvent(chunk))) await WriteEventAsync(item, deadline.Token);
+            else await WriteEventAsync(new ServerSentEvent(chunk), deadline.Token);
         }
-        async Task WriteEventAsync(ServerSentEvent item)
+        async Task WriteEventAsync(ServerSentEvent item, CancellationToken token)
         {
             if (!started)
             {
@@ -261,10 +331,9 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
                 started = true;
             }
             var encoded = (string.IsNullOrEmpty(item.Event) ? "" : "event: " + item.Event + "\n") + "data: " + item.Data.Replace("\n", "\ndata: ") + "\n\n";
+            await context.Response.WriteAsync(encoded, token);
             // Logging is bounded independently from delivery; never prevent a terminal error from being written.
             if (body.Length + encoded.Length <= 8 * 1024 * 1024) body.Append(encoded);
-            await context.Response.WriteAsync(encoded, context.RequestAborted);
-            await context.Response.Body.FlushAsync(context.RequestAborted);
         }
     }
 
@@ -339,14 +408,15 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
         }
         throw new AcpApiException(422, "acp_model_unavailable", "The requested model is not present in the ACP session catalog.");
     }
-    private static string PrepareProfile(string directory)
+    private static string PrepareProfile(string profile)
     {
         lock (ProfileGate)
         {
-            var profile = Path.Combine(directory, "profile");
+            EnsurePlainDirectory(profile);
             var settingsDir = Path.Combine(profile, "antigravity-cli");
-            Directory.CreateDirectory(settingsDir);
+            EnsurePlainDirectory(settingsDir);
             var settingsPath = Path.Combine(settingsDir, "settings.json");
+            if (File.Exists(settingsPath)) RejectReparsePoint(settingsPath);
             var settings = File.Exists(settingsPath) ? JsonNode.Parse(File.ReadAllText(settingsPath))!.AsObject() : new JsonObject();
             settings["permissions"] = JsonSerializer.SerializeToNode(new { deny = new[] { "read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)" } });
             settings["toolPermission"] = "strict";
@@ -357,10 +427,24 @@ public sealed class AcpApiAdapter(AcpAgentConfigurationStore configuration)
         }
     }
 
+    private static void EnsurePlainDirectory(string path)
+    {
+        Directory.CreateDirectory(path);
+        RejectReparsePoint(path);
+    }
+
+    private static void RejectReparsePoint(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new AcpApiException(503, "acp_invalid_profile", "The ACP profile cannot contain linked directories or settings files.");
+    }
+
     internal static string ResolveLaunchProfile(string configurationDirectory, AcpAgentOptions options)
     {
+        if (!options.UseIsolatedProfile)
+            throw new AcpApiException(503, "acp_isolated_profile_required", "Save the ACP provider configuration again and authenticate its isolated CLI profile before use.");
         var profile = AcpAgentOptions.ResolveProfileDirectory(configurationDirectory, options);
-        return options.UseIsolatedProfile ? PrepareProfile(profile) : profile;
+        return PrepareProfile(profile);
     }
 
     private static UsageTokens ReadUsage(JsonElement usage)

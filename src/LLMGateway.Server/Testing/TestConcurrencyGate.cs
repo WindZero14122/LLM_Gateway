@@ -3,35 +3,42 @@ using System.Collections.Concurrent;
 namespace LLMGateway.Server.Testing;
 
 /// <summary>
-/// Per-provider test concurrency gate. The configured capacity is tracked
-/// separately from the number of currently available permits, so an active
-/// lease never causes the gate to be replaced accidentally.
+/// Shared, FIFO admission gate for calls to a provider.
 /// </summary>
 public sealed class TestConcurrencyGate
 {
     private readonly ConcurrentDictionary<string, GateState> _gates = new(StringComparer.OrdinalIgnoreCase);
 
     public Task<IDisposable> AcquireAsync(string providerId, int concurrency, CancellationToken cancellationToken)
+        => AcquireCore(providerId, concurrency, int.MaxValue, cancellationToken)!;
+
+    public Task<IDisposable>? TryAcquireAsync(string providerId, int concurrency, int maxQueued, CancellationToken cancellationToken)
+        => AcquireCore(providerId, concurrency, maxQueued, cancellationToken);
+
+    private Task<IDisposable>? AcquireCore(string providerId, int concurrency, int maxQueued, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         var capacity = concurrency is >= 1 and <= 128 ? concurrency : 4;
         var state = _gates.GetOrAdd(providerId, _ => new GateState(capacity));
-        return state.AcquireAsync(capacity, cancellationToken);
+        return state.AcquireAsync(capacity, maxQueued, cancellationToken);
     }
 
     private sealed class GateState
     {
         private readonly object _sync = new();
-        private readonly Queue<Waiter> _waiters = new();
+        private readonly LinkedList<Waiter> _waiters = new();
         private int _capacity;
         private int _inUse;
 
         public GateState(int capacity) => _capacity = capacity;
 
-        public Task<IDisposable> AcquireAsync(int requestedCapacity, CancellationToken cancellationToken)
+        public Task<IDisposable>? AcquireAsync(int requestedCapacity, int maxQueued, CancellationToken cancellationToken)
         {
             lock (_sync)
             {
+                if (cancellationToken.IsCancellationRequested)
+                    return Task.FromCanceled<IDisposable>(cancellationToken);
+
                 // Capacity is configuration, not SemaphoreSlim.CurrentCount.
                 // Updating it in place avoids creating overlapping gates while
                 // previous leases are still active.
@@ -43,30 +50,29 @@ public sealed class TestConcurrencyGate
                     return Task.FromResult<IDisposable>(new Releaser(this));
                 }
 
-                if (cancellationToken.IsCancellationRequested)
-                    return Task.FromCanceled<IDisposable>(cancellationToken);
+                if (_waiters.Count >= maxQueued)
+                    return null;
 
-                var waiter = new Waiter();
-                _waiters.Enqueue(waiter);
-                waiter.Registration = cancellationToken.Register(static state =>
+                var waiter = new Waiter(cancellationToken);
+                var node = _waiters.AddLast(waiter);
+                waiter.Registration = cancellationToken.UnsafeRegister(static state =>
                 {
-                    var tuple = ((GateState Gate, Waiter Waiter))state!;
-                    tuple.Gate.Cancel(tuple.Waiter);
-                }, (this, waiter));
-                return waiter.Task;
+                    var tuple = ((GateState Gate, LinkedListNode<Waiter> Node))state!;
+                    tuple.Gate.Cancel(tuple.Node);
+                }, (this, node));
+                return waiter.Source.Task;
             }
         }
 
-        private void Cancel(Waiter waiter)
+        private void Cancel(LinkedListNode<Waiter> node)
         {
             lock (_sync)
             {
-                if (waiter.Completed)
+                if (node.List is null)
                     return;
-                waiter.Cancelled = true;
-                waiter.Completed = true;
-                waiter.Registration.Dispose();
-                waiter.Source.TrySetCanceled();
+                _waiters.Remove(node);
+                node.Value.Registration.Unregister();
+                node.Value.Source.TrySetCanceled(node.Value.Token);
                 Pump();
             }
         }
@@ -83,27 +89,29 @@ public sealed class TestConcurrencyGate
 
         private void Pump()
         {
-            while (_inUse < _capacity && _waiters.Count > 0)
+            while (_inUse < _capacity && _waiters.First is { } first)
             {
-                var waiter = _waiters.Dequeue();
-                if (waiter.Cancelled || waiter.Completed)
+                var waiter = first.Value;
+                _waiters.RemoveFirst();
+                // Never wait for a cancellation callback that may be waiting for _sync.
+                waiter.Registration.Unregister();
+                if (waiter.Token.IsCancellationRequested)
+                {
+                    waiter.Source.TrySetCanceled(waiter.Token);
                     continue;
+                }
 
-                waiter.Completed = true;
                 _inUse++;
-                waiter.Registration.Dispose();
                 waiter.Source.TrySetResult(new Releaser(this));
             }
         }
 
-        private sealed class Waiter
+        private sealed class Waiter(CancellationToken token)
         {
+            public CancellationToken Token { get; } = token;
             public TaskCompletionSource<IDisposable> Source { get; } =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
             public CancellationTokenRegistration Registration;
-            public bool Cancelled;
-            public bool Completed;
-            public Task<IDisposable> Task => Source.Task;
         }
 
         private sealed class Releaser(GateState owner) : IDisposable

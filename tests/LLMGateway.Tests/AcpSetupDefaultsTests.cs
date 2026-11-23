@@ -59,7 +59,7 @@ public sealed class AcpSetupDefaultsTests
         var unknown = AcpSetupDefaults.ResolveAuthenticationChoice("unknown");
 
         Assert.Equal("cached", cached.Value);
-        Assert.Equal("使用已登录的 CLI 账号（推荐）", cached.DisplayName);
+        Assert.Equal("使用独立配置目录中的 CLI 登录", cached.DisplayName);
         Assert.Equal("gemini-api-key", apiKey.Value);
         Assert.Equal("Gemini API Key", apiKey.DisplayName);
         Assert.Equal("unknown", unknown.Value);
@@ -78,34 +78,34 @@ public sealed class AcpSetupDefaultsTests
     }
 
     [Fact]
-    public void New_builtin_antigravity_options_recommend_cached_login()
+    public void New_builtin_antigravity_options_use_cached_login_with_an_isolated_profile()
     {
         var options = AcpSetupDefaults.CreateDefaultAntigravityOptions();
 
         Assert.Equal("cached", options.AuthenticationMethod);
-        Assert.False(options.UseIsolatedProfile);
+        Assert.True(options.UseIsolatedProfile);
         Assert.False(string.IsNullOrWhiteSpace(options.ExecutablePath));
         Assert.True(File.Exists(options.ExecutablePath));
     }
 
     [Fact]
-    public void Provider_specific_defaults_reuse_official_login_for_builtin_only()
+    public void Builtin_and_custom_providers_default_to_isolated_profiles()
     {
         var builtIn = AcpSetupDefaults.CreateOptionsForProvider(BuiltInProviderCatalog.AntigravityAcpProviderId);
         var custom = AcpSetupDefaults.CreateOptionsForProvider("provider-acp-custom");
 
-        Assert.False(builtIn.UseIsolatedProfile);
+        Assert.True(builtIn.UseIsolatedProfile);
         Assert.True(custom.UseIsolatedProfile);
     }
 
     [Fact]
-    public void Existing_builtin_options_preserve_login_but_use_official_profile()
+    public void Existing_builtin_options_preserve_authentication_method_and_migrate_shared_profile()
     {
         var saved = new AcpAgentOptions
         {
             ExecutablePath = "C:\\missing\\agy.exe",
             AuthenticationMethod = "gemini-api-key",
-            UseIsolatedProfile = true
+            UseIsolatedProfile = false
         };
 
         var options = AcpSetupDefaults.CreateOptionsForProvider(
@@ -113,7 +113,7 @@ public sealed class AcpSetupDefaultsTests
             saved);
 
         Assert.Equal("gemini-api-key", options.AuthenticationMethod);
-        Assert.False(options.UseIsolatedProfile);
+        Assert.True(options.UseIsolatedProfile);
     }
 
     [Fact]

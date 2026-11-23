@@ -15,7 +15,7 @@ public static class AcpSetupDefaults
 
     public static IReadOnlyList<AcpAuthenticationChoice> AuthenticationChoices { get; } =
     [
-        new(CachedAuthenticationMethod, "使用已登录的 CLI 账号（推荐）"),
+        new(CachedAuthenticationMethod, "使用独立配置目录中的 CLI 登录"),
         new(GeminiApiKeyAuthenticationMethod, "Gemini API Key"),
         new(AgentPlatformAuthenticationMethod, "Google Agent Platform")
     ];
@@ -104,14 +104,14 @@ public static class AcpSetupDefaults
         => CreateDefaultOptions(template: template ?? new AcpAgentOptions()) with
         {
             AuthenticationMethod = CachedAuthenticationMethod,
-            UseIsolatedProfile = false
+            UseIsolatedProfile = true
         };
 
     public static AcpAgentOptions CreateExistingAntigravityOptions(AcpAgentOptions saved) =>
         saved with
         {
             ExecutablePath = FindPreferredExecutable(saved.ExecutablePath) ?? saved.ExecutablePath,
-            UseIsolatedProfile = false
+            UseIsolatedProfile = true
         };
 
     private static IEnumerable<string> BuildSearchDirectories(IEnumerable<string>? searchDirectories, bool includeMachineSearchLocations)

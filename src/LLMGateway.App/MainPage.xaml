@@ -11,6 +11,46 @@
     Loaded="Page_Loaded"
     Unloaded="Page_Unloaded">
 
+    <Page.Resources>
+        <DataTemplate x:Key="McpToolRowTemplate" x:DataType="local:McpToolRow">
+            <StackPanel>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" Padding="4,10">
+                    <StackPanel Spacing="4">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{x:Bind DisplayName}"
+                                       Style="{ThemeResource BodyStrongTextBlockStyle}"
+                                       AutomationProperties.AutomationId="{x:Bind local:MainPage.GetMcpToolDisplayAutomationId(ToolName)}"
+                                       AutomationProperties.Name="{x:Bind DisplayName}" />
+                            <TextBlock Text="{x:Bind ToolName}"
+                                       TextWrapping="Wrap"
+                                       FontFamily="Consolas"
+                                       FontSize="12"
+                                       Opacity="0.72"
+                                       AutomationProperties.AutomationId="{x:Bind local:MainPage.GetMcpToolNameAutomationId(ToolName)}"
+                                       AutomationProperties.Name="{x:Bind ToolName}" />
+                        </StackPanel>
+                        <TextBlock Text="{x:Bind Description}"
+                                   TextWrapping="Wrap"
+                                   Opacity="0.78"
+                                   AutomationProperties.AutomationId="{x:Bind local:MainPage.GetMcpToolDescriptionAutomationId(ToolName)}"
+                                   AutomationProperties.Name="{x:Bind Description}" />
+                        <TextBlock Text="{x:Bind ParameterSummary}"
+                                   TextWrapping="Wrap"
+                                   FontSize="12"
+                                   Opacity="0.72"
+                                   AutomationProperties.AutomationId="{x:Bind local:MainPage.GetMcpToolParametersAutomationId(ToolName)}"
+                                   AutomationProperties.Name="{x:Bind ParameterSummary}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="设置" Tag="{x:Bind}" VerticalAlignment="Center"
+                            Click="McpToolSettingsButton_Click"
+                            Loaded="McpToolSettingsButton_Loaded"
+                            AutomationProperties.AutomationId="McpToolSettingsButton" />
+                </Grid>
+                <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+            </StackPanel>
+        </DataTemplate>
+    </Page.Resources>
+
     <NavigationView x:Name="RootNavView"
                     PaneTitle="LLM Gateway"
                     IsBackButtonVisible="Collapsed"
@@ -34,6 +74,7 @@
                 </NavigationViewItem.Icon>
             </NavigationViewItem>
             <NavigationViewItem x:Name="NavItemSkills" Content="技能" Icon="Document" Tag="skills" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemProjectMemory" Content="项目记忆" Icon="Library" Tag="project-memory" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemSettings" Content="设置" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
 <NavigationViewItem x:Name="NavItemAbout" Content="关于" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
         </NavigationView.MenuItems>
@@ -306,7 +347,7 @@
                                             <TextBlock Text="请求限制" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                             <NumberBox x:Name="DetailConcurrencyBox" AutomationProperties.AutomationId="DetailConcurrencyBox" Header="供应商最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Compact" />
                                             <NumberBox x:Name="DetailTimeoutBox" AutomationProperties.AutomationId="DetailTimeoutBox" Header="超时（秒，留空为不限时）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Compact" ValueChanged="DetailTimeoutBox_ValueChanged" />
-                                            <TextBlock Text="并发限制用于模型测试和该供应商的竞争池调用；超时设置适用于该供应商的上游请求。修改后点击保存生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Text="并发限制适用于 Responses 直连（含 Codex）、竞争池调用和模型测试。Responses 直连排队不计入上游超时。修改后点击保存生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
                                         <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                             <StackPanel Spacing="4">
@@ -614,36 +655,15 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 卡片 2：识图模型（MCP describe_image），点击卡片查看 MCP 客户端配置 -->
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                Tapped="VisionModelCard_Tapped">
+                        <!-- 卡片 2：识图模型 -->
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="12">
                                 <Grid>
                                     <TextBlock Text="识图模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="8">
-                                        <TextBlock Text="MCP Server" VerticalAlignment="Center" Opacity="0.7" />
-                                        <ToggleSwitch x:Name="McpEnabledSwitch" MinWidth="0" VerticalAlignment="Center" Toggled="McpEnabledSwitch_Toggled" Tapped="InteractiveControl_Tapped" />
-                                    </StackPanel>
                                 </Grid>
                                 <TextBlock Text="MCP 工具 describe_image 识别图片使用的模型。选择「自动」时使用第一个已启用的 Vision 模型；调用方也可用 image 参数直接指定。" Opacity="0.68" TextWrapping="Wrap" />
-                                <TextBlock Text="点击卡片查看 MCP 配置" Opacity="0.55" FontSize="11" TextWrapping="Wrap" />
                                 <ComboBox x:Name="VisionModelCombo" SelectionChanged="VisionModelCombo_SelectionChanged" Tapped="InteractiveControl_Tapped" HorizontalAlignment="Stretch" MinWidth="0" />
                                 <TextBlock x:Name="VisionModelHint" Opacity="0.68" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                <TextBlock Text="为跨会话项目记忆生成向量。保存和搜索记忆时，文本会发送给所选上游 Embedding 模型。更换模型后，旧记忆仍保留并可通过关键词召回。"
-                                           Opacity="0.68" TextWrapping="Wrap" />
-                                <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
-                                          Header="Embedding 模型"
-                                          SelectionChanged="ProjectMemoryEmbeddingModelCombo_SelectionChanged"
-                                          Tapped="InteractiveControl_Tapped"
-                                          HorizontalAlignment="Stretch"
-                                          MinWidth="0" />
-                                <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
@@ -1120,6 +1140,197 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- MCP 管理与下游 Harness 连接配置 -->
+                        <Border x:Name="McpManagementCard"
+                                Padding="16"
+                                CornerRadius="8"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                Loaded="McpManagementCard_Loaded"
+                                SizeChanged="McpManagementCard_SizeChanged"
+                                AutomationProperties.AutomationId="McpManagementCard"
+                                AutomationProperties.Name="MCP管理">
+                            <StackPanel Spacing="12">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="MCP管理" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="McpEndpointText"
+                                                   Text="http://127.0.0.1:8317/mcp"
+                                                   TextWrapping="Wrap"
+                                                   Opacity="0.68"
+                                                   AutomationProperties.AutomationId="McpEndpointText"
+                                                   AutomationProperties.Name="MCP 服务地址" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <ToggleSwitch x:Name="McpEnabledSwitch"
+                                                      Header="MCP Server"
+                                                      MinWidth="0"
+                                                      Toggled="McpEnabledSwitch_Toggled"
+                                                      Tapped="InteractiveControl_Tapped"
+                                                      AutomationProperties.AutomationId="McpEnabledSwitch"
+                                                      AutomationProperties.Name="启用 MCP Server" />
+                                        <Button x:Name="McpManagementRefreshButton"
+                                                Content="刷新"
+                                                Click="McpManagementRefreshButton_Click"
+                                                AutomationProperties.AutomationId="McpManagementRefreshButton"
+                                                AutomationProperties.Name="刷新 MCP 工具和项目凭据" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <InfoBar x:Name="McpManagementInfoBar"
+                                         IsOpen="False"
+                                         IsClosable="True"
+                                         Severity="Informational"
+                                         AutomationProperties.AutomationId="McpManagementInfoBar"
+                                         AutomationProperties.Name="MCP 管理状态" />
+
+                                <ItemsControl x:Name="McpToolCatalogItemsControl"
+                                              ItemsSource="{x:Bind McpLocalGroups}"
+                                              AutomationProperties.AutomationId="McpToolCatalogItemsControl"
+                                              AutomationProperties.Name="本地 MCP 工具分组">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="local:McpLocalGroupRow">
+                                            <StackPanel>
+                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Padding="4,8">
+                                                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                                                        <TextBlock Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                        <TextBlock Text="凭据：Local API Key" TextWrapping="Wrap" Opacity="0.72" />
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1" Content="导入配置" Tag="{x:Bind}"
+                                                            Click="McpLocalConfigButton_Click"
+                                                            AutomationProperties.AutomationId="{x:Bind ConfigButtonAutomationId}"
+                                                            AutomationProperties.Name="{x:Bind ConfigButtonName}" />
+                                                </Grid>
+                                                <ItemsControl ItemsSource="{x:Bind Tools}" ItemTemplate="{StaticResource McpToolRowTemplate}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
+                                    <Grid x:Name="McpProjectContextPanel" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="10"
+                                      AutomationProperties.AutomationId="McpProjectContextPanel"
+                                      AutomationProperties.Name="项目上下文 MCP 凭据管理">
+                                    <Grid x:Name="McpProjectContextHeaderGrid" Grid.Row="0" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12">
+                                        <StackPanel Spacing="4">
+                                            <TextBlock Text="项目记忆" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                            <TextBlock Text="凭据：项目凭据 · 按工作区生成配置"
+                                                       TextWrapping="Wrap" Opacity="0.72" />
+                                        </StackPanel>
+                                        <Button x:Name="McpProjectMemoryManageButton"
+                                                Grid.Column="1"
+                                                Content="管理项目与记忆"
+                                                Click="McpProjectMemoryManageButton_Click"
+                                                AutomationProperties.AutomationId="McpProjectMemoryManageButton"
+                                                AutomationProperties.Name="打开项目记忆管理" />
+                                    </Grid>
+                                    <Grid x:Name="McpProjectSelectionGrid" Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="10" RowDefinitions="Auto,Auto" RowSpacing="10">
+                                        <ComboBox x:Name="McpProjectCombo"
+                                                  Header="项目"
+                                                  ItemsSource="{x:Bind McpProjects}"
+                                                  DisplayMemberPath="Name"
+                                                  SelectionChanged="McpProjectCombo_SelectionChanged"
+                                                  HorizontalAlignment="Stretch"
+                                                  AutomationProperties.AutomationId="McpProjectCombo"
+                                                  AutomationProperties.Name="选择项目" />
+                                        <ComboBox x:Name="McpWorkspaceCombo"
+                                                  Grid.Column="1"
+                                                  Header="工作区"
+                                                  ItemsSource="{x:Bind McpWorkspaces}"
+                                                  SelectionChanged="McpWorkspaceCombo_SelectionChanged"
+                                                  HorizontalAlignment="Stretch"
+                                                  AutomationProperties.AutomationId="McpWorkspaceCombo"
+                                                  AutomationProperties.Name="选择工作区">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate x:DataType="local:McpWorkspaceRow">
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock Text="{x:Bind RootPath}"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   AutomationProperties.AutomationId="{x:Bind local:MainPage.GetMcpWorkspacePathAutomationId(Id)}"
+                                                                   AutomationProperties.Name="{x:Bind RootPath}" />
+                                                        <TextBlock Text="{x:Bind MachineId}"
+                                                                   FontSize="11"
+                                                                   Opacity="0.68"
+                                                                   AutomationProperties.AutomationId="{x:Bind local:MainPage.GetMcpWorkspaceMachineAutomationId(Id)}"
+                                                                   AutomationProperties.Name="{x:Bind MachineId}" />
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                    </Grid>
+                                    <Grid x:Name="McpCredentialInputGrid" Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="10" RowDefinitions="Auto,Auto" RowSpacing="10">
+                                        <TextBox x:Name="McpCredentialNameTextBox"
+                                                 Header="新凭据名称"
+                                                 PlaceholderText="例如 Codex 工作区"
+                                                 MaxLength="255"
+                                                 AutomationProperties.AutomationId="McpCredentialNameTextBox"
+                                                 AutomationProperties.Name="新项目凭据名称" />
+                                        <Button x:Name="McpIssueCredentialButton"
+                                                Grid.Column="1"
+                                                Content="签发凭据并生成导入配置"
+                                                VerticalAlignment="Bottom"
+                                                Style="{ThemeResource AccentButtonStyle}"
+                                                IsEnabled="False"
+                                                Click="McpIssueCredentialButton_Click"
+                                                AutomationProperties.AutomationId="McpIssueCredentialButton"
+                                                AutomationProperties.Name="签发项目凭据并生成项目记忆 MCP 配置" />
+                                    </Grid>
+                                    <TextBlock x:Name="McpCredentialListHeader"
+                                               Grid.Row="3"
+                                               Text="项目凭据"
+                                               Style="{ThemeResource BodyStrongTextBlockStyle}"
+                                               AutomationProperties.AutomationId="McpCredentialListHeader" />
+                                    <ItemsControl x:Name="McpCredentialItemsControl"
+                                                  Grid.Row="4"
+                                                  ItemsSource="{x:Bind McpCredentialItems}"
+                                                  AutomationProperties.AutomationId="McpCredentialItemsControl"
+                                                  AutomationProperties.Name="项目凭据列表">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="local:McpCredentialRow">
+                                                <StackPanel>
+                                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Padding="4,10">
+                                                        <StackPanel Spacing="3">
+                                                            <TextBlock Text="{x:Bind Name}"
+                                                                       Style="{ThemeResource BodyStrongTextBlockStyle}"
+                                                                       AutomationProperties.AutomationId="{x:Bind NameAutomationId}"
+                                                                       AutomationProperties.Name="{x:Bind Name}" />
+                                                            <TextBlock Text="{x:Bind StatusText}"
+                                                                       FontSize="12"
+                                                                       Opacity="0.78"
+                                                                       AutomationProperties.AutomationId="{x:Bind StatusAutomationId}"
+                                                                       AutomationProperties.Name="{x:Bind StatusText}" />
+                                                            <TextBlock Text="{x:Bind ScopesText}"
+                                                                       TextWrapping="Wrap"
+                                                                       FontSize="11"
+                                                                       Opacity="0.68"
+                                                                       AutomationProperties.AutomationId="{x:Bind ScopesAutomationId}"
+                                                                       AutomationProperties.Name="{x:Bind ScopesText}" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="1" Orientation="Vertical" Spacing="6" VerticalAlignment="Center">
+                                                            <Button Content="撤销"
+                                                                    Tag="{x:Bind}"
+                                                                    Click="McpCredentialRevokeButton_Click"
+                                                                    Loaded="McpCredentialActionButton_Loaded"
+                                                                    IsEnabled="{x:Bind CanRevoke}"
+                                                                    HorizontalAlignment="Stretch"
+                                                                    AutomationProperties.AutomationId="McpCredentialRevokeButton" />
+                                                        </StackPanel>
+                                                    </Grid>
+                                                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <Expander Grid.Row="9" Header="项目记忆工具目录" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                              AutomationProperties.AutomationId="McpProjectToolsExpander">
+                                        <ItemsControl ItemsSource="{x:Bind McpProjectTools}"
+                                                      ItemTemplate="{StaticResource McpToolRowTemplate}"
+                                                      AutomationProperties.AutomationId="McpProjectToolCatalogItemsControl"
+                                                      AutomationProperties.Name="项目记忆 MCP 工具目录" />
+                                    </Expander>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
                         <!-- OpenAI（合并 Codex 模型选择器 与 GPT OAuth 高级配置） -->
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
@@ -1242,9 +1453,36 @@
                         <Frame x:Name="SkillsFrame" Height="780" HorizontalAlignment="Stretch" />
                     </StackPanel>
 
+                    <!-- ============ 项目记忆 ============ -->
+                    <Grid x:Name="ProjectMemorySection" MinHeight="780" Visibility="Collapsed">
+                        <Frame x:Name="ProjectMemoryFrame" MinHeight="760" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" AutomationProperties.AutomationId="ProjectMemoryFrame" />
+                    </Grid>
+
                     <!-- ============ 设置 ============ -->
                     <StackPanel x:Name="SettingsSection" Spacing="12" Visibility="Collapsed">
                         <TextBlock Text="设置" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" AutomationProperties.AutomationId="ProjectMemorySettingsCard">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
+                                </Grid>
+                                <TextBlock Text="为跨会话项目记忆生成向量，并在不同 Harness 和工作区之间共享项目规范与当前聚焦状态。"
+                                           Opacity="0.68" TextWrapping="Wrap" />
+                                <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
+                                          Header="Embedding 模型"
+                                          AutomationProperties.AutomationId="ProjectMemoryEmbeddingModelCombo"
+                                          SelectionChanged="ProjectMemoryEmbeddingModelCombo_SelectionChanged"
+                                          Tapped="InteractiveControl_Tapped"
+                                          HorizontalAlignment="Stretch"
+                                          MinWidth="0" />
+                                <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="0.68" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
                         <controls:DiagnosticsPanel x:Name="DiagnosticsSettingsPanel" />
                         <controls:WebDavSyncPanel x:Name="WebDavSyncSettingsPanel" />
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">

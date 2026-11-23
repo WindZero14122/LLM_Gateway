@@ -19,14 +19,16 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
         var repository = await CreateRepositoryAsync();
         var runtime = CreateRuntime(new ConfigurationBuilder().Build(), repository, new TestSecretProtector());
         await runtime.ReloadAsync();
-        var handler = new CapturingHandler { ResponseBody = "{\"models\":[{\"slug\":\"gpt-6.1-sol\",\"display_name\":\"GPT-6.1 Sol\"}]}" };
+        var handler = new CapturingHandler();
         var client = new CodexOAuthClient(new HttpClient(handler), runtime);
 
-        var model = Assert.Single(await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access")));
+        var models = await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access"));
 
-        Assert.Equal("gpt-6.1-sol", model.UpstreamModelId);
+        Assert.Equal(new[] { "gpt-6.2-astra", "gpt-6.2-sol" }, models.Select(model => model.UpstreamModelId));
         Assert.Contains("client_version=" + CodexOAuthDefaults.ModelsClientVersion, handler.LastRequestUri!.Query);
+        Assert.Equal(handler.LastVersion, handler.LastClientVersion);
         Assert.Equal(CodexOAuthDefaults.ModelsClientVersion, handler.LastVersion);
+        Assert.True(System.Version.Parse(handler.LastVersion!) >= new System.Version(0, 166, 0));
         Assert.Equal("codex_cli_rs/" + CodexOAuthDefaults.ModelsClientVersion, handler.LastUserAgent);
         Assert.Equal(CodexOAuthDefaults.ClientVersion, runtime.CompatibilityProfile.ClientVersion);
         Assert.Equal(CodexOAuthDefaults.UserAgent, runtime.CompatibilityProfile.UserAgent);
@@ -203,10 +205,10 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
 
     private sealed class CapturingHandler : HttpMessageHandler
     {
-        public string ResponseBody { get; set; } = "{}";
         public string? LastVersion { get; private set; }
         public string? LastUserAgent { get; private set; }
         public Uri? LastRequestUri { get; private set; }
+        public string? LastClientVersion { get; private set; }
 
         public string? LastOriginator { get; private set; }
 
@@ -216,10 +218,30 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
             LastOriginator = request.Headers.TryGetValues("originator", out var values) ? values.SingleOrDefault() : null;
             LastVersion = request.Headers.TryGetValues("Version", out var versions) ? versions.SingleOrDefault() : null;
             LastUserAgent = request.Headers.UserAgent.ToString();
+            var minimumModelVersion = new System.Version(0, 166, 0);
+            LastClientVersion = ReadQueryParameter(request.RequestUri!, "client_version");
+            var requestVersion = System.Version.TryParse(LastClientVersion, out var parsedVersion) ? parsedVersion : new System.Version(0, 0);
+            var responseBody = requestVersion >= minimumModelVersion
+                ? "{\"models\":[{\"slug\":\"gpt-6.2-sol\",\"display_name\":\"GPT-6.2 Sol\"},{\"slug\":\"gpt-6.2-astra\",\"display_name\":\"GPT-6.2 Astra\"}]}"
+                : "{\"models\":[{\"slug\":\"gpt-6.1-sol\",\"display_name\":\"GPT-6.1 Sol\"}]}";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(ResponseBody)
+                Content = new StringContent(responseBody)
             });
+        }
+
+        private static string? ReadQueryParameter(Uri uri, string parameterName)
+        {
+            foreach (var part in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var pair = part.Split('=', 2);
+                if (string.Equals(Uri.UnescapeDataString(pair[0]), parameterName, StringComparison.Ordinal))
+                {
+                    return pair.Length == 2 ? Uri.UnescapeDataString(pair[1]) : string.Empty;
+                }
+            }
+
+            return null;
         }
     }
 }

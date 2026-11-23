@@ -7,22 +7,25 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexResponsesClientTests
 {
-    [Fact]
-    public async Task Built_in_inference_sends_current_client_headers_and_exact_sol_model_without_catalog_credentials()
+    [Theory]
+    [InlineData("gpt-6.1-sol")]
+    [InlineData("gpt-6.2-sol")]
+    [InlineData("gpt-6.2-astra")]
+    public async Task Built_in_inference_sends_current_client_headers_and_exact_model_without_catalog_credentials(string modelId)
     {
         var handler = new CaptureHandler(request =>
         {
             Assert.Equal(CodexOAuthDefaults.ResponsesEndpoint, request.RequestUri);
-            Assert.Equal("0.159.3", request.Headers.GetValues("Version").Single());
-            Assert.Equal("codex_cli_rs/0.159.3", request.Headers.UserAgent.ToString());
+            Assert.Equal("0.169.1", request.Headers.GetValues("Version").Single());
+            Assert.Equal("codex_cli_rs/0.169.1", request.Headers.UserAgent.ToString());
             Assert.Equal("inference-only-token", request.Headers.Authorization!.Parameter);
             using var document = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
-            Assert.Equal("gpt-6.1-sol", document.RootElement.GetProperty("model").GetString());
+            Assert.Equal(modelId, document.RootElement.GetProperty("model").GetString());
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("data: done\n\n") };
         });
         var client = new CodexResponsesClient(new HttpClient(handler), CodexCompatibilityProfile.Create(
             CodexOAuthDefaults.ResponsesEndpoint, CodexOAuthDefaults.Originator, CodexOAuthDefaults.UserAgent));
-        await using var response = await client.SendAsync("inference-only-token", "{\"model\":\"gpt-6.1-sol\"}", true);
+        await using var response = await client.SendAsync("inference-only-token", "{\"model\":\"" + modelId + "\"}", true);
         Assert.Equal(200, response.StatusCode);
     }
 

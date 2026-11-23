@@ -9,13 +9,16 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
     private readonly IOAuthCredentialRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
 
     public async Task<string?> ResolveAsync(Provider provider, CancellationToken cancellationToken = default)
+        => (await ResolveProviderAccountAsync(provider, cancellationToken).ConfigureAwait(false))?.Id;
+
+    private async Task<OAuthAccount?> ResolveProviderAccountAsync(Provider provider, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);
         if (provider.Kind != ProviderKind.CodexOAuth) return null;
         var account = await _repository.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
         return account is { ProviderId: var providerId, Kind: OAuthProviderKind.Codex }
             && string.Equals(providerId, provider.Id, StringComparison.Ordinal)
-            ? account.Id
+            ? account
             : null;
     }
 
@@ -27,6 +30,12 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
         Provider provider,
         CodexClientToken clientToken,
         CancellationToken cancellationToken = default)
+        => (await ResolveExactAccountAsync(provider, clientToken, cancellationToken).ConfigureAwait(false))?.Id;
+
+    internal async Task<OAuthAccount?> ResolveExactAccountAsync(
+        Provider provider,
+        CodexClientToken clientToken,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(clientToken);
@@ -45,17 +54,13 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
             return null;
         }
 
-        if (!MatchesChatGptAccount(account, clientToken.AccountId)) return null;
-
-        if (account.SubjectId is { Length: > 0 } subjectId &&
-            clientToken.SubjectId is { Length: > 0 } tokenSubject &&
-            !string.Equals(subjectId, tokenSubject, StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        return account.Id;
+        return MatchesClientIdentity(account, clientToken) ? account : null;
     }
+
+    internal static bool MatchesClientIdentity(OAuthAccount account, CodexClientToken token)
+        => MatchesChatGptAccount(account, token.AccountId) &&
+           (account.SubjectId is not { Length: > 0 } subject ||
+            string.Equals(subject, token.SubjectId, StringComparison.Ordinal));
 
     private static bool MatchesChatGptAccount(OAuthAccount account, string accountId)
     {
@@ -83,27 +88,21 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
         Provider provider,
         CodexClientToken? clientToken,
         CancellationToken cancellationToken = default)
+        => (await ResolveBoundAccountAsync(provider, clientToken, cancellationToken).ConfigureAwait(false))?.Id;
+
+    internal async Task<OAuthAccount?> ResolveBoundAccountAsync(
+        Provider provider,
+        CodexClientToken? clientToken,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);
         if (provider.Kind != ProviderKind.CodexOAuth) return null;
-        if (clientToken is null) return await ResolveAsync(provider, cancellationToken).ConfigureAwait(false);
+        if (clientToken is not null &&
+            await ResolveExactAccountAsync(provider, clientToken, cancellationToken).ConfigureAwait(false) is { } exact)
+            return exact;
 
-        var account = await _repository.FindAccountAsync(clientToken.AccountId, cancellationToken).ConfigureAwait(false);
-        if (account is null ||
-            !string.Equals(account.ProviderId, provider.Id, StringComparison.Ordinal) ||
-            account.Kind != OAuthProviderKind.Codex ||
-            !account.Enabled)
-        {
-            return await ResolveAsync(provider, cancellationToken).ConfigureAwait(false);
-        }
-
-        if (account.SubjectId is { Length: > 0 } subjectId &&
-            clientToken.SubjectId is { Length: > 0 } tokenSubject &&
-            !string.Equals(subjectId, tokenSubject, StringComparison.Ordinal))
-        {
-            return await ResolveAsync(provider, cancellationToken).ConfigureAwait(false);
-        }
-
-        return account.Id;
+        // An explicit Direct model uses its configured provider account. Only
+        // implicit/native pool recovery requires the caller's own account.
+        return await ResolveProviderAccountAsync(provider, cancellationToken).ConfigureAwait(false);
     }
 }

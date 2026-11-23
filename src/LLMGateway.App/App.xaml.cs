@@ -18,7 +18,7 @@ namespace LLMGateway.App;
 /// The Kestrel gateway is hosted in this process so a single exe serves both the
 /// management UI and the OpenAI-compatible API.
 /// </summary>
-public partial class App : Application
+public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGatewayServicesProvider, IProjectMemoryWindowHost
 {
     private Window? _window;
     private InspirationWindow? _inspirationWindow;
@@ -58,6 +58,9 @@ public partial class App : Application
         return services.GetRequiredService<InternalModelExecutionService>()
             .ExecuteAsync(rawJson, requestId, cancellationToken);
     }
+
+    /// <summary>Exposes the embedded gateway services to host-local management pages while it is running.</summary>
+    public IServiceProvider? GetEmbeddedGatewayServices() => _gateway?.Services;
 
     public Task<LLMGateway.Core.Inspirations.InspirationPriorityDecisionSettings> GetInspirationPriorityDecisionSettingsAsync(
         CancellationToken cancellationToken = default)

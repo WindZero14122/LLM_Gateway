@@ -36,8 +36,9 @@ credentials.*.json
 # Publish output
 publish/
 
-# Delivery artifacts (large self-contained publish outputs)
+# Temporary build/test outputs; final installers live in Release/
 artifacts/
+/Release/
 
 # Local build experiments and isolated copies
 build/

@@ -1,11 +1,14 @@
-﻿{
+{
+  "$schema": "https://opencode.ai/config.json",
   "mcp": {
     "servers": {
       "llm-gateway-project": {
-        "type": "http",
+        "type": "remote",
         "url": "http://127.0.0.1:8317/mcp",
+        "oauth": false,
+        "codemode": false,
         "headers": {
-          "Authorization": "Bearer <PROJECT_CREDENTIAL_KEY>"
+          "Authorization": "Bearer {env:LLM_GATEWAY_PROJECT_KEY}"
         }
       }
     }

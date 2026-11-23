@@ -84,6 +84,7 @@ public sealed class ResponsesConversationReplayStore
             {
                 var item = inputItems[index];
                 var type = ReadString(item, "type");
+                if (ResponsesNativeItemPolicy.IsReplayOnlyDroppable(item)) return null;
                 if (allowNativeOnlyItems && ResponsesNativeItemPolicy.IsNativeTool(type))
                 {
                     ResponsesNativeItemPolicy.Validate(item, $"input[{index}]");
@@ -210,25 +211,34 @@ public sealed class ResponsesConversationReplayStore
         bool statelessUpstream,
         string? conversationPartition = null,
         bool preserveNativeCompaction = false,
-        bool preserveNativeAgentMessages = false)
+        bool preserveNativeAgentMessages = false,
+        Action<string>? observeCheckpoint = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
 
+        var partitionKey = CreatePartitionKey(conversationPartition);
+        if (preserveNativeCompaction)
+            rawJson = FilterKnownForeignOpaqueState(rawJson, routeKey, partitionKey);
+        string? currentCheckpoint = null;
+        Action<string>? captureCurrent = observeCheckpoint is null ? null : value => currentCheckpoint = value;
         var portableJson = ResponsesInputPortability.NormalizeRequest(
-            ResponsesAgentMessagePortability.NormalizeRequest(rawJson, preserveNativeAgentMessages), preserveNativeCompaction);
+            ResponsesAgentMessagePortability.NormalizeRequest(rawJson, preserveNativeAgentMessages), preserveNativeCompaction,
+            stripOpaqueReasoning: !preserveNativeCompaction, observeCheckpoint: captureCurrent);
         using var document = ParseRequest(portableJson);
         var root = document.RootElement;
         ResponsesConfigurationUpdatePolicy.ValidateInput(root);
         var previousId = ReadString(root, "previous_response_id");
         if (string.IsNullOrWhiteSpace(previousId))
         {
+            if (currentCheckpoint is not null) observeCheckpoint?.Invoke(currentCheckpoint);
             return preserveNativeAgentMessages ? portableJson : ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(portableJson);
         }
 
-        var history = ReadHistory(previousId, CreatePartitionKey(conversationPartition));
+        var history = ReadHistory(previousId, partitionKey);
+        var sameRoute = string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal);
         if (!statelessUpstream && !history[^1].DisablesNativeContinuation &&
-            string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
+            sameRoute)
         {
             if (preserveNativeAgentMessages)
             {
@@ -268,7 +278,8 @@ public sealed class ResponsesConversationReplayStore
         }
 
         AppendConversationInput(root, expandedInput);
-        _ = ResponsesInputPortability.NormalizeInput(expandedInput, preserveNativeCompaction);
+        _ = ResponsesInputPortability.NormalizeInput(expandedInput, preserveNativeCompaction && sameRoute, observeCheckpoint: observeCheckpoint);
+        if (currentCheckpoint is not null) observeCheckpoint?.Invoke(currentCheckpoint);
         var request = JsonNode.Parse(portableJson)!.AsObject();
         request.Remove("previous_response_id");
         // Current instructions remain a stable prefix, but are never inherited into snapshots.
@@ -294,15 +305,18 @@ public sealed class ResponsesConversationReplayStore
         string? conversationPartition,
         bool includeNativeToolReasoning,
         bool preserveNativeIfSameRoute,
-        bool allowNativeOnlyItems = false)
+        bool allowNativeOnlyItems = false,
+        Action<string>? observeCheckpoint = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
 
+        string? currentCheckpoint = null;
+        Action<string>? captureCurrent = observeCheckpoint is null ? null : value => currentCheckpoint = value;
         var normalizedJson = ResponsesInputPortability.NormalizeRequest(
             rawJson,
             preserveNativeCompaction: false,
-            stripNativeReasoning: true);
+            stripNativeReasoning: true, observeCheckpoint: captureCurrent);
         using var rawDocument = ParseRequest(rawJson);
         var rawRoot = rawDocument.RootElement;
         ResponsesConfigurationUpdatePolicy.ValidateInput(rawRoot);
@@ -357,7 +371,8 @@ public sealed class ResponsesConversationReplayStore
         _ = ResponsesInputPortability.NormalizeInput(
             expandedInput,
             preserveNativeCompaction: false,
-            stripNativeReasoning: true);
+            stripNativeReasoning: true, observeCheckpoint: observeCheckpoint);
+        if (currentCheckpoint is not null) observeCheckpoint?.Invoke(currentCheckpoint);
         var portableRequest = JsonNode.Parse(normalizedJson)!.AsObject();
         portableRequest.Remove("previous_response_id");
         portableRequest.Remove("instructions");
@@ -365,7 +380,8 @@ public sealed class ResponsesConversationReplayStore
         var portableJson = portableRequest.ToJsonString();
 
         PreparedResponsesContext NativeContext(string upstreamJson) => new(portableJson,
-            allowNativeOnlyItems ? upstreamJson : ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(upstreamJson, expandedInput))
+            allowNativeOnlyItems ? FilterKnownForeignOpaqueState(upstreamJson, routeKey, partitionKey) :
+                ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(upstreamJson, expandedInput))
         {
             PortabilityBlocker = blockers?.FirstOrDefault(),
             AllowNativeOnlyItems = allowNativeOnlyItems,
@@ -380,13 +396,15 @@ public sealed class ResponsesConversationReplayStore
             string.Equals(history[^1].RouteKey, routeKey, StringComparison.Ordinal))
         {
             var nativeUpstreamJson = ResponsesAgentMessagePortability.NormalizeRequest(
-                ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: true),
+                ResponsesInputPortability.NormalizeRequest(rawJson, preserveNativeCompaction: allowNativeOnlyItems,
+                    stripOpaqueReasoning: !includeNativeToolReasoning),
                 preserveNativeAgentMessages: allowNativeOnlyItems);
             return NativeContext(nativeUpstreamJson);
         }
         if (preserveNativeIfSameRoute && !hasForeignInputCalls && history.Count == 0 &&
             PrepareNativeFullInput(rawJson, rawRoot, routeKey, partitionKey, allowNativeOnlyItems) is { } nativeFullInput)
-            return NativeContext(nativeFullInput);
+            return NativeContext(includeNativeToolReasoning ? nativeFullInput :
+                ResponsesInputPortability.NormalizeRequest(nativeFullInput, preserveNativeCompaction: false, stripOpaqueReasoning: true));
 
         // A partial semantic transcript must never masquerade as a complete portable request.
         var unhandledNativeBlocker = blockers?.FirstOrDefault(blocker =>
@@ -422,14 +440,22 @@ public sealed class ResponsesConversationReplayStore
             if (sources[callId] != ToolCallSource.ForeignRoute) continue;
             if (blockers?.Count > 0)
                 throw NativeToolContextUnavailable("foreign_round_native_barrier");
-            if (!HasSelfContainedToolRound(expandedDocument.RootElement, callId))
+            var expandedRound = InspectSelfContainedToolRound(expandedDocument.RootElement, callId);
+            if (!expandedRound.IsComplete)
+            {
+                RecordToolRoundRejection(expandedRound, "ForeignRoute", "foreign_route");
                 throw NativeToolContextUnavailable("foreign_round_incomplete", "ForeignRoute");
+            }
             if (rawReasoningAnchors.TryGetValue(callId, out var groupReasoning))
             {
                 foreach (var member in rawReasoningAnchors.Where(pair => ReferenceEquals(pair.Value, groupReasoning)))
                 {
-                    if (!HasSelfContainedToolRound(expandedDocument.RootElement, member.Key))
+                    var groupedRound = InspectSelfContainedToolRound(expandedDocument.RootElement, member.Key);
+                    if (!groupedRound.IsComplete)
+                    {
+                        RecordToolRoundRejection(groupedRound, "ForeignRoute", "foreign_route");
                         throw NativeToolContextUnavailable("foreign_group_incomplete", "ForeignRoute");
+                    }
                     if (sources.GetValueOrDefault(member.Key) == ToolCallSource.SelectedRoute)
                         throw NativeToolContextUnavailable("reasoning_group_source_conflict");
                     portableForeignCalls.Add(member.Key);
@@ -457,9 +483,14 @@ public sealed class ResponsesConversationReplayStore
                 // provenance; after a process restart only an internally
                 // complete first-party tool round may stand in for it, and a
                 // different stored route still wins the conflict.
-                if (sources[callId] != ToolCallSource.SelectedRoute && !HasSelfContainedToolRound(rawRoot, callId))
+                if (sources[callId] != ToolCallSource.SelectedRoute)
                 {
-                    throw NativeToolContextUnavailable("native_reasoning_unverified");
+                    var rawRound = InspectSelfContainedToolRound(rawRoot, callId);
+                    if (!rawRound.IsComplete)
+                    {
+                        RecordToolRoundRejection(rawRound, sources[callId].ToString(), "missing");
+                        throw NativeToolContextUnavailable("native_reasoning_unverified");
+                    }
                 }
 
                 if (!restoredRawReasoning.Add(rawReasoning))
@@ -659,11 +690,12 @@ public sealed class ResponsesConversationReplayStore
             }
 
             var portabilityBlocker = blockers?.FirstOrDefault();
-            var nativeItemIdentities = allowNativeOnlyItems && !isCompactionReset
-                ? (nativeInputIdentities ?? ExtractNativeItemIdentities(requestRoot, "input")
+            var nativeItemIdentities = allowNativeOnlyItems
+                ? (isCompactionReset ? [] : nativeInputIdentities ?? ExtractNativeItemIdentities(requestRoot, "input")
                         .Select(identity => new NativeItemIdentity(routeKey, identity)).ToArray())
                     .Concat(ExtractNativeItemIdentities(response.Value, "output")
                         .Select(identity => new NativeItemIdentity(routeKey, identity)))
+                    .Concat(ExtractOpaqueOutputIdentities(response.Value).Select(identity => new NativeItemIdentity(routeKey, identity)))
                     .Concat(foldHistory ? history!.SelectMany(static entry => entry.NativeItemIdentities) : [])
                     .Distinct().ToArray()
                 : [];
@@ -853,6 +885,8 @@ public sealed class ResponsesConversationReplayStore
                 target.Add(JsonNode.Parse(item.GetRawText()));
                 continue;
             }
+            if (ResponsesNativeItemPolicy.IsReplayOnlyDroppable(item))
+                continue;
             if (ResponsesNativeItemPolicy.IsNativeTool(type))
                 ResponsesNativeItemPolicy.Validate(item, $"input[{sourceIndex}]");
             if (ResponsesNativeItemPolicy.RequiresNativeReplay(item))
@@ -992,6 +1026,8 @@ public sealed class ResponsesConversationReplayStore
         {
             outputIndex++;
             var type = ReadString(item, "type");
+            if (ResponsesNativeItemPolicy.IsReplayOnlyDroppable(item))
+                continue;
             if (ResponsesNativeItemPolicy.IsNativeTool(type))
                 ResponsesNativeItemPolicy.Validate(item, $"output[{outputIndex}]");
             if (ResponsesNativeItemPolicy.RequiresNativeReplay(item))
@@ -1092,7 +1128,8 @@ public sealed class ResponsesConversationReplayStore
     {
         if (!IsCompactionResetResponse(response)) return false;
         var encryptedContent = ReadString(response.GetProperty("output")[0], "encrypted_content");
-        return CodexCompactionText.Decode(encryptedContent) is not null ||
+        return CodexResumeCheckpoint.TryDecode(encryptedContent, out _) ||
+               CodexCompactionText.Decode(encryptedContent) is not null ||
                CodexCompactionText.TryDecodeCheckpoint(encryptedContent, out _) ||
                CodexCompactionText.TryDecodeMergedCheckpoint(encryptedContent, out _);
     }
@@ -1173,18 +1210,19 @@ public sealed class ResponsesConversationReplayStore
         return -1;
     }
 
-    private static bool HasSelfContainedToolRound(JsonElement root, string callId)
+    private static ToolRoundInspection InspectSelfContainedToolRound(JsonElement root, string callId)
     {
         if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
         {
-            return false;
+            return ToolRoundInspection.Incomplete("tool_round_missing_input");
         }
 
-        var functionCallIndex = -1;
-        var functionOutputIndex = -1;
-        var customCallIndex = -1;
-        var customOutputIndex = -1;
-        var matchingItems = 0;
+        var callIndex = -1;
+        var callType = string.Empty;
+        var callCount = 0;
+        var functionOutputCount = 0;
+        var customOutputCount = 0;
+        var earliestOutputIndex = -1;
         var index = 0;
         foreach (var item in input.EnumerateArray())
         {
@@ -1196,16 +1234,77 @@ public sealed class ResponsesConversationReplayStore
                 continue;
             }
 
-            if (string.Equals(type, "function_call", StringComparison.Ordinal)) functionCallIndex = index;
-            else if (string.Equals(type, "function_call_output", StringComparison.Ordinal)) functionOutputIndex = index;
-            else if (string.Equals(type, "custom_tool_call", StringComparison.Ordinal)) customCallIndex = index;
-            else if (string.Equals(type, "custom_tool_call_output", StringComparison.Ordinal)) customOutputIndex = index;
-            if (IsToolCallType(type) || IsToolCallOutputType(type)) matchingItems++;
+            if (IsToolCallType(type))
+            {
+                callCount++;
+                if (callCount == 1)
+                {
+                    callIndex = index;
+                    callType = type!;
+                }
+            }
+            else if (string.Equals(type, "function_call_output", StringComparison.Ordinal))
+            {
+                functionOutputCount++;
+                earliestOutputIndex = earliestOutputIndex < 0 ? index : earliestOutputIndex;
+            }
+            else if (string.Equals(type, "custom_tool_call_output", StringComparison.Ordinal))
+            {
+                customOutputCount++;
+                earliestOutputIndex = earliestOutputIndex < 0 ? index : earliestOutputIndex;
+            }
             index++;
         }
 
-        return matchingItems == 2 && ((functionCallIndex >= 0 && functionOutputIndex > functionCallIndex) ||
-               (customCallIndex >= 0 && customOutputIndex > customCallIndex));
+        var outputCount = functionOutputCount + customOutputCount;
+        if (callCount == 0)
+            return ToolRoundInspection.Incomplete("tool_round_missing_call",
+                outputCount: outputCount,
+                functionOutputs: functionOutputCount, customOutputs: customOutputCount);
+        if (callCount > 1)
+            return ToolRoundInspection.Incomplete("tool_round_duplicate_call",
+                callIndex: callIndex, callType: callType,
+                outputCount: outputCount,
+                functionOutputs: functionOutputCount, customOutputs: customOutputCount);
+
+        var expectedOutputType = callType == "function_call" ? "function_call_output" : "custom_tool_call_output";
+        var expectedOutputCount = callType == "function_call" ? functionOutputCount : customOutputCount;
+        var mismatchedOutputCount = callType == "function_call" ? customOutputCount : functionOutputCount;
+        var rejection = ToolRoundInspection.Incomplete(
+            reason: "tool_round_missing_output",
+            callIndex: callIndex,
+            callType: callType,
+            outputCount: outputCount,
+            functionOutputs: functionOutputCount,
+            customOutputs: customOutputCount,
+            expectedOutputType: expectedOutputType);
+        if (mismatchedOutputCount > 0)
+            return rejection with { Reason = "tool_round_mismatched_output" };
+        if (expectedOutputCount == 0)
+            return rejection;
+        if (earliestOutputIndex < callIndex)
+            return rejection with { Reason = "tool_round_output_before_call" };
+
+        return new(true, "complete", callIndex, callType, outputCount,
+            functionOutputCount, customOutputCount, expectedOutputType);
+    }
+
+    private static void RecordToolRoundRejection(
+        ToolRoundInspection inspection,
+        string source,
+        string attachment)
+    {
+        var diagnostics = Diagnostics.DiagnosticSession.Current;
+        if (diagnostics is null) return;
+        diagnostics.Set("replay.tool_round.reason", inspection.Reason);
+        diagnostics.Set("replay.tool_round.tool_source", source);
+        diagnostics.Set("replay.tool_round.call_index", inspection.CallIndex);
+        diagnostics.Set("replay.tool_round.call_type", inspection.CallType);
+        diagnostics.Set("replay.tool_round.output_type", inspection.ExpectedOutputType);
+        diagnostics.Set("replay.tool_round.output_count", inspection.OutputCount);
+        diagnostics.Set("replay.tool_round.function_output_count", inspection.FunctionOutputCount);
+        diagnostics.Set("replay.tool_round.custom_output_count", inspection.CustomOutputCount);
+        diagnostics.Set("replay.native_reasoning_attachment", attachment);
     }
 
     private static IReadOnlyList<NativeReasoningAttachment> ExtractNativeReasoningAttachments(JsonElement response, string routeKey)
@@ -1620,6 +1719,11 @@ public sealed class ResponsesConversationReplayStore
         var index = 0;
         foreach (var item in input.EnumerateArray())
         {
+            if (ResponsesNativeItemPolicy.IsReplayOnlyDroppable(item))
+            {
+                index++;
+                continue;
+            }
             if (ResponsesNativeItemPolicy.IsNativeTool(ReadString(item, "type")))
             {
                 ResponsesNativeItemPolicy.Validate(item, $"input[{index}]");
@@ -1646,6 +1750,54 @@ public sealed class ResponsesConversationReplayStore
             ? items.EnumerateArray().SelectMany(ResponsesNativeItemPolicy.IdentityHashes).Distinct(StringComparer.Ordinal).ToArray()
             : [];
 
+    private static IEnumerable<string> ExtractOpaqueOutputIdentities(JsonElement root)
+        => root.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array
+            ? items.EnumerateArray().Select(OpaqueOutputIdentity).OfType<string>()
+            : [];
+
+    private static string? OpaqueOutputIdentity(JsonElement item)
+    {
+        var type = ReadString(item, "type");
+        var reasoning = string.Equals(type, "reasoning", StringComparison.OrdinalIgnoreCase);
+        if (!reasoning && !CodexCompactionText.IsCompactionItemType(type)) return null;
+        if (ReadString(item, "encrypted_content") is not { Length: > 0 } opaque ||
+            (!reasoning && CodexCompactionText.IsGatewayEnvelope(opaque))) return null;
+        return "opaque:" + (reasoning ? "reasoning:" : "compaction:") +
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(opaque)));
+    }
+
+    private string FilterKnownForeignOpaqueState(string rawJson, string routeKey, string partitionKey)
+    {
+        using var document = ParseRequest(rawJson);
+        if (!document.RootElement.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Array)
+            return rawJson;
+
+        var candidates = input.EnumerateArray().Select((item, index) => (Item: item, Index: index, Hash: OpaqueOutputIdentity(item)))
+            .Where(item => item.Hash is not null).ToArray();
+        if (candidates.Length == 0) return rawJson;
+
+        var partitionPrefix = partitionKey + ":";
+        HashSet<string> foreignHashes;
+        lock (_gate)
+        {
+            PruneExpired(UtcNow());
+            foreignHashes = _entries.Values.Where(entry => entry.CacheKey.StartsWith(partitionPrefix, StringComparison.Ordinal))
+                .SelectMany(entry => entry.NativeItemIdentities)
+                .Where(identity => identity.RouteKey != routeKey && identity.Hash.StartsWith("opaque:", StringComparison.Ordinal))
+                .Select(identity => identity.Hash).ToHashSet(StringComparer.Ordinal);
+        }
+        var foreignItems = candidates.Where(item => foreignHashes.Contains(item.Hash!)).ToArray();
+        if (foreignItems.Length == 0) return rawJson;
+        if (foreignItems.Any(item => CodexCompactionText.IsCompactionItemType(ReadString(item.Item, "type"))))
+            throw new ProtocolAdapterException("opaque_compaction_not_portable",
+                "This compacted history belongs to a different source route. Continue with the original model and account.", "input");
+
+        var request = JsonNode.Parse(rawJson)!.AsObject();
+        var currentInput = request["input"]!.AsArray();
+        for (var i = foreignItems.Length - 1; i >= 0; i--) currentInput.RemoveAt(foreignItems[i].Index);
+        return request.ToJsonString();
+    }
+
     private static string CreatePartitionKey(string? partition)
     {
         var bytes = Encoding.UTF8.GetBytes(partition ?? "default");
@@ -1666,6 +1818,28 @@ public sealed class ResponsesConversationReplayStore
         => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    private readonly record struct ToolRoundInspection(
+        bool IsComplete,
+        string Reason,
+        int CallIndex,
+        string CallType,
+        int OutputCount,
+        int FunctionOutputCount,
+        int CustomOutputCount,
+        string ExpectedOutputType)
+    {
+        internal static ToolRoundInspection Incomplete(
+            string reason,
+            int callIndex = -1,
+            string callType = "unknown",
+            int outputCount = 0,
+            int functionOutputs = 0,
+            int customOutputs = 0,
+            string expectedOutputType = "unknown") =>
+            new(false, reason, callIndex, callType, outputCount,
+                functionOutputs, customOutputs, expectedOutputType);
+    }
 
     private sealed record Entry(
         string CacheKey,

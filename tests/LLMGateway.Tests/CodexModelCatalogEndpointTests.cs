@@ -31,6 +31,75 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Catalog_excludes_acp_direct_models_and_acp_only_race_pools()
+    {
+        var acpProvider = new Provider("acp", "ACP", string.Empty, ProviderKind.AcpAgent);
+        var ordinaryProvider = new Provider("ordinary", "Ordinary", "http://127.0.0.1:1/v1");
+        var acpModel = new ProviderModel("acp-model", acpProvider.Id, "acp-upstream",
+            CapabilityProfile.FromSupported(Capability.TextGeneration));
+        var ordinaryModel = new ProviderModel("ordinary-model", ordinaryProvider.Id, "ordinary-upstream",
+            CapabilityProfile.FromSupported(Capability.TextGeneration));
+        _catalog.ReplaceAll([acpProvider, ordinaryProvider], [acpModel, ordinaryModel],
+        [
+            ExposedModel.Direct("acp-direct", "ACP direct", new DirectModelMapping(acpModel.Id)),
+            ExposedModel.Race("acp-only-pool", "ACP only pool",
+                new RaceModelConfig(new RaceModelMember(acpModel.Id))),
+            ExposedModel.Direct("ordinary-direct", "Ordinary direct", new DirectModelMapping(ordinaryModel.Id))
+        ]);
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var slugs = document.RootElement.GetProperty("models").EnumerateArray()
+            .Select(static row => row.GetProperty("slug").GetString())
+            .ToArray();
+
+        Assert.Contains("ordinary-direct", slugs);
+        Assert.DoesNotContain("acp-direct", slugs);
+        Assert.DoesNotContain("acp-only-pool", slugs);
+    }
+
+    [Fact]
+    public async Task Race_catalog_ignores_acp_members_when_calculating_capabilities()
+    {
+        var acpProvider = new Provider("acp-race", "ACP", string.Empty, ProviderKind.AcpAgent);
+        var ordinaryProvider = new Provider("ordinary-race", "Ordinary", "http://127.0.0.1:1/v1");
+        var acpModel = new ProviderModel("acp-race-model", acpProvider.Id, "acp-upstream",
+            CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+            {
+                [Capability.TextGeneration] = CapabilityState.Supported,
+                [Capability.Vision] = CapabilityState.Unsupported,
+                [Capability.ToolCalling] = CapabilityState.Unsupported,
+                [Capability.Reasoning] = CapabilityState.Unsupported
+            }), contextWindowTokens: 16_000);
+        var ordinaryModel = new ProviderModel("ordinary-race-model", ordinaryProvider.Id, "ordinary-upstream",
+            CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+            {
+                [Capability.TextGeneration] = CapabilityState.Supported,
+                [Capability.Vision] = CapabilityState.Supported,
+                [Capability.ToolCalling] = CapabilityState.Supported,
+                [Capability.Reasoning] = CapabilityState.Supported
+            }), reasoningEfforts: [ReasoningEffort.Low, ReasoningEffort.High], contextWindowTokens: 256_000);
+        _catalog.ReplaceAll([acpProvider, ordinaryProvider], [acpModel, ordinaryModel],
+        [
+            ExposedModel.Race("mixed-acp-pool", "Mixed ACP pool", new RaceModelConfig(
+                [new RaceModelMember(acpModel.Id), new RaceModelMember(ordinaryModel.Id, priority: 1)]))
+        ]);
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var pool = document.RootElement.GetProperty("models").EnumerateArray()
+            .Single(row => row.GetProperty("slug").GetString() == "mixed-acp-pool");
+
+        Assert.Equal(256_000, pool.GetProperty("context_window").GetInt32());
+        Assert.Equal("shell_command", pool.GetProperty("shell_type").GetString());
+        Assert.False(pool.GetProperty("node_repl_disabled").GetBoolean());
+        Assert.Equal(new[] { "text", "image" }, pool.GetProperty("input_modalities").EnumerateArray()
+            .Select(static modality => modality.GetString()));
+        Assert.Equal(new[] { "low", "high" }, pool.GetProperty("supported_reasoning_levels").EnumerateArray()
+            .Select(static level => level.GetProperty("effort").GetString()));
+    }
+
+    [Fact]
     public async Task Catalog_applies_saved_model_order_to_rows_and_priority_after_reload()
     {
         await SaveOrderedModelsAsync("order", "Order", ["order-alpha", "order-beta", "order-gamma"], 0);

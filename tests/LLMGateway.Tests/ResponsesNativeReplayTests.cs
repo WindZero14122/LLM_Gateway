@@ -297,6 +297,42 @@ public sealed class ResponsesNativeReplayTests
             store.PreparePortableRequest(foreignInput, "codex/foreign-model", "key", true, true, true)).Code);
     }
 
+    [Theory]
+    [InlineData("web_search_call")]
+    [InlineData("local_shell_call")]
+    [InlineData("local_shell_call_output")]
+    public void Opaque_replay_only_items_are_dropped_before_native_validation(string type)
+    {
+        var store = new ResponsesConversationReplayStore();
+        var request = $$"""
+            {
+              "model": "m",
+              "input": [
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"question"}]},
+                {"type":"{{type}}","id":"native-1","call_id":"native-1","encrypted_content":"opaque"},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}
+              ]
+            }
+            """;
+
+        var prepared = Prepare(store, request);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        Assert.Equal(2, upstream.RootElement.GetProperty("input").GetArrayLength());
+        Assert.DoesNotContain(type, prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("opaque", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Opaque_native_replay_items_still_fail_before_native_continuation()
+    {
+        var exception = Assert.Throws<ProtocolAdapterException>(() => Prepare(new(),
+            """{"model":"m","input":[{"type":"shell_call","call_id":"shell-1","action":{"commands":["echo fixture"]},"encrypted_content":"opaque"}]}"""));
+
+        Assert.Equal("invalid_native_input_item", exception.Code);
+        Assert.Equal("input[0]", exception.Parameter);
+    }
+
     private sealed class CapturingLogger : ILogger
     {
         public string Text { get; private set; } = "";

@@ -1,4 +1,6 @@
-﻿using System.Text.Json;
+using System.Text.Json;
+using System.Collections.ObjectModel;
+using System.Runtime.InteropServices;
 using LLMGateway.App.Controls;
 using LLMGateway.Core;
 using Microsoft.UI.Xaml;
@@ -20,15 +22,28 @@ public partial class App : Application
     private readonly List<string> _screenshots = [];
     private readonly List<string> _captureWarnings = [];
     private readonly List<object> _layouts = [];
+    private readonly List<string> _modelOrder = [];
+    private readonly List<string> _dragTrace = [];
+    private IReadOnlyList<string> _panelDragTrace = [];
     private Window? _window;
     private string _report = Path.Combine(AppContext.BaseDirectory, "last-result.json");
     private bool _finished;
+    private bool _windowClosed;
     private bool _interactive;
+    private bool _internalModelDrag;
+    private bool _externalDragVerified;
+    private bool _modelCardVisible;
+    private double _modelCardDipDistance;
+    private double _modelCardPixelDistance;
 
     public App()
     {
         InitializeComponent();
-        UnhandledException += (_, args) => Finish(args.Exception);
+        UnhandledException += (_, args) =>
+        {
+            TryWriteProgressReport("unhandled");
+            Finish(args.Exception);
+        };
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
@@ -36,6 +51,7 @@ public partial class App : Application
         var arguments = Environment.GetCommandLineArgs();
         _report = Path.GetFullPath(Argument(arguments, "--report") ?? _report);
         _interactive = arguments.Contains("--interactive", StringComparer.Ordinal);
+        _internalModelDrag = arguments.Contains("--internal-model-drag", StringComparer.Ordinal);
         try
         {
             var panel = new CodexConnectionPanel();
@@ -47,16 +63,41 @@ public partial class App : Application
             foreach (var effort in new[] { "默认", "low", "medium", "high" })
                 panel.CodexSubagentReasoningEffortComboBox.Items.Add(effort);
             panel.CodexSubagentReasoningEffortComboBox.SelectedIndex = 0;
+            var modelOrder = new ObservableCollection<ModelOrderFixture>
+            {
+                new("alpha", "Alpha 模型"),
+                new("beta", "Beta 模型"),
+                new("gamma", "Gamma 模型")
+            };
+            panel.CodexModelOrderList.ItemsSource = modelOrder;
+            _panelDragTrace = panel.ModelOrderDragTraceForTest;
+            panel.ModelOrderChanged += (_, eventArgs) =>
+                _dragTrace.Add($"changed:{eventArgs.SourceIndex}->{eventArgs.TargetIndex}:{string.Join(",", modelOrder.Select(item => item.Slug))}");
 
             var scroll = new ScrollViewer
             {
                 Content = panel,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 HorizontalScrollMode = ScrollMode.Disabled,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalAlignment = VerticalAlignment.Stretch,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto
             };
-            var root = new Border { Padding = new Thickness(24), Child = scroll, Style = (Style)Resources["WindowRootStyle"] };
+            var root = new Border
+            {
+                Padding = new Thickness(24),
+                Child = scroll,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Style = (Style)Resources["WindowRootStyle"]
+            };
             _window = new Window { Title = "Codex connection UI acceptance (isolated)", Content = root };
+            _window.Closed += (_, _) =>
+            {
+                _windowClosed = true;
+                TryWriteProgressReport("window-closed");
+            };
             _window.Activate();
             await UntilAsync(() => panel.IsLoaded && panel.XamlRoot is not null, "真实共享组件载入");
 
@@ -78,6 +119,41 @@ public partial class App : Application
             Check(panel.CodexSubagentControlsPanel.Visibility == Visibility.Visible, "子代理配置区域常显");
             Check(AutomationProperties.GetLiveSetting(panel.CodexSubagentStatusText) == AutomationLiveSetting.Polite,
                 "子代理状态使用Polite实时播报");
+            await UntilAsync(() => panel.CodexModelOrderList.Items.Count == 3 &&
+                panel.CodexModelOrderList.ContainerFromIndex(0) is not null, "模型卡片视图生成");
+            Check(!panel.CodexModelOrderList.CanDragItems && !panel.CodexModelOrderList.CanReorderItems &&
+                !panel.CodexModelOrderList.AllowDrop, "模型列表使用显式指针拖拽而非平台整项拖拽");
+            Check(panel.ModelOrderScrollerForTest is not null, "模型卡片自动滚动复用列表内部 ScrollViewer");
+            Check(modelOrder.Select(item => item.Slug).SequenceEqual(["alpha", "beta", "gamma"]), "模型卡片初始顺序");
+            var firstContainer = (ListViewItem)panel.CodexModelOrderList.ContainerFromIndex(0);
+            var firstPoint = firstContainer.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
+            var listPoint = panel.CodexModelOrderList.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
+            Check(firstContainer.ActualHeight >= 36 && panel.CodexModelOrderList.ActualHeight >= 120,
+                $"模型卡片具有可拖动高度：card={firstContainer.ActualHeight:F1}, list={panel.CodexModelOrderList.ActualHeight:F1}");
+            _layouts.Add(new { ModelCardHeight = firstContainer.ActualHeight, ModelListHeight = panel.CodexModelOrderList.ActualHeight,
+                ModelCardX = firstPoint.X, ModelCardY = firstPoint.Y, ModelListX = listPoint.X, ModelListY = listPoint.Y,
+                RasterizationScale = root.XamlRoot.RasterizationScale });
+            panel.CodexModelOrderList.StartBringIntoView(new BringIntoViewOptions
+            {
+                AnimationDesired = false,
+                VerticalAlignmentRatio = 0.5
+            });
+            await Task.Delay(250);
+            root.UpdateLayout();
+            await CaptureAsync(root, "model-order-cards");
+            if (_internalModelDrag)
+            {
+                await VerifyInternalModelDragCommitAsync(panel, modelOrder);
+            }
+            else
+            {
+                TryWriteProgressReport("before-external-drag");
+                await WaitForExternalModelDragAsync(modelOrder, panel);
+                _checks.Add("外部指针拖拽已验证生产卡片事件");
+                _externalDragVerified = true;
+            }
+            Check(modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"]), "拖动模型卡片同步集合顺序");
+            _modelOrder.AddRange(modelOrder.Select(item => item.Slug));
 
             foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
             {
@@ -211,18 +287,178 @@ public partial class App : Application
         throw new TimeoutException(name + "超时");
     }
 
+    private async Task WaitForExternalModelDragAsync(
+        ObservableCollection<ModelOrderFixture> modelOrder,
+        CodexConnectionPanel panel)
+    {
+        var firstContainer = (ListViewItem)panel.CodexModelOrderList.ContainerFromIndex(0);
+        var secondContainer = (ListViewItem)panel.CodexModelOrderList.ContainerFromIndex(1);
+        var firstCard = FindDescendantByName(firstContainer, "CodexModelOrderCard") ?? firstContainer;
+        var secondCard = FindDescendantByName(secondContainer, "CodexModelOrderCard") ?? secondContainer;
+        var root = (FrameworkElement)_window!.Content;
+        root.UpdateLayout();
+
+        var firstListPoint = firstCard.TransformToVisual(panel.CodexModelOrderList).TransformPoint(new Windows.Foundation.Point());
+        var secondListPoint = secondCard.TransformToVisual(panel.CodexModelOrderList).TransformPoint(new Windows.Foundation.Point());
+        var listHeight = panel.CodexModelOrderList.ActualHeight;
+        _modelCardVisible = firstListPoint.Y >= 0 && secondListPoint.Y >= 0 &&
+            firstListPoint.Y + firstCard.ActualHeight <= listHeight + 1 &&
+            secondListPoint.Y + secondCard.ActualHeight <= listHeight + 1;
+        Check(_modelCardVisible,
+            $"拖动前Alpha/Beta卡片完整位于模型列表视口：firstY={firstListPoint.Y:F1}, secondY={secondListPoint.Y:F1}, listHeight={listHeight:F1}");
+
+        var firstRootPoint = firstCard.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point());
+        var secondRootPoint = secondCard.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point());
+        Check(secondRootPoint.Y - firstRootPoint.Y >= 40,
+            $"Alpha/Beta卡片具有独立布局位置：firstY={firstRootPoint.Y:F1}, secondY={secondRootPoint.Y:F1}");
+
+        var scale = root.XamlRoot.RasterizationScale;
+        var hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(_window.AppWindow.Id);
+        if (!TryGetClientScreenOrigin(hwnd, out var clientOrigin))
+            throw new InvalidOperationException("无法读取烟雾窗口客户区屏幕原点。");
+
+        var firstDip = new Windows.Foundation.Point(
+            firstRootPoint.X + firstCard.ActualWidth / 2d,
+            firstRootPoint.Y + firstCard.ActualHeight / 2d);
+        var secondDip = new Windows.Foundation.Point(
+            secondRootPoint.X + secondCard.ActualWidth / 2d,
+            secondRootPoint.Y + secondCard.ActualHeight * 0.75d);
+        var dx = secondDip.X - firstDip.X;
+        var dy = secondDip.Y - firstDip.Y;
+        _modelCardDipDistance = Math.Sqrt(dx * dx + dy * dy);
+        _modelCardPixelDistance = _modelCardDipDistance * scale;
+        Check(_modelCardDipDistance >= 8,
+            $"外部拖动距离超过生产8 DIP阈值：distance={_modelCardDipDistance:F1} DIP");
+
+        var firstScreen = new Windows.Foundation.Point(clientOrigin.X + firstDip.X * scale, clientOrigin.Y + firstDip.Y * scale);
+        var secondScreen = new Windows.Foundation.Point(clientOrigin.X + secondDip.X * scale, clientOrigin.Y + secondDip.Y * scale);
+        await File.WriteAllTextAsync(Path.ChangeExtension(_report, ".drag-ready"), JsonSerializer.Serialize(new
+        {
+            WindowHandle = hwnd.ToInt64(),
+            ClientScreenOrigin = new { X = clientOrigin.X, Y = clientOrigin.Y },
+            FirstCard = new { X = firstRootPoint.X, Y = firstRootPoint.Y, Width = firstCard.ActualWidth, Height = firstCard.ActualHeight },
+            SecondCard = new { X = secondRootPoint.X, Y = secondRootPoint.Y, Width = secondCard.ActualWidth, Height = secondCard.ActualHeight },
+            FirstScreenCenter = new { X = firstScreen.X, Y = firstScreen.Y },
+            SecondScreenTarget = new { X = secondScreen.X, Y = secondScreen.Y },
+            DipDistance = _modelCardDipDistance,
+            PixelDistance = _modelCardPixelDistance,
+            RasterizationScale = scale,
+            CoordinateSpace = "ScreenPhysicalPixels"
+        }));
+        var markerPath = Path.ChangeExtension(_report, ".drag-result.json");
+        if (File.Exists(markerPath)) File.Delete(markerPath);
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (!File.Exists(markerPath) && DateTime.UtcNow < deadline)
+        {
+            if (_windowClosed)
+                throw new InvalidOperationException("外部拖动期间测试窗口被关闭；面板状态=" + string.Join(" | ", _panelDragTrace));
+            if (modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"])) break;
+            await Task.Delay(100);
+        }
+        if (File.Exists(markerPath)) File.Delete(markerPath);
+        var readyPath = Path.ChangeExtension(_report, ".drag-ready");
+        if (File.Exists(readyPath)) File.Delete(readyPath);
+        if (!modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"]))
+        {
+            throw new TimeoutException("外部模型卡片拖动未改变集合顺序；事件=" + string.Join(" | ", _dragTrace) +
+                "；面板状态=" + string.Join(" | ", _panelDragTrace));
+        }
+        Check(HasCompleteExternalDragTrace(),
+            "外部指针轨迹包含press、drag-start、target、release、commit和moved");
+    }
+
+    private bool HasCompleteExternalDragTrace()
+        => _panelDragTrace.Any(static entry => entry.StartsWith("press:0", StringComparison.Ordinal)) &&
+           _panelDragTrace.Any(static entry => entry.StartsWith("drag-start:0", StringComparison.Ordinal)) &&
+           _panelDragTrace.Any(static entry => entry.StartsWith("target:1", StringComparison.Ordinal)) &&
+           _panelDragTrace.Any(static entry => entry.StartsWith("release:1", StringComparison.Ordinal)) &&
+           _panelDragTrace.Any(static entry => entry.StartsWith("commit:0->1", StringComparison.Ordinal)) &&
+           _panelDragTrace.Any(static entry => entry.StartsWith("moved:0->1", StringComparison.Ordinal));
+
+    private static FrameworkElement? FindDescendantByName(DependencyObject root, string name)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is FrameworkElement element && string.Equals(element.Name, name, StringComparison.Ordinal)) return element;
+            if (FindDescendantByName(child, name) is { } descendant) return descendant;
+        }
+        return null;
+    }
+
+    private static bool TryGetClientScreenOrigin(IntPtr hwnd, out Windows.Graphics.PointInt32 origin)
+    {
+        var point = new NativePoint();
+        if (!ClientToScreen(hwnd, ref point))
+        {
+            origin = default;
+            return false;
+        }
+        origin = new Windows.Graphics.PointInt32(point.X, point.Y);
+        return true;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreen(IntPtr hWnd, ref NativePoint point);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    private async Task VerifyInternalModelDragCommitAsync(CodexConnectionPanel panel, ObservableCollection<ModelOrderFixture> modelOrder)
+    {
+        panel.VerifyModelOrderDragCommitForTest(0, 1);
+        await UntilAsync(() => modelOrder.Select(item => item.Slug).SequenceEqual(["beta", "alpha", "gamma"]),
+            "内部指针拖拽路径同步集合顺序");
+        Check(ReferenceEquals(panel.CodexModelOrderList.SelectedItem, modelOrder[1]), "内部指针拖拽同步选中卡片");
+        Check(_dragTrace.Any(entry => entry.StartsWith("changed:0->1:", StringComparison.Ordinal)), "内部指针拖拽触发顺序变更事件");
+    }
+
     private void Finish(Exception? error)
     {
         if (_finished) return;
         _finished = true;
+        WriteReport(error, "finished");
+        if (error is not null || !_interactive) Environment.Exit(error is null ? 0 : 1);
+    }
+
+    private void TryWriteProgressReport(string stage)
+    {
+        if (_finished) return;
+        try { WriteReport(null, stage); }
+        catch { }
+    }
+
+    private void WriteReport(Exception? error, string stage)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(_report)!);
         File.WriteAllText(_report, JsonSerializer.Serialize(new
         {
-            Passed = error is null, Checks = _checks, Error = error?.ToString(), Screenshots = _screenshots,
-            CaptureWarnings = _captureWarnings, Layouts = _layouts, Interactive = _interactive,
+            Passed = _finished && stage == "finished" && error is null,
+            Checks = _checks, Error = error?.ToString(), Screenshots = _screenshots,
+            CaptureWarnings = _captureWarnings, Layouts = _layouts, ModelOrder = _modelOrder, DragTrace = _dragTrace,
+            Interactive = _interactive, Stage = stage, WindowClosed = _windowClosed, Complete = _finished,
             VisualReviewRequired = true,
+            DragDiagnostics = _panelDragTrace,
+            ExternalDragVerified = _externalDragVerified,
+            ModelCardVisible = _modelCardVisible,
+            ModelCardDipDistance = _modelCardDipDistance,
+            ModelCardPixelDistance = _modelCardPixelDistance,
+            ModelDragVerification = _internalModelDrag
+                ? "Internal commit-path fallback only; real pointer input was not exercised."
+                : _externalDragVerified
+                    ? "External pointer drag against the production card handlers was verified."
+                    : "External pointer drag was required but not verified.",
             Scope = "Linked product UserControl and actual MainPage.CodexContextWindow Load/Save implementation + Core. Test-only MainPage dependency shell with memory repository and integration/reload/sync/message ports; no production MainPage, user database, Codex configuration, gateway or upstream. Keyboard checks cover focusability; no synthetic keyboard input."
         }, new JsonSerializerOptions { WriteIndented = true }));
-        if (error is not null || !_interactive) Environment.Exit(error is null ? 0 : 1);
     }
+}
+
+internal sealed record ModelOrderFixture(string Slug, string DisplayName)
+{
+    public string DetailText => Slug;
 }

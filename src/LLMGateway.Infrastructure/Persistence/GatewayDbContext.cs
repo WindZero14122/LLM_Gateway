@@ -37,6 +37,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
     public DbSet<ProjectContextCredentialRow> ProjectContextCredentials => Set<ProjectContextCredentialRow>();
     public DbSet<ProjectContextEventRow> ProjectContextEvents => Set<ProjectContextEventRow>();
     public DbSet<InspirationProjectBindingRow> InspirationProjectBindings => Set<InspirationProjectBindingRow>();
+    public DbSet<InspirationProjectContextLinkRow> InspirationProjectContextLinks => Set<InspirationProjectContextLinkRow>();
     public DbSet<SyncDatabaseStateRow> SyncDatabaseStates => Set<SyncDatabaseStateRow>();
     public DbSet<SyncChangeRow> SyncChanges => Set<SyncChangeRow>();
     public DbSet<SyncUnitRow> SyncUnits => Set<SyncUnitRow>();
@@ -406,6 +407,20 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.Id).HasMaxLength(128);
             entity.Property(row => row.Name).HasMaxLength(256).IsRequired();
             entity.Property(row => row.DefaultWorkstreamId).HasMaxLength(128);
+        });
+
+        modelBuilder.Entity<InspirationProjectContextLinkRow>(entity =>
+        {
+            entity.ToTable("inspiration_project_context_links");
+            entity.HasKey(row => row.InspirationProjectId);
+            entity.Property(row => row.InspirationProjectId).HasMaxLength(128);
+            entity.Property(row => row.ContextProjectId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ContextWorkspaceId).HasMaxLength(128);
+            entity.Property(row => row.IsSourceDeleted).IsRequired();
+            entity.Property(row => row.CreatedAtUtc).IsRequired();
+            entity.Property(row => row.UpdatedAtUtc).IsRequired();
+            entity.HasIndex(row => row.ContextProjectId).IsUnique();
+            entity.HasIndex(row => row.ContextWorkspaceId);
         });
 
         modelBuilder.Entity<ProjectContextWorkspaceRow>(entity =>

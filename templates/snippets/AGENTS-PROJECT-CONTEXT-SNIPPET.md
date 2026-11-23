@@ -1,19 +1,13 @@
-﻿# Cross-Harness Project Memory Instructions
+# Cross-Harness Project Context
 
-This repository participates in the LLM Gateway Cross-Harness Project Context system.
-All agents (Codex, OpenCode, Claude Code, Cursor, etc.) must follow these rules:
+This repository uses LLM Gateway Project Context as the source of truth for development standards, current focus, and handoff state. Do not rely on harness-private memory.
 
-1. **Session Opening & Mandatory Specifications**:
-   - At the beginning of any turn, call MCP tool `project_context_open(workspaceId="<WORKSPACE_ID>", clientSessionKey="<SESSION_OR_THREAD_KEY>", harnessName="<HARNESS_NAME>")`.
-   - Inspect the returned `requiredDocuments` list.
-   - For every document marked `Always` or matching the current phase/files, call `project_document_read(sessionId, documentId)` and adhere to the project specifications before making code edits.
-   - Inspect `latestCheckpoint` to understand recent accomplishments, remaining tasks, and open blockers.
-   - Search durable project decisions with `project_memory_search(sessionId, query)` when the task may depend on earlier decisions or constraints.
+Starter prompt for every new session:
 
-2. **Progress Recording & Checkpoints**:
-   - Before completing your turn, call `project_checkpoint_append(sessionId, idempotencyKey, summary, completed, remaining, blockers, nextSteps, changedPaths)`.
-   - Record factual achievements and concrete next steps to allow the next agent (in this or another harness) to seamlessly continue without loss of context.
-   - Store stable, reusable decisions and project facts with `project_memory_store(sessionId, content, tags)`; never store credentials, transient logs, or duplicated task narration.
+`Start by calling project_context_open with this repository's absolute workspacePath, then follow Bootstrap before reading or editing files.`
 
-3. **Specification Governance**:
-   - Do not unilaterally overwrite architecture or development guidelines. If a change to core rules is necessary, call `project_change_propose` with clear justification.
+1. Open the project with `project_context_open(workspacePath="<ABSOLUTE_REGISTERED_WORKSPACE_ROOT>")`. `workspaceId` and `clientSessionKey` are optional compatibility inputs; omit them when the gateway can resolve the workspace and generate the session key.
+2. Apply `Bootstrap.CoreStandards`, then `Bootstrap.Focus`, then `Bootstrap.Workflow`. Read every applicable `requiredDocuments` item before implementation.
+3. Search with `project_memory_search(sessionId, query, restrictToWorkspace=true)` inside a worktree. This returns current-workspace memories plus explicitly project-shared memories.
+4. Store a durable startup standard with `project_memory_store(sessionId, content, scope="project", tags=["development-standard"])`. Omit `scope` or use `scope="workspace"` for worktree-local memory. Never store credentials, transient logs, or raw request/response bodies.
+5. Before ending a substantial turn, call `project_checkpoint_append` with factual summary, completed, remaining, blockers, nextSteps, and changedPaths. Update a governed objective through `project_change_propose` instead of overwriting it.

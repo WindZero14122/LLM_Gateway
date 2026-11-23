@@ -31,7 +31,7 @@ public sealed class AcpProcessClient : IAsyncDisposable
         _reader = ReadAsync();
         _stderr = DrainStderrAsync();
     }
-    public async Task<JsonElement> RequestAsync(string method, object parameters, CancellationToken cancellationToken)
+    public async Task<JsonElement> RequestAsync(string method, object parameters, CancellationToken cancellationToken, Action? onSent = null)
     {
         var id = Interlocked.Increment(ref _id);
         var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -39,6 +39,7 @@ public sealed class AcpProcessClient : IAsyncDisposable
         try
         {
             await SendAsync(new { jsonrpc = "2.0", id, method, @params = parameters }, cancellationToken);
+            onSent?.Invoke();
             return await completion.Task.WaitAsync(cancellationToken);
         }
         finally { _pending.TryRemove(id, out _); }
@@ -117,10 +118,18 @@ public sealed class AcpProcessClient : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        _lifetime.Cancel();
-        try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-        try { await Task.WhenAll(_reader, _stderr).WaitAsync(TimeSpan.FromSeconds(3)); } catch (Exception) { }
-        _process.Dispose();
-        _lifetime.Dispose();
+        try
+        {
+            _lifetime.Cancel();
+            try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); }
+            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
+            { /* The process may have exited or the OS may reject part of the tree kill. */ }
+            try { await Task.WhenAll(_reader, _stderr).WaitAsync(TimeSpan.FromSeconds(3)); } catch (Exception) { }
+        }
+        finally
+        {
+            _process.Dispose();
+            _lifetime.Dispose();
+        }
     }
 }

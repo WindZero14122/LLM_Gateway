@@ -39,17 +39,18 @@ $msBuildPlatform = switch ($Architecture) {
 }
 
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
-$artifactsPrefix = $artifactsRoot + '\'
+$releaseRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'Release')).TrimEnd('\')
+$releasePrefix = $releaseRoot + '\'
 if ([string]::IsNullOrWhiteSpace($Output)) {
-    $Output = Join-Path $artifactsRoot "LLMGateway-Setup-$version-$Architecture.exe"
+    $Output = Join-Path $releaseRoot "LLMGateway-Setup-$version-$Architecture.exe"
 }
 $resolvedOutput = if ([System.IO.Path]::IsPathRooted($Output) -and [System.IO.Path]::GetPathRoot($Output) -match "^[a-zA-Z]:\\") {
     [System.IO.Path]::GetFullPath($Output)
 } else {
     [System.IO.Path]::GetFullPath((Join-Path $repo $Output))
 }
-if (-not $resolvedOutput.StartsWith($artifactsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "Installer output must be a file below $artifactsRoot."
+if (-not $resolvedOutput.StartsWith($releasePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Installer output must be a file below $releaseRoot."
 }
 if ([System.IO.Path]::GetExtension($resolvedOutput) -ne '.exe') {
     throw 'Installer output must use the .exe extension.'
@@ -68,20 +69,26 @@ function Assert-DirectoryWithoutReparsePoint {
 function Assert-PathIsChildOf {
     param(
         [Parameter(Mandatory = $true)][string]$Root,
-        [Parameter(Mandatory = $true)][string]$Candidate,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Candidate,
         [Parameter(Mandatory = $true)][string]$Description
     )
     $relativePath = [System.IO.Path]::GetRelativePath($Root, $Candidate)
-    if ([System.IO.Path]::IsPathRooted($relativePath) -or
+    if ([string]::IsNullOrEmpty($relativePath) -or
+        [System.IO.Path]::IsPathRooted($relativePath) -or
         $relativePath -eq '..' -or
         $relativePath.StartsWith('..' + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::Ordinal) -or
         $relativePath.StartsWith('..' + [System.IO.Path]::AltDirectorySeparatorChar, [System.StringComparison]::Ordinal)) {
-        throw "$Description must be below $Root; resolved path was $Candidate."
+        throw "$Description must be a child of $Root; resolved path was $Candidate."
     }
 }
 
 Assert-PathIsChildOf -Root $repo -Candidate $artifactsRoot -Description 'Artifacts root'
+Assert-PathIsChildOf -Root $repo -Candidate $releaseRoot -Description 'Release root'
 Assert-DirectoryWithoutReparsePoint -Path $repo
+if (-not (Test-Path -LiteralPath $releaseRoot)) {
+    New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
+}
+Assert-DirectoryWithoutReparsePoint -Path $releaseRoot
 if (-not (Test-Path -LiteralPath $artifactsRoot)) {
     New-Item -ItemType Directory -Path $artifactsRoot -Force | Out-Null
 }
@@ -140,6 +147,18 @@ if (-not $installDeleteSection.Success -or $installDeleteSection.Groups['content
     throw 'Installer must define exact obsolete payload deletions without wildcard paths.'
 }
 $expectedObsoleteFiles = @(
+    'App.xbf',
+    'InspirationPage.xbf',
+    'InspirationWindow.xbf',
+    'MainPage.xbf',
+    'MainWindow.xbf',
+    'OAuthQuotaReferenceView.xbf',
+    'ProjectMemoryPage.xbf',
+    'SidebarCostPage.xbf',
+    'SidebarCostQuotaCard.xbf',
+    'SidebarFilesPage.xbf',
+    'SkillsPage.xbf',
+    'LLMGateway.pri',
     'onnxruntime.dll',
     'DirectML.dll',
     'LLMGateway.pdb',
@@ -151,7 +170,7 @@ $expectedObsoleteFiles = @(
 $actualObsoleteFiles = @([regex]::Matches($installDeleteSection.Groups['content'].Value, '(?m)^Type:\s*files;\s*Name:\s*"\{app\}\\([^"\r\n]+)"\s*$') | ForEach-Object { $_.Groups[1].Value })
 if ($actualObsoleteFiles.Count -ne $expectedObsoleteFiles.Count -or
     (@($actualObsoleteFiles | Sort-Object) -join "`n") -ne (@($expectedObsoleteFiles | Sort-Object) -join "`n")) {
-    throw 'Installer [InstallDelete] must match the exact obsolete ONNX/DirectML/PDB file allowlist.'
+    throw 'Installer [InstallDelete] must match the exact obsolete XAML/ONNX/DirectML/PDB file allowlist.'
 }
 
 $compiler = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
@@ -233,6 +252,25 @@ try {
     }
     Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath 'dotnet' -ArgumentList $publishArgs
 
+    foreach ($requiredResource in @('MainPage.xbf', 'ProjectMemoryPage.xbf', 'LLMGateway.pri')) {
+        $resourcePath = Join-Path $stageDirectory $requiredResource
+        if (-not (Test-Path -LiteralPath $resourcePath -PathType Leaf)) {
+            throw "Published app is missing UI resource $requiredResource."
+        }
+        if ((Get-Item -LiteralPath $resourcePath).Length -le 0) {
+            throw "Published UI resource $requiredResource is empty."
+        }
+    }
+    $publishedProjectMemoryPage = Get-Item -LiteralPath (Join-Path $stageDirectory 'ProjectMemoryPage.xbf')
+    $projectMemorySource = Get-Item -LiteralPath (Join-Path $repo 'src\LLMGateway.App\ProjectMemoryPage.xaml')
+    if ($publishedProjectMemoryPage.LastWriteTimeUtc -lt $projectMemorySource.LastWriteTimeUtc) {
+        throw 'Published ProjectMemoryPage.xbf is older than its XAML source; refusing to build an installer with stale UI resources.'
+    }
+    $publishedMainPage = Get-Item -LiteralPath (Join-Path $stageDirectory 'MainPage.xbf')
+    $mainPageSource = Get-Item -LiteralPath (Join-Path $repo 'src\LLMGateway.App\MainPage.xaml')
+    if ($publishedMainPage.LastWriteTimeUtc -lt $mainPageSource.LastWriteTimeUtc) {
+        throw 'Published MainPage.xbf is older than its XAML source; refusing to build an installer with stale UI resources.'
+    }
     & $validateScript -PublishDirectory $stageDirectory -Architecture $Architecture
 
     $pdbFiles = @(Get-ChildItem -LiteralPath $stageDirectory -Filter '*.pdb' -File -Recurse -Force)
