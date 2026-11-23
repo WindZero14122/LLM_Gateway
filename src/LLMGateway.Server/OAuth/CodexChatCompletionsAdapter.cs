@@ -105,6 +105,7 @@ public sealed class CodexChatCompletionsAdapter(
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache";
         var adapter = new ResponsesChatCompletionStreamAdapter(downstreamModelId, requireTrustedTerminal: true);
+        var turnBoundary = context.Features.Get<RaceResponsesTurnBoundary>();
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
         var bodyLog = new StringBuilder(32 * 1024);
@@ -121,6 +122,8 @@ public sealed class CodexChatCompletionsAdapter(
         {
             foreach (var @event in adapter.Convert(upstreamEvent))
             {
+                if (turnBoundary is not null && adapter.EndTurn is { } endTurn)
+                    turnBoundary.EndTurn = endTurn;
                 if (ttft is null && IsMeaningfulChunk(@event.Data))
                 {
                     ttft = stopwatch.ElapsedMilliseconds;

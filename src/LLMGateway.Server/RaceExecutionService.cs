@@ -29,6 +29,10 @@ public sealed class RaceExecutionService(
     IDataDirectoryProvider? dataDirectories = null)
 {
     internal static readonly object UsageRecordedItemKey = new();
+    internal sealed class BufferedUsage
+    {
+        internal UsageRecord? Record { get; set; }
+    }
     private static readonly object StreamingOutputStartedKey = new();
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly IProviderCredentialResolver _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
@@ -38,6 +42,7 @@ public sealed class RaceExecutionService(
     private readonly IUsageLedger _usageLedger = usageLedger ?? throw new ArgumentNullException(nameof(usageLedger));
     // 竞争候选复用按 Provider 的并发闸门（与测试中心同一套），防止大池 + 高 QPS 打爆上游。
     private readonly TestConcurrencyGate _concurrencyGate = concurrencyGate ?? throw new ArgumentNullException(nameof(concurrencyGate));
+    internal TestConcurrencyGate ConcurrencyGate => _concurrencyGate;
     private readonly GatewayRuntimeConfiguration? _runtimeConfiguration = runtimeConfiguration;
     private readonly DeepSeekReasoningCache _deepSeekReasoningCache = deepSeekReasoningCache ?? new DeepSeekReasoningCache();
     private readonly RaceCandidateTransport? _candidateTransport = candidateTransport;
@@ -134,12 +139,26 @@ public sealed class RaceExecutionService(
                 {
                     session.Cancellation.Cancel();
                 }
+                else if (session.TransportResponse?.TurnBoundary is { } turnBoundary)
+                {
+                    context.Features.Set(turnBoundary);
+                }
             }
 
             if (winner.IsStreaming)
             {
                 var responseBody = await CopyWinningStreamAsync(context, winner, context.RequestAborted).ConfigureAwait(false);
-                outputSucceeded = true;
+                if (context.Features.Get<IRaceStreamDeliveryFeature>() is { } delivery)
+                {
+                    await delivery.CompleteAsync(context.RequestAborted).ConfigureAwait(false);
+                    if (delivery.DeliveredTerminal is RaceStreamTerminalKind.Failed or RaceStreamTerminalKind.Incomplete)
+                    {
+                        outputFailed = true;
+                        winner.Outcome.StatusCode = StatusCodes.Status502BadGateway;
+                        winner.Outcome.FailureReason = "incomplete_response";
+                    }
+                }
+                outputSucceeded = !outputFailed;
                 winner.Outcome.DurationMilliseconds = winner.Stopwatch.ElapsedMilliseconds;
                 if (_runtimeConfiguration?.DetailedRequestLoggingEnabled == true)
                 {
@@ -312,7 +331,8 @@ public sealed class RaceExecutionService(
                 catch { winner.Outcome.FailureReason ??= "cleanup_failed"; }
             }
 
-            await RecordUsageAsync(winner, sessions, raceModel, isStreaming, startedAt, stopwatch, requestId, clientCancelled, outputFailed).ConfigureAwait(false);
+            await RecordUsageAsync(winner, sessions, raceModel, isStreaming, startedAt, stopwatch, requestId, clientCancelled, outputFailed,
+                context.Features.Get<BufferedUsage>()).ConfigureAwait(false);
             context.Items[UsageRecordedItemKey] = true;
         }
 
@@ -383,7 +403,8 @@ public sealed class RaceExecutionService(
         Stopwatch stopwatch,
         string requestId,
         bool clientCancelled,
-        bool outputFailed)
+        bool outputFailed,
+        BufferedUsage? bufferedUsage)
     {
         var finalStatus = clientCancelled
             ? LogicalRequestStatus.Cancelled
@@ -451,25 +472,29 @@ public sealed class RaceExecutionService(
             }
         }
 
-        Diagnostics.DiagnosticSession.Current?.CaptureUsage(attempts);
+        var record = new UsageRecord(requestId, startedAt, raceModel.PublicModelId, isStreaming,
+            finalStatusCode, stopwatch.ElapsedMilliseconds, attempts, finalStatus);
+        if (bufferedUsage is not null)
+        {
+            bufferedUsage.Record = record;
+            return;
+        }
+        await PersistUsageAsync(record).ConfigureAwait(false);
+    }
+
+    internal async Task PersistUsageAsync(UsageRecord record)
+    {
+        Diagnostics.DiagnosticSession.Current?.CaptureUsage(record.Attempts);
         try
         {
-            await _usageLedger.RecordAsync(new UsageRecord(
-                requestId,
-                startedAt,
-                raceModel.PublicModelId,
-                isStreaming,
-                finalStatusCode,
-                stopwatch.ElapsedMilliseconds,
-                attempts,
-                finalStatus), CancellationToken.None).ConfigureAwait(false);
+            await _usageLedger.RecordAsync(record, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception)
         {
             // Usage recording must never break the already produced response.
             try
             {
-                _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "usage.record.failed", null, requestId, null, stopwatch.ElapsedMilliseconds, "usage_record_failed"));
+                _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "usage.record.failed", null, record.RequestId, null, record.DurationMilliseconds, "usage_record_failed"));
             }
             catch
             {

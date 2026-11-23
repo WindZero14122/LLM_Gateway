@@ -1,9 +1,37 @@
+using System.ComponentModel;
 using System.Text.Json;
 using LLMGateway.Core.ProjectContext;
+using LLMGateway.Infrastructure.ProjectContext;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace LLMGateway.Server.Mcp;
+
+internal static class ProjectContextToolError
+{
+    public static string Format(ProjectContextError error, string? projectId = null)
+    {
+        var guidance = error.Code switch
+        {
+            ProjectContextErrorCodes.WorkspaceNotRegistered =>
+                "Register this absolute workspace root under the authorized project in Gateway > Project Memory (create the project if none exists), then retry with workspacePath or the returned workspace ID.",
+            ProjectContextErrorCodes.WorkstreamSelectionRequired =>
+                "Pass one WorkstreamId from AvailableCandidates or make one active workstream the project default.",
+            _ when string.IsNullOrWhiteSpace(projectId) =>
+                "The project context credential is not associated with a project.",
+            _ => null
+        };
+        var payload = new
+        {
+            code = error.Code,
+            message = error.Message,
+            projectId,
+            guidance,
+            details = error.Details
+        };
+        return JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = false });
+    }
+}
 
 public static class ProjectContextMcpConstants
 {
@@ -31,25 +59,36 @@ public static class ProjectContextMcpConstants
 
 [McpServerToolType]
 public sealed class ProjectContextTools(
-    ProjectContext.ProjectContextService service)
+    ProjectContext.ProjectContextService service,
+    ProjectCatalogSynchronizer? catalogSynchronizer = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
     private readonly ProjectContext.ProjectContextService _service = service ?? throw new ArgumentNullException(nameof(service));
+    private readonly ProjectCatalogSynchronizer? _catalogSynchronizer = catalogSynchronizer;
 
     [McpServerTool(Name = ProjectContextMcpConstants.OpenToolName, Title = "Open Project Context")]
+    [Description("Call first in a new workspace. Returns core standards, current objective, latest checkpoint, required documents and a handoff workflow.")]
     public async Task<string> OpenContextAsync(
-        string workspaceId,
-        string clientSessionKey,
+        [Description("Registered workspace ID; omit when passing workspacePath.")] string? workspaceId = null,
+        [Description("Optional stable key for this session; omit for a fresh session.")] string? clientSessionKey = null,
         string? workstreamId = null,
         string? task = null,
         string? phase = null,
         string[]? moduleTags = null,
         string[]? targetPaths = null,
         string? harnessName = null,
+        [Description("Absolute registered workspace root on the gateway host; pass this instead of workspaceId.")] string? workspacePath = null,
         CancellationToken cancellationToken = default)
     {
         var credential = ProjectContextMcpAccessFilter.CurrentCredential
             ?? throw new InvalidOperationException("Project context authentication required.");
+        if (string.IsNullOrWhiteSpace(workspaceId) && string.IsNullOrWhiteSpace(workspacePath))
+            workspaceId = ProjectContextMcpAccessFilter.CurrentWorkspaceId;
+
+        var syncWarning = await TrySynchronizeWorkspaceAsync(
+            workspacePath,
+            credential.ProjectId,
+            cancellationToken).ConfigureAwait(false);
 
         var request = new ProjectContextOpenRequest(
             workspaceId,
@@ -59,13 +98,50 @@ public sealed class ProjectContextTools(
             moduleTags,
             targetPaths,
             clientSessionKey,
-            harnessName);
+            harnessName,
+            workspacePath);
 
         var (response, error) = await _service.OpenAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+        {
+            var details = syncWarning is null
+                ? error.Details
+                : new { error.Details, workspaceSyncWarning = syncWarning };
+            throw new InvalidOperationException(ProjectContextToolError.Format(error with { Details = details }, credential.ProjectId));
+        }
 
         return JsonSerializer.Serialize(response, JsonOptions);
+    }
+
+    private async Task<string?> TrySynchronizeWorkspaceAsync(
+        string? workspacePath,
+        string projectId,
+        CancellationToken cancellationToken)
+    {
+        if (_catalogSynchronizer is null || string.IsNullOrWhiteSpace(workspacePath))
+            return null;
+
+        try
+        {
+            if (!Path.IsPathFullyQualified(workspacePath))
+                return "workspacePath must be absolute; the workspace was not synchronized.";
+            var sync = await _catalogSynchronizer.SynchronizeWorkspacePathAsync(
+                Environment.MachineName,
+                workspacePath,
+                projectId,
+                cancellationToken).ConfigureAwait(false);
+            return sync.Warnings is { Count: > 0 }
+                ? string.Join(" ", sync.Warnings)
+                : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            return "Workspace synchronization did not complete: " + exception.Message;
+        }
     }
 
     [McpServerTool(Name = ProjectContextMcpConstants.ReadDocumentToolName, Title = "Read Project Document")]
@@ -81,7 +157,7 @@ public sealed class ProjectContextTools(
         var request = new ProjectDocumentReadRequest(sessionId, documentId, pageToken);
         var (response, error) = await _service.ReadDocumentAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -99,7 +175,7 @@ public sealed class ProjectContextTools(
         var request = new ProjectContextChangesRequest(sessionId, afterCursor, limit);
         var (response, error) = await _service.GetChangesAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -132,7 +208,7 @@ public sealed class ProjectContextTools(
         var request = new ProjectCheckpointAppendRequest(sessionId, idempotencyKey, payload);
         var (response, error) = await _service.AppendCheckpointAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -162,16 +238,18 @@ public sealed class ProjectContextTools(
 
         var (response, error) = await _service.ProposeChangeAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
 
     [McpServerTool(Name = ProjectContextMcpConstants.StoreMemoryToolName, Title = "Store Project Vector Memory")]
+    [Description("Store durable project knowledge or workspace notes. Approved project standards tagged development-standard appear in the startup bundle.")]
     public async Task<string> StoreMemoryAsync(
         string sessionId,
         string content,
         string[]? tags = null,
+        [Description("workspace (default) binds to this workspace; project shares with every workspace.")] string scope = "workspace",
         CancellationToken cancellationToken = default)
     {
         var credential = ProjectContextMcpAccessFilter.CurrentCredential
@@ -182,15 +260,17 @@ public sealed class ProjectContextTools(
             sessionId,
             content,
             tags,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            scope).ConfigureAwait(false);
 
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
 
     [McpServerTool(Name = ProjectContextMcpConstants.SearchMemoryToolName, Title = "Search Project Vector Memories")]
+    [Description("Search the project. Workspace filtering includes both the current workspace and project-shared memories.")]
     public async Task<string> SearchMemoriesAsync(
         string sessionId,
         string query,
@@ -201,7 +281,6 @@ public sealed class ProjectContextTools(
     {
         var credential = ProjectContextMcpAccessFilter.CurrentCredential
             ?? throw new InvalidOperationException("Project context authentication required.");
-
         var (response, error) = await _service.SearchMemoriesAsync(
             credential,
             sessionId,
@@ -212,7 +291,7 @@ public sealed class ProjectContextTools(
             cancellationToken).ConfigureAwait(false);
 
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(response, JsonOptions);
     }
@@ -232,7 +311,7 @@ public sealed class ProjectContextTools(
             memoryId,
             cancellationToken).ConfigureAwait(false);
         if (error is not null)
-            throw new InvalidOperationException(JsonSerializer.Serialize(error, JsonOptions));
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
 
         return JsonSerializer.Serialize(new { forgotten = response }, JsonOptions);
     }

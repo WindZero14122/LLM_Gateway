@@ -1,14 +1,17 @@
-﻿using System.Net.Http.Headers;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text;
 using LLMGateway.Providers;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Providers.Codex;
+using LLMGateway.Server.Acp;
 using LLMGateway.Server.OAuth;
+using LLMGateway.Server.Testing;
 using LLMGateway.Providers.Antigravity;
 
 namespace LLMGateway.Server;
@@ -22,7 +25,8 @@ namespace LLMGateway.Server;
 /// </summary>
 public static class ResponsesEndpoint
 {
-    private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
+    private const int MaxQueuedRequestsPerProvider = 8;
+
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection",
@@ -97,6 +101,12 @@ public static class ResponsesEndpoint
         var publicModelId = "unknown_model";
         var requestWasStreaming = false;
         var upstreamResponseTooLarge = false;
+        var rejectedByProviderAdmission = false;
+        var rejectedByToolOutputValidation = false;
+        bool compactionDelivered = false;
+        bool compactionLocalFallback = false;
+        int? compactionAttemptStatus = null;
+        long? directExecutionStarted = null;
         var logger = loggerFactory.CreateLogger("LLMGateway.Server.Responses");
         Provider? selectedProvider = null;
         ProviderModel? selectedProviderModel = null;
@@ -104,6 +114,7 @@ public static class ResponsesEndpoint
         var usageCapture = new UsageCapture();
         AntigravityExecutionCapture? antigravityExecutionCapture = null;
         CodexExecutionCapture? codexExecutionCapture = null;
+        AcpExecutionCapture? acpExecutionCapture = null;
 
         try
         {
@@ -113,23 +124,26 @@ public static class ResponsesEndpoint
         }
 
         var codexClientRequest = CodexClientToken.GetAuthenticated(context) is not null;
+        var ingressBodyLimit = ResponsesRequestBodyBudget.GetIngressLimit(codexClientRequest);
+        if (codexClientRequest && context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } maxRequestBodySizeFeature)
+        {
+            maxRequestBodySizeFeature.MaxRequestBodySize = ResponsesRequestBodyBudget.CodexLimitBytes;
+        }
         string rawJson;
         try
         {
-            rawJson = await RequestBodyReader.ReadUtf8Async(context.Request, MaxRequestBodyBytes, context.RequestAborted).ConfigureAwait(false);
+            rawJson = await RequestBodyReader.ReadUtf8Async(context.Request, ingressBodyLimit, context.RequestAborted).ConfigureAwait(false);
         }
         catch (RequestBodyTooLargeException exception)
         {
-            var statusCode = codexClientRequest
-                ? StatusCodes.Status400BadRequest
-                : StatusCodes.Status413PayloadTooLarge;
-            var code = codexClientRequest ? "context_length_exceeded" : "request_too_large";
-            var details = CreateRequestBodyTooLargeDetails(context.Request, exception, codexClientRequest);
-            CaptureRequestBodyTooLarge(context, exception, statusCode, code, codexClientRequest);
-            var message = codexClientRequest
-                ? "The Responses request exceeds the gateway request-body limit. Compact the conversation and retry."
-                : "Request body exceeds the 20 MiB gateway limit.";
-            await WriteErrorAsync(context, statusCode, message, code, details: details).ConfigureAwait(false);
+            await RejectRequestBodyTooLargeAsync(context, exception, "request_read").ConfigureAwait(false);
+            return;
+        }
+        catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            await RejectRequestBodyTooLargeAsync(context,
+                new RequestBodyTooLargeException(ingressBodyLimit, ingressBodyLimit + 1,
+                    RequestBodyTooLargeFailurePhase.RequestBody), "request_read").ConfigureAwait(false);
             return;
         }
         catch (UnsupportedRequestBodyEncodingException)
@@ -258,6 +272,16 @@ public static class ResponsesEndpoint
         // persisting the canonical exposed ID in the usage ledger.
         publicModelId = exposedModel.PublicModelId;
 
+        var rawBodyBytes = ResponsesRequestBodyBudget.GetUtf8ByteCount(rawJson);
+        if (exposedModel.IsRace && rawBodyBytes > ResponsesRequestBodyBudget.OrdinaryLimitBytes)
+        {
+            await RejectRequestBodyTooLargeAsync(context,
+                ResponsesRequestBodyBudget.CreateRoutedBodyTooLargeException(
+                    rawBodyBytes, ResponsesRequestBodyBudget.OrdinaryLimitBytes),
+                "route_resolution").ConfigureAwait(false);
+            return;
+        }
+
         if (exposedModel.IsRace)
         {
             await context.RequestServices.GetRequiredService<RaceResponsesRelay>()
@@ -289,20 +313,30 @@ public static class ResponsesEndpoint
             return;
         }
 
+        var routedBodyLimit = ResponsesRequestBodyBudget.GetRoutedLimit(codexClientRequest, provider.Kind);
+        if (rawBodyBytes > routedBodyLimit)
+        {
+            await RejectRequestBodyTooLargeAsync(context,
+                ResponsesRequestBodyBudget.CreateRoutedBodyTooLargeException(rawBodyBytes, routedBodyLimit),
+                "route_resolution").ConfigureAwait(false);
+            return;
+        }
+
         Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, directMapping.ResolveModelId(providerModel));
         Diagnostics.DiagnosticSession.Current?.Set("gateway.portable_context_enabled", portableContextEnabled);
         string apiKey = string.Empty;
         string? oauthAccountId = null;
+        CodexReplayAccountBinding? codexAccountBinding = null;
         try
         {
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                // A locally installed Codex client presents its own ChatGPT
-                // token when its built-in provider points here, so bill the
-                // account it actually authenticated with.
                 var clientToken = CodexClientToken.GetAuthenticated(context);
-                oauthAccountId = internalRoute?.AccountId ??
-                    await codexAccountResolver.ResolveAsync(provider, clientToken, context.RequestAborted).ConfigureAwait(false);
+                codexAccountBinding = internalRoute?.AccountBinding;
+                if (internalRoute is null && await codexAccountResolver.ResolveBoundAccountAsync(
+                        provider, clientToken, context.RequestAborted).ConfigureAwait(false) is { } account)
+                    codexAccountBinding = CodexReplayAccountBinding.FromAccount(account);
+                oauthAccountId = codexAccountBinding?.AccountId;
                 if (oauthAccountId is not null) Diagnostics.DiagnosticSession.Current?.Set("auth.upstream_account.sha256", Diagnostics.DiagnosticSession.Fingerprint(oauthAccountId));
                 if (oauthAccountId is null)
                 {
@@ -346,7 +380,8 @@ public static class ResponsesEndpoint
             _ => providerModel.ProtocolOverride ?? provider.Protocol
         };
         var upstreamModelId = directMapping.ResolveModelId(providerModel);
-        var preserveNativeState = provider.Kind == ProviderKind.CodexOAuth ||
+        var isFirstParty = provider.Kind == ProviderKind.CodexOAuth;
+        var supportsNativeContinuation = isFirstParty ||
             (provider.Kind != ProviderKind.AntigravityOAuth && provider.Kind != ProviderKind.WorkBuddyOAuth && upstreamProtocol == UpstreamProtocol.Responses &&
              provider.Kind != ProviderKind.SenseNovaResponsesApiKey && !CommandCodeProviderIdentity.IsCommandCode(provider));
         // A remote compaction turn needs the Gateway's own synthetic item, so it
@@ -363,25 +398,16 @@ public static class ResponsesEndpoint
         // old route is replayed instead of being sent to a different endpoint.
         // Hash the descriptor because a configured BaseUrl may contain query
         // parameters that should not be retained verbatim in the cache key.
-        var routeDescriptor = JsonSerializer.Serialize(new
-        {
-            ProviderId = provider.Id,
-            ProviderKind = provider.Kind,
-            ProviderModelId = providerModel.Id,
-            UpstreamModelId = upstreamModelId,
-            BaseUrl = provider.BaseUrl,
-            Protocol = upstreamProtocol,
-            OAuthAccountId = oauthAccountId
-        });
         Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModelId, upstreamProtocol.ToString());
-        var routeKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(routeDescriptor)));
+        var routeKey = ResponsesReplayStores.CreateRouteKey(provider, providerModel, upstreamModelId, upstreamProtocol,
+            oauthAccountId, codexAccountBinding);
         var replayStores = context.RequestServices.GetRequiredService<ResponsesReplayStores>();
         var replayStore = portableContextEnabled ? replayStores.Portable : replayStores.DirectLegacy;
         PreparedResponsesContext? portableRequest = null;
+        string? priorCompactionEnvelope = null;
+        Action<string>? observeCheckpoint = isCompactionTurn ? value => priorCompactionEnvelope = value : null;
         string preparedJson;
-        // Partition replay history per authenticated Local API Key without
-        // retaining the raw credential in memory-cache keys or logs.
-        var conversationPartition = context.Request.Headers.Authorization.ToString();
+        var conversationPartition = ResponsesReplayStores.GetAuthenticatedPartition(context);
         try
         {
             if (portableContextEnabled)
@@ -390,8 +416,9 @@ public static class ResponsesEndpoint
                     rawJson,
                     routeKey,
                     conversationPartition,
-                    includeNativeToolReasoning: preserveNativeState, preserveNativeIfSameRoute: preserveNativeState,
-                    allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
+                    includeNativeToolReasoning: isFirstParty, preserveNativeIfSameRoute: supportsNativeContinuation,
+                    allowNativeOnlyItems: isFirstParty,
+                    observeCheckpoint: observeCheckpoint);
                 preparedJson = portableRequest.UpstreamRequestJson;
             }
             else
@@ -399,22 +426,43 @@ public static class ResponsesEndpoint
                 preparedJson = replayStore.PrepareRequest(
                     rawJson,
                     routeKey,
-                    statelessUpstream: provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
+                    statelessUpstream: isCompactionTurn || provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
                         (upstreamProtocol == UpstreamProtocol.Responses && CommandCodeProviderIdentity.IsCommandCode(provider)) ||
                         upstreamProtocol == UpstreamProtocol.AnthropicMessages ||
                         (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
                     conversationPartition,
                     preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth,
-                    preserveNativeAgentMessages: provider.Kind == ProviderKind.CodexOAuth);
+                    preserveNativeAgentMessages: provider.Kind == ProviderKind.CodexOAuth,
+                    observeCheckpoint: observeCheckpoint);
             }
+
+            if (codexClientRequest && provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
+                upstreamProtocol == UpstreamProtocol.Responses &&
+                Compatibility.AlibabaTokenPlanResponsesRequestPolicy.Matches(provider.BaseUrl))
+            {
+                preparedJson = Compatibility.AlibabaTokenPlanResponsesRequestPolicy.Normalize(preparedJson);
+            }
+
+            if (isCompactionTurn && portableRequest?.PortabilityBlocker is { } blocker)
+                throw blocker.ToException();
         }
         catch (ProtocolAdapterException exception)
         {
+            rejectedByToolOutputValidation = exception.Code == Compatibility.AlibabaTokenPlanResponsesRequestPolicy.InvalidCallIdCode;
             ResponsesReplayDiagnostics.LogRejected(logger, rawJson, exception, requestId,
                 provider.Kind == ProviderKind.CodexOAuth, portableContextEnabled, routeKey);
             Diagnostics.DiagnosticSession.Current?.CaptureReplayRejected(rawJson, exception);
             await WriteErrorAsync(context, Diagnostics.DiagnosticSession.ProtocolAdapterStatus(exception),
                 exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
+            return;
+        }
+
+        var preparedJsonBytes = ResponsesRequestBodyBudget.GetUtf8ByteCount(preparedJson);
+        if (preparedJsonBytes > routedBodyLimit)
+        {
+            await RejectRequestBodyTooLargeAsync(context,
+                ResponsesRequestBodyBudget.CreateSerializedBodyTooLargeException(preparedJsonBytes, routedBodyLimit),
+                "replay_prepare").ConfigureAwait(false);
             return;
         }
 
@@ -455,13 +503,13 @@ public static class ResponsesEndpoint
         }
         bool StorePortableReplay(string payload, bool streaming) => replayStore.TryStorePortableCompleted(
             portableRequest!, payload, streaming, routeKey, conversationPartition,
-            captureNativeToolReasoning: preserveNativeState, onRejected: SnapshotRejected,
+            captureNativeToolReasoning: isFirstParty, onRejected: SnapshotRejected,
             isSyntheticCheckpoint: isCompactionTurn, disablesNativeContinuation: isCompactionTurn);
         usageCapture.StoreCompletedReplay = (payload, streaming) => portableRequest is not null
             ? StorePortableReplay(payload, streaming)
             : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition,
                 allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
-        if (isThreadTitleRequest || (provider.Kind == ProviderKind.AcpAgent && !LLMGateway.Server.Acp.AcpApiAdapter.ShouldStore(rawJson)))
+        if (isThreadTitleRequest || (provider.Kind == ProviderKind.AcpAgent && !AcpApiAdapter.ShouldStore(rawJson)))
         {
             // A title helper call is an isolated Codex task, not a conversation turn.
             usageCapture.StoreCompletedReplay = null;
@@ -473,7 +521,12 @@ public static class ResponsesEndpoint
         
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
-            codexExecutionCapture = new CodexExecutionCapture();
+            codexExecutionCapture = new CodexExecutionCapture
+            {
+                RequestBodyLimitBytes = routedBodyLimit,
+                ReplayAccountBinding = codexAccountBinding,
+                IsAutoReviewRequest = isAutoReviewRequest && internalRoute is not null
+            };
             if (requestWasStreaming)
             {
                 usageCapture.Delivery = new ResponsesDeliveryTracker(streaming: true);
@@ -492,6 +545,8 @@ public static class ResponsesEndpoint
 
         MemoryStream? compactionBuffer = null;
         Stream? originalResponseBody = null;
+        KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues>[]? originalCompactionHeaders = null;
+        var compactionHistory = portableRequest?.PortableRequestJson ?? preparedJson;
         var compactionUpstreamStreaming = requestWasStreaming;
         if (isCompactionTurn)
         {
@@ -523,24 +578,7 @@ public static class ResponsesEndpoint
             return;
         }
 
-        if (isCompactionTurn)
-        {
-            originalResponseBody = context.Response.Body;
-            compactionBuffer = new MemoryStream();
-            context.Response.Body = compactionBuffer;
-        }
-
-        var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
         CancellationTokenSource? providerTimeout = null;
-        var upstreamCancellationToken = context.RequestAborted;
-        var timeoutSeconds = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider, isCompactionTurn);
-        Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_timeout_seconds", timeoutSeconds);
-        if (timeoutSeconds is int seconds)
-        {
-            providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-            providerTimeout.CancelAfter(TimeSpan.FromSeconds(seconds));
-            upstreamCancellationToken = providerTimeout.Token;
-        }
 
         void RestoreResponseBuffers()
         {
@@ -552,8 +590,67 @@ public static class ResponsesEndpoint
                 originalResponseBody = null;
             }
         }
+
+        async Task DeliverCompactionAsync(CodexCompactionRelay.ResumePayload compact, int upstreamStatus)
+        {
+            RestoreResponseBuffers();
+            context.RequestAborted.ThrowIfCancellationRequested();
+            compactionAttemptStatus = upstreamStatus;
+            compactionLocalFallback = compact.IsLocal;
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.Headers.Clear();
+            foreach (var header in originalCompactionHeaders ?? []) context.Response.Headers[header.Key] = header.Value;
+            context.Response.ContentType = compact.Payload.Streaming ? "text/event-stream" : "application/json";
+            if (compact.Payload.Streaming) context.Response.Headers.CacheControl = "no-cache";
+            await context.Response.WriteAsync(compact.Payload.ResponsePayload, context.RequestAborted).ConfigureAwait(false);
+            compactionDelivered = true;
+            if (!isThreadTitleRequest && !context.RequestAborted.IsCancellationRequested)
+            {
+                if (portableRequest is not null)
+                    _ = StorePortableReplay(compact.Payload.ResponsePayload, requestWasStreaming);
+                else
+                    _ = replayStore.TryStoreCompleted(rawJson, compact.Payload.ResponsePayload, requestWasStreaming,
+                        routeKey, conversationPartition, disablesNativeContinuation: true);
+            }
+        }
+
+        async Task<bool> TryDeliverLocalCompactionAsync(int status, string reason)
+        {
+            if (originalResponseBody is null || context.Response.HasStarted || context.RequestAborted.IsCancellationRequested ||
+                !CodexCompactionRelay.TryBuildResume(compactionHistory, priorCompactionEnvelope, null, false,
+                    requestWasStreaming, modelId, reason, out var compact)) return false;
+            await DeliverCompactionAsync(compact, status).ConfigureAwait(false);
+            return true;
+        }
         try
         {
+            using var gateLease = await AcquireProviderSlotAsync(context, provider,
+                context.RequestServices.GetRequiredService<TestConcurrencyGate>()).ConfigureAwait(false);
+            if (gateLease is null)
+            {
+                rejectedByProviderAdmission = true;
+                return;
+            }
+
+            if (isCompactionTurn)
+            {
+                originalResponseBody = context.Response.Body;
+                originalCompactionHeaders = context.Response.Headers.ToArray();
+                compactionBuffer = new MemoryStream();
+                context.Response.Body = compactionBuffer;
+            }
+
+            directExecutionStarted = Stopwatch.GetTimestamp();
+            var upstreamCancellationToken = context.RequestAborted;
+            var timeoutSeconds = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider, isCompactionTurn);
+            Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_timeout_seconds", timeoutSeconds);
+            if (timeoutSeconds is int seconds)
+            {
+                providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                providerTimeout.CancelAfter(TimeSpan.FromSeconds(seconds));
+                upstreamCancellationToken = providerTimeout.Token;
+            }
+
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
                 var downstreamSessionId = ExtractDownstreamSessionId(context, rawJson);
@@ -577,8 +674,9 @@ public static class ResponsesEndpoint
             }
             else if (provider.Kind == ProviderKind.AcpAgent)
             {
-                var adapted = await context.RequestServices.GetRequiredService<LLMGateway.Server.Acp.AcpApiAdapter>().ExecuteAsync(
-                    context, provider, preparedJson, modelId, upstreamModelId, requestWasStreaming, responses: true, upstreamCancellationToken);
+                acpExecutionCapture = new();
+                var adapted = await context.RequestServices.GetRequiredService<AcpApiAdapter>().ExecuteAsync(
+                    context, provider, preparedJson, modelId, upstreamModelId, requestWasStreaming, responses: true, upstreamCancellationToken, acpExecutionCapture);
                 usageCapture.TransportFailureCode = adapted.IsSuccessStatusCode ? null : adapted.StatusCode;
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;
@@ -656,93 +754,46 @@ public static class ResponsesEndpoint
             }
             else
             {
+                var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
                 await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture, upstreamModelId,
                     allowCompactionServerErrorRetry: isCompactionTurn &&
                         upstreamProtocol == UpstreamProtocol.Responses &&
-                        CommandCodeProviderIdentity.IsCommandCode(provider)).ConfigureAwait(false);
+                        CommandCodeProviderIdentity.IsCommandCode(provider),
+                    allowCompactionRateLimitRetry: isCompactionTurn &&
+                        upstreamProtocol == UpstreamProtocol.Responses &&
+                        provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
+                        provider.TestConcurrency == 1).ConfigureAwait(false);
             }
 
             if (isCompactionTurn && compactionBuffer is not null && originalResponseBody is not null)
             {
-                // The client never sees the summarizer answer itself, only the
-                // single compaction item Codex stores and replays later.
-                CodexCompactionRelay.ReplayPayload? compactPayload = null;
-                var compactionError = "The upstream model returned no compaction summary.";
-                var compactionErrorCode = "compaction_summary_unavailable";
-                CodexCompactionText.CheckpointBudgetDiagnostic? compactionBudgetDiagnostic = null;
                 var upstreamPayload = usageCapture.ResponsePayload ?? Encoding.UTF8.GetString(compactionBuffer.ToArray());
                 var upstreamStreaming = usageCapture.ResponseStreaming ?? false;
                 var upstreamStatusCode = context.Response.StatusCode;
-                var failedUpstreamBody = upstreamStatusCode is < 200 or >= 300
-                    ? compactionBuffer.ToArray()
-                    : null;
-                if (upstreamStatusCode is >= 200 and < 300 &&
-                    CodexCompaction.IsSuccessfulSummarizerResponse(upstreamPayload, upstreamStreaming))
+                if (upstreamStatusCode is >= 200 and < 300)
                 {
-                    if (!CodexCompactionRelay.TryBuild(
-                        upstreamPayload,
-                        upstreamStreaming,
-                        downstreamStreaming: requestWasStreaming,
-                        publicModelId: modelId,
-                        out compactPayload,
-                        out compactionError,
-                        out compactionErrorCode,
-                        out compactionBudgetDiagnostic,
-                        exactRecentUserMessages: CodexCompaction.ExtractRecentUserMessages(portableRequest?.PortableRequestJson ?? upstreamJson),
-                        priorCheckpoints: CodexCompaction.ExtractPriorCheckpoints(portableRequest?.PortableRequestJson ?? upstreamJson)))
+                    if (CodexCompactionRelay.TryBuildResume(compactionHistory, priorCompactionEnvelope,
+                        upstreamPayload, upstreamStreaming, requestWasStreaming, modelId, null, out var compact))
                     {
-                        compactPayload = null;
-                        CodexCompactionRelay.CaptureBudgetDiagnostic(compactionBudgetDiagnostic);
-                    }
-                }
-
-                try
-                {
-                    compactionBuffer.Dispose();
-                }
-                catch (Exception)
-                {
-                    // Disposing a MemoryStream cannot fail; never mask the turn result.
-                }
-
-                compactionBuffer = null;
-                context.Response.Body = originalResponseBody;
-                originalResponseBody = null;
-                if (compactPayload is null)
-                {
-                    if (upstreamStatusCode is < 200 or >= 300)
-                    {
-                        // ForwardAsync captured failed upstream bodies in the compaction
-                        // buffer. Preserve the actual upstream status and error payload;
-                        // turning it into a generic summary error hides useful context.
-                        if (failedUpstreamBody is { Length: > 0 })
-                        {
-                            await context.Response.Body.WriteAsync(failedUpstreamBody, context.RequestAborted).ConfigureAwait(false);
-                        }
-
+                        await DeliverCompactionAsync(compact, usageCapture.TransportFailureCode ?? upstreamStatusCode).ConfigureAwait(false);
                         return;
                     }
-
+                    RestoreResponseBuffers();
                     await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                        compactionError, compactionErrorCode).ConfigureAwait(false);
+                        "No readable context was available to finish compaction.", "compaction_summary_unavailable").ConfigureAwait(false);
                     return;
                 }
-
-                usageCapture.ResponsePayload = compactPayload.ResponsePayload;
-                if (requestWasStreaming)
-                {
-                    context.Response.ContentType = "text/event-stream";
-                    context.Response.Headers.CacheControl = "no-cache";
-                }
-                else
-                {
-                    context.Response.ContentType = "application/json";
-                }
-
-                await context.Response.WriteAsync(compactPayload.ResponsePayload, context.RequestAborted).ConfigureAwait(false);
+                if (!CodexCompactionRelay.IsNonRecoverableAttempt(upstreamStatusCode, usageCapture.FailureReason) &&
+                    CodexCompactionRelay.IsRecoverableSummaryFailure(upstreamStatusCode, upstreamPayload) &&
+                    await TryDeliverLocalCompactionAsync(upstreamStatusCode, "summary_upstream_error").ConfigureAwait(false)) return;
+                RestoreResponseBuffers();
+                compactionBuffer.Position = 0;
+                await compactionBuffer.CopyToAsync(context.Response.Body, context.RequestAborted).ConfigureAwait(false);
+                return;
             }
 
-            if (!isThreadTitleRequest && !(provider.Kind == ProviderKind.AcpAgent && !LLMGateway.Server.Acp.AcpApiAdapter.ShouldStore(rawJson)) && !usageCapture.ReplayStored &&
+            if (!isThreadTitleRequest && (acpExecutionCapture is null or { Completed: true }) &&
+                !(provider.Kind == ProviderKind.AcpAgent && !AcpApiAdapter.ShouldStore(rawJson)) && !usageCapture.ReplayStored &&
                 context.Response.StatusCode is >= 200 and < 300 && usageCapture.ResponsePayload is { } responsePayload)
             {
                 if (portableRequest is not null)
@@ -763,6 +814,7 @@ public static class ResponsesEndpoint
         catch (OperationCanceledException) when (providerTimeout?.IsCancellationRequested == true)
         {
             usageCapture.TransportFailureCode = StatusCodes.Status504GatewayTimeout;
+            if (await TryDeliverLocalCompactionAsync(504, "summary_timeout").ConfigureAwait(false)) return;
             RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
@@ -777,6 +829,7 @@ public static class ResponsesEndpoint
             logger.LogWarning(exception,
                 "Codex Responses upstream send failed request={RequestId} attempts={Attempts} code={Code}",
                 requestId, exception.SendAttempts, exception.Code);
+            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
             RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
@@ -791,6 +844,7 @@ public static class ResponsesEndpoint
             logger.LogWarning(exception,
                 "Antigravity Responses upstream send failed request={RequestId} attempts={Attempts} code={Code}",
                 requestId, exception.SendAttempts, exception.Code);
+            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
             RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
@@ -802,6 +856,7 @@ public static class ResponsesEndpoint
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             logger.LogWarning(exception, "Responses upstream transport failed request={RequestId}", requestId);
+            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
             RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
@@ -809,9 +864,19 @@ public static class ResponsesEndpoint
                     "The upstream Responses request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
             }
         }
+        catch (IOException) when (originalResponseBody is not null)
+        {
+            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
+            RestoreResponseBuffers();
+            if (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                    "The upstream Responses request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+        }
         catch (TaskCanceledException) when (!context.RequestAborted.IsCancellationRequested)
         {
             usageCapture.TransportFailureCode = StatusCodes.Status504GatewayTimeout;
+            if (await TryDeliverLocalCompactionAsync(504, "summary_timeout").ConfigureAwait(false)) return;
             RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
@@ -840,11 +905,6 @@ public static class ResponsesEndpoint
         }
         catch (ProtocolAdapterException exception)
         {
-            if (Environment.GetEnvironmentVariable("LLMGATEWAY_COMPACTION_PROBE") == "1")
-            {
-                Console.WriteLine($"[compaction-probe] adapter rejected: code={exception.Code} param={exception.Parameter} message={exception.Message}");
-            }
-
             RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
@@ -930,7 +990,14 @@ public static class ResponsesEndpoint
                     antigravityExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds;
             }
 
-            var statusCode = upstreamResponseTooLarge
+            if (acpExecutionCapture is not null)
+            {
+                usageCapture.Tokens = acpExecutionCapture.Tokens;
+                usageCapture.TimeToFirstMeaningfulOutputMilliseconds = acpExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds;
+                usageCapture.FailureReason ??= acpExecutionCapture.FailureCode;
+            }
+            var acpBeforePrompt = selectedProvider?.Kind == ProviderKind.AcpAgent && acpExecutionCapture?.PromptSent != true;
+            var statusCode = compactionDelivered || acpExecutionCapture is { Completed: true } ? StatusCodes.Status200OK : upstreamResponseTooLarge
                 ? StatusCodes.Status502BadGateway
                 : usageCapture.Delivery is { } delivery
                 ? delivery.ResolveStatus(context.Response.StatusCode, context.RequestAborted.IsCancellationRequested, usageCapture.TransportFailureCode)
@@ -939,13 +1006,19 @@ public static class ResponsesEndpoint
                 : context.RequestAborted.IsCancellationRequested && context.Response.StatusCode is < 400
                 ? StatusCodes.Status499ClientClosedRequest
                 : context.Response.StatusCode == 0 ? StatusCodes.Status500InternalServerError : context.Response.StatusCode;
+            var attemptStatus = compactionAttemptStatus ?? statusCode;
             try
             {
                 var cost = selectedProviderModel is null
                     ? null
                     : CostCalculator.Calculate(usageCapture.Tokens, selectedProviderModel.Pricing);
+                var attemptDuration = directExecutionStarted is long timestamp
+                    ? (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds
+                    : stopwatch.ElapsedMilliseconds;
                 IReadOnlyList<UsageAttempt> attempts;
-                if (selectedProvider is null || selectedProviderModel is null)
+                if (rejectedByProviderAdmission || rejectedByToolOutputValidation || acpBeforePrompt || selectedProvider is null || selectedProviderModel is null ||
+                    context.Items.ContainsKey(typeof(ResponsesRequestBodyBudget)) ||
+                    (codexExecutionCapture?.FailureReason == "request_too_large" && usageCapture.Attempts is not { Count: > 0 }))
                 {
                     attempts = Array.Empty<UsageAttempt>();
                 }
@@ -953,8 +1026,8 @@ public static class ResponsesEndpoint
                 {
                     attempts = CodexUsageAttemptMapper.Map(
                         selectedProvider.Id, selectedProviderModel.Id, selectedProviderModel.ModelId,
-                        statusCode, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
-                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        attemptStatus, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
+                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, attemptDuration,
                         selectedProviderModel.Pricing, usageCapture.Attempts ?? [], usageCapture.FailureReason,
                         usageCapture.OAuthAccountScopeKey);
                 }
@@ -962,8 +1035,8 @@ public static class ResponsesEndpoint
                 {
                     attempts = AntigravityUsageAttemptMapper.Map(
                         selectedProvider.Id, selectedProviderModel.Id, selectedProviderModel.ModelId,
-                        statusCode, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
-                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                        attemptStatus, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
+                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, attemptDuration,
                         selectedProviderModel.Pricing, usageCapture.Attempts ?? [], usageCapture.FailureReason,
                         usageCapture.OAuthAccountScopeKey);
                 }
@@ -973,21 +1046,23 @@ public static class ResponsesEndpoint
                         selectedProvider.Id,
                         selectedProviderModel.Id,
                         selectedProviderModel.ModelId,
-                        statusCode,
+                        attemptStatus,
                         statusCode == StatusCodes.Status499ClientClosedRequest,
                         usageCapture.Tokens,
                         usageCapture.TimeToFirstMeaningfulOutputMilliseconds,
-                        stopwatch.ElapsedMilliseconds,
+                        attemptDuration,
                         selectedProviderModel.Pricing,
                         usageCapture.Attempts ?? [],
                         usageCapture.FailureReason,
                         usageCapture.OAuthAccountScopeKey);
                 }
+                if (compactionLocalFallback)
+                    attempts = attempts.Select(static attempt => attempt with { IsWinner = false }).ToArray();
                 var finalStatus = statusCode == StatusCodes.Status499ClientClosedRequest
                     ? LogicalRequestStatus.Cancelled
                     : statusCode is >= 200 and < 300
                         ? LogicalRequestStatus.Succeeded
-                        : selectedProvider is null
+                        : rejectedByProviderAdmission || acpBeforePrompt || selectedProvider is null
                             ? LogicalRequestStatus.Rejected
                             : LogicalRequestStatus.Failed;
                 // Race responses are already accounted for by RaceExecutionService.
@@ -1047,7 +1122,21 @@ public static class ResponsesEndpoint
         CodexExecutionCapture? executionCapture = null,
         string? sessionId = null)
     {
-        await using var response = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode, allowTransportRetry: true, executionCapture, sessionId, cancellationToken).ConfigureAwait(false);
+        UpstreamResponse upstream;
+        try
+        {
+            upstream = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode,
+                allowTransportRetry: true, executionCapture, sessionId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OAuthTokenException exception) when (exception.Code == "oauth_account_changed")
+        {
+            if (executionCapture is not null) executionCapture.FailureReason = exception.Code;
+            await WriteErrorAsync(context, StatusCodes.Status409Conflict,
+                "The Codex OAuth account changed before the request could be sent. Retry with the current account.",
+                exception.Code).ConfigureAwait(false);
+            return;
+        }
+        await using var response = upstream;
         context.Response.StatusCode = response.StatusCode;
         foreach (var header in response.Message.Headers)
         {
@@ -1078,7 +1167,8 @@ public static class ResponsesEndpoint
         CancellationToken cancellationToken,
         UsageCapture usageCapture,
         string? upstreamModelId = null,
-        bool allowCompactionServerErrorRetry = false)
+        bool allowCompactionServerErrorRetry = false,
+        bool allowCompactionRateLimitRetry = false)
     {
         if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
         {
@@ -1102,7 +1192,8 @@ public static class ResponsesEndpoint
             AllowRetry: true,
             attemptCollector,
             AllowCompactionServerErrorRetry: allowCompactionServerErrorRetry,
-            NetworkOptions: provider.NetworkOptions);
+            NetworkOptions: provider.NetworkOptions,
+            AllowCompactionRateLimitRetry: allowCompactionRateLimitRetry);
 
         var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, upstreamJson);
@@ -1129,6 +1220,7 @@ public static class ResponsesEndpoint
                 // request.
                 if (upstreamResponse.IsSuccessStatusCode ||
                     ((int)upstreamResponse.StatusCode is not (StatusCodes.Status404NotFound or StatusCodes.Status405MethodNotAllowed)) ||
+                    (allowCompactionRateLimitRetry && attemptCollector.Attempts.Any(attempt => attempt.StatusCode == StatusCodes.Status429TooManyRequests)) ||
                     candidate == candidates[^1])
                 {
                     break;
@@ -1459,7 +1551,8 @@ public static class ResponsesEndpoint
         RequestBodyTooLargeException exception,
         int statusCode,
         string code,
-        bool retryAfterCompaction)
+        bool retryAfterCompaction,
+        string diagnosticStage)
     {
         var session = Diagnostics.DiagnosticSession.Current;
         if (session is null)
@@ -1476,7 +1569,23 @@ public static class ResponsesEndpoint
         session.Set("request_body.gateway_code", "request_too_large");
         session.Set("request_body.retry_after_compaction", retryAfterCompaction);
         session.Set("request_body.upstream_sent", false);
-        session.Fail(statusCode, code, "request_read");
+        session.Fail(statusCode, code, diagnosticStage);
+    }
+
+    private static async Task RejectRequestBodyTooLargeAsync(
+        HttpContext context,
+        RequestBodyTooLargeException exception,
+        string diagnosticStage)
+    {
+        context.Items[typeof(ResponsesRequestBodyBudget)] = true;
+        const int statusCode = StatusCodes.Status413PayloadTooLarge;
+        const string code = "request_too_large";
+        const bool retryAfterCompaction = false;
+        var details = CreateRequestBodyTooLargeDetails(context.Request, exception, retryAfterCompaction);
+        CaptureRequestBodyTooLarge(context, exception, statusCode, code, retryAfterCompaction, diagnosticStage);
+        await WriteErrorAsync(context, statusCode,
+            $"The Responses request exceeds the {exception.MaxBytes / (1024 * 1024)} MiB gateway request-body limit.",
+            code, details: details).ConfigureAwait(false);
     }
 
     private static string? SafeReportedContentEncoding(string? contentEncoding)
@@ -1487,6 +1596,41 @@ public static class ResponsesEndpoint
                 "identity" or "gzip" or "zstd" => contentEncoding.Trim().ToLowerInvariant(),
                 _ => "other"
             };
+
+    internal static async Task<IDisposable?> AcquireProviderSlotAsync(
+        HttpContext context, Provider provider, TestConcurrencyGate gate)
+    {
+        var cancellationToken = context.RequestAborted;
+        var queueStarted = Stopwatch.GetTimestamp();
+        try
+        {
+            var acquisition = gate.TryAcquireAsync(provider.Id, provider.TestConcurrency,
+                MaxQueuedRequestsPerProvider, cancellationToken);
+            if (acquisition is null)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status429TooManyRequests,
+                    "The provider request queue is full. Try again after an active request finishes.",
+                    "provider_queue_full").ConfigureAwait(false);
+                return null;
+            }
+
+            var lease = await acquisition.ConfigureAwait(false);
+            if (!cancellationToken.IsCancellationRequested)
+                return lease;
+
+            lease.Dispose();
+            return null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_queue_ms",
+                (long)Stopwatch.GetElapsedTime(queueStarted).TotalMilliseconds);
+        }
+    }
 
     private static async Task WriteErrorAsync(
         HttpContext context,

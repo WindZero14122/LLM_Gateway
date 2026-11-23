@@ -138,7 +138,7 @@ public sealed class RaceResponsesRelayTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Race_compaction_uses_the_same_typed_error_for_an_oversized_merged_checkpoint(bool streaming)
+    public async Task Race_compaction_bounds_oversized_history_without_rejecting(bool streaming)
     {
         var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("small summary")));
         var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)]);
@@ -159,11 +159,33 @@ public sealed class RaceResponsesRelayTests
         await fixture.Relay.ForwardAsync(context, fixture.Pool, request);
 
         var response = ReadBody(context);
-        Assert.Equal(StatusCodes.Status502BadGateway, context.Response.StatusCode);
-        Assert.Contains("compaction_checkpoint_too_large", response, StringComparison.Ordinal);
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Contains("lgw4:", response, StringComparison.Ordinal);
+        Assert.True(response.Length < 150_000);
         Assert.DoesNotContain(sensitivePrefix, response, StringComparison.Ordinal);
         Assert.DoesNotContain("small summary", response, StringComparison.Ordinal);
         Assert.Single(upstream.Requests);
+    }
+
+    [Fact]
+    public async Task Race_compaction_can_deliver_locally_without_changing_failed_attempt_accounting()
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Failure()));
+        var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)]);
+        var context = NewContext("Bearer account-a");
+
+        await fixture.Relay.ForwardAsync(context, fixture.Pool,
+            """{"model":"race","input":[{"type":"message","role":"user","content":"Finish building the release."},{"type":"compaction_trigger"}],"stream":true}""");
+
+        Assert.Equal(200, context.Response.StatusCode);
+        Assert.Contains("lgw4:", ReadBody(context), StringComparison.Ordinal);
+        Assert.Single(upstream.Requests);
+        var logical = Assert.Single(await fixture.Ledger.GetRecentAsync());
+        Assert.Equal(200, logical.FinalStatusCode);
+        Assert.True(logical.IsStreaming);
+        var attempt = Assert.Single(logical.Attempts);
+        Assert.Equal(503, attempt.StatusCode);
+        Assert.False(attempt.IsWinner);
     }
 
     [Fact]
@@ -268,7 +290,7 @@ public sealed class RaceResponsesRelayTests
     }
 
     [Fact]
-    public async Task Replay_is_partitioned_by_authorization_and_never_forwards_previous_id()
+    public async Task Replay_uses_authenticated_partition_across_token_rotation_and_never_forwards_previous_id()
     {
         var observedContinuation = string.Empty;
         var upstream = new RecordingUpstreamClient((request, _) =>
@@ -278,10 +300,12 @@ public sealed class RaceResponsesRelayTests
         });
         var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition)]);
         var first = NewContext("Bearer account-a");
+        first.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForCodexClientToken("a");
         await fixture.Relay.ForwardAsync(first, fixture.Pool, Request("original"));
         using var firstResponse = JsonDocument.Parse(ReadBody(first));
         var responseId = firstResponse.RootElement.GetProperty("id").GetString();
-        var followup = NewContext("Bearer account-a");
+        var followup = NewContext("Bearer refreshed-account-a");
+        followup.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForCodexClientToken("a");
         await fixture.Relay.ForwardAsync(followup, fixture.Pool, $"{{\"model\":\"race\",\"previous_response_id\":\"{responseId}\",\"input\":\"follow-up\"}}");
 
         Assert.Equal(StatusCodes.Status200OK, followup.Response.StatusCode);
@@ -292,7 +316,8 @@ public sealed class RaceResponsesRelayTests
             Assert.Contains("answer", observedContinuation);
         }
 
-        var spoofedPartition = NewContext("Bearer account-b");
+        var spoofedPartition = NewContext("Bearer refreshed-account-a");
+        spoofedPartition.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForCodexClientToken("b");
         await fixture.Relay.ForwardAsync(spoofedPartition, fixture.Pool, $"{{\"model\":\"race\",\"previous_response_id\":\"{responseId}\",\"input\":\"follow-up\"}}");
         Assert.Equal(StatusCodes.Status409Conflict, spoofedPartition.Response.StatusCode);
         Assert.Collection(upstream.Requests, _ => { }, _ => { });
@@ -398,7 +423,7 @@ public sealed class RaceResponsesRelayTests
             {
                 services.AddSingleton<ICodexResponsesExecutor>(executor);
                 services.AddSingleton(new CodexAccountResolver(new FixedCodexAccounts(accounts)));
-            });
+            }, testConcurrency: 1);
         var (context, store, session) = AuthenticatedContextWithDiagnostics(fixture, "account", "subject-a");
         var encrypted = EncryptedAgentMessageRequest(streaming);
 
@@ -406,7 +431,12 @@ public sealed class RaceResponsesRelayTests
         DiagnosticExecution.Current = session;
         try
         {
-            await fixture.Relay.ForwardAsync(context, fixture.Pool, encrypted, portableContextEnabled: portable);
+            using var occupied = await fixture.ConcurrencyGate.AcquireAsync("codex-model", 1, CancellationToken.None);
+            var recovery = fixture.Relay.ForwardAsync(context, fixture.Pool, encrypted, portableContextEnabled: portable);
+            Assert.False(recovery.IsCompleted);
+            Assert.Empty(executor.Requests);
+            occupied.Dispose();
+            await recovery.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally
         {
@@ -578,7 +608,8 @@ public sealed class RaceResponsesRelayTests
         CapabilityProfile? capabilities = null,
         Func<string, ProviderKind>? providerKind = null,
         Func<string, string>? providerId = null,
-        Action<IServiceCollection>? services = null)
+        Action<IServiceCollection>? services = null,
+        int testConcurrency = 4)
     {
         var catalog = new GatewayCatalog();
         var ids = members.Select(member => member.ProviderModelId).Distinct(StringComparer.Ordinal).ToArray();
@@ -587,18 +618,19 @@ public sealed class RaceResponsesRelayTests
             var kind = providerKind?.Invoke(id) ?? ProviderKind.OpenAiCompatibleApiKey;
             var resolvedProviderId = providerId?.Invoke(id) ?? id;
             catalog.UpsertProvider(kind == ProviderKind.CodexOAuth
-                ? new Provider(resolvedProviderId, resolvedProviderId, string.Empty, kind)
-                : new Provider(resolvedProviderId, resolvedProviderId, $"https://{id}.example/v1", kind));
+                ? new Provider(resolvedProviderId, resolvedProviderId, string.Empty, kind, testConcurrency: testConcurrency)
+                : new Provider(resolvedProviderId, resolvedProviderId, $"https://{id}.example/v1", kind, testConcurrency: testConcurrency));
             catalog.UpsertProviderModel(new ProviderModel(id, resolvedProviderId, id,
                 capabilities ?? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.ToolCalling, Capability.Vision)));
         }
 
         var ledger = new InMemoryUsageLedger();
+        var concurrencyGate = new TestConcurrencyGate();
         var service = new RaceExecutionService(catalog, new TestCredentialResolver(), upstream,
-            new MeaningfulOutputDetector(), new TestAuditSink(), ledger, new TestConcurrencyGate());
+            new MeaningfulOutputDetector(), new TestAuditSink(), ledger, concurrencyGate);
         var replayStores = new ResponsesReplayStores();
         return new Fixture(new RaceResponsesRelay(catalog, service, replayStores),
-            ExposedModel.Race("race", "Race", new RaceModelConfig(members)), ledger, services, replayStores);
+            ExposedModel.Race("race", "Race", new RaceModelConfig(members)), ledger, concurrencyGate, services, replayStores);
     }
 
     private static RaceModelMember Member(string modelId, RaceMemberStage stage, Capability? capability = null)
@@ -613,6 +645,7 @@ public sealed class RaceResponsesRelayTests
         context.Request.Headers["chatgpt-account-id"] = accountId;
         context.Items[typeof(CodexClientToken)] = new CodexClientToken(
             accountId, subjectId, null, DateTimeOffset.UtcNow.AddHours(1));
+        context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForCodexClientToken(accountId);
         return context;
     }
 
@@ -708,6 +741,7 @@ public sealed class RaceResponsesRelayTests
             Response = { Body = responseBody ?? new MemoryStream() }
         };
         context.Request.Headers.Authorization = authorization;
+        context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForLocalApiKey(authorization);
         context.TraceIdentifier = Guid.NewGuid().ToString("N");
         return context;
     }
@@ -778,6 +812,7 @@ public sealed class RaceResponsesRelayTests
         RaceResponsesRelay Relay,
         ExposedModel Pool,
         InMemoryUsageLedger Ledger,
+        TestConcurrencyGate ConcurrencyGate,
         Action<IServiceCollection>? ConfigureServices = null,
         ResponsesReplayStores? ReplayStores = null);
 

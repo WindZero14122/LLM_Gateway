@@ -23,6 +23,7 @@ using LLMGateway.Providers.Codex;
 using LLMGateway.App.Controls;
 using LLMGateway.Server.Testing;
 using LLMGateway.Server;
+using LLMGateway.Server.Mcp;
 using LLMGateway.Server.Acp;
 using LLMGateway.Server.OAuth;
 using Microsoft.UI.Xaml;
@@ -593,6 +594,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             UpdateGatewayStatus();
             if (_snapshot is not null)
                 _ = RefreshInspirationReviewModelComboAsync();
+            if (((App)Application.Current).GatewayRunning && _mcpManagementLoaded)
+            {
+                _ = RefreshMcpManagementAfterGatewayStartAsync();
+            }
         });
     }
 
@@ -655,6 +660,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 else
                     _ = ((SkillsPage)SkillsFrame.Content).RefreshAsync();
             }
+            else if (tag == "project-memory")
+            {
+                if (ProjectMemoryFrame.Content is not ProjectMemoryPage)
+                    ProjectMemoryFrame.Navigate(typeof(ProjectMemoryPage));
+                else
+                    _ = ((ProjectMemoryPage)ProjectMemoryFrame.Content).RefreshAsync();
+            }
         }
     }
 
@@ -673,6 +685,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         SearchSection.Visibility = selectedTag == "search" ? Visibility.Visible : Visibility.Collapsed;
         ConnectionsSection.Visibility = selectedTag == "connections" ? Visibility.Visible : Visibility.Collapsed;
         SkillsSection.Visibility = selectedTag == "skills" ? Visibility.Visible : Visibility.Collapsed;
+        ProjectMemorySection.Visibility = selectedTag == "project-memory" ? Visibility.Visible : Visibility.Collapsed;
         SettingsSection.Visibility = selectedTag == "settings" ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = selectedTag == "about" ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -1004,7 +1017,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             await LoadMicrosoftToDoSettingsAsync();
 
-            // 模型选择器：MCP 总开关回填（默认开，显式 false 才关）。
+            // 连接页“MCP管理”：MCP 总开关回填（默认开，显式 false 才关）。
             _updatingMcpEnabled = true;
             try
             {
@@ -1237,6 +1250,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
     }
 
+    private void ProjectMemoryManageButton_Click(object sender, RoutedEventArgs e)
+    {
+        RootNavView.SelectedItem = NavItemProjectMemory;
+    }
+
     private async void McpEnabledSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_updatingMcpEnabled)
@@ -1362,18 +1380,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private string BuildMcpConfigJson(string apiKey)
     {
         var port = ((App)Application.Current).GatewayPort;
-        return JsonSerializer.Serialize(new Dictionary<string, object?>
-        {
-            ["mcpServers"] = new Dictionary<string, object?>
-            {
-                ["Image-Recognition"] = new Dictionary<string, object?>
-                {
-                    ["type"] = "streamable_http",
-                    ["url"] = GatewayHost.BuildMcpEndpointUrl(port),
-                    ["headers"] = new Dictionary<string, string> { ["Authorization"] = "Bearer " + apiKey }
-                }
-            }
-        }, new JsonSerializerOptions { WriteIndented = true });
+        return ResolveMcpCatalog().GenerateConnectionJson(port, McpCredentialKind.LocalApiKey, apiKey);
     }
 
     /// <summary>取第一个已启用的 Local API Key 明文：会话缓存优先，否则解密 DPAPI 密文。</summary>
@@ -8403,36 +8410,52 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     {
         var w = (int)Math.Clamp(Math.Round(SidebarWidthBox.Value), 320, 3840);
         var h = (int)Math.Clamp(Math.Round(SidebarHeightBox.Value), 480, 2160);
-        await ApplySidebarDimensionsAsync(w, h);
-        await ShowMessageAsync("已应用尺寸", $"外置侧边栏尺寸已设置为 {w}×{h} 像素。", null);
+        var applied = await ApplySidebarDimensionsAsync(w, h);
+        if (applied)
+            await ShowMessageAsync("已应用尺寸", $"外置侧边栏尺寸已设置为 {w}×{h} 像素。", null);
     }
 
-    private async Task ApplySidebarDimensionsAsync(int width, int height)
+    private async Task<bool> ApplySidebarDimensionsAsync(int width, int height)
     {
         try
         {
             var existingJson = await _repository.GetAppSettingAsync("Inspiration.WindowBounds");
-            int x = 100, y = 100;
-            if (!string.IsNullOrWhiteSpace(existingJson))
-            {
-                try
-                {
-                    using var doc = System.Text.Json.JsonDocument.Parse(existingJson);
-                    if (doc.RootElement.TryGetProperty("X", out var xProp) && xProp.TryGetInt32(out var xVal)) x = xVal;
-                    if (doc.RootElement.TryGetProperty("Y", out var yProp) && yProp.TryGetInt32(out var yVal)) y = yVal;
-                }
-                catch { }
-            }
-            var boundsObj = new { X = x, Y = y, Width = width, Height = height };
-            await _repository.SetAppSettingAsync("Inspiration.WindowBounds", System.Text.Json.JsonSerializer.Serialize(boundsObj));
             if (Application.Current is App app)
             {
-                await app.TryResizeInspirationWindowAsync(width, height);
+                var result = await app.TryResizeInspirationWindowAsync(width, height, existingJson);
+                if (result == SidebarResizeResult.Locked)
+                    return false;
+                if (result == SidebarResizeResult.Applied)
+                    return true;
             }
+            int x = 100, y = 100;
+            var locked = false;
+            if (!string.IsNullOrWhiteSpace(existingJson))
+            {
+                if (SidebarWindowLayout.ParseBounds(existingJson) is { } existingBounds)
+                {
+                    x = existingBounds.X;
+                    y = existingBounds.Y;
+                    locked = existingBounds.Locked;
+                }
+            }
+            var bounds = new SidebarWindowBounds
+            {
+                X = x,
+                Y = y,
+                Width = width,
+                Height = height,
+                Locked = locked
+            };
+            await _repository.SetAppSettingAsync(
+                "Inspiration.WindowBounds",
+                SidebarWindowLayout.SerializeBounds(bounds));
+            return true;
         }
         catch (Exception exception)
         {
             await ShowMessageAsync("未能保存侧边栏尺寸", exception.Message, exception);
+            return false;
         }
     }
 
@@ -9297,6 +9320,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             AcpApiException { Code: "acp_authentication_required" } => "官方 CLI 尚未登录，或当前登录已失效。",
             AcpApiException { Code: "acp_not_configured" } => "请先保存 ACP 本机配置。",
+            AcpApiException { Code: "acp_isolated_profile_required" } => "请重新保存 ACP 配置，并在独立目录中认证。",
             AcpApiException { Code: "acp_api_key_missing" } => "尚未设置 GEMINI_API_KEY。",
             AcpApiException { Code: "acp_catalog_timeout" } => "读取模型目录超时。",
             _ => exception.Message
@@ -9539,6 +9563,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         };
         await dialog.ShowAsync();
     }
+
+    internal Task ShowLayoutLockedMessageAsync(string message)
+        => ShowMessageAsync("侧边栏布局已锁定", message, null);
 
     // ---------- 能力与价格编辑器 ----------
 

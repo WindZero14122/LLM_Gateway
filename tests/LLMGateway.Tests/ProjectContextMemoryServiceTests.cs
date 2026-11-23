@@ -75,6 +75,75 @@ public sealed class ProjectContextMemoryServiceTests
         Assert.Equal(ProjectContextErrorCodes.AccessDenied, forgetError?.Code);
     }
 
+    [Fact]
+    public async Task Open_injects_only_bounded_active_core_standards_without_embedding()
+    {
+        await using var fixture = await MemoryFixture.CreateAsync();
+        var embedder = new FakeEmbedder([1f, 0f, 0f]);
+        var service = new ProjectContextService(fixture.Repository, embedder);
+        for (var i = 0; i < ProjectContextConstants.MaxBootstrapStandards + 2; i++)
+            await fixture.Repository.StoreMemoryAsync(fixture.ProjectId, null, null, new string('x', 800), null, null, ["Development-Standard"]);
+        var archived = await fixture.Repository.StoreMemoryAsync(fixture.ProjectId, null, null, "Archived", null, null, ["development-standard"]);
+        await fixture.Repository.ForgetMemoryAsync(fixture.ProjectId, archived.Id);
+        await fixture.Repository.StoreMemoryAsync(fixture.ProjectId, fixture.WorkspaceId, null, "Workspace only", null, null, ["development-standard"]);
+        await fixture.Repository.StoreMemoryAsync(fixture.ProjectId, null, null, "Not canonical", null, null, ["not-development-standard"]);
+        await fixture.Repository.StoreMemoryAsync("other-project", null, null, "Other project", null, null, ["development-standard"]);
+
+        var (opened, error) = await service.OpenAsync(fixture.Credential, new ProjectContextOpenRequest(
+            fixture.WorkspaceId, null, null, null, null, null, null, null));
+
+        Assert.Null(error);
+        Assert.NotNull(opened?.Bootstrap);
+        Assert.NotEmpty(opened.SessionId);
+        Assert.Equal(ProjectContextConstants.MaxBootstrapStandards, opened.Bootstrap.CoreStandards.Count);
+        Assert.All(opened.Bootstrap.CoreStandards, standard =>
+        {
+            Assert.True(standard.Truncated);
+            Assert.Equal(new string('x', ProjectContextConstants.MaxBootstrapStandardChars), standard.Summary);
+        });
+        Assert.Equal(0, embedder.CallCount);
+    }
+
+    [Fact]
+    public async Task Invalid_scope_does_not_generate_embedding_and_read_only_scope_cannot_store()
+    {
+        await using var fixture = await MemoryFixture.CreateAsync();
+        var embedder = new FakeEmbedder([1f, 0f, 0f]);
+        var service = new ProjectContextService(fixture.Repository, embedder);
+        var sessionId = await fixture.OpenSessionAsync("scope-test");
+        var (invalid, invalidError) = await service.StoreMemoryAsync(fixture.Credential, sessionId, "Rule", scope: "global");
+        Assert.Null(invalid);
+        Assert.Equal(ProjectContextErrorCodes.InvalidArgument, invalidError?.Code);
+        var (denied, deniedError) = await service.StoreMemoryAsync(
+            fixture.Credential with { Scopes = [ProjectContextScopes.ContextRead] }, sessionId, "Rule", scope: "project");
+        Assert.Null(denied);
+        Assert.Equal(ProjectContextErrorCodes.AccessDenied, deniedError?.Code);
+        Assert.Equal(0, embedder.CallCount);
+    }
+
+    [Fact]
+    public async Task Open_shortens_large_legacy_checkpoint_without_losing_required_documents()
+    {
+        await using var fixture = await MemoryFixture.CreateAsync();
+        var service = new ProjectContextService(fixture.Repository);
+        var sessionId = await fixture.OpenSessionAsync("large-checkpoint");
+        await fixture.Repository.UpsertDocumentAsync(fixture.ProjectId, "Read me", DocumentSourceKind.RepositoryFile,
+            "AGENTS.md", null, DocumentReadMode.Always, [], [], []);
+        var checkpoint = await fixture.Repository.AppendCheckpointAsync(fixture.ProjectId, null, sessionId, "large",
+            new CheckpointPayload("Continue release validation", [new string('x', 50_000)], [], [], ["Run tests"], [], [], null));
+
+        var (opened, error) = await service.OpenAsync(fixture.Credential, new ProjectContextOpenRequest(
+            fixture.WorkspaceId, null, null, null, null, null, null, null));
+
+        Assert.Null(error);
+        Assert.NotNull(opened?.Bootstrap);
+        Assert.Single(opened.RequiredDocuments);
+        Assert.Equal(checkpoint.Id, opened.Bootstrap.Focus.CheckpointId);
+        Assert.Equal(checkpoint.Payload.Summary, opened.Bootstrap.Focus.CheckpointSummary);
+        Assert.Contains(opened.Warnings, warning => warning.Contains("startup budget", StringComparison.Ordinal));
+        Assert.InRange(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(opened).Length, 1, ProjectContextConstants.MaxOpenContextBudgetBytes);
+    }
+
     private sealed class FakeEmbedder(float[]? vector, string? warning = null) : IProjectContextEmbedder
     {
         public int CallCount { get; private set; }

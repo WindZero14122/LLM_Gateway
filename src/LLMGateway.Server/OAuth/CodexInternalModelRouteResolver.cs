@@ -15,7 +15,10 @@ public sealed record CodexInternalModelRoute(
     ExposedModel ExposedModel,
     ProviderModel ProviderModel,
     Provider Provider,
-    string AccountId);
+    string AccountId)
+{
+    internal CodexReplayAccountBinding? AccountBinding { get; init; }
+}
 
 /// <summary>
 /// Resolves hidden Codex feature models to the exact authenticated first-party
@@ -140,7 +143,10 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
             modelId,
             new DirectModelMapping(routeModelId, upstreamModelId: modelId));
         return (CodexInternalRouteStatus.Available,
-            new CodexInternalModelRoute(syntheticExposed, syntheticModel, selectedProvider, accountRecord.Id));
+            new CodexInternalModelRoute(syntheticExposed, syntheticModel, selectedProvider, accountRecord.Id)
+            {
+                AccountBinding = CodexReplayAccountBinding.FromAccount(accountRecord)
+            });
     }
 
     private static bool MatchesClientIdentity(OAuthAccount account, CodexClientToken token)

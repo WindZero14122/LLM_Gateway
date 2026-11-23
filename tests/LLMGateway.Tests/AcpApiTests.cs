@@ -29,7 +29,7 @@ public sealed class AcpApiTests : IDisposable
         throw new InvalidOperationException("dotnet host unavailable");
     }
     private static string Peer => Path.Combine(AppContext.BaseDirectory, "AcpPeer", "LLMGateway.AcpTestAgent.dll");
-    private void Configure(string mode = "ok", int timeout = 10) => Store.Save("test", new AcpAgentOptions { ExecutablePath = FindDotnet(), Arguments = [Peer, mode], RequestTimeoutSeconds = timeout, AuthenticationMethod = "cached" });
+    private void Configure(string mode = "ok", int timeout = 10, int concurrency = 2) => Store.Save("test", new AcpAgentOptions { ExecutablePath = FindDotnet(), Arguments = [Peer, mode], RequestTimeoutSeconds = timeout, MaxConcurrency = concurrency, AuthenticationMethod = "cached" });
 
     [Theory]
     [InlineData(false, false)] [InlineData(false, true)] [InlineData(true, false)] [InlineData(true, true)]
@@ -242,6 +242,59 @@ public sealed class AcpApiTests : IDisposable
             }
         }
     }
+    [Theory]
+    [InlineData(false, "unconfigured", 503, false)]
+    [InlineData(true, "unconfigured", 503, false)]
+    [InlineData(false, "parameter", 422, false)]
+    [InlineData(true, "parameter", 422, false)]
+    [InlineData(false, "eof", 502, true)]
+    [InlineData(true, "eof", 502, true)]
+    public async Task Gateway_counts_an_upstream_attempt_only_after_sending_prompt(bool responses, string mode, int status, bool sent)
+    {
+        if (mode != "unconfigured") Configure(mode);
+        var directories = new LocalAppDataDirectoryProvider("data", _root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey("local", "ACP tests", LocalApiKey.ComputeSecretHash("sk-acp-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider("test", "ACP", "", "", true, 0, Kind: ProviderKind.AcpAgent));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("test-pm", "test", "test-model", "ACP model", GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)), true, 0));
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        var services = app.Services;
+        var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+        await runtime.ReloadAsync();
+        var catalog = services.GetRequiredService<GatewayCatalog>();
+        var model = Assert.Single(catalog.GetEnabledModels()).PublicModelId;
+        var raw = responses
+            ? JsonSerializer.Serialize(new { model, input = "hello" })
+            : JsonSerializer.Serialize(new { model, messages = new[] { new { role = "user", content = "hello" } } });
+        if (mode == "parameter")
+        {
+            var request = System.Text.Json.Nodes.JsonNode.Parse(raw)!.AsObject();
+            request["temperature"] = 0.5;
+            raw = request.ToJsonString();
+        }
+        var context = new DefaultHttpContext { RequestServices = services, Response = { Body = new MemoryStream() } };
+        context.Request.Headers.Authorization = "Bearer sk-acp-test";
+        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(raw));
+        var ledger = services.GetRequiredService<IUsageLedger>();
+        if (responses)
+            await ResponsesEndpoint.HandleAsync(context, services.GetRequiredService<GatewayAuthenticator>(), runtime, catalog,
+                services.GetRequiredService<IHttpClientFactory>(), ledger, services.GetRequiredService<ILoggerFactory>(),
+                services.GetRequiredService<ResponsesChatCompletionsAdapter>(), services.GetRequiredService<ICodexResponsesExecutor>(),
+                services.GetRequiredService<CodexAccountResolver>(), services.GetRequiredService<AntigravityResponsesAdapter>());
+        else
+            await services.GetRequiredService<ChatCompletionProxy>().ForwardAsync(context);
+
+        Assert.Equal(status, context.Response.StatusCode);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(status, record.FinalStatusCode);
+        Assert.Equal(sent ? LogicalRequestStatus.Failed : LogicalRequestStatus.Rejected, record.FinalStatus);
+        if (sent)
+            Assert.Equal("acp_connection_closed", Assert.Single(record.Attempts).FailureReason);
+        else
+            Assert.Empty(record.Attempts);
+    }
+
     [Fact]
     public void Text_profile_never_advertises_unimplemented_capabilities()
     {
@@ -253,20 +306,62 @@ public sealed class AcpApiTests : IDisposable
 
 
     [Fact]
-    public void Builtin_cached_login_uses_official_cli_profile()
+    public async Task Legacy_shared_profile_is_rejected_by_inference_and_model_discovery()
     {
-        var profile = AcpAgentOptions.ResolveProfileDirectory(
-            Path.Combine(_root, "acp", "config"),
-            new AcpAgentOptions
-            {
-                ExecutablePath = FindDotnet(),
-                AuthenticationMethod = "cached",
-                UseIsolatedProfile = false
-            });
+        Store.Save("test", new AcpAgentOptions { ExecutablePath = FindDotnet(), Arguments = [Peer], AuthenticationMethod = "cached", UseIsolatedProfile = false });
+        var adapter = new AcpApiAdapter(Store);
+        var provider = new Provider("test", "ACP", "", ProviderKind.AcpAgent);
+        var capture = new AcpExecutionCapture();
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var result = await adapter.ExecuteAsync(context, provider, """{"model":"public","input":"hello"}""", "public", "test-model", true, true, CancellationToken.None, capture);
+        Assert.Equal(503, result.StatusCode);
+        Assert.Equal("acp_isolated_profile_required", capture.FailureCode);
+        Assert.False(capture.PromptSent);
+        var exception = await Assert.ThrowsAsync<AcpApiException>(() => adapter.GetModelsAsync(provider, CancellationToken.None));
+        Assert.Equal("acp_isolated_profile_required", exception.Code);
+        Assert.False(Directory.Exists(Path.Combine(Store.GetDirectory("test"), "profile")));
+    }
 
-        Assert.Equal(
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini"),
-            profile);
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Backpressured_stream_times_out_without_holding_the_provider_slot(bool responses)
+    {
+        Configure("ok", timeout: 2, concurrency: 1);
+        var adapter = new AcpApiAdapter(Store);
+        var provider = new Provider("test", "ACP", "", ProviderKind.AcpAgent);
+        await using var blocked = new BackpressuredStream();
+        var context = new DefaultHttpContext { Response = { Body = blocked } };
+        var raw = responses ? """{"model":"public","input":"hello"}""" : """{"model":"public","messages":[{"role":"user","content":"hello"}]}""";
+        var capture = new AcpExecutionCapture();
+
+        var result = await adapter.ExecuteAsync(context, provider, raw, "public", "test-model", true, responses, CancellationToken.None, capture)
+            .WaitAsync(TimeSpan.FromSeconds(12));
+
+        Assert.Equal(504, result.StatusCode);
+        Assert.Equal("acp_timeout", capture.FailureCode);
+        Assert.True(capture.PromptSent);
+        Assert.False(capture.Completed);
+        Assert.False(blocked.ConcurrentWrite);
+        var next = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var recovered = await adapter.ExecuteAsync(next, provider, raw, "public", "test-model", false, responses, CancellationToken.None);
+        Assert.True(recovered.IsSuccessStatusCode, recovered.Body);
+    }
+
+    private sealed class BackpressuredStream : MemoryStream
+    {
+        private int _writes;
+        public bool ConcurrentWrite { get; private set; }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _writes) > 1) ConcurrentWrite = true;
+            try { await Task.Delay(Timeout.Infinite, cancellationToken); }
+            finally { Interlocked.Decrement(ref _writes); }
+        }
     }
     public void Dispose() { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); if (Directory.Exists(_root)) Directory.Delete(_root, true); }
 }

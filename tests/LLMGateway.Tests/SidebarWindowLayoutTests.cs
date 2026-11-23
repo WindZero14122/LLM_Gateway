@@ -1,0 +1,247 @@
+using LLMGateway.App;
+using System.Xml.Linq;
+
+namespace LLMGateway.Tests;
+
+public sealed class SidebarWindowLayoutTests
+{
+    [Fact]
+    public void Missing_lock_state_deserializes_as_unlocked()
+    {
+        var bounds = SidebarWindowLayout.ParseBounds(
+            "{\"X\":100,\"Y\":120,\"Width\":520,\"Height\":760}");
+
+        Assert.NotNull(bounds);
+        Assert.False(bounds.Locked);
+        Assert.Equal(
+            "{\"X\":100,\"Y\":120,\"Width\":520,\"Height\":760,\"Locked\":false}",
+            SidebarWindowLayout.SerializeBounds(bounds));
+    }
+
+    [Fact]
+    public void Lock_state_survives_resize_and_can_be_cleared()
+    {
+        var locked = new SidebarWindowBounds
+        {
+            X = 10,
+            Y = 20,
+            Width = 520,
+            Height = 760,
+            Locked = true
+        };
+
+        var resized = SidebarWindowLayout.ApplyResize(locked, 680, 820, markUnlocked: false);
+
+        Assert.True(resized.Locked);
+        Assert.Equal(680, resized.Width);
+        Assert.Equal(820, resized.Height);
+        Assert.False(SidebarWindowLayout.ApplyResize(resized, 680, 820).Locked);
+        Assert.False(SidebarWindowLayout.SetLocked(resized, false).Locked);
+    }
+
+    [Fact]
+    public void Lock_control_copy_is_fixed_and_accessible_when_checked()
+    {
+        Assert.Equal("锁定布局", SidebarWindowLayout.GetLockAutomationName(locked: false));
+        Assert.Equal("锁定布局，已锁定；再次点击可解除", SidebarWindowLayout.GetLockAutomationName(locked: true));
+        Assert.Equal("锁定侧边栏位置和尺寸", SidebarWindowLayout.GetLockToolTip(locked: false));
+        Assert.Contains("已锁定", SidebarWindowLayout.GetLockToolTip(locked: true));
+    }
+
+    [Fact]
+    public void Size_application_success_is_only_reported_for_a_live_unlocked_window()
+    {
+        Assert.True(SidebarWindowLayout.ReportsSizeApplied(SidebarResizeResult.Applied));
+        Assert.False(SidebarWindowLayout.ReportsSizeApplied(SidebarResizeResult.Locked));
+        Assert.False(SidebarWindowLayout.ReportsSizeApplied(SidebarResizeResult.PersistedWithoutLiveWindow));
+    }
+
+    [Theory]
+    [InlineData(SidebarWindowGeometryGuard.WindowPosChanging)]
+    public void Locked_layout_rejects_window_geometry_messages(int message)
+    {
+        Assert.True(SidebarWindowLayout.ShouldBlockGeometryMessage(locked: true, message));
+        Assert.False(SidebarWindowLayout.ShouldBlockGeometryMessage(locked: false, message));
+    }
+
+    [Theory]
+    [InlineData(SidebarWindowGeometryGuard.WindowPosChanged)]
+    [InlineData(SidebarWindowGeometryGuard.Move)]
+    [InlineData(SidebarWindowGeometryGuard.Size)]
+    [InlineData(SidebarWindowGeometryGuard.SysCommand)]
+    [InlineData(SidebarWindowGeometryGuard.SysCommandEnd)]
+    [InlineData(0x0000)]
+    [InlineData(0x0001)]
+    [InlineData(0x0002)]
+    [InlineData(0x0010)]
+    [InlineData(0x0084)]
+    public void Locked_layout_does_not_block_unrelated_messages(int message)
+    {
+        Assert.False(SidebarWindowLayout.ShouldBlockGeometryMessage(locked: true, message));
+    }
+
+    [Theory]
+    [InlineData(0xF000)]
+    [InlineData(0xF001)]
+    [InlineData(0xF008)]
+    [InlineData(0xF010)]
+    [InlineData(0xF030)]
+    [InlineData(0xF032)]
+    public void Locked_layout_blocks_move_resize_and_maximize_commands(long command)
+    {
+        Assert.True(SidebarWindowLayout.ShouldBlockSystemCommand(locked: true, command));
+        Assert.False(SidebarWindowLayout.ShouldBlockSystemCommand(locked: false, command));
+    }
+
+    [Theory]
+    [InlineData(0xF020)]
+    [InlineData(0xF120)]
+    [InlineData(0xF060)]
+    public void Locked_layout_allows_minimize_restore_and_close_commands(long command)
+    {
+        Assert.False(SidebarWindowLayout.ShouldBlockSystemCommand(locked: true, command));
+    }
+
+    [Fact]
+    public void Locked_window_position_preserves_both_position_and_size()
+    {
+        var position = new SidebarWindowGeometryGuard.WindowPosition
+        {
+            X = 20,
+            Y = 30,
+            Width = 640,
+            Height = 960
+        };
+
+        SidebarWindowGeometryGuard.PreserveWindowPosition(ref position);
+
+        Assert.True((position.Flags & 0x0001) != 0);
+        Assert.True((position.Flags & 0x0002) != 0);
+        Assert.Equal(20, position.X);
+        Assert.Equal(640, position.Width);
+    }
+
+    [Fact]
+    public void Sidebar_project_menu_uses_requested_copy_and_two_row_layout()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var xamlPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationWindow.xaml");
+        Assert.True(File.Exists(xamlPath), $"File not found: {xamlPath}");
+
+        var doc = XDocument.Load(xamlPath);
+        var ns = doc.Root!.Name.Namespace;
+        var xaml = XNamespace.Get("http://schemas.microsoft.com/winfx/2006/xaml");
+        var picker = doc.Descendants(ns + "Grid")
+            .Single(element => (string?)element.Attribute(xaml + "Name") == "ProjectPickerPopup")
+            .Descendants(ns + "Border")
+            .Single(element => (string?)element.Attribute(xaml + "Name") == "ProjectPickerBorder");
+        var menuGrid = picker.Elements(ns + "Grid").Single();
+        var rows = menuGrid.Elements(ns + "Grid")
+            .Where(element => (string?)element.Attribute("RowDefinitions") is null)
+            .Where(element => (string?)element.Attribute("ColumnDefinitions") is not null)
+            .ToList();
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("*,8,Auto", (string?)rows[0].Attribute("ColumnDefinitions"));
+        Assert.Equal("*,8,*", (string?)rows[1].Attribute("ColumnDefinitions"));
+        Assert.Equal("主窗口", (string?)rows[0].Elements(ns + "Button").Single().Attribute("Content"));
+        Assert.Equal("锁定布局", (string?)rows[0].Elements(ns + "ToggleButton").Single().Attribute("Content"));
+        Assert.Equal(
+            ["添加项目", "未绑定事项"],
+            rows[1].Elements(ns + "Button").Select(button => (string?)button.Attribute("Content")));
+
+        var allButtonCopy = picker.Descendants(ns + "Button")
+            .Select(button => (string?)button.Attribute("Content"))
+            .OfType<string>()
+            .ToList();
+        Assert.DoesNotContain("打开主窗口", allButtonCopy);
+        Assert.DoesNotContain("＋ 添加项目", allButtonCopy);
+        Assert.DoesNotContain("未绑定", allButtonCopy);
+    }
+
+    [Fact]
+    public void Sidebar_is_revealed_only_after_saved_layout_is_restored()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var appSource = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "App.xaml.cs"));
+        var windowSource = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationWindow.xaml.cs"));
+
+        Assert.Contains("await _inspirationWindow.RevealAsync();", appSource, StringComparison.Ordinal);
+        Assert.Contains("await _initializationTask;", windowSource, StringComparison.Ordinal);
+        Assert.Contains("DisplayArea.GetFromPoint(", windowSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("DisplayArea.GetFromWindowId(AppWindow.Id", windowSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{")]
+    [InlineData("null")]
+    [InlineData("{\"X\":100,\"Y\":120,\"Width\":0,\"Height\":760}")]
+    [InlineData("{\"X\":100,\"Y\":120,\"Width\":520,\"Height\":-1}")]
+    public void Invalid_persisted_bounds_are_rejected(string json)
+        => Assert.Null(SidebarWindowLayout.ParseBounds(json));
+
+    [Theory]
+    [InlineData(520, 760, 1, 520, 760)]
+    [InlineData(319, 479, 1, 320, 480)]
+    [InlineData(4000, 3000, 1, 3840, 2160)]
+    [InlineData(520, 760, 1.5, 780, 1140)]
+    [InlineData(200, 200, 1.5, 480, 720)]
+    public void DIP_dimensions_scale_and_apply_product_bounds(
+        double widthDip,
+        double heightDip,
+        double scale,
+        int expectedWidth,
+        int expectedHeight)
+    {
+        Assert.Equal(
+            (expectedWidth, expectedHeight),
+            SidebarWindowLayout.ScaleAndClampSize(widthDip, heightDip, scale));
+    }
+
+    [Theory]
+    [InlineData(520, 760, 0)]
+    [InlineData(double.NaN, 760, 1)]
+    [InlineData(520, double.PositiveInfinity, 1)]
+    public void Invalid_scale_input_is_rejected(double widthDip, double heightDip, double scale)
+        => Assert.Throws<ArgumentOutOfRangeException>(
+            () => SidebarWindowLayout.ScaleAndClampSize(widthDip, heightDip, scale));
+
+    [Theory]
+    [InlineData(200, 200, 1920, 1080, 320, 480)]
+    [InlineData(3000, 2000, 1920, 1080, 1920, 1080)]
+    [InlineData(900, 700, 800, 600, 800, 600)]
+    [InlineData(0, 0, 250, 300, 250, 300)]
+    public void Persisted_pixel_size_is_clamped_to_the_current_work_area(
+        int width,
+        int height,
+        int workWidth,
+        int workHeight,
+        int expectedWidth,
+        int expectedHeight)
+    {
+        Assert.Equal(
+            (expectedWidth, expectedHeight),
+            SidebarWindowLayout.ClampSize(width, height, workWidth, workHeight));
+    }
+
+    [Theory]
+    [InlineData(0, 1080)]
+    [InlineData(1920, -1)]
+    public void Invalid_work_area_is_rejected(int workWidth, int workHeight)
+        => Assert.Throws<ArgumentOutOfRangeException>(
+            () => SidebarWindowLayout.ClampSize(520, 760, workWidth, workHeight));
+
+    private static string FindRepositoryRoot()
+    {
+        var current = AppContext.BaseDirectory;
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (File.Exists(Path.Combine(current, "LLMGateway.slnx")) || Directory.Exists(Path.Combine(current, ".git")))
+                return current;
+            current = Directory.GetParent(current)?.FullName;
+        }
+
+        throw new DirectoryNotFoundException("Could not locate the LLM Gateway repository root.");
+    }
+}

@@ -33,6 +33,27 @@ public sealed class ProjectPathPolicyTests : IDisposable
         Assert.Equal(ProjectPathAccessDenial.InvalidRelativePath, rooted.Denial);
     }
 
+    [Fact]
+    public void Root_that_is_a_reparse_point_is_rejected()
+    {
+        var target = Path.Combine(_root, "target");
+        var link = Path.Combine(_root, "link");
+        Directory.CreateDirectory(target);
+        try
+        {
+            Directory.CreateSymbolicLink(link, target);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+        {
+            return;
+        }
+
+        var result = ProjectPathPolicy.ResolveForEnumeration(link, string.Empty);
+
+        Assert.False(result.Allowed);
+        Assert.Equal(ProjectPathAccessDenial.LinkOrReparsePoint, result.Denial);
+    }
+
     public void Dispose()
     {
         try

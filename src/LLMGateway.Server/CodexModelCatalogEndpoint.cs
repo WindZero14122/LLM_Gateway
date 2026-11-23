@@ -123,7 +123,8 @@ public static class CodexModelCatalogEndpoint
         {
             var members = pool.Members.Where(static member => member.IsEnabled)
                 .Select(member => catalog.FindById(member.ProviderModelId))
-                .Where(model => model is { IsEnabled: true } && catalog.FindProviderById(model.ProviderId) is { IsEnabled: true })
+                .Where(model => model is { IsEnabled: true } &&
+                    catalog.FindProviderById(model.ProviderId) is { IsEnabled: true, Kind: not ProviderKind.AcpAgent })
                 .Cast<ProviderModel>().ToArray();
             if (members.Length == 0) return null;
             var efforts = members.Select(model => ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
@@ -145,7 +146,8 @@ public static class CodexModelCatalogEndpoint
         if (exposedModel.DirectMapping is not { IsEnabled: true } mapping ||
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||
             providerModel.Capabilities.GetState(Capability.TextGeneration) == CapabilityState.Unsupported ||
-            catalog.FindProviderById(providerModel.ProviderId) is not { IsEnabled: true } provider)
+            catalog.FindProviderById(providerModel.ProviderId) is not { IsEnabled: true } provider ||
+            provider.Kind == ProviderKind.AcpAgent)
         {
             return null;
         }

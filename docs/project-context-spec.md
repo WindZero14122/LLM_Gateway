@@ -1,4 +1,4 @@
-﻿# 跨 Harness 项目记忆方案规范 (Cross-Harness Project Context Specification)
+# 跨 Harness 项目记忆方案规范 (Cross-Harness Project Context Specification)
 
 ## 1. 架构目标与定位
 
@@ -13,6 +13,34 @@
 - **项目专用凭据与权限隔离**：支持 `sk-project-` 凭据前缀，自动隔离非本项目的工具权限与数据可见性；
 - **工作区安全路径策略**：沿用经过严格门禁的路径判定规则，防止跨目录路径穿越与敏感文件泄露；
 - **项目长期记忆**：在 SQLite 中保留项目记忆文本和模型标识向量；由网关通过配置的 Embedding 模型生成向量，MCP 客户端只传文本。
+
+### Quick Start (0.75.6)
+
+Register the workspace roots in the same gateway project, set its default active workstream, and issue project credentials. Enable MCP in the gateway; select the [Harness config template](../templates/harness-configs), set `LLM_GATEWAY_PROJECT_KEY` in the client process, and use this first message:
+
+> First call `project_context_open` with `workspacePath` set to the absolute project root. Follow the returned standards, focus, and workflow.
+
+Pass exactly one of `workspacePath` (an exact, registered root on the gateway host) and `workspaceId`. Omit `clientSessionKey` for a fresh session. If the client's path differs from the gateway's path, pass the registered ID. Client trust and tool approvals still apply.
+
+- `Bootstrap.CoreStandards` contains up to six recent, unarchived `scope=project` memories tagged `development-standard`. It includes IDs and bounded excerpts; the official documents in `RequiredDocuments` still take precedence. The startup lookup does not call Embedding.
+- `Bootstrap.Focus` comes from the selected active workstream and its last checkpoint. Selection prefers an explicit ID, then the project default, then an unambiguous workspace or project-wide workstream. `Bootstrap.Workflow` explains documents, checkpoints, and proposals.
+- `project_memory_store` defaults to `scope=workspace` as before; `scope=project` saves with null workspace and workstream IDs. `restrictToWorkspace=true` includes this workspace and project-shared items in both search modes. Unfiltered search still covers the full project. No SQLite migration is needed.
+- A successful `open` payload is limited to 32 KiB. Optional legacy plan/checkpoint details may be shortened with a warning; mandatory document entries are not silently dropped.
+- Sidebar projects are reconciled into project memory through the `inspiration_project_context_links` mapping table. The sidebar project ID is the durable identity; deleting a sidebar project archives its project-context project and keeps a tombstone so a later sync cannot recreate it. The project-memory page creates both sides, the workspace, the default active workstream, and the mapping in one SQLite transaction.
+
+### Desktop and CLI administration
+
+The desktop app exposes **项目记忆** in the navigation pane and a **管理记忆** shortcut in Settings. The page lists project-shared and workspace-scoped records, supports project and workspace filters, content/tag search, creation, and archive, and uses `ProjectMemoryManagementService` from the embedded gateway. It never writes SQLite directly. Choosing **作为开发规范** stores a project-shared memory with the `development-standard` tag, which makes it eligible for the bounded `project_context_open` startup bundle.
+
+For headless administration, the Project Context CLI accepts:
+
+```text
+memory list <projectId> [--workspace <workspaceId>] [--query <text>] [--limit <n>]
+memory store <projectId> <content> [--scope project|workspace] [--workspace <workspaceId>] [--tags <a,b>]
+memory forget <projectId> <memoryId>
+```
+
+CLI stores are text-only by design. The gateway generates and records embeddings through the existing configured Embedding model; a missing or failed embedder preserves the text and reports the keyword-search fallback warning.
 
 ---
 
@@ -65,7 +93,7 @@
 
 ## 3. 标准 MCP 工具定义
 
-MCP Server 挂载于网关 `/mcp` 端点，客户端使用 `Authorization: Bearer sk-project-...` 鉴权。
+从桌面「项目记忆」组生成的新配置使用 `/mcp/project-memory`，旧 `/mcp` 配置仍兼容。客户端使用 `Authorization: Bearer sk-project-...` 鉴权；桌面生成的配置携带所选工作区的 `X-LLMGateway-Workspace-Id`。
 
 | 工具名 | 用途 | 关键参数 | 返回值 |
 |---|---|---|---|

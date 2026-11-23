@@ -26,6 +26,16 @@ internal static class ResponsesNativeItemPolicy
         return IsNativeTool(type) && type is not ("web_search_call" or "local_shell_call" or "local_shell_call_output");
     }
 
+    internal static bool IsReplayOnlyDroppable(JsonElement item)
+    {
+        var type = ReadString(item, "type");
+        return type is not null &&
+            (type.Equals("item_reference", StringComparison.OrdinalIgnoreCase) ||
+             type.Equals("web_search_call", StringComparison.OrdinalIgnoreCase) ||
+             type.Equals("local_shell_call", StringComparison.OrdinalIgnoreCase) ||
+             type.Equals("local_shell_call_output", StringComparison.OrdinalIgnoreCase));
+    }
+
     // This validates the representation we forward, not whether the model supports a tool.
     // Native tool execution remains entirely with the client/upstream.
     internal static void Validate(JsonElement item, string parameter)

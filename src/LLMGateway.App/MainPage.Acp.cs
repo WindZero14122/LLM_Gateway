@@ -35,7 +35,8 @@ public sealed partial class MainPage
             var context = new DefaultHttpContext();
             await using var output = new System.IO.MemoryStream(); context.Response.Body = output;
             var started = DateTimeOffset.UtcNow; var watch = Stopwatch.StartNew();
-            var result = await adapter.ExecuteAsync(context, provider, raw, model.ModelId, model.ModelId, streaming, false, CancellationToken.None);
+            var capture = new AcpExecutionCapture();
+            var result = await adapter.ExecuteAsync(context, provider, raw, model.ModelId, model.ModelId, streaming, false, CancellationToken.None, capture);
             var text = "";
             if (result.IsSuccessStatusCode && result.Body is { } body)
             {
@@ -53,8 +54,8 @@ public sealed partial class MainPage
             results[key] = passed ? ModelTestResult.Passed(key, "ACP 正文精确匹配。", TestSource.AutoTest, watch.ElapsedMilliseconds, rawRequest: raw, rawResponse: result.Body)
                 : ModelTestResult.Inconclusive(key, "ACP 调用失败或正文不匹配；请检查本机认证和精确模型 ID。", TestSource.AutoTest, watch.ElapsedMilliseconds, rawRequest: raw, rawResponse: result.Body);
             await _usageLedger.RecordAsync(new UsageRecord("acp-test-" + Guid.NewGuid().ToString("N"), started, model.ModelId, streaming, result.StatusCode, watch.ElapsedMilliseconds,
-                [new UsageAttempt(provider.Id, model.Id, model.ModelId, result.StatusCode, result.IsSuccessStatusCode, false, result.Tokens, result.TimeToFirstMeaningfulOutputMilliseconds, watch.ElapsedMilliseconds)],
-                result.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed));
+                capture.PromptSent ? [new UsageAttempt(provider.Id, model.Id, model.ModelId, result.StatusCode, result.IsSuccessStatusCode, false, result.Tokens, result.TimeToFirstMeaningfulOutputMilliseconds, watch.ElapsedMilliseconds)] : [],
+                result.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : capture.PromptSent ? LogicalRequestStatus.Failed : LogicalRequestStatus.Rejected));
         }
         return results;
     }
@@ -124,6 +125,7 @@ public sealed partial class MainPage
             }
         }
         var providerId = provider?.Id ?? newProviderId;
+        var profileDirectory = providerId is null ? null : System.IO.Path.Combine(store.GetDirectory(providerId), "profile");
         var isAntigravity = string.Equals(providerId, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase);
         current = loadError is null
             ? AcpSetupDefaults.CreateOptionsForProvider(providerId, provider is null ? null : current)
@@ -157,7 +159,7 @@ public sealed partial class MainPage
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.8,
             Text = isAntigravity
-                ? "已自动查找本机 ACP CLI。默认复用官方 CLI 的登录状态；只有需要 API Key 时才切换到 Gemini API Key。"
+                ? "已自动查找本机 ACP CLI。网关使用独立配置目录，不沿用日常 CLI 配置。已有配置请重新保存，并按所选登录方式在独立目录认证。"
                 : "配置 ACP 可执行文件后会探测本机路径。自定义 Agent 可能需要手动选择文件和启动参数。"
         };
         var panel = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 0, 8) };
@@ -196,24 +198,16 @@ public sealed partial class MainPage
         advancedPanel.Children.Add(arguments);
         advancedPanel.Children.Add(concurrency);
         advancedPanel.Children.Add(timeout);
-        if (provider is not null && current.UseIsolatedProfile)
+        if (profileDirectory is not null)
         {
-            advancedPanel.Children.Add(new TextBox
+            var profilePath = new TextBox
             {
                 Header = "独立配置目录（登录时使用 --gemini-dir）",
-                Text = System.IO.Path.Combine(store.GetDirectory(provider.Id), "profile"),
+                Text = profileDirectory,
                 IsReadOnly = true
-            });
-        }
-        else if (provider is not null)
-        {
-            advancedPanel.Children.Add(new TextBlock
-            {
-                Text = "复用官方 CLI 的 ~/.gemini 登录目录；不会把登录令牌写入网关。",
-                Opacity = 0.68,
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap
-            });
+            };
+            AutomationProperties.SetAutomationId(profilePath, "AcpIsolatedProfilePath");
+            advancedPanel.Children.Add(profilePath);
         }
 
         var advanced = new Expander
@@ -257,7 +251,7 @@ public sealed partial class MainPage
                 authentication.SelectedIndex is >= 0 and var index && index < authenticationChoices.Count ? index : 0].Value,
             MaxConcurrency = (int)concurrency.Value,
             RequestTimeoutSeconds = (int)timeout.Value,
-            UseIsolatedProfile = current.UseIsolatedProfile
+            UseIsolatedProfile = true
         };
         dialog.PrimaryButtonClick += async (_, args) =>
         {

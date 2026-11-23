@@ -1,5 +1,165 @@
 # Changelog
 
+## 0.79.0（2026-11-23）
+
+- 外置侧边栏项目菜单将“主窗口”与“锁定布局”放在同一行，将“添加项目”与“未绑定事项”放在下一行；去掉旧文案“打开主窗口”“＋ 添加项目”和“未绑定”。
+- 新增持久化布局锁定：点击后记录当前侧边栏位置和尺寸，并阻止拖动、拉伸和最大化；再次点击可解锁，旧版窗口边界 JSON 缺失锁定字段时按未锁定兼容读取。
+- 设置页说明同步为可拖动、拉伸与锁定；侧边栏菜单按钮补充自动化标识，锁定状态和窗口边界仍由 `Inspiration.WindowBounds` 原子保存。
+- 测试：侧边栏布局定向测试 46/46 通过；合并 0.78.1 后重新运行匹配验证。隔离 WinUI 实例已验证菜单双行布局、锁定态禁用最大化、锁定后标题栏拖动与右下角缩放不改变窗口矩形；锁定保存失败会回滚锁定态，同目录重启恢复另由读库与源码路径验证覆盖，未执行第二次进程启动。
+
+
+## 0.78.1（2026-11-23）
+
+- ACP 推理及目录发现不再复用日常 CLI profile；旧共享配置在重新保存并认证前明确拒绝。独立 profile 的设置写入拒绝规则，但不宣称提供操作系统级隔离。
+- 普通下游仍可使用 ACP 纯文本；Codex 可选模型目录暂不列出 ACP，不开放工具或远程压缩。流式输出使用单写入者和有界背压，超时后及时释放并发槽；未发出 `session/prompt` 的请求不计入上游尝试。
+- 验证：定向 100/100，全量 Release 2879/2879；完整解决方案 Release 构建 0 错误（既有 WMC1506 和 3 条 CS8602），版本门禁通过。独立数据目录、随机回环端口启动 Server，确认根端点返回 0.78.1，未授权 `/v1/models` 和 `/mcp` 均为 401。未调用真实 ACP 推理、验证 CLI 工具隔离或运行安装器。
+
+## 0.78.0（2026-11-22）
+
+- MCP 工具分为识图、网页搜索、灵感库、项目记忆四组，每组生成一个配置。新配置使用分组端点，工具发现与调用均限制在该组；旧 `/mcp` 配置仍可用。
+- 前三组使用 Local API Key；项目记忆使用绑定工作区的项目凭据，涵盖既有项目上下文、文档、交接和长期记忆工具。保留刷新提示的 3 秒自动关闭。
+
+## 0.77.1（2026-11-22）
+
+- MCP 管理按凭据将工具分为本地工具和项目上下文工具。每组只需导入一个连接配置；项目组按所选工作区签发凭据，保留工具详情、原有配置格式和访问范围。
+- “已刷新”提示显示 3 秒后自动关闭。后续状态会取消旧提示的计时，警告与错误不会自动隐藏。
+- 验证：完整 Release 构建、版本门禁、MCP 定向测试 23/23、全量测试 2868/2868 通过。未关闭正在运行的安装实例，未执行真实桌面计时和下游客户端导入验收。
+
+## 0.77.0（2026-11-22）
+
+- 网关合成压缩采用 `lgw4` 续跑检查点，以当前阶段、下一步、用户约束和验证门禁替代逐轮累加的历史摘要，保留旧格式读取兼容。
+- 摘要超预算、不可用或发生可恢复的上游故障时，使用已校验可读历史自动降级，不额外调用摘要模型。认证、配额、原生不透明状态和关键工具归属的拒绝保持不变。
+- 区分本地检查点交付结果和实际摘要上游尝试。压缩诊断只记录档位、原因与大小，不记录摘要正文。
+- 验证：完整 Release 构建、版本门禁、Release 测试 2866/2866 和 x64 发布目录隔离启动通过；真实 Codex 超长程会话的首轮 token 和后续行为尚未验收。
+
+## 0.76.1（2026-11-22）
+
+- 已验证身份的 Codex 客户端通过直连 Responses 访问阿里云 Token Plan 时，网关在回放之后省略已知的空页面快照，并把 `goal_objective` 原文作为不受信任的参考数据发送，不补造 `call_id`。
+- 非空页面快照、未知事件和其他缺少有效 ID 的工具结果以 HTTP 400 `invalid_tool_output_call_id` 拒绝，`param` 指向回放后输入中的 `input[N].call_id`，不创建上游尝试。合法工具结果按原顺序保留。策略不改写共享历史，不适用于原生 OAuth、竞争池或未用 Codex 客户端令牌认证的请求。
+- 验证：Plan 定向 24/24，完整 Release 构建、版本门禁和隔离网关启动通过；全量复跑 2858/2858。全量首跑一项 Antigravity 测试遇到 SQLite 连接句柄已释放；未修改的 0.76.0 基线在另一项测试遇到同类异常。真实阿里云 Plan 和原 Codex 会话尚未复验。
+
+## 0.76.0（2026-11-21）
+
+- 连接页新增“MCP管理”卡片，展示 12 个 MCP 工具的名称、简介、凭据参数和设置入口；MCP 总开关迁入连接页并控制 `/mcp`，并提供识图、搜索、灵感和项目记忆设置跳转。
+- 导入配置支持 Claude JSON、Codex JSON 和 Codex TOML。Local API Key 的配置预览默认遮罩敏感值；项目上下文凭据支持选择项目和工作区、签发 `sk-project-` 凭据（仅显示一次）、查看安全元数据，并在撤销时校验凭据所属项目。
+- 项目 MCP 连接配置同时携带认证头和 `X-LLMGateway-Workspace-Id`，`project_context_open` 在未显式传 `workspaceId` 时使用该连接工作区。`McpManagementCatalog` 集中维护工具目录和配置描述，不新增网络路由。
+- 验证：MCP 目录、项目记忆管理和双真实 MCP 客户端接力定向测试 30/30 通过；App Release 构建在宿主环境通过，0 错误，仅保留既有 WMC1506 警告。
+
+## 0.75.8（2026-11-21）
+
+- Codex“帮我批准”成功解析到内置 `codex-auto-review` OAuth 路由后，跳过网关本地 5 小时和周额度阈值预检。账号匹配、认证和上游限额不变；普通对话、标题、竞争池和公开同名映射不豁免。
+
+## 0.75.7（2026-11-21）
+
+- 单并发的 OpenAI 兼容 Responses 直连供应商在 Codex 远程压缩期间返回 HTTP 429 时，网关在同一并发槽和请求截止时间内退避重试，最多发送三次。遵守十秒以内的 `Retry-After`；等待要求更长或重试耗尽时传回真实上游错误。
+- 普通推理、竞争池和其他协议不启用这条重试；不会更换供应商、修改摘要请求或绕过额度限制。
+- 验证：完整 Release 构建与版本门禁通过，全量测试 2816/2816；覆盖 429 后生成压缩检查点、普通推理不重试、持续限流、长 `Retry-After` 和等待取消。原 Codex 会话与真实供应商未复验。
+
+## 0.75.6（2026-11-21）
+这次补丁把侧边栏项目与项目记忆项目建立稳定身份映射，并让项目记忆页的新建项目一次完成两套领域记录的原子创建。
+
+- 新增 `inspiration_project_context_links` 映射表；侧边栏项目 ID 同时作为对应项目上下文项目的稳定 ID，映射记录在侧边栏删除后保留为墓碑，避免后续自动同步复活已归档项目。
+- 项目记忆页载入时幂等导入已有侧边栏项目；侧边栏新增、目录重绑和删除分别同步项目上下文项目、工作区、默认聚焦和归档状态。MCP 按 `workspacePath` 起手时只允许同步凭据所属项目，目录重绑先完成路径安全校验，删除侧边栏项目与项目记忆归档在同一事务中完成。
+- 同一项目的多个活动 worktree 互不误停；默认聚焦只在它原本属于被重绑工作区时随绑定迁移，跨机器工作区不会被同步过程停用。
+- 项目记忆页“创建项目并绑定工作区”改为在同一个 SQLite 事务内创建侧边栏项目、路径绑定、项目上下文项目、工作区、默认 `Main Development` 活跃工作流和映射记录；任一步失败不会留下单边项目。
+- 保留既有项目共享 / 工作区作用域记忆和 `project_context_open` 启动包语义，不改旧记录字段或迁移历史。
+- 验证（2026-11-21 本轮）：同步、路径策略、管理服务和双真实 MCP 客户端接力定向测试 26/26 通过；完整 Release 测试 2809/2809 通过；完整 Release 构建 0 错误，仅有既有 WMC1506、CS8602 和离线 NU1900 警告；`eng/Validate-Project.ps1` 通过 0.75.6（0.75.6.0）。双架构安装器与安装后现场验收见下文交付记录。
+
+## 0.75.5（2026-11-20）
+这次补丁修复项目记忆页在首次使用时的空库引导，并修正设置页入口的可发现性。此前构建的 0.75.3 安装包不包含本页修复，因此不能再用旧安装包验收。
+
+- 项目记忆页在没有项目时显示“还没有项目”、下一步说明和“创建项目并绑定工作区”主按钮；创建成功后自动刷新项目和已绑定工作区，项目选择器不再停留在空白状态。
+- “Agent 长期记忆”卡片和“管理记忆”入口固定在设置页顶部，可由设置页直接进入项目记忆管理；新增“MemoryEmptyCreateProjectButton”等 AutomationId，便于页面验收。
+- 页面保持项目共享 / 工作区范围 / 全部范围筛选、搜索、新增、归档和宽窄窗口布局；新增记忆仍通过 App 内嵌网关访问 `ProjectMemoryManagementService`，不直接写 SQLite。
+- 安装器升级时显式删除旧版 WinUI XBF 与 PRI 资源，避免新程序集继续加载旧页面；该精确清单同时纳入安装器构建门禁。
+- 验证（2026-11-20 本轮）：产品 App 与测试程序集 Release 编译成功，0 错误；真实 WinUI 隔离页面空库场景 16/16、有数据场景 29/29 通过，退出码均为 0。宿主环境全量 Release 测试 2795/2795 通过，ProjectContextMcpHandoffTests 单独 1/1 通过；`eng/Validate-Project.ps1` 通过 0.75.5（0.75.5.0）。x64 安装包已完成静默覆盖安装，安装目录版本为 0.75.5.0，安装版设置页可见“Agent 长期记忆”和“管理记忆”，项目记忆空库引导可见；ARM64 包完成构建和门禁验证，未在 ARM64 设备上实机运行。
+
+## 0.75.3（2026-11-20）
+这次发布在已发布的 0.75.1 供应商并发限制和 0.75.2 Responses 续轮终态修复之上，加入项目记忆桌面管理页、GUI 入口和 CLI 管理命令。
+
+- 新增“项目记忆”管理页：按项目、工作区范围、内容和标签浏览、搜索、新增与归档长期记忆；设置页“Agent 长期记忆”提供直接入口。页面通过 App 内嵌网关的 `ProjectMemoryManagementService` 访问数据，不直接操作 SQLite，也不新增独立管理 HTTP 路由。
+- 项目共享记忆可保存为 `scope=project`，不绑定工作区；工作区筛选同时返回当前工作区和项目共享的记忆。GUI 的“作为开发规范”会自动附加 `development-standard` 标签，使新增条目进入 `project_context_open` 启动包。
+- Project Context CLI 增加 `memory list`、`memory store` 和 `memory forget`。CLI 写入保留文本并明确标记为 text-only，向量由网关服务生成。
+- 修复窄窗口与主页面滚动容器中的项目记忆页面裁切，增加已知宽窄窗口布局、新增/归档对话框、主题资源和 AutomationId 覆盖。
+- 验证：ProjectMemoryManagementServiceTests 7/7 与真实双 MCP 客户端接力 1/1 均在本轮宿主环境通过；最终 Release WinUI 页面 smoke 29/29 通过并以退出码 0 完成。完整 Release 构建零错误，全量测试 2793/2793，版本门禁与 x64/原生 ARM64 安装器门禁通过；安装器均未运行或安装。
+- 安装器：x64 LLMGateway-Setup-0.75.3-x64.exe，67,535,164 字节，SHA-256 A6E58940DFFF586BB4422999988B835AE4F8D7A60217B45E4D9E7E7527F53F23；原生 ARM64 LLMGateway-Setup-0.75.3-arm64.exe，62,647,955 字节，SHA-256 F4EAE1848EECE772149F816E3A8A808007CB858E4C3FC1A27B4A83CC576A62D0。两者均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁，但仅构建。
+
+## 0.75.2（2026-11-20）
+
+- 保留竞争池中原生 Responses 胜出成员的 `end_turn`。Codex 收到明确要求续轮的 `end_turn=false` 时不会因网关两次协议转换而把本次响应结束当作任务结束；普通 Chat 成员及落选成员不能写入此字段。
+- 竞争池在将 Chat 流转换为 Responses 时要求有效的结束原因；仅有 `[DONE]` 或 EOF 不算成功。`tool_calls` 无工具项、普通函数参数 JSON 不完整时明确失败；长度或内容限制时保持 `response.incomplete`，不将工具标记为可执行。竞争池账本按实际下游终态记录结果。
+- 验证：109 项定向回归、2,786 项全量 Release 测试、版本门禁均通过；完整 Release 构建零错误，保留 WMC1506 和三条既有 CS8602 警告。回归使用模拟上游，未用真实阿里云账号重放原会话。
+
+## 0.75.1（2026-11-20）
+
+- Codex 的 Responses 直连（含标题和压缩请求）以及竞争池的 Codex 原生回退遵守供应商最大并发。相同供应商的多个模型共享名额，流式响应结束或取消后才释放。
+- Responses 直连和原生回退最多允许八个请求在同一供应商队列中等待；队满返回 `429 provider_queue_full`。取消排队不会发上游请求或记录上游尝试；排队时间不计入直连的上游超时。
+
+## 0.75.0 (Cross-Harness project bootstrap)
+
+- Add explicit project/workspace memory scope while preserving the workspace default and existing records. Workspace-filtered searches include shared project entries.
+- Add a bounded Project Context startup bundle with approved core standards, the active objective and latest checkpoint, and tool-based workflow instructions. Registered absolute workspace paths and generated session keys remove ID setup from the first call.
+- Update the Codex, OpenCode, Claude Code and Cursor HTTP MCP templates and shared starter prompt. No new SQLite schema migration.
+- Verification: 2,764 Release tests passed against the 0.74.7 integration baseline with this change. The isolated Kestrel/SQLite handoff test uses two independent MCP HTTP clients, two credentials and separate workspaces. Client B finds the project standard and default focus with only open and workspace-scoped search. This does not validate the four client UIs or an installed Gateway.
+- Test runner diagnosis: the Windows sandbox denied testhost's loopback connection with socket error 10013. The same baseline test assembly and the new suite ran successfully outside the sandbox; no VSTest timeout changes were needed.
+
+## 0.74.7（2026-11-19）
+
+- 修复阿里云 Token Plan Responses 上游拒绝 Codex 自动附带的页面上下文，返回 `Invalid 'call_id'` 的问题。只在 Token Plan 的出站 Responses 请求中将已识别的无 `call_id` 页面项转换成不可信参考文本；保留真实工具轮次、结果顺序与原会话历史，不伪造调用 ID。其他上游及协议保持不变。
+- 验证：现有 Release 全量测试 2754/2754，新增定向测试 6/6。模拟上游对原请求返回 400，对转换后的请求返回 200；多结果工具轮次、非目标路由及陌生无 ID 项不被改写。完整 Release 构建零错误，保留既有 WMC1506 和三条 CS8602 警告。
+- 安装器：x64 `LLMGateway-Setup-0.74.7-x64.exe`，67,481,490 字节，SHA-256 `2C98B02FA670DC2EA86D8A811944800B33307624A2E98CDC2B43B957861A8B40`；原生 ARM64 `LLMGateway-Setup-0.74.7-arm64.exe`，62,616,090 字节，SHA-256 `F1FD57591071D48FCB081E1F81B81C83F13E92FC94580A7480B59DE38B1B4FE8`。两者均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁。x64 发布产物通过独立数据目录和独立端口启动检查；未执行安装器或重发真实阿里云请求。
+
+## 0.74.6（2026-11-19）
+
+- Codex OAuth 管理操作只接受 Local API Key；数据面继续接受与本机或登记的有效凭据精确匹配的 Codex token。
+- Responses Direct 和 Race 使用已认证的调用方分区，保留同账号 token 刷新后的会话。第一方原生回放同时绑定真实的上游账号和身份；换绑后仅可回放语义历史，不会续用旧账号的原生响应 ID。
+- 无论是否开启跨模型上下文兼容，第三方都不会收到原生加密 reasoning。不能移植的加密压缩摘要仍明确拒绝。
+- 修复第三方流式转换中的 Anthropic 截断终态、工具名分片、以及工具先于正文时的文本输出索引。
+- 验证：Release 构建 0 错误，保留既有 WMC1506 和 3 条 CS8602 警告；串行全量测试 2754/2754。64 MiB 分块测试改为刚好超限 1 字节，仍验证真实 HTTP 的结构化 413。并行运行曾出现 SQLite 连接被其他用例释放，串行复跑通过。隔离网关报告 `0.74.6`，未认证的 `/v1/models` 和 `/mcp` 均返回 401。
+- 安装器：x64 `LLMGateway-Setup-0.74.6-x64.exe`，67,477,423 字节，SHA-256 `A4F49139544EC6229E4F3F647B923F16B4C507C6DEE875DBDAE3C1D643200A8C`；原生 ARM64 `LLMGateway-Setup-0.74.6-arm64.exe`，62,594,498 字节，SHA-256 `8B11F2D1E4F4992E61446239D3E0A78050CCD9F4E10C214BE96CDCFD55490A75`。两者均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁。
+- 未执行安装器，也未用真实 Codex 账号或第三方上游现场验证续聊、换绑和工具流式调用。
+
+## 维护记录（2026-11-18）
+
+- 最终安装器输出目录改为仓库根目录 `Release/`；`artifacts/` 仅保留可再生的构建、测试和启动冒烟暂存。安装器保留规则仍为当前版本与上一版本，脚本变更不构成产品版本更新。
+- 已清空历史 `artifacts/` 内容，包括不再跟踪的旧校验清单；Git 历史保留原始记录。`Release/` 与 `artifacts/` 均不提交。
+## 0.74.5（2026-11-18）
+
+- 修复 Codex 原生 Responses 续聊在 `replay_prepare` 阶段将带有合法 opaque 字段的 `web_search_call` 误判为 `invalid_native_input_item`。现场追溯码 `GW-7e68d04e91444d38a57f66d04ee9f83e` 显示版本 0.74.4、输入 `input[16]`、请求尚未发送上游。
+- `web_search_call`、`local_shell_call`、`local_shell_call_output` 和 `item_reference` 不参与跨供应商语义回放，现在会在原生项校验前丢弃；真正需要原生续跑的 `shell_call` 等 opaque 工具项继续严格校验，来源路由与认证分区边界不变。
+- 验证：`ResponsesNativeReplayTests` 定向回归 44/44；完整 Release 构建 0 错误（既有 WMC1506 与 3 条 CS8602 警告），版本门禁通过。全量 Release 测试首次 2734/2735，唯一失败为既有的 64 MiB chunked 请求发送连接重置；该项单跑连续通过，带 TRX 的完整复跑 2735/2735。详见 `docs/codex-native-web-search-replay-0745.md`。
+
+- 安装器：x64 `LLMGateway-Setup-0.74.5-x64.exe` 为 67,452,020 字节（SHA-256 `45DA3ED6627C79E16ACDD20DE0DCD3FE66717E618FD5C8F2507636ABC35E3910`），原生 ARM64 `LLMGateway-Setup-0.74.5-arm64.exe` 为 62,589,681 字节（SHA-256 `F9A05E42DBD0F8368F844E50BB0E8BB27439E6BC042C598F78658B20BE744275`）；均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未运行安装器。
+
+## 0.74.4（2026-11-18）
+
+- 修复 OpenAI / Codex 登录账号获取不到 GPT-6.2 系列的客户端版本门槛：目录与推理兼容版本由 `0.159.3` 同步更新为官方稳定版 `0.169.1`，满足官方 GPT-6.2 Sol / Astra 目录条目声明的最低版本 `0.166.0`。
+- 保留现有 SIWC 单独授权目录、账号与凭据隔离、高级自定义兼容配置；不硬编码模型列表或绕过账号权限。升级后需在供应商模型导入页重新获取并导入，再同步 Codex 目录。
+- 验证：Codex 定向回归 56/56；最终全量 Release 测试 2731/2731，完整 Release 构建 0 错误（既有 WMC1506 与 3 条 CS8602 警告），版本门禁通过。独立数据目录与 18344 端口冒烟通过：根端点返回 0.74.4，未授权 `/v1/models`、`/mcp` 均为 401。首次全量中 64 MiB chunked 请求测试出现一次连接重置；该项单跑及全量重跑通过，未修改 HEAD 基线全量 2729/2729 通过，保留首次失败记录。真实账号目录、GPT-6.2 上游推理与安装后验收尚未执行。
+
+- 安装器：x64 `LLMGateway-Setup-0.74.4-x64.exe` 为 67,476,906 字节（SHA-256 `3BD944B7D8A5A37C78B0DB088BE45434D0F106F1FB8E3C33437DC0E4B64D198E`），原生 ARM64 `LLMGateway-Setup-0.74.4-arm64.exe` 为 62,606,430 字节（SHA-256 `F2DBB6828A04BF7ED2E23DB368DFBA1474981C2A5C2CA646AA0A685A61C108F3`）；均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁，仅构建、未运行安装器。详见 `docs/codex-gpt-62-catalog-0744.md`。
+
+## 0.74.3（2026-11-17）
+
+- Codex 模型选择器顺序页改为可拖动卡片：直接拖动卡片调整已同步目录顺序，上移/下移保留为键盘回退；保存、目录同步、热重载和重启提示继续复用 0.74.x 既有链路。
+- 显式指针拖动支持 8 DIP 启动阈值、指针捕获、目标预览、边缘自动滚动、虚拟化列表边界和拖动中卡片重新挂载恢复；只有释放到另一卡片时才提交集合移动。
+- 验证：完整 Release 构建 0 错误（仅既有 `WMC1506`、3 条测试可空警告与离线 NuGet 漏洞源提示），全量 Release 测试 2729/2729 通过。真实隔离 WinUI 宿主通过外部 WinApp 指针拖动：`press → drag-start → target → release → commit → moved` 完整链路成功，`alpha,beta,gamma` 变为 `beta,alpha,gamma`；74 项检查通过，9 张截图且无捕获警告。x64 安装器 `LLMGateway-Setup-0.74.3-x64.exe` 为 67,453,867 字节（SHA-256 `032B5CF0D620709718F092919E21CD246CF569B5F23D0AD281422E3E184FBC0C`），ARM64 安装器 `LLMGateway-Setup-0.74.3-arm64.exe` 为 62,592,347 字节（SHA-256 `3C0A8B6A620325F626C651EA1AC6F2EC23C47FE93F58C77310880A7409EDF19E`）；两者均通过版本、自包含、XBF/PRI、资源和 PE 架构门禁。
+
+## 0.74.2（2026-11-17）
+
+- 修复 Codex 多图片长会话在 Gateway 解压请求体超过 20 MiB 时被误报为上下文 token 超限：已认证 Codex 原生 Responses 路径采用 64 MiB 有限请求预算，普通客户端与非原生路径保留 20 MiB。
+- 本地字节超限明确返回 413 `request_too_large`，不再声称客户端会自动压缩；真实上游上下文错误保持原语义。
+- 预算覆盖请求级 Kestrel、压缩解码及回放准备后的原生请求；回放缓存与响应体预算保持独立。
+- 验证：最终全量 Release 测试 2709/2709 通过；完整 Release 构建 0 错误（既有 WMC1506 与 3 条测试可空警告），版本门禁通过。真实 Kestrel 大图片、完整历史续跑及 chunked 超限回归通过；未安装或验收原用户会话，两路并发合成大图片续跑通过，内存代价与限制见修复文档。x64 与原生 ARM64 自包含安装器均通过版本、运行时、XBF/PRI、资源和 PE 架构门禁。详见 `docs/codex-request-budget-0742.md`。
+
+## 0.74.1（2026-11-17）
+
+- 修复第一方 Responses 工具历史的完整性误判：一个工具调用可带多条有序结果，结果之间允许穿插其他工具轮次、reasoning 或消息；不再因一项调用加多项结果而返回 `409 native_tool_context_unavailable`。
+- 保留所有调用、结果、穿插项及多模态内容。重复调用、function/custom 类型错配、缺少结果或结果先于调用仍 fail closed；来源路由、认证分区、原生 reasoning 恢复与第三方隔离规则不变。
+- 工具轮次拒绝诊断新增结构原因、输入索引、调用/结果类型与数量、reasoning 附件状态，只保存有界元数据，不保存正文、调用 ID 或密文。
+- 现场 `GW-cb9177bf6adb466f8400a95794b055df` 为 0.73.8、`gpt-6.1-terra`、303 项输入，在 `replay_prepare` 以 `native_reasoning_unverified` 返回 409 且未发送上游；对应历史包含一条 `exec` 调用和五条互不相同的结果。
+- 验证：回放定向测试 53/53、相关 Responses 回归 73/73、端点级流式/非流式回归 2/2，全量 Release 测试 2707/2707 通过；完整 Release 构建 0 错误（仅既有 `WMC1506`、3 条测试可空警告与离线 NuGet 漏洞源提示）。版本门禁及 x64/ARM64 自包含安装器门禁通过；x64 `67,478,822` 字节，ARM64 `62,559,173` 字节。安装器仅构建，未运行或安装；真实 Codex 会话与上游续接仍待验收。
+
 ## 0.74.0（2026-11-16）
 
 - Codex 连接页新增“Codex 模型选择器顺序”：列出已同步到 Codex 的可见模型，支持拖动、上移/下移、刷新、恢复默认顺序和保存。

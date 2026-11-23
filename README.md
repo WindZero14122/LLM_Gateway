@@ -1,8 +1,25 @@
 # LLM Gateway
 
-当前源码版本：`0.74.0`。Codex 连接页新增模型选择器顺序管理：可拖动或用按钮调整已同步模型，保存后同步到 `/v1/models/codex` 与 Codex 的 `models.json`，重启 Codex 后生效。编辑模型页面的模型类型使用单选下拉菜单，图片输入使用开关；思考改为折叠菜单，展开后首行控制思考总开关，关闭时思考强度保持可见但锁定为灰色。文本生成能力由所选模型类型隐式写入，不再单独展示。在 0.72.0 独立 ACP 文字 API 与 0.73.0 MCP 工具桥基础上，将 `Antigravity ACP` 作为可见的内置供应商入口，并简化本机配置：自动发现 CLI、默认复用已登录账号、高级参数折叠、从 ACP 会话自动读取模型目录。保留 0.71.2 的远程 compact 超时保护；ACP 工具仍保持关闭，配置与边界见 [ACP 接入说明](docs/acp-api-0720.md)。
+当前源码版本：`0.79.0`。ACP 纯文本请求使用独立 CLI 配置，旧共享配置需重新保存并认证。普通 Chat Completions / Responses 仍可使用 ACP；Codex 可选模型目录暂不列出 ACP。MCP 管理的四组工具与旧 `/mcp` 配置保持兼容。
 
-0.70.14 引入：将供应商并发与超时设置移至供应商详情页“请求限制”，随供应商配置保存；“测试所有模型”弹窗仅选择测试范围。修复 Chat Completions 转 Responses 流在供应商超时或传输中断后缺失失败终止事件：发送明确的 `response.failed`，超时记录为 504，保留已完成输出及客户端取消行为。修复 Codex 客户端长会话命中本地网关 20 MiB 请求体上限时的 413：仅对有效 Codex Client Token 认证的超限 Responses 请求改返回可触发上下文压缩的 HTTP 400 `context_length_exceeded`，普通 Local API Key 客户端仍为 413 `request_too_large`，保留 20 MiB 硬限制与 400k/360k 自动压缩阈值。保留 0.70.11 的加密子代理账号来源匹配修复。
+外置侧边栏项目菜单将“主窗口”和“锁定布局”放在同一行，“添加项目”和“未绑定事项”放在下一行；锁定后记住当前窗口位置与尺寸，并阻止拖动、拉伸和最大化，解锁后恢复自由调整。锁定状态与窗口边界一起持久化。
+
+| MCP 分组 | 端点 | 凭据 |
+| --- | --- | --- |
+| 识图 | `/mcp/vision` | Local API Key |
+| 网页搜索 | `/mcp/search` | Local API Key |
+| 灵感库 | `/mcp/inspiration` | Local API Key |
+| 项目记忆 | `/mcp/project-memory` | 项目凭据（桌面导出时绑定所选工作区） |
+
+## Project Context 0.75.6
+
+New Harness sessions can open a registered workspace by absolute root path and receive the approved core standards, active objective, latest checkpoint summary, and handoff instructions in one MCP call. See the [Project Context specification](docs/project-context-spec.md) for setup and the starter prompt.
+
+在已发布的 0.75.1 供应商并发限制和 0.75.2 Responses 续轮终态修复之上，新增桌面端“项目记忆”管理页和设置页直达入口，可浏览、筛选、搜索、新增及归档项目共享与工作区记忆；空库时会引导创建项目并绑定工作区，项目规范可通过“作为开发规范”标记进入新 Harness 的启动包。0.75.6 进一步把侧边栏项目与项目记忆项目通过稳定映射同步到同一数据库，并在新建项目时以单事务建立两侧记录。版本详情见 [CHANGELOG.md](CHANGELOG.md)。
+
+此前版本（截至 `0.74.5`）：修复 Codex 原生 Responses 续聊中，`web_search_call`、`local_shell_call`、`local_shell_call_output` 和 `item_reference` 携带合法 opaque 字段时被本地校验误判为畸形项的问题；这些不参与语义回放的项会在原生校验前被丢弃，而真正需要原生续跑的 opaque 工具项仍会严格拒绝。OpenAI / Codex 登录账号的内置目录与推理兼容版本同步到官方 Codex `0.169.1`，满足 GPT-6.2 Sol / Astra 的最低客户端版本 `0.166.0`；更新后需在供应商模型导入页重新获取并导入。Codex 连接页的模型选择器顺序采用可拖动卡片，上移/下移保留为键盘回退；调整后保存会同步到 `/v1/models/codex` 与 Codex 的 `models.json`，重启 Codex 后生效。已认证 Codex 的原生 Responses 请求采用 64 MiB 有限传输与解压预算；其他路径仍为 20 MiB。本地请求体超限统一返回 413 `request_too_large`，真实模型上下文超限保留原语义。修复第一方 Responses 工具历史在一条调用带有多条有序结果时被误判为不完整并返回 `409 native_tool_context_unavailable`；所有结果、穿插消息和原生 reasoning 的来源路由边界保持不变。编辑模型页面的模型类型使用单选下拉菜单，图片输入使用开关；思考改为折叠菜单，展开后首行控制思考总开关，关闭时思考强度保持可见但锁定为灰色。文本生成能力由所选模型类型隐式写入，不再单独展示。在 0.72.0 独立 ACP 文字 API 与 0.73.0 MCP 工具桥基础上，将 `Antigravity ACP` 作为可见的内置供应商入口，并简化本机配置：自动发现 CLI、默认复用已登录账号、高级参数折叠、从 ACP 会话自动读取模型目录。保留 0.71.2 的远程 compact 超时保护；ACP 工具仍保持关闭，配置与边界见 [ACP 接入说明](docs/acp-api-0720.md)。
+
+0.70.14 引入：将供应商并发与超时设置移至供应商详情页“请求限制”，随供应商配置保存；“测试所有模型”弹窗仅选择测试范围。修复 Chat Completions 转 Responses 流在供应商超时或传输中断后缺失失败终止事件：发送明确的 `response.failed`，超时记录为 504，保留已完成输出及客户端取消行为。保留 0.70.11 的加密子代理账号来源匹配修复。
 
 Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 Kestrel 网关以内嵌方式运行在同一个 All-in-One 程序中，下游只需使用一个本地端点和 Local API Key。
 
@@ -15,8 +32,9 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 - **标准 MCP 协议服务**：在 /mcp 端点开放项目上下文、交接、提案及长期记忆工具；
 - **项目专用凭据与隔离**：支持 sk-project- 专用凭据，结合 ProjectContextMcpAccessFilter 拦截工具发现与调用，仅向外部 Agent 暴露项目上下文工具，有效保护宿主私有资源；
 - **多 Harness 无缝漫游**：附带通用 Skill 模板、AGENTS.md 规则注入片段及主流工具（Codex、OpenCode、Claude Code、Cursor）接入配置；
-- **管理 CLI 工具**：交付 	ools/LLMGateway.ProjectContext.Cli 命令行工具，支持工程初始化、工作区绑定、文档管理、凭据发放与状态查询；
+- **管理 CLI 工具**：交付 `tools/LLMGateway.ProjectContext.Cli` 命令行工具，支持工程初始化、工作区绑定、文档管理、凭据发放、状态查询以及 `memory list/store/forget`；
 - **项目长期记忆**：`project_memory_store` 和 `project_memory_search` 使用已配置的 Embedding 模型自动向量化，`project_memory_forget` 可归档记忆；数据按项目隔离，可选限制到当前工作区，向量不可用时按关键词回退。
+- **桌面管理入口**：主窗口“项目记忆”页和设置页“管理记忆”按钮使用同一内嵌管理服务，支持项目共享、指定工作区、全部工作区筛选，以及新增、搜索和归档；GUI 写入与 CLI 均复用现有项目记忆存储和 Embedding 能力。
 
 ## 用户级技能管理
 
@@ -75,7 +93,7 @@ Authorization: Bearer <local-api-key>
 - `GET /v1/models/codex`：Gateway 模型目录。模型编辑页的思考挡位、图片模态、上下文窗口与按窗口 90% 计算的自动压缩阈值会同步到 Codex 模型目录；上下文选项只声明给客户端，不限制上游请求本身。编辑窗口后需刷新目录并重启 Codex；全局窗口/压缩配置可能覆盖模型默认值。
 - **设置页 → DSH 思考强度同步**：选择 `%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml` 和 `llm-pi-ai` 下的 provider 路由 ID，预览后把网关模型档位写入匹配模型的 `reasoningEfforts`。只更新已存在模型，写入前校验文件哈希，并保留 `cordis.patch.yml.bak-llm-gateway`；不新增或删除模型，不修改 URL、密钥与兼容参数。目录声明只代表网关配置，不证明上游已实测接受每个档位。
 
-Codex 第三方 Chat/Responses 路由的远程压缩由网关向目标模型请求文本摘要，再包装为单一压缩项。网关摘要可在后续路由转换为文本；第一方原生加密摘要只保留给 Codex OAuth 路由，第三方无法读取时明确拒绝，不用占位文字丢弃历史。已经压缩的原始全文不会因切换到更大窗口而自动恢复。具体边界与审查证据见 `docs/research/codex-context-portability-2026-10-03.md`。
+Codex 网关合成压缩返回单一续跑检查点，优先保留任务阶段、下一步、用户约束与验证门禁。摘要无效、超预算或上游暂时不可用时，只要已有可读历史，就自动生成更短的检查点，不额外发送摘要请求。回放正文预算与 Codex 压缩后的总输入大小不同。旧网关摘要仍可读；原生 Codex OAuth 压缩与原生加密状态的来源约束保持不变。已经压缩的原始全文不会因切换到更大窗口而恢复。
 
 “跨模型上下文兼容”沿用上述明确失败边界，并把语义历史回放统一应用于所有 Responses 路由。会话快照保存在网关进程内，按认证凭据分区，容量与有效期有界；关闭选项时继续使用原有路由相关上下文策略。此选项不会解密或转发第一方原生摘要，也不会把第一方原生 reasoning 状态泄露给第三方。
 - `/mcp`：Streamable HTTP MCP Server，包含 `describe_image`、`web_search` 与只创建不删除的 `create_inspiration` 工具。
@@ -127,7 +145,7 @@ pwsh -File eng/Build-Installer.ps1 -Architecture x64
 pwsh -File eng/Build-Installer.ps1 -Architecture arm64
 ```
 
-脚本在系统临时目录发布对应 RID 的 self-contained 应用，检查版本、XBF/PRI、.NET Runtime 和入口/原生 DLL 架构，再输出 `artifacts\LLMGateway-Setup-<version>-x64.exe` 或 `artifacts\LLMGateway-Setup-<version>-arm64.exe`。安装包默认按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。安装完成页的“启动 Gateway”默认勾选，用户可取消；静默安装不自动启动。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `artifacts` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
+脚本在系统临时目录发布对应 RID 的 self-contained 应用，检查版本、XBF/PRI、.NET Runtime 和入口/原生 DLL 架构，再输出 `Release\LLMGateway-Setup-<version>-x64.exe` 或 `Release\LLMGateway-Setup-<version>-arm64.exe`。安装包默认按当前用户安装到用户选择的目录，并注册 Windows 卸载项；用相同安装器 AppId 构建的后续版本会更新现有安装。安装器只捆绑临时发布产物，不扫描或识别开发目录。构建不会运行安装器，也不会安装/启动程序；用户手动运行 setup 并选择安装位置。安装完成页的“启动 Gateway”默认勾选，用户可取消；静默安装不自动启动。`eng\Publish-App.ps1` 是兼容入口，现同样只生成安装器；`-Output` 只接受仓库 `Release` 下的 `.exe` 文件路径。不要直接运行 `src\LLMGateway.App\bin\Release\...` 下的开发构建 EXE，后者是 framework-dependent 输出，未安装 .NET Desktop Runtime 时会提示缺少运行时。
 
 简体中文安装界面使用仓库内 `installer\ChineseSimplified.isl`（Inno Setup 6.5.0+ 翻译，MIT）；更新该文件时同步保留 `installer\ChineseSimplified.LICENSE.txt` 的来源与许可证说明。
 

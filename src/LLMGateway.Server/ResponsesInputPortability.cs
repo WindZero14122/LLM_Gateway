@@ -7,14 +7,15 @@ namespace LLMGateway.Server;
 /// <summary>Converts Gateway-owned compacted history to portable text and protects opaque native state.</summary>
 internal static class ResponsesInputPortability
 {
-    internal static string NormalizeRequest(string rawJson, bool preserveNativeCompaction, bool stripNativeReasoning = false)
+    internal static string NormalizeRequest(string rawJson, bool preserveNativeCompaction, bool stripNativeReasoning = false,
+        bool stripOpaqueReasoning = false, Action<string>? observeCheckpoint = null)
     {
         if (JsonNode.Parse(rawJson) is not JsonObject request)
         {
             throw new ProtocolAdapterException("invalid_protocol_payload", "The Responses request must be a JSON object.");
         }
 
-        if (request["input"] is not JsonArray input || !NormalizeInput(input, preserveNativeCompaction, stripNativeReasoning))
+        if (request["input"] is not JsonArray input || !NormalizeInput(input, preserveNativeCompaction, stripNativeReasoning, stripOpaqueReasoning, observeCheckpoint))
         {
             return rawJson;
         }
@@ -22,7 +23,8 @@ internal static class ResponsesInputPortability
         return request.ToJsonString();
     }
 
-    internal static bool NormalizeInput(JsonArray input, bool preserveNativeCompaction, bool stripNativeReasoning = false)
+    internal static bool NormalizeInput(JsonArray input, bool preserveNativeCompaction, bool stripNativeReasoning = false,
+        bool stripOpaqueReasoning = false, Action<string>? observeCheckpoint = null)
     {
         var changed = false;
         for (var index = 0; index < input.Count; index++)
@@ -35,7 +37,9 @@ internal static class ResponsesInputPortability
             var type = item["type"] is JsonValue typeValue && typeValue.TryGetValue<string>(out var typeText)
                 ? typeText
                 : null;
-            if (stripNativeReasoning && string.Equals(type, "reasoning", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(type, "reasoning", StringComparison.OrdinalIgnoreCase) &&
+                (stripNativeReasoning || (stripOpaqueReasoning && item["encrypted_content"] is { } opaque &&
+                 (opaque is not JsonValue text || !text.TryGetValue<string>(out var encrypted) || !string.IsNullOrEmpty(encrypted)))))
             {
                 input.RemoveAt(index--);
                 changed = true;
@@ -66,6 +70,7 @@ internal static class ResponsesInputPortability
                         "input");
                 }
 
+                observeCheckpoint?.Invoke(encryptedContent!);
                 input[index] = new JsonObject
                 {
                     ["type"] = "message",

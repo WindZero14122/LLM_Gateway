@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 namespace LLMGateway.Infrastructure.Persistence;
 
 /// <summary>SQLite repository for OAuth accounts and separately protected token material.</summary>
-public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository
+public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository, ICodexOAuthAccountLookup
 {
     private readonly DbContextOptions<GatewayDbContext> _options;
 
@@ -33,6 +33,16 @@ public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository
         return row is null ? null : ToDomain(row);
     }
 
+    public async Task<IReadOnlyList<OAuthAccount>> ListProviderKeyedCodexAccountsAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = new GatewayDbContext(_options);
+        var rows = await db.OAuthAccounts.AsNoTracking()
+            .Where(row => row.Kind == nameof(OAuthProviderKind.Codex) && row.Id == row.ProviderId)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return rows.Select(ToDomain).ToArray();
+    }
+
     public async Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(account);
@@ -58,6 +68,14 @@ public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository
 
         var credentialRow = await db.OAuthCredentials.FindAsync([credential.AccountId], cancellationToken).ConfigureAwait(false)
             ?? new OAuthCredentialRow { AccountId = credential.AccountId };
+        if (account.Kind == OAuthProviderKind.Codex &&
+            db.Entry(credentialRow).State != EntityState.Detached)
+        {
+            credential = credential with
+            {
+                Revision = Math.Max(credential.Revision, checked(credentialRow.Revision + 1))
+            };
+        }
         Apply(credentialRow, credential);
         if (db.Entry(credentialRow).State == EntityState.Detached)
         {

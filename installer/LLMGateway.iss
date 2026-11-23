@@ -112,6 +112,18 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Source: "{#AppSource}\*"; Excludes: "*.pdb"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
+Type: files; Name: "{app}\App.xbf"
+Type: files; Name: "{app}\InspirationPage.xbf"
+Type: files; Name: "{app}\InspirationWindow.xbf"
+Type: files; Name: "{app}\MainPage.xbf"
+Type: files; Name: "{app}\MainWindow.xbf"
+Type: files; Name: "{app}\OAuthQuotaReferenceView.xbf"
+Type: files; Name: "{app}\ProjectMemoryPage.xbf"
+Type: files; Name: "{app}\SidebarCostPage.xbf"
+Type: files; Name: "{app}\SidebarCostQuotaCard.xbf"
+Type: files; Name: "{app}\SidebarFilesPage.xbf"
+Type: files; Name: "{app}\SkillsPage.xbf"
+Type: files; Name: "{app}\LLMGateway.pri"
 Type: files; Name: "{app}\onnxruntime.dll"
 Type: files; Name: "{app}\DirectML.dll"
 Type: files; Name: "{app}\LLMGateway.pdb"

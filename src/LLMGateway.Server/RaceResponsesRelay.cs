@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Net.Http.Headers;
 using LLMGateway.Core;
+using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server.OAuth;
@@ -45,7 +46,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             return;
         }
 
-        var partition = context.Request.Headers.Authorization.ToString();
+        var partition = ResponsesReplayStores.GetAuthenticatedPartition(context);
         var routeKey = "race:" + pool.PublicModelId;
         var replayStore = portableContextEnabled ? _replayStores.Portable : _replayStores.RaceLegacy;
         var compactionTurn = CodexCompaction.IsCompactionTurn(rawResponsesJson);
@@ -61,6 +62,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             return;
         }
         PreparedResponsesContext? portableRequest = null;
+        string? priorCompactionEnvelope = null;
+        Action<string>? observeCheckpoint = compactionTurn ? value => priorCompactionEnvelope = value : null;
         string preparedJson;
         try
         {
@@ -72,7 +75,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                     partition,
                     includeNativeToolReasoning: false,
                     preserveNativeIfSameRoute: true,
-                    allowNativeOnlyItems: hasOpaqueAgentMessage);
+                    allowNativeOnlyItems: hasOpaqueAgentMessage,
+                    observeCheckpoint: observeCheckpoint);
                 preparedJson = portableRequest.UpstreamRequestJson;
             }
             else
@@ -82,7 +86,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                     routeKey,
                     statelessUpstream: true,
                     conversationPartition: partition,
-                    preserveNativeAgentMessages: hasOpaqueAgentMessage);
+                    preserveNativeAgentMessages: hasOpaqueAgentMessage,
+                    observeCheckpoint: observeCheckpoint);
             }
         }
         catch (ProtocolAdapterException exception)
@@ -107,6 +112,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
 
         try
         {
+            var compactionEvidenceJson = portableRequest?.PortableRequestJson ?? preparedJson;
             if (compactionTurn)
                 preparedJson = CodexCompaction.PrepareUpstreamRequest(preparedJson);
 
@@ -170,7 +176,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             }
 
             await ForwardBufferedAsync(context, pool, rawResponsesJson,
-                portableRequest?.PortableRequestJson ?? preparedJson, chatJson, toolNames,
+                compactionEvidenceJson, priorCompactionEnvelope, chatJson, toolNames,
                 requirements, routeKey, partition, compactionTurn, downstreamStreaming,
                 replayStore, portableRequest, storeCompletedReplay).ConfigureAwait(false);
         }
@@ -204,7 +210,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         bool storeCompletedReplay = true)
     {
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.reason", rejection?.Code ?? "native_route_probe");
-        var selections = new List<(Provider Provider, ProviderModel Model, RaceCandidate Candidate, string AccountId)>();
+        var selections = new List<(Provider Provider, ProviderModel Model, RaceCandidate Candidate, CodexReplayAccountBinding Binding)>();
         var rejectedReasons = new List<string>();
 
         // Only explicit members of this pool may receive the encrypted task. A
@@ -234,15 +240,15 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                 continue;
             }
 
-            var accountId = await resolver.ResolveExactAsync(provider, clientToken, context.RequestAborted)
+            var account = await resolver.ResolveExactAccountAsync(provider, clientToken, context.RequestAborted)
                 .ConfigureAwait(false);
-            if (accountId is null)
+            if (account is null)
             {
                 rejectedReasons.Add("account_provenance_mismatch");
                 continue;
             }
 
-            selections.Add((provider, model, new RaceCandidate(member, model), accountId));
+            selections.Add((provider, model, new RaceCandidate(member, model), CodexReplayAccountBinding.FromAccount(account)));
         }
 
         foreach (var reason in rejectedReasons.Distinct(StringComparer.Ordinal).Take(16))
@@ -267,19 +273,9 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         var selected = selections[0];
         var upstreamModelId = selected.Candidate.UpstreamModelId;
         var upstreamProtocol = selected.Model.ProtocolOverride ?? selected.Provider.Protocol;
-        var routeDescriptor = JsonSerializer.Serialize(new
-        {
-            ProviderId = selected.Provider.Id,
-            ProviderKind = selected.Provider.Kind,
-            ProviderModelId = selected.Model.Id,
-            UpstreamModelId = upstreamModelId,
-            BaseUrl = selected.Provider.BaseUrl,
-            Protocol = upstreamProtocol,
-            OAuthAccountId = selected.AccountId,
-        });
-        var routeKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            Encoding.UTF8.GetBytes(routeDescriptor)));
-        var partition = context.Request.Headers.Authorization.ToString();
+        var routeKey = ResponsesReplayStores.CreateRouteKey(selected.Provider, selected.Model, upstreamModelId,
+            upstreamProtocol, selected.Binding.AccountId, selected.Binding);
+        var partition = ResponsesReplayStores.GetAuthenticatedPartition(context);
         var replayStore = _replayStores.Portable;
         PreparedResponsesContext portableRequest;
         try
@@ -317,17 +313,25 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.first_party_candidates", 1);
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.account_sha256",
             Diagnostics.DiagnosticSession.Fingerprint(CodexClientToken.GetAuthenticated(context)!.AccountId));
+        using var gateLease = await ResponsesEndpoint.AcquireProviderSlotAsync(context, selected.Provider,
+            _raceService.ConcurrencyGate).ConfigureAwait(false);
+        if (gateLease is null)
+        {
+            Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.upstream_sent", false);
+            return;
+        }
+
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.upstream_sent", true);
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.third_party_sent", false);
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.encrypted_preserved", true);
 
-        var capture = new CodexExecutionCapture();
+        var capture = new CodexExecutionCapture { ReplayAccountBinding = selected.Binding };
         context.Items[typeof(NativeRaceExecution)] = new NativeRaceExecution(
             selected.Provider, selected.Model, usage, capture);
         await ResponsesEndpoint.ForwardCodexAsync(
             context,
             selected.Provider,
-            selected.AccountId,
+            selected.Binding.AccountId,
             upstreamJson,
             downstreamStreaming,
             context.RequestServices.GetRequiredService<ICodexResponsesExecutor>(),
@@ -347,6 +351,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         ExposedModel pool,
         string originalRequest,
         string compactionEvidenceJson,
+        string? priorCompactionEnvelope,
         string chatJson,
         ResponsesToolNameMap toolNames,
         CapabilityRequirements requirements,
@@ -360,6 +365,76 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
     {
         await using var body = new BoundedMemoryStream(MaxBodyBytes);
         var synthetic = CreateRaceContext(context, body);
+        if (compactionTurn)
+        {
+            var bufferedUsage = new RaceExecutionService.BufferedUsage();
+            synthetic.Features.Set(bufferedUsage);
+            var delivered = false;
+            var localFallback = false;
+            int? finalStatus = null;
+            try
+            {
+                await _raceService.ForwardAsync(synthetic, pool, chatJson, requirements).ConfigureAwait(false);
+                context.RequestAborted.ThrowIfCancellationRequested();
+                var status = synthetic.Response.StatusCode;
+                var payload = Encoding.UTF8.GetString(body.ToArray());
+                string? summary = null;
+                string? reason = null;
+                if (status is >= 200 and < 300)
+                {
+                    try { summary = OpenAiProtocolAdapter.ChatCompletionsResponseToResponses(payload, pool.PublicModelId, toolNames); }
+                    catch (Exception exception) when (exception is ProtocolAdapterException or JsonException)
+                    { reason = "summary_invalid"; }
+                }
+                else if (bufferedUsage.Record is { Attempts.Count: > 0 } usage &&
+                         usage.Attempts.Any(static attempt => CodexCompactionRelay.IsTransientStatus(attempt.StatusCode)) &&
+                         usage.Attempts.All(static attempt => !CodexCompactionRelay.IsNonRecoverableAttempt(attempt.StatusCode, attempt.FailureReason)) &&
+                         CodexCompactionRelay.IsRecoverableSummaryFailure(status, payload))
+                {
+                    reason = "summary_upstream_error";
+                }
+                if ((summary is not null || reason is not null) &&
+                    CodexCompactionRelay.TryBuildResume(compactionEvidenceJson, priorCompactionEnvelope, summary,
+                        false, downstreamStreaming, pool.PublicModelId, reason, out var compact))
+                {
+                    localFallback = compact.IsLocal;
+                    context.Response.StatusCode = StatusCodes.Status200OK;
+                    context.Response.ContentType = compact.Payload.Streaming ? "text/event-stream" : "application/json";
+                    if (compact.Payload.Streaming) context.Response.Headers.CacheControl = "no-cache";
+                    await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(compact.Payload.ResponsePayload), context.RequestAborted).ConfigureAwait(false);
+                    delivered = true;
+                    if (storeCompletedReplay && !context.RequestAborted.IsCancellationRequested)
+                        StoreCompleted(replayStore, originalRequest, portableRequest, compact.Payload.ResponsePayload,
+                            compact.Payload.Streaming, routeKey, partition, isSyntheticCheckpoint: true);
+                    return;
+                }
+                finalStatus = status is >= 200 and < 300 ? StatusCodes.Status502BadGateway : status;
+                if (status is >= 200 and < 300)
+                    await WriteErrorAsync(context, finalStatus.Value, "No readable context was available to finish compaction.", "compaction_summary_unavailable").ConfigureAwait(false);
+                else
+                {
+                    context.Response.StatusCode = status;
+                    context.Response.ContentType = synthetic.Response.ContentType ?? "application/json";
+                    await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(payload), context.RequestAborted).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                PropagateUsageRecorded(synthetic, context);
+                if (bufferedUsage.Record is { } record)
+                {
+                    var cancelled = !delivered && context.RequestAborted.IsCancellationRequested;
+                    await _raceService.PersistUsageAsync(record with
+                    {
+                        IsStreaming = downstreamStreaming,
+                        FinalStatusCode = delivered ? 200 : cancelled ? 499 : finalStatus ?? 502,
+                        FinalStatus = delivered ? LogicalRequestStatus.Succeeded : cancelled ? LogicalRequestStatus.Cancelled : LogicalRequestStatus.Failed,
+                        Attempts = localFallback ? record.Attempts.Select(static attempt => attempt with { IsWinner = false }).ToArray() : record.Attempts
+                    }).ConfigureAwait(false);
+                }
+            }
+            return;
+        }
         await _raceService.ForwardAsync(synthetic, pool, chatJson, requirements).ConfigureAwait(false);
         PropagateUsageRecorded(synthetic, context);
         context.RequestAborted.ThrowIfCancellationRequested();
@@ -385,52 +460,16 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                 "The race pool returned an invalid Chat Completions response.", exception.Code).ConfigureAwait(false);
             return;
         }
-        string completedPayload = responseJson;
-        var completedStreaming = false;
-        if (compactionTurn)
-        {
-            if (!CodexCompactionRelay.TryBuild(
-                    responseJson,
-                    upstreamStreaming: false,
-                    downstreamStreaming,
-                    pool.PublicModelId,
-                    out var compact,
-                    out var error,
-                    out var errorCode,
-                    out var budgetDiagnostic,
-                    exactRecentUserMessages: CodexCompaction.ExtractRecentUserMessages(compactionEvidenceJson),
-                    priorCheckpoints: CodexCompaction.ExtractPriorCheckpoints(compactionEvidenceJson)))
-            {
-                CodexCompactionRelay.CaptureBudgetDiagnostic(budgetDiagnostic);
-                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                    error, errorCode).ConfigureAwait(false);
-                return;
-            }
-
-            completedPayload = compact.ResponsePayload;
-            completedStreaming = compact.Streaming;
-            if (Encoding.UTF8.GetByteCount(compact.ResponsePayload) > MaxBodyBytes)
-            {
-                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                    "The converted Responses body exceeds the 20 MiB gateway limit.", "response_too_large").ConfigureAwait(false);
-                return;
-            }
-            context.Response.StatusCode = StatusCodes.Status200OK;
-            context.Response.ContentType = compact.Streaming ? "text/event-stream" : "application/json";
-            if (compact.Streaming) context.Response.Headers.CacheControl = "no-cache";
-            await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(compact.ResponsePayload), context.RequestAborted).ConfigureAwait(false);
-        }
-        else
-        {
-            context.Response.StatusCode = StatusCodes.Status200OK;
-            context.Response.ContentType = "application/json";
-            await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(responseJson), context.RequestAborted).ConfigureAwait(false);
-        }
+        if (synthetic.Features.Get<RaceResponsesTurnBoundary>() is { } turnBoundary)
+            responseJson = turnBoundary.Apply(responseJson, streaming: false);
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        context.Response.ContentType = "application/json";
+        await WriteBoundedAsync(context.Response.Body, Encoding.UTF8.GetBytes(responseJson), context.RequestAborted).ConfigureAwait(false);
 
         if (storeCompletedReplay)
         {
-            StoreCompleted(replayStore, originalRequest, portableRequest, completedPayload, completedStreaming,
-                routeKey, partition, isSyntheticCheckpoint: compactionTurn);
+            StoreCompleted(replayStore, originalRequest, portableRequest, responseJson, false,
+                routeKey, partition, isSyntheticCheckpoint: false);
         }
     }
 
@@ -664,7 +703,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         {
             _downstream = downstream;
             _raceContext = raceContext;
-            _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames, failEmptyCompletion, collectTrailingUsage: true);
+            _adapter = new ChatCompletionsResponsesStreamAdapter(model, toolNames, failEmptyCompletion,
+                requireTrustedFinish: true, collectTrailingUsage: true);
             _onCompleted = onCompleted;
         }
 
@@ -795,6 +835,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             var isComplete = item.Event == "response.completed";
             var isFailed = item.Event == "response.failed";
             var isIncomplete = item.Event == "response.incomplete";
+            if (isComplete && _raceContext.Features.Get<RaceResponsesTurnBoundary>() is { } turnBoundary)
+                item = item with { Data = turnBoundary.Apply(item.Data, streaming: true) };
             var serialized = SerializeEvent(item);
             var data = Encoding.UTF8.GetBytes(serialized);
             await WriteDownstreamAsync(data, cancellationToken).ConfigureAwait(false);

@@ -60,7 +60,7 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
 
     public static int ProtocolAdapterStatus(ProtocolAdapterException exception)
         => exception.Code is "invalid_native_input_item" or "invalid_protocol_payload" or
-            "invalid_protocol_parameter" or "invalid_compaction_envelope"
+            "invalid_protocol_parameter" or "invalid_compaction_envelope" or Compatibility.AlibabaTokenPlanResponsesRequestPolicy.InvalidCallIdCode
             ? StatusCodes.Status400BadRequest
             : StatusCodes.Status409Conflict;
 
@@ -337,6 +337,7 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
     private static string SafePath(string? path)
     {
         if (path is "/v1/models" or "/v1/responses" or "/v1/chat/completions" or "/v1/messages" or "/v1/search" or "/v1/search/messages" or "/mcp") return path;
+        if (path is "/mcp/vision" or "/mcp/search" or "/mcp/inspiration" or "/mcp/project-memory") return path;
         return "/[other-route]";
     }
 }

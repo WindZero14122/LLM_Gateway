@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -143,7 +143,9 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         }
 
         // 额度保护：5 小时窗口和周窗口分别与自己的阈值比较，任一触发即拦截。
-        if (_runtimeConfiguration?.QuotaProtection.Enabled != false && _historyStore is not null)
+        if (executionCapture?.IsAutoReviewRequest != true &&
+            _runtimeConfiguration?.QuotaProtection.Enabled != false &&
+            _historyStore is not null)
         {
             var latestSnapshot = await _historyStore.GetLatestAsync(provider.Id, accountId, cancellationToken).ConfigureAwait(false);
             var decision = CodexQuotaProtectionRules.Evaluate(
@@ -179,6 +181,32 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
         var preparedJson = CodexFastModeRequest.Apply(rawJson, useFastMode);
         var normalizedJson = CodexResponsesRequestNormalizer.Normalize(preparedJson);
+        var maxNativeRequestBytes = executionCapture?.RequestBodyLimitBytes ?? ResponsesRequestBodyBudget.CodexLimitBytes;
+        var normalizedBytes = System.Text.Encoding.UTF8.GetByteCount(normalizedJson);
+        if (normalizedBytes > maxNativeRequestBytes)
+        {
+            const string code = "request_too_large";
+            executionCapture?.FailureReason = code;
+            DiagnosticSession.Current?.Set("request_body.limit_bytes", maxNativeRequestBytes);
+            DiagnosticSession.Current?.Set("request_body.observed_bytes_lower_bound", normalizedBytes);
+            DiagnosticSession.Current?.Set("request_body.failure_phase", "serialized_body");
+            DiagnosticSession.Current?.Set("request_body.upstream_sent", false);
+            DiagnosticSession.Current?.Fail(413, code, "request_prepare");
+            return new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.RequestEntityTooLarge)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    error = new
+                    {
+                        message = $"The normalized Codex request exceeds the {maxNativeRequestBytes / (1024 * 1024)} MiB gateway limit.",
+                        type = "invalid_request_error", code,
+                        details = new { limit_bytes = maxNativeRequestBytes, observed_bytes_lower_bound = normalizedBytes,
+                            failure_phase = "serialized_body", retry_after_compaction = false }
+                    }
+                }), System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+
         if (executionCapture is not null)
         {
             executionCapture.RawRequestJson = normalizedJson;
@@ -192,6 +220,9 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
         while (true)
         {
+            if (executionCapture?.ReplayAccountBinding is { } binding && !binding.Matches(lease))
+                throw new OAuthTokenException("oauth_account_changed", "The Codex OAuth account changed before the request was sent. Retry with the current account.");
+
             if (!sendBudget.TryBegin(out var attemptIndex))
             {
                 throw new CodexTransportException(

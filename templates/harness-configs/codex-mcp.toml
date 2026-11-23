@@ -1,0 +1,3 @@
+[mcp_servers.llm-gateway-project]
+url = "http://127.0.0.1:8317/mcp"
+bearer_token_env_var = "LLM_GATEWAY_PROJECT_KEY"

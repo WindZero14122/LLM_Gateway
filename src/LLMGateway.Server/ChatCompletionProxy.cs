@@ -8,6 +8,7 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Providers.Protocols;
+using LLMGateway.Server.Acp;
 using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Server;
@@ -121,6 +122,7 @@ public sealed class ChatCompletionProxy(
         var requestWasStreaming = false;
         ResponseUsageCapture? captured = null;
         AntigravityExecutionCapture? antigravityExecutionCapture = null;
+        AcpExecutionCapture? acpExecutionCapture = null;
         try
         {
             if (context.Request.ContentLength is > MaxRequestBodyBytes)
@@ -228,16 +230,19 @@ public sealed class ChatCompletionProxy(
                     await WriteErrorAsync(context, 422, "ACP providers are unavailable in race pools.", "acp_race_unsupported");
                     return;
                 }
-                var adapted = await context.RequestServices.GetRequiredService<LLMGateway.Server.Acp.AcpApiAdapter>().ExecuteAsync(
-                    context, provider, rawJson, publicModelId, upstreamModelId, isStreaming, responses: false, upstreamCancellationToken);
+                acpExecutionCapture = new();
+                var adapted = await context.RequestServices.GetRequiredService<AcpApiAdapter>().ExecuteAsync(
+                    context, provider, rawJson, publicModelId, upstreamModelId, isStreaming, responses: false, upstreamCancellationToken, acpExecutionCapture);
                 captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
                 var acpCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
                 await RecordUsageAsync(context, new UsageRecord(requestId, startedAt, publicModelId, isStreaming,
                     adapted.StatusCode, stopwatch.ElapsedMilliseconds,
-                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode, adapted.IsSuccessStatusCode, false,
+                    acpExecutionCapture.PromptSent ? [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode, adapted.IsSuccessStatusCode, false,
                         adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
-                        acpCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), acpCost?.CostSource)],
-                    adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed), CancellationToken.None);
+                        acpCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), acpCost?.CostSource,
+                        FailureReason: acpExecutionCapture.FailureCode)] : [],
+                    adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded :
+                    acpExecutionCapture.PromptSent ? LogicalRequestStatus.Failed : LogicalRequestStatus.Rejected), CancellationToken.None);
                 return;
             }
 
@@ -655,14 +660,17 @@ public sealed class ChatCompletionProxy(
 
             // 客户端断开/超时时若已捕获部分 usage（流式事件里的最终统计），
             // 记录真实 token 而不是整单 Unknown。
-            var tokens = partialTokens ?? antigravityExecutionCapture?.Tokens ?? UsageTokens.Unknown;
+            var tokens = partialTokens ?? acpExecutionCapture?.Tokens ?? antigravityExecutionCapture?.Tokens ?? UsageTokens.Unknown;
             var cost = routedProviderModel is { Pricing: { } pricing }
                 ? CostCalculator.Calculate(tokens, pricing)
                 : null;
-            var attempts = antigravityExecutionCapture is null
+            var attempts = acpExecutionCapture is { PromptSent: false }
+                ? Array.Empty<UsageAttempt>()
+                : antigravityExecutionCapture is null
                 ? [new UsageAttempt(providerId, providerModelId, upstreamModelId, statusCode,
-                    IsWinner: false, wasCancelled, tokens, null, stopwatch.ElapsedMilliseconds,
-                    cost?.CalculatedCost, ToPriceSnapshot(routedProviderModel?.Pricing), cost?.CostSource)]
+                    IsWinner: false, wasCancelled, tokens, acpExecutionCapture?.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                    cost?.CalculatedCost, ToPriceSnapshot(routedProviderModel?.Pricing), cost?.CostSource,
+                    FailureReason: acpExecutionCapture?.FailureCode)]
                 : AntigravityUsageAttemptMapper.Map(
                     providerId, providerModelId, upstreamModelId, statusCode, wasCancelled, tokens,
                     antigravityExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds,

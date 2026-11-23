@@ -1,5 +1,6 @@
 ﻿using System.Net.Http.Headers;
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 using LLMGateway.Core;
 
@@ -11,6 +12,8 @@ namespace LLMGateway.Providers;
 /// </summary>
 public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
 {
+    private const int MaxCompactionRateLimitAttempts = 3;
+    private static readonly TimeSpan MaxCompactionRetryAfter = TimeSpan.FromSeconds(10);
     private readonly HttpClient _httpClient;
     private readonly IProviderHttpClientResolver _httpClientResolver;
 
@@ -53,6 +56,14 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                                            execution is { AllowCompactionServerErrorRetry: true, Protocol: UpstreamProtocol.Responses } &&
                                            modelMatchesRetryPolicy;
         var compactionServerRetryUsed = false;
+        var compactionRateLimitRetryEnabled = !commandCode && execution is
+        {
+            Kind: ProviderKind.OpenAiCompatibleApiKey,
+            Protocol: UpstreamProtocol.Responses,
+            AllowRetry: true,
+            AllowCompactionRateLimitRetry: true
+        };
+        var previousSends = compactionRateLimitRetryEnabled ? execution?.AttemptCollector?.Attempts.Count ?? 0 : 0;
         for (var attemptIndex = 1; ; attemptIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -93,6 +104,23 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
                 return new UpstreamResponse(response);
+            }
+
+            var sendNumber = previousSends + attemptIndex;
+            if (compactionRateLimitRetryEnabled && sendNumber < MaxCompactionRateLimitAttempts &&
+                response.StatusCode == HttpStatusCode.TooManyRequests &&
+                GetCompactionRateLimitDelay(response, sendNumber) is { } retryDelay)
+            {
+                const string reason = "compaction_rate_limit_retry";
+                var status = (int)response.StatusCode;
+                var retryTraceId = ReadTrace(response);
+                stopwatch.Stop();
+                observe?.Invoke(status, stopwatch.ElapsedMilliseconds, reason, retryTraceId);
+                execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
+                    attemptIndex, status, stopwatch.ElapsedMilliseconds, reason, retryTraceId));
+                response.Dispose();
+                await Task.Delay(retryDelay, cancellationToken).ConfigureAwait(false);
+                continue;
             }
 
             if (compactionServerRetryEnabled &&
@@ -151,6 +179,17 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
             response.Dispose();
             await Task.Delay(CommandCodeRequestPolicy.GetRetryDelay(attemptIndex - 1), cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private static TimeSpan? GetCompactionRateLimitDelay(HttpResponseMessage response, int sendNumber)
+    {
+        var retryAfter = response.Headers.RetryAfter;
+        var requested = retryAfter?.Delta ?? retryAfter?.Date - DateTimeOffset.UtcNow;
+        if (requested > MaxCompactionRetryAfter)
+            return null;
+
+        var minimumDelay = TimeSpan.FromSeconds(sendNumber);
+        return requested > minimumDelay ? requested : minimumDelay;
     }
 
     private static string? ReadTrace(HttpResponseMessage response)

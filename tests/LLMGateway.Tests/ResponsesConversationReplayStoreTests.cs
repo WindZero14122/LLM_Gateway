@@ -526,6 +526,31 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
+    public void Portable_context_replays_complete_foreign_round_with_multiple_outputs_without_reasoning()
+    {
+        var store = CreateStore();
+        Assert.True(store.TryStorePortableCompleted(
+            """{"model":"m","input":"find it"}""",
+            """{"id":"resp_other_multi_output","object":"response","status":"completed","output":[{"type":"custom_tool_call","id":"ctc1","call_id":"call-owned","name":"exec","input":"{}"}]}""",
+            streaming: false,
+            "vendor/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: false));
+
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"foreign-state"},{"type":"custom_tool_call","id":"ctc1","call_id":"call-owned","name":"exec","input":"{}"},{"type":"custom_tool_call_output","call_id":"call-owned","output":"one"},{"type":"custom_tool_call_output","call_id":"call-owned","output":"two"}]}""";
+        var prepared = store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        Assert.DoesNotContain("foreign-state", prepared.UpstreamRequestJson, StringComparison.Ordinal);
+        Assert.Equal(2, upstream.RootElement.GetProperty("input").EnumerateArray()
+            .Count(item => item.GetProperty("type").GetString() == "custom_tool_call_output"));
+    }
+
+    [Fact]
     public void Portable_context_does_not_assign_output_route_to_tool_calls_only_replayed_as_input()
     {
         var store = CreateStore();
@@ -593,10 +618,126 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
-    public void Portable_context_rejects_an_incomplete_round_after_restart()
+    public void Portable_context_recovers_multiple_ordered_custom_outputs_with_interleaved_rounds()
+    {
+        var store = CreateStore();
+        var input = new JsonArray
+        {
+            new JsonObject { ["type"] = "reasoning", ["id"] = "r-exec", ["encrypted_content"] = "exec-native-state" },
+            new JsonObject { ["type"] = "custom_tool_call", ["id"] = "ctc-exec", ["call_id"] = "call-exec", ["name"] = "exec", ["input"] = "{}" },
+            new JsonObject { ["type"] = "custom_tool_call_output", ["call_id"] = "call-exec", ["output"] = "first" },
+            new JsonObject
+            {
+                ["type"] = "custom_tool_call_output",
+                ["call_id"] = "call-exec",
+                ["output"] = new JsonArray
+                {
+                    new JsonObject { ["type"] = "input_text", ["text"] = "second-part" }
+                }
+            },
+            new JsonObject { ["type"] = "custom_tool_call_output", ["call_id"] = "call-exec", ["output"] = "third" },
+            new JsonObject { ["type"] = "reasoning", ["id"] = "r-wait", ["encrypted_content"] = "wait-native-state" },
+            new JsonObject { ["type"] = "function_call", ["id"] = "fc-wait", ["call_id"] = "call-wait", ["name"] = "wait", ["arguments"] = "{}" },
+            new JsonObject { ["type"] = "function_call_output", ["call_id"] = "call-wait", ["output"] = "waited" },
+            new JsonObject { ["type"] = "custom_tool_call_output", ["call_id"] = "call-exec", ["output"] = "fourth" },
+            new JsonObject { ["type"] = "custom_tool_call_output", ["call_id"] = "call-exec", ["output"] = "fifth" }
+        };
+
+        var prepared = store.PreparePortableRequest(
+            new JsonObject { ["model"] = "m", ["input"] = input }.ToJsonString(),
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var upstreamInput = upstream.RootElement.GetProperty("input");
+        var customOutputs = upstreamInput.EnumerateArray()
+            .Where(item => item.TryGetProperty("call_id", out var id) && id.GetString() == "call-exec" &&
+                           item.GetProperty("type").GetString() == "custom_tool_call_output")
+            .ToArray();
+        Assert.Equal(5, customOutputs.Length);
+        Assert.Equal("first", customOutputs[0].GetProperty("output").GetString());
+        Assert.Equal("second-part", customOutputs[1].GetProperty("output")[0].GetProperty("text").GetString());
+        Assert.Equal("third", customOutputs[2].GetProperty("output").GetString());
+        Assert.Equal("fourth", customOutputs[3].GetProperty("output").GetString());
+        Assert.Equal("fifth", customOutputs[4].GetProperty("output").GetString());
+
+        var toolOrder = upstreamInput.EnumerateArray()
+            .Where(item => item.TryGetProperty("type", out var type) && type.GetString() is
+                "custom_tool_call" or "custom_tool_call_output" or "function_call" or "function_call_output")
+            .Select(item => item.GetProperty("type").GetString() + ":" + item.GetProperty("call_id").GetString())
+            .ToArray();
+        Assert.Equal(new[]
+        {
+            "custom_tool_call:call-exec",
+            "custom_tool_call_output:call-exec",
+            "custom_tool_call_output:call-exec",
+            "custom_tool_call_output:call-exec",
+            "function_call:call-wait",
+            "function_call_output:call-wait",
+            "custom_tool_call_output:call-exec",
+            "custom_tool_call_output:call-exec"
+        }, toolOrder);
+    }
+
+    [Fact]
+    public void Portable_context_recovers_multiple_ordered_function_outputs_after_restart()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"function-native-state"},{"type":"function_call","id":"client-fc1","call_id":"call-function","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call-function","output":"one"},{"type":"function_call_output","call_id":"call-function","output":"two"}]}""";
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
+
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal("function-native-state", input[0].GetProperty("encrypted_content").GetString());
+        Assert.Equal(new[] { "one", "two" }, input.EnumerateArray()
+            .Where(item => item.GetProperty("type").GetString() == "function_call_output")
+            .Select(item => item.GetProperty("output").GetString())
+            .ToArray());
+    }
+
+    [Fact]
+    public async Task Portable_context_rejects_an_incomplete_round_with_bounded_diagnostics()
     {
         var store = CreateStore();
         const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"incomplete-state"},{"type":"custom_tool_call","id":"client-ctc1","call_id":"call-incomplete","name":"exec","input":"{}"},{"type":"function_call_output","call_id":"call-incomplete","output":"done"}]}""";
+        var (_, diagnosticStore, session, _) = DiagnosticResponseTests.Fixture("/v1/responses", 409, "application/json");
+        var previous = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current;
+        try
+        {
+            LLMGateway.Core.Diagnostics.DiagnosticExecution.Current = session;
+            var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+                request,
+                "codex/model",
+                "Bearer local-key",
+                includeNativeToolReasoning: true));
+            Assert.Equal("native_tool_context_unavailable", exception.Code);
+            session.CaptureReplayRejected(request, exception);
+            await session.SaveAsync();
+
+            var record = Assert.Single(diagnosticStore.Records);
+            Assert.Equal("native_reasoning_unverified", record.Configuration["replay.reject.reason"]);
+            Assert.Equal("tool_round_mismatched_output", record.Configuration["replay.tool_round.reason"]);
+            Assert.Equal("1", record.Configuration["replay.tool_round.call_index"]);
+            Assert.Equal("1", record.Configuration["replay.tool_round.output_count"]);
+            Assert.Equal("missing", record.Configuration["replay.native_reasoning_attachment"]);
+            var serialized = JsonSerializer.Serialize(record);
+            Assert.DoesNotContain("incomplete-state", serialized, StringComparison.Ordinal);
+            Assert.DoesNotContain("call-incomplete", serialized, StringComparison.Ordinal);
+        }
+        finally { LLMGateway.Core.Diagnostics.DiagnosticExecution.Current = previous; }
+    }
+
+    [Fact]
+    public void Portable_context_rejects_duplicate_tool_calls_after_restart()
+    {
+        var store = CreateStore();
+        const string request = """{"model":"m","input":[{"type":"reasoning","id":"client-r1","encrypted_content":"duplicate-state"},{"type":"custom_tool_call","id":"client-ctc1","call_id":"call-duplicate","name":"exec","input":"{}"},{"type":"custom_tool_call_output","call_id":"call-duplicate","output":"done"},{"type":"custom_tool_call","id":"client-ctc2","call_id":"call-duplicate","name":"exec","input":"{}"}]}""";
 
         var exception = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
             request,

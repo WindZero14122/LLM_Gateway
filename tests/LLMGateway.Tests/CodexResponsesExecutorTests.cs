@@ -51,6 +51,33 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(1, tokens.InvalidateCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_lease_for_a_rebound_account_is_never_sent(bool rebindOnRetry)
+    {
+        var calls = 0;
+        var handler = new Handler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("{}") };
+        });
+        var client = new CodexResponsesClient(new HttpClient(handler),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var tokens = new FakeTokens(attempt => rebindOnRetry && attempt == 1 ? "old-workspace" : "new-workspace");
+        var executor = new CodexResponsesExecutor(tokens, client);
+        var capture = new CodexExecutionCapture
+        {
+            ReplayAccountBinding = new CodexReplayAccountBinding("a", "old-workspace", null)
+        };
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() => executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{}", false,
+            useFastMode: false, allowTransportRetry: false, executionCapture: capture, sessionId: null));
+        Assert.Equal("oauth_account_changed", exception.Code);
+        Assert.Equal(rebindOnRetry ? 1 : 0, calls);
+    }
+
     [Fact]
     public async Task Removes_codex_unsupported_max_output_tokens_before_sending()
     {
@@ -300,12 +327,13 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal("Hello", input[1].GetProperty("content")[0].GetProperty("text").GetString());
     }
 
-    private sealed class FakeTokens : IOAuthTokenCoordinator
+    private sealed class FakeTokens(Func<int, string?>? getWorkspace = null) : IOAuthTokenCoordinator
     {
         public int AcquireCount { get; private set; }
         public int InvalidateCount { get; private set; }
         public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
-            => Task.FromResult(new OAuthAccessTokenLease(accountId, "access-" + ++AcquireCount, DateTimeOffset.UtcNow.AddHours(1)));
+            => Task.FromResult(new OAuthAccessTokenLease(accountId, "access-" + ++AcquireCount, DateTimeOffset.UtcNow.AddHours(1),
+                getWorkspace?.Invoke(AcquireCount)));
         public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
         {
             InvalidateCount++;
@@ -413,6 +441,43 @@ public sealed class CodexResponsesExecutorTests
 
         Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
         Assert.Equal(1, tokens.AcquireCount);
+    }
+
+    [Fact]
+    public async Task Quota_protection_allows_resolved_auto_review_request_below_threshold()
+    {
+        var tokens = new FakeTokens();
+        var sends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            sends++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        })),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
+            DateTimeOffset.UtcNow,
+            "pro",
+            "pro",
+            new CodexOAuthUsageWindow(97.5m, 300, DateTimeOffset.UtcNow.AddHours(2)),
+            null,
+            null));
+        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+        var capture = new CodexExecutionCapture { IsAutoReviewRequest = true };
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"codex-auto-review\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            executionCapture: capture,
+            sessionId: null);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Null(capture.FailureReason);
+        Assert.Equal(1, tokens.AcquireCount);
+        Assert.Equal(1, sends);
     }
 
     private sealed class FakeQuotaHistoryStore(CodexOAuthUsageSnapshot? snapshot) : ICodexOAuthQuotaHistoryStore

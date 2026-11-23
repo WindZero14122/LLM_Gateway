@@ -29,6 +29,9 @@ public static class ProjectContextConstants
     public const int MaxMemoryTagLength = 64;
     public const int MaxMemorySearchLimit = 20;
     public const int MaxMemorySearchCandidates = 2000;
+    public const string CoreStandardTag = "development-standard";
+    public const int MaxBootstrapStandards = 6;
+    public const int MaxBootstrapStandardChars = 384;
 }
 
 public enum DocumentSourceKind
@@ -233,6 +236,10 @@ public sealed record ContextMemoryItem(
     IReadOnlyList<string> Tags,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc);
+
+public sealed record ContextMemoryListResponse(
+    int SchemaVersion,
+    IReadOnlyList<ContextMemoryItem> Memories);
 
 public sealed record ContextMemorySearchResult(
     string MemoryId,
