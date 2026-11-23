@@ -1,5 +1,7 @@
 # ACP API 接入：0.73.3
 
+> 自 0.78.1 起，模型目录与推理强制使用网关管理的独立 profile。升级后旧的共享配置必须在“ACP 本机配置”中重新保存；使用缓存登录时，请用该页面显示的 `--gemini-dir` 路径认证，不复制日常 CLI 凭据。ACP Direct 模型仍可用于普通 Chat Completions / Responses，但不再列入 Codex 可选目录。本文下方的历史验收记录保留原状。
+
 ## 已交付范围
 
 新增独立的 `ProviderKind.AcpAgent`，供应商列表提供 `Antigravity ACP` 内置入口，也允许手动添加其他 ACP Agent；对下游仍提供 `/v1/chat/completions` 与 `/v1/responses`。网关作为 ACP v1 客户端，使用官方 `agy acp` 子进程，不读取或转用原有 Antigravity OAuth Token。旧供应商保持独立。
@@ -10,10 +12,10 @@
 
 ## 使用
 
-1. 在供应商页选择内置的 `Antigravity ACP` 卡片，或选择“添加 ACP 供应商”配置其他 ACP Agent。内置入口会自动探测 `agy`，默认复用已登录的官方 CLI；只有需要 API Key 时才切换登录方式。网关不会安装 CLI。
+1. 在供应商页选择内置的 `Antigravity ACP` 卡片，或选择“添加 ACP 供应商”配置其他 ACP Agent。内置入口会自动探测 `agy`。网关不会安装 CLI。
    启动参数、可执行文件、并发、超时和独立配置目录位于“高级设置”。未检测到 CLI 时可在高级设置中浏览选择；自定义 ACP Agent 仍会显示名称与可执行文件选项。内置 `Antigravity ACP` 使用固定供应商 ID 独立去重；已添加其他 ACP Agent 时仍会显示，保存后也不会重复出现占位卡。
 2. “测试握手”只发送 `initialize`，不登录、不创建会话、不调用模型。实际 CLI 返回协议版本 1 才算通过；通过不代表账号、推理或工具隔离验收通过。
-3. 保存后，在供应商详情的“ACP 本机配置”读取独立 profile 路径。内置 `Antigravity ACP` 首次配置默认推荐 `cached`，复用已登录的官方 CLI；系统密钥环是否按 profile 隔离未完成验证，不能保证与日常 CLI 账号独立，仅在明确确认官方 CLI 所用账号后使用。自定义 ACP Agent 的 Core 默认仍为 `gemini-api-key`；需要登录时，手动以官方 CLI 的 `--gemini-dir <profile>` 进行。网关不自动打开浏览器或切换账号。
+3. 保存后，在供应商详情的“ACP 本机配置”读取独立 profile 路径。内置 `Antigravity ACP` 默认使用 `cached`。需要登录时，手动以官方 CLI 的 `--gemini-dir <profile>` 进行；网关不自动打开浏览器、复制登录状态或切换账号。仍需确认官方 CLI 实际使用的账号，系统密钥环的账号隔离未验收。自定义 ACP Agent 的 Core 默认仍为 `gemini-api-key`。
 4. API Key 方式选择 `gemini-api-key`，从启动网关进程的 `GEMINI_API_KEY` 环境变量读取；Key 不填入启动参数，不存入网关 JSON。`agent-platform` 使用官方 CLI 支持的应用默认凭据。此功能不保证任何个人订阅转 API 用法获得允许。
 5. 打开“添加模型/同步模型”，网关会从 ACP `session/new` 自动读取模型目录；勾选后导入。若目录读取因未登录、空目录或协议差异失败，仍可在手动输入中填写精确模型 ID。模型切换必须被 Agent 确认，不存在时返回错误，不悄悄使用默认模型。
 6. 在现有下游选择该模型，继续使用网关 Local API Key。示例：

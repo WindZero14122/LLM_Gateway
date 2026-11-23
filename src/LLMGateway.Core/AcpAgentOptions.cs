@@ -3,7 +3,6 @@ namespace LLMGateway.Core;
 /// <summary>Machine-local ACP launch configuration. Never part of portable provider data.</summary>
 public sealed record AcpAgentOptions
 {
-    public const string OfficialGeminiProfileDirectoryName = ".gemini";
     public string ExecutablePath { get; init; } = string.Empty;
     public string[] Arguments { get; init; } = ["acp"];
     public int MaxConcurrency { get; init; } = 2;
@@ -33,17 +32,8 @@ public sealed record AcpAgentOptions
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(configurationDirectory);
         ArgumentNullException.ThrowIfNull(options);
-        if (options.UseIsolatedProfile)
-        {
-            return Path.Combine(configurationDirectory, "profile");
-        }
-
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrWhiteSpace(home))
-        {
-            throw new InvalidOperationException("The user profile directory is unavailable.");
-        }
-
-        return Path.Combine(home, OfficialGeminiProfileDirectoryName);
+        if (!options.UseIsolatedProfile)
+            throw new InvalidOperationException("Shared ACP profiles cannot be used by the gateway.");
+        return Path.Combine(configurationDirectory, "profile");
     }
 }

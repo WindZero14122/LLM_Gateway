@@ -9304,6 +9304,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             AcpApiException { Code: "acp_authentication_required" } => "官方 CLI 尚未登录，或当前登录已失效。",
             AcpApiException { Code: "acp_not_configured" } => "请先保存 ACP 本机配置。",
+            AcpApiException { Code: "acp_isolated_profile_required" } => "请重新保存 ACP 配置，并在独立目录中认证。",
             AcpApiException { Code: "acp_api_key_missing" } => "尚未设置 GEMINI_API_KEY。",
             AcpApiException { Code: "acp_catalog_timeout" } => "读取模型目录超时。",
             _ => exception.Message

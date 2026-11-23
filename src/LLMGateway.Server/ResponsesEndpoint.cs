@@ -9,6 +9,7 @@ using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Providers.Codex;
+using LLMGateway.Server.Acp;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Testing;
 using LLMGateway.Providers.Antigravity;
@@ -113,6 +114,7 @@ public static class ResponsesEndpoint
         var usageCapture = new UsageCapture();
         AntigravityExecutionCapture? antigravityExecutionCapture = null;
         CodexExecutionCapture? codexExecutionCapture = null;
+        AcpExecutionCapture? acpExecutionCapture = null;
 
         try
         {
@@ -507,7 +509,7 @@ public static class ResponsesEndpoint
             ? StorePortableReplay(payload, streaming)
             : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition,
                 allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
-        if (isThreadTitleRequest || (provider.Kind == ProviderKind.AcpAgent && !LLMGateway.Server.Acp.AcpApiAdapter.ShouldStore(rawJson)))
+        if (isThreadTitleRequest || (provider.Kind == ProviderKind.AcpAgent && !AcpApiAdapter.ShouldStore(rawJson)))
         {
             // A title helper call is an isolated Codex task, not a conversation turn.
             usageCapture.StoreCompletedReplay = null;
@@ -672,8 +674,9 @@ public static class ResponsesEndpoint
             }
             else if (provider.Kind == ProviderKind.AcpAgent)
             {
-                var adapted = await context.RequestServices.GetRequiredService<LLMGateway.Server.Acp.AcpApiAdapter>().ExecuteAsync(
-                    context, provider, preparedJson, modelId, upstreamModelId, requestWasStreaming, responses: true, upstreamCancellationToken);
+                acpExecutionCapture = new();
+                var adapted = await context.RequestServices.GetRequiredService<AcpApiAdapter>().ExecuteAsync(
+                    context, provider, preparedJson, modelId, upstreamModelId, requestWasStreaming, responses: true, upstreamCancellationToken, acpExecutionCapture);
                 usageCapture.TransportFailureCode = adapted.IsSuccessStatusCode ? null : adapted.StatusCode;
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;
@@ -789,7 +792,8 @@ public static class ResponsesEndpoint
                 return;
             }
 
-            if (!isThreadTitleRequest && !(provider.Kind == ProviderKind.AcpAgent && !LLMGateway.Server.Acp.AcpApiAdapter.ShouldStore(rawJson)) && !usageCapture.ReplayStored &&
+            if (!isThreadTitleRequest && (acpExecutionCapture is null or { Completed: true }) &&
+                !(provider.Kind == ProviderKind.AcpAgent && !AcpApiAdapter.ShouldStore(rawJson)) && !usageCapture.ReplayStored &&
                 context.Response.StatusCode is >= 200 and < 300 && usageCapture.ResponsePayload is { } responsePayload)
             {
                 if (portableRequest is not null)
@@ -986,7 +990,14 @@ public static class ResponsesEndpoint
                     antigravityExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds;
             }
 
-            var statusCode = compactionDelivered ? StatusCodes.Status200OK : upstreamResponseTooLarge
+            if (acpExecutionCapture is not null)
+            {
+                usageCapture.Tokens = acpExecutionCapture.Tokens;
+                usageCapture.TimeToFirstMeaningfulOutputMilliseconds = acpExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds;
+                usageCapture.FailureReason ??= acpExecutionCapture.FailureCode;
+            }
+            var acpBeforePrompt = selectedProvider?.Kind == ProviderKind.AcpAgent && acpExecutionCapture?.PromptSent != true;
+            var statusCode = compactionDelivered || acpExecutionCapture is { Completed: true } ? StatusCodes.Status200OK : upstreamResponseTooLarge
                 ? StatusCodes.Status502BadGateway
                 : usageCapture.Delivery is { } delivery
                 ? delivery.ResolveStatus(context.Response.StatusCode, context.RequestAborted.IsCancellationRequested, usageCapture.TransportFailureCode)
@@ -1005,7 +1016,7 @@ public static class ResponsesEndpoint
                     ? (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds
                     : stopwatch.ElapsedMilliseconds;
                 IReadOnlyList<UsageAttempt> attempts;
-                if (rejectedByProviderAdmission || rejectedByToolOutputValidation || selectedProvider is null || selectedProviderModel is null ||
+                if (rejectedByProviderAdmission || rejectedByToolOutputValidation || acpBeforePrompt || selectedProvider is null || selectedProviderModel is null ||
                     context.Items.ContainsKey(typeof(ResponsesRequestBodyBudget)) ||
                     (codexExecutionCapture?.FailureReason == "request_too_large" && usageCapture.Attempts is not { Count: > 0 }))
                 {
@@ -1051,7 +1062,7 @@ public static class ResponsesEndpoint
                     ? LogicalRequestStatus.Cancelled
                     : statusCode is >= 200 and < 300
                         ? LogicalRequestStatus.Succeeded
-                        : rejectedByProviderAdmission || selectedProvider is null
+                        : rejectedByProviderAdmission || acpBeforePrompt || selectedProvider is null
                             ? LogicalRequestStatus.Rejected
                             : LogicalRequestStatus.Failed;
                 // Race responses are already accounted for by RaceExecutionService.
