@@ -1,10 +1,18 @@
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.OAuth;
+using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Antigravity;
+using LLMGateway.Server;
 using LLMGateway.Server.OAuth;
+using LLMGateway.Server.Testing;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LLMGateway.Tests;
 
@@ -45,6 +53,9 @@ public sealed class CodexChatCompletionsAdapterTests
         Assert.False(upstream.RootElement.TryGetProperty("messages", out _));
         Assert.Equal(4, result.Tokens.TotalTokens);
         Assert.Equal("stable-cli-session", executor.LastSessionId);
+        Assert.Equal(
+            OAuthAccountScopeKey.FromCodexIdentity("chatgpt-account", "subject"),
+            result.OAuthAccountScopeKey);
     }
 
     [Fact]
@@ -91,22 +102,220 @@ public sealed class CodexChatCompletionsAdapterTests
         Assert.Equal("priority", upstream.RootElement.GetProperty("service_tier").GetString());
     }
 
-    private static CodexChatCompletionsAdapter CreateAdapter(FakeExecutor executor)
+    [Fact]
+    public async Task Chat_completions_usage_uses_the_account_scope_from_the_executed_lease()
+    {
+        var executedScope = OAuthAccountScopeKey.FromCodexIdentity("actual-lease-account", "actual-lease-subject");
+        Assert.NotNull(executedScope);
+        var executor = new FakeExecutor(
+            _ => "{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}],\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}",
+            executedScope);
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+        var model = new ProviderModel("oauth-model", provider.Id, "gpt-upstream", publicModelId: "public-model");
+        catalog.ReplaceAll(
+            [provider],
+            [model],
+            [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var proxy = CreateProxy(catalog, provider, model, executor, ledger);
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        context.TraceIdentifier = "codex-chat-account-scope";
+        context.RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider();
+        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(
+            "{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}"));
+
+        await proxy.ForwardAsync(context);
+
+        context.Response.Body.Position = 0;
+        var body = await new StreamReader(context.Response.Body).ReadToEndAsync();
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Contains("\"content\":\"hello\"", body, StringComparison.Ordinal);
+        Assert.Equal(executedScope, executor.LastExecutionCapture!.OAuthAccountScopeKey);
+        var attempt = Assert.Single(Assert.Single(await ledger.GetRecentAsync()).Attempts);
+        Assert.Equal(executedScope, attempt.OAuthAccountScopeKey);
+    }
+
+    [Fact]
+    public async Task Chat_completions_records_each_retry_attempt_with_its_own_account_scope()
+    {
+        var firstScope = OAuthAccountScopeKey.FromCodexIdentity("first-account", "first-subject")!;
+        var finalScope = OAuthAccountScopeKey.FromCodexIdentity("final-account", "final-subject")!;
+        var executor = new FakeExecutor(
+            _ => "{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}],\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}",
+            finalScope,
+            [
+                new UpstreamTransportAttempt(1, 0, 30, "ResponseEnded", OAuthAccountScopeKey: firstScope),
+                new UpstreamTransportAttempt(2, StatusCodes.Status200OK, 40, OAuthAccountScopeKey: finalScope)
+            ]);
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+        var model = new ProviderModel("oauth-model", provider.Id, "gpt-upstream", publicModelId: "public-model",
+            pricing: new ProviderModelPricing(1m, null, null, 2m, "CNY"));
+        catalog.ReplaceAll(
+            [provider],
+            [model],
+            [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(
+            "{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}"));
+        context.Request.ContentLength = context.Request.Body.Length;
+        var proxy = CreateProxy(catalog, provider, model, executor, ledger);
+
+        await proxy.ForwardAsync(context);
+
+        var attempts = Assert.Single(await ledger.GetRecentAsync()).Attempts;
+        Assert.Equal(2, attempts.Count);
+        Assert.Equal(firstScope, attempts[0].OAuthAccountScopeKey);
+        Assert.Equal(StatusCodes.Status502BadGateway, attempts[0].StatusCode);
+        Assert.Equal(finalScope, attempts[1].OAuthAccountScopeKey);
+        Assert.Equal(StatusCodes.Status200OK, attempts[1].StatusCode);
+        Assert.True(attempts[1].IsWinner);
+    }
+
+    [Fact]
+    public async Task Chat_completions_does_not_record_an_upstream_attempt_when_quota_protection_rejected_before_send()
+    {
+        var executor = new FakeExecutor(
+            _ => "{}",
+            transportAttempts: [],
+            upstreamRequestSent: false,
+            statusCode: HttpStatusCode.Conflict);
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+        var model = new ProviderModel("oauth-model", provider.Id, "gpt-upstream", publicModelId: "public-model");
+        catalog.ReplaceAll(
+            [provider],
+            [model],
+            [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var proxy = CreateProxy(catalog, provider, model, executor, ledger);
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        context.TraceIdentifier = "codex-chat-quota-rejected";
+        context.RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider();
+        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(
+            "{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}"));
+
+        await proxy.ForwardAsync(context);
+
+        Assert.Equal(StatusCodes.Status409Conflict, context.Response.StatusCode);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Empty(record.Attempts);
+        Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+    }
+
+    [Fact]
+    public async Task Chat_completions_does_not_record_an_upstream_attempt_when_token_acquisition_fails_before_send()
+    {
+        var executor = new ThrowingExecutor(new OAuthTokenException("oauth_account_missing", "missing account"));
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+        var model = new ProviderModel("oauth-model", provider.Id, "gpt-upstream", publicModelId: "public-model");
+        catalog.ReplaceAll(
+            [provider],
+            [model],
+            [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var proxy = CreateProxy(catalog, provider, model, executor, ledger);
+        var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        context.RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider();
+        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(
+            "{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}"));
+
+        await proxy.ForwardAsync(context);
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Empty(record.Attempts);
+        Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+    }
+
+    private static CodexChatCompletionsAdapter CreateAdapter(ICodexResponsesExecutor executor)
     {
         var repository = new FakeCredentialRepository();
         return new CodexChatCompletionsAdapter(executor, new CodexAccountResolver(repository));
     }
 
-    private sealed class FakeExecutor(Func<string, string> responseFactory) : ICodexResponsesExecutor
+    private static ChatCompletionProxy CreateProxy(
+        GatewayCatalog catalog,
+        Provider provider,
+        ProviderModel model,
+        ICodexResponsesExecutor executor,
+        InMemoryUsageLedger ledger)
+    {
+        var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
+        SetField(runtime, "_sync", new object());
+        SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+        var audit = new NoopAuditSink();
+        var upstream = new UnusedUpstreamClient();
+        var codex = CreateAdapter(executor);
+        var antigravity = new AntigravityChatCompletionsAdapter(
+            new UnusedHttpClientFactory(),
+            (AntigravityOAuthAccountResolver)RuntimeHelpers.GetUninitializedObject(typeof(AntigravityOAuthAccountResolver)),
+            new UnusedTokenCoordinator(),
+            AntigravityOAuthOptions.CreateDefault());
+        var race = new RaceExecutionService(
+            catalog,
+            new UnusedCredentialResolver(),
+            upstream,
+            new MeaningfulOutputDetector(),
+            audit,
+            ledger,
+            new TestConcurrencyGate(),
+            runtime);
+        return new ChatCompletionProxy(
+            catalog,
+            new FixedModelRouter(catalog),
+            upstream,
+            new UnusedCredentialResolver(),
+            audit,
+            new MeaningfulOutputDetector(),
+            ledger,
+            race,
+            runtime,
+            new DeepSeekReasoningCache(),
+            codex,
+            new ChatCompletionsResponsesAdapter(upstream),
+            antigravity);
+    }
+
+    private static void SetField(object target, string name, object value)
+        => target.GetType().GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(target, value);
+
+    private sealed class FakeExecutor(
+        Func<string, string> responseFactory,
+        string? accountScope = null,
+        IReadOnlyList<UpstreamTransportAttempt>? transportAttempts = null,
+        bool upstreamRequestSent = true,
+        HttpStatusCode statusCode = HttpStatusCode.OK) : ICodexResponsesExecutor
     {
         public List<string> Payloads { get; } = [];
         public string? LastSessionId { get; private set; }
+        public CodexExecutionCapture? LastExecutionCapture { get; private set; }
 
         public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
             bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
             CancellationToken cancellationToken = default)
         {
             LastSessionId = sessionId;
+            LastExecutionCapture = executionCapture;
+            if (executionCapture is not null)
+            {
+                executionCapture.OAuthAccountScopeKey = accountScope ??
+                    OAuthAccountScopeKey.FromCodexIdentity("chatgpt-account", "subject");
+                executionCapture.UpstreamRequestSent = upstreamRequestSent;
+                if (!upstreamRequestSent) executionCapture.FailureReason = "codex_quota_protection_blocked";
+                foreach (var attempt in transportAttempts ?? []) executionCapture.Attempts.Add(attempt);
+            }
+            if (!upstreamRequestSent)
+            {
+                return Task.FromResult(new UpstreamResponse(new HttpResponseMessage(statusCode)
+                {
+                    Content = new StringContent("{\"error\":{\"code\":\"codex_quota_protection_blocked\"}}", Encoding.UTF8, "application/json")
+                }));
+            }
             return ((ICodexResponsesExecutor)this).ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, cancellationToken);
         }
 
@@ -124,6 +333,48 @@ public sealed class CodexChatCompletionsAdapterTests
             };
             return Task.FromResult(new UpstreamResponse(message));
         }
+    }
+
+    private sealed class ThrowingExecutor(Exception exception) : ICodexResponsesExecutor
+    {
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
+            CancellationToken cancellationToken = default)
+            => Task.FromException<UpstreamResponse>(exception);
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            CancellationToken cancellationToken = default)
+            => Task.FromException<UpstreamResponse>(exception);
+    }
+
+    private sealed class NoopAuditSink : IAuditSink
+    {
+        public void Record(AuditEvent auditEvent) { }
+    }
+
+    private sealed class UnusedCredentialResolver : IProviderCredentialResolver
+    {
+        public string GetProviderApiKey(string providerId) => "unused";
+    }
+
+    private sealed class UnusedUpstreamClient : IUpstreamClient
+    {
+        public Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("The Codex OAuth path should not use the generic upstream client.");
+    }
+
+    private sealed class UnusedHttpClientFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new();
+    }
+
+    private sealed class UnusedTokenCoordinator : IOAuthTokenCoordinator
+    {
+        public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("The Codex OAuth path should not use the Antigravity token coordinator.");
+
+        public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("The Codex OAuth path should not use the Antigravity token coordinator.");
     }
 
     private sealed class FakeCredentialRepository : IOAuthCredentialRepository

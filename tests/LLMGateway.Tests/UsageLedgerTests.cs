@@ -5,6 +5,32 @@ namespace LLMGateway.Tests;
 public sealed class UsageLedgerTests
 {
     [Fact]
+    public async Task In_memory_ledger_preserves_finished_time_and_attempt_account_scopes()
+    {
+        var finishedAt = new DateTimeOffset(2026, 11, 23, 12, 30, 0, TimeSpan.Zero);
+        var scopeA = new string('A', 64);
+        var scopeB = new string('B', 64);
+        var ledger = new InMemoryUsageLedger();
+
+        await ledger.RecordAsync(new UsageRecord(
+            "request-1", finishedAt.AddSeconds(-1), "model", false, 200, 900,
+            [
+                new UsageAttempt("a", "a-model", "a-upstream", 200, true, false,
+                    UsageTokens.Unknown, null, 400, OAuthAccountScopeKey: scopeA),
+                new UsageAttempt("b", "b-model", "b-upstream", 200, false, false,
+                    UsageTokens.Unknown, null, 500, OAuthAccountScopeKey: scopeB)
+            ],
+            FinishedAt: finishedAt));
+
+        var record = Assert.Single(await ledger.GetRecentAsync());
+
+        Assert.Equal(finishedAt, record.FinishedAt);
+        Assert.Collection(record.Attempts,
+            attempt => Assert.Equal(scopeA, attempt.OAuthAccountScopeKey),
+            attempt => Assert.Equal(scopeB, attempt.OAuthAccountScopeKey));
+    }
+
+    [Fact]
     public void Parser_extracts_cache_and_reasoning_usage_without_retaining_output()
     {
         var tokens = OpenAiUsageParser.Parse("""

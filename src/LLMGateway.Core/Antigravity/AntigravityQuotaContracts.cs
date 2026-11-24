@@ -47,7 +47,8 @@ public sealed record AntigravityQuotaGroup(
     string DisplayName,
     string? Description,
     IReadOnlyList<AntigravityQuotaBucket> Buckets,
-    string? ModelFamily = null);
+    string? ModelFamily = null,
+    string? SourceGroupId = null);
 
 /// <summary>A single dynamic quota window returned by the CLI report.</summary>
 public sealed record AntigravityQuotaBucket(

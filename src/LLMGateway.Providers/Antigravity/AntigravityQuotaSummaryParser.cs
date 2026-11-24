@@ -46,7 +46,8 @@ internal static class AntigravityQuotaSummaryParser
                     displayName,
                     ReadString(groupElement, "description"),
                     buckets,
-                    family));
+                    family,
+                    sourceGroupId));
             }
 
             if (groups.Count == 0) throw InvalidSummary();

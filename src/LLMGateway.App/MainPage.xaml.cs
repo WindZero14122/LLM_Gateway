@@ -2242,12 +2242,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             DefaultButton = ContentDialogButton.Primary,
             Content = new ScrollViewer
             {
-                MaxHeight = 480,
+                HorizontalScrollMode = ScrollMode.Disabled,
                 Content = new StackPanel
                 {
                     Spacing = 8,
-                Children =
-                {
+                    Children =
+                    {
                         new TextBlock { Text = "供应商名称" }, nameBox,
                         new TextBlock { Text = "API Base URL" }, urlBox,
                         new TextBlock { Text = "Provider API Key" }, keyBox
@@ -2256,7 +2256,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -4828,24 +4828,24 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         var suffix = string.Empty;
-        if (estimate.IsLowerBound)
-        {
-            suffix = "·保守";
-        }
-        else if (diagnostic?.IsHistorical == true)
-        {
-            suffix = "·历史";
-        }
+        if (estimate.Quality == "conservative") suffix += "·保守";
+        if (estimate.IsHistorical || diagnostic?.IsHistorical == true) suffix += "·历史";
 
         target.Text = $"(≈{FormatQuotaCny(estimate.EstimatedCycleLimitCny)}{suffix})";
         target.Visibility = Visibility.Visible;
 
-        var tooltip = diagnostic?.IsHistorical == true ? "历史参考" : null;
-        if (estimate.IsLowerBound)
+        var tooltip = "整周期 API 等效参考，不是官方订阅面值或扣额保证。" + Environment.NewLine +
+            $"采样区间: {estimate.ObservedFromUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} 至 {estimate.ObservedToUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}" + Environment.NewLine +
+            $"额度变化: {estimate.ObservedPercentDelta:N2}% · 已知成本: {FormatQuotaCny(estimate.GatewayCostCny)}";
+        if (estimate.Quality == "conservative")
         {
-            tooltip = string.IsNullOrWhiteSpace(tooltip)
-                ? "保守参考（包含部分计价、未知调用或小幅变化）"
-                : $"{tooltip}（保守参考）";
+            tooltip += Environment.NewLine + "保守参考：存在部分计价、未知调用、低置信变化或历史样本。";
+        }
+        tooltip += Environment.NewLine +
+            $"置信度: {estimate.Confidence} · 完整计价: {estimate.FullyPricedAttemptCount} · 部分计价: {estimate.PartiallyPricedAttemptCount} · 未计价: {estimate.UnpricedAttemptCount} · 未归属: {estimate.UnattributedAttemptCount}";
+        if (estimate.Warnings.Count > 0)
+        {
+            tooltip += Environment.NewLine + "提示: " + string.Join(", ", estimate.Warnings);
         }
 
         ToolTipService.SetToolTip(target, tooltip);
@@ -5001,36 +5001,27 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private static OAuthQuotaEstimateWindowView? ParseOAuthQuotaEstimateWindow(JsonElement root, string propertyName)
     {
-        if (!root.TryGetProperty(propertyName, out var element) || element.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-
-        var estimated = ReadOAuthQuotaDecimal(element, "estimatedCycleLimitCny");
-        var delta = ReadOAuthQuotaDecimal(element, "observedPercentDelta");
-        var gatewayCost = ReadOAuthQuotaDecimal(element, "gatewayCostCny");
-        var unknown = ReadOAuthQuotaInt(element, "unknownAttemptCount");
-        var sampleCount = ReadOAuthQuotaInt(element, "sampleCount");
-        var from = ReadOAuthQuotaDateTime(element, "observedFromUtc");
-        var to = ReadOAuthQuotaDateTime(element, "observedToUtc");
-        var windowMinutes = ReadOAuthQuotaInt(element, "windowMinutes");
-        var reset = ReadOAuthQuotaDateTime(element, "resetsAtUtc");
-        var confidence = ReadOAuthQuotaString(element, "confidence");
-        var lowerBound = ReadOAuthQuotaBoolean(element, "isLowerBound") ?? false;
-        return estimated is null || delta is null || gatewayCost is null || from is null || to is null
+        var window = OAuthQuotaEstimateResponseParser.ParseWindow(root, propertyName);
+        return window is null
             ? null
             : new OAuthQuotaEstimateWindowView(
-                estimated.Value,
-                delta.Value,
-                gatewayCost.Value,
-                unknown ?? 0,
-                sampleCount ?? 0,
-                from.Value,
-                to.Value,
-                windowMinutes,
-                reset,
-                confidence ?? "低",
-                lowerBound);
+                window.EstimatedCycleLimitCny,
+                window.ObservedPercentDelta,
+                window.GatewayCostCny,
+                window.UnknownAttemptCount,
+                window.SampleCount,
+                window.ObservedFromUtc,
+                window.ObservedToUtc,
+                window.WindowMinutes,
+                window.ResetsAtUtc,
+                window.Confidence,
+                window.Quality,
+                window.IsHistorical,
+                window.Warnings,
+                window.FullyPricedAttemptCount,
+                window.PartiallyPricedAttemptCount,
+                window.UnpricedAttemptCount,
+                window.UnattributedAttemptCount);
     }
 
     private static OAuthQuotaWindowView? ParseOAuthQuotaWindow(JsonElement root, string propertyName)
@@ -5231,6 +5222,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ? parsed
             : null;
     }
+    private static string[] ReadOAuthQuotaStringArray(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var value) || value.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        return value.EnumerateArray()
+            .Where(static item => item.ValueKind == JsonValueKind.String)
+            .Select(static item => item.GetString())
+            .Where(static item => !string.IsNullOrWhiteSpace(item))
+            .Cast<string>()
+            .ToArray();
+    }
+
 
     private static DateTimeOffset? ReadOAuthQuotaDateTime(JsonElement root, string propertyName)
     {
@@ -5297,9 +5303,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         int? WindowMinutes,
         DateTimeOffset? ResetsAtUtc,
         string Confidence,
-        bool IsLowerBound);
-
+        string Quality,
+        bool IsHistorical,
+        IReadOnlyList<string> Warnings,
+        int FullyPricedAttemptCount,
+        int PartiallyPricedAttemptCount,
+        int UnpricedAttemptCount,
+        int UnattributedAttemptCount);
     private void QuotaMasterToggle_Toggled(object sender, RoutedEventArgs e)
+
     {
         if (QuotaPlansPanel is null)
         {
@@ -5676,6 +5688,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         panel.Children.Add(modeCombo);
         panel.Children.Add(usedBox);
 
+        var dialogContent = new ScrollViewer
+        {
+            HorizontalScrollMode = ScrollMode.Disabled,
+            Content = panel
+        };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -5683,9 +5700,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "应用校准",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = panel
+            Content = dialogContent
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -6376,7 +6393,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             DefaultButton = ContentDialogButton.Close,
             Content = ModelTestPresentation.CreateBatchResultsViewer(statusText, resultDetails)
         };
-        var showTask = dialog.ShowAsync();
+        var showTask = GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
         try
         {
             var domainProvider = ToDomain(provider);
@@ -6644,6 +6661,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         contentPanel.Children.Add(recoverHint);
         contentPanel.Children.Add(manualBox);
 
+        var contentViewer = new ScrollViewer
+        {
+            HorizontalScrollMode = ScrollMode.Disabled,
+            Content = contentPanel
+        };
         dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -6651,11 +6673,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "导入并完成",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer
-            {
-                MaxHeight = 540,
-                Content = contentPanel
-            }
+            Content = contentViewer
         };
 
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -6765,7 +6783,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
         };
 
-        var showTask = dialog.ShowAsync();
+        var showTask = GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
         if (supportsModelDiscovery)
         {
             await FetchIntoListAsync();
@@ -6854,6 +6872,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         reasoningPolicyCombo.Items.Add("强制覆盖（总是用配置档）");
         reasoningPolicyCombo.SelectedIndex = (int)GatewayConfigurationJson.DeserializeReasoningHandling(model.ReasoningHandlingJson).Policy;
 
+        var dialogContent = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    displayNameBox, protocolCombo,
+                    modelTypeEditor.Root,
+                    capabilitySection,
+                    new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
+                    pricingPanel,
+                    reasoningPolicyCombo,
+                    performancePanel
+                }
+            }
+        };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -6861,27 +6898,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer
-            {
-                MaxHeight = 620,
-                Content = new StackPanel
-                {
-                    Spacing = 8,
-                    Children =
-                    {
-                        displayNameBox, protocolCombo,
-                        modelTypeEditor.Root,
-                        capabilitySection,
-                        new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
-                        pricingPanel,
-                        reasoningPolicyCombo,
-                        performancePanel
-                    }
-                }
-            }
+            Content = dialogContent
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -7235,7 +7255,6 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             DefaultButton = ContentDialogButton.Primary,
             Content = new ScrollViewer
             {
-                MaxHeight = 560,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 HorizontalScrollMode = ScrollMode.Disabled,
@@ -7325,7 +7344,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
         };
 
-        await dialog.ShowAsync();
+        await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
         await ReloadAsync();
     }
 
@@ -9152,10 +9171,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer { MaxHeight = 520, Content = panel }
+            Content = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled, Content = panel }
         };
 
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) == ContentDialogResult.Primary)
         {
             var name = nameBox.Text.Trim();
             if (string.IsNullOrWhiteSpace(name))

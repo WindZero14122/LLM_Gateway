@@ -14,7 +14,8 @@ public sealed record UpstreamTransportAttempt(
     long DurationMs,
     string? FailureReason = null,
     string? TraceId = null,
-    bool RetryScheduled = false);
+    bool RetryScheduled = false,
+    string? OAuthAccountScopeKey = null);
 
 public sealed class UpstreamAttemptCollector
 {

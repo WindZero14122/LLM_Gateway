@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Core.OAuth;
 
 namespace LLMGateway.Tests;
 
@@ -24,6 +25,29 @@ public sealed class OAuthContractsTests
         Assert.Equal(ProviderKind.CodexOAuth, provider.Kind);
         Assert.Equal("https://chatgpt.com/", provider.BaseUrl);
     }
+
+    [Fact]
+    public void Codex_account_scope_is_stable_and_separates_both_identity_claims()
+    {
+        var scope = OAuthAccountScopeKey.FromCodexIdentity("account-a", "subject-a");
+
+        Assert.NotNull(scope);
+        Assert.Equal(64, scope!.Length);
+        Assert.All(scope, static value => Assert.True(char.IsAsciiHexDigit(value) && !char.IsLower(value)));
+        Assert.Equal(scope, OAuthAccountScopeKey.FromCodexIdentity(" account-a ", " subject-a "));
+        Assert.NotEqual(scope, OAuthAccountScopeKey.FromCodexIdentity("account-b", "subject-a"));
+        Assert.NotEqual(scope, OAuthAccountScopeKey.FromCodexIdentity("account-a", "subject-b"));
+    }
+
+    [Theory]
+    [InlineData(null, "subject")]
+    [InlineData("account", null)]
+    [InlineData(" ", "subject")]
+    [InlineData("account", " ")]
+    public void Codex_account_scope_is_unavailable_when_either_identity_claim_is_missing(
+        string? chatGptAccountId,
+        string? subjectId)
+        => Assert.Null(OAuthAccountScopeKey.FromCodexIdentity(chatGptAccountId, subjectId));
 
     [Fact]
     public void SenseNova_Responses_provider_defaults_to_the_responses_protocol()

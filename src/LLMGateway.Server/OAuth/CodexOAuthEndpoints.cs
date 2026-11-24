@@ -1,5 +1,6 @@
 using System.Net;
 using LLMGateway.Core;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Server.Testing;
@@ -273,12 +274,14 @@ public static class CodexOAuthEndpoints
         try
         {
             var lease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
+            var accountScopeKey = OAuthAccountScopeKey.FromCodexIdentity(lease.ChatGptAccountId, lease.AccountSubjectId);
             var usage = await ReadUsageAsync(account, lease, oauthProvider, cancellationToken).ConfigureAwait(false);
             await TryRecordUsageAsync(
                 historyStore,
                 loggerFactory,
                 provider.Id,
                 account.Id,
+                accountScopeKey,
                 usage,
                 cancellationToken).ConfigureAwait(false);
 
@@ -296,12 +299,14 @@ public static class CodexOAuthEndpoints
             try
             {
                 var retryLease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
+                var accountScopeKey = OAuthAccountScopeKey.FromCodexIdentity(retryLease.ChatGptAccountId, retryLease.AccountSubjectId);
                 var usage = await ReadUsageAsync(account, retryLease, oauthProvider, cancellationToken).ConfigureAwait(false);
                 await TryRecordUsageAsync(
                     historyStore,
                     loggerFactory,
                     provider.Id,
                     account.Id,
+                    accountScopeKey,
                     usage,
                     cancellationToken).ConfigureAwait(false);
                 return Results.Ok(ToUsageResponse(provider.Id, usage));
@@ -335,12 +340,20 @@ public static class CodexOAuthEndpoints
         ILoggerFactory loggerFactory,
         string providerId,
         string accountId,
+        string? accountScopeKey,
         CodexOAuthUsageSnapshot usage,
         CancellationToken cancellationToken)
     {
+        if (accountScopeKey is null)
+        {
+            loggerFactory.CreateLogger("LLMGateway.Server.OAuth.CodexOAuthEndpoints")
+                .LogWarning("Skipped Codex OAuth quota history write for provider {ProviderId} because the account identity was incomplete.", providerId);
+            return;
+        }
+
         try
         {
-            await historyStore.RecordAsync(providerId, accountId, usage, cancellationToken).ConfigureAwait(false);
+            await historyStore.RecordAsync(providerId, accountId, accountScopeKey, usage, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -391,6 +404,15 @@ public static class CodexOAuthEndpoints
                 "invalid_request"));
         }
 
+        var accountScopeKey = OAuthAccountScopeKey.FromCodexAccount(account);
+        if (accountScopeKey is null)
+        {
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth account identity is incomplete, so quota history cannot be safely isolated.",
+                "oauth_account_identity_missing",
+                "invalid_request"));
+        }
+
         var pricing = BuildCurrentPricing(snapshot.ProviderModels, provider.Id);
         if (pricing.Count == 0)
         {
@@ -409,6 +431,7 @@ public static class CodexOAuthEndpoints
         var result = await estimator.EstimateAsync(
                 provider.Id,
                 account.Id,
+                accountScopeKey,
                 fromUtc,
                 toUtc,
                 pricing,
@@ -473,6 +496,7 @@ public static class CodexOAuthEndpoints
             ? null
             : new
             {
+                referenceType = "api_equivalent_reference",
                 estimatedCycleLimitCny = estimate.EstimatedCycleLimitCny,
                 observedPercentDelta = estimate.ObservedPercentDelta,
                 gatewayCostCny = estimate.GatewayCostCny,
@@ -480,16 +504,29 @@ public static class CodexOAuthEndpoints
                 sampleCount = estimate.SampleCount,
                 observedFromUtc = estimate.ObservedFromUtc,
                 observedToUtc = estimate.ObservedToUtc,
+                observedInterval = new
+                {
+                    fromUtc = estimate.ObservedFromUtc,
+                    toUtc = estimate.ObservedToUtc
+                },
                 windowMinutes = estimate.WindowMinutes,
                 resetsAtUtc = estimate.ResetsAtUtc,
-                confidence = estimate.Confidence,
                 isLowerBound = estimate.IsLowerBound,
                 quality = estimate.Metadata?.Quality.ToString().ToLowerInvariant(),
+                confidence = estimate.Metadata?.Confidence ?? estimate.Confidence,
+                isHistorical = estimate.Metadata?.IsHistorical ?? false,
+                warnings = estimate.Metadata?.Warnings ?? Array.Empty<string>(),
                 metadata = estimate.Metadata is { } meta ? new
                 {
                     quality = meta.Quality.ToString().ToLowerInvariant(),
+                    confidence = meta.Confidence ?? estimate.Confidence,
                     isHistorical = meta.IsHistorical,
                     observedPercentDelta = meta.ObservedPercentDelta,
+                    observedInterval = new
+                    {
+                        fromUtc = meta.ObservedFromUtc,
+                        toUtc = meta.ObservedToUtc
+                    },
                     knownCostCny = meta.KnownCostCny,
                     fullyPricedAttemptCount = meta.FullyPricedAttemptCount,
                     partiallyPricedAttemptCount = meta.PartiallyPricedAttemptCount,
@@ -509,13 +546,24 @@ public static class CodexOAuthEndpoints
             unknownAttemptCount = diagnostic.UnknownAttemptCount,
             observedFromUtc = diagnostic.ObservedFromUtc,
             observedToUtc = diagnostic.ObservedToUtc,
+            observedInterval = diagnostic.ObservedFromUtc is { } fromUtc && diagnostic.ObservedToUtc is { } toUtc
+                ? new { fromUtc, toUtc }
+                : null,
             isHistorical = diagnostic.IsHistorical,
             quality = diagnostic.Metadata?.Quality.ToString().ToLowerInvariant(),
+            confidence = diagnostic.Metadata?.Confidence,
+            warnings = diagnostic.Warnings ?? diagnostic.Metadata?.Warnings ?? Array.Empty<string>(),
             metadata = diagnostic.Metadata is { } meta ? new
             {
                 quality = meta.Quality.ToString().ToLowerInvariant(),
+                confidence = meta.Confidence,
                 isHistorical = meta.IsHistorical,
                 observedPercentDelta = meta.ObservedPercentDelta,
+                observedInterval = new
+                {
+                    fromUtc = meta.ObservedFromUtc,
+                    toUtc = meta.ObservedToUtc
+                },
                 knownCostCny = meta.KnownCostCny,
                 fullyPricedAttemptCount = meta.FullyPricedAttemptCount,
                 partiallyPricedAttemptCount = meta.PartiallyPricedAttemptCount,

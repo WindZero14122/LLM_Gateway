@@ -97,20 +97,52 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
-    public async Task Persists_antigravity_oauth_account_scope_on_attempts()
+    public async Task Persists_local_finish_time_and_each_attempt_oauth_account_scope()
     {
         var ledger = await CreateLedgerAsync(_temporaryRoot);
-        var scopeKey = new string('A', 64);
+        var scopeA = new string('A', 64);
+        var scopeB = new string('B', 64);
+        var beforeRecord = DateTimeOffset.UtcNow;
         await ledger.RecordAsync(CreateRecord("request-antigravity", DateTimeOffset.UtcNow,
             attempts:
             [
                 new UsageAttempt("agy", "gemini-model", "gemini-pro", 200, true, false,
-                    Tokens(10, 5), 100, 800, OAuthAccountScopeKey: scopeKey)
+                    Tokens(10, 5), 100, 800, OAuthAccountScopeKey: scopeA),
+                new UsageAttempt("codex", "codex-model", "gpt-model", 200, false, false,
+                    Tokens(20, 10), 150, 900, OAuthAccountScopeKey: scopeB)
             ]));
+        var afterRecord = DateTimeOffset.UtcNow;
 
         var recent = await new SqliteUsageLedger(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot)).GetRecentAsync();
+        var record = Assert.Single(recent);
+        var attempts = record.Attempts;
 
-        Assert.Equal(scopeKey, Assert.Single(Assert.Single(recent).Attempts).OAuthAccountScopeKey);
+        Assert.NotNull(record.FinishedAt);
+        Assert.InRange(record.FinishedAt.Value, beforeRecord, afterRecord);
+        Assert.Equal(scopeA, Assert.Single(attempts, attempt => attempt.ProviderId == "agy").OAuthAccountScopeKey);
+        Assert.Equal(scopeB, Assert.Single(attempts, attempt => attempt.ProviderId == "codex").OAuthAccountScopeKey);
+    }
+
+    [Fact]
+    public async Task Preserves_explicit_finish_time_for_historical_replay()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var startedAt = DateTimeOffset.UtcNow.AddMinutes(-10);
+        var finishedAt = startedAt.AddSeconds(3);
+        await ledger.RecordAsync(new UsageRecord(
+            "replayed-request",
+            startedAt,
+            "public-model",
+            false,
+            200,
+            3000,
+            [new UsageAttempt("provider", "model", "upstream", 200, true, false, Tokens(10, 5), 100, 3000)],
+            FinishedAt: finishedAt));
+
+        var record = Assert.Single(await new SqliteUsageLedger(
+            new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot)).GetRecentAsync());
+
+        Assert.Equal(finishedAt, record.FinishedAt);
     }
 
     [Fact]

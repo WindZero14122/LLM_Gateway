@@ -13,7 +13,10 @@ public sealed record CodexChatCompletionResult(
     bool IsSuccessStatusCode,
     UsageTokens Tokens,
     long? TimeToFirstMeaningfulOutputMilliseconds,
-    string? Body);
+    string? Body,
+    string? OAuthAccountScopeKey = null,
+    IReadOnlyList<UpstreamTransportAttempt>? TransportAttempts = null,
+    string? FailureReason = null);
 
 /// <summary>
 /// Executes a Chat Completions request against the Codex Responses endpoint and
@@ -34,7 +37,8 @@ public sealed class CodexChatCompletionsAdapter(
         bool streaming,
         CancellationToken cancellationToken = default,
         bool useFastMode = false,
-        bool allowTransportRetry = true)
+        bool allowTransportRetry = true,
+        CodexExecutionCapture? executionCapture = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(provider);
@@ -50,6 +54,7 @@ public sealed class CodexChatCompletionsAdapter(
         }
 
         var responsesJson = OpenAiProtocolAdapter.ChatCompletionsToResponses(rawJson, upstreamModelId);
+        executionCapture ??= new CodexExecutionCapture();
         await using var response = await _executor.ExecuteAsync(
             provider,
             accountId,
@@ -57,7 +62,7 @@ public sealed class CodexChatCompletionsAdapter(
             streaming,
             useFastMode,
             allowTransportRetry,
-            executionCapture: null,
+            executionCapture,
             sessionId: CodexSessionAffinity.Resolve(rawJson, name => context.Request.Headers[name].FirstOrDefault()),
             cancellationToken).ConfigureAwait(false);
 
@@ -67,18 +72,43 @@ public sealed class CodexChatCompletionsAdapter(
             context.Response.ContentType = response.Message.Content.Headers.ContentType?.ToString() ?? "application/json";
             var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
             await context.Response.WriteAsync(errorBody, cancellationToken).ConfigureAwait(false);
-            return new CodexChatCompletionResult(response.StatusCode, false, UsageTokens.Unknown, null, errorBody);
+            return new CodexChatCompletionResult(
+                response.StatusCode,
+                false,
+                UsageTokens.Unknown,
+                null,
+                errorBody,
+                executionCapture.OAuthAccountScopeKey,
+                executionCapture.Attempts.Attempts,
+                executionCapture.FailureReason);
         }
 
         return streaming
-            ? await ForwardStreamingAsync(context, response, upstreamModelId, cancellationToken).ConfigureAwait(false)
-            : await ForwardJsonAsync(context, response, rawJson, cancellationToken).ConfigureAwait(false);
+            ? await ForwardStreamingAsync(
+                context,
+                response,
+                upstreamModelId,
+                executionCapture.OAuthAccountScopeKey,
+                executionCapture.Attempts.Attempts,
+                executionCapture.FailureReason,
+                cancellationToken).ConfigureAwait(false)
+            : await ForwardJsonAsync(
+                context,
+                response,
+                rawJson,
+                executionCapture.OAuthAccountScopeKey,
+                executionCapture.Attempts.Attempts,
+                executionCapture.FailureReason,
+                cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task<CodexChatCompletionResult> ForwardJsonAsync(
         HttpContext context,
         UpstreamResponse response,
         string rawChatRequest,
+        string? oauthAccountScopeKey,
+        IReadOnlyList<UpstreamTransportAttempt>? transportAttempts,
+        string? failureReason,
         CancellationToken cancellationToken)
     {
         var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
@@ -92,13 +122,19 @@ public sealed class CodexChatCompletionsAdapter(
             true,
             OpenAiUsageParser.Parse(body),
             null,
-            converted);
+            converted,
+            oauthAccountScopeKey,
+            transportAttempts,
+            failureReason);
     }
 
     internal static async Task<CodexChatCompletionResult> ForwardStreamingAsync(
         HttpContext context,
         UpstreamResponse response,
         string downstreamModelId,
+        string? oauthAccountScopeKey,
+        IReadOnlyList<UpstreamTransportAttempt>? transportAttempts,
+        string? failureReason,
         CancellationToken cancellationToken)
     {
         context.Response.StatusCode = response.StatusCode;
@@ -143,7 +179,10 @@ public sealed class CodexChatCompletionsAdapter(
             !adapter.HasError,
             adapter.Tokens,
             ttft,
-            bodyLog.ToString());
+            bodyLog.ToString(),
+            oauthAccountScopeKey,
+            transportAttempts,
+            failureReason);
     }
 
     private static async Task WriteEventAsync(

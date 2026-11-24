@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前源码版本：`0.79.2`。并发设为 1 的 OpenAI 兼容 Responses 直连供应商，遇到可识别的短时 429 会在网关内排队退避重试。保留明确的 TLS 连接重置下最多补发一次的恢复逻辑。
+当前源码版本：`0.80.1`。Codex OAuth 与 Antigravity OAuth 的额度推算按实际账号和额度组隔离，区分完整计价、部分计价、未知成本与历史样本。并发设为 1 的 OpenAI 兼容 Responses 直连供应商遇到可识别的短时 429 时在网关内退避重试；保留 TLS 瞬时连接重置恢复。
 
 ACP 纯文本请求使用独立 CLI 配置，旧共享配置需重新保存并认证。普通 Chat Completions / Responses 仍可使用 ACP；Codex 可选模型目录暂不列出 ACP。MCP 管理的四组工具与旧 `/mcp` 配置保持兼容。
 

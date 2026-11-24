@@ -1873,7 +1873,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         var dialog = new ContentDialog
         {
             Title = "灵感图片",
-            Content = new ScrollViewer { Content = gallery, MaxHeight = 520 },
+            Content = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled, Content = gallery },
             PrimaryButtonText = "完成",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
@@ -1942,7 +1942,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         };
 
         await RefreshGalleryAsync();
-        await dialog.ShowAsync();
+        await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
         await LoadItemsAsync();
     }
 

@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Core.OAuth;
 using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
@@ -10,6 +11,8 @@ namespace LLMGateway.Infrastructure.Persistence;
 public sealed class SqliteCodexOAuthQuotaHistoryStore : ICodexOAuthQuotaHistoryStore
 {
     private static readonly TimeSpan Retention = TimeSpan.FromDays(90);
+    private const int MaximumReadCount = 10_000;
+    private const int MaximumProviderOrAccountKeyLength = 128;
     private readonly DbContextOptions<GatewayDbContext> _options;
 
     public SqliteCodexOAuthQuotaHistoryStore(IDataDirectoryProvider dataDirectories)
@@ -21,23 +24,51 @@ public sealed class SqliteCodexOAuthQuotaHistoryStore : ICodexOAuthQuotaHistoryS
             .Options;
     }
 
+    public async Task<CodexOAuthUsageSnapshot?> GetLatestAsync(
+        string providerId,
+        string accountId,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateKey(providerId, nameof(providerId));
+        ValidateKey(accountId, nameof(accountId));
+
+        await using var db = new GatewayDbContext(_options);
+        var account = await db.OAuthAccounts
+            .AsNoTracking()
+            .Where(row => row.Kind == nameof(OAuthProviderKind.Codex) &&
+                          row.ProviderId == providerId &&
+                          row.Id == accountId)
+            .Select(row => new { row.MetadataJson, row.SubjectId })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (account is null) return null;
+
+        var accountScopeKey = OAuthAccountScopeKey.FromCodexIdentityMetadata(account.MetadataJson, account.SubjectId);
+        return accountScopeKey is null
+            ? null
+            : await GetLatestAsync(providerId, accountId, accountScopeKey, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task RecordAsync(
         string providerId,
         string accountId,
+        string accountScopeKey,
         CodexOAuthUsageSnapshot snapshot,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+        ValidateIdentity(providerId, accountId, accountScopeKey);
         ArgumentNullException.ThrowIfNull(snapshot);
 
         await using var db = new GatewayDbContext(_options);
-        db.CodexOAuthQuotaSnapshots.Add(ToRow(providerId, accountId, snapshot));
+        db.CodexOAuthQuotaSnapshots.Add(ToRow(providerId, accountId, accountScopeKey, snapshot));
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         var cutoff = snapshot.FetchedAtUtc.UtcDateTime - Retention;
         await db.CodexOAuthQuotaSnapshots
-            .Where(row => row.ProviderId == providerId && row.AccountId == accountId && row.FetchedAtUtc < cutoff)
+            .Where(row => row.ProviderId == providerId &&
+                          row.AccountId == accountId &&
+                          row.AccountScopeKey == accountScopeKey &&
+                          row.FetchedAtUtc < cutoff)
             .ExecuteDeleteAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -45,12 +76,12 @@ public sealed class SqliteCodexOAuthQuotaHistoryStore : ICodexOAuthQuotaHistoryS
     public async Task<IReadOnlyList<CodexOAuthUsageSnapshot>> GetAsync(
         string providerId,
         string accountId,
+        string accountScopeKey,
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+        ValidateIdentity(providerId, accountId, accountScopeKey);
         if (toUtc <= fromUtc)
         {
             return [];
@@ -61,27 +92,30 @@ public sealed class SqliteCodexOAuthQuotaHistoryStore : ICodexOAuthQuotaHistoryS
             .AsNoTracking()
             .Where(row => row.ProviderId == providerId &&
                           row.AccountId == accountId &&
+                          row.AccountScopeKey == accountScopeKey &&
                           row.FetchedAtUtc >= fromUtc.UtcDateTime &&
                           row.FetchedAtUtc <= toUtc.UtcDateTime)
-            .OrderBy(row => row.FetchedAtUtc)
-            .Take(10_000)
+            .OrderByDescending(row => row.FetchedAtUtc)
+            .Take(MaximumReadCount)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-        return rows.Select(ToDomain).ToArray();
+        return rows.OrderBy(row => row.FetchedAtUtc).Select(ToDomain).ToArray();
     }
 
     public async Task<CodexOAuthUsageSnapshot?> GetLatestAsync(
         string providerId,
         string accountId,
+        string accountScopeKey,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+        ValidateIdentity(providerId, accountId, accountScopeKey);
 
         await using var db = new GatewayDbContext(_options);
         var row = await db.CodexOAuthQuotaSnapshots
             .AsNoTracking()
-            .Where(candidate => candidate.ProviderId == providerId && candidate.AccountId == accountId)
+            .Where(candidate => candidate.ProviderId == providerId &&
+                                candidate.AccountId == accountId &&
+                                candidate.AccountScopeKey == accountScopeKey)
             .OrderByDescending(candidate => candidate.FetchedAtUtc)
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -91,12 +125,14 @@ public sealed class SqliteCodexOAuthQuotaHistoryStore : ICodexOAuthQuotaHistoryS
     private static CodexOAuthQuotaSnapshotRow ToRow(
         string providerId,
         string accountId,
+        string accountScopeKey,
         CodexOAuthUsageSnapshot snapshot)
         => new()
         {
             Id = Guid.NewGuid().ToString("N"),
             ProviderId = providerId.Trim(),
             AccountId = accountId.Trim(),
+            AccountScopeKey = accountScopeKey,
             FetchedAtUtc = snapshot.FetchedAtUtc.UtcDateTime,
             LimitId = snapshot.LimitId,
             PlanType = snapshot.PlanType,
@@ -110,6 +146,29 @@ public sealed class SqliteCodexOAuthQuotaHistoryStore : ICodexOAuthQuotaHistoryS
             CreditsUnlimited = snapshot.Credits?.Unlimited,
             CreditsBalance = snapshot.Credits?.Balance
         };
+
+    private static void ValidateIdentity(string providerId, string accountId, string accountScopeKey)
+    {
+        ValidateKey(providerId, nameof(providerId));
+        ValidateKey(accountId, nameof(accountId));
+        if (accountScopeKey is null || accountScopeKey.Length != 64 ||
+            accountScopeKey.Any(static value => value is not (>= '0' and <= '9') and not (>= 'A' and <= 'F')))
+        {
+            throw new ArgumentException("Account scope key must be a 64-character uppercase SHA-256 hex value.", nameof(accountScopeKey));
+        }
+    }
+
+    private static void ValidateKey(string value, string parameterName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, parameterName);
+        if (value.Length > MaximumProviderOrAccountKeyLength ||
+            !string.Equals(value, value.Trim(), StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Value must be at most {MaximumProviderOrAccountKeyLength} characters and have no surrounding whitespace.",
+                parameterName);
+        }
+    }
 
     private static CodexOAuthUsageSnapshot ToDomain(CodexOAuthQuotaSnapshotRow row)
         => new(

@@ -379,7 +379,7 @@ public sealed partial class SkillsPage : Page
         if (_editing && !await ConfirmLeaveEditorAsync()) return;
         var name = new TextBox { PlaceholderText = "例如 code-review", MaxLength = 64 };
         var description = new TextBox { PlaceholderText = "说明技能何时使用以及它做什么", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 92 };
-        var body = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = "目录名称会作为 Agent Skill 的 name；使用小写字母、数字和连字符。" }, name, description } };
+        var body = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = "目录名称会作为 Agent Skill 的 name；使用小写字母、数字和连字符。", TextWrapping = TextWrapping.Wrap }, name, description } };
         var dialog = new ContentDialog { Title = "新建技能", Content = body, PrimaryButtonText = "创建", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary, XamlRoot = XamlRoot };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         try

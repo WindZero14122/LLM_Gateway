@@ -38,7 +38,6 @@ internal static class ModelTestPresentation
     {
         return new ScrollViewer
         {
-            MaxHeight = 480,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,

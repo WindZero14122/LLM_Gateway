@@ -222,6 +222,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.PublicModelId).HasMaxLength(256).IsRequired();
             entity.Property(row => row.FinalStatus).HasMaxLength(32).IsRequired();
             entity.HasIndex(row => row.StartedAtUtc);
+            entity.HasIndex(row => row.FinishedAtUtc);
             entity.HasIndex(row => row.PublicModelId);
             // 竞争统计/窗口查询：WHERE StartedAtUtc >= ? AND PublicModelId IN (...) 复合走此索引。
             entity.HasIndex(row => new { row.StartedAtUtc, row.PublicModelId });
@@ -323,12 +324,13 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.Id).HasMaxLength(128);
             entity.Property(row => row.ProviderId).HasMaxLength(128).IsRequired();
             entity.Property(row => row.AccountId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.AccountScopeKey).HasMaxLength(64);
             entity.Property(row => row.LimitId).HasMaxLength(256);
             entity.Property(row => row.PlanType).HasMaxLength(128);
             entity.Property(row => row.PrimaryUsedPercent).HasColumnType("TEXT");
             entity.Property(row => row.SecondaryUsedPercent).HasColumnType("TEXT");
             entity.Property(row => row.CreditsBalance).HasMaxLength(256);
-            entity.HasIndex(row => new { row.ProviderId, row.AccountId, row.FetchedAtUtc });
+            entity.HasIndex(row => new { row.ProviderId, row.AccountId, row.AccountScopeKey, row.FetchedAtUtc });
             entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<OAuthAccountRow>().WithMany().HasForeignKey(row => row.AccountId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -672,6 +674,7 @@ public sealed class LogicalRequestRow
 {
     public string Id { get; set; } = string.Empty;
     public DateTime StartedAtUtc { get; set; }
+    public DateTime? FinishedAtUtc { get; set; }
     public string PublicModelId { get; set; } = string.Empty;
     public bool IsStreaming { get; set; }
     public string FinalStatus { get; set; } = "Succeeded";

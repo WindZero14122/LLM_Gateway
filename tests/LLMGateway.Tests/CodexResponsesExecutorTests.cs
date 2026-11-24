@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Diagnostics;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Server;
@@ -327,13 +328,24 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal("Hello", input[1].GetProperty("content")[0].GetProperty("text").GetString());
     }
 
-    private sealed class FakeTokens(Func<int, string?>? getWorkspace = null) : IOAuthTokenCoordinator
+    private sealed class FakeTokens(
+        Func<int, string?>? getWorkspace = null,
+        Func<int, (string? ChatGptAccountId, string? SubjectId)>? getIdentity = null) : IOAuthTokenCoordinator
     {
         public int AcquireCount { get; private set; }
         public int InvalidateCount { get; private set; }
         public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
-            => Task.FromResult(new OAuthAccessTokenLease(accountId, "access-" + ++AcquireCount, DateTimeOffset.UtcNow.AddHours(1),
-                getWorkspace?.Invoke(AcquireCount)));
+        {
+            AcquireCount++;
+            var identity = getIdentity?.Invoke(AcquireCount) ??
+                           (getWorkspace?.Invoke(AcquireCount) ?? "chatgpt-account", getWorkspace is null ? "subject" : null);
+            return Task.FromResult(new OAuthAccessTokenLease(
+                accountId,
+                "access-" + AcquireCount,
+                DateTimeOffset.UtcNow.AddHours(1),
+                identity.ChatGptAccountId,
+                AccountSubjectId: identity.SubjectId));
+        }
         public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
         {
             InvalidateCount++;
@@ -393,7 +405,7 @@ public sealed class CodexResponsesExecutorTests
                 Assert.Contains("OpenAI account 5-hour quota remaining is 2.5% (below the configured 3% safety threshold)", error.GetProperty("message").GetString());
                 Assert.Contains("automatically blocked to prevent account exhaustion", error.GetProperty("message").GetString());
             }
-            Assert.Equal(0, tokens.AcquireCount);
+            Assert.Equal(1, tokens.AcquireCount);
             Assert.Equal(0, sends);
 
             context.Response.StatusCode = response.StatusCode;
@@ -419,6 +431,37 @@ public sealed class CodexResponsesExecutorTests
     }
 
     [Fact]
+    public async Task Local_request_size_rejection_happens_before_token_acquisition_and_quota_lookup()
+    {
+        var tokens = new FakeTokens();
+        var sends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            sends++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        })),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var historyStore = new FakeQuotaHistoryStore(null);
+        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+        var capture = new CodexExecutionCapture { RequestBodyLimitBytes = 1 };
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            executionCapture: capture,
+            sessionId: null);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(0, tokens.AcquireCount);
+        Assert.Null(historyStore.LastReadScopeKey);
+        Assert.Equal(0, sends);
+    }
+
+    [Fact]
     public async Task Quota_protection_allows_request_when_remaining_percent_is_exactly_3_percent_or_above()
     {
         var tokens = new FakeTokens();
@@ -441,6 +484,41 @@ public sealed class CodexResponsesExecutorTests
 
         Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
         Assert.Equal(1, tokens.AcquireCount);
+    }
+
+    [Fact]
+    public async Task Quota_protection_does_not_read_a_snapshot_from_another_codex_account()
+    {
+        var tokens = new FakeTokens();
+        var sends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            sends++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        })),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var otherAccountScope = OAuthAccountScopeKey.FromCodexIdentity("other-chatgpt-account", "other-subject")!;
+        var historyStore = new FakeQuotaHistoryStore(
+            new CodexOAuthUsageSnapshot(
+                DateTimeOffset.UtcNow,
+                "pro",
+                "pro",
+                new CodexOAuthUsageWindow(99m, 300, DateTimeOffset.UtcNow.AddHours(2)),
+                null,
+                null),
+            otherAccountScope);
+        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            false);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(OAuthAccountScopeKey.FromCodexIdentity("chatgpt-account", "subject"), historyStore.LastReadScopeKey);
+        Assert.NotEqual(otherAccountScope, historyStore.LastReadScopeKey);
+        Assert.Equal(1, sends);
     }
 
     [Fact]
@@ -480,11 +558,19 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(1, sends);
     }
 
-    private sealed class FakeQuotaHistoryStore(CodexOAuthUsageSnapshot? snapshot) : ICodexOAuthQuotaHistoryStore
+    private sealed class FakeQuotaHistoryStore(
+        CodexOAuthUsageSnapshot? snapshot,
+        string? snapshotScopeKey = null) : ICodexOAuthQuotaHistoryStore
     {
-        public Task RecordAsync(string providerId, string accountId, CodexOAuthUsageSnapshot s, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task<IReadOnlyList<CodexOAuthUsageSnapshot>> GetAsync(string providerId, string accountId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<CodexOAuthUsageSnapshot>>([]);
-        public Task<CodexOAuthUsageSnapshot?> GetLatestAsync(string providerId, string accountId, CancellationToken cancellationToken = default) => Task.FromResult(snapshot);
+        private static readonly string DefaultScopeKey = OAuthAccountScopeKey.FromCodexIdentity("chatgpt-account", "subject")!;
+        public string? LastReadScopeKey { get; private set; }
+        public Task RecordAsync(string providerId, string accountId, string accountScopeKey, CodexOAuthUsageSnapshot s, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<IReadOnlyList<CodexOAuthUsageSnapshot>> GetAsync(string providerId, string accountId, string accountScopeKey, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<CodexOAuthUsageSnapshot>>([]);
+        public Task<CodexOAuthUsageSnapshot?> GetLatestAsync(string providerId, string accountId, string accountScopeKey, CancellationToken cancellationToken = default)
+        {
+            LastReadScopeKey = accountScopeKey;
+            return Task.FromResult(accountScopeKey == (snapshotScopeKey ?? DefaultScopeKey) ? snapshot : null);
+        }
     }
 
     [Fact]

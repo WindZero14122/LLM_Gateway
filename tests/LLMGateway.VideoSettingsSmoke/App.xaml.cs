@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LLMGateway.App;
 using LLMGateway.App.Controls;
 using LLMGateway.Core;
 using LLMGateway.Core.Video;
@@ -72,7 +73,14 @@ public partial class App : Application
             Check((VideoTransportProfile)((ComboBoxItem)editor.ProfileCombo.SelectedItem).Tag == VideoTransportProfile.QwenOmni && editor.AudioVerified.IsChecked == true, "模型设置切换保持");
             editor.InlineBox.Value = 3; editor.ConcurrencyBox.Value = 2; editor.TimeoutBox.Value = 180;
             var scroll = (ScrollViewer)editor.Dialog.Content;
-            Check(scroll.ActualHeight > 0 && scroll.ActualHeight <= 560 && scroll.ViewportHeight > 0, "滚动容器布局有界");
+            var background = Find<Border>(editor.Dialog, "BackgroundElement") ?? throw new InvalidOperationException("Missing ContentDialog BackgroundElement");
+            var bounds = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height);
+            await CheckWorkDialogBoundsAsync(background, scroll, bounds, "初始");
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(560, 480));
+            await UntilAsync(() => root.XamlRoot.Size.Width <= 560 && root.XamlRoot.Size.Height <= 480, "宿主缩放");
+            var resizedBounds = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height);
+            Check(resizedBounds.Width < bounds.Width && resizedBounds.Height < bounds.Height, "宿主缩放后工作对话框收缩");
+            await CheckWorkDialogBoundsAsync(background, scroll, resizedBounds, "缩放后");
             InvokeButton(editor, "PrimaryButton");
             var draft = await showing ?? throw new InvalidOperationException("保存没有返回draft");
             Check(draft.ModelPublicId == "qwen" && draft.MaxInlineBytes == 3 * 1024 * 1024 && draft.MaxConcurrentRequests == 2 && draft.TimeoutSeconds == 180, "保存返回真实编辑值");
@@ -154,6 +162,27 @@ public partial class App : Application
     }
     private async Task ReadyAsync(VideoAnalysisSettingsDialog editor)
         => await UntilAsync(() => editor.Dialog.IsLoaded && Find<Button>(editor.Dialog, "PrimaryButton") is not null, "真实ContentDialog载入");
+    private async Task CheckWorkDialogBoundsAsync(Border background, ScrollViewer scroll, GatewayDialog.WorkDialogBounds bounds, string phase)
+    {
+        try
+        {
+            await UntilAsync(() =>
+                Math.Abs(background.ActualWidth - bounds.Width) < 1 &&
+                Math.Abs(background.ActualHeight - bounds.Height) < 1 &&
+                scroll.ActualHeight > 0 && scroll.ActualHeight <= bounds.ContentHeight + 1 && scroll.ViewportHeight > 0,
+                $"{phase}工作对话框统一尺寸与滚动布局");
+        }
+        catch (TimeoutException)
+        {
+            throw new InvalidOperationException(
+                $"{phase}尺寸实际={background.ActualWidth:F1}x{background.ActualHeight:F1}, 期望={bounds.Width:F1}x{bounds.Height:F1}; " +
+                $"Content={scroll.ActualWidth:F1}x{scroll.ActualHeight:F1}, Viewport={scroll.ViewportWidth:F1}x{scroll.ViewportHeight:F1}, " +
+                $"MaxHeight={scroll.MaxHeight:F1}; Dialog={((FrameworkElement)scroll.XamlRoot.Content).ActualWidth:F1}x{((FrameworkElement)scroll.XamlRoot.Content).ActualHeight:F1}");
+        }
+        Check(Math.Abs(background.ActualWidth - bounds.Width) < 1, $"{phase}工作对话框统一宽度（实际 {background.ActualWidth:F1}，期望 {bounds.Width:F1}）");
+        Check(Math.Abs(background.ActualHeight - bounds.Height) < 1, $"{phase}工作对话框统一高度（实际 {background.ActualHeight:F1}，期望 {bounds.Height:F1}）");
+        Check(scroll.ActualHeight <= bounds.ContentHeight + 1, $"{phase}滚动容器布局有界");
+    }
     private void Check(bool condition, string name)
     {
         if (!condition) throw new InvalidOperationException(name + "失败");

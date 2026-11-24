@@ -1029,11 +1029,12 @@ public static class ResponsesEndpoint
                 IReadOnlyList<UsageAttempt> attempts;
                 if (rejectedByProviderAdmission || rejectedByToolOutputValidation || acpBeforePrompt || selectedProvider is null || selectedProviderModel is null ||
                     context.Items.ContainsKey(typeof(ResponsesRequestBodyBudget)) ||
-                    (codexExecutionCapture?.FailureReason == "request_too_large" && usageCapture.Attempts is not { Count: > 0 }))
+                    (codexExecutionCapture is { UpstreamRequestSent: false } &&
+                     usageCapture.Attempts is not { Count: > 0 }))
                 {
                     attempts = Array.Empty<UsageAttempt>();
                 }
-                else if (codexExecutionCapture is not null)
+                else if (codexExecutionCapture is { UpstreamRequestSent: true })
                 {
                     attempts = CodexUsageAttemptMapper.Map(
                         selectedProvider.Id, selectedProviderModel.Id, selectedProviderModel.ModelId,

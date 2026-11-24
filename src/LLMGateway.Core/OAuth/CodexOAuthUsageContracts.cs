@@ -42,12 +42,14 @@ public interface ICodexOAuthQuotaHistoryStore
     Task RecordAsync(
         string providerId,
         string accountId,
+        string accountScopeKey,
         CodexOAuthUsageSnapshot snapshot,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<CodexOAuthUsageSnapshot>> GetAsync(
         string providerId,
         string accountId,
+        string accountScopeKey,
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
         CancellationToken cancellationToken = default);
@@ -55,6 +57,7 @@ public interface ICodexOAuthQuotaHistoryStore
     Task<CodexOAuthUsageSnapshot?> GetLatestAsync(
         string providerId,
         string accountId,
+        string accountScopeKey,
         CancellationToken cancellationToken = default);
 }
 
@@ -72,7 +75,11 @@ public sealed record CodexOAuthQuotaWindowEstimate(
     string Confidence,
     OAuthQuotaEstimateMetadata? Metadata = null)
 {
-    public bool IsLowerBound => UnknownAttemptCount > 0 || (Metadata?.Quality == QuotaEstimateQuality.Conservative);
+    /// <summary>
+    /// Compatibility field. An API-equivalent cycle estimate is not a
+    /// guaranteed lower bound, even when its evidence is conservative.
+    /// </summary>
+    public bool IsLowerBound => false;
 }
 
 /// <summary>
@@ -89,7 +96,8 @@ public sealed record CodexOAuthQuotaWindowDiagnostic(
     DateTimeOffset? ObservedFromUtc,
     DateTimeOffset? ObservedToUtc,
     bool IsHistorical = false,
-    OAuthQuotaEstimateMetadata? Metadata = null);
+    OAuthQuotaEstimateMetadata? Metadata = null,
+    IReadOnlyList<string>? Warnings = null);
 
 /// <summary>Display-only inference results for the two Codex account windows.</summary>
 public sealed record CodexOAuthQuotaEstimateResult(
@@ -123,7 +131,7 @@ public static class CodexOAuthQuotaEstimator
         decimal? gatewayCostCny,
         int unknownAttemptCount,
         int sampleCount,
-        decimal minimumObservedPercentDelta = MinimumObservedPercentDelta,
+        decimal minimumObservedPercentDelta = LowThresholdObservedPercentDelta,
         OAuthQuotaEstimateMetadata? metadata = null)
     {
         ArgumentNullException.ThrowIfNull(fromWindow);
@@ -131,6 +139,12 @@ public static class CodexOAuthQuotaEstimator
         if (toUtc <= fromUtc ||
             fromWindow.UsedPercent is not { } fromUsed ||
             toWindow.UsedPercent is not { } toUsed ||
+            !OAuthQuotaReferenceCalculator.SameMeasurementEpoch(
+                fromWindow.WindowMinutes,
+                fromWindow.ResetsAtUtc,
+                toWindow.WindowMinutes,
+                toWindow.ResetsAtUtc) ||
+            (fromWindow.ResetsAtUtc is { } resetAtUtc && resetAtUtc > fromUtc && resetAtUtc <= toUtc) ||
             gatewayCostCny is not { } knownCost ||
             knownCost <= 0m)
         {
@@ -151,6 +165,10 @@ public static class CodexOAuthQuotaEstimator
             : delta >= 2m && unknownAttemptCount == 0 && (metadata?.Quality != QuotaEstimateQuality.Conservative)
                 ? "中"
                 : "低";
+        if (metadata is not null)
+        {
+            metadata = metadata with { Confidence = confidence };
+        }
         return new(
             estimated,
             decimal.Round(delta, 2, MidpointRounding.AwayFromZero),
