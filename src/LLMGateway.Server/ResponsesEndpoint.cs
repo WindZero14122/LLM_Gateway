@@ -761,15 +761,15 @@ public static class ResponsesEndpoint
                     provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
                     !CommandCodeProviderIdentity.IsCommandCode(provider);
                 usageCapture.DirectResponsesTlsRetryEnabled = directResponsesTlsRetryEnabled;
+                var singleSlotResponses = upstreamProtocol == UpstreamProtocol.Responses &&
+                    provider.Kind == ProviderKind.OpenAiCompatibleApiKey && provider.TestConcurrency == 1;
                 await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture, upstreamModelId,
                     allowCompactionServerErrorRetry: isCompactionTurn &&
                         upstreamProtocol == UpstreamProtocol.Responses &&
                         CommandCodeProviderIdentity.IsCommandCode(provider),
-                    allowCompactionRateLimitRetry: isCompactionTurn &&
-                        upstreamProtocol == UpstreamProtocol.Responses &&
-                        provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
-                        provider.TestConcurrency == 1,
-                    allowDirectResponsesTlsRetry: directResponsesTlsRetryEnabled).ConfigureAwait(false);
+                    allowCompactionRateLimitRetry: isCompactionTurn && singleSlotResponses,
+                    allowDirectResponsesTlsRetry: directResponsesTlsRetryEnabled,
+                    allowInferenceRateLimitRetry: !isCompactionTurn && singleSlotResponses).ConfigureAwait(false);
             }
 
             if (isCompactionTurn && compactionBuffer is not null && originalResponseBody is not null)
@@ -1180,7 +1180,8 @@ public static class ResponsesEndpoint
         string? upstreamModelId = null,
         bool allowCompactionServerErrorRetry = false,
         bool allowCompactionRateLimitRetry = false,
-        bool allowDirectResponsesTlsRetry = false)
+        bool allowDirectResponsesTlsRetry = false,
+        bool allowInferenceRateLimitRetry = false)
     {
         if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
         {
@@ -1206,7 +1207,8 @@ public static class ResponsesEndpoint
             AllowCompactionServerErrorRetry: allowCompactionServerErrorRetry,
             NetworkOptions: provider.NetworkOptions,
             AllowCompactionRateLimitRetry: allowCompactionRateLimitRetry,
-            AllowDirectResponsesTlsRetry: allowDirectResponsesTlsRetry);
+            AllowDirectResponsesTlsRetry: allowDirectResponsesTlsRetry,
+            AllowInferenceRateLimitRetry: allowInferenceRateLimitRetry);
 
         var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, upstreamJson);
@@ -1233,7 +1235,8 @@ public static class ResponsesEndpoint
                 // request.
                 if (upstreamResponse.IsSuccessStatusCode ||
                     ((int)upstreamResponse.StatusCode is not (StatusCodes.Status404NotFound or StatusCodes.Status405MethodNotAllowed)) ||
-                    (allowCompactionRateLimitRetry && attemptCollector.Attempts.Any(attempt => attempt.StatusCode == StatusCodes.Status429TooManyRequests)) ||
+                    ((allowCompactionRateLimitRetry || allowInferenceRateLimitRetry) &&
+                        attemptCollector.Attempts.Any(attempt => attempt.StatusCode == StatusCodes.Status429TooManyRequests)) ||
                     candidate == candidates[^1])
                 {
                     break;

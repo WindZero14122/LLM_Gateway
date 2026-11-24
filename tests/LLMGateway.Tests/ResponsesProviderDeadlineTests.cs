@@ -120,11 +120,16 @@ public sealed class ResponsesProviderDeadlineTests
             record.Attempts.Select(attempt => attempt.StatusCode).ToArray());
     }
 
-    [Fact]
-    public async Task Single_concurrency_openai_responses_normal_inference_does_not_retry_rate_limit()
+    [Theory]
+    [InlineData(true, "rate_limit_exceeded", true)]
+    [InlineData(true, "insufficient_quota", false)]
+    [InlineData(true, "unknown", false)]
+    [InlineData(false, "rate_limit_exceeded", false)]
+    public async Task Normal_inference_retries_only_classified_rate_limits_on_single_slot(
+        bool singleConcurrency, string rateLimitCode, bool shouldRetry)
     {
-        await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: null, singleConcurrency: true);
-        using var handler = new RateLimitedResponsesHandler(recoverAfterFirst: false);
+        await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: null, singleConcurrency: singleConcurrency);
+        using var handler = new RateLimitedResponsesHandler(recoverAfterFirst: true, rateLimitCode: rateLimitCode);
         using var httpClientFactory = new FakeHttpClientFactory(handler);
         var ledger = new InMemoryUsageLedger();
         var model = Assert.Single(fixture.Catalog.GetEnabledModels(),
@@ -133,15 +138,25 @@ public sealed class ResponsesProviderDeadlineTests
 
         await InvokeEndpointAsync(fixture, context, httpClientFactory, ledger);
 
-        Assert.Equal(StatusCodes.Status429TooManyRequests, context.Response.StatusCode);
-        Assert.Single(handler.RequestBodies);
+        Assert.Equal(shouldRetry ? 200 : 429, context.Response.StatusCode);
         context.Response.Body.Position = 0;
-        using var error = await JsonDocument.ParseAsync(context.Response.Body);
-        Assert.Equal("rate_limit_error", error.RootElement.GetProperty("error").GetProperty("type").GetString());
+        using var response = await JsonDocument.ParseAsync(context.Response.Body);
+        if (shouldRetry)
+        {
+            Assert.Equal("completed", response.RootElement.GetProperty("status").GetString());
+            Assert.Equal(2, handler.RequestBodies.Count);
+            Assert.Equal(handler.RequestBodies[0], handler.RequestBodies[1]);
+        }
+        else
+        {
+            Assert.Single(handler.RequestBodies);
+            Assert.Equal(rateLimitCode, response.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
 
         var record = Assert.Single(await ledger.GetRecentAsync());
-        Assert.Equal(StatusCodes.Status429TooManyRequests, record.FinalStatusCode);
-        Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.Single(record.Attempts).StatusCode);
+        Assert.Equal(shouldRetry ? 200 : 429, record.FinalStatusCode);
+        Assert.Equal(shouldRetry ? new[] { 429, 200 } : new[] { 429 },
+            record.Attempts.Select(attempt => attempt.StatusCode).ToArray());
     }
 
     [Fact]
@@ -520,7 +535,7 @@ public sealed class ResponsesProviderDeadlineTests
             "private",
             new IOException("private", new SocketException((int)SocketError.ConnectionReset)));
 
-    private sealed class RateLimitedResponsesHandler(bool recoverAfterFirst) : HttpMessageHandler
+    private sealed class RateLimitedResponsesHandler(bool recoverAfterFirst, string rateLimitCode = "rate_limit_exceeded") : HttpMessageHandler
     {
         public List<string> RequestBodies { get; } = [];
 
@@ -534,7 +549,7 @@ public sealed class ResponsesProviderDeadlineTests
                 return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
                 {
                     Content = new StringContent(
-                        "{\"error\":{\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\",\"message\":\"Try again later.\"}}",
+                        JsonSerializer.Serialize(new { error = new { type = "rate_limit_error", code = rateLimitCode } }),
                         Encoding.UTF8,
                         "application/json")
                 };

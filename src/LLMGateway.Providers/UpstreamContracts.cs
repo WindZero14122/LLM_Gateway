@@ -52,7 +52,8 @@ public sealed record UpstreamExecutionContext(
     bool AllowCompactionServerErrorRetry = false,
     ProviderNetworkOptions? NetworkOptions = null,
     bool AllowCompactionRateLimitRetry = false,
-    bool AllowDirectResponsesTlsRetry = false);
+    bool AllowDirectResponsesTlsRetry = false,
+    bool AllowInferenceRateLimitRetry = false);
 
 /// <summary>A raw OpenAI-compatible request ready to send upstream.</summary>
 public sealed record UpstreamRequest(
