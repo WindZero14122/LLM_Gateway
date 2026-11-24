@@ -276,7 +276,7 @@ public sealed class ResponsesProviderDeadlineTests
             attempt =>
             {
                 Assert.Equal(StatusCodes.Status502BadGateway, attempt.StatusCode);
-                Assert.Equal("SecureConnectionError", attempt.FailureReason);
+                Assert.Equal("tls_socket_reset", attempt.FailureReason);
                 Assert.False(attempt.IsWinner);
             },
             attempt =>
@@ -308,7 +308,7 @@ public sealed class ResponsesProviderDeadlineTests
         var record = Assert.Single(await ledger.GetRecentAsync());
         Assert.Equal(StatusCodes.Status502BadGateway, record.FinalStatusCode);
         Assert.Equal(2, record.Attempts.Count);
-        Assert.All(record.Attempts, attempt => Assert.Equal("SecureConnectionError", attempt.FailureReason));
+        Assert.All(record.Attempts, attempt => Assert.Equal("tls_socket_reset", attempt.FailureReason));
     }
 
     [Fact]

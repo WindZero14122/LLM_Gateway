@@ -55,7 +55,7 @@ CommandCode 在收到响应头之前遇到未知发送故障时最多补发一�
 取消、缺少瞬时套接字证据的明确认证 / TLS 协议错误和带 HTTP 状态的异常不补发，响应正文开始读取后不重发。证书校验保持启用。
 补发保持请求不变，但上游已处理、响应丢失时仍可能重复计费；此机制不提供幂等保证。
 
-普通 OpenAI 兼容 Responses 的 TLS 握手失败沿用更窄的恢复边界：仅首个发送遇到 `SecureConnectionError` 且异常链含明确的连接重置 / 连接中止 / 网络重置时补发一次。认证失败、分类不明、压缩轮次、CommandCode、竞争池和已收到 HTTP 响应后的失败都不补发；补发不会延长供应商截止时间，也不会为备用路径额外重置次数。
+普通 OpenAI 兼容 Responses 的 TLS 握手失败沿用更窄的恢复边界：仅首个发送遇到 `SecureConnectionError` 且异常链含明确的连接重置 / 连接中止 / 网络重置时补发一次。诊断将该失败区分为 `tls_socket_reset`、`tls_authentication_failed` 或 `tls_unclassified`。认证失败、分类不明、压缩轮次、CommandCode、竞争池和已收到 HTTP 响应后的失败都不补发；补发不会延长供应商截止时间，也不会为备用路径额外重置次数。
 
 ### Codex 额度保护
 

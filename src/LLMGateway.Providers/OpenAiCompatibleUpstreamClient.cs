@@ -88,7 +88,9 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
             catch (Exception exception)
             {
                 stopwatch.Stop();
-                var reason = CommandCodeRequestPolicy.GetTransportFailureReason(exception);
+                var reason = directResponsesTlsRetryEnabled
+                    ? ProviderTransportFailureClassifier.DescribeDirectResponsesFailure(exception)
+                    : CommandCodeRequestPolicy.GetTransportFailureReason(exception);
                 observe?.Invoke(0, stopwatch.ElapsedMilliseconds, reason, null);
                 var retryDirectTls = directResponsesTlsRetryEnabled &&
                     request.Endpoint.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&

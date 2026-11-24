@@ -30,7 +30,7 @@ public sealed class OpenAiCompatibleResponsesTlsRetryTests
         Assert.Collection(attempts.Attempts,
             attempt =>
             {
-                Assert.Equal("SecureConnectionError", attempt.FailureReason);
+                Assert.Equal("tls_socket_reset", attempt.FailureReason);
                 Assert.True(attempt.RetryScheduled);
             },
             attempt =>
@@ -53,8 +53,16 @@ public sealed class OpenAiCompatibleResponsesTlsRetryTests
         Assert.Equal(HttpRequestError.SecureConnectionError, exception.HttpRequestError);
         Assert.Equal(2, handler.Requests.Count);
         Assert.Collection(attempts.Attempts,
-            attempt => Assert.True(attempt.RetryScheduled),
-            attempt => Assert.False(attempt.RetryScheduled));
+            attempt =>
+            {
+                Assert.Equal("tls_socket_reset", attempt.FailureReason);
+                Assert.True(attempt.RetryScheduled);
+            },
+            attempt =>
+            {
+                Assert.Equal("tls_socket_reset", attempt.FailureReason);
+                Assert.False(attempt.RetryScheduled);
+            });
     }
 
     [Theory]
