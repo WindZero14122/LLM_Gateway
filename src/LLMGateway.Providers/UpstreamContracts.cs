@@ -13,7 +13,8 @@ public sealed record UpstreamTransportAttempt(
     int StatusCode,
     long DurationMs,
     string? FailureReason = null,
-    string? TraceId = null);
+    string? TraceId = null,
+    string? OAuthAccountScopeKey = null);
 
 public sealed class UpstreamAttemptCollector
 {

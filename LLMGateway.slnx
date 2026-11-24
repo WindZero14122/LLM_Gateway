@@ -8,6 +8,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/LLMGateway.Tests/LLMGateway.Tests.csproj" />
+    <Project Path="tests/LLMGateway.OAuthQuotaSmoke/LLMGateway.OAuthQuotaSmoke.csproj" />
     <Project Path="tests/LLMGateway.ProjectMemorySmoke/LLMGateway.ProjectMemorySmoke.csproj" />
   </Folder>
   <Folder Name="/tools/">

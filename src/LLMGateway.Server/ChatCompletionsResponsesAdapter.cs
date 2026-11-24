@@ -57,8 +57,22 @@ public sealed class ChatCompletionsResponsesAdapter(IUpstreamClient upstreamClie
             }
 
             return streaming
-                ? await CodexChatCompletionsAdapter.ForwardStreamingAsync(context, response, downstreamModelId, cancellationToken).ConfigureAwait(false)
-                : await CodexChatCompletionsAdapter.ForwardJsonAsync(context, response, rawChatJson, cancellationToken).ConfigureAwait(false);
+                ? await CodexChatCompletionsAdapter.ForwardStreamingAsync(
+                    context,
+                    response,
+                    downstreamModelId,
+                    oauthAccountScopeKey: null,
+                    transportAttempts: null,
+                    failureReason: null,
+                    cancellationToken).ConfigureAwait(false)
+                : await CodexChatCompletionsAdapter.ForwardJsonAsync(
+                    context,
+                    response,
+                    rawChatJson,
+                    oauthAccountScopeKey: null,
+                    transportAttempts: null,
+                    failureReason: null,
+                    cancellationToken).ConfigureAwait(false);
         }
 
         throw new InvalidOperationException("No Responses upstream endpoint was available.");

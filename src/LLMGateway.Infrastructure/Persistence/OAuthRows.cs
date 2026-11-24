@@ -40,6 +40,7 @@ public sealed class CodexOAuthQuotaSnapshotRow
     public string Id { get; set; } = string.Empty;
     public string ProviderId { get; set; } = string.Empty;
     public string AccountId { get; set; } = string.Empty;
+    public string? AccountScopeKey { get; set; }
     public DateTime FetchedAtUtc { get; set; }
     public string? LimitId { get; set; }
     public string? PlanType { get; set; }

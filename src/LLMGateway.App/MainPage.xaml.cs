@@ -4828,24 +4828,24 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         var suffix = string.Empty;
-        if (estimate.IsLowerBound)
-        {
-            suffix = "·保守";
-        }
-        else if (diagnostic?.IsHistorical == true)
-        {
-            suffix = "·历史";
-        }
+        if (estimate.Quality == "conservative") suffix += "·保守";
+        if (estimate.IsHistorical || diagnostic?.IsHistorical == true) suffix += "·历史";
 
         target.Text = $"(≈{FormatQuotaCny(estimate.EstimatedCycleLimitCny)}{suffix})";
         target.Visibility = Visibility.Visible;
 
-        var tooltip = diagnostic?.IsHistorical == true ? "历史参考" : null;
-        if (estimate.IsLowerBound)
+        var tooltip = "整周期 API 等效参考，不是官方订阅面值或扣额保证。" + Environment.NewLine +
+            $"采样区间: {estimate.ObservedFromUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} 至 {estimate.ObservedToUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}" + Environment.NewLine +
+            $"额度变化: {estimate.ObservedPercentDelta:N2}% · 已知成本: {FormatQuotaCny(estimate.GatewayCostCny)}";
+        if (estimate.Quality == "conservative")
         {
-            tooltip = string.IsNullOrWhiteSpace(tooltip)
-                ? "保守参考（包含部分计价、未知调用或小幅变化）"
-                : $"{tooltip}（保守参考）";
+            tooltip += Environment.NewLine + "保守参考：存在部分计价、未知调用、低置信变化或历史样本。";
+        }
+        tooltip += Environment.NewLine +
+            $"置信度: {estimate.Confidence} · 完整计价: {estimate.FullyPricedAttemptCount} · 部分计价: {estimate.PartiallyPricedAttemptCount} · 未计价: {estimate.UnpricedAttemptCount} · 未归属: {estimate.UnattributedAttemptCount}";
+        if (estimate.Warnings.Count > 0)
+        {
+            tooltip += Environment.NewLine + "提示: " + string.Join(", ", estimate.Warnings);
         }
 
         ToolTipService.SetToolTip(target, tooltip);
@@ -5001,36 +5001,27 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private static OAuthQuotaEstimateWindowView? ParseOAuthQuotaEstimateWindow(JsonElement root, string propertyName)
     {
-        if (!root.TryGetProperty(propertyName, out var element) || element.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-
-        var estimated = ReadOAuthQuotaDecimal(element, "estimatedCycleLimitCny");
-        var delta = ReadOAuthQuotaDecimal(element, "observedPercentDelta");
-        var gatewayCost = ReadOAuthQuotaDecimal(element, "gatewayCostCny");
-        var unknown = ReadOAuthQuotaInt(element, "unknownAttemptCount");
-        var sampleCount = ReadOAuthQuotaInt(element, "sampleCount");
-        var from = ReadOAuthQuotaDateTime(element, "observedFromUtc");
-        var to = ReadOAuthQuotaDateTime(element, "observedToUtc");
-        var windowMinutes = ReadOAuthQuotaInt(element, "windowMinutes");
-        var reset = ReadOAuthQuotaDateTime(element, "resetsAtUtc");
-        var confidence = ReadOAuthQuotaString(element, "confidence");
-        var lowerBound = ReadOAuthQuotaBoolean(element, "isLowerBound") ?? false;
-        return estimated is null || delta is null || gatewayCost is null || from is null || to is null
+        var window = OAuthQuotaEstimateResponseParser.ParseWindow(root, propertyName);
+        return window is null
             ? null
             : new OAuthQuotaEstimateWindowView(
-                estimated.Value,
-                delta.Value,
-                gatewayCost.Value,
-                unknown ?? 0,
-                sampleCount ?? 0,
-                from.Value,
-                to.Value,
-                windowMinutes,
-                reset,
-                confidence ?? "低",
-                lowerBound);
+                window.EstimatedCycleLimitCny,
+                window.ObservedPercentDelta,
+                window.GatewayCostCny,
+                window.UnknownAttemptCount,
+                window.SampleCount,
+                window.ObservedFromUtc,
+                window.ObservedToUtc,
+                window.WindowMinutes,
+                window.ResetsAtUtc,
+                window.Confidence,
+                window.Quality,
+                window.IsHistorical,
+                window.Warnings,
+                window.FullyPricedAttemptCount,
+                window.PartiallyPricedAttemptCount,
+                window.UnpricedAttemptCount,
+                window.UnattributedAttemptCount);
     }
 
     private static OAuthQuotaWindowView? ParseOAuthQuotaWindow(JsonElement root, string propertyName)
@@ -5231,6 +5222,21 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ? parsed
             : null;
     }
+    private static string[] ReadOAuthQuotaStringArray(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var value) || value.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        return value.EnumerateArray()
+            .Where(static item => item.ValueKind == JsonValueKind.String)
+            .Select(static item => item.GetString())
+            .Where(static item => !string.IsNullOrWhiteSpace(item))
+            .Cast<string>()
+            .ToArray();
+    }
+
 
     private static DateTimeOffset? ReadOAuthQuotaDateTime(JsonElement root, string propertyName)
     {
@@ -5297,9 +5303,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         int? WindowMinutes,
         DateTimeOffset? ResetsAtUtc,
         string Confidence,
-        bool IsLowerBound);
-
+        string Quality,
+        bool IsHistorical,
+        IReadOnlyList<string> Warnings,
+        int FullyPricedAttemptCount,
+        int PartiallyPricedAttemptCount,
+        int UnpricedAttemptCount,
+        int UnattributedAttemptCount);
     private void QuotaMasterToggle_Toggled(object sender, RoutedEventArgs e)
+
     {
         if (QuotaPlansPanel is null)
         {

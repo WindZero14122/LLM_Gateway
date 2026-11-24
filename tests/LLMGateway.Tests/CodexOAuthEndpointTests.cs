@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using LLMGateway.Core;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
@@ -118,7 +119,9 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         const string providerId = "codex-provider";
         const string accountId = providerId;
         const string providerModelId = "codex-model";
+        const string chatGptAccountId = "test-chatgpt-account";
         var now = DateTimeOffset.UtcNow;
+        var accountScopeKey = OAuthAccountScopeKey.FromCodexIdentity(chatGptAccountId, "subject")!;
         var resetAt = now.AddHours(3);
         var weeklyResetAt = now.AddDays(6);
 
@@ -156,18 +159,14 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
                 null,
                 null,
                 null,
-                "{}"),
+                System.Text.Json.JsonSerializer.Serialize(new { chatgptAccountId = chatGptAccountId })),
             new OAuthCredential(accountId, "dpapi:v1:AA==", null, null, "Bearer", now.AddHours(1), null, 1));
 
         var history = new SqliteCodexOAuthQuotaHistoryStore(_directories);
-        await history.RecordAsync(providerId, accountId, new CodexOAuthUsageSnapshot(
+        await history.RecordAsync(providerId, accountId, accountScopeKey, new CodexOAuthUsageSnapshot(
             now.AddHours(-2), "limit", "plus",
             new CodexOAuthUsageWindow(10m, 300, resetAt),
             new CodexOAuthUsageWindow(5m, 10_080, weeklyResetAt), null));
-        await history.RecordAsync(providerId, accountId, new CodexOAuthUsageSnapshot(
-            now, "limit", "plus",
-            new CodexOAuthUsageWindow(20m, 300, resetAt),
-            new CodexOAuthUsageWindow(10m, 10_080, weeklyResetAt), null));
 
         var ledger = new SqliteUsageLedger(_directories);
         await ledger.RecordAsync(new UsageRecord(
@@ -184,9 +183,14 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
                 200,
                 true,
                 false,
-                new UsageTokens(1_000_000, null, null, null, null, 1_000_000),
+                new UsageTokens(1_000_000, 0, 0, 0, null, 1_000_000),
                 20,
-                80)]));
+                80,
+                OAuthAccountScopeKey: accountScopeKey)]));
+        await history.RecordAsync(providerId, accountId, accountScopeKey, new CodexOAuthUsageSnapshot(
+            DateTimeOffset.UtcNow, "limit", "plus",
+            new CodexOAuthUsageWindow(20m, 300, resetAt),
+            new CodexOAuthUsageWindow(10m, 10_080, weeklyResetAt), null));
 
         using var request = new HttpRequestMessage(HttpMethod.Get, $"/admin/oauth/codex/quota-estimate?providerId={providerId}");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
@@ -197,6 +201,11 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         using var document = System.Text.Json.JsonDocument.Parse(body);
         Assert.Equal(120m, document.RootElement.GetProperty("primary").GetProperty("estimatedCycleLimitCny").GetDecimal());
         Assert.Equal(10m, document.RootElement.GetProperty("primary").GetProperty("observedPercentDelta").GetDecimal());
+        Assert.Equal("api_equivalent_reference", document.RootElement.GetProperty("primary").GetProperty("referenceType").GetString());
+        Assert.False(document.RootElement.GetProperty("primary").GetProperty("isLowerBound").GetBoolean());
+        Assert.Equal("complete", document.RootElement.GetProperty("primary").GetProperty("quality").GetString());
+        Assert.Equal("高", document.RootElement.GetProperty("primary").GetProperty("confidence").GetString());
+        Assert.True(document.RootElement.GetProperty("primary").GetProperty("observedInterval").TryGetProperty("fromUtc", out _));
         Assert.Equal(240m, document.RootElement.GetProperty("secondary").GetProperty("estimatedCycleLimitCny").GetDecimal());
         Assert.Equal(
             "available",
@@ -246,7 +255,7 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
                 null,
                 null,
                 null,
-                "{}"),
+                System.Text.Json.JsonSerializer.Serialize(new { chatgptAccountId = "test-chatgpt-account" })),
             new OAuthCredential(accountId, "dpapi:v1:AA==", null, null, "Bearer", now.AddHours(1), null, 1));
 
         using var request = new HttpRequestMessage(HttpMethod.Get, $"/admin/oauth/codex/quota-estimate?providerId={providerId}");
@@ -263,6 +272,47 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         Assert.Equal(
             "no_observations",
             document.RootElement.GetProperty("secondaryStatus").GetProperty("reasonCode").GetString());
+    }
+
+    [Fact]
+    public async Task Quota_estimate_fails_closed_when_codex_identity_is_incomplete()
+    {
+        const string providerId = "codex-provider";
+        var now = DateTimeOffset.UtcNow;
+        await _repository.UpsertProviderAsync(new StoredProvider(
+            providerId,
+            "OpenAI account",
+            string.Empty,
+            string.Empty,
+            true,
+            0,
+            Kind: ProviderKind.CodexOAuth));
+        await new SqliteOAuthCredentialRepository(_directories).SaveAsync(
+            new OAuthAccount(
+                providerId,
+                providerId,
+                OAuthProviderKind.Codex,
+                "OpenAI account",
+                "account@example.test",
+                null,
+                true,
+                OAuthAccountState.Ready,
+                now.AddHours(1),
+                null,
+                null,
+                null,
+                null,
+                null,
+                "{}"),
+            new OAuthCredential(providerId, "dpapi:v1:AA==", null, null, "Bearer", now.AddHours(1), null, 1));
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/admin/oauth/codex/quota-estimate?providerId={providerId}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        using var response = await _client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("oauth_account_identity_missing", body, StringComparison.Ordinal);
     }
 
     [Fact]

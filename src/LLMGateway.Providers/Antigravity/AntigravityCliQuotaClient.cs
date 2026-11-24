@@ -204,7 +204,8 @@ public sealed class AntigravityCliQuotaClient
         foreach (var groupElement in groupsElement.EnumerateArray())
         {
             if (groupElement.ValueKind != JsonValueKind.Object) continue;
-            var groupId = ReadString(groupElement, "id") ?? $"group-{groupIndex}";
+            var sourceGroupId = ReadString(groupElement, "groupId") ?? ReadString(groupElement, "id");
+            var groupId = sourceGroupId ?? $"group-{groupIndex}";
             var displayName = ReadString(groupElement, "displayName") ?? ReadString(groupElement, "name") ?? "额度";
             var buckets = new List<AntigravityQuotaBucket>();
             if (TryGet(groupElement, "buckets", out var bucketsElement) && bucketsElement.ValueKind == JsonValueKind.Array)
@@ -222,7 +223,8 @@ public sealed class AntigravityCliQuotaClient
                     groupId,
                     displayName,
                     ReadString(groupElement, "description"),
-                    buckets));
+                    buckets,
+                    SourceGroupId: sourceGroupId));
             }
             groupIndex++;
         }

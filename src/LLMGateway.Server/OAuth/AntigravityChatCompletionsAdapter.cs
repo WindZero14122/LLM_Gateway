@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -295,7 +295,8 @@ public sealed class AntigravityChatCompletionsAdapter(
                 var responseEnded = IsResponseEnded(exception);
                 executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
                     attemptIndex, 0, stopwatch.ElapsedMilliseconds,
-                    responseEnded ? HttpRequestError.ResponseEnded.ToString() : GetTransportFailureReason(exception)));
+                    responseEnded ? HttpRequestError.ResponseEnded.ToString() : GetTransportFailureReason(exception),
+                    OAuthAccountScopeKey: accountScopeKey));
                 var reason = responseEnded ? HttpRequestError.ResponseEnded.ToString() : GetTransportFailureReason(exception);
                 executionCapture?.FailureReason = reason;
                 if (allowTransportRetry && responseEnded && sendBudget.HasRemaining)
@@ -319,7 +320,8 @@ public sealed class AntigravityChatCompletionsAdapter(
             observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null,
                 response.Headers.TryGetValues("x-request-id", out var traceIds) ? traceIds.FirstOrDefault() : null);
             executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
-                attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
+                attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds,
+                OAuthAccountScopeKey: accountScopeKey));
             executionCapture?.FailureReason = response.IsSuccessStatusCode ? null : "upstream_http_error";
             if (response.StatusCode != HttpStatusCode.Unauthorized || !allowUnauthorizedRetry || unauthorizedRetryUsed)
             {

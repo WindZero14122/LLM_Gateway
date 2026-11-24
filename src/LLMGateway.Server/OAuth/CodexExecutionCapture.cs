@@ -15,6 +15,12 @@ public sealed class CodexExecutionCapture
     public UsageTokens Tokens { get; internal set; } = UsageTokens.Unknown;
     public long? TimeToFirstMeaningfulOutputMilliseconds { get; internal set; }
     public string? OAuthAccountScopeKey { get; internal set; }
+    /// <summary>
+    /// Null means the caller did not provide send evidence (compatibility path),
+    /// false means the request was rejected before sending, true means the
+    /// request reached the upstream send call.
+    /// </summary>
+    public bool? UpstreamRequestSent { get; internal set; }
     public bool ProtocolFailed { get; internal set; }
     public UpstreamAttemptCollector Attempts { get; } = new();
     public string? FailureReason { get; internal set; }

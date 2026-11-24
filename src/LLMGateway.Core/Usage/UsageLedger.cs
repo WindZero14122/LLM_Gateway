@@ -55,7 +55,8 @@ public sealed record UsageRecord(
     int FinalStatusCode,
     long DurationMilliseconds,
     IReadOnlyList<UsageAttempt> Attempts,
-    LogicalRequestStatus FinalStatus = LogicalRequestStatus.Succeeded);
+    LogicalRequestStatus FinalStatus = LogicalRequestStatus.Succeeded,
+    DateTimeOffset? FinishedAt = null);
 
 public sealed record UsageSummary(
     long RequestCount,
@@ -143,7 +144,11 @@ public sealed class InMemoryUsageLedger : IUsageLedger
         ArgumentNullException.ThrowIfNull(record);
         lock (_sync)
         {
-            _records.Add(record with { Attempts = record.Attempts.ToArray() });
+            _records.Add(record with
+            {
+                Attempts = record.Attempts.ToArray(),
+                FinishedAt = record.FinishedAt ?? DateTimeOffset.UtcNow
+            });
             if (_records.Count > MaximumRecords)
             {
                 _records.RemoveRange(0, _records.Count - MaximumRecords);

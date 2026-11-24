@@ -41,7 +41,7 @@ public static class CodexUsageAttemptMapper
             attempts[index] = CreateAttempt(
                 providerId, providerModelId, upstreamModelId, statusCode,
                 isFinal && !wasCancelled && IsSuccess(finalStatusCode), wasCancelled && isFinal,
-                attemptTokens, attemptTtft, source.DurationMs, pricing, attemptFailure, oauthAccountScopeKey);
+                attemptTokens, attemptTtft, source.DurationMs, pricing, attemptFailure, source.OAuthAccountScopeKey ?? oauthAccountScopeKey);
         }
 
         return attempts;

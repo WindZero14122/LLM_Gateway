@@ -33,6 +33,7 @@ public sealed class SqliteUsageLedger : IUsageLedger
     public async Task RecordAsync(UsageRecord record, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
+        var finishedAtUtc = (record.FinishedAt ?? DateTimeOffset.UtcNow).UtcDateTime;
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
@@ -44,6 +45,7 @@ public sealed class SqliteUsageLedger : IUsageLedger
         }
 
         requestRow.StartedAtUtc = record.StartedAt.UtcDateTime;
+        requestRow.FinishedAtUtc = finishedAtUtc;
         requestRow.PublicModelId = record.PublicModelId;
         requestRow.IsStreaming = record.IsStreaming;
         requestRow.FinalStatus = record.FinalStatus.ToString();
@@ -227,7 +229,10 @@ public sealed class SqliteUsageLedger : IUsageLedger
                         currentRequest.FinalStatusCode,
                         currentRequest.DurationMilliseconds,
                         currentAttempts ?? (IReadOnlyList<UsageAttempt>)[],
-                        ParseStatus(currentRequest.FinalStatus)));
+                        ParseStatus(currentRequest.FinalStatus),
+                        currentRequest.FinishedAtUtc is { } finishedAtUtc
+                            ? new DateTimeOffset(finishedAtUtc, TimeSpan.Zero)
+                            : null));
                 }
 
                 currentRequest = row.Request;
@@ -251,7 +256,10 @@ public sealed class SqliteUsageLedger : IUsageLedger
                 currentRequest.FinalStatusCode,
                 currentRequest.DurationMilliseconds,
                 currentAttempts ?? (IReadOnlyList<UsageAttempt>)[],
-                ParseStatus(currentRequest.FinalStatus)));
+                ParseStatus(currentRequest.FinalStatus),
+                currentRequest.FinishedAtUtc is { } finishedAtUtc
+                    ? new DateTimeOffset(finishedAtUtc, TimeSpan.Zero)
+                    : null));
         }
     }
 
@@ -319,7 +327,10 @@ public sealed class SqliteUsageLedger : IUsageLedger
                 attemptsByRequest.TryGetValue(row.Id, out var attempts)
                     ? attempts.Select(ToAttempt).ToArray()
                     : [],
-                ParseStatus(row.FinalStatus)))
+                ParseStatus(row.FinalStatus),
+                row.FinishedAtUtc is { } finishedAtUtc
+                    ? new DateTimeOffset(finishedAtUtc, TimeSpan.Zero)
+                    : null))
             .ToArray();
     }
 

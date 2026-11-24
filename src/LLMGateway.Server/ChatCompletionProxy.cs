@@ -122,6 +122,7 @@ public sealed class ChatCompletionProxy(
         var requestWasStreaming = false;
         ResponseUsageCapture? captured = null;
         AntigravityExecutionCapture? antigravityExecutionCapture = null;
+        CodexExecutionCapture? codexExecutionCapture = null;
         AcpExecutionCapture? acpExecutionCapture = null;
         try
         {
@@ -256,7 +257,8 @@ public sealed class ChatCompletionProxy(
                     isStreaming,
                     upstreamCancellationToken,
                     providerModel.UseFastMode,
-                    allowTransportRetry: candidateModel is null).ConfigureAwait(false);
+                    allowTransportRetry: candidateModel is null,
+                    executionCapture: codexExecutionCapture = new CodexExecutionCapture()).ConfigureAwait(false);
                 captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
                 var adaptedCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
@@ -276,10 +278,14 @@ public sealed class ChatCompletionProxy(
                     isStreaming,
                     adaptedStatus,
                     stopwatch.ElapsedMilliseconds,
-                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adaptedStatus,
-                        IsWinner: adapted.IsSuccessStatusCode, WasCancelled: false, adapted.Tokens,
-                        adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
-                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource)],
+                    codexExecutionCapture?.UpstreamRequestSent == true
+                        ? CodexUsageAttemptMapper.Map(
+                            provider.Id, providerModel.Id, upstreamModelId, adaptedStatus,
+                            wasCancelled: false, adapted.Tokens,
+                            adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                            providerModel.Pricing, adapted.TransportAttempts ?? codexExecutionCapture.Attempts.Attempts,
+                            adapted.FailureReason, adapted.OAuthAccountScopeKey)
+                        : [],
                     adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
                     CancellationToken.None).ConfigureAwait(false);
                 _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
@@ -664,19 +670,27 @@ public sealed class ChatCompletionProxy(
             var cost = routedProviderModel is { Pricing: { } pricing }
                 ? CostCalculator.Calculate(tokens, pricing)
                 : null;
-            var attempts = acpExecutionCapture is { PromptSent: false }
+            var attempts = acpExecutionCapture is { PromptSent: false } ||
+                           (codexExecutionCapture is not null && codexExecutionCapture.UpstreamRequestSent != true)
                 ? Array.Empty<UsageAttempt>()
-                : antigravityExecutionCapture is null
-                ? [new UsageAttempt(providerId, providerModelId, upstreamModelId, statusCode,
-                    IsWinner: false, wasCancelled, tokens, acpExecutionCapture?.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
-                    cost?.CalculatedCost, ToPriceSnapshot(routedProviderModel?.Pricing), cost?.CostSource,
-                    FailureReason: acpExecutionCapture?.FailureCode)]
-                : AntigravityUsageAttemptMapper.Map(
+                : antigravityExecutionCapture is not null
+                ? AntigravityUsageAttemptMapper.Map(
                     providerId, providerModelId, upstreamModelId, statusCode, wasCancelled, tokens,
                     antigravityExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds,
                     stopwatch.ElapsedMilliseconds, routedProviderModel?.Pricing,
                     antigravityExecutionCapture.Attempts.Attempts, antigravityExecutionCapture.FailureReason,
-                    antigravityExecutionCapture.OAuthAccountScopeKey);
+                    antigravityExecutionCapture.OAuthAccountScopeKey)
+                : codexExecutionCapture is not null
+                ? CodexUsageAttemptMapper.Map(
+                    providerId, providerModelId, upstreamModelId, statusCode, wasCancelled, tokens,
+                    codexExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds,
+                    stopwatch.ElapsedMilliseconds, routedProviderModel?.Pricing,
+                    codexExecutionCapture.Attempts.Attempts, codexExecutionCapture.FailureReason,
+                    codexExecutionCapture.OAuthAccountScopeKey)
+                : [new UsageAttempt(providerId, providerModelId, upstreamModelId, statusCode,
+                    IsWinner: false, wasCancelled, tokens, acpExecutionCapture?.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
+                    cost?.CalculatedCost, ToPriceSnapshot(routedProviderModel?.Pricing), cost?.CostSource,
+                    FailureReason: acpExecutionCapture?.FailureCode)];
             await RecordUsageAsync(context, new UsageRecord(
                 requestId,
                 startedAt,

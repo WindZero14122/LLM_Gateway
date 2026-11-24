@@ -94,6 +94,7 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             toUtc,
             pricingByProviderModelId,
             requireCompletePricing: false,
+            useRequestCompletionWindow: false,
             oauthAccountScopeKey: null,
             providerModelIds: null,
             cancellationToken);
@@ -116,6 +117,7 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             toUtc,
             pricingByProviderModelId,
             requireCompletePricing: true,
+            useRequestCompletionWindow: true,
             oauthAccountScopeKey: null,
             providerModelIds: null,
             cancellationToken);
@@ -138,6 +140,7 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             toUtc,
             pricingByProviderModelId,
             requireCompletePricing: true,
+            useRequestCompletionWindow: true,
             oauthAccountScopeKey,
             providerModelIds.ToArray(),
             cancellationToken);
@@ -159,8 +162,12 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             .Where(attempt => attempt.ProviderId == providerId &&
                               (attempt.OAuthAccountScopeKey == oauthAccountScopeKey || attempt.OAuthAccountScopeKey == null))
             .Join(db.LogicalRequests.AsNoTracking(), attempt => attempt.LogicalRequestId, request => request.Id,
-                (attempt, request) => new { attempt.ProviderModelId, attempt.OAuthAccountScopeKey, request.StartedAtUtc })
-            .Where(row => row.StartedAtUtc >= fromUtc.UtcDateTime && row.StartedAtUtc < toUtc.UtcDateTime);
+                (attempt, request) => new { attempt.ProviderModelId, attempt.OAuthAccountScopeKey, request.StartedAtUtc, request.FinishedAtUtc })
+            .Where(row => row.StartedAtUtc >= fromUtc.UtcDateTime &&
+                          row.StartedAtUtc < toUtc.UtcDateTime &&
+                          row.FinishedAtUtc.HasValue &&
+                          row.FinishedAtUtc.Value >= row.StartedAtUtc &&
+                          row.FinishedAtUtc.Value < toUtc.UtcDateTime);
         if (recognizedProviderModelIds.Count != 0)
         {
             var recognized = recognizedProviderModelIds.ToArray();
@@ -175,6 +182,7 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         DateTimeOffset toUtc,
         IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
         bool requireCompletePricing,
+        bool useRequestCompletionWindow,
         string? oauthAccountScopeKey,
         IReadOnlyCollection<string>? providerModelIds,
         CancellationToken cancellationToken)
@@ -196,7 +204,7 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             attempts = attempts.Where(attempt => modelIds.Contains(attempt.ProviderModelId));
         }
 
-        var rows = await attempts
+        var usageRows = attempts
             .Join(
                 db.LogicalRequests.AsNoTracking(),
                 attempt => attempt.LogicalRequestId,
@@ -204,6 +212,7 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
                 (attempt, request) => new
                 {
                     request.StartedAtUtc,
+                    request.FinishedAtUtc,
                     attempt.ProviderModelId,
                     attempt.InputTokens,
                     attempt.CachedReadTokens,
@@ -211,10 +220,26 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
                     attempt.OutputTokens,
                     attempt.ReasoningTokens,
                     attempt.TotalTokens
-                })
-            .Where(row => row.StartedAtUtc >= fromUtc.UtcDateTime && row.StartedAtUtc < toUtc.UtcDateTime)
+                });
+
+        if (useRequestCompletionWindow)
+        {
+            usageRows = usageRows.Where(row =>
+                row.StartedAtUtc >= fromUtc.UtcDateTime &&
+                row.StartedAtUtc < toUtc.UtcDateTime &&
+                row.FinishedAtUtc.HasValue &&
+                row.FinishedAtUtc.Value >= row.StartedAtUtc &&
+                row.FinishedAtUtc.Value < toUtc.UtcDateTime);
+        }
+        else
+        {
+            usageRows = usageRows.Where(row =>
+                row.StartedAtUtc >= fromUtc.UtcDateTime &&
+                row.StartedAtUtc < toUtc.UtcDateTime);
+        }
+
+        var rows = await usageRows
             .Select(row => new PricingUsageRow(
-                row.StartedAtUtc,
                 row.ProviderModelId,
                 row.InputTokens,
                 row.CachedReadTokens,
@@ -310,7 +335,8 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         IReadOnlyDictionary<string, ProviderModelPricing> pricingByProviderModelId,
         string? oauthAccountScopeKey = null,
         IReadOnlyCollection<string>? recognizedProviderModelIds = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool treatMissingOutputAsPartial = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         ArgumentNullException.ThrowIfNull(pricingByProviderModelId);
@@ -333,6 +359,7 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
                 (attempt, request) => new
                 {
                     request.StartedAtUtc,
+                    request.FinishedAtUtc,
                     attempt.ProviderModelId,
                     attempt.OAuthAccountScopeKey,
                     attempt.InputTokens,
@@ -342,15 +369,24 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
                     attempt.ReasoningTokens,
                     attempt.TotalTokens
                 })
-            .Where(row => row.StartedAtUtc >= fromUtc.UtcDateTime && row.StartedAtUtc < toUtc.UtcDateTime)
+            .Where(row =>
+                (row.StartedAtUtc >= fromUtc.UtcDateTime && row.StartedAtUtc < toUtc.UtcDateTime) ||
+                (row.FinishedAtUtc.HasValue &&
+                 row.FinishedAtUtc.Value >= fromUtc.UtcDateTime &&
+                 row.FinishedAtUtc.Value < toUtc.UtcDateTime) ||
+                (row.StartedAtUtc < fromUtc.UtcDateTime &&
+                 row.FinishedAtUtc.HasValue &&
+                 row.FinishedAtUtc.Value >= toUtc.UtcDateTime))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        decimal totalKnownCny = 0m;
+        decimal? totalKnownCny = null;
         var fullyPriced = 0;
         var partiallyPriced = 0;
         var unpriced = 0;
         var unattributed = 0;
+        var boundaryExcluded = 0;
+        var missingFinishedAt = 0;
         var warnings = new HashSet<string>(StringComparer.Ordinal);
 
         var recognizedSet = recognizedProviderModelIds is not null
@@ -359,6 +395,26 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
 
         foreach (var row in rows)
         {
+            if (row.StartedAtUtc >= fromUtc.UtcDateTime &&
+                row.StartedAtUtc < toUtc.UtcDateTime &&
+                row.FinishedAtUtc is null)
+            {
+                missingFinishedAt++;
+                warnings.Add("request_completion_time_missing");
+                continue;
+            }
+
+            if (row.StartedAtUtc < fromUtc.UtcDateTime ||
+                row.StartedAtUtc >= toUtc.UtcDateTime ||
+                row.FinishedAtUtc is not { } completedAtUtc ||
+                completedAtUtc < row.StartedAtUtc ||
+                completedAtUtc >= toUtc.UtcDateTime)
+            {
+                boundaryExcluded++;
+                warnings.Add("request_window_boundary_excluded");
+                continue;
+            }
+
             // 归属检查：如果指定了 account scope，且此调用没有 scope 或者是未被识别的模型族
             if (oauthAccountScopeKey is not null)
             {
@@ -393,10 +449,10 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
                 row.TotalTokens);
 
             // 分项计算成本
-            var (costCny, isFull, isPartial) = CalculateSubItemCostInCny(tokens, pricing);
+            var (costCny, isFull, isPartial) = CalculateSubItemCostInCny(tokens, pricing, treatMissingOutputAsPartial);
             if (costCny > 0m)
             {
-                totalKnownCny += costCny;
+                totalKnownCny = (totalKnownCny ?? 0m) + costCny;
             }
 
             if (isFull)
@@ -407,6 +463,10 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             {
                 partiallyPriced++;
                 warnings.Add("partial_pricing_detected");
+                if (treatMissingOutputAsPartial && tokens.OutputTokens is null)
+                {
+                    warnings.Add("output_tokens_missing");
+                }
             }
             else
             {
@@ -416,29 +476,37 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         }
 
         return new QuotaPricingEvidence(
-            decimal.Round(totalKnownCny, 6, MidpointRounding.AwayFromZero),
+            totalKnownCny is { } knownTotal
+                ? decimal.Round(knownTotal, 6, MidpointRounding.AwayFromZero)
+                : null,
             fullyPriced,
             partiallyPriced,
             unpriced,
             unattributed,
-            warnings.ToArray());
+            warnings.ToArray())
+        {
+            BoundaryExcludedAttemptCount = boundaryExcluded,
+            MissingFinishedAtAttemptCount = missingFinishedAt
+        };
     }
 
     private static (decimal CostCny, bool IsFull, bool IsPartial) CalculateSubItemCostInCny(
         UsageTokens tokens,
-        ProviderModelPricing pricing)
+        ProviderModelPricing pricing,
+        bool treatMissingOutputAsPartial)
     {
         const decimal PerMillion = 1_000_000m;
         decimal nativeTotal = 0m;
         var computedAny = false;
         var missedAny = false;
 
-        // 1. 输入 / 缓存
+        // 1. 非缓存输入。缓存读写是 input_tokens 的子集；它们的计数未知时
+        // 不能当作 0 把整份输入按普通输入价计费。
         if (tokens.InputTokens is { } inputTokens)
         {
-            var nonCachedInputTokens = Math.Max(
-                0L,
-                inputTokens - (tokens.CachedReadTokens ?? 0L) - (tokens.CacheWriteTokens ?? 0L));
+            var cacheSubsetUnknown = tokens.CachedReadTokens is null || tokens.CacheWriteTokens is null;
+            var knownCacheTokens = (tokens.CachedReadTokens ?? 0L) + (tokens.CacheWriteTokens ?? 0L);
+            var nonCachedInputTokens = Math.Max(0L, inputTokens - knownCacheTokens);
 
             if (pricing.InputPerMillionTokens is { } inPrice)
             {
@@ -450,35 +518,39 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
                 missedAny = true;
             }
 
-            if (tokens.CachedReadTokens is { } cr && cr > 0)
-            {
-                if (pricing.CachedReadPerMillionTokens is { } crPrice)
-                {
-                    nativeTotal += cr * crPrice / PerMillion;
-                    computedAny = true;
-                }
-                else
-                {
-                    missedAny = true;
-                }
-            }
+            if (cacheSubsetUnknown) missedAny = true;
 
-            if (tokens.CacheWriteTokens is { } cw && cw > 0)
-            {
-                if (pricing.CacheWritePerMillionTokens is { } cwPrice)
-                {
-                    nativeTotal += cw * cwPrice / PerMillion;
-                    computedAny = true;
-                }
-                else
-                {
-                    missedAny = true;
-                }
-            }
         }
         else
         {
             missedAny = true;
+        }
+
+        // 缓存子集可以独立计价；输入总量缺失时仍必须累计这两项已知成本。
+        if (tokens.CachedReadTokens is { } cr && cr > 0)
+        {
+            if (pricing.CachedReadPerMillionTokens is { } crPrice)
+            {
+                nativeTotal += cr * crPrice / PerMillion;
+                computedAny = true;
+            }
+            else
+            {
+                missedAny = true;
+            }
+        }
+
+        if (tokens.CacheWriteTokens is { } cw && cw > 0)
+        {
+            if (pricing.CacheWritePerMillionTokens is { } cwPrice)
+            {
+                nativeTotal += cw * cwPrice / PerMillion;
+                computedAny = true;
+            }
+            else
+            {
+                missedAny = true;
+            }
         }
 
         // 2. 输出
@@ -493,6 +565,10 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
             {
                 missedAny = true;
             }
+        }
+        else if (treatMissingOutputAsPartial && tokens.OutputTokens is null)
+        {
+            missedAny = true;
         }
 
         if (!computedAny)
@@ -542,7 +618,6 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
     }
 
     private sealed record PricingUsageRow(
-        DateTime StartedAtUtc,
         string ProviderModelId,
         long? InputTokens,
         long? CachedReadTokens,

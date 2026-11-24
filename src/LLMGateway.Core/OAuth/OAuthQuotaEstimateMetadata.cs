@@ -23,7 +23,7 @@ public sealed record OAuthQuotaEstimateMetadata(
     QuotaEstimateQuality Quality,
     bool IsHistorical,
     decimal ObservedPercentDelta,
-    decimal KnownCostCny,
+    decimal? KnownCostCny,
     int FullyPricedAttemptCount,
     int PartiallyPricedAttemptCount,
     int UnpricedAttemptCount,
@@ -32,12 +32,15 @@ public sealed record OAuthQuotaEstimateMetadata(
     DateTimeOffset ObservedToUtc,
     IReadOnlyList<string> Warnings)
 {
+    /// <summary>Confidence label for the display-only API-equivalent estimate.</summary>
+    public string? Confidence { get; init; }
+
     public static OAuthQuotaEstimateMetadata Empty(DateTimeOffset fromUtc, DateTimeOffset toUtc)
         => new(
             QuotaEstimateQuality.Conservative,
             false,
             0m,
-            0m,
+            null,
             0,
             0,
             0,

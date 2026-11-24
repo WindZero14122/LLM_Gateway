@@ -122,16 +122,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
         });
         if (window.EstimateValue is { } estimate)
         {
-            var suffix = string.Empty;
-            if (window.EstimateMetadata?.Quality == LLMGateway.Core.OAuth.QuotaEstimateQuality.Conservative)
-            {
-                suffix = "·保守";
-            }
-            else if (window.EstimateMetadata?.IsHistorical == true)
-            {
-                suffix = "·历史";
-            }
-
+            var suffix = EstimateSuffix(window.EstimateMetadata);
             var estimateText = new TextBlock
             {
                 Text = $"(≈¥{estimate.ToString("N2", CultureInfo.CurrentCulture)}{suffix})",
@@ -140,17 +131,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
             };
             Grid.SetColumn(estimateText, 1);
 
-            var tooltip = window.EstimateReference;
-            if (window.EstimateMetadata is { } meta)
-            {
-                var parts = new List<string>();
-                if (!string.IsNullOrWhiteSpace(tooltip)) parts.Add(tooltip);
-                parts.Add($"观测变化: {meta.ObservedPercentDelta:N2}%");
-                parts.Add($"已知成本: ¥{meta.KnownCostCny:N4}");
-                if (meta.Warnings.Count > 0) parts.Add($"提示: {string.Join(", ", meta.Warnings)}");
-                tooltip = string.Join(Environment.NewLine, parts);
-            }
-
+            var tooltip = BuildEstimateToolTip(window);
             if (!string.IsNullOrWhiteSpace(tooltip))
                 ToolTipService.SetToolTip(estimateText, tooltip);
             heading.Children.Add(estimateText);
@@ -213,8 +194,37 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
             ? "重置时间 —"
             : "重置时间 " + window.ResetDescription.Trim();
     }
-
     private static Brush SecondaryBrush()
         => (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
-}
 
+
+    private static string EstimateSuffix(LLMGateway.Core.OAuth.OAuthQuotaEstimateMetadata? metadata)
+    {
+        if (metadata is null) return string.Empty;
+        var tags = new List<string>();
+        if (metadata.Quality == LLMGateway.Core.OAuth.QuotaEstimateQuality.Conservative) tags.Add("保守");
+        if (metadata.IsHistorical) tags.Add("历史");
+        return tags.Count == 0 ? string.Empty : "·" + string.Join("·", tags);
+    }
+
+    private static string? BuildEstimateToolTip(OAuthQuotaReferenceWindow window)
+    {
+        var parts = new List<string>
+        {
+            "整周期 API 等效参考，不是官方订阅面值或扣额保证。"
+        };
+        if (!string.IsNullOrWhiteSpace(window.EstimateReference)) parts.Add(window.EstimateReference);
+        if (window.EstimateMetadata is { } meta)
+        {
+            if (!string.IsNullOrWhiteSpace(meta.Confidence)) parts.Add($"置信度: {meta.Confidence}");
+            parts.Add($"采样区间: {meta.ObservedFromUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} 至 {meta.ObservedToUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+            parts.Add($"额度变化: {meta.ObservedPercentDelta:N2}%");
+            parts.Add(meta.KnownCostCny is { } knownCost
+                ? $"已知 API 等效成本: ¥{knownCost:N4}"
+                : "已知 API 等效成本: 无可用证据");
+            parts.Add($"完整计价调用: {meta.FullyPricedAttemptCount}，部分计价: {meta.PartiallyPricedAttemptCount}，未计价: {meta.UnpricedAttemptCount}，未归属: {meta.UnattributedAttemptCount}");
+            if (meta.Warnings.Count > 0) parts.Add($"提示: {string.Join(", ", meta.Warnings)}");
+        }
+        return string.Join(Environment.NewLine, parts);
+    }
+}
