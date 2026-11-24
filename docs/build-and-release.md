@@ -1,0 +1,81 @@
+# LLM Gateway 构建、版本与发布
+
+本文记录 LLM Gateway 的工具链、构建与测试命令、版本来源、安装器规则、产物保留和 GitHub Release 流程。它是发布操作的唯一操作手册。
+
+项目架构与行为边界见 `docs/project-architecture.md`；通用开发、测试和 Git 规范见根目录 `AGENTS.md`；用户能力说明见 `README.md`。
+
+## 工具链
+
+- 需要 .NET SDK `10.0.302`，版本与 roll-forward 由根目录 `global.json` 固定。
+- Windows 构建使用 PowerShell；安装包使用仓库内的 Inno Setup 脚本和简体中文语言文件。
+- 所有命令默认在仓库根目录执行。
+
+## 构建与测试
+
+常用完整验证：
+
+```powershell
+$env:MSBUILDDISABLENODEREUSE = '1'
+$env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
+dotnet restore LLMGateway.slnx -p:EnableMsixTooling=false
+dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false
+dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
+pwsh -File eng/Validate-Project.ps1
+```
+
+验证要求：
+
+- 先运行最接近改动的定向测试，再按风险扩大至全量 Release 测试。协议、路由、回放、账本、迁移、认证和共享 UI 变化通常需要全量。
+- 受限沙箱可能无法完成 MSBuild 节点通信、PRI 临时文件移动、回环监听或 VSTest testhost 连接。此时在允许的宿主环境重跑同一命令，并明确区分环境阻塞与源码回归。
+- 全量测试失败必须与当前 `HEAD` 基线逐项比对失败清单；不能只看通过总数。既有警告要列出并说明来源，新警告/新错误不得混作既有问题。
+- 新增/修改协议行为至少覆盖请求实际发送内容、错误码与 status、usage/attempt、回放或 cache 参数、成功/失败终态，以及不应泄漏的凭据/正文。UI 规则测试不能替代真实 WinUI smoke，smoke 也不能替代安装版和真实客户端验收。
+- 启动冒烟使用隔离数据目录和独立端口：`GET /` 返回当前源码版本，未授权 `/v1/models` 与 `/mcp` 返回 401，授权 `/v1/models` 可用；不得用开发探针直接访问正在运行的 8317/3080，除非用户明确进行现场验收。
+- 发布计划应区分“单元/集成测试通过”“Release build 成功”“版本门禁通过”“双架构安装器通过”“安装器实际运行/安装”“真实 Codex 或上游端到端通过”。最终必须诚实列出哪些层已证明、哪些未验证。
+
+## 构建脚本与实现陷阱
+
+- 不要删除 App publish 的 WinUI XAML/PRI 复制目标，`PublishTrimmed` 必须保持 `false`，self-contained 运行时库修正目标必须保留。这些目标避免未打包 WinUI 的 `0xc000027b` 启动崩溃和错误 .NET 运行时覆盖。
+- 正式发布不使用 `bin/Release` 下的 framework-dependent apphost，也不把 loose publish 目录当交付物。`eng/Build-Installer.ps1` 负责 self-contained staging、版本、XBF/PRI、运行时、资源和 PE 架构门禁；`eng/Publish-App.ps1` 只是兼容入口。
+- `eng/Build-Installer.ps1` 只构建安装器，不自动运行/安装/启动 setup。构建默认输出 `Release/LLMGateway-Setup-<version>-<arch>.exe`；`-Output` 只接受仓库 `Release/` 下的 `.exe`。`artifacts/installer-staging` 是可再生临时区，不能在仍有构建/测试或证据需要时清空。
+- 发布路径、staging 路径和 Recycle/清理目标必须拒绝重解析点并验证位于预期根目录。脚本在 `finally` 重新解析精确 stage 路径后只删本次唯一目录。
+- 不要移除现有无代理配置。后台/沙箱环境的继承代理可能改写本地或官方上游请求；只对明确需要用户代理或代理兼容的 client 使用 `UseProxy=true`，修改网络策略时说明覆盖范围。
+- HTTP 客户端使用有界响应、明确 Timeout/截止时间和取消令牌；重试只在幂等或有明确安全证据的阶段。收到响应头或已向客户端交付后，不重放整个请求。
+
+## 版本
+
+- 版本源是根目录 `Directory.Build.props` 中的 `ProductVersion` 和 `ProductVersionFourPart`。
+- App manifest 和发布元数据必须与版本源同步，`eng/Validate-Project.ps1` 必须通过。
+- App 生产依赖使用 Windows App SDK 组件包，当前由版本门禁固定为 `Microsoft.WindowsAppSDK.WinUI 2.3.0`、`Foundation 2.3.5`、`InteractiveExperiences 2.1.3`、`Runtime 2.3.1`；不得改回完整 metapackage 或直接引入未使用的组件包，调整前先核对 `eng/Validate-Project.ps1`。
+- 小修复递增补丁版本；跨模块功能、协议或架构变更递增次版本。
+- 纯文档、开发规则维护和构建脚本调整不构成产品版本更新；除非仓库已有明确版本规则要求。
+- 源码版本更新不等于已发布、已安装或已验收。安装实例和线上运行实例分别记录。
+
+## 安装器
+
+- 所有安装包适配简体中文，固定复用仓库内 `installer/ChineseSimplified.isl` 及 MIT 许可证/来源文件；更新语言文件时同步保留 `ChineseSimplified.LICENSE.txt` 和 `ChineseSimplified.SOURCE.md` 的 attribution。
+- 安装器保持稳定 AppId，使后续版本可原地更新现有安装；默认按当前用户安装到用户可选的目录，注册 Windows 卸载项。不要为了测试或“更干净”任意更换 AppId。
+- 安装完成页提供默认勾选的“启动 Gateway”，用户可取消；`[Run]` 必须保留 `nowait postinstall skipifsilent`，所以静默安装不会启动。语言、唯一语言声明、AppId、启动项和用户选择目录语义由构建门禁检查。
+
+## 产物与清理
+
+- 正式交付使用原生 self-contained x64 与 ARM64 安装器，命名 `Release/LLMGateway-Setup-<version>-<arch>.exe`。ARM64 必须是原生 ARM64 二进制，不能以 x64 模拟结果替代。
+- 两个架构都必须通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁。
+- `Release/`、`artifacts/`、`bin/`、`obj/`、`publish/`、`.worktrees/`、`work-temp/`、`.dsh-collab/`、隔离目录和用户运行数据不提交。`Release/` 本地产物不是 Git 历史的一部分。
+- 可再生的安装器与发布压缩包最多保留当前版本和上一版本，且必须按完整版本/架构组理解，不是按任意单文件计数。当前版本已验证、提交、推送并确认新产物存在后才清理更早版本；优先使用 `eng/Prune-Installers.ps1` 预览，再在确认对应远端 commit 后用 `-Apply`。
+- 候选安装器、验证证据、TRX、测试数据库、未完成 worktree 和仍有真实未提交修改的目录不属于过期产物。清理前验证精确绝对路径、大小、版本、归属和 Git 状态；不确定时保留并报告。
+- 本地删除不应跨 shell 组合路径枚举与删除。使用 PowerShell 原生 `Remove-Item` / `Move-Item` 或脚本已有安全实现；递归移动/删除前验证解析后的目标仍在预期根内。
+
+## GitHub Release
+
+- 产品发布必须在 GitHub 仓库 `WindZero14122/llm-gateway` 创建或更新对应版本的公开 Release。
+- 上传 x64 与 arm64 全部安装器和更新说明，并核对 tag target、资产文件名、大小、SHA-256 和页面可访问性。
+- Release 说明包含主要变更、兼容性、验证层级和已知限制。
+- 不再上传安装器到 OpenList。GitHub Release 失败时保留本地产物，报告草稿/标签/已上传资产的实际状态和阻塞原因，不把“已创建标签”或“曾上传部分资产”当作发布完成。
+- 不把构建成功、安装器生成、标签创建或部分资产上传等同于安装后验收。真实安装、启动和客户端端到端结果必须单独说明。
+
+## 交付检查
+
+- 工作区和暂存区只包含当前任务文件，没有密钥、用户数据、生成产物或无关格式改动。
+- 本地 HEAD、upstream 和远端 SHA 一致。
+- 定向/全量测试、Release build、版本门禁、安装器门禁和适用的启动冒烟结果均已记录。
+- 发布未完成或验证失败时保留本地产物，报告实际状态，不以半成品结束。
