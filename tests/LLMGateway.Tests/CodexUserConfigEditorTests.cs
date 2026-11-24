@@ -445,7 +445,7 @@ public sealed class CodexUserConfigEditorTests
         Assert.Equal(CodexUserConfigStatus.Applied, CodexUserConfigEditor.Inspect(legacy));
         Assert.Equal(new CodexUserConfigNativeContext(372000, 330000, true), CodexUserConfigEditor.ReadNativeContext(legacy));
         var upgraded = CodexUserConfigEditor.Apply(legacy, "catalog.json", 8317, "auth.ps1");
-        Assert.Contains("model_context_window = 372000", upgraded);
+        Assert.Equal(new CodexUserConfigNativeContext(null, null, true), CodexUserConfigEditor.ReadNativeContext(upgraded));
         Assert.Contains("# llm-gateway-prior-root-slot: model_context_window", upgraded);
         Assert.Equal(original, CodexUserConfigEditor.Restore(upgraded));
     }

@@ -45,31 +45,47 @@ public sealed class CodexIntegrationManagerTests : IDisposable
     }
 
     [Fact]
-    public void Native_context_apply_and_restore_with_managed_root_config_restores_both_values()
+    public void Refresh_unmasks_catalog_context_and_restore_recovers_native_overrides()
     {
         Directory.CreateDirectory(_profile);
         var path = Path.Combine(_profile, "config.toml");
-        const string original = "model = \"gpt-6-luna\"\nmodel_context_window = 372000\nmodel_auto_compact_token_limit = 330000\n[features]\nx = true\n";
+        const string original = "model = \"gpt-6-luna\"\nmodel_context_window = 400000\nmodel_auto_compact_token_limit = 360000\n[features]\nx = true\n";
+        const string catalog512k = """{"models":[{"slug":"gpt-6-luna","context_window":512000,"max_context_window":512000,"auto_compact_token_limit":460800}]}""";
         File.WriteAllText(path, original);
         var manager = new CodexIntegrationManager(() => _profile);
         manager.Apply("dpapi:v1:AQ==", Catalog, 8317);
 
-        var managedWithCompact = CodexUserConfigEditor.ApplyNativeContext(File.ReadAllText(path), 372_000, 330_000);
-        File.WriteAllText(path, managedWithCompact);
+        Assert.Equal(new CodexUserConfigNativeContext(null, null, true), manager.GetNativeContext());
+        var oldConfig = CodexUserConfigEditor.ApplyNativeContext(File.ReadAllText(path), 400_000, 360_000);
+        File.WriteAllText(path, oldConfig);
+        Assert.Equal(new CodexUserConfigNativeContext(400_000, 360_000, true), manager.GetNativeContext());
 
-        var changed = manager.ApplyNativeContext(400_000);
-        Assert.Equal(new CodexUserConfigNativeContext(400_000, null, true), changed);
-        Assert.Equal(400_000, manager.GetNativeContextStatus().ModelContextWindow);
-        Assert.Null(manager.GetNativeContextStatus().AutoCompactTokenLimit);
-        Assert.DoesNotContain("model_auto_compact_token_limit =", File.ReadAllText(path), StringComparison.Ordinal);
-        Assert.Contains("# llm-gateway-prior-root-slot: model_auto_compact_token_limit", File.ReadAllText(path), StringComparison.Ordinal);
+        manager.Refresh(catalog512k);
 
-        var removed = manager.ApplyNativeContext(null);
-        Assert.Equal(new CodexUserConfigNativeContext(372_000, null, true), removed);
-        Assert.Contains("model_context_window = 372000", File.ReadAllText(path), StringComparison.Ordinal);
+        Assert.Equal(new CodexUserConfigNativeContext(null, null, true), manager.GetNativeContext());
+        Assert.Contains("512000", File.ReadAllText(manager.GetStatus().CatalogPath), StringComparison.Ordinal);
+        var refreshed = File.ReadAllText(path);
+        Assert.Throws<InvalidOperationException>(() => manager.ApplyNativeContext(400_000));
+        Assert.Throws<InvalidOperationException>(() => manager.ApplyNativeContext(null));
+        Assert.Equal(refreshed, File.ReadAllText(path));
 
         manager.Restore();
         Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Disconnected_native_context_replaces_400k_with_512k_without_a_gateway_catalog()
+    {
+        Directory.CreateDirectory(_profile);
+        var path = Path.Combine(_profile, "config.toml");
+        const string original = "model = \"gpt-6-luna\"\nmodel_context_window = 400000\nmodel_auto_compact_token_limit = 360000\n[features]\nx = true\n";
+        File.WriteAllText(path, original);
+        var manager = new CodexIntegrationManager(() => _profile);
+
+        Assert.Equal(new CodexUserConfigNativeContext(512_000, 360_000, false), manager.ApplyNativeContext(512_000));
+        Assert.Equal(original.Replace("400000", "512000", StringComparison.Ordinal), File.ReadAllText(path));
+        Assert.False(File.Exists(manager.GetStatus().CatalogPath));
+        Assert.Equal(new CodexUserConfigNativeContext(null, 360_000, false), manager.ApplyNativeContext(null));
     }
 
     [Fact]

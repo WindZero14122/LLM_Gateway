@@ -15,14 +15,16 @@ public sealed partial class MainPage
         _loadingCodexNativeContext = true;
         try
         {
-            var values = _codexIntegrationManager.NormalizeLegacyNativeContext();
+            var values = _codexIntegrationManager.GetNativeContext();
             ApplyCodexNativeContextSelection(values.ModelContextWindow);
             CodexNativeContextStatusText.Text = values.IsManaged
-                ? "上下文容量当前由网关管理区持有；自动压缩由 Codex 按模型上下文的管理规则触发。恢复原配置时会还原接管前的值。"
+                ? values.ModelContextWindow is not null || values.AutoCompactTokenLimit is not null
+                    ? "检测到旧版原生覆盖。请同步模型目录并重启 Codex，连接期间将使用网关目录；断开后还原原生设置。"
+                    : "连接期间使用网关模型目录；恢复原配置后可修改原生设置。"
                 : values.ModelContextWindow is null
                     ? "当前使用 Codex 模型默认容量与自动压缩规则；未设置原生覆盖。"
-                    : "当前直接使用 config.toml 中的上下文容量；自动压缩由 Codex 按模型上下文的管理规则触发。";
-            CodexNativeContextRemoveButton.IsEnabled = values.ModelContextWindow is not null;
+                    : "已设置原生上下文覆盖；实际容量仍受 Codex 模型上限限制。";
+            CodexNativeContextRemoveButton.IsEnabled = !values.IsManaged && values.ModelContextWindow is not null;
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException)
         {
@@ -115,7 +117,7 @@ public sealed partial class MainPage
             }
             CodexNativeContextStatusText.Text = remove
                 ? "原生上下文覆盖已移除；Codex 重启后使用模型默认容量与自动压缩规则。"
-                : "原生上下文覆盖已写入 config.toml；自动压缩由 Codex 按模型上下文的管理规则触发，重启 Codex 生效。";
+                : "原生上下文覆盖已保存，重启 Codex 生效；实际容量仍受模型上限限制。";
             CodexNativeContextRemoveButton.IsEnabled = result.ModelContextWindow is not null;
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)

@@ -93,7 +93,6 @@ public static class CodexUserConfigEditor
         string? priorRoot = null;
         string? selectedModel = null;
         string? selectedModelLine = null;
-        Dictionary<string, string?>? activeNativeContext = null;
         var rootInsertIndex = FirstTableIndex(lines);
         if (rootBlock is not null)
         {
@@ -101,7 +100,6 @@ public static class CodexUserConfigEditor
             var priorSettings = DecodePreviousRoot(priorRoot);
             selectedModelLine = FindModelSettingLine(lines, rootBlock.Start + 3, rootBlock.End);
             selectedModel = selectedModelLine is null ? null : ReadTomlStringValue(selectedModelLine, "model");
-            activeNativeContext = FindRootSettingsNamed(lines, rootBlock.Start + 3, rootBlock.End, NativeContextKeys);
             // The managed block is the only root content before the first
             // table. Scan lines outside it explicitly instead of truncating at
             // the block-adjacent table boundary.
@@ -134,7 +132,6 @@ public static class CodexUserConfigEditor
                 if (priorSettings.ContainsKey(key))
                     throw new InvalidOperationException("Managed Codex native context settings were duplicated outside their managed block.");
                 priorSettings[key] = matches[0].Line;
-                activeNativeContext[key] = matches[0].Line;
                 lines[matches[0].Index] = SlotByKey[key];
                 priorRoot = EncodePreviousRoot(priorSettings);
             }
@@ -163,9 +160,6 @@ public static class CodexUserConfigEditor
                 ? originalModelLine
                 : null;
             priorRoot = EncodePreviousRoot(previous);
-            activeNativeContext = previous
-                .Where(static item => NativeContextKeys.Contains(item.Key) && item.Value is not null)
-                .ToDictionary(static item => item.Key, static item => item.Value, StringComparer.Ordinal);
             if (rootSettings.Count > 0)
                 rootInsertIndex = rootSettings.Min(static item => item.Index);
             foreach (var item in rootSettings)
@@ -193,7 +187,9 @@ public static class CodexUserConfigEditor
             selectedModelLine = "model = " + QuoteTomlString(catalogSlug);
         }
 
-        var rootLines = RenderRootBlock(priorRoot!, catalogPath, gatewayPort, selectedModelLine, activeNativeContext);
+        // Root context overrides would mask the catalog for every routed model.
+        // Leave the original values in restore metadata only.
+        var rootLines = RenderRootBlock(priorRoot!, catalogPath, gatewayPort, selectedModelLine);
         rootInsertIndex = Math.Clamp(rootInsertIndex, 0, FirstTableIndex(lines));
         lines.InsertRange(rootInsertIndex, rootLines);
 
@@ -628,8 +624,7 @@ public static class CodexUserConfigEditor
         string previousBase64,
         string catalogPath,
         int gatewayPort,
-        string? selectedModelLine,
-        IReadOnlyDictionary<string, string?>? nativeContext = null)
+        string? selectedModelLine)
     {
         var settings = new List<string>
         {
@@ -639,11 +634,6 @@ public static class CodexUserConfigEditor
         };
         if (selectedModelLine is not null)
             settings.Add(selectedModelLine);
-        foreach (var key in new[] { "model_context_window" })
-        {
-            if (nativeContext?.TryGetValue(key, out var line) == true && line is not null)
-                settings.Add(line);
-        }
         return
         [
             RootBegin,

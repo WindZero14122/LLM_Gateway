@@ -12,7 +12,8 @@ public sealed partial class MainPage
         CodexUnifiedContextComboBox.IsEnabled = _codexUnifiedContextLoaded && !blocked && CodexUnifiedContextSwitch.IsOn;
         var status = _codexIntegrationManager.GetStatus();
         var subagent = _codexIntegrationManager.GetSubagentStatus();
-        var nativeContextEditable = !blocked && status.ConfigStatus != CodexUserConfigStatus.Invalid;
+        var nativeContextEditable = !blocked && !_savingCodexNativeContext &&
+            status.ConfigStatus == CodexUserConfigStatus.NotApplied;
         CodexNativeContextComboBox.IsEnabled = nativeContextEditable;
         CodexNativeContextApplyButton.IsEnabled = nativeContextEditable;
         CodexNativeContextRemoveButton.IsEnabled = nativeContextEditable;
