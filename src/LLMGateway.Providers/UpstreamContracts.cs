@@ -13,7 +13,8 @@ public sealed record UpstreamTransportAttempt(
     int StatusCode,
     long DurationMs,
     string? FailureReason = null,
-    string? TraceId = null);
+    string? TraceId = null,
+    bool RetryScheduled = false);
 
 public sealed class UpstreamAttemptCollector
 {
@@ -50,7 +51,8 @@ public sealed record UpstreamExecutionContext(
     UpstreamAttemptCollector? AttemptCollector = null,
     bool AllowCompactionServerErrorRetry = false,
     ProviderNetworkOptions? NetworkOptions = null,
-    bool AllowCompactionRateLimitRetry = false);
+    bool AllowCompactionRateLimitRetry = false,
+    bool AllowDirectResponsesTlsRetry = false);
 
 /// <summary>A raw OpenAI-compatible request ready to send upstream.</summary>
 public sealed record UpstreamRequest(

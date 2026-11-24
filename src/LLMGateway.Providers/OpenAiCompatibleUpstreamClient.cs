@@ -63,6 +63,13 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
             AllowRetry: true,
             AllowCompactionRateLimitRetry: true
         };
+        var directResponsesTlsRetryEnabled = !commandCode && execution is
+        {
+            Kind: ProviderKind.OpenAiCompatibleApiKey,
+            Protocol: UpstreamProtocol.Responses,
+            AllowRetry: true,
+            AllowDirectResponsesTlsRetry: true
+        } && execution.AttemptCollector is not { Attempts.Count: > 0 };
         var previousSends = compactionRateLimitRetryEnabled ? execution?.AttemptCollector?.Attempts.Count ?? 0 : 0;
         for (var attemptIndex = 1; ; attemptIndex++)
         {
@@ -83,11 +90,21 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 stopwatch.Stop();
                 var reason = CommandCodeRequestPolicy.GetTransportFailureReason(exception);
                 observe?.Invoke(0, stopwatch.ElapsedMilliseconds, reason, null);
+                var retryDirectTls = directResponsesTlsRetryEnabled &&
+                    request.Endpoint.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                    ProviderTransportFailureClassifier.ShouldRetryDirectResponsesTls(exception, attemptIndex);
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(
                     attemptIndex,
                     0,
                     stopwatch.ElapsedMilliseconds,
-                    reason));
+                    reason,
+                    RetryScheduled: retryDirectTls));
+
+                if (retryDirectTls)
+                {
+                    await Task.Delay(ProviderTransportFailureClassifier.GetDirectResponsesTlsRetryDelay(), cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
 
                 if (transportRetryEnabled && CommandCodeRequestPolicy.ShouldRetryTransport(exception, attemptIndex))
                 {

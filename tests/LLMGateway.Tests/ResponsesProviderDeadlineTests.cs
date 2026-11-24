@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -255,6 +256,62 @@ public sealed class ResponsesProviderDeadlineTests
     }
 
     [Fact]
+    public async Task Direct_responses_tls_reset_recovers_once_and_records_two_attempts()
+    {
+        await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: null);
+        using var handler = new RecoveringTlsResponsesHandler();
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var context = fixture.CreateContext(CancellationToken.None);
+
+        await InvokeEndpointAsync(fixture, context, httpClientFactory, ledger);
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Equal(2, handler.RequestBodies.Count);
+        Assert.Equal(handler.RequestBodies[0], handler.RequestBodies[1]);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
+        Assert.Equal(StatusCodes.Status200OK, record.FinalStatusCode);
+        Assert.Collection(record.Attempts,
+            attempt =>
+            {
+                Assert.Equal(StatusCodes.Status502BadGateway, attempt.StatusCode);
+                Assert.Equal("SecureConnectionError", attempt.FailureReason);
+                Assert.False(attempt.IsWinner);
+            },
+            attempt =>
+            {
+                Assert.Equal(StatusCodes.Status200OK, attempt.StatusCode);
+                Assert.Null(attempt.FailureReason);
+                Assert.True(attempt.IsWinner);
+            });
+    }
+
+    [Fact]
+    public async Task Persistent_direct_responses_tls_reset_returns_specific_502_after_two_sends()
+    {
+        await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: null);
+        using var handler = new PersistentTlsFailureHandler();
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var context = fixture.CreateContext(CancellationToken.None);
+
+        await InvokeEndpointAsync(fixture, context, httpClientFactory, ledger);
+
+        Assert.Equal(StatusCodes.Status502BadGateway, context.Response.StatusCode);
+        Assert.Equal(2, handler.Sends);
+        context.Response.Body.Position = 0;
+        using var response = await JsonDocument.ParseAsync(context.Response.Body);
+        var error = response.RootElement.GetProperty("error");
+        Assert.Equal("upstream_request_failed", error.GetProperty("code").GetString());
+        Assert.Contains("TLS negotiation", error.GetProperty("message").GetString(), StringComparison.Ordinal);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status502BadGateway, record.FinalStatusCode);
+        Assert.Equal(2, record.Attempts.Count);
+        Assert.All(record.Attempts, attempt => Assert.Equal("SecureConnectionError", attempt.FailureReason));
+    }
+
+    [Fact]
     public async Task Compaction_turn_does_not_use_the_short_provider_timeout()
     {
         await using var fixture = await TestFixture.CreateAsync(
@@ -423,6 +480,45 @@ public sealed class ResponsesProviderDeadlineTests
 
         public void Dispose() => _client.Dispose();
     }
+
+    private sealed class RecoveringTlsResponsesHandler : HttpMessageHandler
+    {
+        public List<string> RequestBodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            RequestBodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            if (RequestBodies.Count == 1) throw TlsReset();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"id\":\"resp-tls-recovered\",\"object\":\"response\",\"status\":\"completed\",\"output\":[]}",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        }
+    }
+
+    private sealed class PersistentTlsFailureHandler : HttpMessageHandler
+    {
+        public int Sends { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Sends++;
+            throw TlsReset();
+        }
+    }
+
+    private static HttpRequestException TlsReset()
+        => new(
+            HttpRequestError.SecureConnectionError,
+            "private",
+            new IOException("private", new SocketException((int)SocketError.ConnectionReset)));
 
     private sealed class RateLimitedResponsesHandler(bool recoverAfterFirst) : HttpMessageHandler
     {

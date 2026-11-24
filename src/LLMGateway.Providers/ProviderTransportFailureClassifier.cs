@@ -17,6 +17,8 @@ public sealed record ProviderTransportDiagnostic(
 
 public static class ProviderTransportFailureClassifier
 {
+    private static readonly TimeSpan DirectResponsesTlsRetryDelay = TimeSpan.FromMilliseconds(250);
+
     public static ProviderTransportDiagnostic Classify(Exception ex, CancellationToken callerToken = default)
     {
         ArgumentNullException.ThrowIfNull(ex);
@@ -73,6 +75,61 @@ public static class ProviderTransportFailureClassifier
         var kind = success ? "none" : "http_error";
         return new ProviderTransportDiagnostic(kind, statusCode, DetailFor(kind), diagnosticCode, errorType);
     }
+
+    public static bool ShouldRetryDirectResponsesTls(Exception exception, int attemptIndex)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return attemptIndex == 1 && IsDirectResponsesTlsSocketReset(exception);
+    }
+
+    public static string DescribeDirectResponsesFailure(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return IsDirectResponsesTlsSocketReset(exception)
+            ? "tls_socket_reset"
+            : HasSecureConnectionError(exception) && HasAuthenticationError(exception)
+                ? "tls_authentication_failed"
+                : HasSecureConnectionError(exception)
+                    ? "tls_unclassified"
+                    : CommandCodeRequestPolicy.GetTransportFailureReason(exception);
+    }
+
+    public static TimeSpan GetDirectResponsesTlsRetryDelay() => DirectResponsesTlsRetryDelay;
+
+    private static bool IsDirectResponsesTlsSocketReset(Exception exception)
+    {
+        if (exception is not HttpRequestException { StatusCode: null } root ||
+            root.HttpRequestError != HttpRequestError.SecureConnectionError)
+        {
+            return false;
+        }
+
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is AuthenticationException or OperationCanceledException) return false;
+            if (current is SocketException socket && IsTransientSocketError(socket.SocketErrorCode)) return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasSecureConnectionError(Exception exception)
+        => exception is HttpRequestException { StatusCode: null } root &&
+           root.HttpRequestError == HttpRequestError.SecureConnectionError;
+
+    private static bool HasAuthenticationError(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is AuthenticationException) return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsTransientSocketError(SocketError error)
+        => error is SocketError.ConnectionReset or SocketError.ConnectionAborted or
+            SocketError.NetworkReset or SocketError.TimedOut or SocketError.TryAgain;
 
     private static string ClassifyFallback(IReadOnlyList<Exception> chain, CancellationToken callerToken)
     {

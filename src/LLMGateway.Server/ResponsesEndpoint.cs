@@ -755,6 +755,12 @@ public static class ResponsesEndpoint
             else
             {
                 var httpClient = httpClientFactory.CreateClient("ResponsesProxy");
+                var directResponsesTlsRetryEnabled = !isCompactionTurn &&
+                    !isThreadTitleRequest &&
+                    upstreamProtocol == UpstreamProtocol.Responses &&
+                    provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
+                    !CommandCodeProviderIdentity.IsCommandCode(provider);
+                usageCapture.DirectResponsesTlsRetryEnabled = directResponsesTlsRetryEnabled;
                 await ForwardAsync(context, provider, upstreamJson, apiKey, httpClient, upstreamCancellationToken, usageCapture, upstreamModelId,
                     allowCompactionServerErrorRetry: isCompactionTurn &&
                         upstreamProtocol == UpstreamProtocol.Responses &&
@@ -762,7 +768,8 @@ public static class ResponsesEndpoint
                     allowCompactionRateLimitRetry: isCompactionTurn &&
                         upstreamProtocol == UpstreamProtocol.Responses &&
                         provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
-                        provider.TestConcurrency == 1).ConfigureAwait(false);
+                        provider.TestConcurrency == 1,
+                    allowDirectResponsesTlsRetry: directResponsesTlsRetryEnabled).ConfigureAwait(false);
             }
 
             if (isCompactionTurn && compactionBuffer is not null && originalResponseBody is not null)
@@ -860,8 +867,12 @@ public static class ResponsesEndpoint
             RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
+                var message = usageCapture.DirectResponsesTlsRetryEnabled &&
+                    ProviderTransportFailureClassifier.DescribeDirectResponsesFailure(exception) == "tls_socket_reset"
+                    ? "The upstream Responses connection was reset during TLS negotiation; the bounded retry did not recover."
+                    : "The upstream Responses request could not be completed.";
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                    "The upstream Responses request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+                    message, "upstream_request_failed").ConfigureAwait(false);
             }
         }
         catch (IOException) when (originalResponseBody is not null)
@@ -1168,7 +1179,8 @@ public static class ResponsesEndpoint
         UsageCapture usageCapture,
         string? upstreamModelId = null,
         bool allowCompactionServerErrorRetry = false,
-        bool allowCompactionRateLimitRetry = false)
+        bool allowCompactionRateLimitRetry = false,
+        bool allowDirectResponsesTlsRetry = false)
     {
         if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
         {
@@ -1193,7 +1205,8 @@ public static class ResponsesEndpoint
             attemptCollector,
             AllowCompactionServerErrorRetry: allowCompactionServerErrorRetry,
             NetworkOptions: provider.NetworkOptions,
-            AllowCompactionRateLimitRetry: allowCompactionRateLimitRetry);
+            AllowCompactionRateLimitRetry: allowCompactionRateLimitRetry,
+            AllowDirectResponsesTlsRetry: allowDirectResponsesTlsRetry);
 
         var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, upstreamJson);
@@ -1658,6 +1671,7 @@ public static class ResponsesEndpoint
         internal long? TimeToFirstMeaningfulOutputMilliseconds { get; set; }
         internal string? OAuthAccountScopeKey { get; set; }
         internal string? FailureReason { get; set; }
+        internal bool DirectResponsesTlsRetryEnabled { get; set; }
         public UsageTokens Tokens { get; set; } = UsageTokens.Unknown;
 
         public string? ResponsePayload { get; set; }
