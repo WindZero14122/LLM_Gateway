@@ -125,7 +125,12 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         if (_active && IsLoaded && Visibility == Visibility.Visible && _project is not null)
         {
             if (_lifetime is null || _lifetime.IsCancellationRequested)
+            {
                 _lifetime = new CancellationTokenSource();
+                if (_previewVisible && _previewEntry is { } entry &&
+                    (_lastPreview is null || (_lastPreview.Truncated && _textWindow is null)))
+                    _ = ShowPreviewAsync(entry);
+            }
             if (_rows.Count == 0 && !_loadingRoot) _ = ReloadRootAsync();
         }
         else
@@ -488,6 +493,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         var token = _previewCancellation.Token;
         var generation = ++_previewGeneration;
         _previewEntry = entry;
+        _lastPreview = null;
         _session.RememberSelection(entry.RelativePath);
         _previewVisible = true;
         TreeHost.Visibility = Visibility.Collapsed;
@@ -612,9 +618,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     private async Task LoadTextWindowAsync(long position, bool backwards, bool debounce = false)
     {
         if (_project is null || _source is null || _lastPreview is not { Truncated: true } preview ||
-            _previewCancellation is not { IsCancellationRequested: false } owner) return;
+            _lifetime is not { IsCancellationRequested: false } lifetime) return;
         _textWindowLoad?.Cancel();
-        using var load = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
+        using var load = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         _textWindowLoad = load;
         try
         {
