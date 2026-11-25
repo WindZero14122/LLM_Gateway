@@ -25,7 +25,9 @@
     </Page.Resources>
     <ScrollViewer x:Name="PageScrollViewer" VerticalScrollBarVisibility="Auto"
                   HorizontalContentAlignment="Stretch"
-                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
+                  AutomationProperties.AutomationId="SidebarCostPageRoot"
+                  AutomationProperties.Name="成本（全网关）">
         <!-- Keep the content inset even on both sides while leaving space for the viewer scrollbar. -->
         <StackPanel Margin="12,12,12,20" Spacing="12">
             <TextBlock x:Name="StatsStatusText" Style="{StaticResource CostLabelStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
@@ -62,7 +64,9 @@
                     <TextBlock x:Name="PricingCountdownText" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
-            <StackPanel x:Name="QuotaProvidersPanel" Spacing="12" />
+            <StackPanel x:Name="QuotaProvidersPanel" Spacing="12"
+                        AutomationProperties.AutomationId="SidebarQuotaProvidersPanel"
+                        AutomationProperties.Name="OAuth 额度" />
             <TextBlock x:Name="QuotaStatusText" Style="{StaticResource CostLabelStyle}" TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>

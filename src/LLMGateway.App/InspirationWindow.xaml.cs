@@ -106,9 +106,9 @@ public sealed partial class InspirationWindow : Window
         _catalogSynchronizer = new ProjectCatalogSynchronizer(directories, _settingsRepository);
         PageContent.Initialize(inspirationRepository, _projectRepository, directories);
         FilesPageContent.Initialize(new LocalProjectFileSource(), new ProjectFileShellService());
-        CostPageContent.Initialize(
-            new SidebarCostDataSource(directories, static () =>
-                Application.Current is App app ? (app.GatewayRunning, app.GatewayPort) : (false, 8317)));
+        ISidebarCostDataSource costDataSource = new SidebarCostDataSource(directories, static () =>
+            Application.Current is App app ? (app.GatewayRunning, app.GatewayPort) : (false, 8317));
+        CostPageContent.Initialize(costDataSource);
         Activated += (_, _) => UpdatePageActivation();
         _boundsDebounceTimer = DispatcherQueue.CreateTimer();
         _boundsDebounceTimer.Interval = TimeSpan.FromMilliseconds(500);
@@ -137,7 +137,7 @@ public sealed partial class InspirationWindow : Window
                 currentPresenter.IsAlwaysOnTop = value;
             _ = _settingsRepository.SetAppSettingAsync(PinSettingKey, value ? "true" : "false");
         };
-        _initializationTask = RestoreWindowSettingsAsync();
+        _initializationTask = InitializeWindowAsync();
     }
 
     public InspirationPage Page => PageContent;
@@ -159,6 +159,18 @@ public sealed partial class InspirationWindow : Window
         Activate();
         UpdatePageActivation();
         if (_selectedTab == SidebarTab.Inspiration) PageContent.Refresh();
+    }
+
+    private async Task InitializeWindowAsync()
+    {
+        await RestoreWindowSettingsAsync();
+        await RestoreQuotaVisibilityAsync();
+    }
+
+    internal async Task ApplyQuotaVisibilityAsync(SidebarQuotaVisibilitySettings visibility)
+    {
+        await _initializationTask;
+        await CostPageContent.SetQuotaVisibilityAsync(visibility);
     }
 
     public async Task CloseForApplicationExitAsync()
@@ -247,6 +259,27 @@ public sealed partial class InspirationWindow : Window
         {
             _initialWindowSettingsRestored = true;
             _restoringWindowSettings = false;
+        }
+    }
+
+    private async Task RestoreQuotaVisibilityAsync()
+    {
+        if (_settingsRepository is null) return;
+        try
+        {
+            var values = await _settingsRepository.GetAppSettingsAsync(
+                [
+                    SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey,
+                    SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey
+                ]);
+            var visibility = SidebarQuotaVisibilitySettings.FromStoredValues(
+                values[SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey],
+                values[SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey]);
+            await CostPageContent.SetQuotaVisibilityAsync(visibility);
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog("Sidebar quota visibility restore failed: " + exception);
         }
     }
 

@@ -60,7 +60,7 @@
                     AllowDrop="True" DragOver="NavItem_DragOver" Drop="NavItem_Drop"
                     SelectionChanged="NavigationView_SelectionChanged">
         <NavigationView.MenuItems>
-            <NavigationViewItem x:Name="NavItemInspiration" Content="外置侧边栏" Icon="Edit" Tag="inspiration" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemInspiration" Content="外置侧边栏" Icon="Edit" Tag="inspiration" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemInspiration" />
             <NavigationViewItem x:Name="NavItemHome" Content="首页" Icon="Home" IsSelected="True" Tag="home" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemProviders" Content="供应商" Icon="Globe" Tag="providers" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemRacePools" Content="模型选择器" Icon="Link" Tag="racepools" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
@@ -75,7 +75,7 @@
             </NavigationViewItem>
             <NavigationViewItem x:Name="NavItemSkills" Content="技能" Icon="Document" Tag="skills" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemProjectMemory" Content="项目记忆" Icon="Library" Tag="project-memory" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemSettings" Content="设置" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemSettings" Content="设置" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemSettings" />
 <NavigationViewItem x:Name="NavItemAbout" Content="关于" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
         </NavigationView.MenuItems>
 
@@ -1509,6 +1509,25 @@
                                             <NumberBox x:Name="SidebarHeightBox" Header="高度 (px)" Value="760" Minimum="480" Maximum="2160" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
                                             <Button Content="应用尺寸" Click="ApplySidebarSizeButton_Click" VerticalAlignment="Bottom" Padding="16,6" Style="{ThemeResource AccentButtonStyle}" />
                                         </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                                <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="外置侧边栏额度显示" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <ToggleSwitch x:Name="SidebarOpenAiQuotaVisibilitySwitch"
+                                                      Header="显示 OpenAI OAuth 额度"
+                                                      IsOn="True"
+                                                      IsEnabled="False"
+                                                      AutomationProperties.AutomationId="SidebarOpenAiQuotaVisibilitySwitch"
+                                                      Toggled="SidebarOpenAiQuotaVisibilitySwitch_Toggled" />
+                                        <ToggleSwitch x:Name="SidebarGoogleQuotaVisibilitySwitch"
+                                                      Header="显示 Google OAuth 额度"
+                                                      IsOn="True"
+                                                      IsEnabled="False"
+                                                      AutomationProperties.AutomationId="SidebarGoogleQuotaVisibilitySwitch"
+                                                      Toggled="SidebarGoogleQuotaVisibilitySwitch_Toggled" />
+                                        <TextBlock Text="仅控制外置侧边栏“成本”页中的额度卡片；关闭后不再为该类账号刷新额度。"
+                                                   Opacity="0.68" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

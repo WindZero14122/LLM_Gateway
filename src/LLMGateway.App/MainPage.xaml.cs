@@ -66,6 +66,12 @@ public sealed partial class MainPage : Page
     private bool _isLoaded;
     private bool _updatingDetailedLogging;
     private bool _updatingWindowSettings;
+    private readonly SemaphoreSlim _sidebarQuotaVisibilityLock = new(1, 1);
+    private bool _sidebarQuotaVisibilitySaveRunning;
+    private bool _sidebarQuotaVisibilityLoaded;
+    private int _sidebarQuotaVisibilityRevision;
+    private SidebarQuotaVisibilitySettings? _pendingSidebarQuotaVisibility;
+    private SidebarQuotaVisibilitySettings? _lastSavedSidebarQuotaVisibility;
     private bool _updatingVisionModel;
     private bool _updatingProjectMemoryEmbeddingModel;
     private bool _updatingInspirationReviewModel;
@@ -653,6 +659,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 RefreshDshIntegrationStatus();
                 _ = RefreshCodexOAuthStatusAsync();
             }
+            else if (tag == "settings")
+            {
+                _ = LoadSidebarQuotaVisibilityAsync();
+            }
             else if (tag == "skills")
             {
                 if (SkillsFrame.Content is not SkillsPage)
@@ -1015,6 +1025,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 _updatingWindowSettings = false;
             }
 
+            await LoadSidebarQuotaVisibilityAsync();
+
             await LoadMicrosoftToDoSettingsAsync();
 
             // 连接页“MCP管理”：MCP 总开关回填（默认开，显式 false 才关）。
@@ -1080,6 +1092,54 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         catch (Exception exception)
         {
             await ShowMessageAsync("无法加载配置", "本机配置数据库暂时无法读取。请确认没有其他程序正在独占该文件，然后重试。", exception);
+        }
+    }
+
+    private async Task LoadSidebarQuotaVisibilityAsync()
+    {
+        var revision = ++_sidebarQuotaVisibilityRevision;
+        await _sidebarQuotaVisibilityLock.WaitAsync();
+        try
+        {
+            var values = await _repository.GetAppSettingsAsync(
+                [
+                    SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey,
+                    SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey
+                ]);
+            if (!SidebarQuotaRefreshRules.ShouldApplyLoadedVisibility(
+                    revision,
+                    _sidebarQuotaVisibilityRevision,
+                    _sidebarQuotaVisibilitySaveRunning))
+                return;
+
+            var visibility = SidebarQuotaVisibilitySettings.FromStoredValues(
+                values[SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey],
+                values[SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey]);
+            var previous = _lastSavedSidebarQuotaVisibility;
+            _lastSavedSidebarQuotaVisibility = visibility;
+            _updatingWindowSettings = true;
+            try
+            {
+                SidebarOpenAiQuotaVisibilitySwitch.IsOn = visibility.ShowOpenAiOAuth;
+                SidebarGoogleQuotaVisibilitySwitch.IsOn = visibility.ShowGoogleOAuth;
+                _sidebarQuotaVisibilityLoaded = true;
+            }
+            finally
+            {
+                _updatingWindowSettings = false;
+                UpdateSidebarQuotaVisibilityInputState();
+            }
+
+            if (Application.Current is App app && previous != visibility)
+                await app.ApplySidebarQuotaVisibilityIfOpenAsync(visibility);
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog("Sidebar quota visibility load failed: " + exception);
+        }
+        finally
+        {
+            _sidebarQuotaVisibilityLock.Release();
         }
     }
 
@@ -8412,6 +8472,105 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             _updatingWindowSettings = false;
             await ShowMessageAsync("未能保存设置", "开机静默启动设置未保存，请重试。", exception);
         }
+    }
+
+    private async void SidebarOpenAiQuotaVisibilitySwitch_Toggled(object sender, RoutedEventArgs e)
+        => await QueueSidebarQuotaVisibilitySaveAsync();
+
+    private async void SidebarGoogleQuotaVisibilitySwitch_Toggled(object sender, RoutedEventArgs e)
+        => await QueueSidebarQuotaVisibilitySaveAsync();
+
+    private async Task QueueSidebarQuotaVisibilitySaveAsync()
+    {
+        if (_updatingWindowSettings || !_sidebarQuotaVisibilityLoaded) return;
+
+        _sidebarQuotaVisibilityRevision++;
+        _pendingSidebarQuotaVisibility = new SidebarQuotaVisibilitySettings(
+            SidebarOpenAiQuotaVisibilitySwitch.IsOn,
+            SidebarGoogleQuotaVisibilitySwitch.IsOn);
+        if (_sidebarQuotaVisibilitySaveRunning) return;
+        _sidebarQuotaVisibilitySaveRunning = true;
+        UpdateSidebarQuotaVisibilityInputState();
+
+        try
+        {
+            while (_pendingSidebarQuotaVisibility is { } requested)
+            {
+                _pendingSidebarQuotaVisibility = null;
+                var previous = _lastSavedSidebarQuotaVisibility ?? SidebarQuotaVisibilitySettings.AllVisible;
+                await _sidebarQuotaVisibilityLock.WaitAsync();
+                try
+                {
+                    if (_pendingSidebarQuotaVisibility is not null) continue;
+                    try
+                    {
+                        await _repository.SetAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            [SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey] =
+                                requested.ShowOpenAiOAuth ? "true" : "false",
+                            [SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey] =
+                                requested.ShowGoogleOAuth ? "true" : "false"
+                        });
+                    }
+                    catch (Exception exception)
+                    {
+                        if (_pendingSidebarQuotaVisibility is null)
+                        {
+                            _updatingWindowSettings = true;
+                            try
+                            {
+                                SidebarOpenAiQuotaVisibilitySwitch.IsOn = previous.ShowOpenAiOAuth;
+                                SidebarGoogleQuotaVisibilitySwitch.IsOn = previous.ShowGoogleOAuth;
+                            }
+                            finally
+                            {
+                                _updatingWindowSettings = false;
+                                UpdateSidebarQuotaVisibilityInputState();
+                            }
+                            if (Application.Current is App appForRestore)
+                            {
+                                try { await appForRestore.ApplySidebarQuotaVisibilityAsync(previous); }
+                                catch { }
+                            }
+                            await ShowMessageAsync("未能保存设置", "侧边栏额度显示设置未保存，请重试。", exception);
+                        }
+                        continue;
+                    }
+
+                    _lastSavedSidebarQuotaVisibility = requested;
+                    if (Application.Current is App app)
+                    {
+                        try
+                        {
+                            await app.ApplySidebarQuotaVisibilityAsync(requested);
+                        }
+                        catch (Exception exception)
+                        {
+                            App.WriteDiagnosticLog("Sidebar quota visibility apply failed after save: " + exception);
+                            await ShowMessageAsync("设置已保存，侧边栏未更新", "设置已保存，重新打开侧边栏后会恢复；请重试即时更新。", exception);
+                        }
+                    }
+                }
+                finally
+                {
+                    _sidebarQuotaVisibilityLock.Release();
+                }
+            }
+        }
+        finally
+        {
+            _sidebarQuotaVisibilitySaveRunning = false;
+            UpdateSidebarQuotaVisibilityInputState();
+        }
+    }
+
+    private void UpdateSidebarQuotaVisibilityInputState()
+    {
+        var enabled = SidebarQuotaVisibilitySettings.CanAcceptInput(
+            _sidebarQuotaVisibilityLoaded,
+            _sidebarQuotaVisibilitySaveRunning);
+        SidebarOpenAiQuotaVisibilitySwitch.IsEnabled = enabled;
+        SidebarGoogleQuotaVisibilitySwitch.IsEnabled = enabled;
     }
 
     private void SidebarPresetCompact_Click(object sender, RoutedEventArgs e)

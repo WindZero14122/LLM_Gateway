@@ -11,13 +11,21 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
     private readonly DispatcherTimer _quotaTimer = new() { Interval = TimeSpan.FromSeconds(60) };
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly Dictionary<string, SidebarCostQuotaCard> _quotaCards = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, CancellationTokenSource> _quotaRefreshes = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _quotaRefreshesCanceledByVisibility = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _quotaVisibilityLock = new(1, 1);
     private ISidebarCostDataSource? _source;
     private Func<DateTimeOffset> _now = static () => DateTimeOffset.UtcNow;
     private CancellationTokenSource? _lifetime;
     private SidebarCostSnapshot? _lastSnapshot;
+    private IReadOnlyList<SidebarQuotaProvider> _quotaProviders = [];
+    private SidebarQuotaVisibilitySettings _quotaVisibility = SidebarQuotaVisibilitySettings.AllVisible;
     private bool _activationRequested;
     private bool _active;
     private bool _disposed;
+    private bool _quotaRefreshPending;
+    private SidebarQuotaVisibilitySettings _quotaRefreshVisibility = SidebarQuotaVisibilitySettings.AllVisible;
+    private long _quotaRefreshPendingGeneration = -1;
     private long _generation;
     private long _statsBusyGeneration = -1;
     private long _quotaBusyGeneration = -1;
@@ -47,6 +55,23 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         _source = source;
         if (now is not null) _now = now;
         SynchronizeActivation();
+    }
+
+    internal async Task SetQuotaVisibilityAsync(SidebarQuotaVisibilitySettings visibility)
+    {
+        await _quotaVisibilityLock.WaitAsync();
+        try
+        {
+            if (_disposed) return;
+            var changed = _quotaVisibility != visibility;
+            _quotaVisibility = visibility;
+            if (changed) ApplyVisibleQuotaProviders();
+            EnsureQuotaRefreshMatchesVisibility(changed);
+        }
+        finally
+        {
+            _quotaVisibilityLock.Release();
+        }
     }
 
     /// <summary>The owning window supplies visibility including tray hiding/minimization.</summary>
@@ -89,6 +114,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         if (!_active && _lifetime is null) return;
         _active = false;
         _generation++;
+        CancelQuotaRefresh();
         var lifetime = _lifetime;
         _lifetime = null;
         lifetime?.Cancel();
@@ -142,23 +168,56 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
 
     private void RequestQuotaRefresh()
     {
-        if (!_active || _source is null || _lifetime is null || _quotaBusyGeneration == _generation) return;
-        _ = RefreshQuotasAsync(_generation, _lifetime.Token);
+        var lifetime = _lifetime;
+        if (lifetime is null || !SidebarQuotaRefreshRules.ShouldRequestRefresh(
+                _active,
+                _source is not null,
+                hasLifetime: true,
+                _quotaProviders.Count > 0,
+                HasVisibleQuotaProviders()))
+            return;
+        if (_quotaBusyGeneration == _generation)
+        {
+            _quotaRefreshPending = true;
+            _quotaRefreshPendingGeneration = _generation;
+            return;
+        }
+        var cycle = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        _quotaRefreshVisibility = _quotaVisibility;
+        _quotaBusyGeneration = _generation;
+        _ = RefreshQuotasAsync(_generation, lifetime.Token, cycle);
     }
 
-    private async Task RefreshQuotasAsync(long generation, CancellationToken token)
+    private async Task RefreshQuotasAsync(
+        long generation,
+        CancellationToken lifetimeToken,
+        CancellationTokenSource cycle)
     {
-        _quotaBusyGeneration = generation;
+        var token = cycle.Token;
+        var lifetimeCanceled = lifetimeToken.IsCancellationRequested;
         try
         {
-            var providers = await _source!.ReadQuotaProvidersAsync(token);
+            await Task.Yield();
             if (!IsCurrent(generation, token)) return;
-            var wanted = providers.Select(static provider => provider.Key).ToHashSet(StringComparer.Ordinal);
-            foreach (var key in _quotaCards.Keys.Where(key => !wanted.Contains(key)).ToArray()) _quotaCards.Remove(key);
+            _quotaBusyGeneration = generation;
+            var allProviders = await _source!.ReadQuotaProvidersAsync(token);
+            if (!IsCurrent(generation, token)) return;
+            _quotaProviders = allProviders;
+            if (!HasVisibleQuotaProviders())
+            {
+                ApplyVisibleQuotaProviders();
+                return;
+            }
+            var wanted = _quotaProviders.Select(static provider => provider.Key).ToHashSet(StringComparer.Ordinal);
+            foreach (var key in _quotaCards.Keys.Where(key => !wanted.Contains(key)).ToArray())
+            {
+                _quotaCards.Remove(key);
+                CancelQuotaRefresh(key, canceledByVisibility: false);
+            }
             // Restore every provider's last observation first and publish the cards only
             // afterwards, so each card paints with its previous values instead of showing
             // a placeholder while an earlier provider's live read is still in flight.
-            foreach (var provider in providers)
+            foreach (var provider in _quotaProviders)
             {
                 if (!_quotaCards.TryGetValue(provider.Key, out var card))
                 {
@@ -177,29 +236,67 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 catch { /* Cache is optional; a fresh read can still succeed. */ }
             }
 
-            QuotaProvidersPanel.Children.Clear();
-            foreach (var provider in providers) QuotaProvidersPanel.Children.Add(_quotaCards[provider.Key]);
+            ApplyVisibleQuotaProviders();
             QuotaStatusText.Text = string.Empty;
 
-            foreach (var provider in providers)
+            foreach (var provider in _quotaProviders.Where(provider => _quotaVisibility.IsVisible(provider.Kind)))
             {
-                if (!IsCurrent(generation, token)) return;
-                var card = _quotaCards[provider.Key];
+                var isCurrent = IsCurrent(generation, token);
+                var hasCard = _quotaCards.TryGetValue(provider.Key, out var card);
+                if (!SidebarQuotaRefreshRules.ShouldRefreshProvider(
+                        _quotaRefreshVisibility,
+                        _quotaVisibility,
+                        provider.Kind,
+                        isCurrent,
+                        hasCard))
+                    continue;
+                if (!TryBeginProviderRefresh(provider.Key, token, out var providerToken)) continue;
+                var canceledByVisibility = false;
+                var providerTokenCanceled = false;
                 try
                 {
-                    var quota = await _source.RefreshQuotaAsync(provider, token);
+                    var quota = await _source.RefreshQuotaAsync(provider, providerToken);
                     if (!IsCurrent(generation, token)) return;
-                    card.ApplySnapshot(quota, _now());
+                    if (_quotaCards.TryGetValue(provider.Key, out var currentCard))
+                        currentCard.ApplySnapshot(quota, _now());
                 }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch (OperationCanceledException) when (providerToken.IsCancellationRequested)
+                {
+                    providerTokenCanceled = true;
+                    canceledByVisibility = _quotaRefreshesCanceledByVisibility.Remove(provider.Key);
+                }
                 catch
                 {
-                    if (!IsCurrent(generation, token)) return;
-                    card.ShowRefreshFailure(_now());
+                    if (!SidebarQuotaRefreshRules.ShouldShowProviderFailure(
+                            IsCurrent(generation, token),
+                            providerTokenCanceled,
+                            lifetimeCanceled))
+                        return;
+                    if (_quotaCards.TryGetValue(provider.Key, out var currentCard))
+                        currentCard.ShowRefreshFailure(_now());
+                }
+                finally
+                {
+                    _quotaRefreshesCanceledByVisibility.Remove(provider.Key);
+                    EndProviderRefresh(provider.Key);
+                    if (SidebarQuotaRefreshRules.ShouldPendingAfterProviderCancel(
+                            canceledByVisibility,
+                            lifetimeCanceled))
+                    {
+                        _quotaRefreshPending = true;
+                        _quotaRefreshPendingGeneration = generation;
+                    }
                 }
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (!lifetimeCanceled && _active && !_disposed && generation == _generation)
+            {
+                _quotaRefreshPending = true;
+                _quotaRefreshPendingGeneration = generation;
+            }
+        }
         catch
         {
             if (!IsCurrent(generation, token)) return;
@@ -208,8 +305,81 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         }
         finally
         {
+            _quotaRefreshVisibility = SidebarQuotaVisibilitySettings.AllVisible;
+            cycle.Dispose();
             if (_quotaBusyGeneration == generation) _quotaBusyGeneration = -1;
+            if (_quotaRefreshPending && _quotaRefreshPendingGeneration == generation && IsCurrent(generation, token))
+            {
+                _quotaRefreshPending = false;
+                _quotaRefreshPendingGeneration = -1;
+                RequestQuotaRefresh();
+            }
         }
+    }
+
+    private IReadOnlyList<SidebarQuotaProvider> VisibleQuotaProviders()
+        => SidebarQuotaVisibilitySettings.VisibleProviders(_quotaProviders, _quotaVisibility);
+
+    private bool HasVisibleQuotaProviders()
+        => _quotaProviders.Any(provider => _quotaVisibility.IsVisible(provider.Kind));
+
+    private void EnsureQuotaRefreshMatchesVisibility(bool visibilityChanged)
+    {
+        var visibleKeys = VisibleQuotaProviders().Select(static provider => provider.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in _quotaRefreshes.Keys.Where(key => !visibleKeys.Contains(key)).ToArray())
+            CancelQuotaRefresh(key, canceledByVisibility: true);
+        if (visibleKeys.Count == 0)
+        {
+            QuotaStatusText.Text = string.Empty;
+            return;
+        }
+        if (visibilityChanged) RequestQuotaRefresh();
+    }
+
+    private bool TryBeginProviderRefresh(
+        string providerKey,
+        CancellationToken lifetimeToken,
+        out CancellationToken token)
+    {
+        token = default;
+        if (_quotaRefreshes.ContainsKey(providerKey)) return false;
+        _quotaRefreshesCanceledByVisibility.Remove(providerKey);
+        var refresh = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
+        _quotaRefreshes.Add(providerKey, refresh);
+        token = refresh.Token;
+        return true;
+    }
+
+    private void EndProviderRefresh(string providerKey)
+    {
+        if (!_quotaRefreshes.Remove(providerKey, out var refresh)) return;
+        refresh.Dispose();
+    }
+
+    private void CancelQuotaRefresh(string providerKey, bool canceledByVisibility)
+    {
+        if (!_quotaRefreshes.TryGetValue(providerKey, out var refresh)) return;
+        if (canceledByVisibility) _quotaRefreshesCanceledByVisibility.Add(providerKey);
+        refresh.Cancel();
+    }
+
+    private void ApplyVisibleQuotaProviders()
+    {
+        if (QuotaProvidersPanel is null) return;
+        var visible = VisibleQuotaProviders();
+        QuotaProvidersPanel.Children.Clear();
+        foreach (var provider in visible)
+        {
+            if (!_quotaCards.TryGetValue(provider.Key, out var card)) continue;
+            card.SetProvider(provider);
+            QuotaProvidersPanel.Children.Add(card);
+        }
+    }
+
+    private void CancelQuotaRefresh()
+    {
+        foreach (var key in _quotaRefreshes.Keys.ToArray()) CancelQuotaRefresh(key, canceledByVisibility: false);
+        _quotaRefreshesCanceledByVisibility.Clear();
     }
 
     private void UpdateClock()

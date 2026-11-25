@@ -1,6 +1,8 @@
 # LLM Gateway
 
-当前源码版本：`0.81.0`。内置 OAuth 供应商显示名统一为 `OpenAI OAuth` 与 `Google OAuth`；这两类供应商新添加的模型默认声明 1024k 上下文，OpenAI OAuth 新模型默认开放全部思考强度。Codex 模型目录中的全部 OpenAI OAuth 模型均声明 Fast/priority 加速档位，不再要求模型 ID 手动加入白名单。
+当前源码版本：`0.81.1`。内置 OAuth 供应商显示名统一为 `OpenAI OAuth` 与 `Google OAuth`；这两类供应商新添加的模型默认声明 1024k 上下文，OpenAI OAuth 新模型默认开放全部思考强度。Codex 模型目录中的全部 OpenAI OAuth 模型均声明 Fast/priority 加速档位，不再要求模型 ID 手动加入白名单。
+
+主窗口“设置 → 窗口与启动 → 外置侧边栏额度显示”可分别控制 OpenAI OAuth 与 Google OAuth 额度卡片；更改后立即作用于已打开的侧边栏，并在重启后保留。关闭一类卡片时，侧边栏不再为该类账号刷新额度。
 
 ACP 纯文本请求使用独立 CLI 配置，旧共享配置需重新保存并认证。普通 Chat Completions / Responses 仍可使用 ACP；Codex 可选模型目录暂不列出 ACP。MCP 管理的四组工具与旧 `/mcp` 配置保持兼容。
 
