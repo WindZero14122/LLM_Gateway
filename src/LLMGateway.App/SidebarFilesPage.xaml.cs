@@ -18,11 +18,10 @@ namespace LLMGateway.App;
 
 public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 {
-    private const int PageSize = 200;
-    private const int MaxNodes = 2_000;
-
     private readonly SidebarFilesSession _session = new();
-    private readonly Dictionary<string, TreeViewNode> _directoryNodes = new(StringComparer.Ordinal);
+    private readonly FileRows _rows = new();
+    private readonly HashSet<ProjectFileNode> _loadingDirectories = new();
+    private int _treeRevision;
     private IProjectFileSource? _source;
     private ProjectFileShellService? _shell;
     private bool _initialized;
@@ -35,13 +34,18 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     private bool _projectInitialized;
     private int _previewGeneration;
     private ProjectFilePreview? _lastPreview;
+    private ProjectTextWindow? _textWindow;
+    private CancellationTokenSource? _textWindowLoad;
+    private bool _syncingTextPosition;
 
     public SidebarFilesPage()
     {
         InitializeComponent();
+        FileTree.ItemsSource = _rows;
+        TextScrollViewer.AddHandler(PointerWheelChangedEvent,
+            new PointerEventHandler(TextScrollViewer_PointerWheelChanged), true);
         Loaded += (_, _) => UpdateActivation();
         Unloaded += (_, _) => StopLifetime();
-        FileTree.RootNodes.Clear();
     }
 
     public SidebarPageLevel PageLevel => _previewVisible ? SidebarPageLevel.Secondary : SidebarPageLevel.Primary;
@@ -51,6 +55,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     public Task NavigateToPrimaryPageAsync()
     {
         _previewCancellation?.Cancel();
+        ResetTextWindow();
         _previewVisible = false;
         _previewEntry = null;
         _lastPreview = null;
@@ -81,8 +86,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             ProjectPathText.Text = "选择一个项目后浏览文件";
             RefreshButton.IsEnabled = false;
             OpenRootButton.IsEnabled = false;
-            FileTree.RootNodes.Clear();
-            _directoryNodes.Clear();
+            ResetTree();
             ShowEmptyState("选择一个项目后即可浏览该项目目录中的文件。", showButton: true);
             return;
         }
@@ -97,68 +101,14 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         OpenRootButton.IsEnabled = true;
         if (sameProject) return;
         _session.BeginProject(project.FolderPath);
-        FileTree.RootNodes.Clear();
-        _directoryNodes.Clear();
+        ResetTree();
         if (_active) _ = ReloadRootAsync();
     }
 
     internal void SetActive(bool active)
     {
-        var wasActive = _active;
         _active = active;
         UpdateActivation();
-        if (!wasActive && active && _project is not null && _projectInitialized && FileTree.RootNodes.Count > 0)
-            _ = SafeRefreshVisibleDirectoriesAsync();
-    }
-
-    private async Task SafeRefreshVisibleDirectoriesAsync()
-    {
-        try
-        {
-            await RefreshVisibleDirectoriesAsync();
-        }
-        catch (OperationCanceledException)
-        {
-            // Tab deactivation cancels refreshes without surfacing an error.
-        }
-        catch (ObjectDisposedException)
-        {
-            // Shutdown may race with an activation refresh.
-        }
-    }
-
-    /// <summary>Reloads the root and every expanded directory after the tab becomes active again.</summary>
-    private async Task RefreshVisibleDirectoriesAsync()
-    {
-        if (_project is null || _source is null || !_active) return;
-        await ReloadRootAsync();
-        // Rebuild from the shallowest directory first so nested expanded nodes exist
-        // in the visual tree before their own children are restored.
-        var expanded = _session.ExpandedDirectories
-            .OrderBy(path => path.Count(c => c == '/'))
-            .ThenBy(path => path, StringComparer.Ordinal)
-            .ToArray();
-        foreach (var relativeDirectory in expanded)
-        {
-            if (!_active) return;
-            var snapshot = await ReReadDirectoryAsync(relativeDirectory);
-            if (snapshot is null || !_directoryNodes.TryGetValue(relativeDirectory, out var treeNode)) continue;
-            var displayed = _session.GetDisplayedCount(relativeDirectory);
-            var limit = Math.Min(snapshot.Entries.Count, Math.Max(displayed, Math.Min(PageSize, snapshot.Entries.Count)));
-            limit = Math.Min(limit, Math.Max(0, MaxNodes - _session.TotalNodes));
-            var released = treeNode.Children
-                .Select(child => child.Content as ProjectFileNode)
-                .Count(child => child is not null && !child.IsLoadMore);
-            treeNode.Children.Clear();
-            _session.UpdateNodeCount(-released);
-            foreach (var entry in snapshot.Entries.Take(limit))
-                treeNode.Children.Add(CreateTreeNode(entry));
-            _session.SetDisplayedCount(relativeDirectory, limit);
-            _session.UpdateNodeCount(limit);
-            if (snapshot.Entries.Count > limit)
-                treeNode.Children.Add(CreateLoadMoreNode(relativeDirectory, snapshot.Entries.Count - limit));
-            treeNode.HasUnrealizedChildren = false;
-        }
     }
 
     internal void Shutdown()
@@ -176,7 +126,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         {
             if (_lifetime is null || _lifetime.IsCancellationRequested)
                 _lifetime = new CancellationTokenSource();
-            if (FileTree.RootNodes.Count == 0) _ = ReloadRootAsync();
+            if (_rows.Count == 0 && !_loadingRoot) _ = ReloadRootAsync();
         }
         else
         {
@@ -196,53 +146,39 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         lifetime?.Dispose();
     }
 
+    private bool _loadingRoot;
+
+    private void ResetTree()
+    {
+        _treeRevision++;
+        _loadingRoot = false;
+        _rows.ReplaceRange(0, _rows.Count, []);
+    }
+
     private async Task ReloadRootAsync()
     {
-        if (_project is null || _source is null) return;
-        var generation = _session.ProjectGeneration;
+        if (_project is null || _source is null || _loadingRoot) return;
+        var revision = _treeRevision;
+        var token = LifetimeToken;
+        _loadingRoot = true;
         try
         {
-            var snapshot = await _source.ReadDirectoryAsync(_project.FolderPath, string.Empty, LifetimeToken);
-            if (!IsCurrent(generation)) return;
-            _session.StoreSnapshot(string.Empty, snapshot);
-            BuildRootNodes(snapshot);
+            var snapshot = await _source.ReadDirectoryAsync(_project.FolderPath, string.Empty, token);
+            if (revision != _treeRevision || token.IsCancellationRequested) return;
+            _rows.ReplaceRange(0, _rows.Count, snapshot.Entries.Select(entry => new ProjectFileNode(entry, 0)));
+            UpdateEmptyState(snapshot);
+            if (snapshot.Warning is not null) ShowStatus(snapshot.Warning, InfoBarSeverity.Warning);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
         {
-            // The tab or window was deactivated while the root was loading.
+            if (revision == _treeRevision)
+            {
+                _loadingRoot = false;
+                if (token.IsCancellationRequested && _active && !LifetimeToken.IsCancellationRequested && _lifetime is not null)
+                    _ = ReloadRootAsync();
+            }
         }
-        catch (ObjectDisposedException)
-        {
-            // Shutdown raced with an in-flight root enumeration.
-        }
-    }
-
-    private void BuildRootNodes(ProjectDirectorySnapshot snapshot)
-    {
-        FileTree.RootNodes.Clear();
-        _directoryNodes.Clear();
-        _session.ResetDisplayState();
-        AppendNodes(FileTree.RootNodes, snapshot, string.Empty);
-        UpdateEmptyState(snapshot);
-    }
-
-    private void AppendNodes(IList<TreeViewNode> target, ProjectDirectorySnapshot snapshot, string parentRelativePath)
-    {
-        var displayed = _session.GetDisplayedCount(parentRelativePath);
-        var limit = Math.Min(snapshot.Entries.Count, Math.Max(displayed, Math.Min(PageSize, snapshot.Entries.Count)));
-        if (parentRelativePath.Length == 0)
-            limit = Math.Min(limit, Math.Max(0, MaxNodes - _session.TotalNodes));
-        foreach (var entry in snapshot.Entries.Take(limit))
-        {
-            target.Add(CreateTreeNode(entry));
-        }
-        _session.SetDisplayedCount(parentRelativePath, limit);
-        if (parentRelativePath.Length == 0)
-            _session.UpdateNodeCount(limit);
-        LoadMoreButton.Visibility = limit < snapshot.Entries.Count && parentRelativePath.Length == 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        if (snapshot.Warning is not null) ShowStatus(snapshot.Warning, InfoBarSeverity.Warning);
     }
 
     private void UpdateEmptyState(ProjectDirectorySnapshot snapshot)
@@ -269,72 +205,65 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         EmptyStatePanel.Visibility = Visibility.Visible;
     }
 
-    private async void FileTree_Expanding(TreeView sender, TreeViewExpandingEventArgs args)
+    private async Task SetExpandedAsync(ProjectFileNode row, bool expanded, bool refresh = false)
     {
-        if (args.Node.Content is not ProjectFileNode node || node.Entry.Kind != ProjectFileEntryKind.Directory)
-            return;
-        if (args.Node.Children.Count > 0)
+        if (row.Entry.Kind != ProjectFileEntryKind.Directory || !_rows.Contains(row)) return;
+        if (!expanded)
         {
-            args.Node.HasUnrealizedChildren = false;
+            if (row.IsExpanded) ReplaceChildren(row, [], false);
             return;
         }
-
-        var snapshot = await LoadDirectoryAsync(node.Entry.RelativePath);
-        if (snapshot is null) return;
-        var displayed = _session.GetDisplayedCount(node.Entry.RelativePath);
-        var limit = Math.Min(snapshot.Entries.Count, Math.Max(displayed, Math.Min(PageSize, snapshot.Entries.Count)));
-        limit = Math.Min(limit, Math.Max(0, MaxNodes - _session.TotalNodes));
-        if (limit == 0)
+        if ((row.IsExpanded && !refresh) || !_loadingDirectories.Add(row)) return;
+        var revision = _treeRevision;
+        var wasExpanded = row.IsExpanded;
+        var token = LifetimeToken;
+        try
         {
-            ShowStatus("已创建的文件节点达到上限，请收起部分目录后重试。", InfoBarSeverity.Warning);
-            return;
+            var path = row.Entry.RelativePath;
+            var snapshot = refresh ? await ReReadDirectoryAsync(path) : await LoadDirectoryAsync(path);
+            if (snapshot is null || revision != _treeRevision || token.IsCancellationRequested || !_rows.Contains(row) ||
+                (wasExpanded && !row.IsExpanded)) return;
+            ReplaceChildren(row, snapshot.Entries.Select(entry => new ProjectFileNode(entry, row.Depth + 1)), true);
+            if (snapshot.Warning is not null) ShowStatus(snapshot.Warning, InfoBarSeverity.Warning);
         }
-        foreach (var entry in snapshot.Entries.Take(limit))
-            args.Node.Children.Add(CreateTreeNode(entry));
-        _session.SetDisplayedCount(node.Entry.RelativePath, limit);
-        _session.UpdateNodeCount(limit);
-        if (snapshot.Entries.Count > limit)
-            args.Node.Children.Add(CreateLoadMoreNode(node.Entry.RelativePath, snapshot.Entries.Count - limit));
-        args.Node.HasUnrealizedChildren = false;
-        _session.MarkExpanded(node.Entry.RelativePath);
+        finally { _loadingDirectories.Remove(row); }
     }
 
-    private void FileTree_Collapsed(TreeView sender, TreeViewCollapsedEventArgs args)
+    private void ReplaceChildren(ProjectFileNode row, IEnumerable<ProjectFileNode> children, bool expanded)
     {
-        if (args.Node.Content is not ProjectFileNode node) return;
-        _session.MarkCollapsed(node.Entry.RelativePath);
-        var released = _session.ReleaseSubtree(node.Entry.RelativePath);
-        _session.UpdateNodeCount(-released);
-        args.Node.Children.Clear();
-        RemoveDescendantNodeReferences(args.Node);
-        if (_session.TryGetSnapshot(node.Entry.RelativePath)?.Entries.Count > 0)
-            args.Node.HasUnrealizedChildren = true;
+        var index = _rows.IndexOf(row) + 1;
+        var end = index;
+        while (end < _rows.Count && _rows[end].Depth > row.Depth) end++;
+        var selected = FileTree.SelectedItem as ProjectFileNode;
+        var selectionIndex = selected is null ? -1 : _rows.IndexOf(selected);
+        var focused = XamlRoot is not null &&
+            FindAncestor<ListViewItem>(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject) is not null;
+        row.SetExpanded(expanded);
+        _rows.ReplaceRange(index, end - index, children);
+        if (selected is not null || focused)
+        {
+            var target = selectionIndex >= 0 && (selectionIndex < index || selectionIndex >= end) ? selected! : row;
+            FileTree.SelectedItem = target;
+            if (focused)
+            {
+                FileTree.ScrollIntoView(target);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (ReferenceEquals(FileTree.SelectedItem, target) && FileTree.ContainerFromItem(target) is Control container)
+                        container.Focus(FocusState.Keyboard);
+                });
+            }
+        }
     }
 
-    /// <summary>
-    /// Right-click / menu-key entry point for the file tree. The hit test walks up
-    /// from the original source because the pointer can land on the chevron, the
-    /// glyph or row padding; anything that is not inside a TreeViewItem is ignored
-    /// so a blank-area right click cannot throw.
-    /// </summary>
     private void FileTree_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
-        var item = FindAncestor<TreeViewItem>(args.OriginalSource as DependencyObject);
-        if (item is null) return;
-        var treeNode = FileTree.NodeFromContainer(item);
-        if (treeNode?.Content is not ProjectFileNode node) return;
-
+        var item = FindAncestor<ListViewItem>(args.OriginalSource as DependencyObject);
+        if (item is null || FileTree.ItemFromContainer(item) is not ProjectFileNode row) return;
         args.TryGetPosition(FileTree, out var position);
-        var context = new ProjectFileMenuContext(
-            CanExpand: !node.IsLoadMore && !treeNode.IsExpanded && node.Entry.Kind == ProjectFileEntryKind.Directory &&
-                        (treeNode.HasUnrealizedChildren || treeNode.Children.Count > 0),
-            CanCollapse: !node.IsLoadMore && treeNode.IsExpanded);
-
-        // Snapshot the immutable entry, not the container: containers are recycled
-        // while the menu is open, so a captured TreeViewNode could point at another row.
-        var captured = node.Entry;
-        var capturedNode = treeNode;
-        ShowContextMenu(ProjectFileContextMenu.Build(captured, context), captured, capturedNode, position);
+        var directory = row.Entry.Kind == ProjectFileEntryKind.Directory;
+        var context = new ProjectFileMenuContext(directory && !row.IsExpanded, directory && row.IsExpanded);
+        ShowContextMenu(ProjectFileContextMenu.Build(row.Entry, context), row, position);
         args.Handled = true;
     }
 
@@ -351,10 +280,10 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private void ShowContextMenu(
         IReadOnlyList<ProjectFileMenuItem> items,
-        ProjectFileEntry entry,
-        TreeViewNode treeNode,
+        ProjectFileNode row,
         Point position)
     {
+        var revision = _treeRevision;
         var menu = new MenuFlyout();
         foreach (var item in items)
         {
@@ -373,7 +302,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             if (item.DisabledReason is not null)
                 ToolTipService.SetToolTip(menuItem, item.DisabledReason);
             if (item.Command is { } command)
-                menuItem.Click += async (_, _) => await ExecuteMenuCommandAsync(command, entry, treeNode);
+                menuItem.Click += async (_, _) => await ExecuteMenuCommandAsync(command, row, revision);
             menu.Items.Add(menuItem);
         }
 
@@ -382,16 +311,17 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private async Task ExecuteMenuCommandAsync(
         ProjectFileMenuCommand command,
-        ProjectFileEntry entry,
-        TreeViewNode treeNode)
+        ProjectFileNode row, int revision)
     {
+        if (revision != _treeRevision || !_rows.Contains(row)) return;
+        var entry = row.Entry;
         switch (command)
         {
             case ProjectFileMenuCommand.Expand:
-                treeNode.IsExpanded = true;
+                await SetExpandedAsync(row, true);
                 break;
             case ProjectFileMenuCommand.Collapse:
-                treeNode.IsExpanded = false;
+                await SetExpandedAsync(row, false);
                 break;
             case ProjectFileMenuCommand.Preview:
                 await ShowPreviewAsync(entry);
@@ -415,99 +345,84 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                 CopyRelativePath(entry);
                 break;
             case ProjectFileMenuCommand.RefreshDirectory:
-                await RefreshDirectoryAsync(entry.RelativePath);
+                if (row.IsExpanded) await SetExpandedAsync(row, true, refresh: true);
+                else await ReReadDirectoryAsync(entry.RelativePath);
                 break;
             case ProjectFileMenuCommand.FileInfo:
                 await ShowFileInfoAsync(entry);
                 break;
-            case ProjectFileMenuCommand.LoadMore:
-                await LoadMoreForDirectoryAsync(entry.RelativePath);
-                break;
         }
     }
 
-    private void RemoveDescendantNodeReferences(TreeViewNode node)
+    private async void FileTree_ItemInvoked(object sender, ItemClickEventArgs args)
     {
-        foreach (var child in node.Children)
-        {
-            if (child.Content is ProjectFileNode childNode)
-                _directoryNodes.Remove(childNode.Entry.RelativePath);
-            RemoveDescendantNodeReferences(child);
-        }
+        if (args.ClickedItem is not ProjectFileNode row) return;
+        await Task.Yield();
+        if (_rows.Contains(row)) await InvokeRowAsync(row);
     }
 
-    private async void FileTree_ItemInvoked(TreeView sender, TreeViewItemInvokedEventArgs args)
+    private Task InvokeRowAsync(ProjectFileNode row)
     {
-        var node = args.InvokedItem switch
-        {
-            ProjectFileNode direct => direct,
-            TreeViewNode treeNode => treeNode.Content as ProjectFileNode,
-            _ => null
-        };
-        if (node is null) return;
-        if (node.IsLoadMore)
-        {
-            await LoadMoreForDirectoryAsync(node.Entry.RelativePath);
-            return;
-        }
-        if (node.Entry.Kind == ProjectFileEntryKind.Link)
-        {
-            ShowStatus(node.Entry.Status ?? "链接或重解析点暂不支持打开。", InfoBarSeverity.Warning);
-            return;
-        }
-        if (node.Entry.Kind == ProjectFileEntryKind.Directory) return;
-        if (ProjectFileAccessPolicy.IsExecutableFile(node.Entry.Name))
-        {
-            if (args.InvokedItem is TreeViewNode invokedTreeNode)
-            {
-                FileTree.SelectedNode = invokedTreeNode;
-            }
-            return;
-        }
-        await ShowPreviewAsync(node.Entry);
-    }
-
-    private async void FileItem_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { DataContext: TreeViewNode { Content: ProjectFileNode node } })
-        {
-            if (node.Entry.Kind == ProjectFileEntryKind.File &&
-                ProjectFileAccessPolicy.IsExecutableFile(node.Entry.Name))
-            {
-                e.Handled = true;
-                await RunExecutableEntryAsync(node.Entry);
-            }
-        }
+        if (row.Entry.Kind == ProjectFileEntryKind.Directory)
+            return SetExpandedAsync(row, !row.IsExpanded);
+        if (row.Entry.Kind == ProjectFileEntryKind.Link)
+            ShowStatus(row.Entry.Status ?? "链接或重解析点暂不支持打开。", InfoBarSeverity.Warning);
+        else if (!ProjectFileAccessPolicy.IsExecutableFile(row.Entry.Name))
+            return ShowPreviewAsync(row.Entry);
+        return Task.CompletedTask;
     }
 
     private async void FileTree_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (e.Handled) return;
-        var item = FindAncestor<TreeViewItem>(e.OriginalSource as DependencyObject);
-        if (item is null) return;
-        var treeNode = FileTree.NodeFromContainer(item);
-        if (treeNode?.Content is not ProjectFileNode node) return;
-
-        if (node.Entry.Kind == ProjectFileEntryKind.File &&
-            ProjectFileAccessPolicy.IsExecutableFile(node.Entry.Name))
-        {
-            e.Handled = true;
-            await RunExecutableEntryAsync(node.Entry);
-        }
+        var item = FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
+        if (item is null || FileTree.ItemFromContainer(item) is not ProjectFileNode row ||
+            row.Entry.Kind != ProjectFileEntryKind.File || !ProjectFileAccessPolicy.IsExecutableFile(row.Entry.Name)) return;
+        e.Handled = true;
+        await RunExecutableEntryAsync(row.Entry);
     }
 
     private async void FileTree_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        var container = FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
+        var row = (container is null ? FileTree.SelectedItem : FileTree.ItemFromContainer(container)) as ProjectFileNode;
+        if (row is null) return;
         if (e.Key == VirtualKey.Enter)
         {
-            if (FileTree.SelectedNode?.Content is ProjectFileNode node &&
-                node.Entry.Kind == ProjectFileEntryKind.File &&
-                ProjectFileAccessPolicy.IsExecutableFile(node.Entry.Name))
+            e.Handled = true;
+            if (row.Entry.Kind == ProjectFileEntryKind.File && ProjectFileAccessPolicy.IsExecutableFile(row.Entry.Name))
+                await RunExecutableEntryAsync(row.Entry);
+            else
+                await InvokeRowAsync(row);
+        }
+        else if (e.Key is VirtualKey.Left or VirtualKey.Right)
+        {
+            var index = _rows.IndexOf(row);
+            if (e.Key == VirtualKey.Right && row.Entry.Kind == ProjectFileEntryKind.Directory)
             {
                 e.Handled = true;
-                await RunExecutableEntryAsync(node.Entry);
+                if (!row.IsExpanded) await SetExpandedAsync(row, true);
+                else if (index + 1 < _rows.Count && _rows[index + 1].Depth > row.Depth) FocusRow(_rows[index + 1]);
+            }
+            else if (e.Key == VirtualKey.Left && (row.IsExpanded || row.Depth > 0))
+            {
+                e.Handled = true;
+                if (row.IsExpanded) await SetExpandedAsync(row, false);
+                else
+                    for (var i = index - 1; i >= 0; i--)
+                        if (_rows[i].Depth < row.Depth) { FocusRow(_rows[i]); break; }
             }
         }
+    }
+
+    private void FocusRow(ProjectFileNode row)
+    {
+        FileTree.SelectedItem = row;
+        FileTree.ScrollIntoView(row);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(FileTree.SelectedItem, row) && FileTree.ContainerFromItem(row) is Control item)
+                item.Focus(FocusState.Keyboard);
+        });
     }
 
     private async Task RunExecutableEntryAsync(ProjectFileEntry entry)
@@ -523,58 +438,6 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         }
     }
 
-    private TreeViewNode CreateTreeNode(ProjectFileEntry entry)
-    {
-        var node = new TreeViewNode { Content = new ProjectFileNode(entry) };
-        if (entry.Kind == ProjectFileEntryKind.Directory)
-        {
-            node.HasUnrealizedChildren = true;
-            _directoryNodes[entry.RelativePath] = node;
-        }
-        return node;
-    }
-
-    private TreeViewNode CreateLoadMoreNode(string relativeDirectory, int remaining)
-    {
-        var entry = new ProjectFileEntry(relativeDirectory,
-            $"显示更多（还有 {remaining} 项）", ProjectFileEntryKind.LoadMore, null, null, null);
-        return new TreeViewNode { Content = new ProjectFileNode(entry) };
-    }
-
-    private async Task LoadMoreForDirectoryAsync(string relativeDirectory)
-    {
-        var snapshot = _session.TryGetSnapshot(relativeDirectory) ?? await LoadDirectoryAsync(relativeDirectory);
-        if (snapshot is null || !_directoryNodes.TryGetValue(relativeDirectory, out var treeNode)) return;
-        var target = Math.Min(snapshot.Entries.Count, _session.GetDisplayedCount(relativeDirectory) + PageSize);
-        var existing = treeNode.Children
-            .Select(child => child.Content as ProjectFileNode)
-            .Where(child => child is not null && !child.IsLoadMore)
-            .Count();
-        var requested = target - existing;
-        var allowed = Math.Min(requested, Math.Max(0, MaxNodes - _session.TotalNodes));
-        if (allowed <= 0)
-        {
-            ShowStatus("已创建的文件节点达到上限，请收起部分目录后重试。", InfoBarSeverity.Warning);
-            return;
-        }
-        var insertIndex = Math.Max(0, treeNode.Children.Count - 1);
-        foreach (var entry in snapshot.Entries.Skip(existing).Take(allowed))
-            treeNode.Children.Insert(insertIndex++, CreateTreeNode(entry));
-        var updated = existing + allowed;
-        _session.SetDisplayedCount(relativeDirectory, updated);
-        _session.UpdateNodeCount(allowed);
-        var last = treeNode.Children.LastOrDefault()?.Content as ProjectFileNode;
-        if (last is { IsLoadMore: true })
-        {
-            treeNode.Children.RemoveAt(treeNode.Children.Count - 1);
-            if (snapshot.Entries.Count > updated)
-                treeNode.Children.Add(CreateLoadMoreNode(relativeDirectory, snapshot.Entries.Count - updated));
-        }
-        else if (snapshot.Entries.Count > updated)
-        {
-            treeNode.Children.Add(CreateLoadMoreNode(relativeDirectory, snapshot.Entries.Count - updated));
-        }
-    }
 
     private async Task<ProjectDirectorySnapshot?> LoadDirectoryAsync(string relativeDirectory)
     {
@@ -692,6 +555,12 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             return;
         }
 
+        if (preview.Truncated && preview.Kind is ProjectFilePreviewKind.Text or ProjectFilePreviewKind.Markdown)
+        {
+            await LoadTextWindowAsync(0, backwards: false);
+            return;
+        }
+
         if (preview.Kind == ProjectFilePreviewKind.Markdown && preview.Text is not null)
         {
             ReviewMarkdownRenderer.Render(PreviewMarkdownBox, preview.Text);
@@ -702,6 +571,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         {
             PreviewTextBox.Text = preview.Text;
             TextScrollViewer.Visibility = Visibility.Visible;
+            TextScrollViewer.ChangeView(0, 0, null, true);
             PreviewCopyContentButton.Visibility = Visibility.Visible;
         }
         else
@@ -718,6 +588,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private void HidePreviewContent()
     {
+        ResetTextWindow();
+        PreviewTextBox.Text = string.Empty;
+        PreviewMarkdownBox.Blocks.Clear();
         TextScrollViewer.Visibility = Visibility.Collapsed;
         MarkdownScrollViewer.Visibility = Visibility.Collapsed;
         ImageScrollViewer.Visibility = Visibility.Collapsed;
@@ -726,12 +599,108 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         PreviewImage.Source = null;
     }
 
+    private void ResetTextWindow()
+    {
+        _textWindowLoad?.Cancel();
+        _textWindowLoad = null;
+        _textWindow = null;
+        TextPosition.Visibility = Visibility.Collapsed;
+        PreviewTextBox.TextWrapping = TextWrapping.NoWrap;
+        TextScrollViewer.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+    }
+
+    private async Task LoadTextWindowAsync(long position, bool backwards, bool debounce = false)
+    {
+        if (_project is null || _source is null || _lastPreview is not { Truncated: true } preview ||
+            _previewCancellation is not { IsCancellationRequested: false } owner) return;
+        _textWindowLoad?.Cancel();
+        using var load = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
+        _textWindowLoad = load;
+        try
+        {
+            if (debounce) await Task.Delay(120, load.Token);
+            var window = await _source.ReadTextWindowAsync(_project.FolderPath, preview, position, backwards, load.Token);
+            if (load.IsCancellationRequested || !_previewVisible || !ReferenceEquals(_textWindowLoad, load)) return;
+            _textWindow = window;
+            PreviewTextBox.TextWrapping = TextWrapping.Wrap;
+            PreviewTextBox.Text = window.Text;
+            TextScrollViewer.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            TextScrollViewer.Visibility = Visibility.Visible;
+            TextPosition.Visibility = Visibility.Visible;
+            PreviewCopyContentButton.Visibility = Visibility.Visible;
+            _syncingTextPosition = true;
+            try
+            {
+                TextPosition.Value = window.End == window.Length ? 100 : window.Start * 100d / window.Length;
+                TextScrollViewer.UpdateLayout();
+                TextScrollViewer.ChangeView(0, backwards ? TextScrollViewer.ScrollableHeight : 0, null, true);
+            }
+            finally { _syncingTextPosition = false; }
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+        {
+            if (!load.IsCancellationRequested && ReferenceEquals(_textWindowLoad, load))
+            {
+                var message = ex is System.Text.DecoderFallbackException ? "当前位置包含不支持的文本编码。" : ex.Message;
+                if (_textWindow is null)
+                {
+                    MetadataText.Text = message;
+                    MetadataPanel.Visibility = Visibility.Visible;
+                }
+                ShowStatus(message, InfoBarSeverity.Warning);
+            }
+        }
+        finally { if (ReferenceEquals(_textWindowLoad, load)) _textWindowLoad = null; }
+    }
+
+    private async void TextPosition_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_syncingTextPosition || _textWindow is not { } window) return;
+        var end = e.NewValue >= 100;
+        var position = (long)((decimal)e.NewValue * window.Length / 100m);
+        await LoadTextWindowAsync(position, backwards: end, debounce: true);
+    }
+
+    private async void TextScrollViewer_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (_textWindow is not { } window || _textWindowLoad is not null) return;
+        var pointer = e.GetCurrentPoint(TextScrollViewer).Properties;
+        if (pointer.IsHorizontalMouseWheel) return;
+        var backwards = pointer.MouseWheelDelta > 0;
+        if (!CanScrollTextWindow(window, backwards)) return;
+        e.Handled = true;
+        await LoadTextWindowAsync(backwards ? window.Start : window.End, backwards);
+    }
+
+    private async void TextScrollViewer_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_textWindow is not { } window || _textWindowLoad is not null) return;
+        if (e.Key is VirtualKey.Home or VirtualKey.End)
+        {
+            e.Handled = true;
+            var end = e.Key == VirtualKey.End;
+            await LoadTextWindowAsync(end ? window.Length : 0, end);
+        }
+        else if (e.Key is VirtualKey.PageUp or VirtualKey.PageDown or VirtualKey.Up or VirtualKey.Down)
+        {
+            var backwards = e.Key is VirtualKey.PageUp or VirtualKey.Up;
+            if (!CanScrollTextWindow(window, backwards)) return;
+            e.Handled = true;
+            await LoadTextWindowAsync(backwards ? window.Start : window.End, backwards);
+        }
+    }
+
+    private bool CanScrollTextWindow(ProjectTextWindow window, bool backwards) => backwards
+        ? window.Start > window.ContentStart && TextScrollViewer.VerticalOffset < 1
+        : window.End < window.Length && TextScrollViewer.VerticalOffset >= TextScrollViewer.ScrollableHeight - 1;
+
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
         if (_project is null) return;
         _session.BeginProject(_project!.FolderPath);
         _projectInitialized = true;
-        _directoryNodes.Clear();
+        ResetTree();
         await ReloadRootAsync();
     }
 
@@ -747,24 +716,6 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     internal event Action? ProjectMenuRequested;
 
-    private async void LoadMoreButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_project is null) return;
-        var snapshot = _session.TryGetSnapshot(string.Empty);
-        if (snapshot is null)
-        {
-            await ReloadRootAsync();
-            return;
-        }
-        if (_session.TotalNodes >= MaxNodes)
-        {
-            ShowStatus("已创建的文件节点达到上限，请收起部分目录后重试。", InfoBarSeverity.Warning);
-            return;
-        }
-        var next = Math.Min(snapshot.Entries.Count, _session.GetDisplayedCount(string.Empty) + PageSize);
-        _session.SetDisplayedCount(string.Empty, next);
-        BuildRootNodes(snapshot);
-    }
 
     private async void PreviewOpenButton_Click(object sender, RoutedEventArgs e)
     {
@@ -885,38 +836,6 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     /// Re-reads one directory and rebuilds only that subtree. The root falls back to
     /// a full root reload so the paging state stays consistent with LoadMoreButton.
     /// </summary>
-    private async Task RefreshDirectoryAsync(string relativeDirectory)
-    {
-        if (_project is null || _source is null) return;
-        var normalized = ProjectFileAccessPolicy.NormalizeRelativePath(relativeDirectory);
-        if (normalized.Length == 0)
-        {
-            await ReloadRootAsync();
-            return;
-        }
-
-        if (!_directoryNodes.TryGetValue(normalized, out var treeNode)) return;
-        var snapshot = await ReReadDirectoryAsync(normalized);
-        if (snapshot is null) return;
-
-        var displayed = _session.GetDisplayedCount(normalized);
-        var limit = Math.Min(snapshot.Entries.Count, Math.Max(displayed, Math.Min(PageSize, snapshot.Entries.Count)));
-        limit = Math.Min(limit, Math.Max(0, MaxNodes - _session.TotalNodes));
-
-        var released = treeNode.Children
-            .Select(child => child.Content as ProjectFileNode)
-            .Count(child => child is not null && !child.IsLoadMore);
-        treeNode.Children.Clear();
-        _session.UpdateNodeCount(-released);
-        foreach (var child in snapshot.Entries.Take(limit))
-            treeNode.Children.Add(CreateTreeNode(child));
-        _session.SetDisplayedCount(normalized, limit);
-        _session.UpdateNodeCount(limit);
-        if (snapshot.Entries.Count > limit)
-            treeNode.Children.Add(CreateLoadMoreNode(normalized, snapshot.Entries.Count - limit));
-        treeNode.HasUnrealizedChildren = false;
-        if (snapshot.Warning is not null) ShowStatus(snapshot.Warning, InfoBarSeverity.Warning);
-    }
 
     private async Task ShowFileInfoAsync(ProjectFileEntry entry)
     {
@@ -964,7 +883,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     private void PreviewCopyContentButton_Click(object sender, RoutedEventArgs e)
     {
         var preview = _lastPreview;
-        if (preview?.Text is null)
+        var text = _textWindow?.Text ?? (preview?.Truncated == false ? preview.Text : null);
+        if (text is null)
         {
             ShowStatus("当前预览没有可复制的文本内容。", InfoBarSeverity.Informational);
             return;
@@ -972,10 +892,10 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         try
         {
             var package = new DataPackage();
-            package.SetText(preview.Text);
+            package.SetText(text);
             Clipboard.SetContent(package);
             Clipboard.Flush();
-            ShowStatus(preview.Truncated ? "已复制当前预览。" : "已复制文件内容。", InfoBarSeverity.Success);
+            ShowStatus(_textWindow is not null ? "已复制当前区间。" : "已复制文件内容。", InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
@@ -1000,17 +920,40 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         _active && _session.ProjectGeneration == generation && !LifetimeToken.IsCancellationRequested;
 }
 
-public sealed class ProjectFileNode
+public sealed class ProjectFileNode : System.ComponentModel.INotifyPropertyChanged
 {
-    public ProjectFileNode(ProjectFileEntry entry) => Entry = entry;
-
+    public ProjectFileNode(ProjectFileEntry entry, int depth) => (Entry, Depth) = (entry, depth);
     public ProjectFileEntry Entry { get; }
-
+    public int Depth { get; }
+    public bool IsExpanded { get; private set; }
+    public Thickness Indent => new(Math.Min(Depth, 12) * 12, 0, 0, 0);
     public string Name => Entry.Name;
-
     public string Glyph => ProjectFileVisuals.ResolveGlyph(Entry);
+    public string Chevron => Entry.Kind == ProjectFileEntryKind.Directory ? (IsExpanded ? "\uE70D" : "\uE76C") : string.Empty;
+    public string AccessibleName => Entry.Kind == ProjectFileEntryKind.Directory
+        ? $"{ProjectFileVisuals.ResolveAccessibleName(Entry)}，第 {Depth + 1} 层，{(IsExpanded ? "已展开" : "已折叠")}"
+        : ProjectFileVisuals.ResolveAccessibleName(Entry);
 
-    public string AccessibleName => ProjectFileVisuals.ResolveAccessibleName(Entry);
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
-    public bool IsLoadMore => Entry.Kind == ProjectFileEntryKind.LoadMore;
+    internal void SetExpanded(bool expanded)
+    {
+        IsExpanded = expanded;
+        PropertyChanged?.Invoke(this, new(nameof(Chevron)));
+        PropertyChanged?.Invoke(this, new(nameof(AccessibleName)));
+    }
+}
+
+internal sealed class FileRows : ObservableCollection<ProjectFileNode>
+{
+    public void ReplaceRange(int index, int count, IEnumerable<ProjectFileNode> rows)
+    {
+        CheckReentrancy();
+        var items = (List<ProjectFileNode>)Items;
+        items.RemoveRange(index, count);
+        items.InsertRange(index, rows);
+        OnPropertyChanged(new(nameof(Count)));
+        OnPropertyChanged(new("Item[]"));
+        OnCollectionChanged(new(System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
+    }
 }

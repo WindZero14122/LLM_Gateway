@@ -45,6 +45,8 @@ public sealed record ProjectFilePreview(
     bool Truncated,
     string? Warning);
 
+public sealed record ProjectTextWindow(string Text, long Start, long End, long Length, int ContentStart);
+
 public interface IProjectFileSource
 {
     Task<ProjectDirectorySnapshot> ReadDirectoryAsync(
@@ -55,6 +57,10 @@ public interface IProjectFileSource
     Task<ProjectFilePreview> ReadPreviewAsync(
         string rootPath,
         string relativePath,
+        CancellationToken cancellationToken);
+
+    Task<ProjectTextWindow> ReadTextWindowAsync(
+        string rootPath, ProjectFilePreview preview, long position, bool backwards,
         CancellationToken cancellationToken);
 }
 
