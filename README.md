@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前源码版本：`0.81.0`。内置 OAuth 供应商显示名统一为 `OpenAI OAuth` 与 `Google OAuth`；这两类供应商新添加的模型默认声明 1024k 上下文，OpenAI OAuth 新模型默认开放全部思考强度。Codex 模型目录中的全部 OpenAI OAuth 模型均声明 Fast/priority 加速档位，不再要求模型 ID 手动加入白名单。
+当前源码版本：`0.82.0`。本版整合 Codex 网关目录上下文优先级、侧栏大目录与文本预览改进，以及 OAuth 额度显示开关。Codex 连接期间以网关目录声明的上下文容量为准，旧的原生覆盖会被停用；侧栏文件浏览和成本页会随本次集成版本更新。
 
 ACP 纯文本请求使用独立 CLI 配置，旧共享配置需重新保存并认证。普通 Chat Completions / Responses 仍可使用 ACP；Codex 可选模型目录暂不列出 ACP。MCP 管理的四组工具与旧 `/mcp` 配置保持兼容。
 

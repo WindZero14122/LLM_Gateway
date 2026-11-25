@@ -119,15 +119,15 @@ catch {
         return CodexUserConfigEditor.ReadNativeContext(config);
     }
 
-    /// <summary>Updates or removes the native root context window, connected or offline.</summary>
+    /// <summary>Updates or removes the native root context window while disconnected.</summary>
     public CodexUserConfigNativeContext ApplyNativeContext(int? modelContextWindow)
     {
         var paths = GetPaths();
         var configExisted = File.Exists(paths.ConfigPath);
         (string Text, Encoding Encoding)? snapshot = configExisted ? ReadConfig(paths.ConfigPath) : null;
         var current = snapshot?.Text ?? string.Empty;
-        if (CodexUserConfigEditor.Inspect(current) == CodexUserConfigStatus.Invalid)
-            throw new InvalidOperationException("Codex root settings are invalid; native context values were not changed.");
+        if (CodexUserConfigEditor.Inspect(current) is not CodexUserConfigStatus.NotApplied)
+            throw new InvalidOperationException("Disconnect the Gateway and resolve any Codex config conflicts before changing the native context window.");
         var updated = modelContextWindow is { } value
             ? CodexUserConfigEditor.ApplyContextWindowOnly(current, value)
             : CodexUserConfigEditor.RemoveContextWindowOverride(current);

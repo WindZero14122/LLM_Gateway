@@ -437,6 +437,7 @@ public sealed partial class MainPage
 
             await SubagentConfiguration.ApplyIntegrationAsync(
                 protectedEnvelope, catalogJson, app.GatewayPort, applyConfiguration, requested);
+            await LoadCodexNativeContextAsync();
             await RefreshCodexSubagentStatusAsync();
             await RefreshCodexModelOrderListAsync().ConfigureAwait(true);
             if (applyConfiguration)
