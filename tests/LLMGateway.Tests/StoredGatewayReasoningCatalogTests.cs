@@ -167,6 +167,24 @@ public sealed class StoredGatewayReasoningCatalogTests
         Assert.Equal(new[] { ReasoningEffort.Low }, result[0].ReasoningEfforts);
     }
 
+    [Fact]
+    public void Codex_oauth_models_use_all_reasoning_efforts_for_integrations()
+    {
+        var provider = Provider("oauth");
+        var snapshot = new StoredGatewaySnapshot(
+            [provider with { Kind = ProviderKind.CodexOAuth }],
+            [Model("model", efforts: [ReasoningEffort.High], providerId: provider.Id)],
+            [],
+            [],
+            []);
+
+        var result = Build(snapshot);
+
+        Assert.Equal(
+            new[] { ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High, ReasoningEffort.XHigh, ReasoningEffort.Max },
+            Assert.Single(result).ReasoningEfforts);
+    }
+
     private static IReadOnlyList<LLMGateway.Core.Integrations.DshReasoningEffortModel> Build(StoredGatewaySnapshot snapshot)
         => StoredGatewayReasoningCatalog.Build(snapshot);
 

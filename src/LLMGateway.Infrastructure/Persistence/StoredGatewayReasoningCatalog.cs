@@ -28,8 +28,8 @@ public static class StoredGatewayReasoningCatalog
 
             IReadOnlyList<ReasoningEffort>? efforts = exposed.Kind switch
             {
-                nameof(ExposedModelKind.Direct) => ResolveDirect(exposed, providerModels),
-                nameof(ExposedModelKind.Race) => ResolveRace(exposed, racePools, providerModels),
+                nameof(ExposedModelKind.Direct) => ResolveDirect(exposed, providerModels, providers),
+                nameof(ExposedModelKind.Race) => ResolveRace(exposed, racePools, providerModels, providers),
                 _ => null
             };
 
@@ -65,7 +65,7 @@ public static class StoredGatewayReasoningCatalog
                 }
             }
 
-            var efforts = ResolveEfforts(model);
+            var efforts = ResolveEfforts(model, providers[model.ProviderId]);
             if (efforts is not null)
             {
                 result.Add(new DshReasoningEffortModel(publicId, efforts));
@@ -81,7 +81,8 @@ public static class StoredGatewayReasoningCatalog
 
     private static IReadOnlyList<ReasoningEffort>? ResolveDirect(
         StoredExposedModel exposed,
-        IReadOnlyDictionary<string, StoredProviderModel> providerModels)
+        IReadOnlyDictionary<string, StoredProviderModel> providerModels,
+        IReadOnlyDictionary<string, StoredProvider> providers)
     {
         if (string.IsNullOrWhiteSpace(exposed.DirectProviderModelId) ||
             !providerModels.TryGetValue(exposed.DirectProviderModelId, out var model))
@@ -89,13 +90,14 @@ public static class StoredGatewayReasoningCatalog
             return null;
         }
 
-        return ResolveEfforts(model);
+        return ResolveEfforts(model, providers[model.ProviderId]);
     }
 
     private static IReadOnlyList<ReasoningEffort>? ResolveRace(
         StoredExposedModel exposed,
         IReadOnlyDictionary<string, StoredRacePool> racePools,
-        IReadOnlyDictionary<string, StoredProviderModel> providerModels)
+        IReadOnlyDictionary<string, StoredProviderModel> providerModels,
+        IReadOnlyDictionary<string, StoredProvider> providers)
     {
         IReadOnlyList<(string ProviderModelId, bool IsEnabled)> members;
         if (!string.IsNullOrWhiteSpace(exposed.RacePoolId))
@@ -138,7 +140,7 @@ public static class StoredGatewayReasoningCatalog
                 continue;
             }
 
-            var efforts = ResolveEfforts(model);
+            var efforts = ResolveEfforts(model, providers[model.ProviderId]);
             if (efforts is null)
             {
                 continue;
@@ -158,14 +160,18 @@ public static class StoredGatewayReasoningCatalog
         return Array.AsReadOnly(intersection);
     }
 
-    private static IReadOnlyList<ReasoningEffort>? ResolveEfforts(StoredProviderModel model)
+    private static IReadOnlyList<ReasoningEffort>? ResolveEfforts(
+        StoredProviderModel model,
+        StoredProvider provider)
     {
         try
         {
             var capabilities = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
             var configuredEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
-            return ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
-                capabilities.GetState(Capability.Reasoning), configuredEfforts);
+            return ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
+                capabilities.GetState(Capability.Reasoning),
+                configuredEfforts,
+                provider.Kind);
         }
         catch (InvalidDataException)
         {

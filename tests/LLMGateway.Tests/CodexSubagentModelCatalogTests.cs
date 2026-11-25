@@ -223,6 +223,22 @@ public sealed class CodexSubagentModelCatalogTests
         Assert.Equal("OpenAI-Two/Luna", candidates.Single(item => item.ProviderModelId == secondModel.Id).CatalogSlug);
     }
 
+    [Fact]
+    public void Codex_oauth_models_use_all_reasoning_efforts_for_subagent_picker()
+    {
+        var provider = new StoredProvider(
+            "oauth", "OpenAI OAuth", string.Empty, string.Empty, true, 0,
+            Kind: ProviderKind.CodexOAuth);
+        var model = Model("oauth-model", provider.Id, "GPT-6 Luna", [ReasoningEffort.High]);
+
+        var candidate = Assert.Single(CodexSubagentModelCatalog.Build(
+            Snapshot([provider], [model], [])));
+
+        Assert.Equal(
+            new[] { ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High, ReasoningEffort.XHigh, ReasoningEffort.Max },
+            candidate.ReasoningEfforts);
+    }
+
     private static StoredGatewaySnapshot Snapshot(
         IReadOnlyList<StoredProvider> providers,
         IReadOnlyList<StoredProviderModel> models,

@@ -347,7 +347,13 @@ public sealed partial class MainPage
                 new DirectModelMapping(mappingId.Length == 0 ? "missing-provider-model-" + stored.Id : mappingId, stored.Enabled), stored.Enabled);
         }).ToArray();
         var catalog = new GatewayCatalog();
-        catalog.ReplaceAll(providers.Select(ToDomain), providerModels.Select(ToDomain), exposedModels);
+        var providerKinds = providers.ToDictionary(static provider => provider.Id, static provider => provider.Kind, StringComparer.OrdinalIgnoreCase);
+        catalog.ReplaceAll(
+            providers.Select(ToDomain),
+            providerModels.Select(model => ToDomain(
+                model,
+                providerKinds.GetValueOrDefault(model.ProviderId, ProviderKind.OpenAiCompatibleApiKey))),
+            exposedModels);
         return catalog;
     }
 

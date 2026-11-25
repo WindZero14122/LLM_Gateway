@@ -580,6 +580,7 @@
                                                             </Grid>
                                                             <TextBlock Text="{x:Bind PriceText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{x:Bind ContextText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <Grid ColumnSpacing="8" Margin="0,4,0,0">
                                                                 <Grid.ColumnDefinitions>
                                                                     <ColumnDefinition Width="Auto" />
@@ -593,7 +594,7 @@
                                                                     <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" AutomationProperties.Name="编辑模型" />
                                                                 </StackPanel>
                                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
-                                                                    <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast tier；Codex OAuth 使用兼容值 priority。实际速度与额度倍率视模型和账号可用性而定。" />
+                                                                    <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast tier；OpenAI OAuth 使用兼容值 priority。实际速度与额度倍率视模型和账号可用性而定。" />
                                                                     <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
                                                                 </StackPanel>
                                                                 <ToggleSwitch Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
@@ -1331,12 +1332,12 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- OpenAI（合并 Codex 模型选择器 与 GPT OAuth 高级配置） -->
+                        <!-- OpenAI（合并 Codex 模型选择器 与 OpenAI OAuth 高级配置） -->
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <controls:CodexConnectionPanel x:Name="CodexConnectionView" />
 
-                                <Expander x:Name="CodexOAuthAdvancedExpander" Header="GPT OAuth 高级配置（可选）" HorizontalAlignment="Stretch">
+                                <Expander x:Name="CodexOAuthAdvancedExpander" Header="OpenAI OAuth 高级配置（可选）" HorizontalAlignment="Stretch">
                                     <StackPanel Spacing="10" Margin="0,8,0,0">
                                         <TextBlock x:Name="CodexOAuthStatusText" Text="OAuth 配置状态读取中…" TextWrapping="Wrap" Opacity="0.85" />
                                         <TextBlock Text="已内置 OpenAI/Codex 官方 OAuth 登录参数。正常使用无需修改；以下参数仅供自定义协议端点、迁移或测试使用。留空时继续使用内置值。" Opacity="0.68" TextWrapping="Wrap" />

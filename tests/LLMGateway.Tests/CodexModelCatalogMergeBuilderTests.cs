@@ -345,6 +345,33 @@ public sealed class CodexModelCatalogMergeBuilderTests
     }
 
     [Fact]
+    public void Build_applies_gateway_fast_tiers_to_native_rows_and_clears_explicitly_unsupported_tiers()
+    {
+        const string bundled = """
+            {"models":[
+              {"slug":"gpt-6.2-sol","display_name":"Native GPT-6.2","service_tiers":[],"additional_speed_tiers":[]},
+              {"slug":"third-party","display_name":"Native Third Party","service_tiers":[{"id":"priority"}],"additional_speed_tiers":["fast"]}
+            ]}
+            """;
+        const string gateway = """
+            {"models":[
+              {"slug":"gpt-6.2-sol","service_tiers":[{"id":"priority","name":"Fast","description":"Fast mode"}],"additional_speed_tiers":["fast"]},
+              {"slug":"third-party","service_tiers":[],"additional_speed_tiers":[]}
+            ]}
+            """;
+
+        var output = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!["models"]!.AsArray();
+        var oauthModel = output.Single(model => model!["slug"]!.GetValue<string>() == "gpt-6.2-sol")!;
+        var thirdPartyModel = output.Single(model => model!["slug"]!.GetValue<string>() == "third-party")!;
+
+        Assert.Equal("priority", Assert.Single(oauthModel["service_tiers"]!.AsArray())!["id"]!.GetValue<string>());
+        Assert.Equal(new[] { "fast" }, oauthModel["additional_speed_tiers"]!.AsArray()
+            .Select(static tier => tier!.GetValue<string>()));
+        Assert.Empty(thirdPartyModel["service_tiers"]!.AsArray());
+        Assert.Empty(thirdPartyModel["additional_speed_tiers"]!.AsArray());
+    }
+
+    [Fact]
     public void Build_does_not_inherit_fast_tiers_from_the_template_when_gateway_omits_them()
     {
         const string bundled = """

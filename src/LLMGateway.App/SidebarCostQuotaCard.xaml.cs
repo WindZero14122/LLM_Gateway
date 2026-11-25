@@ -35,7 +35,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
         _presentation = snapshot switch
         {
             { Codex: { } codex } => OAuthQuotaReferencePresentation.FromCodex(_provider?.Name ?? "OpenAI", codex),
-            { Antigravity: { } antigravity } => OAuthQuotaReferencePresentation.FromAntigravity(_provider?.Name ?? "Gemini OAuth", antigravity),
+            { Antigravity: { } antigravity } => OAuthQuotaReferencePresentation.FromAntigravity(_provider?.Name ?? "Google OAuth", antigravity),
             _ => OAuthQuotaReferencePresentation.Empty(_provider?.Name ?? "额度", "尚未获取额度")
         };
         QuotaReference.Apply(_presentation, now, showGroupDescription: false);

@@ -245,6 +245,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
                 "auto-race",
                 CodexModelIdAlias.ToSlug("Enabled Provider/Friendly name"),
                 CodexModelIdAlias.ToSlug("Implicit Provider/Implicit Display"),
+                "gpt-6.2-sol",
                 "gpt-6-luna"
             },
             models.Select(static model => model.GetProperty("slug").GetString()));
@@ -280,10 +281,10 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(new[] { "text", "image" }, implicitModel.GetProperty("input_modalities").EnumerateArray()
             .Select(static modality => modality.GetString()));
 
-        var oauthModel = models[4];
+        var oauthModel = models[5];
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("slug").GetString());
         Assert.Equal("gpt-6-luna", oauthModel.GetProperty("display_name").GetString());
-        Assert.Equal(new[] { "low", "high", "max" }, oauthModel.GetProperty("supported_reasoning_levels").EnumerateArray()
+        Assert.Equal(new[] { "low", "medium", "high", "xhigh", "max" }, oauthModel.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));
         Assert.Null(oauthModel.GetProperty("default_reasoning_level").GetString());
 
@@ -297,7 +298,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             {
                 "Friendly/Public ID", "disabled-mapping", "disabled-provider-model", "disabled-model",
                 "no-text-model", "auto-race", "Enabled Provider/Friendly name", "Enabled Provider/no-text-model",
-                "Implicit Provider/Implicit Display", "GPT OAuth/gpt-6-luna"
+                "Implicit Provider/Implicit Display", "GPT OAuth/gpt-6.2-sol", "GPT OAuth/gpt-6-luna"
             },
             openAiJson.RootElement.GetProperty("data").EnumerateArray().Select(static model => model.GetProperty("id").GetString()));
     }
@@ -373,7 +374,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task First_party_oauth_models_advertise_fast_mode_but_third_party_models_do_not()
+    public async Task Codex_oauth_models_advertise_fast_mode_and_all_reasoning_efforts()
     {
         SetCatalog();
 
@@ -386,9 +387,94 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         Assert.Equal(new[] { "fast" }, luna.GetProperty("additional_speed_tiers").EnumerateArray()
             .Select(static tier => tier.GetString()));
 
+        var unlistedOAuthModel = models.Single(model => model.GetProperty("slug").GetString() == "gpt-6.2-sol");
+        Assert.Equal("priority", Assert.Single(unlistedOAuthModel.GetProperty("service_tiers").EnumerateArray())
+            .GetProperty("id").GetString());
+        Assert.Equal(new[] { "fast" }, unlistedOAuthModel.GetProperty("additional_speed_tiers").EnumerateArray()
+            .Select(static tier => tier.GetString()));
+        Assert.Equal(
+            new[] { "low", "medium", "high", "xhigh", "max" },
+            unlistedOAuthModel.GetProperty("supported_reasoning_levels").EnumerateArray()
+                .Select(static level => level.GetProperty("effort").GetString()));
+
         var thirdParty = models.Single(model => model.GetProperty("slug").GetString() == CodexModelIdAlias.ToSlug("Friendly/Public ID"));
         Assert.Empty(thirdParty.GetProperty("service_tiers").EnumerateArray());
         Assert.Empty(thirdParty.GetProperty("additional_speed_tiers").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Race_pool_advertises_fast_mode_when_an_oauth_member_has_it_enabled()
+    {
+        var oauthProvider = new Provider("oauth-fast-race", "OpenAI OAuth", string.Empty, ProviderKind.CodexOAuth);
+        var firstParty = new ProviderModel(
+            "oauth-fast-race-model",
+            oauthProvider.Id,
+            "gpt-6.2-sol",
+            CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning),
+            reasoningEfforts: [ReasoningEffort.High],
+            useFastMode: true);
+        _catalog.ReplaceAll(
+            [oauthProvider],
+            [firstParty],
+            [ExposedModel.Race("oauth-fast-race", "OpenAI Race",
+                new RaceModelConfig(new RaceModelMember(firstParty.Id)))]);
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var race = document.RootElement.GetProperty("models").EnumerateArray()
+            .Single(model => model.GetProperty("slug").GetString() == "oauth-fast-race");
+
+        Assert.Equal("priority", Assert.Single(race.GetProperty("service_tiers").EnumerateArray())
+            .GetProperty("id").GetString());
+        Assert.Equal(new[] { "fast" }, race.GetProperty("additional_speed_tiers").EnumerateArray()
+            .Select(static tier => tier.GetString()));
+
+        var regularModel = new ProviderModel(
+            "oauth-regular-race-model",
+            oauthProvider.Id,
+            "gpt-6.2-sol-regular",
+            CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning),
+            reasoningEfforts: [ReasoningEffort.High]);
+        _catalog.ReplaceAll(
+            [oauthProvider],
+            [regularModel],
+            [ExposedModel.Race("oauth-regular-race", "OpenAI Regular Race",
+                new RaceModelConfig(new RaceModelMember(regularModel.Id)))]);
+
+        using var regularResponse = await SendCodexCatalogRequestAsync();
+        using var regularDocument = JsonDocument.Parse(await regularResponse.Content.ReadAsStringAsync());
+        var regularRace = regularDocument.RootElement.GetProperty("models").EnumerateArray()
+            .Single(model => model.GetProperty("slug").GetString() == "oauth-regular-race");
+        Assert.Empty(regularRace.GetProperty("service_tiers").EnumerateArray());
+        Assert.Empty(regularRace.GetProperty("additional_speed_tiers").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Antigravity_fast_mode_declares_a_speed_tier_for_codex()
+    {
+        var provider = new Provider("antigravity-fast", "Google OAuth", string.Empty, ProviderKind.AntigravityOAuth);
+        var fastModel = new ProviderModel("antigravity-fast-model", provider.Id, "gemini-fast", useFastMode: true,
+            displayName: "Gemini Fast");
+        var regularModel = new ProviderModel("antigravity-regular-model", provider.Id, "gemini-regular",
+            displayName: "Gemini Regular");
+        _catalog.ReplaceAll(
+            [provider],
+            [fastModel, regularModel],
+            [
+                ExposedModel.Direct("Google OAuth/Gemini Fast", "Gemini Fast", new DirectModelMapping(fastModel.Id)),
+                ExposedModel.Direct("Google OAuth/Gemini Regular", "Gemini Regular", new DirectModelMapping(regularModel.Id))
+            ]);
+
+        using var response = await SendCodexCatalogRequestAsync();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var models = document.RootElement.GetProperty("models").EnumerateArray().ToArray();
+        var fast = models.Single(model => model.GetProperty("slug").GetString() == CodexModelIdAlias.ToSlug("Google OAuth/Gemini Fast"));
+        var regular = models.Single(model => model.GetProperty("slug").GetString() == CodexModelIdAlias.ToSlug("Google OAuth/Gemini Regular"));
+
+        Assert.Equal("priority", Assert.Single(fast.GetProperty("service_tiers").EnumerateArray()).GetProperty("id").GetString());
+        Assert.Equal(new[] { "fast" }, fast.GetProperty("additional_speed_tiers").EnumerateArray().Select(static tier => tier.GetString()));
+        Assert.Empty(regular.GetProperty("service_tiers").EnumerateArray());
+        Assert.Empty(regular.GetProperty("additional_speed_tiers").EnumerateArray());
     }
 
     [Fact]
@@ -716,7 +802,9 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
                     [Capability.TextGeneration] = CapabilityState.Supported,
                     [Capability.ToolCalling] = CapabilityState.Supported,
                     [Capability.Reasoning] = CapabilityState.Supported
-                }), displayName: "gpt-6-luna")
+                }), displayName: "gpt-6-luna"),
+            new ProviderModel("oauth-6.2-model", "oauth", "gpt-6.2-sol",
+                CapabilityProfile.FromSupported(Capability.TextGeneration), displayName: "gpt-6.2-sol")
         };
         var exposed = new[]
         {

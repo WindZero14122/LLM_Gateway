@@ -34,6 +34,70 @@ public sealed class ModelCapabilityEditorDefaultsTests
     }
 
     [Fact]
+    public void New_Codex_OAuth_models_default_to_all_editor_reasoning_efforts()
+    {
+        var defaults = ModelCapabilityEditorDefaults.GetProviderSpecificNewModelReasoningEfforts(ProviderKind.CodexOAuth);
+
+        Assert.Equal(
+            new[] { ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High, ReasoningEffort.XHigh, ReasoningEffort.Max },
+            defaults);
+        Assert.DoesNotContain(ReasoningEffort.None, defaults!);
+        Assert.DoesNotContain(ReasoningEffort.Minimal, defaults!);
+        Assert.Equal(
+            defaults,
+            ModelCapabilityEditorDefaults.ResolveReasoningEfforts(CapabilityState.Supported, defaults));
+    }
+
+    [Fact]
+    public void Existing_Codex_OAuth_models_resolve_all_editor_reasoning_efforts()
+    {
+        var resolved = ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
+            CapabilityState.Supported,
+            [ReasoningEffort.High],
+            ProviderKind.CodexOAuth);
+
+        Assert.Equal(
+            new[] { ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High, ReasoningEffort.XHigh, ReasoningEffort.Max },
+            resolved);
+    }
+
+    [Fact]
+    public void Unsupported_Codex_OAuth_models_do_not_gain_reasoning_efforts()
+        => Assert.Empty(ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
+            CapabilityState.Unsupported,
+            null,
+            ProviderKind.CodexOAuth));
+
+    [Fact]
+    public void Explicit_Codex_OAuth_reasoning_values_keep_existing_unlock_semantics()
+        => Assert.Equal(
+            new[] { ReasoningEffort.High },
+            ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
+                CapabilityState.Unsupported,
+                [ReasoningEffort.High],
+                ProviderKind.CodexOAuth));
+
+    [Fact]
+    public void Provider_reasoning_override_does_not_affect_other_providers()
+        => Assert.Equal(
+            new[] { ReasoningEffort.High },
+            ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
+                CapabilityState.Supported,
+                [ReasoningEffort.High],
+                ProviderKind.AntigravityOAuth));
+
+    [Theory]
+    [InlineData(ProviderKind.AntigravityOAuth)]
+    [InlineData(ProviderKind.OpenAiCompatibleApiKey)]
+    public void Other_new_models_keep_their_existing_reasoning_default_behavior(ProviderKind providerKind)
+    {
+        Assert.Null(ModelCapabilityEditorDefaults.GetProviderSpecificNewModelReasoningEfforts(providerKind));
+        Assert.Equal(
+            new[] { ReasoningEffort.Low, ReasoningEffort.High, ReasoningEffort.Max },
+            ModelCapabilityEditorDefaults.ResolveReasoningEfforts(CapabilityState.Unknown, null));
+    }
+
+    [Fact]
     public void Reasoning_editor_preserves_configured_strengths_while_disabled()
     {
         var configured = new[] { ReasoningEffort.Medium, ReasoningEffort.Max };

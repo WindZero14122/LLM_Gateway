@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前源码版本：`0.80.1`。Codex OAuth 与 Antigravity OAuth 的额度推算按实际账号和额度组隔离，区分完整计价、部分计价、未知成本与历史样本。并发设为 1 的 OpenAI 兼容 Responses 直连供应商遇到可识别的短时 429 时在网关内退避重试；保留 TLS 瞬时连接重置恢复。
+当前源码版本：`0.81.0`。内置 OAuth 供应商显示名统一为 `OpenAI OAuth` 与 `Google OAuth`；这两类供应商新添加的模型默认声明 1024k 上下文，OpenAI OAuth 新模型默认开放全部思考强度。Codex 模型目录中的全部 OpenAI OAuth 模型均声明 Fast/priority 加速档位，不再要求模型 ID 手动加入白名单。
 
 ACP 纯文本请求使用独立 CLI 配置，旧共享配置需重新保存并认证。普通 Chat Completions / Responses 仍可使用 ACP；Codex 可选模型目录暂不列出 ACP。MCP 管理的四组工具与旧 `/mcp` 配置保持兼容。
 
@@ -85,7 +85,7 @@ Authorization: Bearer <local-api-key>
 - `GET /`：版本和网关元数据。
 - `GET /healthz`：健康状态。
 - `GET /v1/models`：启用的模型目录。
-- `POST /v1/chat/completions`：OpenAI Chat Completions，支持非流式、SSE、Direct 与显式 Race；请求 GPT OAuth 或配置为 Responses 的供应商模型时，网关会转换为上游 Responses 并把 JSON/SSE 响应转换回来。
+- `POST /v1/chat/completions`：OpenAI Chat Completions，支持非流式、SSE、Direct 与显式 Race；请求 OpenAI OAuth 或配置为 Responses 的供应商模型时，网关会转换为上游 Responses 并把 JSON/SSE 响应转换回来。
 - `POST /v1/messages`：Anthropic Messages，支持原生透传、Chat/Responses 上游双向转换、SSE 工具调用和竞争池；原生请求保留 `anthropic-version` 与 `anthropic-beta`，转换请求使用固定默认版本并明确拒绝无法无损表达的结构化输出、thinking 签名等语义。
 - `POST /v1/messages/count_tokens`：当前在认证后明确返回 `501 unverified_count_unsupported`，不伪造精确 token 计数；Claude Code 等客户端可使用本地估算回退。
 - `POST /v1/responses`：OpenAI Responses；Responses 上游直连，Chat Completions 上游自动双向转换（JSON/SSE），网关进程运行时可用，Race 模型目前固定返回 501。
@@ -111,13 +111,13 @@ Codex 网关合成压缩返回单一续跑检查点，优先保留任务阶段�
 
 搜索源支持腾讯元宝搜索。选择“腾讯元宝搜索”类型后，默认调用 `https://api.wsa.cloud.tencent.com/SearchPro`，并在 API Key / Token 中填写腾讯云控制台创建的元宝搜索服务 API KEY；网关通过 Bearer 鉴权接入 SearchPro。详见[服务 API KEY 接入说明](https://cloud.tencent.com/document/product/1806/130615)与[SearchPro API 文档](https://cloud.tencent.com/document/api/1806/121811)。
 
-### Codex OAuth 配置
+### OpenAI OAuth 配置
 
-正常使用不需要填写 OAuth 信息。在 WinUI「供应商」页点击右上角「GPT OAuth」，网关会创建或复用一个本机 GPT OAuth 账号供应商，使用内置的 OpenAI/Codex 授权地址、公开 client_id、PKCE、官方 scope 和 Codex Responses 参数打开系统浏览器；登录完成后通过本机 loopback 回调自动换取并 DPAPI 加密保存凭据。点击 OAuth 供应商卡片进入详情页后，可在详情页统一管理模型获取、手动添加、启用/停用、编辑和删除；列表卡片只保留账号状态、登录、账号管理和移除入口。OAuth 不要求填写 Base URL 或 API Key。详情页点击“获取模型”时，网关只为模型发现使用已保存的 OAuth access token 调用 OpenAI 官方 `GET https://api.openai.com/v1/models`；仅导入 `visibility == "list"` 的条目，以 `slug` 作为模型 ID、`display_name` 作为显示名称并保留服务端顺序。该目录请求与推理分离，GPT OAuth 推理路由未因此改变。账号身份优先从 ID token 解析，不要求额外的 User-info 端点。
+正常使用不需要填写 OAuth 信息。在 WinUI「供应商」页点击右上角「OpenAI OAuth」，网关会创建或复用一个本机 OpenAI OAuth 账号供应商，使用内置的 OpenAI/Codex 授权地址、公开 client_id、PKCE、官方 scope 和 Codex Responses 参数打开系统浏览器；登录完成后通过本机 loopback 回调自动换取并 DPAPI 加密保存凭据。点击 OAuth 供应商卡片进入详情页后，可在详情页统一管理模型获取、手动添加、启用/停用、编辑和删除；列表卡片只保留账号状态、登录、账号管理和移除入口。OAuth 不要求填写 Base URL 或 API Key。详情页点击“获取模型”时，网关只为模型发现使用已保存的 OAuth access token 调用 OpenAI 官方 `GET https://api.openai.com/v1/models`；仅导入 `visibility == "list"` 的条目，以 `slug` 作为模型 ID、`display_name` 作为显示名称并保留服务端顺序。该目录请求与推理分离，OpenAI OAuth 推理路由未因此改变。账号身份优先从 ID token 解析，不要求额外的 User-info 端点。
 
-OAuth 模型详情页的“测试”和“测试所有模型”现在也可直接使用 Responses 测试链路；基础测试支持文本、流式、reasoning 和工具调用，Responses 没有等价探针的高级项目会明确标记为“未判定”，不会伪装成不支持。账号专属模型目录按 [Sign in with ChatGPT 官方模型目录说明](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)调用 `api.openai.com/v1/models`；GPT OAuth Responses 推理端点仍是单独的配置项。OAuth/Responses 参数仍可在「高级 OAuth 覆盖（可选）」中调整；高级对话框默认勾选「使用内置 OpenAI/Codex 参数」，因此旧版本遗留的手填值也不会劫持正常登录。只有主动取消该勾选并保存后，才会启用自定义覆盖。配置保存到 SQLite `app_settings`，网关通过现有 `reload.requested` 信号无重启热更新；`client_secret` 只以当前 Windows 用户 DPAPI 密文保存。应用不会读取浏览器 Cookie、Codex `auth.json` 或其他外部凭据文件；真实账号目录与调用仍须由用户安装后验收。
+OAuth 模型详情页的“测试”和“测试所有模型”现在也可直接使用 Responses 测试链路；基础测试支持文本、流式、reasoning 和工具调用，Responses 没有等价探针的高级项目会明确标记为“未判定”，不会伪装成不支持。账号专属模型目录按 [Sign in with ChatGPT 官方模型目录说明](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)调用 `api.openai.com/v1/models`；OpenAI OAuth Responses 推理端点仍是单独的配置项。OAuth/Responses 参数仍可在「高级 OAuth 覆盖（可选）」中调整；高级对话框默认勾选「使用内置 OpenAI/Codex 参数」，因此旧版本遗留的手填值也不会劫持正常登录。只有主动取消该勾选并保存后，才会启用自定义覆盖。配置保存到 SQLite `app_settings`，网关通过现有 `reload.requested` 信号无重启热更新；`client_secret` 只以当前 Windows 用户 DPAPI 密文保存。应用不会读取浏览器 Cookie、Codex `auth.json` 或其他外部凭据文件；真实账号目录与调用仍须由用户安装后验收。
 
-OAuth 供应商详情页的每个模型卡片底部新增“1.5x”开关，按模型单独保存；开启后 OAuth Responses 上游请求使用 `service_tier=fast`，包括 Chat→Responses 转换、原生 Responses 与模型测试。关闭时保留调用方原有 `service_tier`。该开关仅对 OAuth 模型显示；Fast tier 是否可用、实际速度及额度倍率取决于模型与账号，界面标签不代表所有模型都保证 1.5 倍速度或同一计费倍率。
+OAuth 供应商详情页的每个模型卡片底部新增“1.5x”开关，按模型单独保存；开启后 OAuth Responses 上游请求使用 `service_tier=priority`（OpenAI 文档中的 Fast tier 兼容值），包括 Chat→Responses 转换、原生 Responses 与模型测试。关闭时保留调用方原有 `service_tier`。该开关仅对 OAuth 模型显示；Fast tier 是否可用、实际速度及额度倍率取决于模型与账号，界面标签不代表所有模型都保证 1.5 倍速度或同一计费倍率。
 
 ### 外置灵感侧边栏
 
@@ -165,6 +165,6 @@ pwsh -File eng/Build-Installer.ps1 -Architecture arm64
 - Responses 协议下的 Race 完整执行器。
 - Anthropic 精确 token 计数与 `/v1/models` 的 Anthropic 分页格式协商；当前分别返回明确 501，并继续提供 OpenAI 模型目录。
 - MCP 视频/音频识别。
-- 真实 OpenAI 账号登录、刷新、Responses 上游与额度验收；浏览器 PKCE 管理 API、「GPT OAuth」本机账号入口和内置 Codex OAuth 参数已完成，但尚未在本机进行生产账号登录与额度验收。
+- 真实 OpenAI 账号登录、刷新、Responses 上游与额度验收；浏览器 PKCE 管理 API、「OpenAI OAuth」本机账号入口和内置 Codex OAuth 参数已完成，但尚未在本机进行生产账号登录与额度验收。
 - Direct 模型的隐式自动 Failover、Round Robin 或最低成本路由。
 

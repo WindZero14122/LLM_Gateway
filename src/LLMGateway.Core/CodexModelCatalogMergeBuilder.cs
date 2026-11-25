@@ -146,6 +146,11 @@ public static class CodexModelCatalogMergeBuilder
         native.Remove("multi_agent_version");
         native.Remove("multi_agent_reasoning_effort");
 
+        if (gatewayModel.ContainsKey("service_tiers") || gatewayModel.ContainsKey("additional_speed_tiers"))
+        {
+            ApplyFastTierMetadata(native, gatewayModel);
+        }
+
         if (gatewayModel.TryGetPropertyValue("supported_reasoning_levels", out var gatewayLevelsNode))
         {
             native["supported_reasoning_levels"] = gatewayLevelsNode is JsonArray gatewayLevels

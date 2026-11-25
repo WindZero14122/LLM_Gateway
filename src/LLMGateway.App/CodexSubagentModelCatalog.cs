@@ -59,7 +59,7 @@ public static class CodexSubagentModelCatalog
                     CodexSubagentCandidateKind.GatewayExposed,
                     row.Id,
                     directId,
-                    ResolveEfforts(direct),
+                    ResolveEfforts(direct, provider),
                     DisplayLabel: label));
                 continue;
             }
@@ -72,7 +72,8 @@ public static class CodexSubagentModelCatalog
                     if (!pools.TryGetValue(poolId, out var pool)) continue;
                     efforts = ResolveRaceEfforts(
                         pool.Members.Where(static member => member.IsEnabled).Select(static member => member.ProviderModelId),
-                        models);
+                        models,
+                        providers);
                 }
                 else
                 {
@@ -82,7 +83,8 @@ public static class CodexSubagentModelCatalog
                     catch (Exception exception) when (exception is InvalidDataException or ArgumentException or NullReferenceException) { continue; }
                     efforts = ResolveRaceEfforts(
                         race.Members.Where(static member => member.IsEnabled).Select(static member => member.ProviderModelId),
-                        models);
+                        models,
+                        providers);
                 }
 
                 if (efforts is null) continue;
@@ -128,7 +130,7 @@ public static class CodexSubagentModelCatalog
                 CodexSubagentCandidateKind.GatewayDirect,
                 null,
                 model.Id,
-                ResolveEfforts(model),
+                ResolveEfforts(model, provider),
                 DisplayLabel: publicId));
         }
 
@@ -187,14 +189,18 @@ public static class CodexSubagentModelCatalog
             : null;
     }
 
-    private static IReadOnlyList<ReasoningEffort> ResolveEfforts(StoredProviderModel model)
+    private static IReadOnlyList<ReasoningEffort> ResolveEfforts(
+        StoredProviderModel model,
+        StoredProvider provider)
     {
         try
         {
             var capabilities = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
             var configured = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
-            return ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
-                capabilities.GetState(Capability.Reasoning), configured);
+            return ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
+                capabilities.GetState(Capability.Reasoning),
+                configured,
+                provider.Kind);
         }
         catch (InvalidDataException)
         {
@@ -204,13 +210,14 @@ public static class CodexSubagentModelCatalog
 
     private static IReadOnlyList<ReasoningEffort>? ResolveRaceEfforts(
         IEnumerable<string> memberIds,
-        IReadOnlyDictionary<string, StoredProviderModel> models)
+        IReadOnlyDictionary<string, StoredProviderModel> models,
+        IReadOnlyDictionary<string, StoredProvider> providers)
     {
         var ladders = new List<IReadOnlyList<ReasoningEffort>>();
         foreach (var id in memberIds)
         {
             if (models.TryGetValue(id, out var model))
-                ladders.Add(ResolveEfforts(model));
+                ladders.Add(ResolveEfforts(model, providers[model.ProviderId]));
         }
         if (ladders.Count == 0) return null;
         return ladders[0].Where(effort => ladders.Skip(1).All(other => other.Contains(effort))).ToArray();

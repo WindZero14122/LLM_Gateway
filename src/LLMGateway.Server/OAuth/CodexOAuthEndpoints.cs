@@ -131,7 +131,7 @@ public static class CodexOAuthEndpoints
         if (storedProvider is null)
         {
             return Results.NotFound(OpenAiApiErrorResponse.Create(
-                "An enabled GPT OAuth provider is not configured.",
+                "An enabled OpenAI OAuth provider is not configured.",
                 "oauth_provider_missing",
                 "invalid_request"));
         }

@@ -112,7 +112,8 @@ public sealed class GatewayRuntimeConfiguration(
             try
             {
                 var (reasoningHandling, defaultEffort) = GatewayConfigurationJson.DeserializeReasoningHandling(stored.ReasoningHandlingJson);
-                var acp = providers.First(p => string.Equals(p.Id, stored.ProviderId, StringComparison.OrdinalIgnoreCase)).Kind == ProviderKind.AcpAgent;
+                var providerKind = providers.First(p => string.Equals(p.Id, stored.ProviderId, StringComparison.OrdinalIgnoreCase)).Kind;
+                var acp = providerKind == ProviderKind.AcpAgent;
                 var capabilities = GatewayConfigurationJson.DeserializeCapabilities(stored.CapabilitiesJson);
                 if (acp) capabilities = AcpAgentOptions.ConstrainCapabilities(capabilities);
                 providerModels.Add(new ProviderModel(
@@ -129,7 +130,7 @@ public sealed class GatewayRuntimeConfiguration(
                     defaultEffort,
                     stored.Protocol,
                     stored.UseFastMode,
-                    stored.ContextWindowTokens,
+                    ModelContextWindowTiers.ResolveStored(stored.ContextWindowTokens, providerKind),
                     GatewayConfigurationJson.DeserializeModelTypes(stored.ModelTypesJson),
                     stored.PrimaryModelType));
             }

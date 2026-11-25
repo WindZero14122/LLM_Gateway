@@ -6,6 +6,19 @@ public sealed record ModelContextWindowTier(int TokenCount, string Label);
 public static class ModelContextWindowTiers
 {
     public const int DefaultTokenCount = 256_000;
+    public const int OAuthNewModelDefaultTokenCount = 1_024_000;
+
+    public static int? GetProviderSpecificNewModelDefaultTokenCount(ProviderKind providerKind)
+        => providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+            ? OAuthNewModelDefaultTokenCount
+            : null;
+
+    public static int ResolveStored(
+        int? storedTokenCount,
+        ProviderKind providerKind)
+        => storedTokenCount is null
+            ? GetProviderSpecificNewModelDefaultTokenCount(providerKind) ?? DefaultTokenCount
+            : Normalize(storedTokenCount);
 
     /// <summary>Standard context-window tiers used by Codex native and unified declarations.</summary>
     public static IReadOnlyList<ModelContextWindowTier> CodexStandardTiers { get; } = Array.AsReadOnly(new ModelContextWindowTier[]
@@ -40,4 +53,5 @@ public static class ModelContextWindowTiers
         => tokenCount is { } value && Options.Any(option => option.TokenCount == value)
             ? value
             : DefaultTokenCount;
+
 }

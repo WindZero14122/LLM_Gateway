@@ -34,7 +34,7 @@ public sealed class CodexSiwcCatalogService(
         ArgumentNullException.ThrowIfNull(provider);
         if (provider.Kind != ProviderKind.CodexOAuth || !provider.IsEnabled)
         {
-            throw new OAuthTokenException("oauth_provider_missing", "An enabled GPT OAuth provider is required.");
+            throw new OAuthTokenException("oauth_provider_missing", "An enabled OpenAI OAuth provider is required.");
         }
         if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
 
@@ -45,11 +45,11 @@ public sealed class CodexSiwcCatalogService(
         {
             throw new OAuthTokenException(
                 "codex_siwc_catalog_login_required",
-                "Complete GPT OAuth login before authorizing the separate OpenAI model catalog.");
+                "Complete OpenAI OAuth login before authorizing the separate OpenAI model catalog.");
         }
         if (!account.IsUsable(_timeProvider.GetUtcNow()))
         {
-            throw new OAuthTokenException("oauth_account_disabled", "The GPT OAuth account is disabled or unavailable.");
+            throw new OAuthTokenException("oauth_account_disabled", "The OpenAI OAuth account is disabled or unavailable.");
         }
 
         CodexSiwcCatalogCredential? savedCatalogCredential;
@@ -133,11 +133,11 @@ public sealed class CodexSiwcCatalogService(
             !string.Equals(account.ProviderId, providerId, StringComparison.OrdinalIgnoreCase) ||
             account.Kind != OAuthProviderKind.Codex)
         {
-            throw new OAuthTokenException("oauth_account_missing", "The GPT OAuth account has not completed login.");
+            throw new OAuthTokenException("oauth_account_missing", "The OpenAI OAuth account has not completed login.");
         }
         if (!account.IsUsable(_timeProvider.GetUtcNow()))
         {
-            throw new OAuthTokenException("oauth_account_disabled", "The GPT OAuth account is disabled or unavailable.");
+            throw new OAuthTokenException("oauth_account_disabled", "The OpenAI OAuth account is disabled or unavailable.");
         }
 
         var catalogCredential = await GetUsableCatalogCredentialAsync(account, cancellationToken).ConfigureAwait(false);
@@ -163,14 +163,14 @@ public sealed class CodexSiwcCatalogService(
             {
                 throw new OAuthTokenException(
                     "codex_siwc_catalog_login_required",
-                    "Authorize the separate OpenAI model-list permission from the GPT OAuth provider details.");
+                    "Authorize the separate OpenAI model-list permission from the OpenAI OAuth provider details.");
             }
             if (!string.IsNullOrWhiteSpace(account.SubjectId) &&
                 !string.Equals(account.SubjectId, saved.SubjectId, StringComparison.Ordinal))
             {
                 throw new OAuthTokenException(
                     "codex_siwc_account_mismatch",
-                    "The OpenAI model-list grant belongs to a different account than the current GPT OAuth account.");
+                    "The OpenAI model-list grant belongs to a different account than the current OpenAI OAuth account.");
             }
             if (!HasDirectScope(saved.Scope))
             {
@@ -271,7 +271,7 @@ public sealed class CodexSiwcCatalogService(
             {
                 throw new OAuthTokenException(
                     "codex_siwc_account_mismatch",
-                    "The browser authorized a different OpenAI account than the current GPT OAuth account. No catalog credential was saved.");
+                    "The browser authorized a different OpenAI account than the current OpenAI OAuth account. No catalog credential was saved.");
             }
 
             var tokens = result.Tokens;

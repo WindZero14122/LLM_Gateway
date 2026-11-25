@@ -242,14 +242,20 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     }
 
     [Fact]
-    public async Task Initialize_renames_only_the_built_in_antigravity_provider_record()
+    public async Task Initialize_renames_only_the_built_in_oauth_provider_records()
     {
         var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
         var repository = new SqliteGatewayConfigurationRepository(directories);
         await repository.InitializeAsync();
 
         await repository.UpsertProviderAsync(new StoredProvider(
-            "provider-builtin-antigravity-oauth", "Antigravity OAuth", string.Empty, string.Empty,
+            "provider-builtin-codex-oauth", "GPT OAuth", string.Empty, string.Empty,
+            true, 0, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "provider-custom-codex", "GPT OAuth", string.Empty, string.Empty,
+            true, 1, Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "provider-builtin-antigravity-oauth", "Gemini OAuth", string.Empty, string.Empty,
             true, 0, Kind: ProviderKind.AntigravityOAuth));
         await repository.UpsertProviderAsync(new StoredProvider(
             "provider-custom-antigravity", "Antigravity OAuth", string.Empty, string.Empty,
@@ -258,12 +264,14 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         await repository.InitializeAsync();
 
         var renamed = await repository.LoadAsync();
-        Assert.Equal("Gemini OAuth", renamed.Providers.Single(provider => provider.Id == "provider-builtin-antigravity-oauth").Name);
+        Assert.Equal("OpenAI OAuth", renamed.Providers.Single(provider => provider.Id == "provider-builtin-codex-oauth").Name);
+        Assert.Equal("Google OAuth", renamed.Providers.Single(provider => provider.Id == "provider-builtin-antigravity-oauth").Name);
+        Assert.Equal("GPT OAuth", renamed.Providers.Single(provider => provider.Id == "provider-custom-codex").Name);
         Assert.Equal("Antigravity OAuth", renamed.Providers.Single(provider => provider.Id == "provider-custom-antigravity").Name);
     }
 
     [Fact]
-    public async Task Initialize_does_not_overwrite_a_user_renamed_built_in_antigravity_provider()
+    public async Task Initialize_does_not_overwrite_user_renamed_built_in_oauth_providers()
     {
         var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
         var repository = new SqliteGatewayConfigurationRepository(directories);
@@ -272,10 +280,15 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         await repository.UpsertProviderAsync(new StoredProvider(
             "provider-builtin-antigravity-oauth", "My Gemini", string.Empty, string.Empty,
             true, 0, Kind: ProviderKind.AntigravityOAuth));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "provider-builtin-codex-oauth", "My OpenAI", string.Empty, string.Empty,
+            true, 1, Kind: ProviderKind.CodexOAuth));
 
         await repository.InitializeAsync();
         Assert.Equal("My Gemini", (await repository.LoadAsync()).Providers
             .Single(provider => provider.Id == "provider-builtin-antigravity-oauth").Name);
+        Assert.Equal("My OpenAI", (await repository.LoadAsync()).Providers
+            .Single(provider => provider.Id == "provider-builtin-codex-oauth").Name);
     }
 
     [Fact]

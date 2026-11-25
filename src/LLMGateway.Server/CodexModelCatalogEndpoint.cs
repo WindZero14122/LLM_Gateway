@@ -7,20 +7,6 @@ namespace LLMGateway.Server;
 /// <summary>Codex-native model discovery for Responses API custom providers.</summary>
 public static class CodexModelCatalogEndpoint
 {
-    private static readonly HashSet<string> FirstPartyFastModelIds = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "gpt-5.5",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
-        "gpt-6-sol",
-        "gpt-6.1-sol",
-        "gpt-6-luna",
-        "gpt-6-astra",
-        "gpt-reserve",
-        "codex-auto-review"
-    };
-
     public static IEndpointRouteBuilder MapCodexModelCatalogEndpoint(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet("/v1/models/codex", GetModelsAsync);
@@ -127,8 +113,10 @@ public static class CodexModelCatalogEndpoint
                     catalog.FindProviderById(model.ProviderId) is { IsEnabled: true, Kind: not ProviderKind.AcpAgent })
                 .Cast<ProviderModel>().ToArray();
             if (members.Length == 0) return null;
-            var efforts = members.Select(model => ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
-                model.Capabilities.GetState(Capability.Reasoning), model.ReasoningEfforts)).ToArray();
+            var efforts = members.Select(model => ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
+                model.Capabilities.GetState(Capability.Reasoning),
+                model.ReasoningEfforts,
+                catalog.FindProviderById(model.ProviderId)?.Kind ?? default)).ToArray();
             var sharedEfforts = efforts[0].Where(effort => efforts.All(values => values.Contains(effort))).ToArray();
             var modalities = new List<string> { "text" };
             if (members.All(model => ModelCapabilityEditorDefaults.IsEnabled(Capability.Vision, model.Capabilities.GetState(Capability.Vision))))
@@ -141,7 +129,10 @@ public static class CodexModelCatalogEndpoint
                 modalities, members.Min(static model => model.ContextWindowTokens),
                 allAntigravity ? CodexInstructionTemplates.AntigravityCompact : string.Empty,
                 exposedModel.StableId,
-                SupportsFastTier: false);
+                SupportsFastTier: members.Any(model =>
+                    model.UseFastMode &&
+                    catalog.FindProviderById(model.ProviderId)?.Kind is
+                        ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth));
         }
         if (exposedModel.DirectMapping is not { IsEnabled: true } mapping ||
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||
@@ -158,9 +149,10 @@ public static class CodexModelCatalogEndpoint
             return null;
         }
 
-        var reasoningEfforts = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
+        var reasoningEfforts = ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
             providerModel.Capabilities.GetState(Capability.Reasoning),
-            providerModel.ReasoningEfforts);
+            providerModel.ReasoningEfforts,
+            provider.Kind);
         var reasoningSupported = reasoningEfforts.Count > 0;
         var defaultReasoningEffort = reasoningSupported ? providerModel.DefaultReasoningEffort : null;
         var inputModalities = new List<string>(2);
@@ -210,25 +202,8 @@ public static class CodexModelCatalogEndpoint
                 ? CodexInstructionTemplates.AntigravityCompact
                 : string.Empty,
             exposedModel.StableId,
-            SupportsFastTier: SupportsFastTier(provider.Kind, providerModel));
-    }
-
-    private static bool SupportsFastTier(ProviderKind providerKind, ProviderModel providerModel)
-    {
-        if (providerKind != ProviderKind.CodexOAuth || string.IsNullOrWhiteSpace(providerModel.ModelId))
-        {
-            return false;
-        }
-
-        if (providerModel.UseFastMode)
-        {
-            return true;
-        }
-
-        // This mirrors the Fast-capable rows from Codex's first-party catalog.
-        // Unknown or newly introduced slugs stay off until the bundled catalog
-        // or an explicit gateway fast-mode opt-in confirms the tier.
-        return FirstPartyFastModelIds.Contains(providerModel.ModelId);
+            SupportsFastTier: provider.Kind == ProviderKind.CodexOAuth ||
+                              (provider.Kind == ProviderKind.AntigravityOAuth && providerModel.UseFastMode));
     }
 
     private static string ToWireEffort(ReasoningEffort effort) => effort switch

@@ -1418,7 +1418,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             ProviderModels.Add(new ProviderModelCard(
                 providerModel,
                 namesByProviderId.GetValueOrDefault(providerModel.ProviderId, "已删除的供应商"),
-                snapshot.Providers.FirstOrDefault(provider => provider.Id == providerModel.ProviderId)?.Kind == ProviderKind.CodexOAuth));
+                snapshot.Providers.FirstOrDefault(provider => provider.Id == providerModel.ProviderId)?.Kind
+                    is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth,
+                ModelContextWindowTiers.ResolveStored(
+                    providerModel.ContextWindowTokens,
+                    snapshot.Providers.FirstOrDefault(provider => provider.Id == providerModel.ProviderId)?.Kind
+                        ?? ProviderKind.OpenAiCompatibleApiKey)));
         }
     }
 
@@ -1899,7 +1904,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
     private static string DescribeOAuthModelTestError(string code, Provider provider)
     {
-        var providerName = provider.Kind == ProviderKind.AntigravityOAuth ? "Gemini OAuth" : "GPT OAuth";
+        var providerName = provider.Kind == ProviderKind.AntigravityOAuth ? "Google OAuth" : "OpenAI OAuth";
         return code switch
         {
             "oauth_account_missing" or "oauth_login_required" => providerName + " 尚未完成登录，请先登录。",
@@ -2628,9 +2633,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private static string GetOAuthProviderDisplayName(StoredProvider provider)
         => provider.Kind switch
         {
-            ProviderKind.AntigravityOAuth => "Gemini OAuth",
+            ProviderKind.AntigravityOAuth => "Google OAuth",
             ProviderKind.WorkBuddyOAuth => "WorkBuddy",
-            _ => "GPT OAuth"
+            _ => "OpenAI OAuth"
         };
 
     private async void ProviderOAuthManage_Click(object sender, RoutedEventArgs e)
@@ -2857,7 +2862,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var notice = new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = "Gemini OAuth 登录说明",
+                Title = "Google OAuth 登录说明",
                 Content = new TextBlock
                 {
                     Text = "如果 Google 账号尚未关联 Cloud Code Assist 项目，网关会在授权后按服务端默认档位初始化项目；这可能影响账号可用的 Antigravity 配额。该项目/推理接口来自 CPA 兼容实现，并非稳定公开 API。",
@@ -3322,7 +3327,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
         var detail = code switch
         {
-            "oauth_provider_missing" => "请先保存并启用一个 OpenAI 账号（Codex OAuth）供应商。",
+            "oauth_provider_missing" => "请先保存并启用一个 OpenAI OAuth 供应商。",
             "codex_oauth_not_configured" or "oauth_not_configured" => "内置 OpenAI/Codex OAuth 参数尚未加载，请重启网关后重试。",
             "oauth_provider_unreachable" => "OpenAI 登录服务暂时无法连接，请检查当前网络和代理。",
             "oauth_browser_unavailable" => "系统浏览器无法打开，请手动复制授权地址，或改用设备码登录。",
@@ -3515,7 +3520,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         DetailUrlBox.Header = provider.Kind == ProviderKind.AcpAgent ? "ACP 本机进程（在本机配置中管理）" : isCodexOAuth
             ? "Codex Responses 地址（可留空，由 OAuth:Codex 配置决定）"
             : provider.Kind == ProviderKind.AntigravityOAuth
-                ? "Gemini OAuth 地址（由网关管理）"
+                ? "Google OAuth 地址（由网关管理）"
             : isWorkBuddy
                 ? "WorkBuddy 服务地址（https://copilot.tencent.com）"
             : "OpenAI Compatible Base URL";
@@ -4011,11 +4016,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
             var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
             var detail = isOAuth
-                ? "将移除本机 GPT OAuth 账号供应商及其本地加密凭据；不会影响 OpenAI 账号本身。此操作不可撤销。"
+                ? "将移除本机 OpenAI OAuth 账号供应商及其本地加密凭据；不会影响 OpenAI 账号本身。此操作不可撤销。"
                 : affectedModels.Length > 0
                     ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
                     : "此操作不可撤销。";
-            var title = isOAuth ? $"移除本机 GPT OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
+            var title = isOAuth ? $"移除本机 OpenAI OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
             if (!await ConfirmDeleteAsync(title, detail))
             {
                 return;
@@ -6066,11 +6071,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
             var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
             var detail = isOAuth
-                ? "将移除本机 GPT OAuth 账号供应商及其本地加密凭据；不会影响 OpenAI 账号本身。此操作不可撤销。"
+                ? "将移除本机 OpenAI OAuth 账号供应商及其本地加密凭据；不会影响 OpenAI 账号本身。此操作不可撤销。"
                 : affectedModels.Length > 0
                     ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
                     : "此操作不可撤销。";
-            var title = isOAuth ? $"移除本机 GPT OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
+            var title = isOAuth ? $"移除本机 OpenAI OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
             if (!await ConfirmDeleteAsync(title, detail))
             {
                 return;
@@ -6176,14 +6181,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
-            await ShowMessageAsync("GPT OAuth 连接测试失败", "网关未运行，无法验证本机 OAuth 状态。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "网关未运行，无法验证本机 OAuth 状态。", null);
             return;
         }
 
         var localApiKey = ResolveLocalApiKeyForDisplay();
         if (string.IsNullOrWhiteSpace(localApiKey))
         {
-            await ShowMessageAsync("GPT OAuth 连接测试失败", "没有可用的 Local API Key，无法访问网关 OAuth 状态接口。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "没有可用的 Local API Key，无法访问网关 OAuth 状态接口。", null);
             return;
         }
 
@@ -6200,13 +6205,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             if (!response.IsSuccessStatusCode)
             {
                 var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
-                await ShowMessageAsync("GPT OAuth 连接测试失败", "网关 OAuth 状态接口未能验证账号：" + code, null);
+                await ShowMessageAsync("OpenAI OAuth 连接测试失败", "网关 OAuth 状态接口未能验证账号：" + code, null);
                 return;
             }
 
             if (!TryParseOAuthQuotaSnapshot(body, out var snapshot))
             {
-                await ShowMessageAsync("GPT OAuth 连接测试失败", "网关返回的 OAuth 额度状态格式无效，无法确认登录连接。", null);
+                await ShowMessageAsync("OpenAI OAuth 连接测试失败", "网关返回的 OAuth 额度状态格式无效，无法确认登录连接。", null);
                 return;
             }
 
@@ -6219,29 +6224,29 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             };
             var planSummary = string.IsNullOrWhiteSpace(snapshot.PlanType) ? string.Empty : $"；方案 {snapshot.PlanType}";
             await ShowMessageAsync(
-                "GPT OAuth 连接正常",
+                "OpenAI OAuth 连接正常",
                 $"网关已通过本机 OAuth 状态接口验证登录并读取账号额度{planSummary}；{balanceSummary}。耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}。此测试不发送模型推理请求。",
                 null);
         }
         catch (HttpRequestException)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("GPT OAuth 连接测试失败", "无法连接网关本机 OAuth 状态接口。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "无法连接网关本机 OAuth 状态接口。", null);
         }
         catch (JsonException)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("GPT OAuth 连接测试失败", "网关 OAuth 状态响应无法解析。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "网关 OAuth 状态响应无法解析。", null);
         }
         catch (OperationCanceledException)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("GPT OAuth 连接测试失败", "读取网关 OAuth 状态超时或已取消。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "读取网关 OAuth 状态超时或已取消。", null);
         }
         catch (Exception)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("GPT OAuth 连接测试失败", "读取网关 OAuth 状态时发生错误。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "读取网关 OAuth 状态时发生错误。", null);
         }
     }
 
@@ -6254,14 +6259,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var models = await FetchOAuthProviderModelsAsync(provider);
             stopwatch.Stop();
             await ShowMessageAsync(
-                "Gemini OAuth 连接正常",
+                "Google OAuth 连接正常",
                 $"网关已通过本机 OAuth 凭据读取模型目录（{models.Length} 个模型）。耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}。此测试不发送模型推理请求。",
                 null);
         }
         catch (Exception exception)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("Gemini OAuth 连接测试失败", exception.Message, null);
+            await ShowMessageAsync("Google OAuth 连接测试失败", exception.Message, null);
         }
     }
 
@@ -6401,7 +6406,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 statusText.Text = $"正在测试：{model.DisplayName} …";
                 statusText.Visibility = Visibility.Visible;
-                var domainModel = ToDomain(model);
+                var domainModel = ToDomain(model, provider.Kind);
                 var results = await RunModelTestsAsync(domainProvider, domainModel, keys);
                 foreach (var (resultKey, result) in results)
                 {
@@ -6735,7 +6740,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                         }
 
                         UpstreamProtocol? modelProtocol = null;
-                        int? contextTokens = null;
+                        int? contextTokens = ModelContextWindowTiers.GetProviderSpecificNewModelDefaultTokenCount(provider.Kind);
+                        var reasoningEfforts = ModelCapabilityEditorDefaults.GetProviderSpecificNewModelReasoningEfforts(provider.Kind)
+                            ?? model.ReasoningEfforts;
                         var displayName = model.DisplayName;
 
                         if (commandCodeEntries.TryGetValue(model.Id, out var catalogEntry))
@@ -6750,14 +6757,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                             provider.Id,
                             model.Id,
                             displayName,
-                            GatewayConfigurationJson.SerializeCapabilities(model.ReasoningEfforts is { Count: > 0 } ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning) : CapabilityProfile.FromSupported(Capability.TextGeneration)),
+                            GatewayConfigurationJson.SerializeCapabilities(reasoningEfforts is { Count: > 0 } ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning) : CapabilityProfile.FromSupported(Capability.TextGeneration)),
                             true,
                             sortOrder,
                             ModelPricePresets.TryGet(model.Id) is { } preset
                                 ? GatewayConfigurationJson.SerializePricing(preset)
                                 : null,
-                            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(model.ReasoningEfforts),
+                            ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(reasoningEfforts),
                             Protocol: modelProtocol,
+                            UseFastMode: provider.Kind == ProviderKind.CodexOAuth,
                             ContextWindowTokens: contextTokens));
                         sortOrder += 10;
                         imported++;
@@ -6853,7 +6861,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             protocolCombo.Visibility = Visibility.Collapsed;
         }
         var modelTypeEditor = BuildModelTypeEditor(model);
-        var capabilityEditor = BuildCapabilityEditor(model);
+        var capabilityEditor = BuildCapabilityEditor(
+            model,
+            provider?.Kind ?? ProviderKind.OpenAiCompatibleApiKey);
         var capabilitySection = new StackPanel { Spacing = 4 };
         capabilitySection.Children.Add(new TextBlock { Text = "文本生成配置", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
         capabilitySection.Children.Add(capabilityEditor.Root);
@@ -7298,7 +7308,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             try
             {
                 var domainProvider = ToDomain(provider);
-                var domainModel = ToDomain(model);
+                var domainModel = ToDomain(model, provider.Kind);
                 foreach (var key in keys)
                 {
                     SetTestStatus($"正在测试：{key} …");
@@ -8208,7 +8218,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             await AfterSaveAsync();
             await RefreshCodexOAuthStatusAsync();
-            await ShowMessageAsync("OAuth 配置已保存", "GPT OAuth 高级配置已更新并应用热重载。", null);
+            await ShowMessageAsync("OAuth 配置已保存", "OpenAI OAuth 高级配置已更新并应用热重载。", null);
         }
         catch (Exception exception)
         {
@@ -9379,15 +9389,15 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 "oauth_account_missing" or "oauth_login_required" => GetOAuthProviderDisplayName(provider) + " 尚未完成登录，请先在供应商详情页完成登录。",
                 "codex_siwc_catalog_login_required" => "尚未完成 OpenAI 模型目录的独立授权，暂时无法读取账号模型列表。",
-                "codex_siwc_account_mismatch" => "模型目录授权的 OpenAI 账号与当前 GPT OAuth 账号不同。请在浏览器中选择当前 GPT OAuth 使用的账号后重试。",
+                "codex_siwc_account_mismatch" => "模型目录授权的 OpenAI 账号与当前 OpenAI OAuth 账号不同。请在浏览器中选择当前 OpenAI OAuth 使用的账号后重试。",
                 "codex_siwc_permission_missing" => "OpenAI 未授予读取模型目录所需权限，暂时无法读取账号模型列表。",
                 "oauth_account_disabled" => GetOAuthProviderDisplayName(provider) + " 本机账号已停用，请先启用账号。",
                 "oauth_models_unreachable" => provider.Kind == ProviderKind.AntigravityOAuth
                     ? "Antigravity 模型目录暂时无法连接，请检查网络后重试。"
                     : "Codex 模型目录暂时无法连接，请检查网络后重试。",
                 "codex_models_http_401" or "codex_models_http_403" => provider.Kind == ProviderKind.AntigravityOAuth
-                    ? "Gemini OAuth 凭据未被模型目录接受，请重新登录。"
-                    : "OpenAI OAuth 凭据未被模型目录接受，请重新登录 GPT OAuth。",
+                    ? "Google OAuth 凭据未被模型目录接受，请重新登录。"
+                    : "OpenAI OAuth 凭据未被模型目录接受，请重新登录 OpenAI OAuth。",
                 "codex_models_http_429" => provider.Kind == ProviderKind.AntigravityOAuth
                     ? "Antigravity 模型目录请求过于频繁，请稍后重试。"
                     : "OpenAI 模型目录请求过于频繁，请稍后重试。",
@@ -9443,7 +9453,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private static Provider ToDomain(StoredProvider provider)
         => new(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol);
 
-    private static ProviderModel ToDomain(StoredProviderModel model)
+    private static ProviderModel ToDomain(StoredProviderModel model, ProviderKind providerKind, int? contextWindowTokens = null)
     {
         var (policy, defaultEffort) = GatewayConfigurationJson.DeserializeReasoningHandling(model.ReasoningHandlingJson);
         return new ProviderModel(
@@ -9459,7 +9469,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             policy,
             defaultEffort,
             model.Protocol,
-            model.UseFastMode);
+            model.UseFastMode,
+            contextWindowTokens ?? ModelContextWindowTiers.ResolveStored(model.ContextWindowTokens, providerKind),
+            GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson),
+            model.PrimaryModelType);
     }
 
     private static string? ResolveImplicitDownstreamModelId(StoredGatewaySnapshot snapshot, StoredProviderModel target)
@@ -9468,13 +9481,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             .Select(provider => string.Equals(provider.Id, target.ProviderId, StringComparison.OrdinalIgnoreCase)
                 ? provider with { Enabled = true }
                 : provider)
-            .Select(ToDomain)
+            .Select(provider => ToDomain(provider))
             .ToArray();
+        var providerKinds = providers.ToDictionary(static provider => provider.Id, static provider => provider.Kind, StringComparer.OrdinalIgnoreCase);
         var providerModels = snapshot.ProviderModels
             .Select(model => string.Equals(model.Id, target.Id, StringComparison.OrdinalIgnoreCase)
                 ? model with { Enabled = true }
                 : model)
-            .Select(ToDomain)
+            .Select(model => ToDomain(
+                model,
+                providerKinds.GetValueOrDefault(model.ProviderId, ProviderKind.OpenAiCompatibleApiKey)))
             .ToArray();
         var exposedModels = snapshot.ExposedModels.Select(stored =>
         {
@@ -9658,7 +9674,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         (ReasoningEffort.Max, "Max")
     ];
 
-    private static ModelCapabilityEditor BuildCapabilityEditor(StoredProviderModel model)
+    private static ModelCapabilityEditor BuildCapabilityEditor(
+        StoredProviderModel model,
+        ProviderKind providerKind)
     {
         var profile = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
         var capabilityCombos = new Dictionary<Capability, ComboBox>();
@@ -9670,9 +9688,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         panel.Children.Add(BuildToggleRow("图片输入", visionSwitch));
 
         var configuredEfforts = GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson);
-        var defaultEfforts = ModelCapabilityEditorDefaults.ResolveReasoningEfforts(
+        var defaultEfforts = ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
             profile.GetState(Capability.Reasoning),
-            configuredEfforts);
+            configuredEfforts,
+            providerKind);
         var selectedEfforts = new HashSet<ReasoningEffort>(defaultEfforts);
         var reasoningEnabled = ModelCapabilityEditorDefaults.IsEnabled(
             Capability.Reasoning,
@@ -9730,7 +9749,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Header = "上下文",
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        var selectedContextWindow = ModelContextWindowTiers.Normalize(model.ContextWindowTokens);
+        var selectedContextWindow = ModelContextWindowTiers.ResolveStored(
+            model.ContextWindowTokens,
+            providerKind);
         foreach (var tier in ModelContextWindowTiers.Options)
         {
             var item = new ComboBoxItem { Content = tier.Label, Tag = tier.TokenCount };
@@ -9976,13 +9997,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
         ? (IsAcp ? "点击卡片配置 CLI" : IsOAuth ? "点击卡片配置并登录" : "尚未配置 · 点击卡片设置")
         : (IsAcp ? "点击卡片配置 CLI，配置后添加模型" : !IsOAuth && !HasConfiguredApiKey ? "缺少 API Key · 点击卡片设置" : string.Empty);
     public Visibility SetupStatusVisibility => string.IsNullOrEmpty(SetupStatus) ? Visibility.Collapsed : Visibility.Visible;
-    public string Name => _source.Kind switch
-    {
-        ProviderKind.CodexOAuth => "GPT OAuth",
-        ProviderKind.AntigravityOAuth => "Gemini OAuth",
-        ProviderKind.WorkBuddyOAuth => "WorkBuddy",
-        _ => _source.Name
-    };
+    public string Name => BuiltInProviderCatalog.ResolveDisplayName(_source, IsPersisted);
     public Brush CardBackground => _source.Enabled
         ? (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
         : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 92, 26, 26));
@@ -10003,13 +10018,19 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
 {
     private readonly string _providerName;
     private readonly bool _isOAuth;
+    private readonly int _contextWindowTokens;
     private StoredProviderModel _source;
 
-    public ProviderModelCard(StoredProviderModel source, string providerName, bool isOAuth)
+    public ProviderModelCard(
+        StoredProviderModel source,
+        string providerName,
+        bool isOAuth,
+        int contextWindowTokens)
     {
         _source = source;
         _providerName = providerName;
         _isOAuth = isOAuth;
+        _contextWindowTokens = contextWindowTokens;
     }
 
     public StoredProviderModel Source => _source;
@@ -10020,6 +10041,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     public string DisplayName => _source.DisplayName;
     public string PublicModelId => "〔" + (string.IsNullOrWhiteSpace(_source.PublicModelId) ? _source.UpstreamModelId : _source.PublicModelId) + "〕";
     public string DetailText => _providerName + " · " + _source.UpstreamModelId + " · [" + (_source.PrimaryModelType?.ToString() ?? "TextGeneration") + "]";
+    public string ContextText => $"上下文：{_contextWindowTokens / 1000}k";
     public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
         ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"
         : "架构：暂无内置资料";

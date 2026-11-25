@@ -115,8 +115,12 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
     private const string BuiltInAntigravityOAuthProviderId = "provider-builtin-antigravity-oauth";
+    private const string BuiltInCodexOAuthProviderId = "provider-builtin-codex-oauth";
+    private const string LegacyCodexOAuthProviderName = "GPT OAuth";
+    private const string OpenAIOAuthProviderName = "OpenAI OAuth";
     private const string LegacyAntigravityOAuthProviderName = "Antigravity OAuth";
-    private const string GeminiOAuthProviderName = "Gemini OAuth";
+    private const string LegacyGeminiOAuthProviderName = "Gemini OAuth";
+    private const string GoogleOAuthProviderName = "Google OAuth";
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> MigrationLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly DbContextOptions<GatewayDbContext> _options;
 
@@ -153,6 +157,19 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
                 }
             }
 
+            var builtInCodexProvider = await db.Providers
+                .FirstOrDefaultAsync(
+                    row => row.Id == BuiltInCodexOAuthProviderId &&
+                           row.Kind == ProviderKind.CodexOAuth,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (builtInCodexProvider is not null &&
+                string.Equals(builtInCodexProvider.Name, LegacyCodexOAuthProviderName, StringComparison.Ordinal))
+            {
+                builtInCodexProvider.Name = OpenAIOAuthProviderName;
+                builtInCodexProvider.UpdatedAtUtc = DateTime.UtcNow;
+            }
+
             var builtInAntigravityProvider = await db.Providers
                 .FirstOrDefaultAsync(
                     row => row.Id == BuiltInAntigravityOAuthProviderId &&
@@ -160,9 +177,10 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
                     cancellationToken)
                 .ConfigureAwait(false);
             if (builtInAntigravityProvider is not null &&
-                string.Equals(builtInAntigravityProvider.Name, LegacyAntigravityOAuthProviderName, StringComparison.Ordinal))
+                (string.Equals(builtInAntigravityProvider.Name, LegacyGeminiOAuthProviderName, StringComparison.Ordinal) ||
+                 string.Equals(builtInAntigravityProvider.Name, LegacyAntigravityOAuthProviderName, StringComparison.Ordinal)))
             {
-                builtInAntigravityProvider.Name = GeminiOAuthProviderName;
+                builtInAntigravityProvider.Name = GoogleOAuthProviderName;
                 builtInAntigravityProvider.UpdatedAtUtc = DateTime.UtcNow;
             }
 
