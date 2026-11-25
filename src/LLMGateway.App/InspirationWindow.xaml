@@ -21,6 +21,7 @@
                               AutomationProperties.Name="文件（当前项目）" />
                 <ToggleButton x:Name="CostTabButton" Content="成本" IsChecked="False"
                               Click="CostTabButton_Click" MinWidth="0" Padding="10,5"
+                              AutomationProperties.AutomationId="SidebarCostTabButton"
                               AutomationProperties.Name="成本（全网关）" />
             </StackPanel>
             <Button x:Name="PageNavigationButton" Grid.Column="2"

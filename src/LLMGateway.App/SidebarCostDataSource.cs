@@ -16,7 +16,6 @@ internal enum SidebarQuotaProviderKind
     Codex,
     Antigravity
 }
-
 internal sealed record SidebarQuotaProvider(
     string ProviderId,
     string? AccountId,
@@ -33,7 +32,7 @@ internal sealed record SidebarQuotaSnapshot(CodexOAuthUsageSnapshot? Codex, Anti
     internal static SidebarQuotaSnapshot FromAntigravity(AntigravityQuotaSnapshot snapshot) => new(null, snapshot);
 }
 
-/// <summary>Injectable so visual fixtures never need SQLite, user data, credentials, or HTTP.</summary>
+/// <summary>Injectable so tests can isolate sidebar cost reads from SQLite, credentials, and HTTP.</summary>
 internal interface ISidebarCostDataSource
 {
     Task<SidebarCostSnapshot> ReadStatsAsync(DateTimeOffset now, CancellationToken cancellationToken);

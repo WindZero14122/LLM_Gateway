@@ -25,6 +25,12 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             _presentation = null;
         }
         _provider = provider;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
+            this,
+            "额度卡片 " + provider.Name);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(
+            this,
+            "SidebarQuotaCard-" + provider.Kind);
         if (!HasSnapshot)
             QuotaReference.Apply(OAuthQuotaReferencePresentation.Empty(provider.Name, "尚未获取额度"), DateTimeOffset.UtcNow, showGroupDescription: false);
     }

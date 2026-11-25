@@ -2,9 +2,11 @@ using System.Text;
 using LLMGateway.App;
 using LLMGateway.Core;
 using LLMGateway.Core.Antigravity;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Quota;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
 
 namespace LLMGateway.Tests;
 
@@ -342,6 +344,256 @@ public sealed class SidebarCostPresentationTests
         var provider = new SidebarQuotaProvider("agy", null, "Antigravity", SidebarQuotaProviderKind.Antigravity);
         Assert.Null(await source.ReadSavedQuotaAsync(provider, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => source.RefreshQuotaAsync(provider, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Sidebar_quota_data_source_discovers_provider_keyed_oauth_accounts_and_saved_snapshots()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "LLMGateway-SidebarQuota-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
+        try
+        {
+            var configuration = new SqliteGatewayConfigurationRepository(directories);
+            await configuration.InitializeAsync();
+            await configuration.UpsertProviderAsync(new StoredProvider(
+                "codex", "OpenAI OAuth", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+            await configuration.UpsertProviderAsync(new StoredProvider(
+                "google", "Google OAuth", "", "", true, 1, Kind: ProviderKind.AntigravityOAuth));
+
+            var accounts = new SqliteOAuthCredentialRepository(directories);
+            await accounts.SaveAsync(
+                new OAuthAccount("codex", "codex", OAuthProviderKind.Codex, "OpenAI", null, "subject",
+                    true, OAuthAccountState.Ready, null, null, null, null, null, null,
+                    """{"chatgptAccountId":"chatgpt-account"}"""),
+                new OAuthCredential("codex", "protected", null, null, "Bearer",
+                    DateTimeOffset.UtcNow.AddHours(1), null, 1));
+            await accounts.SaveAsync(
+                new OAuthAccount("google", "google", OAuthProviderKind.Antigravity, "Google", null, "subject",
+                    true, OAuthAccountState.Ready, null, null, null, null, null, null, "{}"),
+                new OAuthCredential("google", "protected", null, null, "Bearer",
+                    DateTimeOffset.UtcNow.AddHours(1), null, 1));
+
+            var now = DateTimeOffset.UtcNow;
+            var codexScope = OAuthAccountScopeKey.FromCodexIdentity("chatgpt-account", "subject")!;
+            var googleScope = OAuthAccountScopeKey.FromAntigravitySubject("subject")!;
+            await new SqliteCodexOAuthQuotaHistoryStore(directories).RecordAsync(
+                "codex", "codex", codexScope,
+                new CodexOAuthUsageSnapshot(now, "codex", "plus",
+                    new CodexOAuthUsageWindow(10m, 300, now.AddHours(1)), null, null));
+            await new SqliteAntigravityOAuthQuotaHistoryStore(directories).RecordAsync(
+                "google", "google", googleScope,
+                new AntigravityQuotaSnapshot(now, AntigravityQuotaSource.OAuth,
+                    AntigravityQuotaIdentityStatus.Verified, null, null, null,
+                    [new AntigravityQuotaGroup("gemini", "Gemini", null,
+                        [new AntigravityQuotaBucket("5h", "5 hours", 0.5m, now.AddHours(1),
+                            null, false, "5h")])]));
+
+            using var source = new SidebarCostDataSource(directories,
+                () => throw new InvalidOperationException("Provider discovery must not query the gateway."));
+            var providers = await source.ReadQuotaProvidersAsync(CancellationToken.None);
+
+            Assert.Equal(["codex", "google"], providers.Select(provider => provider.ProviderId));
+            var codex = Assert.Single(providers, provider => provider.Kind == SidebarQuotaProviderKind.Codex);
+            var google = Assert.Single(providers, provider => provider.Kind == SidebarQuotaProviderKind.Antigravity);
+            Assert.NotNull(await source.ReadSavedQuotaAsync(codex, CancellationToken.None));
+            Assert.NotNull(await source.ReadSavedQuotaAsync(google, CancellationToken.None));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, null, true, true)]
+    [InlineData("false", null, false, true)]
+    [InlineData("FALSE", "False", false, false)]
+    [InlineData("true", "garbage", true, true)]
+    public void Sidebar_quota_visibility_defaults_to_visible_and_only_accepts_explicit_false(
+        string? openAiValue,
+        string? googleValue,
+        bool expectedOpenAi,
+        bool expectedGoogle)
+    {
+        var visibility = SidebarQuotaVisibilitySettings.FromStoredValues(openAiValue, googleValue);
+
+        Assert.Equal(expectedOpenAi, visibility.ShowOpenAiOAuth);
+        Assert.Equal(expectedGoogle, visibility.ShowGoogleOAuth);
+        Assert.Equal(expectedOpenAi, visibility.IsVisible(SidebarQuotaProviderKind.Codex));
+        Assert.Equal(expectedGoogle, visibility.IsVisible(SidebarQuotaProviderKind.Antigravity));
+    }
+
+    [Fact]
+    public void Sidebar_quota_visibility_uses_stable_provider_kinds()
+    {
+        var hidden = new SidebarQuotaVisibilitySettings(false, true);
+
+        Assert.False(hidden.IsVisible(SidebarQuotaProviderKind.Codex));
+        Assert.True(hidden.IsVisible(SidebarQuotaProviderKind.Antigravity));
+    }
+
+    [Fact]
+    public void Sidebar_quota_visibility_filters_all_providers_by_stable_kind()
+    {
+        var providers = new[]
+        {
+            new SidebarQuotaProvider("openai", "a", "OpenAI"),
+            new SidebarQuotaProvider("google", "b", "Google", SidebarQuotaProviderKind.Antigravity)
+        };
+        var visibility = new SidebarQuotaVisibilitySettings(false, true);
+
+        var visible = SidebarQuotaVisibilitySettings.VisibleProviders(providers, visibility);
+
+        Assert.Single(visible);
+        Assert.Equal("google", visible[0].ProviderId);
+    }
+
+    [Fact]
+    public void Sidebar_quota_refresh_filters_each_kind_with_current_visibility()
+    {
+        Assert.True(SidebarQuotaRefreshRules.ShouldRefreshProvider(
+            SidebarQuotaVisibilitySettings.AllVisible,
+            new SidebarQuotaVisibilitySettings(false, true),
+            SidebarQuotaProviderKind.Antigravity,
+            isCurrent: true,
+            hasCard: true));
+        Assert.False(SidebarQuotaRefreshRules.ShouldRefreshProvider(
+            SidebarQuotaVisibilitySettings.AllVisible,
+            new SidebarQuotaVisibilitySettings(false, true),
+            SidebarQuotaProviderKind.Codex,
+            isCurrent: true,
+            hasCard: true));
+        Assert.False(SidebarQuotaRefreshRules.ShouldRefreshProvider(
+            new SidebarQuotaVisibilitySettings(false, true),
+            SidebarQuotaVisibilitySettings.AllVisible,
+            SidebarQuotaProviderKind.Codex,
+            isCurrent: true,
+            hasCard: true));
+    }
+
+    [Theory]
+    [InlineData(3, 3, false, true)]
+    [InlineData(2, 3, false, false)]
+    [InlineData(3, 3, true, false)]
+    public void Sidebar_quota_visibility_rejects_stale_or_saving_loads(
+        int loadRevision,
+        int currentRevision,
+        bool saveRunning,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            SidebarQuotaRefreshRules.ShouldApplyLoadedVisibility(
+                loadRevision,
+                currentRevision,
+                saveRunning));
+    }
+
+    [Theory]
+    [InlineData(false, false, true, true, false, false)]
+    [InlineData(true, false, true, true, false, false)]
+    [InlineData(true, true, false, true, false, false)]
+    [InlineData(true, true, true, false, false, true)]
+    [InlineData(true, true, true, false, true, true)]
+    [InlineData(true, true, true, true, false, false)]
+    [InlineData(true, true, true, true, true, true)]
+    public void Sidebar_quota_refresh_loads_provider_directory_before_filtering_known_providers(
+        bool isActive,
+        bool hasSource,
+        bool hasLifetime,
+        bool hasProviderCandidates,
+        bool hasVisibleProviders,
+        bool expected)
+    {
+        Assert.Equal(expected, SidebarQuotaRefreshRules.ShouldRequestRefresh(
+            isActive,
+            hasSource,
+            hasLifetime,
+            hasProviderCandidates,
+            hasVisibleProviders));
+    }
+
+    [Theory]
+    [InlineData(false, true, true, true, false)]
+    [InlineData(true, false, true, true, false)]
+    [InlineData(true, true, false, true, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(true, true, true, true, true)]
+    public void Sidebar_quota_refresh_requires_visible_current_card(
+        bool visibleWhenCycleStarted,
+        bool currentlyVisible,
+        bool isCurrent,
+        bool hasCard,
+        bool expected)
+    {
+        Assert.Equal(expected, SidebarQuotaRefreshRules.ShouldRefreshProvider(
+            new SidebarQuotaVisibilitySettings(visibleWhenCycleStarted, visibleWhenCycleStarted),
+            new SidebarQuotaVisibilitySettings(currentlyVisible, currentlyVisible),
+            SidebarQuotaProviderKind.Codex,
+            isCurrent,
+            hasCard));
+    }
+
+    [Fact]
+    public void Sidebar_quota_provider_cancel_only_requeues_visibility_and_never_shows_failure()
+    {
+        Assert.True(SidebarQuotaRefreshRules.ShouldPendingAfterProviderCancel(true, false));
+        Assert.False(SidebarQuotaRefreshRules.ShouldPendingAfterProviderCancel(false, false));
+        Assert.False(SidebarQuotaRefreshRules.ShouldPendingAfterProviderCancel(true, true));
+        Assert.False(SidebarQuotaRefreshRules.ShouldShowProviderFailure(true, true, false));
+        Assert.False(SidebarQuotaRefreshRules.ShouldShowProviderFailure(true, false, true));
+        Assert.True(SidebarQuotaRefreshRules.ShouldShowProviderFailure(true, false, false));
+    }
+
+    [Fact]
+    public void Sidebar_quota_visibility_controls_are_owned_by_settings_not_cost_page()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var settings = System.Xml.Linq.XDocument.Load(
+            Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
+        var costPage = System.Xml.Linq.XDocument.Load(
+            Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarCostPage.xaml"));
+        var ns = settings.Root!.Name.Namespace;
+
+        Assert.Contains(settings.Descendants(ns + "ToggleSwitch"), element =>
+            (string?)element.Attribute("Header") == "显示 OpenAI OAuth 额度");
+        Assert.Contains(settings.Descendants(ns + "ToggleSwitch"), element =>
+            (string?)element.Attribute("Header") == "显示 Google OAuth 额度");
+        var visibilitySwitches = settings.Descendants(ns + "ToggleSwitch")
+            .Where(element => ((string?)element.Attribute("AutomationProperties.AutomationId"))?.StartsWith(
+                "Sidebar", StringComparison.Ordinal) == true)
+            .ToArray();
+        Assert.Equal(2, visibilitySwitches.Length);
+        Assert.All(visibilitySwitches, element =>
+        {
+            Assert.True((bool?)element.Attribute("IsOn"));
+            Assert.False((bool?)element.Attribute("IsEnabled"));
+        });
+        Assert.DoesNotContain(costPage.Descendants(costPage.Root!.Name.Namespace + "ToggleSwitch"), _ => true);
+    }
+
+    [Fact]
+    public void Sidebar_quota_visibility_has_stable_settings_keys()
+    {
+        Assert.Equal("Inspiration.ShowOpenAiOAuthQuota", SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey);
+        Assert.Equal("Inspiration.ShowGoogleOAuthQuota", SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey);
+        Assert.NotEqual(
+            SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey,
+            SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void Sidebar_quota_visibility_accepts_input_only_after_load_without_an_inflight_save(
+        bool loaded,
+        bool saveRunning,
+        bool expected)
+    {
+        Assert.Equal(expected, SidebarQuotaVisibilitySettings.CanAcceptInput(loaded, saveRunning));
     }
 
     [Fact]

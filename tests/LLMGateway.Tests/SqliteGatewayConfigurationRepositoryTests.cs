@@ -242,6 +242,28 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Sidebar_quota_visibility_settings_persist_together_and_remain_device_local()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+
+        await repository.SetAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Inspiration.ShowOpenAiOAuthQuota"] = "false",
+            ["Inspiration.ShowGoogleOAuthQuota"] = "true"
+        });
+
+        var fresh = new SqliteGatewayConfigurationRepository(directories);
+        var values = await fresh.GetAppSettingsAsync(
+            ["Inspiration.ShowOpenAiOAuthQuota", "Inspiration.ShowGoogleOAuthQuota"]);
+        Assert.Equal("false", values["Inspiration.ShowOpenAiOAuthQuota"]);
+        Assert.Equal("true", values["Inspiration.ShowGoogleOAuthQuota"]);
+        Assert.False(LLMGateway.Core.Sync.SyncScopePolicy.IsAllowedSetting("Inspiration.ShowOpenAiOAuthQuota"));
+        Assert.False(LLMGateway.Core.Sync.SyncScopePolicy.IsAllowedSetting("Inspiration.ShowGoogleOAuthQuota"));
+    }
+
+    [Fact]
     public async Task Initialize_renames_only_the_built_in_oauth_provider_records()
     {
         var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);

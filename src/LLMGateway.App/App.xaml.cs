@@ -318,6 +318,18 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         });
     }
 
+    internal async Task ApplySidebarQuotaVisibilityAsync(SidebarQuotaVisibilitySettings visibility)
+    {
+        var window = _inspirationWindow;
+        if (window is not null)
+            await window.ApplyQuotaVisibilityAsync(visibility);
+    }
+
+    internal Task ApplySidebarQuotaVisibilityIfOpenAsync(SidebarQuotaVisibilitySettings visibility)
+        => _inspirationWindow is null
+            ? Task.CompletedTask
+            : ApplySidebarQuotaVisibilityAsync(visibility);
+
     private IntPtr ExtractAppIcon()
     {
         var path = Environment.ProcessPath ?? string.Empty;
