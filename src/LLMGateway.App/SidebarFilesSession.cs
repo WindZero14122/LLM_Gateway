@@ -8,6 +8,7 @@ namespace LLMGateway.App;
 public sealed class SidebarFilesSession
 {
     public const int MaxCachedDirectories = 8;
+    private const int MaxCachedEntriesPerDirectory = 2_000;
     private readonly Dictionary<string, DirectoryState> _directories = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _displayedCounts = new(StringComparer.Ordinal);
     private readonly HashSet<string> _expandedDirectories = new(StringComparer.Ordinal);
@@ -55,6 +56,12 @@ public sealed class SidebarFilesSession
     public void StoreSnapshot(string relativeDirectory, ProjectDirectorySnapshot snapshot)
     {
         var key = ProjectFileAccessPolicy.NormalizeRelativePath(relativeDirectory);
+        if (snapshot.Entries.Count > MaxCachedEntriesPerDirectory || snapshot.Warning is not null)
+        {
+            _directories.Remove(key);
+            _cacheOrder.Remove(key);
+            return;
+        }
         if (!_directories.ContainsKey(key))
         {
             if (_directories.Count >= MaxCachedDirectories)

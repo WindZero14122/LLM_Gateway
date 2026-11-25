@@ -8,9 +8,9 @@ namespace LLMGateway.App;
 /// </summary>
 public sealed class LocalProjectFileSource : IProjectFileSource
 {
-    public const int MaxEntriesPerSnapshot = 10_000;
     public const long MaxTextBytes = 256L * 1024;
     public const int MaxPreviewCharacters = 65_536;
+    private const int TextWindowBytes = 24 * 1024;
     public const long MaxImageBytes = 20L * 1024 * 1024;
 
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -22,6 +22,89 @@ public sealed class LocalProjectFileSource : IProjectFileSource
 
     public Task<ProjectFilePreview> ReadPreviewAsync(string rootPath, string relativePath, CancellationToken cancellationToken) =>
         Task.Run(() => ReadPreview(rootPath, relativePath, cancellationToken), cancellationToken);
+
+    public Task<ProjectTextWindow> ReadTextWindowAsync(
+        string rootPath, ProjectFilePreview preview, long position, bool backwards,
+        CancellationToken cancellationToken) =>
+        Task.Run(() => ReadTextWindow(rootPath, preview, position, backwards, cancellationToken), cancellationToken);
+
+    private static ProjectTextWindow ReadTextWindow(
+        string rootPath, ProjectFilePreview preview, long position, bool backwards, CancellationToken token)
+    {
+        var resolved = ProjectFileAccessPolicy.ResolveForRead(rootPath, preview.RelativePath);
+        if (!resolved.Allowed || preview.Kind is not (ProjectFilePreviewKind.Text or ProjectFilePreviewKind.Markdown))
+            throw new IOException("无法读取文本预览。");
+
+        var path = resolved.FullPath!;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var length = stream.Length;
+        CheckFileVersion();
+        Span<byte> header = stackalloc byte[3];
+        var headerLength = (int)Math.Min(length, header.Length);
+        stream.ReadExactly(header[..headerLength]);
+        var (encoding, bom) = DetectEncoding(header[..headerLength]);
+        var utf16 = encoding != StrictUtf8;
+        var littleEndian = encoding == StrictUnicodeLe;
+        position = Math.Clamp(position, bom, length);
+        var lower = backwards ? Math.Max(bom, position - TextWindowBytes) : position;
+        var upper = backwards ? position : lower + Math.Min(length - lower, TextWindowBytes);
+        var start = AlignForward(lower);
+        var end = AlignForward(upper);
+
+        token.ThrowIfCancellationRequested();
+        var bytes = new byte[checked((int)(end - start))];
+        stream.Position = start;
+        stream.ReadExactly(bytes);
+        CheckFileVersion();
+        token.ThrowIfCancellationRequested();
+        return new ProjectTextWindow(encoding.GetString(bytes), start, end, length, bom);
+
+        void CheckFileVersion()
+        {
+            if (stream.Length != preview.Length || File.GetLastWriteTimeUtc(path) != preview.LastWriteTimeUtc)
+                throw new IOException("文件已更改，请重新打开预览。");
+        }
+
+        long AlignForward(long offset)
+        {
+            if (offset == length || offset == bom) return offset;
+            if (utf16)
+            {
+                offset += (offset - bom) & 1;
+                if (length - offset < 2) return Math.Min(length, offset);
+                var unit = ReadUnit(offset);
+                if (unit is >= 0xDC00 and <= 0xDFFF) return offset + 2;
+                return offset > bom && unit == '\n' && ReadUnit(offset - 2) == '\r' ? offset + 2 : offset;
+            }
+            var original = offset;
+            stream.Position = offset;
+            while (offset < length && (stream.ReadByte() & 0xC0) == 0x80)
+            {
+                offset++;
+                if (offset - original > 3)
+                    throw new DecoderFallbackException();
+            }
+            return offset > bom && offset < length && ReadUnit(offset) == '\n' && ReadUnit(offset - 1) == '\r'
+                ? offset + 1 : offset;
+        }
+
+        int ReadUnit(long offset)
+        {
+            stream.Position = offset;
+            var first = stream.ReadByte();
+            if (!utf16) return first;
+            var second = stream.ReadByte();
+            return littleEndian ? first | (second << 8) : (first << 8) | second;
+        }
+    }
+
+    private static (Encoding Encoding, int Bom) DetectEncoding(ReadOnlySpan<byte> header) => header switch
+    {
+        [0xEF, 0xBB, 0xBF, ..] => (StrictUtf8, 3),
+        [0xFF, 0xFE, ..] => (StrictUnicodeLe, 2),
+        [0xFE, 0xFF, ..] => (StrictUnicodeBe, 2),
+        _ => (StrictUtf8, 0)
+    };
 
     private static ProjectDirectorySnapshot ReadDirectory(string rootPath, string relativeDirectory, CancellationToken cancellationToken)
     {
@@ -41,9 +124,6 @@ public sealed class LocalProjectFileSource : IProjectFileSource
             foreach (var info in new DirectoryInfo(target).EnumerateFileSystemInfos())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (entries.Count >= MaxEntriesPerSnapshot)
-                    break;
-
                 var relativePath = ProjectFileAccessPolicy.NormalizeRelativePath(
                     Path.Combine(normalizedDirectory, info.Name));
                 entries.Add(Describe(info, relativePath));
@@ -59,11 +139,9 @@ public sealed class LocalProjectFileSource : IProjectFileSource
                 "读取目录时发生错误：" + exception.Message);
         }
 
-        var truncated = entries.Count >= MaxEntriesPerSnapshot;
-        var warning = truncated
-            ? $"目录条目超过 {MaxEntriesPerSnapshot} 项，当前仅显示部分内容。"
-            : null;
-        return new ProjectDirectorySnapshot(normalizedDirectory, Sort(entries), truncated, warning);
+        var sorted = Sort(entries);
+        cancellationToken.ThrowIfCancellationRequested();
+        return new ProjectDirectorySnapshot(normalizedDirectory, sorted, false, null);
     }
 
     private static ProjectFileEntry Describe(FileSystemInfo info, string relativePath)
@@ -202,34 +280,14 @@ public sealed class LocalProjectFileSource : IProjectFileSource
         if (length == 0) return string.Empty;
         try
         {
-            if (length >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
-                return StrictUtf8.GetString(buffer, 3, length - 3);
-            if (length >= 2 && buffer[0] == 0xFF && buffer[1] == 0xFE)
-                return StrictUnicodeLe.GetString(buffer, 2, length - 2);
-            if (length >= 2 && buffer[0] == 0xFE && buffer[1] == 0xFF)
-                return StrictUnicodeBe.GetString(buffer, 2, length - 2);
-            if (Array.IndexOf(buffer, (byte)0, 0, Math.Min(length, 512)) >= 0)
+            var (encoding, bom) = DetectEncoding(buffer.AsSpan(0, length));
+            if (bom == 0 && Array.IndexOf(buffer, (byte)0, 0, Math.Min(length, 512)) >= 0)
                 return null;
-            return StrictUtf8.GetString(buffer, 0, length);
-        }
-        catch (DecoderFallbackException)
-        {
-            // A preview cut inside a multi-byte character is expected when the file is
-            // truncated; retry without the trailing partial sequence.
-            if (truncated)
-            {
-                for (var trim = 1; trim <= 3 && length - trim > 0; trim++)
-                {
-                    try
-                    {
-                        return StrictUtf8.GetString(buffer, 0, length - trim);
-                    }
-                    catch (DecoderFallbackException)
-                    {
-                    }
-                }
-            }
-            return null;
+            if (!truncated) return encoding.GetString(buffer, bom, length - bom);
+            var decoder = encoding.GetDecoder();
+            var chars = new char[encoding.GetMaxCharCount(length - bom)];
+            var count = decoder.GetChars(buffer.AsSpan(bom, length - bom), chars, flush: false);
+            return new string(chars, 0, count);
         }
         catch (ArgumentException)
         {
