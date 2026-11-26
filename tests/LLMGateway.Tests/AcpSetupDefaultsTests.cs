@@ -72,6 +72,8 @@ public sealed class AcpSetupDefaultsTests
         var options = AcpSetupDefaults.CreateDefaultOptions();
 
         Assert.Equal("gemini-api-key", options.AuthenticationMethod);
+        Assert.Equal(20, options.MaxConcurrency);
+        Assert.Equal(30, options.RequestTimeoutSeconds);
         Assert.False(string.IsNullOrWhiteSpace(options.ExecutablePath));
         Assert.True(Path.IsPathFullyQualified(options.ExecutablePath));
         Assert.True(File.Exists(options.ExecutablePath));
@@ -149,7 +151,7 @@ public sealed class AcpSetupDefaultsTests
 
             var replacement = store.Stage("provider-acp-test", options with { MaxConcurrency = 3 });
             replacement.Discard();
-            Assert.Equal(2, store.Load("provider-acp-test").MaxConcurrency);
+            Assert.Equal(20, store.Load("provider-acp-test").MaxConcurrency);
         }
         finally
         {
@@ -245,7 +247,7 @@ public sealed class AcpSetupDefaultsTests
                 original with { MaxConcurrency = 3 },
                 () => throw new InvalidOperationException("database failed")));
 
-            Assert.Equal(2, store.Load("provider-acp-test").MaxConcurrency);
+            Assert.Equal(20, store.Load("provider-acp-test").MaxConcurrency);
         }
         finally
         {

@@ -578,8 +578,8 @@ public sealed class ProviderRow
     public ProviderKind Kind { get; set; } = ProviderKind.OpenAiCompatibleApiKey;
     public UpstreamProtocol? Protocol { get; set; }
     public bool Enabled { get; set; } = true;
-    public int TestConcurrency { get; set; } = 4;
-    public int? TimeoutSeconds { get; set; }
+    public int TestConcurrency { get; set; } = 20;
+    public int? TimeoutSeconds { get; set; } = 30;
     public string? QuotaReferenceJson { get; set; }
     public int SortOrder { get; set; }
     public DateTime CreatedAtUtc { get; set; }

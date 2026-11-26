@@ -8,6 +8,8 @@ namespace LLMGateway.Core;
 /// </summary>
 public static class DisplayFormatters
 {
+    public const long HundredMillionTokens = 100_000_000;
+
     public static string FormatDurationMilliseconds(long? milliseconds, int decimals = 3, string unknown = "未知")
         => milliseconds is { } value
             ? FormatSeconds(value / 1000d, decimals)
@@ -33,7 +35,7 @@ public static class DisplayFormatters
         var magnitude = Math.Abs((double)value);
         var (scaled, magnitudeSuffix) = magnitude switch
         {
-            >= 1_000_000_000d => (value / 1_000_000_000d, "B"),
+            >= HundredMillionTokens => (value / (double)HundredMillionTokens, "亿"),
             >= 1_000_000d => (value / 1_000_000d, "M"),
             >= 1_000d => (value / 1_000d, "K"),
             _ => (value, "")

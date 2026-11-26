@@ -53,9 +53,12 @@ public sealed partial class MainPage
         }
 
         // Add custom option if the file had an unlisted token value
+        var contextText = modelContextWindow.Value >= DisplayFormatters.HundredMillionTokens
+            ? DisplayFormatters.FormatTokens(modelContextWindow.Value, decimals: 1, unit: " tokens")
+            : $"{modelContextWindow.Value:N0} tokens";
         var custom = new ComboBoxItem
         {
-            Content = $"自定义 {modelContextWindow.Value:N0} tokens",
+            Content = $"自定义 {contextText}",
             Tag = modelContextWindow.Value
         };
         CodexNativeContextComboBox.Items.Add(custom);

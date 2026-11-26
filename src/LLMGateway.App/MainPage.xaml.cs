@@ -2344,7 +2344,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 : providerKind;
             var provider = new StoredProvider(
                 "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, true,
-                snapshot.Providers.Count * 10, 4, 10, effectiveKind);
+                snapshot.Providers.Count * 10, 20, 30, effectiveKind);
             await _repository.UpsertProviderAsync(provider);
             await AfterSaveAsync();
         }

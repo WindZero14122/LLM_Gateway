@@ -21,10 +21,10 @@ public sealed record Provider
 
     public bool IsEnabled { get; }
 
-    /// <summary>Maximum concurrent test requests allowed against this provider (default 4).</summary>
+    /// <summary>Maximum concurrent requests allowed against this provider (default 20).</summary>
     public int TestConcurrency { get; }
 
-    /// <summary>Optional per-request timeout in seconds. Null means no explicit timeout.</summary>
+    /// <summary>Per-request timeout in seconds (default 30). Null means no explicit timeout.</summary>
     public int? TimeoutSeconds { get; }
 
     /// <summary>Protocol used by the configured upstream endpoint.</summary>
@@ -33,12 +33,12 @@ public sealed record Provider
     /// <summary>Provider-scoped outbound network configuration.</summary>
     public ProviderNetworkOptions NetworkOptions { get; init; } = ProviderNetworkOptions.Direct;
 
-    public Provider(string id, string name, string baseUrl, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)
+    public Provider(string id, string name, string baseUrl, bool isEnabled = true, int testConcurrency = 20, int? timeoutSeconds = 30, UpstreamProtocol? protocol = null)
         : this(id, name, baseUrl, ProviderKind.OpenAiCompatibleApiKey, isEnabled, testConcurrency, timeoutSeconds, protocol)
     {
     }
 
-    public Provider(string id, string name, string baseUrl, ProviderKind kind, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)
+    public Provider(string id, string name, string baseUrl, ProviderKind kind, bool isEnabled = true, int testConcurrency = 20, int? timeoutSeconds = 30, UpstreamProtocol? protocol = null)
     {
         Id = DomainGuard.Required(id, nameof(id));
         Name = DomainGuard.Required(name, nameof(name));
@@ -60,12 +60,12 @@ public sealed record Provider
             : UpstreamProtocol.ChatCompletions);
     }
 
-    public Provider(string id, string name, Uri baseUrl, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)
+    public Provider(string id, string name, Uri baseUrl, bool isEnabled = true, int testConcurrency = 20, int? timeoutSeconds = 30, UpstreamProtocol? protocol = null)
         : this(id, name, (baseUrl ?? throw new ArgumentNullException(nameof(baseUrl))).ToString(), ProviderKind.OpenAiCompatibleApiKey, isEnabled, testConcurrency, timeoutSeconds, protocol)
     {
     }
 
-    public Provider(string id, string name, Uri baseUrl, ProviderKind kind, bool isEnabled = true, int testConcurrency = 4, int? timeoutSeconds = null, UpstreamProtocol? protocol = null)
+    public Provider(string id, string name, Uri baseUrl, ProviderKind kind, bool isEnabled = true, int testConcurrency = 20, int? timeoutSeconds = 30, UpstreamProtocol? protocol = null)
         : this(id, name, (baseUrl ?? throw new ArgumentNullException(nameof(baseUrl))).ToString(), kind, isEnabled, testConcurrency, timeoutSeconds, protocol)
     {
     }

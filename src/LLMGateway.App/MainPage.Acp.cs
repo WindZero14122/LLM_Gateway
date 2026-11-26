@@ -152,7 +152,7 @@ public sealed partial class MainPage
             authentication.Items.Add(choice.DisplayName);
         }
         authentication.SelectedIndex = AcpSetupDefaults.IndexOf(savedAuthentication, authenticationChoices);
-        var concurrency = new NumberBox { Header = "最大并发（修改后重启网关）", Minimum = 1, Maximum = 8, Value = current.MaxConcurrency };
+        var concurrency = new NumberBox { Header = "最大并发（修改后重启网关）", Minimum = 1, Maximum = 20, Value = current.MaxConcurrency };
         var timeout = new NumberBox { Header = "请求超时（秒）", Minimum = 1, Maximum = 1800, Value = current.RequestTimeoutSeconds };
         var detail = new TextBlock
         {
@@ -278,7 +278,7 @@ public sealed partial class MainPage
                 var existing = snapshot.Providers.FirstOrDefault(candidate => string.Equals(candidate.Id, providerId, StringComparison.OrdinalIgnoreCase));
                 var saved = (provider ?? existing) is { } currentProvider
                     ? currentProvider with { Name = name.Text.Trim() }
-                    : new StoredProvider(providerId, name.Text.Trim(), "", "", true, snapshot.Providers.Count * 10, 2, null, ProviderKind.AcpAgent);
+                    : new StoredProvider(providerId, name.Text.Trim(), "", "", true, snapshot.Providers.Count * 10, 20, 30, ProviderKind.AcpAgent);
                 await AcpConfigurationTransaction.SaveAsync(
                     store,
                     saved.Id,

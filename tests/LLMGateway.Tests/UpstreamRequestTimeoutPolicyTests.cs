@@ -33,7 +33,7 @@ public sealed class UpstreamRequestTimeoutPolicyTests
     public void Antigravity_unlimited_timeout_remains_unlimited()
     {
         var provider = new Provider("antigravity", "Antigravity", string.Empty,
-            ProviderKind.AntigravityOAuth);
+            ProviderKind.AntigravityOAuth, timeoutSeconds: null);
 
         Assert.Null(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
     }
@@ -53,7 +53,8 @@ public sealed class UpstreamRequestTimeoutPolicyTests
     [Fact]
     public void Command_code_unlimited_timeout_remains_unlimited()
     {
-        var provider = new Provider("commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1");
+        var provider = new Provider("commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1",
+            timeoutSeconds: null);
 
         Assert.Null(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
     }
@@ -83,7 +84,8 @@ public sealed class UpstreamRequestTimeoutPolicyTests
     [Fact]
     public void Compaction_preserves_an_unlimited_timeout()
     {
-        var provider = new Provider("third-party", "Third party", "https://example.test/v1");
+        var provider = new Provider("third-party", "Third party", "https://example.test/v1",
+            timeoutSeconds: null);
 
         Assert.Null(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider, isCompactionTurn: true));
     }
