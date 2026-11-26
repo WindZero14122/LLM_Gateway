@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
 
-public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 4, int? TimeoutSeconds = null, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey, string? QuotaReferenceJson = null, UpstreamProtocol? Protocol = null);
+public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 20, int? TimeoutSeconds = 30, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey, string? QuotaReferenceJson = null, UpstreamProtocol? Protocol = null);
 public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null, UpstreamProtocol? Protocol = null, bool UseFastMode = false, int? ContextWindowTokens = null, string? ModelTypesJson = null, ModelType? PrimaryModelType = null);
 public sealed record StoredExposedModel(string Id, string PublicModelId, string DisplayName, string Kind, string? DirectProviderModelId, string? RaceConfigJson, bool Enabled, int SortOrder, string? RacePoolId = null);
 public sealed record StoredLocalApiKey(

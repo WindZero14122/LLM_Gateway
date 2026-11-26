@@ -27,7 +27,7 @@ public sealed partial class MainPage
         {
             if (key is not (TestCapabilityKeys.Text or TestCapabilityKeys.Streaming))
             {
-                results[key] = ModelTestResult.Inconclusive(key, "ACP 文字配置暂不支持此项测试。", TestSource.ProviderInfo);
+                results[key] = ModelTestResult.Inconclusive(key, "ACP 暂不支持此项测试。", TestSource.ProviderInfo);
                 continue;
             }
             var streaming = key == TestCapabilityKeys.Streaming;
@@ -51,8 +51,8 @@ public sealed partial class MainPage
                 else { using var document = JsonDocument.Parse(body); text = document.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? ""; }
             }
             var passed = result.IsSuccessStatusCode && text.Trim() == "ACP_TEST_OK";
-            results[key] = passed ? ModelTestResult.Passed(key, "ACP 正文精确匹配。", TestSource.AutoTest, watch.ElapsedMilliseconds, rawRequest: raw, rawResponse: result.Body)
-                : ModelTestResult.Inconclusive(key, "ACP 调用失败或正文不匹配；请检查本机认证和精确模型 ID。", TestSource.AutoTest, watch.ElapsedMilliseconds, rawRequest: raw, rawResponse: result.Body);
+            results[key] = passed ? ModelTestResult.Passed(key, "ACP 响应正常。", TestSource.AutoTest, watch.ElapsedMilliseconds, rawRequest: raw, rawResponse: result.Body)
+                : ModelTestResult.Inconclusive(key, "ACP 调用失败或返回内容不对。请检查本机登录状态和模型 ID。", TestSource.AutoTest, watch.ElapsedMilliseconds, rawRequest: raw, rawResponse: result.Body);
             await _usageLedger.RecordAsync(new UsageRecord("acp-test-" + Guid.NewGuid().ToString("N"), started, model.ModelId, streaming, result.StatusCode, watch.ElapsedMilliseconds,
                 capture.PromptSent ? [new UsageAttempt(provider.Id, model.Id, model.ModelId, result.StatusCode, result.IsSuccessStatusCode, false, result.Tokens, result.TimeToFirstMeaningfulOutputMilliseconds, watch.ElapsedMilliseconds)] : [],
                 result.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : capture.PromptSent ? LogicalRequestStatus.Failed : LogicalRequestStatus.Rejected));
@@ -100,7 +100,7 @@ public sealed partial class MainPage
             App.WriteDiagnosticLog("ACP configuration dialog failed: " + exception);
             GatewayInfoBar.Severity = InfoBarSeverity.Error;
             GatewayInfoBar.Title = "无法打开 ACP 本机配置";
-            GatewayInfoBar.Message = "ACP 配置窗口未能打开。请重试；如果问题持续，请查看应用日志。";
+            GatewayInfoBar.Message = "无法打开 ACP 配置窗口。请重试，或查看应用日志排查。";
             GatewayInfoBar.IsOpen = true;
         }
         finally
@@ -152,15 +152,15 @@ public sealed partial class MainPage
             authentication.Items.Add(choice.DisplayName);
         }
         authentication.SelectedIndex = AcpSetupDefaults.IndexOf(savedAuthentication, authenticationChoices);
-        var concurrency = new NumberBox { Header = "最大并发（修改后重启网关）", Minimum = 1, Maximum = 8, Value = current.MaxConcurrency };
+        var concurrency = new NumberBox { Header = "最大并发（修改后重启网关）", Minimum = 1, Maximum = 20, Value = current.MaxConcurrency };
         var timeout = new NumberBox { Header = "请求超时（秒）", Minimum = 1, Maximum = 1800, Value = current.RequestTimeoutSeconds };
         var detail = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.8,
             Text = isAntigravity
-                ? "已自动查找本机 ACP CLI。网关使用独立配置目录，不沿用日常 CLI 配置。已有配置请重新保存，并按所选登录方式在独立目录认证。"
-                : "配置 ACP 可执行文件后会探测本机路径。自定义 Agent 可能需要手动选择文件和启动参数。"
+                ? "已自动查找本机 ACP CLI。网关使用独立配置目录，与日常 CLI 分开；修改后请保存并在独立目录中登录。"
+                : "保存时会自动检测本机 ACP 可执行文件；自定义 Agent 可能需要手动选择文件和启动参数。"
         };
         var panel = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 0, 8) };
         var executableRow = new Grid { ColumnSpacing = 8 };
@@ -259,7 +259,7 @@ public sealed partial class MainPage
             if (loadError is not null)
             {
                 args.Cancel = true;
-                error.Text = loadError + " 为避免覆盖原配置，本次保存已阻止。";
+                error.Text = loadError + " 请先修复原配置再保存。";
                 deferral.Complete();
                 return;
             }
@@ -278,7 +278,7 @@ public sealed partial class MainPage
                 var existing = snapshot.Providers.FirstOrDefault(candidate => string.Equals(candidate.Id, providerId, StringComparison.OrdinalIgnoreCase));
                 var saved = (provider ?? existing) is { } currentProvider
                     ? currentProvider with { Name = name.Text.Trim() }
-                    : new StoredProvider(providerId, name.Text.Trim(), "", "", true, snapshot.Providers.Count * 10, 2, null, ProviderKind.AcpAgent);
+                    : new StoredProvider(providerId, name.Text.Trim(), "", "", true, snapshot.Providers.Count * 10, 20, 30, ProviderKind.AcpAgent);
                 await AcpConfigurationTransaction.SaveAsync(
                     store,
                     saved.Id,
@@ -290,7 +290,7 @@ public sealed partial class MainPage
                 args.Cancel = true;
                 error.Text = exception is ArgumentException or JsonException or AcpConfigurationTransactionException or AcpConfigurationStorageException
                     ? exception.Message
-                    : "本机配置未保存，请检查路径和数据目录。";
+                    : "无法保存配置。请检查路径和数据目录权限后重试。";
             }
             finally { deferral.Complete(); }
         };
@@ -299,7 +299,7 @@ public sealed partial class MainPage
             args.Cancel = true;
             var deferral = args.GetDeferral();
             try { error.Text = await ProbeAcpAsync(Read()); }
-            catch (Exception) { error.Text = "ACP 握手失败，请检查 CLI 路径和参数。此测试不会登录或调用模型。"; }
+            catch (Exception) { error.Text = "无法连接 ACP，请检查 CLI 路径和启动参数。"; }
             finally { deferral.Complete(); }
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary) await AfterSaveAsync();
@@ -316,6 +316,6 @@ public sealed partial class MainPage
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(options.StartupTimeoutSeconds));
         await using var client = new AcpProcessClient(start);
         var result = await client.RequestAsync("initialize", new { protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "LLMGateway probe", version = "0.73.8" } }, timeout.Token);
-        return result.GetProperty("protocolVersion").GetInt32() == 1 ? "ACP v1 握手成功。尚未验证登录、模型推理和工具隔离。" : "该 ACP 协议版本暂不支持。";
+        return result.GetProperty("protocolVersion").GetInt32() == 1 ? "ACP v1 连接成功（尚未测试登录和模型）。" : "不支持该 ACP 协议版本。";
     }
 }

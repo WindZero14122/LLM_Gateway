@@ -172,7 +172,7 @@
                                         <ToggleSwitch Tag="{x:Bind}" IsOn="{x:Bind UnknownCapabilities, Mode=OneWay}"
                                                       Toggled="UnknownCapabilities_Toggled" MinWidth="0"
                                                       OnContent="" OffContent="" AutomationProperties.Name="未知能力"
-                                                      ToolTipService.ToolTip="允许能力未声明的模型参与竞争" />
+                                                      ToolTipService.ToolTip="允许未标注支持能力的模型参与竞争" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                         <TextBlock Text="内部调用" VerticalAlignment="Center" />

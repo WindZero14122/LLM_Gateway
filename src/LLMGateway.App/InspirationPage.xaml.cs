@@ -111,7 +111,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             return new ProjectScopeSwitchResult(true);
         if (_mergeGenerationInFlight)
             return new ProjectScopeSwitchResult(false,
-                "需求合并尚未完成，请等待生成结束后再切换项目。", RevealInspirationPage: true);
+                "正在合并需求，请等生成完成后再切换项目。", RevealInspirationPage: true);
 
         if (EditView.Visibility == Visibility.Visible)
             return new ProjectScopeSwitchResult(false,
@@ -123,7 +123,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             return switched
                 ? new ProjectScopeSwitchResult(true)
                 : new ProjectScopeSwitchResult(false,
-                    "有尚未保存的灵感，项目未切换。", RevealInspirationPage: true);
+                    "有未保存的灵感，未切换项目。", RevealInspirationPage: true);
         }
 
         return await SwitchWorkspaceAsync(projectScopeId)
@@ -261,7 +261,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         if (string.Equals(workspaceId, _currentWorkspaceId, StringComparison.Ordinal)) return true;
         if (_mergeGenerationInFlight)
         {
-            ShowStatus("需求合并尚未完成，请等待生成结束后再切换项目。", InfoBarSeverity.Warning);
+            ShowStatus("正在合并需求，请等生成完成后再切换项目。", InfoBarSeverity.Warning);
             return false;
         }
 
@@ -275,8 +275,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         {
             var dialog = new ContentDialog
             {
-                Title = "有尚未保存的灵感",
-                Content = "切换项目前如何处理当前输入？",
+                Title = "有未保存的灵感",
+                Content = "切换项目前，要怎么处理当前内容？",
                 PrimaryButtonText = "保存并切换",
                 SecondaryButtonText = "放弃并切换",
                 CloseButtonText = "继续编辑",
@@ -454,7 +454,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         catch (Exception exception)
         {
             _reviewReady = false;
-            ShowStatus("读取灵感评审设置失败：" + exception.Message, InfoBarSeverity.Warning);
+            ShowStatus("无法读取评审设置：" + exception.Message, InfoBarSeverity.Warning);
         }
         finally
         {
@@ -464,7 +464,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     private async Task<string?> PersistAutoReviewRequestsAsync()
     {
-        if (_settingsRepository is null) return "设置存储不可用。";
+        if (_settingsRepository is null) return "无法保存设置。";
         try
         {
             await _autoReviewPersistenceLock.WaitAsync();
@@ -758,7 +758,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             _editingItem = await _repository.GetAsync(_editingItem.WorkspaceId, _editingItem.Id) ?? _editingItem;
             await PopulateEditorAttachmentsAsync(_editingItem);
             await LoadItemsAsync();
-            EditStatusText.Text = "图片已通过粘贴添加到本机灵感附件。";
+            EditStatusText.Text = "图片已添加到附件。";
         }
         catch (Exception exception)
         {
@@ -831,7 +831,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
         _pendingCreateImages.RemoveAt(index);
         RefreshPendingCreateImages();
-        ShowStatus("已移除这张尚未保存的图片。", InfoBarSeverity.Informational);
+        ShowStatus("已移除图片。", InfoBarSeverity.Informational);
     }
 
     private static async Task<BitmapImage> CreateBitmapImageAsync(byte[] bytes, int decodePixelWidth)
@@ -964,9 +964,9 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             if (FooterAutoReviewSwitch.IsOn)
                 _ = ReviewItemAsync(created.WorkspaceId, savedId, autoTriggered: true);
             if (failedImageCount > 0)
-                ShowStatus($"灵感文字已保存，但有 {failedImageCount} 张图片未能添加；可打开该条目后重新粘贴。", InfoBarSeverity.Warning);
+                ShowStatus($"文字已保存，但有 {failedImageCount} 张图片添加失败，可打开条目后重新粘贴。", InfoBarSeverity.Warning);
             else if (autoReviewPersistenceWarning is not null)
-                ShowStatus("灵感已保存，但自动评审队列未能记住这条记录；若程序关闭，可能需要手动重新评审。", InfoBarSeverity.Warning);
+                ShowStatus("灵感已保存，但未能加入待评审队列。如果重启应用，请手动重新评审。", InfoBarSeverity.Warning);
             return true;
         }
         catch (Exception exception)
@@ -1029,7 +1029,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 _editingIsReviewing);
             if (updated is null)
             {
-                EditStatusText.Text = "这条灵感已被归档或移除，请返回列表刷新后重试。";
+                EditStatusText.Text = "这条灵感已归档或被删除，请返回列表刷新后重试。";
                 return;
             }
 
@@ -1057,7 +1057,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             await LoadItemsAsync();
             EditStatusText.Text = autoReviewPersistenceWarning is null
                 ? "修改已保存。"
-                : "修改已保存；自动评审队列状态同步失败。";
+                : "修改已保存，但评审状态更新失败。";
             if (returnToList)
                 ResetEditor();
         }
@@ -1162,11 +1162,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             EditReviewResultText.IsMarkdownEnabled = true;
             var body = item.Review.Text!;
             if (item.Review.State == InspirationReviewState.PriorityFailed)
-                body += $"\n\n---\n\n> 优先级评审失败：{item.Review.LastError ?? "未知错误"}。评审正文已保留；重新评审会再次获取优先级。";
+                body += $"\n\n---\n\n> 优先级判断失败：{item.Review.LastError ?? "未知错误"}。评审内容已保留，点击“重新评审”可重新判断。";
             else if (item.Review.State == InspirationReviewState.PriorityNeedsConfirmation)
-                body += "\n\n---\n\n> 优先级模型置信度低于设定阈值。请结合灵感内容确认上方建议；当前条目优先级未自动更改。";
+                body += "\n\n---\n\n> 优先级建议把握较低（未达到自动应用标准），请确认后手动应用。";
             else if (item.Review.State == InspirationReviewState.PrioritySuggestionReady)
-                body += "\n\n---\n\n> 当前设置仅保存优先级建议，没有自动更改条目优先级。";
+                body += "\n\n---\n\n> 当前设置为仅提供建议，不会自动修改优先级。";
             EditReviewResultText.Markdown = body;
             EditReviewResultText.Opacity = 1;
         }
@@ -1271,11 +1271,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         AttachImageGesture(element, () =>
         {
             if (_directories is null)
-                throw new InvalidOperationException("灵感目录未就绪。");
+                throw new InvalidOperationException("附图目录暂不可用。");
             var item = element.Tag as InspirationItem
-                ?? throw new InvalidOperationException("当前灵感数据未就绪。");
+                ?? throw new InvalidOperationException("灵感数据尚未加载。");
             var currentAttachment = item.Attachments.FirstOrDefault()
-                ?? throw new InvalidOperationException("当前灵感没有可查看的附图。");
+                ?? throw new InvalidOperationException("这条灵感没有附图。");
             return CreateGestureTarget(currentAttachment);
         });
     }
@@ -1428,7 +1428,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         var originalContent = _editingOriginalContent ?? InspirationContent.Compose(_editingItem.Title, _editingItem.Body);
         if (!InspirationContent.IsEquivalent(EditContentBox.Text, originalContent))
         {
-            EditStatusText.Text = "请先保存或放弃尚未保存的正文修改，再采用优先级建议。";
+            EditStatusText.Text = "请先保存或放弃正文修改，再采用建议。";
             return;
         }
 
@@ -1442,7 +1442,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             if (updated is null)
             {
                 await LoadItemsAsync();
-                EditStatusText.Text = "灵感已在其他位置更新；旧建议未应用，请确认当前内容后重新评审。";
+                EditStatusText.Text = "灵感内容已更新，原建议已过期。请查看最新内容后重新评审。";
                 return;
             }
 
@@ -1450,7 +1450,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             _editingPriority = suggestedPriority;
             RefreshEditorReview(updated);
             await LoadItemsAsync();
-            EditStatusText.Text = $"已将条目优先级设置为 {suggestedPriority}。";
+            EditStatusText.Text = $"优先级已设为 {suggestedPriority}。";
         }
         catch (Exception exception)
         {
@@ -1492,7 +1492,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 keepAutoReviewRequest = _autoReviewRequestedIds.ContainsKey(id);
                 await SaveReviewStateAsync(workspaceId, original, InspirationReviewState.Queued, null);
                 if (!autoTriggered)
-                    ShowStatus("灵感已保存，等待网关启动并选择可用评审模型。", InfoBarSeverity.Warning);
+                    ShowStatus("灵感已保存。请启动网关并选择评审模型后再评审。", InfoBarSeverity.Warning);
                 return;
             }
             reviewModelId = modelId;
@@ -1550,11 +1550,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     _ => throw new InvalidDataException($"不支持的图片格式：{mediaType}")
                 };
                 if (decoder.DecoderInformation.CodecId != expectedDecoderId)
-                    throw new InvalidDataException("图片内容格式与附件记录的媒体类型不一致。");
+                    throw new InvalidDataException("图片格式与记录不符，无法读取。");
 
                 var pixelCount = (ulong)decoder.PixelWidth * decoder.PixelHeight;
                 if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0 || pixelCount > 32_000_000)
-                    throw new InvalidDataException("图片尺寸为空或超过 3200 万像素的安全上限。");
+                    throw new InvalidDataException("图片无效或超过 3200 万像素上限。");
 
                 using var bitmap = await decoder.GetSoftwareBitmapAsync(
                     BitmapPixelFormat.Bgra8,
@@ -1571,32 +1571,32 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             {
                 var attachment = original.Attachments[attachmentIndex];
                 if (!MergeImageMediaTypes.Contains(attachment.MediaType))
-                    throw new InvalidDataException($"当前灵感的第 {attachmentIndex + 1} 张附图格式不受支持：{attachment.MediaType}");
+                    throw new InvalidDataException($"第 {attachmentIndex + 1} 张附图格式不支持：{attachment.MediaType}");
 
                 var path = _directories?.GetFilePath(attachment.RelativePath)
-                    ?? throw new InvalidOperationException("灵感附件目录尚未就绪，无法读取评审图片。");
+                    ?? throw new InvalidOperationException("无法读取附图，附件目录暂不可用。");
                 var file = new FileInfo(path);
                 if (!file.Exists || file.Length <= 0 ||
                     file.Length > SqliteInspirationRepository.MaximumAttachmentBytes ||
                     file.Length != attachment.Length)
-                    throw new InvalidDataException($"当前灵感的第 {attachmentIndex + 1} 张附图不存在、大小异常或与记录不符。");
+                    throw new InvalidDataException($"第 {attachmentIndex + 1} 张附图找不到或已损坏。");
 
                 totalImageBytes = checked(totalImageBytes + file.Length);
                 if (totalImageBytes > MaximumMergeImageBytes)
-                    throw new InvalidDataException("当前灵感附图总大小超过 20 MiB，无法提交评审。");
+                    throw new InvalidDataException("附图总大小超过 20 MiB，无法用于评审。");
 
                 byte[] bytes;
                 try
                 {
                     bytes = await File.ReadAllBytesAsync(path);
                     if (bytes.LongLength != attachment.Length || bytes.LongLength != file.Length)
-                        throw new InvalidDataException("图片读取长度与附件记录不符。");
+                        throw new InvalidDataException("图片数据不完整，无法读取。");
                     await ValidateReviewImageAsync(bytes, attachment.MediaType);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     throw new InvalidDataException(
-                        $"当前灵感的第 {attachmentIndex + 1} 张附图无法读取或已损坏，评审已中止：{exception.Message}", exception);
+                        $"第 {attachmentIndex + 1} 张附图无法读取，评审已停止：{exception.Message}", exception);
                 }
 
                 reviewImages.Add(new InspirationReviewImage(
@@ -1610,16 +1610,16 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             if (!execution.IsSuccessStatusCode)
             {
                 var visionHint = reviewImages.Count > 0 && execution.StatusCode == StatusCodes.Status400BadRequest
-                    ? "请求包含灵感附图；请确认当前评审模型支持视觉输入。"
+                    ? "请求中包含附图，请确认所选模型支持识图。"
                     : string.Empty;
-                throw new HttpRequestException($"{visionHint}网关返回 HTTP {execution.StatusCode}: {Truncate(responseBody, 700)}");
+                throw new HttpRequestException($"{visionHint}请求失败（HTTP {execution.StatusCode}）：{Truncate(responseBody, 700)}");
             }
 
             var reviewText = ReadChatAnswer(responseBody).Trim();
             if (string.IsNullOrWhiteSpace(reviewText))
-                throw new InvalidDataException("评审模型返回了空内容。");
+                throw new InvalidDataException("模型未返回评审内容。");
             if (reviewText.Length > SqliteInspirationRepository.MaximumReviewLength)
-                throw new InvalidDataException($"评审正文超过 {SqliteInspirationRepository.MaximumReviewLength} 个字符的存储上限。");
+                throw new InvalidDataException($"评审内容超过 {SqliteInspirationRepository.MaximumReviewLength} 字上限，无法保存。");
 
             var partial = await repository.SetReviewForUnmodifiedItemAsync(workspaceId, id, original.UpdatedAtUtc,
                 new InspirationReview(InspirationReviewState.PriorityReviewing, reviewText,
@@ -1631,13 +1631,13 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 if (keepAutoReviewRequest)
                     _deferredAutoReviewIds.TryAdd(id, 0);
                 await ResetStaleReviewForCurrentItemAsync(repository, workspaceId, id, keepAutoReviewRequest);
-                ShowStatus("评审期间灵感已被修改；旧评审结果已丢弃，将按当前内容重新评审。", InfoBarSeverity.Informational);
+                ShowStatus("评审过程中灵感被修改，正在按最新内容重新评审。", InfoBarSeverity.Informational);
                 return;
             }
             completedBody = reviewText;
             await LoadItemsAsync();
             if (prioritySettingsError is not null)
-                throw new InvalidOperationException("无法读取优先级决策设置。评审正文已保留。", prioritySettingsError);
+                throw new InvalidOperationException("无法读取优先级设置，但评审内容已保存。", prioritySettingsError);
             var prioritySettings = prioritySettingsSnapshot!;
 
             InspirationPriorityDecisionResult decision;
@@ -1666,12 +1666,12 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 }
 
                 if (!priorityExecution.IsSuccessStatusCode)
-                    throw new HttpRequestException($"优先级评审返回 HTTP {priorityExecution.StatusCode}: {Truncate(priorityExecution.Body, 700)}");
+                    throw new HttpRequestException($"优先级判断失败（HTTP {priorityExecution.StatusCode}）：{Truncate(priorityExecution.Body, 700)}");
 
                 var priorityRawAnswer = ReadChatAnswer(priorityExecution.Body);
                 var priorityValidation = InspirationReviewAnswerParser.ParsePriorityLlm(priorityRawAnswer);
                 if (!priorityValidation.IsValid || priorityValidation.Priority is not { } internalPriority)
-                    throw new InvalidDataException("优先级评审输出格式不符合要求：" + priorityValidation.Error);
+                    throw new InvalidDataException("模型返回的优先级格式无效：" + priorityValidation.Error);
                 decision = new InspirationPriorityDecisionResult(
                     internalPriority, "internal_model", targetDecisionModelId, null, null, null, null);
             }
@@ -1705,15 +1705,15 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     if (keepAutoReviewRequest)
                         _deferredAutoReviewIds.TryAdd(id, 0);
                     await ResetStaleReviewForCurrentItemAsync(repository, workspaceId, id, keepAutoReviewRequest);
-                    ShowStatus("评审期间灵感已被修改；旧评审结果已丢弃，将按当前内容重新评审。", InfoBarSeverity.Informational);
+                    ShowStatus("评审过程中灵感被修改，正在按最新内容重新评审。", InfoBarSeverity.Informational);
                 }
                 return;
             }
 
             if (application.ReviewState == InspirationReviewState.PriorityNeedsConfirmation)
-                ShowStatus($"正文评审已完成；建议优先级 {decision.Priority} 的置信度低于设置阈值，请人工确认。", InfoBarSeverity.Warning);
+                ShowStatus($"评审已完成。建议优先级为 {decision.Priority}，但把握较低，请人工确认。", InfoBarSeverity.Warning);
             else if (application.ReviewState == InspirationReviewState.PrioritySuggestionReady)
-                ShowStatus($"正文评审已完成；建议优先级为 {decision.Priority}，当前设置仅保存建议。", InfoBarSeverity.Informational);
+                ShowStatus($"评审已完成，建议优先级为 {decision.Priority}（未自动修改）。", InfoBarSeverity.Informational);
 
             if (_editingId == id && _currentWorkspaceId == workspaceId)
                 EditStatusText.Text = string.Empty;
@@ -1737,7 +1737,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 await repository.SetReviewForUnmodifiedItemAsync(
                     workspaceId, original.Id, original.UpdatedAtUtc, failedReview);
             }
-            ShowStatus("AI 评审失败；原始灵感仍已保存。" + Environment.NewLine + exception.Message, InfoBarSeverity.Warning);
+            ShowStatus("AI 评审失败（原内容已保留）：" + Environment.NewLine + exception.Message, InfoBarSeverity.Warning);
         }
         finally
         {
@@ -1754,7 +1754,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             UpdateEditorReviewButtonState();
             await LoadItemsAsync();
             if (autoReviewPersistenceWarning is not null)
-                ShowStatus("自动评审结果已更新，但待评审队列状态同步失败。", InfoBarSeverity.Warning);
+                ShowStatus("评审已更新，但待评审列表状态同步失败。", InfoBarSeverity.Warning);
         }
     }
 
@@ -1806,19 +1806,19 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 return;
             }
             if (Application.Current is not App app)
-                throw new InvalidOperationException("Microsoft To Do 服务尚未初始化。");
+                throw new InvalidOperationException("Microsoft To Do 尚未就绪，请稍后重试。");
             var linkSettingKey = ToDoLinkSettingPrefix + item.Id;
             var existingLink = await _settingsRepository.GetAppSettingAsync(linkSettingKey);
             if (!string.IsNullOrWhiteSpace(existingLink))
             {
-                ShowStatus("此灵感已导出过。为避免在 Microsoft To Do 生成重复任务，本版不重复导出或双向同步。", InfoBarSeverity.Informational);
+                ShowStatus("这条灵感已导出到 Microsoft To Do，不会重复导出。", InfoBarSeverity.Informational);
                 return;
             }
 
             var listId = await app.MicrosoftToDoAccount.GetSelectedTaskListIdAsync();
             if (string.IsNullOrWhiteSpace(listId))
             {
-                ShowStatus("请到主窗口“设置”页登录 To Do 并选择导出清单。", InfoBarSeverity.Warning);
+                ShowStatus("请先在主窗口“设置”中登录 To Do 并选择清单。", InfoBarSeverity.Warning);
                 return;
             }
 
@@ -1838,11 +1838,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             var created = await app.MicrosoftToDoAccount.CreateTaskAsync(listId, taskTitle, item.Body, importance, taskStatus);
             await _settingsRepository.SetAppSettingAsync(linkSettingKey,
                 JsonSerializer.Serialize(new { listId, taskId = created.Id, exportedAtUtc = DateTimeOffset.UtcNow }));
-            ShowStatus("已单向导出到 Microsoft To Do；后续更改不会自动同步。", InfoBarSeverity.Success);
+            ShowStatus("已导出到 Microsoft To Do（后续修改不会自动同步）。", InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
-            ShowStatus("导出到 Microsoft To Do 失败；本机灵感未受影响。请检查主窗口“设置”页中的账号和清单配置。" + Environment.NewLine + Truncate(exception.Message, 700), InfoBarSeverity.Warning);
+            ShowStatus("无法导出到 Microsoft To Do。请到主窗口“设置”检查账号和清单配置后重试。" + Environment.NewLine + Truncate(exception.Message, 700), InfoBarSeverity.Warning);
         }
         finally
         {
@@ -1885,7 +1885,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             var current = await _repository.GetAsync(item.WorkspaceId, item.Id);
             if (current is null || current.Attachments.Count == 0)
             {
-                imageList.Children.Add(new TextBlock { Text = "尚未添加图片。图片仅存储在本机。", Opacity = 0.7 });
+                imageList.Children.Add(new TextBlock { Text = "还没有图片。图片只保存在本机。", Opacity = 0.7 });
                 return;
             }
 
@@ -1933,7 +1933,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             {
                 await AddClipboardAttachmentAsync(item);
                 await RefreshGalleryAsync();
-                ShowStatus("图片已保存到本机灵感附件目录。", InfoBarSeverity.Success);
+                ShowStatus("图片已保存。", InfoBarSeverity.Success);
             }
             catch (Exception exception)
             {
@@ -1957,7 +1957,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         (byte[] Bytes, string MediaType, string Extension) image)
     {
         if (_repository is null || _directories is null || item.ArchivedAtUtc is not null)
-            throw new InvalidOperationException("只有未归档灵感可以添加图片。");
+            throw new InvalidOperationException("已归档的灵感不能添加图片，请先恢复。");
         var attachmentId = Guid.NewGuid().ToString("N");
         var relativePath = $"inspirations/{item.Id}/{attachmentId}{image.Extension}";
         var fullPath = _directories.GetFilePath(relativePath);
@@ -1972,7 +1972,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 image.MediaType,
                 image.Bytes.LongLength);
             if (attachment is null)
-                throw new InvalidOperationException("灵感已归档或不存在，图片未能关联。");
+                throw new InvalidOperationException("灵感已归档或被删除，无法添加图片。");
         }
         catch
         {
@@ -1997,7 +1997,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         {
             EditAttachmentPanel.Children.Add(new TextBlock
             {
-                Text = "图片目录不可用",
+                Text = "无法读取图片",
                 VerticalAlignment = VerticalAlignment.Center,
                 Opacity = 0.68
             });
@@ -2063,7 +2063,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             _editingItem = await _repository.GetAsync(_editingItem.WorkspaceId, _editingItem.Id) ?? _editingItem;
             await PopulateEditorAttachmentsAsync(_editingItem);
             await LoadItemsAsync();
-            EditStatusText.Text = "图片附件已移除。";
+            EditStatusText.Text = "已移除图片。";
         }
         catch (Exception exception)
         {
@@ -2075,13 +2075,13 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     {
         var content = Clipboard.GetContent();
         if (!content.Contains(StandardDataFormats.Bitmap))
-            throw new InvalidOperationException("剪贴板中没有图片；请先复制一张图片。");
+            throw new InvalidOperationException("剪贴板里没有图片，请先复制图片再试。");
         var reference = await content.GetBitmapAsync();
         using var stream = await reference.OpenReadAsync();
         const ulong maximumClipboardBytes = 64 * 1024 * 1024;
         const ulong maximumClipboardPixels = 32_000_000;
         if (stream.Size is 0 or > maximumClipboardBytes)
-            throw new InvalidOperationException("剪贴板图片为空或过大，无法安全处理（原始数据上限 64 MiB）。");
+            throw new InvalidOperationException("剪贴板图片无效或超过 64 MiB 上限，无法粘贴。");
 
         BitmapDecoder decoder;
         try
@@ -2093,12 +2093,12 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            throw new InvalidDataException("无法解码剪贴板图片；请重新复制图片后再试。", exception);
+            throw new InvalidDataException("无法识别剪贴板中的图片，请重新复制后再试。", exception);
         }
 
         var pixelCount = (ulong)decoder.PixelWidth * decoder.PixelHeight;
         if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0 || pixelCount > maximumClipboardPixels)
-            throw new InvalidOperationException("剪贴板图片分辨率过大，最多支持 3200 万像素。");
+            throw new InvalidOperationException("图片分辨率超过 3200 万像素上限，无法粘贴。");
 
         using var bitmap = await decoder.GetSoftwareBitmapAsync(
             BitmapPixelFormat.Bgra8,
@@ -2109,12 +2109,12 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         await encoder.FlushAsync();
 
         if (normalized.Size is 0 or > (ulong)SqliteInspirationRepository.MaximumAttachmentBytes)
-            throw new InvalidOperationException("转换后的图片为空或超过单张 8 MiB 限制。");
+            throw new InvalidOperationException("图片处理后超过单张 8 MiB 上限，无法粘贴。");
 
         using var reader = new DataReader(normalized.GetInputStreamAt(0));
         var expected = checked((uint)normalized.Size);
         var loaded = await reader.LoadAsync(expected);
-        if (loaded != expected) throw new InvalidDataException("未能完整读取剪贴板图片数据。");
+        if (loaded != expected) throw new InvalidDataException("剪贴板图片读取不完整，请重新复制后重试。");
         var bytes = new byte[expected];
         reader.ReadBytes(bytes);
         return (bytes, "image/png", ".png");
@@ -2182,7 +2182,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         foreach (var card in selectedCards)
             _mergeCards.Add(new InspirationMergeCardViewModel(card.Item));
 
-        MergeSelectionHeaderText.Text = $"所选灵感（{selectedCards.Length} 条；正文和附图将提交给当前评审模型，附图需要模型支持视觉）";
+        MergeSelectionHeaderText.Text = $"已选 {selectedCards.Length} 条灵感（正文和附图会发给当前评审模型，附图需模型支持识图）";
         _latestMergedPrompt = string.Empty;
         MergePromptOutputText.Markdown = string.Empty;
         MergePromptOutputText.Opacity = 0.68;
@@ -2234,7 +2234,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         var repository = _repository;
         if (repository is null || _directories is null)
         {
-            MergeStatusText.Text = "灵感存储尚未就绪，无法生成。";
+            MergeStatusText.Text = "数据尚未就绪，请稍后再试。";
             return;
         }
 
@@ -2255,21 +2255,21 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         MergePromptOutputText.Markdown = string.Empty;
         MergePromptOutputText.Opacity = 0.68;
         MergeCopyPromptButton.IsEnabled = false;
-        MergeStatusText.Text = "正在读取所选灵感和附图，并请求模型合并…";
+        MergeStatusText.Text = "正在合并所选灵感…";
 
         try
         {
             if (Application.Current is not App app || !app.GatewayRunning)
-                throw new InvalidOperationException("请先启动网关，再生成合并提示词。");
+                throw new InvalidOperationException("请先启动网关，再合并灵感。");
             var modelId = _preferredReviewModel;
             if (string.IsNullOrWhiteSpace(modelId))
-                throw new InvalidOperationException("请先在模型选择器中选择灵感评审模型。");
+                throw new InvalidOperationException("请先在模型选择器中选择评审模型。");
             var selectedItems = new List<InspirationItem>(selectedIds.Length);
             foreach (var selectedId in selectedIds)
             {
                 var item = await repository.GetAsync(_currentWorkspaceId, selectedId);
                 if (item is null || item.ArchivedAtUtc is not null)
-                    throw new InvalidOperationException("所选灵感已被删除或归档；请返回列表重新选择。");
+                    throw new InvalidOperationException("部分所选灵感已删除或归档，请返回重新选择。");
                 selectedItems.Add(item);
             }
 
@@ -2287,19 +2287,19 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 {
                     var attachment = item.Attachments[attachmentIndex];
                     if (!MergeImageMediaTypes.Contains(attachment.MediaType))
-                        throw new InvalidDataException($"来源灵感 {itemIndex + 1} 的第 {attachmentIndex + 1} 张附图格式不受支持：{attachment.MediaType}");
+                        throw new InvalidDataException($"第 {itemIndex + 1} 条灵感的第 {attachmentIndex + 1} 张附图格式不支持：{attachment.MediaType}");
 
                     var path = _directories.GetFilePath(attachment.RelativePath);
                     var file = new FileInfo(path);
                     if (!file.Exists || file.Length <= 0 || file.Length > SqliteInspirationRepository.MaximumAttachmentBytes)
-                        throw new InvalidDataException($"来源灵感 {itemIndex + 1} 的第 {attachmentIndex + 1} 张附图不存在或大小异常。");
+                        throw new InvalidDataException($"第 {itemIndex + 1} 条灵感的第 {attachmentIndex + 1} 张附图找不到或已损坏。");
                     totalImageBytes = checked(totalImageBytes + file.Length);
                     if (totalImageBytes > MaximumMergeImageBytes)
-                        throw new InvalidDataException("所选附图总大小超过 20 MiB；请减少选择的图片后重试。");
+                        throw new InvalidDataException("所选附图总大小超过 20 MiB，请减少图片后重试。");
 
                     var bytes = await File.ReadAllBytesAsync(path);
                     if (bytes.LongLength != attachment.Length || bytes.LongLength != file.Length)
-                        throw new InvalidDataException($"来源灵感 {itemIndex + 1} 的第 {attachmentIndex + 1} 张附图读取不完整或已损坏。");
+                        throw new InvalidDataException($"第 {itemIndex + 1} 条灵感的第 {attachmentIndex + 1} 张附图读取失败或已损坏。");
 
                     var mediaType = attachment.MediaType.ToLowerInvariant();
                     contentParts.Add(new
@@ -2336,14 +2336,14 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             if (!execution.IsSuccessStatusCode)
             {
                 var visionHint = imageCount > 0 && execution.StatusCode == StatusCodes.Status400BadRequest
-                    ? "请求包含附图；请确认当前评审模型支持视觉输入。"
+                    ? "请求中包含附图，请确认所选模型支持识图。"
                     : string.Empty;
-                throw new HttpRequestException($"{visionHint}网关返回 HTTP {execution.StatusCode}: {Truncate(responseBody, 700)}");
+                throw new HttpRequestException($"{visionHint}请求失败（HTTP {execution.StatusCode}）：{Truncate(responseBody, 700)}");
             }
 
             var mergedPrompt = ReadChatAnswer(responseBody).Trim();
             if (string.IsNullOrWhiteSpace(mergedPrompt))
-                throw new InvalidDataException("模型返回了空的合并提示词。");
+                throw new InvalidDataException("模型未返回合并内容。");
             _latestMergedPrompt = mergedPrompt;
             MergePromptOutputText.Markdown = mergedPrompt;
             MergePromptOutputText.Opacity = 1;
@@ -2357,7 +2357,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             {
                 // 标记在审属于界面辅助优化，不阻断合并结果呈现
             }
-            MergeStatusText.Text = $"已将 {selectedItems.Count} 条灵感及 {imageCount} 张附图提交给模型，对应灵感已进入在审状态。可选择并复制下方生成结果。";
+            MergeStatusText.Text = $"已合并 {selectedItems.Count} 条灵感（含 {imageCount} 张附图），对应条目已标为“在审”。";
         }
         catch (Exception exception)
         {
@@ -2648,7 +2648,7 @@ public sealed class InspirationMergeCardViewModel
     public string Body => _item.Body;
     public string AttachmentSummary => _item.Attachments.Count == 0
         ? string.Empty
-        : $"附图：{_item.Attachments.Count} 张（将作为模型上下文）";
+        : $"附图：{_item.Attachments.Count} 张（会发给模型）";
     public Visibility AttachmentSummaryVisibility => _item.Attachments.Count == 0
         ? Visibility.Collapsed
         : Visibility.Visible;

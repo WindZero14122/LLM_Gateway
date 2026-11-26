@@ -49,10 +49,10 @@ public sealed record ProjectFileMenuContext(
 /// </summary>
 public static class ProjectFileContextMenu
 {
-    private const string LinkReason = "链接或重解析点，暂不支持打开或预览。";
-    private const string UnavailableReason = "该条目当前不可访问。";
-    private const string OpenNotAllowedReason = "该类型不在允许直接打开的范围，可复制路径或在资源管理器中定位。";
-    private const string NoPreviewReason = "该文件类型暂不支持内置预览，可使用默认应用打开。";
+    private const string LinkReason = "链接或快捷方式，暂不支持打开或预览。";
+    private const string UnavailableReason = "当前无法访问此项。";
+    private const string OpenNotAllowedReason = "暂不支持直接打开此类型文件，可复制路径或在资源管理器中定位。";
+    private const string NoPreviewReason = "暂不支持预览此类型文件，可用默认应用打开。";
 
     public static IReadOnlyList<ProjectFileMenuItem> Build(ProjectFileEntry entry, ProjectFileMenuContext context)
     {
@@ -73,9 +73,9 @@ public static class ProjectFileContextMenu
         return new[]
         {
             new ProjectFileMenuItem(ProjectFileMenuCommand.Expand, "展开", ProjectFileVisuals.ExpandGlyph,
-                context.CanExpand, context.CanExpand ? null : "该目录已展开或没有可展开的子项。"),
+                context.CanExpand, context.CanExpand ? null : "已展开或没有子项。"),
             new ProjectFileMenuItem(ProjectFileMenuCommand.Collapse, "折叠", ProjectFileVisuals.CollapseGlyph,
-                context.CanCollapse, context.CanCollapse ? null : "该目录当前未展开。"),
+                context.CanCollapse, context.CanCollapse ? null : "当前未展开。"),
             ProjectFileMenuItem.Separator,
             new ProjectFileMenuItem(ProjectFileMenuCommand.OpenContainingFolder, "在资源管理器中打开",
                 ProjectFileVisuals.OpenFolderGlyph, true),
@@ -120,12 +120,12 @@ public static class ProjectFileContextMenu
     {
         new ProjectFileMenuItem(ProjectFileMenuCommand.CopyRelativePath, "复制相对路径", ProjectFileVisuals.CopyGlyph, true),
         ProjectFileMenuItem.Separator,
-        new ProjectFileMenuItem(null, "链接条目不支持打开或预览", string.Empty, false, LinkReason)
+        new ProjectFileMenuItem(null, "链接或快捷方式不支持打开或预览", string.Empty, false, LinkReason)
     };
 
     private static IReadOnlyList<ProjectFileMenuItem> BuildUnavailableMenu(ProjectFileEntry entry) => new[]
     {
-        new ProjectFileMenuItem(null, "该条目当前不可访问", string.Empty, false,
+        new ProjectFileMenuItem(null, "当前无法访问", string.Empty, false,
             string.IsNullOrWhiteSpace(entry.Status) ? UnavailableReason : entry.Status)
     };
 

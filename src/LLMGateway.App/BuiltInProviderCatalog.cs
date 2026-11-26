@@ -46,14 +46,14 @@ public static class BuiltInProviderCatalog
         ArgumentException.ThrowIfNullOrWhiteSpace(protectedPlaceholderKey);
         return
         [
-            new("provider-builtin-opencode-zen", "OpenCode Zen", "https://opencode.ai/zen/v1", protectedPlaceholderKey, false, sortOrder, 4, 10, ProviderKind.OpenCodeZenApiKey),
-            new("provider-builtin-opencode-go", "OpenCode Go", OpenCodeProviderEndpoints.GoBaseUrl, protectedPlaceholderKey, false, sortOrder + 1, 4, 10, ProviderKind.OpenCodeGoApiKey),
-            new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 4, null, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
-            new("provider-builtin-commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1", protectedPlaceholderKey, false, sortOrder + 3, 4, null, ProviderKind.CommandCodeApiKey),
-            new("provider-builtin-codex-oauth", "OpenAI OAuth", string.Empty, string.Empty, true, sortOrder + 4, 4, null, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
-            new("provider-builtin-antigravity-oauth", "Google OAuth", string.Empty, string.Empty, true, sortOrder + 5, 4, null, ProviderKind.AntigravityOAuth),
-            new("provider-builtin-workbuddy-oauth", "WorkBuddy", "https://copilot.tencent.com", string.Empty, true, sortOrder + 6, 4, null, ProviderKind.WorkBuddyOAuth),
-            new(AntigravityAcpProviderId, "Antigravity ACP", string.Empty, string.Empty, true, sortOrder + 7, 2, null, ProviderKind.AcpAgent)
+            new("provider-builtin-opencode-zen", "OpenCode Zen", "https://opencode.ai/zen/v1", protectedPlaceholderKey, false, sortOrder, 20, 30, ProviderKind.OpenCodeZenApiKey),
+            new("provider-builtin-opencode-go", "OpenCode Go", OpenCodeProviderEndpoints.GoBaseUrl, protectedPlaceholderKey, false, sortOrder + 1, 20, 30, ProviderKind.OpenCodeGoApiKey),
+            new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 20, 30, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
+            new("provider-builtin-commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1", protectedPlaceholderKey, false, sortOrder + 3, 20, 30, ProviderKind.CommandCodeApiKey),
+            new("provider-builtin-codex-oauth", "OpenAI OAuth", string.Empty, string.Empty, true, sortOrder + 4, 20, 30, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
+            new("provider-builtin-antigravity-oauth", "Google OAuth", string.Empty, string.Empty, true, sortOrder + 5, 20, 30, ProviderKind.AntigravityOAuth),
+            new("provider-builtin-workbuddy-oauth", "WorkBuddy", "https://copilot.tencent.com", string.Empty, true, sortOrder + 6, 20, 30, ProviderKind.WorkBuddyOAuth),
+            new(AntigravityAcpProviderId, "Antigravity ACP", string.Empty, string.Empty, true, sortOrder + 7, 20, 30, ProviderKind.AcpAgent)
         ];
     }
 }

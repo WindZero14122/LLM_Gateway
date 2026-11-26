@@ -5,9 +5,9 @@ public sealed record AcpAgentOptions
 {
     public string ExecutablePath { get; init; } = string.Empty;
     public string[] Arguments { get; init; } = ["acp"];
-    public int MaxConcurrency { get; init; } = 2;
+    public int MaxConcurrency { get; init; } = 20;
     public int StartupTimeoutSeconds { get; init; } = 30;
-    public int RequestTimeoutSeconds { get; init; } = 180;
+    public int RequestTimeoutSeconds { get; init; } = 30;
     public string AuthenticationMethod { get; init; } = "gemini-api-key";
     public bool UseIsolatedProfile { get; init; } = true;
     public static CapabilityProfile ConstrainCapabilities(CapabilityProfile configured)
@@ -22,7 +22,7 @@ public sealed record AcpAgentOptions
         // The runtime owns profile, working directory and permission flags.
         if (Arguments.Any(a => a.StartsWith("--", StringComparison.Ordinal)))
             throw new ArgumentException("ACP launch flags are managed by the gateway.");
-        if (MaxConcurrency is < 1 or > 8 || StartupTimeoutSeconds is < 1 or > 120 || RequestTimeoutSeconds is < 1 or > 1800)
+        if (MaxConcurrency is < 1 or > 20 || StartupTimeoutSeconds is < 1 or > 120 || RequestTimeoutSeconds is < 1 or > 1800)
             throw new ArgumentException("Invalid ACP concurrency or timeout.");
         if (AuthenticationMethod is not ("cached" or "gemini-api-key" or "agent-platform"))
             throw new ArgumentException("Use cached CLI authentication, a Gemini API key, or agent-platform authentication.");

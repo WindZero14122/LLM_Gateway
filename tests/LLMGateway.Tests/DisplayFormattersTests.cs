@@ -10,7 +10,9 @@ public sealed class DisplayFormattersTests
     [InlineData(1_000L, "1Ktoken")]
     [InlineData(32_000L, "32Ktoken")]
     [InlineData(3_200_000L, "3.2Mtoken")]
-    [InlineData(4_200_000_000L, "4.2Btoken")]
+    [InlineData(100_000_000L, "1亿token")]
+    [InlineData(150_000_000L, "1.5亿token")]
+    [InlineData(4_200_000_000L, "42亿token")]
     public void Formats_tokens_with_compact_units(long tokens, string expected)
         => Assert.Equal(expected, DisplayFormatters.FormatTokens(tokens));
 

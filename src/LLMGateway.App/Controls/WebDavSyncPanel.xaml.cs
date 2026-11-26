@@ -92,11 +92,11 @@ public sealed partial class WebDavSyncPanel : UserControl
             var lastSync = await _repository.GetAppSettingAsync(LastSyncTimeSettingKey);
             if (!string.IsNullOrWhiteSpace(lastSync) && DateTime.TryParse(lastSync, out var dt))
             {
-                SyncStatusText.Text = $"上次同步完成时间：{dt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+                SyncStatusText.Text = $"上次同步：{dt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
             }
             else
             {
-                SyncStatusText.Text = "尚未进行同步";
+                SyncStatusText.Text = "尚未同步";
             }
 
             UpdateTimerState();
@@ -174,7 +174,7 @@ public sealed partial class WebDavSyncPanel : UserControl
 
         if (string.IsNullOrWhiteSpace(serverUrl) || !Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri))
         {
-            ShowInfoBar("请输入有效的 WebDAV 服务器 URL（如 https://dav.jianguoyun.com/dav/）。", InfoBarSeverity.Error);
+            ShowInfoBar("请输入有效的 WebDAV 地址（例如 https://dav.jianguoyun.com/dav/）。", InfoBarSeverity.Error);
             return;
         }
 
@@ -185,16 +185,16 @@ public sealed partial class WebDavSyncPanel : UserControl
             var result = await transport.TestConnectionAsync();
             if (result.Success)
             {
-                ShowInfoBar("WebDAV 服务器连接成功，认证通过！", InfoBarSeverity.Success);
+                ShowInfoBar("WebDAV 连接成功。", InfoBarSeverity.Success);
             }
             else
             {
-                ShowInfoBar($"WebDAV 连接失败：{result.ErrorMessage}", InfoBarSeverity.Error);
+                ShowInfoBar($"无法连接 WebDAV：{result.ErrorMessage}", InfoBarSeverity.Error);
             }
         }
         catch (Exception ex)
         {
-            ShowInfoBar($"WebDAV 测试异常：{ex.Message}", InfoBarSeverity.Error);
+            ShowInfoBar($"测试 WebDAV 连接失败：{ex.Message}", InfoBarSeverity.Error);
         }
         finally
         {
@@ -214,12 +214,12 @@ public sealed partial class WebDavSyncPanel : UserControl
 
         if (string.IsNullOrWhiteSpace(serverUrl) || string.IsNullOrWhiteSpace(passphrase))
         {
-            ShowInfoBar("请先配置 WebDAV 服务器 URL 与端到端加密密码。", InfoBarSeverity.Warning);
+            ShowInfoBar("请先填写 WebDAV 地址和同步加密密码。", InfoBarSeverity.Warning);
             return;
         }
 
         SyncNowButton.IsEnabled = false;
-        SyncStatusText.Text = "正在执行同步，连接 WebDAV 并处理加密与合并...";
+        SyncStatusText.Text = "正在同步…";
         try
         {
             await SaveSettingsAsync(showInfo: false);
@@ -234,12 +234,12 @@ public sealed partial class WebDavSyncPanel : UserControl
                 var now = DateTime.UtcNow;
                 await _repository.SetAppSettingAsync(LastSyncTimeSettingKey, now.ToString("O"));
 
-                var summary = $"同步成功！新版本：{result.CommitId?[..8]}";
+                var summary = $"同步完成（版本 {result.CommitId?[..8]}）";
                 if (result.ConflictsCount > 0)
                 {
-                    summary += $"，检测到 {result.ConflictsCount} 处冲突已自动隔离处理";
+                    summary += $"，有 {result.ConflictsCount} 处冲突待处理";
                 }
-                SyncStatusText.Text = $"{summary} (完成时间: {now.ToLocalTime():yyyy-MM-dd HH:mm:ss})";
+                SyncStatusText.Text = $"{summary}（{now.ToLocalTime():yyyy-MM-dd HH:mm:ss}）";
                 ShowInfoBar(summary, result.ConflictsCount > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
             }
             else
@@ -250,8 +250,8 @@ public sealed partial class WebDavSyncPanel : UserControl
         }
         catch (Exception ex)
         {
-            SyncStatusText.Text = $"同步异常：{ex.Message}";
-            ShowInfoBar($"同步过程发生异常：{ex.Message}", InfoBarSeverity.Error);
+            SyncStatusText.Text = $"同步失败：{ex.Message}";
+            ShowInfoBar($"同步失败：{ex.Message}", InfoBarSeverity.Error);
         }
         finally
         {
@@ -296,7 +296,7 @@ public sealed partial class WebDavSyncPanel : UserControl
             {
                 content.Children.Add(new TextBlock
                 {
-                    Text = $"已选择：{GetResolutionLabel(selected)}；再次同步后应用。",
+                    Text = $"已选择“{GetResolutionLabel(selected)}”，再次点击“立即同步”生效。",
                     TextWrapping = TextWrapping.Wrap,
                     Opacity = 0.78
                 });
@@ -342,11 +342,11 @@ public sealed partial class WebDavSyncPanel : UserControl
         {
             await _coordinator.ResolveConflictAsync(conflict.ConflictId, resolution);
             await RefreshConflictListAsync();
-            ShowInfoBar($"已记录冲突处理选择：{GetResolutionLabel(resolution)}。点击“立即同步”以应用。", InfoBarSeverity.Informational);
+            ShowInfoBar($"已选择“{GetResolutionLabel(resolution)}”，点击“立即同步”生效。", InfoBarSeverity.Informational);
         }
         catch (Exception exception)
         {
-            ShowInfoBar($"保存冲突处理选择失败：{exception.Message}", InfoBarSeverity.Error);
+            ShowInfoBar($"无法保存冲突选择：{exception.Message}", InfoBarSeverity.Error);
         }
     }
 

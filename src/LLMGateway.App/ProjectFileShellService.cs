@@ -14,12 +14,12 @@ public sealed class ProjectFileShellService
     public async Task<string?> OpenFileAsync(string fullPath, string name)
     {
         if (!ProjectFileAccessPolicy.CanOpenExternally(name))
-            return "该文件类型不在允许直接打开的范围，可复制路径或在资源管理器中定位。";
+            return "暂不支持直接打开此类型文件，可复制路径或在资源管理器中定位。";
         try
         {
             var file = await StorageFile.GetFileFromPathAsync(fullPath);
             var launched = await Launcher.LaunchFileAsync(file);
-            return launched ? null : "系统未找到可打开该文件的默认应用。";
+            return launched ? null : "没有找到可打开此文件的默认应用。";
         }
         catch (FileNotFoundException)
         {
@@ -37,15 +37,15 @@ public sealed class ProjectFileShellService
         {
             var folder = await StorageFolder.GetFolderFromPathAsync(fullPath);
             var launched = await Launcher.LaunchFolderAsync(folder);
-            return launched ? null : "系统未能打开该目录。";
+            return launched ? null : "无法打开该文件夹。";
         }
         catch (DirectoryNotFoundException)
         {
-            return "目录不存在或不可访问。";
+            return "文件夹不存在或无法访问。";
         }
         catch (Exception exception)
         {
-            return "打开目录失败：" + exception.Message;
+            return "打开文件夹失败：" + exception.Message;
         }
     }
 
@@ -58,7 +58,7 @@ public sealed class ProjectFileShellService
             options.ItemsToSelect.Add(file);
             var parent = await StorageFolder.GetFolderFromPathAsync(Path.GetDirectoryName(fullPath));
             var launched = await Launcher.LaunchFolderAsync(parent, options);
-            return launched ? null : "系统未能定位该文件。";
+            return launched ? null : "无法在资源管理器中定位该文件。";
         }
         catch (FileNotFoundException)
         {
@@ -66,7 +66,7 @@ public sealed class ProjectFileShellService
         }
         catch (DirectoryNotFoundException)
         {
-            return "目录不存在或不可访问。";
+            return "文件夹不存在或无法访问。";
         }
         catch (Exception exception)
         {
@@ -77,7 +77,7 @@ public sealed class ProjectFileShellService
     public Task<string?> RunExecutableAsync(string fullPath, string name)
     {
         if (!ProjectFileAccessPolicy.IsExecutableFile(name))
-            return Task.FromResult<string?>("该文件类型不是可直接运行的程序。");
+            return Task.FromResult<string?>("这不是可直接运行的程序文件。");
 
         if (!File.Exists(fullPath))
             return Task.FromResult<string?>("文件不存在，可能已被移动或删除。");

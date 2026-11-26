@@ -165,14 +165,14 @@ public sealed partial class SkillsPage : Page
         CodexEnablementSwitch.IsEnabled = skill.IsValid && _configSnapshot is not null &&
             skill.CodexStatus is CodexSkillEnablementStatus.Enabled or CodexSkillEnablementStatus.Disabled or CodexSkillEnablementStatus.Unconfigured;
         CodexStatusText.Text = _configSnapshot is null
-            ? "Codex 启用状态未知（配置文件不可读取）"
+            ? "无法读取 Codex 配置文件，状态未知。"
             : skill.CodexStatus switch
             {
                 CodexSkillEnablementStatus.Enabled => "已在 Codex 配置中启用；重启 Codex 后生效。",
                 CodexSkillEnablementStatus.Disabled => "已在 Codex 配置中禁用；重启 Codex 后生效。",
-                CodexSkillEnablementStatus.Unconfigured => "沿用 Codex 默认行为；此技能当前没有单独的启停覆盖。",
-                CodexSkillEnablementStatus.Conflict => "Codex 配置中存在重复技能条目，已停用开关。",
-                _ => "Codex 启停配置无法安全解析，已停用开关。",
+                CodexSkillEnablementStatus.Unconfigured => "使用 Codex 默认设置（未单独配置）。",
+                CodexSkillEnablementStatus.Conflict => "Codex 配置中有重复条目，请先清理后再开关。",
+                _ => "无法解析 Codex 配置文件，请先检查配置格式。",
             };
         _updatingSelection = false;
 
@@ -250,8 +250,8 @@ public sealed partial class SkillsPage : Page
         PreviewMarkdownBlock.Visibility = Visibility.Collapsed;
         PreviewTextBox.Visibility = Visibility.Visible;
         PreviewTextBox.Text = ProjectFileAccessPolicy.CanOpenExternally(entry.Name)
-            ? "此文件类型不支持内嵌预览。点击“使用默认应用打开”后，Windows 会将其交给关联程序。"
-            : "此文件类型不支持内嵌预览或系统打开。";
+            ? "不支持直接预览此文件，可点击“使用默认应用打开”。"
+            : "不支持预览或直接打开此文件。";
         OpenResourceButton.Visibility = ProjectFileAccessPolicy.CanOpenExternally(entry.Name)
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -264,9 +264,9 @@ public sealed partial class SkillsPage : Page
         {
             var path = await _skillStore.ResolveExternalResourcePathAsync(_selectedSkill, entry.RelativePath);
             var message = await _shellService.OpenFileAsync(path, entry.Name);
-            ShowStatus(message ?? $"已请求使用系统默认应用打开 {entry.Name}。", message is null ? InfoBarSeverity.Informational : InfoBarSeverity.Warning);
+            ShowStatus(message ?? $"已用默认应用打开 {entry.Name}。", message is null ? InfoBarSeverity.Informational : InfoBarSeverity.Warning);
         }
-        catch (Exception exception) { ShowStatus("无法安全打开该技能资源：" + exception.Message, InfoBarSeverity.Warning); }
+        catch (Exception exception) { ShowStatus("无法打开该文件：" + exception.Message, InfoBarSeverity.Warning); }
     }
 
     private async void CodexEnablementSwitch_Toggled(object sender, RoutedEventArgs e)
@@ -284,11 +284,11 @@ public sealed partial class SkillsPage : Page
             SkillsList.SelectedItem = selected;
             _updatingSelection = false;
             await SelectSkillAsync(selected);
-            ShowStatus("Codex 启停配置已保存。重启 Codex 后检查技能清单。", InfoBarSeverity.Success);
+            ShowStatus("Codex 配置已保存，请重启 Codex 使修改生效。", InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
-            ShowStatus("没有更改技能文件；Codex 配置更新失败：" + exception.Message, InfoBarSeverity.Error);
+            ShowStatus("Codex 配置更新失败（技能文件未改动）：" + exception.Message, InfoBarSeverity.Error);
             await RefreshAsync();
         }
     }
@@ -326,12 +326,12 @@ public sealed partial class SkillsPage : Page
             finally { _updatingSelection = false; }
             SetEditing(false);
             await SelectSkillAsync(selected);
-            ShowStatus("SKILL.md 已保存。Codex 会重新读取已保存的技能文件。", InfoBarSeverity.Success);
+            ShowStatus("SKILL.md 已保存，Codex 会读取最新内容。", InfoBarSeverity.Success);
             return true;
         }
         catch (Exception exception)
         {
-            ShowStatus("保存失败；编辑内容仍保留在页面中：" + exception.Message, InfoBarSeverity.Error);
+            ShowStatus("保存失败（编辑内容已保留）：" + exception.Message, InfoBarSeverity.Error);
             return false;
         }
     }
@@ -378,8 +378,8 @@ public sealed partial class SkillsPage : Page
     {
         if (_editing && !await ConfirmLeaveEditorAsync()) return;
         var name = new TextBox { PlaceholderText = "例如 code-review", MaxLength = 64 };
-        var description = new TextBox { PlaceholderText = "说明技能何时使用以及它做什么", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 92 };
-        var body = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = "目录名称会作为 Agent Skill 的 name；使用小写字母、数字和连字符。", TextWrapping = TextWrapping.Wrap }, name, description } };
+        var description = new TextBox { PlaceholderText = "说明这个技能的用途和使用时机", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 92 };
+        var body = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = "文件夹名称将作为技能名称，请使用小写字母、数字和连字符（-）。", TextWrapping = TextWrapping.Wrap }, name, description } };
         var dialog = new ContentDialog { Title = "新建技能", Content = body, PrimaryButtonText = "创建", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary, XamlRoot = XamlRoot };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         try
@@ -387,7 +387,7 @@ public sealed partial class SkillsPage : Page
             var created = await _skillStore.CreateAsync(name.Text, description.Text);
             await RefreshAsync();
             SkillsList.SelectedItem = _allSkills.FirstOrDefault(item => item.DirectoryPath == created.DirectoryPath);
-            ShowStatus("技能目录和最小 SKILL.md 已创建。", InfoBarSeverity.Success);
+            ShowStatus("已创建技能及 SKILL.md。", InfoBarSeverity.Success);
         }
         catch (Exception exception) { ShowStatus("创建失败：" + exception.Message, InfoBarSeverity.Error); }
     }
@@ -407,7 +407,7 @@ public sealed partial class SkillsPage : Page
             SkillsList.SelectedItem = _allSkills.FirstOrDefault(item => item.DirectoryPath == imported.DirectoryPath);
             ShowStatus($"已导入技能 {imported.Title}。", InfoBarSeverity.Success);
         }
-        catch (Exception exception) { ShowStatus("导入失败；现有技能未被覆盖：" + exception.Message, InfoBarSeverity.Error); }
+        catch (Exception exception) { ShowStatus("导入失败（未覆盖现有技能）：" + exception.Message, InfoBarSeverity.Error); }
     }
 
     private async void ExportButton_Click(object sender, RoutedEventArgs e)
@@ -446,7 +446,7 @@ public sealed partial class SkillsPage : Page
             await RefreshAsync();
             ShowStatus($"{deleted} 已移至 Windows 回收站。", InfoBarSeverity.Success);
         }
-        catch (Exception exception) { ShowStatus("删除失败；原技能目录仍保留：" + exception.Message, InfoBarSeverity.Error); }
+        catch (Exception exception) { ShowStatus("移至回收站失败（原文件夹未改动）：" + exception.Message, InfoBarSeverity.Error); }
     }
 
     private async void OpenRootButton_Click(object sender, RoutedEventArgs e)

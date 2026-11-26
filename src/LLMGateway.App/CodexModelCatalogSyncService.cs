@@ -490,8 +490,8 @@ public sealed record CodexModelCatalogSyncResult(
     string ContextDeclarationsSha256 = "")
 {
     public string ApprovalModelStatus => ApprovalModelPresent
-        ? "原生隐藏审批模型行已合并"
-        : "不支持：安装版 Codex 未提供可安全保留的原生隐藏审批模型行";
+        ? "已保留原生隐藏审批模型"
+        : "当前安装的 Codex 未提供原生隐藏审批模型，已跳过";
 }
 
 public sealed record CodexNativeModel(string Slug, string DisplayName, IReadOnlyList<string> ReasoningEfforts);

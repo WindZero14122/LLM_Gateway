@@ -136,7 +136,7 @@
                         Click="MergeButton_Click" VerticalAlignment="Center"
                         Padding="5,3" MinWidth="0" MinHeight="28" FontSize="11"
                         HorizontalAlignment="Right"
-                        ToolTipService.ToolTip="选择至少两条灵感，再次点击生成合并提示词；无选择时再次点击退出选择" />
+                        ToolTipService.ToolTip="选择至少两条后可生成合并提示词，未选择时点击取消" />
                 <Button x:Name="ArchiveButton" Grid.Column="4" Content="归档"
                         Click="ArchiveButton_Click" VerticalAlignment="Center"
                         Padding="6,3" MinWidth="0" MinHeight="28" FontSize="12"
@@ -226,7 +226,7 @@
             </Grid>
             <Grid Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="4">
                 <TextBlock x:Name="MergeSelectionHeaderText"
-                           Text="所选灵感的正文和附图将提交给当前评审模型；附图需要模型支持视觉。"
+                           Text="所选灵感的正文和附图会发给当前评审模型，附图需模型支持识图。"
                            FontSize="11" Opacity="0.72" TextWrapping="Wrap" />
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">

@@ -385,7 +385,7 @@ public sealed partial class MainPage
         if (!IsFollowReasoningMode && effort is not { IsEnabled: true })
             throw new InvalidOperationException("所选思考强度不可用，请重新选择。");
         if (IsFollowModelMode && !IsFollowReasoningMode && selectedEffort is null)
-            throw new InvalidOperationException("自定义思考模式必须选择明确的思考强度。");
+            throw new InvalidOperationException("请为子代理选择一个思考强度。");
 
         if (IsFollowModelMode)
         {
@@ -408,7 +408,7 @@ public sealed partial class MainPage
             (CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is not SubagentModelItem { Source: CodexSubagentModelSource.Gateway, IsAvailable: true })
         {
             if (string.IsNullOrWhiteSpace(nativeSlug))
-                throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
+                throw new InvalidOperationException("请为子代理选择一个模型。");
 
             return SubagentConfiguration.Options with
             {
@@ -428,7 +428,7 @@ public sealed partial class MainPage
         if ((CodexSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag is not SubagentModelItem { IsAvailable: true } model)
             throw new InvalidOperationException("所选子代理模型或思考强度不可用，请重新选择。");
         if (string.IsNullOrWhiteSpace(model.ModelId))
-            throw new InvalidOperationException("自定义模型模式必须选择明确的模型。");
+            throw new InvalidOperationException("请为子代理选择一个模型。");
 
         return SubagentConfiguration.Options with
         {
@@ -482,19 +482,19 @@ public sealed partial class MainPage
         var connection = _codexIntegrationManager.GetStatus();
         var status = _codexIntegrationManager.GetSubagentStatus(Directory.GetCurrentDirectory());
         CodexSubagentStatusText.Text = !SubagentConfiguration.IsLoaded
-            ? "子代理偏好无法读取，请检查已保存的设置。恢复 Codex 原配置仍可单独执行。"
+            ? "无法读取子代理设置，请检查配置后重试（仍可恢复 Codex 原配置）。"
             : status.ConfigStatus == CodexSubagentConfigStatus.Invalid
-                ? "子代理配置存在冲突，请先检查 config.toml。"
+                ? "config.toml 中的子代理配置有冲突，请先手动检查。"
                 : SubagentConfiguration.PreferenceSavePending
-                    ? "Codex 配置已更新，网关偏好尚未保存，请重新保存子代理配置。"
+                    ? "Codex 配置已更新，但网关中的偏好未保存，请点击重试保存。"
                     : !connection.IsApplied
                         ? status.IsApplied
-                            ? "未连接；检测到旧版子代理管理配置，连接时将沿用原恢复记录。"
-                            : "未连接，连接时自动应用已保存的选择。"
+                            ? "未连接 Codex。检测到旧版子代理配置，连接后会沿用原备份记录。"
+                            : "未连接 Codex，连接时会自动应用已保存的设置。"
                         : !status.IsApplied
-                            ? "已连接，子代理尚未接管；下次同步或保存时将应用。"
+                            ? "已连接 Codex，子代理设置将在下次同步或保存后生效。"
                             : status.HasAnyOverride
-                                ? $"已写入；存在覆盖：{status.WorkspaceOverrideDescription ?? "外部或自定义代理设置"}。"
+                                ? $"已写入，但存在优先级更高的配置：{status.WorkspaceOverrideDescription ?? "外部或自定义代理设置"}。"
                                 : "子代理配置已写入，重启 Codex 生效。";
         UpdateCodexSubagentAvailability();
         return Task.CompletedTask;
@@ -663,7 +663,7 @@ public sealed partial class MainPage
             _subagentAutoSavePending = true;
             _subagentAutoSaveFailed = false;
             CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
-            CodexSubagentStatusText.Text = "子代理配置将在当前操作完成后自动保存…";
+            CodexSubagentStatusText.Text = "将在当前操作完成后自动保存…";
             _subagentAutoSaveTimer.Stop();
             _subagentAutoSaveTimer.Start();
             return;
@@ -679,7 +679,7 @@ public sealed partial class MainPage
             if (automatic)
             {
                 _subagentAutoSaveFailed = true;
-                CodexSubagentStatusText.Text = "子代理配置未能自动保存；请选择有效的模型和思考强度后重试。";
+                CodexSubagentStatusText.Text = "无法自动保存，请选择有效的模型和思考强度后重试。";
                 CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
                 CodexSubagentApplyButton.IsEnabled = true;
                 if (revision == _subagentAutoSaveRevision)
@@ -700,8 +700,8 @@ public sealed partial class MainPage
             _subagentAutoSaveFailed = false;
             await RefreshCodexSubagentStatusAsync();
             CodexSubagentStatusText.Text = _codexIntegrationManager.GetStatus().IsApplied
-                ? "子代理配置已自动保存并写入，重启 Codex 生效。"
-                : "选择已自动保存，连接 Codex 时自动应用。";
+                ? "子代理配置已保存，重启 Codex 后生效。"
+                : "已保存，连接 Codex 时会自动应用。";
         }
         catch (CodexSubagentPreferenceSaveException exception)
         {
@@ -709,13 +709,13 @@ public sealed partial class MainPage
             if (automatic)
             {
                 _subagentAutoSaveFailed = true;
-                CodexSubagentStatusText.Text = "Codex 配置已更新，网关偏好未能自动保存；请重试保存子代理配置。";
+                CodexSubagentStatusText.Text = "Codex 配置已更新，但网关偏好未保存，请点击重试保存。";
                 CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
                 CodexSubagentApplyButton.IsEnabled = true;
             }
             else
             {
-                await ShowMessageAsync("Codex 配置已更新，偏好未保存", CodexSubagentStatusText.Text, exception);
+                await ShowMessageAsync("已更新配置，但偏好未保存", CodexSubagentStatusText.Text, exception);
             }
         }
         catch (Exception exception)
@@ -730,7 +730,7 @@ public sealed partial class MainPage
             }
             else
             {
-                await ShowMessageAsync("未能保存子代理配置", "本次保存未完成，请检查模型目录与配置后重试。", exception);
+                await ShowMessageAsync("未能保存子代理配置", "无法保存子代理配置，请检查模型和 config.toml 后重试。", exception);
             }
         }
         finally

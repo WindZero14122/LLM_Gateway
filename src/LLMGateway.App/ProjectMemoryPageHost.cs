@@ -65,15 +65,15 @@ internal sealed class EmbeddedGatewayProjectMemoryHost : IProjectMemoryPageHost
         try
         {
             if (string.IsNullOrWhiteSpace(name))
-                return ProjectMemoryProjectResult.Failed("项目名称不能为空。");
+                return ProjectMemoryProjectResult.Failed("请输入项目名称。");
             if (string.IsNullOrWhiteSpace(rootPath))
                 return ProjectMemoryProjectResult.Failed("请选择一个工作区目录。");
             rootPath = Path.GetFullPath(rootPath.Trim());
             if (!Directory.Exists(rootPath))
-                return ProjectMemoryProjectResult.Failed("工作区目录不存在或不可访问。");
+                return ProjectMemoryProjectResult.Failed("找不到该工作区目录，或没有访问权限。");
             var probe = ProjectPathPolicy.ResolveForEnumeration(rootPath, string.Empty);
             if (!probe.Allowed)
-                return ProjectMemoryProjectResult.Failed(probe.Message ?? "工作区目录不安全。");
+                return ProjectMemoryProjectResult.Failed(probe.Message ?? "无法使用该工作区目录。");
 
             var services = Services;
             if (services is null) return ProjectMemoryProjectResult.Unavailable();
@@ -84,7 +84,7 @@ internal sealed class EmbeddedGatewayProjectMemoryHost : IProjectMemoryPageHost
                     .ListAsync(cancellationToken).ConfigureAwait(false))
                     .FirstOrDefault(project => string.Equals(project.Id, inspirationProjectId, StringComparison.Ordinal));
             if (!string.IsNullOrWhiteSpace(inspirationProjectId) && sidebarProject is null)
-                return ProjectMemoryProjectResult.Failed("侧边栏项目已不存在，无法创建对应的项目记忆。");
+                return ProjectMemoryProjectResult.Failed("找不到对应的侧边栏项目，无法创建项目记忆。");
             var (project, workstream, error) = await service.CreateProjectAsync(
                 name, rootPath, Environment.MachineName, sidebarProject?.Id, cancellationToken).ConfigureAwait(false);
             return error is null && project is not null && workstream is not null
@@ -171,40 +171,40 @@ internal sealed record ProjectMemoryProjectsResult(bool Success, IReadOnlyList<C
 {
     public static ProjectMemoryProjectsResult Ok(IReadOnlyList<ContextProject> projects) => new(true, projects, null);
     public static ProjectMemoryProjectsResult Failed(string error) => new(false, Array.Empty<ContextProject>(), error);
-    public static ProjectMemoryProjectsResult Unavailable() => Failed("网关未运行，无法访问项目记忆。");
+    public static ProjectMemoryProjectsResult Unavailable() => Failed("网关未运行，请先启动网关。");
 }
 
 internal sealed record ProjectMemoryProjectResult(bool Success, ContextProject? Project, ContextWorkstream? Workstream, string? Error)
 {
     public static ProjectMemoryProjectResult Ok(ContextProject project, ContextWorkstream workstream) => new(true, project, workstream, null);
     public static ProjectMemoryProjectResult Failed(string error) => new(false, null, null, error);
-    public static ProjectMemoryProjectResult Unavailable() => Failed("网关未运行，无法访问项目记忆。");
+    public static ProjectMemoryProjectResult Unavailable() => Failed("网关未运行，请先启动网关。");
 }
 
 internal sealed record ProjectMemoryWorkspacesResult(bool Success, IReadOnlyList<ContextWorkspace> Workspaces, string? Error)
 {
     public static ProjectMemoryWorkspacesResult Ok(IReadOnlyList<ContextWorkspace> workspaces) => new(true, workspaces, null);
     public static ProjectMemoryWorkspacesResult Failed(string error) => new(false, Array.Empty<ContextWorkspace>(), error);
-    public static ProjectMemoryWorkspacesResult Unavailable() => Failed("网关未运行，无法访问项目记忆。");
+    public static ProjectMemoryWorkspacesResult Unavailable() => Failed("网关未运行，请先启动网关。");
 }
 
 internal sealed record ProjectMemoryListResult(bool Success, IReadOnlyList<ContextMemoryItem> Memories, string? Error)
 {
     public static ProjectMemoryListResult Ok(IReadOnlyList<ContextMemoryItem> memories) => new(true, memories, null);
     public static ProjectMemoryListResult Failed(string error) => new(false, Array.Empty<ContextMemoryItem>(), error);
-    public static ProjectMemoryListResult Unavailable() => Failed("网关未运行，无法访问项目记忆。");
+    public static ProjectMemoryListResult Unavailable() => Failed("网关未运行，请先启动网关。");
 }
 
 internal sealed record ProjectMemoryStoreResult(bool Success, string? Warning, string? Error)
 {
     public static ProjectMemoryStoreResult Ok(string? warning) => new(true, warning, null);
     public static ProjectMemoryStoreResult Failed(string error) => new(false, null, error);
-    public static ProjectMemoryStoreResult Unavailable() => Failed("网关未运行，无法访问项目记忆。");
+    public static ProjectMemoryStoreResult Unavailable() => Failed("网关未运行，请先启动网关。");
 }
 
 internal sealed record ProjectMemoryForgetResult(bool Success, string? Error)
 {
     public static ProjectMemoryForgetResult Ok() => new(true, null);
     public static ProjectMemoryForgetResult Failed(string error) => new(false, error);
-    public static ProjectMemoryForgetResult Unavailable() => Failed("网关未运行，无法访问项目记忆。");
+    public static ProjectMemoryForgetResult Unavailable() => Failed("网关未运行，请先启动网关。");
 }

@@ -5,7 +5,7 @@
     <Border Padding="16" CornerRadius="{ThemeResource ControlCornerRadius}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
         <StackPanel Spacing="12">
             <TextBlock Text="WebDAV 多设备数据同步" Style="{StaticResource BodyStrongTextBlockStyle}" />
-            <TextBlock Text="跨设备安全同步网关配置、模型选择器、灵感卡片及偏好设置。数据在本地使用端到端 AES-256-GCM 加密，云端仅存放密文与无凭据结构，绝不泄露 OAuth Token、账本或本地路径。"
+            <TextBlock Text="在多个设备间同步网关配置、模型选择器、灵感卡片和偏好设置。数据在本地加密后上传，不同步 OAuth 登录信息、费用记录和本地路径。"
                        TextWrapping="Wrap" Opacity="0.72" />
 
             <Grid ColumnSpacing="12" RowSpacing="8">
@@ -19,18 +19,18 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <TextBox x:Name="ServerUrlBox" Grid.Row="0" Grid.Column="0" Header="WebDAV 服务器 URL"
+                <TextBox x:Name="ServerUrlBox" Grid.Row="0" Grid.Column="0" Header="WebDAV 服务器地址"
                          PlaceholderText="https://dav.jianguoyun.com/dav/" />
                 <TextBox x:Name="SpaceIdBox" Grid.Row="0" Grid.Column="1" Header="同步空间名称"
                          Text="default" PlaceholderText="default" />
 
-                <TextBox x:Name="UserNameBox" Grid.Row="1" Grid.Column="0" Header="用户名 / 账户"
+                <TextBox x:Name="UserNameBox" Grid.Row="1" Grid.Column="0" Header="用户名"
                          PlaceholderText="user@example.com" />
-                <PasswordBox x:Name="PasswordBox" Grid.Row="1" Grid.Column="1" Header="WebDAV 密码 / 应用专属密码"
+                <PasswordBox x:Name="PasswordBox" Grid.Row="1" Grid.Column="1" Header="密码 / 应用专属密码"
                              PlaceholderText="输入密码" />
 
-                <PasswordBox x:Name="PassphraseBox" Grid.Row="2" Grid.ColumnSpan="2" Header="端到端加密密码（各设备必须相同）"
-                             PlaceholderText="用于派生同步数据密钥的主密码" />
+                <PasswordBox x:Name="PassphraseBox" Grid.Row="2" Grid.ColumnSpan="2" Header="同步加密密码（各设备需一致）"
+                             PlaceholderText="输入用于加密同步数据的密码" />
             </Grid>
 
             <TextBlock Text="同步范围" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" Margin="0,4,0,0" />
@@ -39,10 +39,10 @@
                 <CheckBox x:Name="SyncSettingsCheckBox" Content="应用偏好设置" IsChecked="True" />
                 <CheckBox x:Name="SyncProjectsCheckBox" Content="项目信息" IsChecked="True" />
                 <CheckBox x:Name="SyncInspirationsCheckBox" Content="灵感卡片" IsChecked="True" />
-                <CheckBox x:Name="SyncApiKeysCheckBox" Content="同步 API Key（加密保护）" IsChecked="False" />
+                <CheckBox x:Name="SyncApiKeysCheckBox" Content="同步 API Key（加密后上传）" IsChecked="False" />
             </StackPanel>
 
-            <ToggleSwitch x:Name="AutoSyncSwitch" Header="启用后台定期自动同步（每 15 分钟）" />
+            <ToggleSwitch x:Name="AutoSyncSwitch" Header="自动同步（每 15 分钟）" />
 
             <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
                 <Button x:Name="TestConnectionButton" Content="测试连接" />
@@ -52,7 +52,7 @@
 
             <InfoBar x:Name="SyncInfoBar" IsOpen="False" IsClosable="True" />
             <StackPanel x:Name="ConflictListPanel" Spacing="8" Visibility="Collapsed">
-                <TextBlock Text="检测到需要处理的数据冲突。选择一侧作为结果，或对灵感卡片保留两份；选择后再次点击“立即同步”以应用。"
+                <TextBlock Text="存在数据冲突。请为每项选择保留哪一侧（灵感卡片可两份都保留），然后点击“立即同步”生效。"
                            TextWrapping="Wrap" Opacity="0.82" />
                 <StackPanel x:Name="ConflictItemsPanel" Spacing="8" />
             </StackPanel>

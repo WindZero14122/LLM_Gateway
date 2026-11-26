@@ -87,7 +87,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             RefreshButton.IsEnabled = false;
             OpenRootButton.IsEnabled = false;
             ResetTree();
-            ShowEmptyState("选择一个项目后即可浏览该项目目录中的文件。", showButton: true);
+            ShowEmptyState("选择一个项目后即可浏览其中的文件。", showButton: true);
             return;
         }
 
@@ -190,7 +190,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     {
         if (_project is null)
         {
-            ShowEmptyState("选择一个项目后即可浏览该项目目录中的文件。", showButton: true);
+            ShowEmptyState("选择一个项目后即可浏览其中的文件。", showButton: true);
             return;
         }
         if (snapshot.Entries.Count == 0)
@@ -371,7 +371,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         if (row.Entry.Kind == ProjectFileEntryKind.Directory)
             return SetExpandedAsync(row, !row.IsExpanded);
         if (row.Entry.Kind == ProjectFileEntryKind.Link)
-            ShowStatus(row.Entry.Status ?? "链接或重解析点暂不支持打开。", InfoBarSeverity.Warning);
+            ShowStatus(row.Entry.Status ?? "暂不支持打开链接或快捷方式。", InfoBarSeverity.Warning);
         else if (!ProjectFileAccessPolicy.IsExecutableFile(row.Entry.Name))
             return ShowPreviewAsync(row.Entry);
         return Task.CompletedTask;
@@ -550,9 +550,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                MetadataText.Text = "图片解码失败，可使用系统默认应用打开。";
+                MetadataText.Text = "图片无法预览，可用系统默认应用打开。";
                 MetadataPanel.Visibility = Visibility.Visible;
-                ShowStatus("图片解码失败：" + exception.Message, InfoBarSeverity.Warning);
+                ShowStatus("无法显示图片：" + exception.Message, InfoBarSeverity.Warning);
                 return;
             }
             PreviewImage.Source = bitmap;
@@ -582,7 +582,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         }
         else
         {
-            MetadataText.Text = preview.Warning ?? "该文件暂不支持内置预览。";
+            MetadataText.Text = preview.Warning ?? "暂不支持预览此文件。";
             MetadataPanel.Visibility = Visibility.Visible;
         }
 
@@ -648,7 +648,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         {
             if (!load.IsCancellationRequested && ReferenceEquals(_textWindowLoad, load))
             {
-                var message = ex is System.Text.DecoderFallbackException ? "当前位置包含不支持的文本编码。" : ex.Message;
+                var message = ex is System.Text.DecoderFallbackException ? "此处文字编码不支持，无法预览。" : ex.Message;
                 if (_textWindow is null)
                 {
                     MetadataText.Text = message;
@@ -761,7 +761,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             var directory = Path.GetDirectoryName(fullPath);
             if (string.IsNullOrEmpty(directory))
             {
-                ShowStatus("无法确定该条目的上级目录。", InfoBarSeverity.Warning);
+                ShowStatus("找不到上级文件夹。", InfoBarSeverity.Warning);
                 return;
             }
 
@@ -797,13 +797,13 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     {
         if (_project is null)
         {
-            ShowStatus("尚未绑定项目，无法解析路径。", InfoBarSeverity.Warning);
+            ShowStatus("请先选择一个项目。", InfoBarSeverity.Warning);
             return null;
         }
 
         var resolved = ProjectFileAccessPolicy.ResolveForRead(_project.FolderPath, entry.RelativePath);
         if (resolved.Allowed) return resolved.FullPath!;
-        ShowStatus(resolved.Message ?? "该条目不可访问。", InfoBarSeverity.Warning);
+        ShowStatus(resolved.Message ?? "无法访问该文件或文件夹。", InfoBarSeverity.Warning);
         return null;
     }
 
@@ -860,7 +860,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         if (entry.Length is { } length) lines.Add("大小：" + ProjectFileVisuals.FormatFileSize(length) + $"（{length:N0} 字节）");
         if (entry.LastWriteTimeUtc is { } modified)
             lines.Add("修改时间：" + modified.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture));
-        lines.Add("运行/打开：" + (ProjectFileAccessPolicy.IsExecutableFile(entry.Name) ? "允许（支持直接双击运行）" : (ProjectFileAccessPolicy.CanOpenExternally(entry.Name) ? "允许" : "不允许（可复制路径或在资源管理器中定位）")));
+        lines.Add("打开方式：" + (ProjectFileAccessPolicy.IsExecutableFile(entry.Name) ? "直接双击运行" : (ProjectFileAccessPolicy.CanOpenExternally(entry.Name) ? "使用默认应用打开" : "不支持直接打开（可复制路径或在资源管理器中定位）")));
         if (!string.IsNullOrWhiteSpace(entry.Status)) lines.Add("状态：" + entry.Status);
 
         var dialog = new ContentDialog
@@ -892,7 +892,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         var text = _textWindow?.Text ?? (preview?.Truncated == false ? preview.Text : null);
         if (text is null)
         {
-            ShowStatus("当前预览没有可复制的文本内容。", InfoBarSeverity.Informational);
+            ShowStatus("没有可复制的文本内容。", InfoBarSeverity.Informational);
             return;
         }
         try
@@ -901,7 +901,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             package.SetText(text);
             Clipboard.SetContent(package);
             Clipboard.Flush();
-            ShowStatus(_textWindow is not null ? "已复制当前区间。" : "已复制文件内容。", InfoBarSeverity.Success);
+            ShowStatus(_textWindow is not null ? "已复制当前显示的内容。" : "已复制文件内容。", InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {

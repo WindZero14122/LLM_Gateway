@@ -33,7 +33,7 @@ public sealed class CodexSkillConfigFileStore
             if (string.IsNullOrWhiteSpace(codexHome))
             {
                 var profile = _userProfileProvider();
-                if (string.IsNullOrWhiteSpace(profile)) throw new InvalidOperationException("Windows 用户目录不可用。");
+                if (string.IsNullOrWhiteSpace(profile)) throw new InvalidOperationException("找不到 Windows 用户目录。");
                 codexHome = Path.Combine(profile, ".codex");
             }
             return Path.GetFullPath(Path.Combine(codexHome, "config.toml"));
@@ -60,7 +60,7 @@ public sealed class CodexSkillConfigFileStore
             cancellationToken.ThrowIfCancellationRequested();
             var snapshot = Read();
             if (!string.Equals(snapshot.Hash, expectedHash, StringComparison.Ordinal))
-                throw new IOException("Codex config.toml 已被其他程序修改；请刷新状态后再切换。");
+                throw new IOException("config.toml 已被其他程序修改，请刷新后再试。");
             var updated = CodexSkillConfigEditor.SetEnabled(snapshot.Text, skillDirectory, manifestPath, enabled);
             if (string.Equals(updated, snapshot.Text, StringComparison.Ordinal)) return snapshot;
             AtomicWrite(snapshot, updated);
@@ -74,12 +74,12 @@ public sealed class CodexSkillConfigFileStore
         var path = ConfigPath;
         if (!File.Exists(path)) return new(path, null, "missing", new UTF8Encoding(false));
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            throw new UnauthorizedAccessException("Codex config.toml 是链接或重解析点，为保护目标配置已拒绝写入。");
-        if (new FileInfo(path).Length > MaximumConfigBytes) throw new InvalidDataException("Codex config.toml 超过 4 MiB，拒绝修改。");
+            throw new UnauthorizedAccessException("config.toml 是一个链接文件，网关不会写入它。请改用实际文件。");
+        if (new FileInfo(path).Length > MaximumConfigBytes) throw new InvalidDataException("config.toml 超过 4 MiB 上限，无法修改。");
         var bytes = ReadBounded(path, MaximumConfigBytes);
         if (bytes.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE }) || bytes.AsSpan().StartsWith(new byte[] { 0xFE, 0xFF }) ||
             bytes.AsSpan().StartsWith(new byte[] { 0x00, 0x00, 0xFE, 0xFF }) || bytes.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE, 0x00, 0x00 }))
-            throw new InvalidDataException("Codex config.toml 使用了不支持的 UTF-16 / UTF-32 编码。");
+            throw new InvalidDataException("config.toml 编码不受支持，请改用 UTF-8 编码。");
         var hasBom = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble);
         try
         {
@@ -87,12 +87,12 @@ public sealed class CodexSkillConfigFileStore
             var text = StrictUtf8.GetString(content);
             return new(path, text, Convert.ToHexString(SHA256.HashData(bytes)), new UTF8Encoding(hasBom));
         }
-        catch (DecoderFallbackException exception) { throw new InvalidDataException("Codex config.toml 不是有效的 UTF-8 文件。", exception); }
+        catch (DecoderFallbackException exception) { throw new InvalidDataException("config.toml 不是有效的 UTF-8 文件，请检查文件编码。", exception); }
     }
 
     private static void AtomicWrite(CodexSkillConfigSnapshot snapshot, string text)
     {
-        var directory = Path.GetDirectoryName(snapshot.Path) ?? throw new InvalidOperationException("Codex 配置路径无效。");
+        var directory = Path.GetDirectoryName(snapshot.Path) ?? throw new InvalidOperationException("Codex 配置文件路径无效。");
         Directory.CreateDirectory(directory);
         var temp = Path.Combine(directory, ".config.toml." + Guid.NewGuid().ToString("N") + ".tmp");
         try
@@ -107,7 +107,7 @@ public sealed class CodexSkillConfigFileStore
             var exists = File.Exists(snapshot.Path);
             if (snapshot.Hash == "missing" ? exists : !exists ||
                 !string.Equals(Convert.ToHexString(SHA256.HashData(ReadBounded(snapshot.Path, MaximumConfigBytes))), snapshot.Hash, StringComparison.Ordinal))
-                throw new IOException("Codex config.toml 在写入前发生变化；已保留外部修改。");
+                throw new IOException("config.toml 在保存前被其他程序修改，请刷新后再试。");
             File.Move(temp, snapshot.Path, overwrite: true);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -116,14 +116,14 @@ public sealed class CodexSkillConfigFileStore
     private static byte[] ReadBounded(string path, int maximumBytes)
     {
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 32 * 1024, FileOptions.SequentialScan);
-        if (input.Length > maximumBytes) throw new InvalidDataException("Codex config.toml 超过 4 MiB，拒绝修改。");
+        if (input.Length > maximumBytes) throw new InvalidDataException("config.toml 超过 4 MiB 上限，无法修改。");
         using var output = new MemoryStream((int)input.Length);
         var buffer = new byte[32 * 1024];
         while (true)
         {
             var read = input.Read(buffer, 0, buffer.Length);
             if (read == 0) break;
-            if (output.Length + read > maximumBytes) throw new InvalidDataException("Codex config.toml 超过 4 MiB，拒绝修改。");
+            if (output.Length + read > maximumBytes) throw new InvalidDataException("config.toml 超过 4 MiB 上限，无法修改。");
             output.Write(buffer, 0, read);
         }
         return output.ToArray();

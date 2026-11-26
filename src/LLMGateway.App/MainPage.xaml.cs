@@ -343,7 +343,7 @@ public MainPage()
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("网关启动失败", "内嵌网关未能启动。常见原因：端口 8317 被占用，或仍有旧版网关进程在运行。请关闭旧网关后重新打开本程序。", exception);
+            await ShowMessageAsync("网关启动失败", "内嵌网关未能启动。请关闭占用端口 8317 的程序或旧版网关后，重新打开本程序。", exception);
         }
 
         UpdateGatewayUrls();
@@ -441,7 +441,7 @@ private void UpdateGatewayStatus()
         {
             GatewayInfoBar.Severity = InfoBarSeverity.Success;
             GatewayInfoBar.Title = "网关已启动";
-            GatewayInfoBar.Message = "OpenAI Compatible API 与本管理窗口在同一进程内运行；配置保存后自动热重载。";
+            GatewayInfoBar.Message = "OpenAI Compatible API 已启动，配置保存后会自动生效。";
             GatewayInfoBar.IsOpen = true;
             _gatewayInfoBarHideTimer.Stop();
             _gatewayInfoBarHideTimer.Start();
@@ -451,7 +451,7 @@ private void UpdateGatewayStatus()
             _gatewayInfoBarHideTimer.Stop();
             GatewayInfoBar.Severity = InfoBarSeverity.Error;
             GatewayInfoBar.Title = "网关未启动";
-            GatewayInfoBar.Message = $"网关服务已停止。打开「网关服务」开关可重新启动；端口 {app.GatewayPort} 被占用或旧版进程残留时请先关闭旧进程。";
+            GatewayInfoBar.Message = $"网关服务已停止，可点击启动按钮重新启动。如端口 {app.GatewayPort} 被占用，请先关闭相关程序。";
             GatewayInfoBar.IsOpen = true;
         }
     }
@@ -460,10 +460,10 @@ private void UpdateGatewayStatus()
     {
         var port = ((App)Application.Current).GatewayPort;
         var apiBaseUrl = GatewayHost.BuildApiBaseUrl(port);
-        LocalApiUsageHint.Text = $"客户端统一填写：Base URL {apiBaseUrl}，API Key sk-local-xxxx。Key 使用当前 Windows 用户 DPAPI 加密保存。";
+        LocalApiUsageHint.Text = $"客户端填写：Base URL 为 {apiBaseUrl}，API Key 为 sk-local-xxxx。Key 已加密保存在本机。";
         SettingsApiBaseUrlText.Text = apiBaseUrl;
-LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新。客户端（Agent）向 {apiBaseUrl} 发起请求后，这里会显示请求记录。";
-        AboutApiBaseText.Text = $"本地 API 端点：{apiBaseUrl}";
+LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起请求后，记录会显示在这里。";
+        AboutApiBaseText.Text = $"本地 API 地址：{apiBaseUrl}";
         // 搜索中转页：动态刷新下游搜索接口地址提示。
         SearchProxyEndpointHintText.Text = $"HTTP: {GatewayHost.BuildListenUrl(port)}/v1/search · MCP: web_search";
     }
@@ -506,7 +506,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             Minimum = 1,
             Maximum = 65_535,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-            Description = "修改后会自动重启网关；端口被占用时会回滚到原端口。"
+            Description = "修改后会自动重启网关；如果端口被占用，将自动恢复原端口。"
         };
         var dialog = new ContentDialog
         {
@@ -545,7 +545,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 await app.StartGatewayAsync();
                 if (!app.GatewayRunning)
                 {
-                    throw new InvalidOperationException("新端口无法监听，可能已被其他程序占用。");
+                    throw new InvalidOperationException("新端口无法使用，可能已被其他程序占用。");
                 }
             }
 
@@ -584,7 +584,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("网关操作失败", "网关未能切换状态。详见 %TEMP%\\LLMGateway-app.log。", exception);
+            await ShowMessageAsync("网关操作失败", "网关切换状态失败，详见 %TEMP%\\LLMGateway-app.log。", exception);
         }
         finally
         {
@@ -1091,7 +1091,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("无法加载配置", "本机配置数据库暂时无法读取。请确认没有其他程序正在独占该文件，然后重试。", exception);
+            await ShowMessageAsync("无法加载配置", "无法读取配置数据库。请关闭可能占用它的程序后重试。", exception);
         }
     }
 
@@ -1186,7 +1186,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
             else
             {
-                VisionModelHint.Text = selected is { IsAvailable: false } ? "当前保存的识图模型不可用；已保留原设置。" : $"可用识图模型：{options.Length}";
+                VisionModelHint.Text = selected is { IsAvailable: false } ? "当前设置的识图模型不可用，已保留原设置。" : $"可用识图模型：{options.Length} 个";
                 VisionModelCombo.IsEnabled = true;
             }
         }
@@ -1205,7 +1205,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             try { settings = VideoAnalysisSettings.Parse(originalValues); }
             catch (ArgumentException)
             {
-                await ShowMessageAsync("视频配置损坏", "视频设置包含无效值或损坏的 JSON。请修复 Video.* 设置后重试；本次不会覆盖原配置。", null);
+                await ShowMessageAsync("视频配置损坏", "视频设置格式无效，无法读取，原设置未被修改。", null);
                 return;
             }
             if (_snapshot is null) return;
@@ -1215,7 +1215,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             if (updated is null) return;
             if (!await _repository.TrySetAppSettingsAsync(originalValues, updated.ToAppSettings()))
             {
-                await ShowMessageAsync("视频设置已变化", "其他操作已更改视频设置，请重新打开对话框后再保存。", null);
+                await ShowMessageAsync("视频设置已变化", "视频设置已被其他操作修改，请重新打开后再保存。", null);
                 return;
             }
             await AfterSaveAsync();
@@ -1261,10 +1261,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             ProjectMemoryEmbeddingModelCombo.SelectedItem = selected ?? ProjectMemoryEmbeddingModelCombo.Items[0];
             ProjectMemoryEmbeddingModelHint.Text = options.Length == 0
-                ? "没有可用的 Embedding 模型。请添加兼容 OpenAI Embeddings API 的上游模型，并在模型类型中勾选“向量”。"
+                ? "没有可用的 Embedding 模型。请先在供应商中添加支持 OpenAI Embeddings API 的模型，并将模型类型设为“向量”。"
                 : selected is { IsAvailable: false }
-                    ? "当前保存的模型不可用；旧记忆仍可通过关键词召回。"
-                    : $"可用模型：{options.Length}。自动模式使用列表中的第一个模型。";
+                    ? "当前设置的模型不可用，旧记忆仍可通过关键词搜索。"
+                    : $"可用模型：{options.Length} 个。自动模式会使用第一个。";
         }
         finally
         {
@@ -1384,7 +1384,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var enabledKeys = snapshot?.LocalApiKeys.Where(static item => item.Enabled).ToArray() ?? [];
         if (enabledKeys.Length == 0)
         {
-            await ShowMessageAsync("没有可用的 Local API Key", "请先在「API Key」页创建一个 Local API Key 并启用，MCP 客户端才能鉴权。", null);
+            await ShowMessageAsync("没有可用的 Local API Key", "请先在「API Key」页创建并启用一个 Local API Key，MCP 客户端才能连接。", null);
             return null;
         }
 
@@ -1400,8 +1400,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         if (options.Count == 0)
         {
-            await ShowMessageAsync("没有可用的 Local API Key 明文",
-                "所有已启用 Key 均无法恢复明文（旧哈希-only Key 或解密失败）。请重新生成一个 Key。", null);
+            await ShowMessageAsync("没有可用的 Local API Key",
+                "已启用的 Key 均无法读取（可能是旧版创建或加密失效）。请重新生成一个 Key。", null);
             return null;
         }
 
@@ -1425,7 +1425,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Spacing = 8,
                 Children =
                 {
-                    new TextBlock { Text = "MCP 客户端将使用该 Key 鉴权（写入配置 JSON 的 Authorization 头）。", TextWrapping = TextWrapping.Wrap, Opacity = 0.68 },
+                    new TextBlock { Text = "该 Key 将写入下方生成的 MCP 配置中，用于客户端身份验证。", TextWrapping = TextWrapping.Wrap, Opacity = 0.68 },
                     combo
                 }
             }
@@ -1530,7 +1530,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), configured, StringComparison.OrdinalIgnoreCase));
 
             InspirationReviewModelCombo.IsEnabled = modelIds.Length > 0;
-            InspirationReviewModelHint.Text = modelIds.Length == 0 ? "没有可用的内部模型。" : isAvailable ? $"可用内部模型：{modelIds.Length}" : "已保存的选择不可用；原设置已保留。";
+            InspirationReviewModelHint.Text = modelIds.Length == 0 ? "没有可用的模型。" : isAvailable ? $"可用模型：{modelIds.Length} 个" : "当前设置的模型不可用，已保留原设置。";
             app?.SetInspirationReviewModelState(configured, isAvailable);
         }
         finally
@@ -1710,18 +1710,18 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             OpenAiKeyStatusText.Text = string.IsNullOrWhiteSpace(settings.OpenAiApiKeyProtected)
                 ? "当前状态：未配置 API Key"
-                : "当前状态：● 已配置加密密钥（留空保留）";
+                : "当前状态：● 已配置（留空保留）";
             TypeSafeKeyStatusText.Text = string.IsNullOrWhiteSpace(settings.TypeSafeApiKeyProtected)
                 ? "当前状态：未配置 API Key"
-                : "当前状态：● 已配置加密密钥（留空保留）";
+                : "当前状态：● 已配置（留空保留）";
 
             InspirationPriorityAutoApplySwitch.IsOn = settings.AutoApply;
             InspirationPriorityConfidenceThresholdNumberBox.Value = settings.MinimumConfidence;
             InspirationPrioritySettingsHint.Text = settings.Engine == InspirationPriorityDecisionEngine.InternalModel
                 ? (string.IsNullOrWhiteSpace(settings.InternalModelId)
-                    ? "优先级将由上方评审模型单独判断。"
-                    : $"优先级将由普通网关模型「{settings.InternalModelId}」裁决。")
-                : "已保存决策引擎设置；密钥不会回显到页面。";
+                    ? "将由上方的评审模型判断优先级。"
+                    : $"将由模型「{settings.InternalModelId}」判断优先级。")
+                : "已保存优先级设置。为保证安全，密钥不会显示在页面上。";
         }
         catch (Exception exception)
         {
@@ -1738,8 +1738,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             InspirationPriorityAutoApplySwitch.IsOn = false;
             InspirationPriorityConfidenceThresholdNumberBox.Value = InspirationPriorityDecisionSettings.Default.MinimumConfidence;
             InspirationPrioritySettingsHint.Text = exception is InvalidDataException { InnerException: JsonException }
-                ? "已保存的优先级设置 JSON 损坏。为避免丢失旧密钥，修复时请重新输入 OpenAI 与 TypeSafe 密钥，或点击清除按钮明确清除；其他设置可照常调整。"
-                : "无法读取已保存的优先级设置；请检查本机数据库后重试。";
+                ? "优先级设置格式损坏。请重新输入 OpenAI 和 TypeSafe 密钥（或点击“清除”）后再保存，以免旧密钥丢失。"
+                : "无法读取优先级设置。请关闭可能占用数据库的程序后重试。";
             Debug.WriteLine($"读取灵感优先级设置失败：{exception}");
         }
     }
@@ -1778,7 +1778,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                             _clearTypeSafeDecisionKeyRequested))
                     {
                         InspirationPrioritySettingsHint.Text =
-                            "保存内容损坏。为避免静默丢失旧密钥，请重新输入 OpenAI 和 TypeSafe 密钥，或点击清除按钮后再保存。";
+                            "原设置已损坏。请重新输入 OpenAI 和 TypeSafe 密钥（或点击“清除”）后再保存，以免旧密钥丢失。";
                         return;
                     }
                     existing = InspirationPriorityDecisionSettings.Default;
@@ -1817,16 +1817,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             OpenAiKeyStatusText.Text = string.IsNullOrWhiteSpace(settings.OpenAiApiKeyProtected)
                 ? "当前状态：未配置 API Key"
-                : "当前状态：● 已配置加密密钥（留空保留）";
+                : "当前状态：● 已配置（留空保留）";
             TypeSafeKeyStatusText.Text = string.IsNullOrWhiteSpace(settings.TypeSafeApiKeyProtected)
                 ? "当前状态：未配置 API Key"
-                : "当前状态：● 已配置加密密钥（留空保留）";
+                : "当前状态：● 已配置（留空保留）";
 
             InspirationPrioritySettingsHint.Text = engine == InspirationPriorityDecisionEngine.InternalModel
                 ? (string.IsNullOrWhiteSpace(internalModelId)
-                    ? "已保存。优先级将由上方评审模型单独判断。"
-                    : $"已保存。优先级将由普通网关模型「{internalModelId}」裁决。")
-                : "已保存。API 密钥已使用 Windows DPAPI 加密；当前配置仅保存优先级建议，除非启用自动应用。";
+                    ? "已保存。将由上方的评审模型判断优先级。"
+                    : $"已保存。将由模型「{internalModelId}」判断优先级。")
+                : "已保存。密钥已加密保存在本机。未开启“自动应用”时，仅保存优先级建议。";
         }
         catch (Exception exception)
         {
@@ -1851,13 +1851,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
-            throw new InvalidOperationException("网关未运行，请先启动网关服务。");
+            throw new InvalidOperationException("网关未运行，请先启动网关。");
         }
 
         var localApiKey = ResolveLocalApiKeyForDisplay();
         if (string.IsNullOrWhiteSpace(localApiKey))
         {
-            throw new InvalidOperationException("没有可用的 Local API Key，请先创建并启用一个可恢复明文的 Local API Key。");
+            throw new InvalidOperationException("没有可用的 Local API Key，请先在「API Key」页创建并启用一个。");
         }
 
         var oauthRoute = provider.Kind switch
@@ -1894,7 +1894,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             if (!document.RootElement.TryGetProperty("results", out var resultsElement) ||
                 resultsElement.ValueKind != JsonValueKind.Object)
             {
-                throw new InvalidOperationException("网关返回的 OAuth 模型测试结果格式无效。");
+                throw new InvalidOperationException("模型测试结果格式无法识别，请重试。");
             }
 
             var results = new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
@@ -1907,7 +1907,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (JsonException exception)
         {
-            throw new InvalidOperationException("网关返回的 OAuth 模型测试结果格式无效。", exception);
+            throw new InvalidOperationException("模型测试结果格式无法识别，请重试。", exception);
         }
     }
 
@@ -1967,14 +1967,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var providerName = provider.Kind == ProviderKind.AntigravityOAuth ? "Google OAuth" : "OpenAI OAuth";
         return code switch
         {
-            "oauth_account_missing" or "oauth_login_required" => providerName + " 尚未完成登录，请先登录。",
-            "oauth_account_disabled" => providerName + " 本机账号已停用，请先启用账号。",
+            "oauth_account_missing" or "oauth_login_required" => providerName + " 尚未登录，请先登录。",
+            "oauth_account_disabled" => providerName + " 账号已停用，请先启用。",
             "oauth_provider_missing" => providerName + " 供应商不存在或已停用。",
-            "oauth_provider_disabled" => providerName + " 供应商已停用，请先启用供应商。",
-            "oauth_model_missing" => "要测试的 OAuth 模型不存在，请先重新获取模型列表。",
-            "oauth_test_keys_invalid" or "oauth_test_request_invalid" => "OAuth 模型测试请求无效。",
-            "gateway_not_initialized" or "local_api_key_required" or "invalid_local_api_key" => "请先创建并启用一个可恢复明文的 Local API Key。",
-            _ => "OAuth 模型测试失败（" + code + "）。"
+            "oauth_provider_disabled" => providerName + " 供应商已停用，请先启用。",
+            "oauth_model_missing" => "该模型不存在，请先重新获取模型列表。",
+            "oauth_test_keys_invalid" or "oauth_test_request_invalid" => "测试请求无效，请重试。",
+            "gateway_not_initialized" or "local_api_key_required" or "invalid_local_api_key" => "请先在「API Key」页创建并启用一个 Local API Key。",
+            _ => "模型测试失败（" + code + "）。"
         };
     }
 
@@ -2121,7 +2121,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("无法加载使用统计", "统计暂时无法读取。请确认网关数据库没有被其他程序独占。", exception);
+            await ShowMessageAsync("无法加载使用统计", "无法读取统计数据。请关闭可能占用数据库的程序后重试。", exception);
         }
     }
 
@@ -2258,7 +2258,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("无法加载请求日志", "日志暂时无法读取。", exception);
+            await ShowMessageAsync("无法加载请求日志", "无法读取请求日志，请重试。", exception);
         }
     }
 
@@ -2344,7 +2344,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 : providerKind;
             var provider = new StoredProvider(
                 "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, true,
-                snapshot.Providers.Count * 10, 4, 10, effectiveKind);
+                snapshot.Providers.Count * 10, 20, 30, effectiveKind);
             await _repository.UpsertProviderAsync(provider);
             await AfterSaveAsync();
         }
@@ -2490,7 +2490,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
 
             ProviderPerformanceRequestText.Text = "成功率：统计暂不可用";
-            ProviderPerformanceTtftText.Text = "首字响应：统计暂不可用";
+            ProviderPerformanceTtftText.Text = "首字延迟：统计暂不可用";
             ProviderPerformanceSpeedText.Text = "生成速度：统计暂不可用";
             ProviderPerformanceSamplesText.Text = string.Empty;
         }
@@ -2506,9 +2506,9 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (metrics is null || metrics.RequestCount == 0)
         {
             requestText.Text = "成功率：暂无请求";
-            ttftText.Text = "首字响应：暂无样本";
+            ttftText.Text = "首字延迟：暂无样本";
             speedText.Text = "生成速度：暂无样本";
-            samplesText.Text = "TTFT 样本 0 · 速度样本 0";
+            samplesText.Text = "首字延迟样本 0 · 速度样本 0";
             return;
         }
 
@@ -2517,12 +2517,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             : "未知";
         requestText.Text = $"成功率 {successRate}（{metrics.SuccessfulRequestCount}/{metrics.RequestCount}）";
         ttftText.Text = metrics.AverageTimeToFirstTokenMilliseconds is { } ttft
-            ? $"首字响应 {ttft.ToString("N0", CultureInfo.CurrentCulture)} ms"
-            : "首字响应：暂无样本";
+            ? $"首字延迟 {ttft.ToString("N0", CultureInfo.CurrentCulture)} ms"
+            : "首字延迟：暂无样本";
         speedText.Text = metrics.AverageOutputTokensPerSecond is { } speed
             ? $"生成速度 {speed.ToString("N1", CultureInfo.CurrentCulture)} Token/s"
             : "生成速度：暂无样本";
-        samplesText.Text = $"TTFT 样本 {metrics.TimeToFirstTokenSampleCount} · 速度样本 {metrics.OutputTokenSpeedSampleCount}";
+        samplesText.Text = $"首字延迟样本 {metrics.TimeToFirstTokenSampleCount} · 速度样本 {metrics.OutputTokenSpeedSampleCount}";
     }
 
     private static Border BuildPerformanceMetricsPanel(string title, UsagePerformanceMetrics? metrics, bool unavailable)
@@ -2533,13 +2533,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (unavailable)
         {
             requestText.Text = "成功率：统计暂不可用";
-            ttftText.Text = "平均 TTFT：统计暂不可用";
+            ttftText.Text = "平均首字延迟：统计暂不可用";
             speedText.Text = "输出速度：统计暂不可用";
         }
         else if (metrics is null || metrics.RequestCount == 0)
         {
             requestText.Text = "成功率：暂无请求";
-            ttftText.Text = "平均 TTFT：暂无样本";
+            ttftText.Text = "平均首字延迟：暂无样本";
             speedText.Text = "输出速度：暂无样本";
         }
         else
@@ -2549,8 +2549,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 : "未知";
             requestText.Text = $"成功率 {successRate}（{metrics.SuccessfulRequestCount}/{metrics.RequestCount}）";
             ttftText.Text = metrics.AverageTimeToFirstTokenMilliseconds is { } ttft
-                ? $"平均 TTFT {(ttft / 1000d).ToString("N2", CultureInfo.CurrentCulture)} s（n={metrics.TimeToFirstTokenSampleCount}）"
-                : "平均 TTFT：暂无样本";
+                ? $"平均首字延迟 {(ttft / 1000d).ToString("N2", CultureInfo.CurrentCulture)} s（n={metrics.TimeToFirstTokenSampleCount}）"
+                : "平均首字延迟：暂无样本";
             speedText.Text = metrics.AverageOutputTokensPerSecond is { } speed
                 ? $"输出速度 {speed.ToString("N1", CultureInfo.CurrentCulture)} Token/s（n={metrics.OutputTokenSpeedSampleCount}）"
                 : "输出速度：暂无样本";
@@ -2672,20 +2672,20 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     {
         if (!providerEnabled)
         {
-            return "本地状态：已停用（不会参与网关路由）";
+            return "状态：已停用（不会接收请求）";
         }
 
         return account?.State switch
         {
             null => "授权状态：尚未登录",
-            OAuthAccountState.Ready => "授权状态：已就绪 · 网关会自动刷新凭据",
-            OAuthAccountState.Expiring => "授权状态：即将过期 · 网关会尝试刷新凭据",
+            OAuthAccountState.Ready => "授权状态：正常（会自动刷新登录）",
+            OAuthAccountState.Expiring => "授权状态：即将过期（会自动尝试刷新）",
             OAuthAccountState.LoginRequired => "授权状态：需要重新登录",
-            OAuthAccountState.TemporarilyUnavailable => "授权状态：暂时不可用 · 网关会稍后重试",
-            OAuthAccountState.Revoked => "授权状态：已撤销 · 需要重新登录",
-            OAuthAccountState.Invalid => "授权状态：凭据无效 · 需要重新登录",
-            OAuthAccountState.Disabled => "授权状态：本机账号已停用",
-            OAuthAccountState.Refreshing => "授权状态：正在刷新凭据",
+            OAuthAccountState.TemporarilyUnavailable => "授权状态：暂时不可用，稍后重试",
+            OAuthAccountState.Revoked => "授权状态：已失效，需要重新登录",
+            OAuthAccountState.Invalid => "授权状态：登录信息无效，需要重新登录",
+            OAuthAccountState.Disabled => "授权状态：账号已停用",
+            OAuthAccountState.Refreshing => "授权状态：正在刷新登录",
             _ => "授权状态：未知"
         };
     }
@@ -2721,7 +2721,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("无法读取 " + providerName + " 状态", "本机 OAuth 账号记录暂时无法读取。", exception);
+            await ShowMessageAsync("无法读取 " + providerName + " 状态", "无法读取该账号状态，请重试。", exception);
             return;
         }
 
@@ -2746,7 +2746,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 statusText,
                 new TextBlock
                 {
-                    Text = $"OAuth 凭据只保存在当前 Windows 用户的本机加密存储中。这里不填写 Base URL 或 API Key；网关运行时使用内置 {providerName} 配置。",
+                    Text = "登录信息已加密保存在本机，无需填写 Base URL 或 API Key。",
                     TextWrapping = TextWrapping.Wrap,
                     Opacity = 0.68
                 }
@@ -2805,12 +2805,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var app = (App)Application.Current;
         if (app.DefaultLocalKeyInitializationFailed)
         {
-            await ShowMessageAsync("本地 Key 初始化失败", "无法初始化或加载默认 Local API Key。请检查数据目录与当前 Windows 用户的权限，然后重启或重新启动网关。", null);
+            await ShowMessageAsync("本地 Key 初始化失败", "无法创建或读取默认 Local API Key。请检查应用数据目录权限后重启程序。", null);
             return;
         }
         if (!app.GatewayRunning)
         {
-            await ShowMessageAsync("网关未运行", "请先启动网关服务，再开始 WorkBuddy 登录与捕获。", null);
+            await ShowMessageAsync("网关未运行", "请先启动网关服务，再登录 WorkBuddy。", null);
             return;
         }
 
@@ -2855,17 +2855,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 if (response.IsSuccessStatusCode)
                 {
                     await RefreshProviderOAuthActionButtonsAsync(provider);
-                    await ShowMessageAsync("登录成功", "已成功截获并保存 WorkBuddy 登录凭据！网关后台已开启长效自动续期。", null);
+                    await ShowMessageAsync("登录成功", "已保存 WorkBuddy 登录信息，后续会自动刷新。", null);
                 }
                 else
                 {
                     var err = await response.Content.ReadAsStringAsync();
-                    await ShowMessageAsync("保存失败", "保存 WorkBuddy 凭据时网关返回错误: " + err, null);
+                    await ShowMessageAsync("保存失败", "保存 WorkBuddy 登录信息失败：" + err, null);
                 }
             }
             catch (Exception ex)
             {
-                await ShowMessageAsync("保存失败", "无法连接到网关保存凭据: " + ex.Message, null);
+                await ShowMessageAsync("保存失败", "无法连接网关保存登录信息：" + ex.Message, null);
             }
         }
     }
@@ -2913,7 +2913,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var localApiKey = ResolveLocalApiKeyForDisplay();
         if (string.IsNullOrWhiteSpace(localApiKey))
         {
-            await ShowMessageAsync("没有可用的 Local API Key", "OAuth 管理接口也受 Local API Key 保护。请先在「API Key」页生成并启用一个可恢复明文的 Local API Key。", null);
+            await ShowMessageAsync("没有可用的 Local API Key", "请先在「API Key」页创建并启用一个 Local API Key，再进行登录。", null);
             return;
         }
 
@@ -2925,7 +2925,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Title = "Google OAuth 登录说明",
                 Content = new TextBlock
                 {
-                    Text = "如果 Google 账号尚未关联 Cloud Code Assist 项目，网关会在授权后按服务端默认档位初始化项目；这可能影响账号可用的 Antigravity 配额。该项目/推理接口来自 CPA 兼容实现，并非稳定公开 API。",
+                    Text = "如果你的 Google 账号还没有 Cloud Code Assist 项目，登录后会自动创建一个，这可能占用 Antigravity 配额。",
                     TextWrapping = TextWrapping.Wrap
                 },
                 PrimaryButtonText = "继续登录",
@@ -2968,7 +2968,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var statusUrl = listenUrl + statusPath + Uri.EscapeDataString(start.TransactionId);
             var statusText = new TextBlock
             {
-                Text = $"已打开 {providerName} 登录页面，等待浏览器回调…",
+                Text = $"已打开 {providerName} 登录页面，等待完成登录…",
                 TextWrapping = TextWrapping.Wrap
             };
             var accountText = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.72 };
@@ -2988,7 +2988,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Children =
                 {
                     new TextBlock { Text = $"请在浏览器中完成 {providerName} 登录和授权。登录成功后可返回此窗口。", TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = "授权地址：", Opacity = 0.72 },
+                    new TextBlock { Text = "登录链接：", Opacity = 0.72 },
                     authorizationText,
                     openButton,
                     statusText,
@@ -3054,7 +3054,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
             catch (InvalidOperationException exception)
             {
-                await ShowMessageAsync(providerName + " 登录失败", "OAuth 管理接口返回错误代码：" + exception.Message, null);
+                await ShowMessageAsync(providerName + " 登录失败", "登录失败，错误代码：" + exception.Message, null);
                 return;
             }
 
@@ -3065,12 +3065,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
             else if (dialogResult == ContentDialogResult.Primary)
             {
-                await ShowMessageAsync(providerName + " 尚未登录", "浏览器 OAuth 登录尚未成功，当前登录事务已取消。", null);
+                await ShowMessageAsync(providerName + " 尚未登录", "登录尚未完成，已取消本次登录。", null);
             }
         }
         catch (HttpRequestException exception)
         {
-            await ShowMessageAsync("无法连接网关", "OAuth 管理接口暂时不可用，请确认网关仍在运行。", exception);
+            await ShowMessageAsync("无法连接网关", "无法连接网关，请确认网关正在运行。", exception);
         }
         catch (TaskCanceledException)
         {
@@ -3078,7 +3078,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (InvalidOperationException exception)
         {
-            await ShowMessageAsync(providerName + " 登录失败", "OAuth 管理接口返回错误代码：" + exception.Message, null);
+            await ShowMessageAsync(providerName + " 登录失败", "登录失败，错误代码：" + exception.Message, null);
         }
     }
 
@@ -3112,7 +3112,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             if (result.Status == "pending")
             {
-                statusText.DispatcherQueue.TryEnqueue(() => statusText.Text = $"已打开 {providerName} 登录页面，等待浏览器回调…");
+                statusText.DispatcherQueue.TryEnqueue(() => statusText.Text = $"已打开 {providerName} 登录页面，等待完成登录…");
                 await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
                 continue;
             }
@@ -3122,8 +3122,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 if (result.Status == "succeeded")
                 {
                     statusText.Text = modelCatalogOnly
-                        ? "授权成功，模型列表凭据已单独加密保存；不会用于推理。"
-                        : "登录成功，OAuth 凭据已加密保存到本机。";
+                        ? "授权成功，模型列表权限已加密保存在本机（仅用于获取列表）。"
+                        : "登录成功，登录信息已加密保存在本机。";
                     accountText.Text = string.IsNullOrWhiteSpace(result.Email)
                         ? $"账号：{result.DisplayName ?? providerName + " 账号"}"
                         : $"账号：{result.DisplayName ?? providerName + " 账号"} · {result.Email}";
@@ -3167,7 +3167,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var localApiKey = ResolveLocalApiKeyForDisplay();
         if (string.IsNullOrWhiteSpace(localApiKey))
         {
-            await ShowMessageAsync("没有可用的 Local API Key", "OAuth 管理接口也受 Local API Key 保护。请先在「API Key」页生成并启用一个可恢复明文的 Local API Key。", null);
+            await ShowMessageAsync("没有可用的 Local API Key", "请先在「API Key」页创建并启用一个 Local API Key，再进行登录。", null);
             return;
         }
 
@@ -3285,12 +3285,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             if (dialogResult == ContentDialogResult.Primary)
             {
-                await ShowMessageAsync("OpenAI 账号尚未登录", "设备码登录尚未成功，已取消当前登录事务。", null);
+                await ShowMessageAsync("OpenAI 账号尚未登录", "设备码登录尚未完成，已取消本次登录。", null);
             }
         }
         catch (HttpRequestException exception)
         {
-            await ShowMessageAsync("无法连接网关", "OAuth 管理接口暂时不可用，请确认网关仍在运行。", exception);
+            await ShowMessageAsync("无法连接网关", "无法连接网关，请确认网关正在运行。", exception);
         }
         catch (TaskCanceledException)
         {
@@ -3298,7 +3298,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (InvalidOperationException exception)
         {
-            await ShowMessageAsync("OpenAI 账号登录失败", "OAuth 管理接口返回错误代码：" + exception.Message, null);
+            await ShowMessageAsync("OpenAI 账号登录失败", "登录失败，错误代码：" + exception.Message, null);
         }
     }
 
@@ -3339,7 +3339,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             {
                 if (result.Status == "succeeded")
                 {
-                    statusText.Text = "登录成功，OAuth 凭据已加密保存到本机。";
+                    statusText.Text = "登录成功，登录信息已加密保存在本机。";
                     accountText.Text = string.IsNullOrWhiteSpace(result.Email)
                         ? $"账号：{result.DisplayName ?? "OpenAI 账号"}"
                         : $"账号：{result.DisplayName ?? "OpenAI 账号"} · {result.Email}";
@@ -3388,11 +3388,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var detail = code switch
         {
             "oauth_provider_missing" => "请先保存并启用一个 OpenAI OAuth 供应商。",
-            "codex_oauth_not_configured" or "oauth_not_configured" => "内置 OpenAI/Codex OAuth 参数尚未加载，请重启网关后重试。",
+            "codex_oauth_not_configured" or "oauth_not_configured" => "OAuth 登录参数尚未加载，请重启网关后重试。",
             "oauth_provider_unreachable" => "OpenAI 登录服务暂时无法连接，请检查当前网络和代理。",
-            "oauth_browser_unavailable" => "系统浏览器无法打开，请手动复制授权地址，或改用设备码登录。",
-            "gateway_not_initialized" or "local_api_key_required" or "invalid_local_api_key" => "请先创建并启用一个可恢复明文的 Local API Key。",
-            _ => "管理接口返回错误代码：" + code
+            "oauth_browser_unavailable" => "系统浏览器无法打开，请手动复制登录链接，或改用设备码登录。",
+            "gateway_not_initialized" or "local_api_key_required" or "invalid_local_api_key" => "请先在「API Key」页创建并启用一个 Local API Key。",
+            _ => "操作失败，错误代码：" + code
         };
         await ShowMessageAsync(title, detail, null);
     }
@@ -3417,7 +3417,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private static bool TryParseDeviceLoginStart(string body, out CodexDeviceLoginStart result, out string error)
     {
         result = default!;
-        error = "OAuth 设备码响应缺少必要字段。";
+        error = "登录信息不完整，请重试。";
         try
         {
             using var document = JsonDocument.Parse(body);
@@ -3441,7 +3441,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (JsonException)
         {
-            error = "OAuth 设备码响应不是有效 JSON。";
+            error = "登录返回格式异常，请重试。";
             return false;
         }
     }
@@ -3449,7 +3449,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     private static bool TryParseBrowserLoginStart(string body, out CodexBrowserLoginStart result, out string error)
     {
         result = default!;
-        error = "浏览器 OAuth 响应缺少必要字段。";
+        error = "登录信息不完整，请重试。";
         try
         {
             using var document = JsonDocument.Parse(body);
@@ -3472,7 +3472,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (JsonException)
         {
-            error = "浏览器 OAuth 响应不是有效 JSON。";
+            error = "登录返回格式异常，请重试。";
             return false;
         }
     }
@@ -3577,10 +3577,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         DetailNameBox.Text = provider.Name;
         ConfigureAcpButton.Visibility = provider.Kind == ProviderKind.AcpAgent ? Visibility.Visible : Visibility.Collapsed;
         DetailUrlBox.Text = provider.BaseUrl;
-        DetailUrlBox.Header = provider.Kind == ProviderKind.AcpAgent ? "ACP 本机进程（在本机配置中管理）" : isCodexOAuth
-            ? "Codex Responses 地址（可留空，由 OAuth:Codex 配置决定）"
+        DetailUrlBox.Header = provider.Kind == ProviderKind.AcpAgent ? "ACP 本机程序（在配置中管理）" : isCodexOAuth
+            ? "Codex 服务地址（可留空，默认使用内置配置）"
             : provider.Kind == ProviderKind.AntigravityOAuth
-                ? "Google OAuth 地址（由网关管理）"
+                ? "Google 服务地址（自动管理）"
             : isWorkBuddy
                 ? "WorkBuddy 服务地址（https://copilot.tencent.com）"
             : "OpenAI Compatible Base URL";
@@ -3633,7 +3633,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         // 限额参考：填充编辑器、先恢复 OAuth 缓存后立即刷新，并在详情页停留期间每分钟刷新。
         LoadQuotaEditor(provider);
         ProviderPerformanceRequestText.Text = "成功率：读取中…";
-        ProviderPerformanceTtftText.Text = "首字响应：读取中…";
+        ProviderPerformanceTtftText.Text = "首字延迟：读取中…";
         ProviderPerformanceSpeedText.Text = "生成速度：读取中…";
         ProviderPerformanceSamplesText.Text = string.Empty;
         _ = LoadProviderPerformanceAsync(provider.Id);
@@ -3777,7 +3777,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         catch (Exception exception)
         {
             ApplyNetworkOptions(ProviderNetworkOptions.Direct);
-            ShowProviderNetworkStatus(InfoBarSeverity.Error, "无法读取该供应商的网络设置，已临时显示直连；保存前请重试。", exception);
+            ShowProviderNetworkStatus(InfoBarSeverity.Error, "无法读取网络设置，当前显示为直连。请重新打开页面后再保存。", exception);
         }
         finally
         {
@@ -3865,7 +3865,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (Exception exception) when (exception is ArgumentException or UriFormatException)
         {
-            ShowProviderNetworkStatus(InfoBarSeverity.Error, "指定代理必须是有效的 HTTP / HTTPS / SOCKS5 地址，且不能包含凭据、路径、查询或片段。");
+            ShowProviderNetworkStatus(InfoBarSeverity.Error, "代理地址格式无效。请填写有效的 HTTP / HTTPS / SOCKS5 地址（不要包含用户名、密码、路径或参数）。");
             return;
         }
 
@@ -3874,7 +3874,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var cancellation = new CancellationTokenSource();
         _providerNetworkCheckCancellation = cancellation;
         ProviderNetworkCheckButton.IsEnabled = false;
-        ShowProviderNetworkStatus(InfoBarSeverity.Informational, "正在检查公开目录端点…");
+        ShowProviderNetworkStatus(InfoBarSeverity.Informational, "正在检测供应商连接…");
         try
         {
             var result = await _commandCodeConnectionProbe.CheckAsync(baseUri, network, cancellation.Token);
@@ -3886,7 +3886,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             if (result.HttpStatus is >= 200 and < 300 && result.HasValidCatalog)
             {
                 ShowProviderNetworkStatus(InfoBarSeverity.Success,
-                    $"公开目录端点可访问，模型目录有效（{result.ModelCount ?? 0} 个模型）；这不能证明 API Key 有效。");
+                    $"连接正常，获取到 {result.ModelCount ?? 0} 个模型（不代表 API Key 一定可用）。");
             }
             else if (result.HttpStatus is int status)
             {
@@ -3946,7 +3946,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (string.IsNullOrWhiteSpace(name) || (!isOAuth && !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)) || !validBaseUrl)
         {
             await ShowMessageAsync("请检查输入", isOAuth
-                ? "名称必填；Base URL 可留空，但填写时必须是绝对 URI。"
+                ? "名称必填；Base URL 可留空，填写时请提供完整网址。"
                 : "名称和有效的 Base URL 是必填项。", null);
             return false;
         }
@@ -4022,7 +4022,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 }
                 catch (Exception exception) when (exception is ArgumentException or UriFormatException)
                 {
-                    await ShowMessageAsync("代理地址无效", "指定代理必须是有效的 HTTP / HTTPS / SOCKS5 地址，且不能包含凭据、路径、查询或片段。", null);
+                    await ShowMessageAsync("代理地址无效", "代理地址格式无效。请填写有效的 HTTP / HTTPS / SOCKS5 地址（不要包含用户名、密码、路径或参数）。", null);
                     return false;
                 }
                 await _repository.SaveProviderAndAppSettingAsync(
@@ -4076,7 +4076,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
             var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
             var detail = isOAuth
-                ? "将移除本机 OpenAI OAuth 账号供应商及其本地加密凭据；不会影响 OpenAI 账号本身。此操作不可撤销。"
+                ? "将移除本机保存的 OpenAI OAuth 账号及登录信息，不会影响你的 OpenAI 账号本身。此操作不可撤销。"
                 : affectedModels.Length > 0
                     ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
                     : "此操作不可撤销。";
@@ -4300,11 +4300,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         ProviderBalanceHintText.Text = hasCustomEndpoint
             ? customValid
-                ? "仅在点击“获取余额”时向此 HTTPS 地址发送 Bearer 供应商 API Key。"
-                : "地址无效：必须使用 HTTPS 标准端口，且不能包含用户名、密码或片段。"
+                ? "仅在点击“获取余额”时，向此 HTTPS 地址发送供应商 API Key。"
+                : "地址无效：必须使用标准端口的 HTTPS 地址，且不能包含用户名、密码或锚点。"
             : officialSupported
                 ? ProviderBalanceClient.GetSupportHint(baseUrl) + " 点击“获取余额”后才会请求。"
-                : "请填写并保存 HTTPS 查询接口地址；不会自动向未配置地址发送 API Key。";
+                : "请填写并保存 HTTPS 查询地址，系统不会自动向未知地址发送 API Key。";
         if (enabled && !hasCustomEndpoint && !officialSupported)
         {
             ProviderBalanceText.Text = "请配置自定义 HTTPS 查询接口";
@@ -4325,16 +4325,16 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         ProviderBalanceText.Text = code switch
         {
-            "provider_balance_disabled" => "请先启用供应商账户余额卡片。",
-            "provider_balance_custom_endpoint_invalid" => "自定义查询地址必须是有效的 HTTPS 标准端口地址。",
+            "provider_balance_disabled" => "请先开启账户余额查询。",
+            "provider_balance_custom_endpoint_invalid" => "自定义查询地址必须使用标准端口的 HTTPS 地址。",
             "provider_balance_management_key_required" => "OpenRouter 余额接口需要 Management Key。",
             "provider_balance_minimax_secret_key_required" => "MiniMax 账户余额查询仅支持 sk-api- 开头的 Secret API Key。",
-            "provider_balance_auth_failed" => "供应商拒绝了 API Key，请检查密钥和账户权限。",
+            "provider_balance_auth_failed" => "API Key 无效或权限不足，请检查后重试。",
             "provider_balance_api_key_required" => "请先填写并保存有效的供应商 API Key。",
             "provider_balance_key_unavailable" => "保存的 API Key 无法读取，请重新保存密钥。",
             "provider_balance_unreachable" => "暂时无法连接供应商余额接口。",
             "provider_balance_timeout" => "供应商余额查询超时。",
-            "provider_balance_response_invalid" => "供应商返回的余额数据格式无法识别。",
+            "provider_balance_response_invalid" => "返回的余额数据无法识别。",
             "provider_balance_upstream_error" => "供应商余额接口暂时不可用。",
             "gateway_not_running" => "网关未运行。",
             "local_api_key_required" => "请先创建并启用 Local API Key。",
@@ -4609,7 +4609,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (provider.Kind != ProviderKind.AntigravityOAuth) return;
         var version = ++_oauthQuotaLoadVersion;
         QuotaOAuthEstimateButton.IsEnabled = false;
-        SetQuotaStatus("正在根据 Antigravity 额度变化和网关计费推算…");
+        SetQuotaStatus("正在推算套餐额度…");
         string? expectedScopeKey = null;
         try
         {
@@ -4744,17 +4744,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             AntigravityQuotaReferenceView.Apply(
                 OAuthQuotaReferencePresentation.Empty(provider.Name, "额度未知"), DateTimeOffset.UtcNow, showHeader: false);
             SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
-            SetQuotaStatus("Antigravity 账号额度暂时无法获取：" + code);
+            SetQuotaStatus("无法获取 Antigravity 额度（" + code + "）");
             return;
         }
 
         if (_antigravityOAuthQuotaSnapshot is not null)
-            SetQuotaStatus("实时刷新失败，保留上次 Antigravity 额度：" + code);
+            SetQuotaStatus("刷新失败，仍显示上次记录（" + code + "）");
         else
         {
             AntigravityQuotaReferenceView.Apply(
                 OAuthQuotaReferencePresentation.Empty(provider.Name, "额度未知"), DateTimeOffset.UtcNow, showHeader: false);
-            SetQuotaStatus("Antigravity 账号额度暂时无法获取：" + code);
+            SetQuotaStatus("无法获取 Antigravity 额度（" + code + "）");
         }
     }
 
@@ -4768,7 +4768,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var version = ++_oauthQuotaEstimateLoadVersion;
         QuotaOAuthEstimateButton.IsEnabled = false;
         ClearOAuthQuotaEstimateTitles();
-        QuotaOAuthEstimateText.Text = "正在根据额度变化和网关计费推算…";
+        QuotaOAuthEstimateText.Text = "正在推算套餐额度…";
         try
         {
             var app = (App)Application.Current;
@@ -4844,7 +4844,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
 
         ClearOAuthQuotaEstimateTitles();
-        QuotaOAuthEstimateText.Text = "套餐额度暂时无法推算：" + code;
+        QuotaOAuthEstimateText.Text = "暂时无法推算额度（" + code + "）";
     }
 
     private void ApplyOAuthQuotaEstimate(OAuthQuotaEstimateView estimate)
@@ -4899,12 +4899,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         target.Text = $"(≈{FormatQuotaCny(estimate.EstimatedCycleLimitCny)}{suffix})";
         target.Visibility = Visibility.Visible;
 
-        var tooltip = "整周期 API 等效参考，不是官方订阅面值或扣额保证。" + Environment.NewLine +
+        var tooltip = "按 API 用量估算的整周期等效额度，仅供参考，不代表官方配额。" + Environment.NewLine +
             $"采样区间: {estimate.ObservedFromUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} 至 {estimate.ObservedToUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}" + Environment.NewLine +
             $"额度变化: {estimate.ObservedPercentDelta:N2}% · 已知成本: {FormatQuotaCny(estimate.GatewayCostCny)}";
         if (estimate.Quality == "conservative")
         {
-            tooltip += Environment.NewLine + "保守参考：存在部分计价、未知调用、低置信变化或历史样本。";
+            tooltip += Environment.NewLine + "保守估算：部分调用缺少价格或使用历史数据。";
         }
         tooltip += Environment.NewLine +
             $"置信度: {estimate.Confidence} · 完整计价: {estimate.FullyPricedAttemptCount} · 部分计价: {estimate.PartiallyPricedAttemptCount} · 未计价: {estimate.UnpricedAttemptCount} · 未归属: {estimate.UnattributedAttemptCount}";
@@ -4945,8 +4945,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             "awaiting_usage_change" when diagnostic.ObservedPercentDelta is { } delta =>
                 $"已累计变化 {delta:N2} 个百分点，继续使用后自动计算。",
             "awaiting_usage_change" => "等待额度变化，继续使用后自动计算。",
-            "unpriced_gateway_usage" => "有上游用量缺少完整价格，暂不估算。",
-            "no_gateway_cost" => "该时段没有可归因的网关用量。",
+            "unpriced_gateway_usage" => "部分用量缺少价格，暂不估算。",
+            "no_gateway_cost" => "该时段暂无可统计的网关用量。",
             "no_observations" => "尚无额度历史，请先刷新账号额度。",
             "quota_window_not_reported" => "当前套餐未返回该额度窗口。",
             _ => "暂不显示估算。"
@@ -5565,7 +5565,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var isOAuth = isCodexOAuth || isAntigravityOAuth;
         QuotaReferenceDescriptionText.Text = isOAuth
             ? string.Empty
-            : "改动自动保存；按网关请求记录估算供应商额度使用情况，仅用于展示和提醒，不会阻止下游调用。";
+            : "自动保存。根据经过网关的请求估算额度用量，仅供参考，不会拦截请求。";
         QuotaReferenceDescriptionText.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaMasterToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaFiveHourToggle.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
@@ -5638,7 +5638,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         // 周期刷新时间只负责锚定窗口；当前已用额度对应的校准时刻记录在 Baseline 中。
         baselineText.Text = plan.Baseline is { } baseline
             ? $"额度刷新 {ProviderQuotaTime.ToLocal(baseline.StartedAtUtc):MM-dd HH:mm}，校准时已用 {FormatQuotaCny(baseline.InitialUsedCny)}"
-            : "未校准：按默认周期边界统计网关记录；校准可设置目前已使用额度";
+            : "未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。";
     }
 
     private ProviderQuotaReference BuildQuotaReferenceFromEditor()
@@ -5744,7 +5744,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new TextBlock
         {
-            Text = "额度刷新日期/时间只用于设定周期重置点，刷新时可用额度视为 100%；下方输入的是校准当下供应商显示的已使用额度。校准后只累计新的网关调用，再次校准将整体替换旧校准。",
+            Text = "刷新日期和时间仅用于确定重置周期；下方请输入供应商当前显示的已用额度。校准后将在此基础上累计新请求，再次校准会覆盖旧值。",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.75
         });
@@ -5929,7 +5929,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             "100.0%",
             "已用 ¥0.00 (0.0%)",
             remainingText,
-            "等待首次调用；首次供应商调用将启动 " + periodName + "计时",
+            "等待首次请求；发起第一次请求后开始 " + periodName + " 计时",
             "周期未开始，不进行用量统计");
     }
 
@@ -5993,7 +5993,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         else
         {
-            baselineText = "未校准：按默认周期边界统计网关记录";
+            baselineText = "未校准：按默认周期统计";
         }
 
         return new(sweep, state, centerText, usedText, remainingText, windowText, baselineText);
@@ -6131,7 +6131,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
             var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
             var detail = isOAuth
-                ? "将移除本机 OpenAI OAuth 账号供应商及其本地加密凭据；不会影响 OpenAI 账号本身。此操作不可撤销。"
+                ? "将移除本机保存的 OpenAI OAuth 账号及登录信息，不会影响你的 OpenAI 账号本身。此操作不可撤销。"
                 : affectedModels.Length > 0
                     ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
                     : "此操作不可撤销。";
@@ -6215,7 +6215,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
         {
-            await ShowMessageAsync("旧版商汤接口不提供模型目录探测", "请先手动添加商汤模型 ID，再运行该模型的测试。", null);
+            await ShowMessageAsync("该接口不支持自动获取模型", "请先手动添加模型 ID，再运行测试。", null);
             return;
         }
 
@@ -6226,12 +6226,12 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             stopwatch.Stop();
             await ShowMessageAsync(
                 "供应商测试通过",
-                $"{provider.Name} 连通正常（{DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}），GET /models 返回 {models.Length} 个模型。",
+                $"{provider.Name} 连接正常（{DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}），获取到 {models.Length} 个模型。",
                 null);
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("供应商测试失败", exception.Message + "\n（模型保持「未测试」状态，不会标记为不支持。）", null);
+            await ShowMessageAsync("供应商测试失败", exception.Message + "\n模型状态保持不变。", null);
         }
     }
 
@@ -6241,14 +6241,14 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
-            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "网关未运行，无法验证本机 OAuth 状态。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "网关未运行，请先启动网关。", null);
             return;
         }
 
         var localApiKey = ResolveLocalApiKeyForDisplay();
         if (string.IsNullOrWhiteSpace(localApiKey))
         {
-            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "没有可用的 Local API Key，无法访问网关 OAuth 状态接口。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "没有可用的 Local API Key，请先在「API Key」页创建并启用一个。", null);
             return;
         }
 
@@ -6265,13 +6265,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             if (!response.IsSuccessStatusCode)
             {
                 var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
-                await ShowMessageAsync("OpenAI OAuth 连接测试失败", "网关 OAuth 状态接口未能验证账号：" + code, null);
+                await ShowMessageAsync("OpenAI OAuth 连接测试失败", "无法验证账号登录状态（" + code + "）。", null);
                 return;
             }
 
             if (!TryParseOAuthQuotaSnapshot(body, out var snapshot))
             {
-                await ShowMessageAsync("OpenAI OAuth 连接测试失败", "网关返回的 OAuth 额度状态格式无效，无法确认登录连接。", null);
+                await ShowMessageAsync("OpenAI OAuth 连接测试失败", "账号状态返回格式无效，请重试。", null);
                 return;
             }
 
@@ -6285,28 +6285,28 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var planSummary = string.IsNullOrWhiteSpace(snapshot.PlanType) ? string.Empty : $"；方案 {snapshot.PlanType}";
             await ShowMessageAsync(
                 "OpenAI OAuth 连接正常",
-                $"网关已通过本机 OAuth 状态接口验证登录并读取账号额度{planSummary}；{balanceSummary}。耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}。此测试不发送模型推理请求。",
+                $"登录有效{planSummary}，{balanceSummary}（耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}）。此测试不会消耗模型额度。",
                 null);
         }
         catch (HttpRequestException)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "无法连接网关本机 OAuth 状态接口。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "无法连接网关，请确认网关正在运行。", null);
         }
         catch (JsonException)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "网关 OAuth 状态响应无法解析。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "账号状态返回格式异常，请重试。", null);
         }
         catch (OperationCanceledException)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "读取网关 OAuth 状态超时或已取消。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "检测超时或已取消。", null);
         }
         catch (Exception)
         {
             stopwatch.Stop();
-            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "读取网关 OAuth 状态时发生错误。", null);
+            await ShowMessageAsync("OpenAI OAuth 连接测试失败", "检测时发生错误，请重试。", null);
         }
     }
 
@@ -6320,7 +6320,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             stopwatch.Stop();
             await ShowMessageAsync(
                 "Google OAuth 连接正常",
-                $"网关已通过本机 OAuth 凭据读取模型目录（{models.Length} 个模型）。耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}。此测试不发送模型推理请求。",
+                $"连接正常，获取到 {models.Length} 个模型（耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}）。此测试不会消耗模型额度。",
                 null);
         }
         catch (Exception exception)
@@ -6339,7 +6339,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             stopwatch.Stop();
             await ShowMessageAsync(
                 "WorkBuddy 连接正常",
-                $"网关已验证 WorkBuddy 状态并读取模型目录（{models.Length} 个模型）。耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}。此测试不发送模型推理请求。",
+                $"连接正常，获取到 {models.Length} 个模型（耗时 {DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}）。此测试不会消耗模型额度。",
                 null);
         }
         catch (Exception exception)
@@ -6570,19 +6570,19 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (IsOAuthProviderKind(provider.Kind))
         {
             statusText.Text = provider.Kind == ProviderKind.CodexOAuth
-                ? "OpenAI 模型列表需要单独授权；授权凭据只用于获取列表，不用于推理。"
-                : "OAuth 模型目录会通过本机网关使用已登录账号获取，不会把访问令牌交给桌面 UI。";
+                ? "获取 OpenAI 模型列表需要单独授权，该授权仅用于读取列表。"
+                : "将使用当前已登录的账号获取模型列表。";
         }
         else if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
         {
             supportsModelDiscovery = false;
             fetchButton.Visibility = Visibility.Collapsed;
             modelList.Visibility = Visibility.Collapsed;
-            statusText.Text = "旧版融合模态接口没有兼容的模型目录端点，请在下方手动填写模型 ID。";
+            statusText.Text = "该接口不支持自动获取模型列表，请在下方手动填写模型 ID。";
         }
         else if (provider.Kind == ProviderKind.AcpAgent)
         {
-            statusText.Text = "正在从 ACP 会话读取模型目录；目录获取失败时仍可在下方手动填写精确模型 ID。";
+            statusText.Text = "正在读取可用模型；如果获取失败，可在下方手动填写模型 ID。";
         }
 
         var commandCodeEntries = new Dictionary<string, CommandCodeModelCatalogEntry>(StringComparer.OrdinalIgnoreCase);
@@ -6658,10 +6658,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 RestoreCatalogSelection(models);
                 statusText.Text = models.Length == 0
                     ? provider.Kind == ProviderKind.AcpAgent
-                        ? "ACP 会话没有返回可用模型；请确认官方 CLI 已登录，或手动填写精确模型 ID。"
+                        ? "未获取到可用模型。请确认官方 CLI 已登录，或在下方手动填写模型 ID。"
                         : IsOAuthProviderKind(provider.Kind)
-                        ? "OAuth 账号返回的可用模型列表为空；请确认账号已登录且当前账号有可用模型权限。"
-                        : "未获取到模型。请确认 Base URL 正确、API Key 有效，供应商需提供 OpenAI 兼容的 GET /models 接口。"
+                        ? "未获取到可用模型，请确认账号已登录且有可用权限。"
+                        : "未获取到模型。请检查 Base URL 和 API Key 是否正确，或确认供应商支持获取模型列表。"
                     : $"共 {models.Length} 个模型，勾选后点「导入并完成」；或在手动输入中直接填写。";
             }
             catch (Exception exception)
@@ -6903,7 +6903,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         var performancePanel = BuildPerformanceMetricsPanel("API 性能统计（最近 7 天）", modelPerformance, performanceUnavailable);
         var displayNameBox = new TextBox { Text = model.DisplayName, Header = "显示名称" };
-        var protocolCombo = new ComboBox { Header = "该模型的上游协议", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var protocolCombo = new ComboBox { Header = "该模型的请求协议", HorizontalAlignment = HorizontalAlignment.Stretch };
         protocolCombo.Items.Add(new ComboBoxItem { Content = "继承供应商设置", Tag = null });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "Chat Completions", Tag = UpstreamProtocol.ChatCompletions });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "Responses", Tag = UpstreamProtocol.Responses });
@@ -7222,7 +7222,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var publicModelId = ResolveImplicitDownstreamModelId(snapshot, model);
             if (string.IsNullOrWhiteSpace(publicModelId))
             {
-                await ShowMessageAsync("无法复制模型 ID", "当前配置没有可用的下游调用 ID。", null);
+                await ShowMessageAsync("无法复制模型 ID", "当前配置没有可用的客户端调用 ID。", null);
                 return;
             }
 
@@ -7770,7 +7770,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 }
                 catch (Exception)
                 {
-                    copyButton.Content = "Clipboard unavailable";
+                    copyButton.Content = "无法访问剪贴板";
                 }
             };
             var dialog = new ContentDialog
@@ -7785,7 +7785,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     Children =
                     {
                         nameBox,
-                        new TextBlock { Text = "Key 已用当前 Windows 用户 DPAPI 加密保存；重启应用后仍可在列表中显示或复制。请勿将 Key 分享给他人。", TextWrapping = TextWrapping.Wrap },
+                        new TextBlock { Text = "Key 已加密保存在本机，之后可随时在列表中查看或复制。请勿分享给他人。", TextWrapping = TextWrapping.Wrap },
                         keyText,
                         copyButton
                     }
@@ -7908,7 +7908,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = "仅修改本地显示名称，Key 本身与哈希不变。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap }, nameBox } }
+            Content = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = "只修改显示名称，不会影响 Key 本身。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap }, nameBox } }
         };
 
         if (await dialog.ShowAsync() != ContentDialogResult.Primary)
@@ -7980,8 +7980,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         if (!TryGetRawLocalApiKey(key, out var rawKey))
         {
-            await ShowMessageAsync("无法显示 Key 明文",
-                "该 Key 没有可恢复的 DPAPI 密文，或当前 Windows 用户无法解密。请重新生成一个 Key。", null);
+            await ShowMessageAsync("无法显示 Key",
+                "无法读取该 Key（可能是旧版创建或加密已失效）。请重新生成一个 Key。", null);
             return;
         }
 
@@ -7998,7 +7998,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             }
             catch (Exception)
             {
-                copyButton.Content = "Clipboard unavailable";
+                copyButton.Content = "无法访问剪贴板";
             }
         };
         var dialog = new ContentDialog
@@ -8012,7 +8012,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 Spacing = 8,
                 Children =
                 {
-                    new TextBlock { Text = "明文仅在显示或复制时短暂进入进程内存；数据库保存的是 DPAPI 密文和哈希。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
+                    new TextBlock { Text = "Key 已加密保存在本机，仅在查看或复制时临时读取。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                     keyText,
                     copyButton
                 }
@@ -8030,8 +8030,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
         if (!TryGetRawLocalApiKey(key, out var rawKey))
         {
-            await ShowMessageAsync("无法复制 Key 明文",
-                "该 Key 没有可恢复的 DPAPI 密文，或当前 Windows 用户无法解密。请重新生成一个 Key。", null);
+            await ShowMessageAsync("无法复制 Key",
+                "无法读取该 Key（可能是旧版创建或加密已失效）。请重新生成一个 Key。", null);
             return;
         }
 
@@ -8075,10 +8075,10 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 ? (IsHttpsEndpoint(settings.DeviceAuthorizationEndpoint)
                     ? "已就绪：一键浏览器登录会自动完成 OpenAI 授权，设备码可作备用。"
                     : "已就绪：一键浏览器登录会自动完成 OpenAI 授权；设备码备用方式未配置。")
-                : "内置 OpenAI/Codex OAuth 参数尚未加载，请重启网关后重试。";
+                : "OAuth 登录参数尚未加载，请重启网关后重试。";
             if (settings.HasClientSecret && !settings.ClientSecretUsable)
             {
-                CodexOAuthStatusText.Text += " 已保存的 client_secret 无法由当前 Windows 用户解密，请重新保存。";
+                CodexOAuthStatusText.Text += " 已保存的 client_secret 无法在本机解密，请重新保存。";
             }
         }
         catch (Exception exception)
@@ -8149,17 +8149,17 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         bool clientSecretConfigured,
         bool runtimeLoaded)
     {
-        var prefix = runtimeLoaded ? "运行时已读取：" : string.Empty;
+        var prefix = runtimeLoaded ? "已生效：" : string.Empty;
         if (!oauthConfigured)
         {
-            return prefix + "内置 OpenAI/Codex OAuth 客户端尚未加载。";
+            return prefix + "OAuth 登录参数尚未加载。";
         }
 
         if (!identityConfigured || !responsesConfigured)
         {
             var missing = new List<string>();
             if (!identityConfigured) missing.Add("账号身份解析");
-            if (!responsesConfigured) missing.Add("Responses 端点/协议参数");
+            if (!responsesConfigured) missing.Add("Responses 地址和协议参数");
             var detail = prefix + "配置不完整，缺少：" + string.Join("、", missing) + "。";
             if (!deviceConfigured)
             {
@@ -8169,8 +8169,8 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             return detail;
         }
 
-        return prefix + "OpenAI/Codex 浏览器 OAuth、账号身份解析和 Responses 均已就绪" +
-               (deviceConfigured ? "，设备码已配置为备用方式" : "，设备码备用方式未配置") +
+        return prefix + "OpenAI/Codex 浏览器登录、账号识别和 Responses 均已就绪" +
+               (deviceConfigured ? "，已启用备用设备码" : "，未配置备用设备码") +
                (clientSecretConfigured ? "（client_secret 已加密保存）。" : "。");
     }
 
@@ -8278,18 +8278,18 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             await AfterSaveAsync();
             await RefreshCodexOAuthStatusAsync();
-            await ShowMessageAsync("OAuth 配置已保存", "OpenAI OAuth 高级配置已更新并应用热重载。", null);
+            await ShowMessageAsync("OAuth 配置已保存", "OpenAI OAuth 高级配置已保存并自动生效。", null);
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存 OAuth 配置", "配置未保存；请检查当前 Windows 用户的 DPAPI 状态和本机数据目录。", exception);
+            await ShowMessageAsync("未能保存 OAuth 配置", "配置未保存。请检查本机数据目录和系统加密权限后重试。", exception);
         }
     }
 
     private async void CodexOAuthResetButton_Click(object sender, RoutedEventArgs e)
     {
         await PopulateCodexOAuthSettingsFieldsAsync();
-        await ShowMessageAsync("已还原配置", "已将表单恢复为当前数据库保存的配置内容。", null);
+        await ShowMessageAsync("已还原配置", "已恢复为上次保存的配置。", null);
     }
 
     private async Task<CodexOAuthSettingsForm> LoadCodexOAuthSettingsAsync()
@@ -8404,7 +8404,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                 AutoStartSwitch.IsOn = previous;
                 AutoStartSilentSwitch.IsEnabled = previous;
                 _updatingWindowSettings = false;
-                await ShowMessageAsync("未能保存设置", "无法更新 Windows 开机自启动注册表项，请检查当前用户权限后重试。", null);
+                await ShowMessageAsync("未能保存设置", "无法设置开机自启动，请检查当前用户权限后重试。", null);
                 return;
             }
 
@@ -8447,7 +8447,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     _updatingWindowSettings = true;
                     AutoStartSilentSwitch.IsOn = previous;
                     _updatingWindowSettings = false;
-                    await ShowMessageAsync("未能保存设置", "无法更新 Windows 开机自启动注册表项，请检查当前用户权限后重试。", null);
+                    await ShowMessageAsync("未能保存设置", "无法设置开机自启动，请检查当前用户权限后重试。", null);
                     return;
                 }
             }
@@ -8663,7 +8663,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     app.MicrosoftToDoAccount.DefaultClientId,
                     StringComparison.OrdinalIgnoreCase);
                 MicrosoftToDoStatusText.Text = string.IsNullOrWhiteSpace(activeClientId)
-                    ? "检测到旧版登录凭据，但缺少其 Client ID。请在高级设置中使用原应用重新登录。"
+                    ? "检测到旧版登录信息，但缺少应用 ID。请在高级设置中重新登录。"
                     : usesProjectClient
                         ? string.IsNullOrWhiteSpace(savedListId)
                             ? "已连接 Microsoft To Do（项目应用）；刷新清单并选择导出目标。"
@@ -8843,11 +8843,11 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             await app.MicrosoftToDoAccount.SignOutAsync();
             _hasMicrosoftToDoCredentials = false;
             MicrosoftToDoListCombo.Items.Clear();
-            MicrosoftToDoStatusText.Text = "已清除此设备上的 To Do 登录凭据；Microsoft 端授权不会被撤销。";
+            MicrosoftToDoStatusText.Text = "已清除本机 To Do 登录信息；Microsoft 账号的授权不会被自动撤销。";
         }
         catch (Exception exception)
         {
-            MicrosoftToDoStatusText.Text = "清除登录凭据失败：" + exception.Message;
+            MicrosoftToDoStatusText.Text = "退出登录失败：" + exception.Message;
         }
         finally
         {
@@ -9038,7 +9038,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
                     new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
 
                 var res = await adapter.SearchAsync(new LLMGateway.Core.Search.SearchQuery("ping", MaxResults: 1), cts.Token);
-                return (Success: true, Message: $"测试成功！耗时: {res.ElapsedMilliseconds}ms，返回结果: {res.Results.Count} 条");
+                return (Success: true, Message: $"测试成功，耗时 {res.ElapsedMilliseconds} ms，返回 {res.Results.Count} 条结果。");
             }
             catch (Exception ex)
             {
@@ -9171,7 +9171,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
 
             if (resp.IsSuccessStatusCode)
             {
-                SearchTestStatusText.Text = $"✓ 搜索成功！耗时: {sw.ElapsedMilliseconds}ms (HTTP {(int)resp.StatusCode})";
+                SearchTestStatusText.Text = $"✓ 搜索成功，耗时 {sw.ElapsedMilliseconds} ms (HTTP {(int)resp.StatusCode})";
                 SearchTestResultText.Text = FormatJson(body);
             }
             else
@@ -9211,7 +9211,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
     {
         var isNew = existing is null;
         var nameBox = new TextBox { Header = "搜索源显示名称", Text = existing?.Name ?? "", PlaceholderText = "例如：元宝搜索" };
-        var kindCombo = new ComboBox { Header = "上游类型", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var kindCombo = new ComboBox { Header = "供应商类型", HorizontalAlignment = HorizontalAlignment.Stretch };
         var kinds = new[] { "Tavily", "Bailian", "Metaso", "Yuanbao", "Serper", "Brave", "SearXNG", "CustomHttp", "Mcp" };
         var kindLabels = new[] { "Tavily Search API", "阿里云百炼 WebSearch", "秘塔 AI 搜索", "腾讯元宝搜索", "Serper (Google Search)", "Brave Search API", "SearXNG 自建引擎", "通用自定义 HTTP API", "外部 MCP 搜索服务" };
         for (var i = 0; i < kinds.Length; i++)
@@ -9256,7 +9256,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         {
             Header = "API Key / Token",
             Password = initialKey,
-            PlaceholderText = isNew ? "输入上游 API Key / Token" : "留空则无鉴权",
+            PlaceholderText = isNew ? "输入供应商 API Key / Token" : "留空表示不使用密钥",
             PasswordRevealMode = PasswordRevealMode.Hidden,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
@@ -9418,7 +9418,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         ArgumentNullException.ThrowIfNull(provider);
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
-            throw new InvalidOperationException("OAuth 供应商不提供 API-key /models 探测；请手动添加 Responses 模型 ID。");
+            throw new InvalidOperationException("OAuth 供应商不支持自动获取模型，请手动添加模型 ID。");
         }
 
         var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
@@ -9440,7 +9440,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (provider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
             !OpenCodeApiKeyFormat.IsSingleToken(apiKey))
         {
-            throw new InvalidOperationException("已保存的 OpenCode API Key 不是单个密钥。请在供应商详情页粘贴对应服务控制台的 API Key 并保存。");
+            throw new InvalidOperationException("保存的 OpenCode API Key 格式无效，请从控制台重新复制单个 API Key 并保存。");
         }
         var baseUrl = provider.BaseUrl.TrimEnd('/');
         var candidates = provider.Kind == ProviderKind.OpenCodeGoApiKey
@@ -9481,7 +9481,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         if (response is null || !response.IsSuccessStatusCode)
         {
             var detail = failedStatusCode is null ? "请求失败" : $"HTTP {failedStatusCode}";
-            throw new InvalidOperationException($"供应商返回 {detail}。请确认 Base URL 与 API Key 有效，且供应商提供 OpenAI 兼容的 /models 接口。");
+            throw new InvalidOperationException($"供应商返回 {detail}。请确认 Base URL 和 API Key 有效，且支持获取模型列表。");
         }
 
         using (response)
@@ -9520,13 +9520,13 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
-            throw new InvalidOperationException("网关未运行，请先启动网关服务。");
+            throw new InvalidOperationException("网关未运行，请先启动网关。");
         }
 
         var localApiKey = ResolveLocalApiKeyForDisplay();
         if (string.IsNullOrWhiteSpace(localApiKey))
         {
-            throw new InvalidOperationException("没有可用的 Local API Key，请先创建并启用一个可恢复明文的 Local API Key。");
+            throw new InvalidOperationException("没有可用的 Local API Key，请先在「API Key」页创建并启用一个。");
         }
 
         var oauthRoute = provider.Kind switch
@@ -9546,25 +9546,25 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
             var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
             var detail = code switch
             {
-                "oauth_account_missing" or "oauth_login_required" => GetOAuthProviderDisplayName(provider) + " 尚未完成登录，请先在供应商详情页完成登录。",
-                "codex_siwc_catalog_login_required" => "尚未完成 OpenAI 模型目录的独立授权，暂时无法读取账号模型列表。",
-                "codex_siwc_account_mismatch" => "模型目录授权的 OpenAI 账号与当前 OpenAI OAuth 账号不同。请在浏览器中选择当前 OpenAI OAuth 使用的账号后重试。",
-                "codex_siwc_permission_missing" => "OpenAI 未授予读取模型目录所需权限，暂时无法读取账号模型列表。",
-                "oauth_account_disabled" => GetOAuthProviderDisplayName(provider) + " 本机账号已停用，请先启用账号。",
+                "oauth_account_missing" or "oauth_login_required" => GetOAuthProviderDisplayName(provider) + " 尚未登录，请先在供应商详情页登录。",
+                "codex_siwc_catalog_login_required" => "尚未授权读取 OpenAI 模型列表，请先完成授权。",
+                "codex_siwc_account_mismatch" => "授权模型列表时登录的 OpenAI 账号与当前账号不一致，请在浏览器中切换为同一账号后重试。",
+                "codex_siwc_permission_missing" => "OpenAI 未授予读取模型列表的权限，暂时无法获取。",
+                "oauth_account_disabled" => GetOAuthProviderDisplayName(provider) + " 账号已停用，请先启用。",
                 "oauth_models_unreachable" => provider.Kind == ProviderKind.AntigravityOAuth
-                    ? "Antigravity 模型目录暂时无法连接，请检查网络后重试。"
-                    : "Codex 模型目录暂时无法连接，请检查网络后重试。",
+                    ? "无法连接 Antigravity 模型列表服务，请检查网络后重试。"
+                    : "无法连接 Codex 模型列表服务，请检查网络后重试。",
                 "codex_models_http_401" or "codex_models_http_403" => provider.Kind == ProviderKind.AntigravityOAuth
-                    ? "Google OAuth 凭据未被模型目录接受，请重新登录。"
-                    : "OpenAI OAuth 凭据未被模型目录接受，请重新登录 OpenAI OAuth。",
+                    ? "Google 登录已失效，请重新登录。"
+                    : "OpenAI 登录已失效，请重新登录。",
                 "codex_models_http_429" => provider.Kind == ProviderKind.AntigravityOAuth
-                    ? "Antigravity 模型目录请求过于频繁，请稍后重试。"
-                    : "OpenAI 模型目录请求过于频繁，请稍后重试。",
+                    ? "Antigravity 模型列表请求过于频繁，请稍后重试。"
+                    : "OpenAI 模型列表请求过于频繁，请稍后重试。",
                 "codex_models_response_invalid" => provider.Kind == ProviderKind.AntigravityOAuth
-                    ? "Antigravity 返回的模型目录格式暂不兼容，请稍后重试。"
-                    : "OpenAI 返回的模型目录格式暂不兼容，请稍后重试。",
+                    ? "Antigravity 返回的模型列表格式无法识别，请稍后重试。"
+                    : "OpenAI 返回的模型列表格式无法识别，请稍后重试。",
                 "oauth_provider_missing" => GetOAuthProviderDisplayName(provider) + " 供应商不存在或已停用。",
-                _ => "模型目录获取失败（" + code + "）。"
+                _ => "模型列表获取失败（" + code + "）。"
             };
             // Keep the sanitized code so the import dialog can offer the right recovery flow.
             throw new OAuthModelCatalogException(code, detail);
@@ -9605,7 +9605,7 @@ LogsEmptyHint.Message = $"尚未有任何请求通过网关，或还没有刷新
         }
         catch (JsonException exception)
         {
-            throw new InvalidOperationException("网关返回的 OAuth 模型目录格式无效。", exception);
+            throw new InvalidOperationException("返回的模型列表格式无法识别，请重试。", exception);
         }
     }
 
@@ -10307,7 +10307,7 @@ private IEnumerable<string> BuildDetailParts(bool includeStreaming = true)
         var winner = record.Attempts.FirstOrDefault(static attempt => attempt.IsWinner) ?? record.Attempts.FirstOrDefault();
         if (winner is null)
         {
-            var fallbackParts = new List<string> { "无上游尝试" };
+            var fallbackParts = new List<string> { "未发起请求" };
             if (record.DurationMilliseconds is { } noWinnerDuration)
             {
                 fallbackParts.Add(DisplayFormatters.FormatDurationMilliseconds(noWinnerDuration, 1));
@@ -10336,7 +10336,7 @@ private IEnumerable<string> BuildDetailParts(bool includeStreaming = true)
 
         if (winner.TimeToFirstMeaningfulOutputMilliseconds is { } ttft)
         {
-            parts.Add($"TTFT {DisplayFormatters.FormatDurationMilliseconds(ttft, 1)}");
+            parts.Add($"首字延迟 {DisplayFormatters.FormatDurationMilliseconds(ttft, 1)}");
         }
 
         if (record.DurationMilliseconds is { } duration)
@@ -10411,7 +10411,7 @@ public sealed class RaceStatRow(string modelText, int participation, int wins, d
 {
     public string ModelText { get; } = modelText;
     public string ParticipationText => $"参与 {participation} · 获胜 {wins}";
-    public string WinRateText => $"胜率 {winRate:P1}" + (averageWinnerTtft is { } ttft ? $" · 平均 TTFT {DisplayFormatters.FormatDurationMilliseconds(ttft, 1)}" : "");
+    public string WinRateText => $"胜率 {winRate:P1}" + (averageWinnerTtft is { } ttft ? $" · 平均首字延迟 {DisplayFormatters.FormatDurationMilliseconds(ttft, 1)}" : "");
     public string CostText => totalCost is { } cost ? $"成本 {DisplayFormatters.FormatCost(cost, 1)}" : "成本未知";
 }
 
@@ -10468,7 +10468,7 @@ public sealed class SearchProviderCard : System.ComponentModel.INotifyPropertyCh
         "Serper" => "Serper",
         "Brave" => "Brave",
         "SearXNG" => "SearXNG",
-        "Mcp" => "MCP 上游",
+        "Mcp" => "MCP 服务",
         _ => "自定义 HTTP"
     };
 

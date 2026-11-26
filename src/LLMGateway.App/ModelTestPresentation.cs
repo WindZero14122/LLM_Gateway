@@ -144,7 +144,7 @@ internal static class ModelTestPresentation
         // Set AcceptsReturn before assigning text; otherwise TextBox may normalize
         // embedded newlines as a single-line control and keep only the first line.
         textBox.Text = payload is null
-            ? "（本次测试未捕获到此内容）"
+            ? "（无内容）"
             : ModelTestPayloadFormatter.FormatForDisplay(payload);
         ScrollViewer.SetHorizontalScrollBarVisibility(textBox, ScrollBarVisibility.Disabled);
         ScrollViewer.SetHorizontalScrollMode(textBox, ScrollMode.Disabled);

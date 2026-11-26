@@ -34,7 +34,7 @@ public sealed partial class WorkBuddyLoginDialog : ContentDialog
         catch (Exception ex)
         {
             LoadingRing.IsActive = false;
-            ManualRefreshTokenBox.PlaceholderText = $"WebView2 初始化失败: {ex.Message}，请使用下方手动输入。";
+            ManualRefreshTokenBox.PlaceholderText = $"内置浏览器启动失败（{ex.Message}），请在此手动粘贴 RefreshToken。";
         }
     }
 
