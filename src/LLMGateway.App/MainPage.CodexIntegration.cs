@@ -74,7 +74,7 @@ public sealed partial class MainPage
                 _updatingCodexPortableContext = false;
             }
 
-            await ShowMessageAsync("未能保存设置", "跨模型上下文兼容设置未保存，请重试。", exception);
+            await ShowMessageAsync("未能保存设置", "无法保存跨模型上下文兼容设置，请重试。", exception);
         }
         finally
         {
@@ -187,7 +187,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存设置", "OpenAI 额度保护设置未保存，请重试。", exception);
+            await ShowMessageAsync("未能保存设置", "无法保存 OpenAI 额度保护设置，请重试。", exception);
         }
         finally
         {
@@ -212,10 +212,10 @@ public sealed partial class MainPage
 
         CodexIntegrationStatusText.Text = status.ConfigStatus switch
         {
-            CodexUserConfigStatus.Invalid => "检测到网关管理区外的配置修改或冲突。为保护现有内容，连接/恢复操作已禁用；请先人工校准 config.toml。",
-            CodexUserConfigStatus.Applied when status.SupportFilesPresent => "模型声明保存后会自动同步。重启 Codex 读取新目录；更换 Local API Key 后请手动同步。",
-            CodexUserConfigStatus.Applied => "config.toml 中仍存在网关集成，但目录、脚本或加密密钥文件缺失/已改变。为避免覆盖人工修改，当前不会刷新配置。",
-            _ => "尚未连接 Codex。连接会在 Codex 配置中新增受校验的管理区，并先备份原配置。"
+            CodexUserConfigStatus.Invalid => "config.toml 被手动改过，与网关写入的内容冲突。请先手动检查该文件，再连接或恢复。",
+            CodexUserConfigStatus.Applied when status.SupportFilesPresent => "模型设置保存后会自动同步。重启 Codex 后生效；更换 Local API Key 后请手动同步。",
+            CodexUserConfigStatus.Applied => "config.toml 中仍有网关配置，但部分支持文件缺失或被修改。请检查或恢复原配置后再同步。",
+            _ => "尚未连接 Codex。连接前会先备份原配置，再将网关设置写入 config.toml。"
         };
         ApplyApprovalDiagnostic(status.ApprovalConfiguration);
         SetCodexIntegrationBusy(_codexIntegrationBusy);
@@ -226,7 +226,7 @@ public sealed partial class MainPage
         if (!diagnostic.InspectionSucceeded)
         {
             CodexApprovalDiagnosticBar.Severity = InfoBarSeverity.Error;
-            CodexApprovalDiagnosticBar.Message = "无法解析当前本机 config.toml，不能据此判断审批设置。";
+            CodexApprovalDiagnosticBar.Message = "无法读取本机 config.toml，无法查看审批设置。请检查文件格式。";
             CodexApprovalDiagnosticBar.IsOpen = true;
             return;
         }
@@ -239,14 +239,14 @@ public sealed partial class MainPage
         if (!string.IsNullOrWhiteSpace(diagnostic.SandboxMode))
             values.Add("沙箱=" + diagnostic.SandboxMode);
         if (diagnostic.GuardianExplicitlyDisabled)
-            values.Add("Guardian 已显式禁用");
+            values.Add("已关闭 Guardian");
         if (diagnostic.HasProfileOverrides)
-            values.Add("存在 profile 覆盖，本检查不解析项目最终生效值");
+            values.Add("存在 profile 覆盖，项目实际配置可能不同");
 
         CodexApprovalDiagnosticBar.Severity = InfoBarSeverity.Informational;
         CodexApprovalDiagnosticBar.Message = values.Count == 0
-            ? "本机根配置未声明审批相关项；不推断 Codex 运行时或账户 rollout。"
-            : string.Join("；", values) + "。仅反映本机根配置，不证明运行时或账户 rollout。";
+            ? "config.toml 未设置审批相关项。"
+            : string.Join("；", values) + "（仅反映 config.toml 中的全局设置）。";
         CodexApprovalDiagnosticBar.IsOpen = true;
     }
 
@@ -271,20 +271,20 @@ public sealed partial class MainPage
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
-            CodexIntegrationStatusText.Text = "模型设置已保存；Gateway 当前未运行，启动后请刷新 Codex 模型目录。";
+            CodexIntegrationStatusText.Text = "模型设置已保存。请先启动网关，再同步模型目录。";
             return CodexCatalogSyncOutcome.GatewayUnavailable;
         }
 
         if (gatewayReloadToken is null || !await WaitForGatewayReloadAsync())
         {
-            CodexIntegrationStatusText.Text = "模型设置已保存，但 Gateway 尚未完成热重载；请稍后手动刷新 Codex 模型目录。";
+            CodexIntegrationStatusText.Text = "模型设置已保存，但网关尚未自动生效。请稍后手动同步模型目录。";
             return CodexCatalogSyncOutcome.ReloadPending;
         }
 
         if (_snapshot?.LocalApiKeys.Any(static key =>
                 key.Enabled && WindowsDpapiSecretProtector.IsProtectedEnvelope(key.ProtectedRawKey)) != true)
         {
-            CodexIntegrationStatusText.Text = "模型设置已保存；没有可用于目录同步的已启用 Local API Key，请检查密钥后刷新 Codex 模型目录。";
+            CodexIntegrationStatusText.Text = "模型设置已保存，但没有可用的 Local API Key。请先启用密钥，再同步模型目录。";
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
@@ -327,7 +327,7 @@ public sealed partial class MainPage
                 Title = "恢复 Codex 原配置？",
                 Content = new TextBlock
                 {
-                    Text = "将还原接管前的提供方、模型目录、模型上下文容量及子代理模型和思考强度。自动压缩阈值继续由 Codex 按模型默认规则管理。网关中的子代理选择会保留，供下次连接使用。其他配置、辅助文件和备份会保留。",
+                    Text = "将还原连接前的模型、上下文容量和子代理设置，并恢复 Codex 默认的自动压缩规则。网关中保存的子代理偏好和配置备份会保留。",
                     TextWrapping = TextWrapping.Wrap
                 },
                 PrimaryButtonText = "恢复配置",
@@ -339,18 +339,18 @@ public sealed partial class MainPage
             RefreshCodexIntegrationStatus();
             await LoadCodexNativeContextAsync();
             await RefreshCodexSubagentStatusAsync();
-            CodexIntegrationStatusText.Text = "Codex 原配置、模型上下文与子代理原配置已恢复。重启 Codex 生效。";
+            CodexIntegrationStatusText.Text = "已恢复 Codex 原配置和子代理设置，重启 Codex 后生效。";
         }
         catch (CodexSubagentPreferenceSaveException exception)
         {
             RefreshCodexIntegrationStatus();
             await RefreshCodexSubagentStatusAsync();
-            CodexIntegrationStatusText.Text = "Codex 原配置与子代理原配置已恢复；网关偏好状态未能保存。";
-            await ShowMessageAsync("配置已恢复，偏好状态未保存", CodexIntegrationStatusText.Text, exception);
+            CodexIntegrationStatusText.Text = "已恢复 Codex 原配置，但网关中的偏好设置未能保存。";
+            await ShowMessageAsync("已恢复配置，但偏好未保存", CodexIntegrationStatusText.Text, exception);
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能恢复 Codex 配置", "为保护 config.toml，恢复已停止；请检查配置冲突后重试。", exception);
+            await ShowMessageAsync("未能恢复 Codex 配置", "无法恢复 Codex 配置。请检查 config.toml 是否存在冲突后重试。", exception);
             RefreshCodexIntegrationStatus();
             await RefreshCodexSubagentStatusAsync();
         }
@@ -380,7 +380,7 @@ public sealed partial class MainPage
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
-            await ShowMessageAsync("Gateway 未运行", "请先启动网关，再同步 Codex 模型目录。", null);
+            await ShowMessageAsync("网关未运行", "请先启动网关，再同步模型目录。", null);
             return CodexCatalogSyncOutcome.GatewayUnavailable;
         }
 
@@ -388,7 +388,7 @@ public sealed partial class MainPage
             key.Enabled && WindowsDpapiSecretProtector.IsProtectedEnvelope(key.ProtectedRawKey));
         if (localKey?.ProtectedRawKey is not { } protectedEnvelope)
         {
-            await ShowMessageAsync("没有可用的 Local API Key", "请先创建并启用一个可由当前 Windows 用户恢复的 Local API Key。", null);
+            await ShowMessageAsync("没有可用的 Local API Key", "请先创建并启用一个在本机保存的 Local API Key。", null);
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
@@ -399,7 +399,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
         {
-            await ShowMessageAsync("Local API Key 无法解密", "请在 API Key 页面重新生成并启用一个可恢复的密钥。", null);
+            await ShowMessageAsync("无法读取 Local API Key", "请在 API Key 页面重新生成并启用密钥。", null);
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
@@ -407,7 +407,7 @@ public sealed partial class MainPage
         try
         {
             if (!SubagentConfiguration.IsLoaded)
-                throw new InvalidOperationException("无法读取子代理偏好；请修复已保存的配置后重试。");
+                throw new InvalidOperationException("无法读取子代理设置，请检查已保存的配置后重试。");
             if (useCurrentSubagentSelection) requested = ReadCodexSubagentSelection(forGatewayConnection: true);
         }
         catch (Exception exception)
@@ -417,7 +417,7 @@ public sealed partial class MainPage
         }
 
         SetCodexIntegrationBusy(true);
-        CodexIntegrationStatusText.Text = "正在读取本机 Codex 目录并向本地 Gateway 获取已启用模型……";
+        CodexIntegrationStatusText.Text = "正在同步 Codex 模型目录…";
         try
         {
             // Codex keeps its own ChatGPT login and sends that token instead of
@@ -442,28 +442,28 @@ public sealed partial class MainPage
             await RefreshCodexModelOrderListAsync().ConfigureAwait(true);
             if (applyConfiguration)
             {
-                CodexIntegrationStatusText.Text = $"已连接、应用子代理配置并同步 {result.ModelCount} 个模型（Codex CLI {result.CliVersion}）。重启 Codex 后可在同一会话中切换 Gateway 上游模型。";
+                CodexIntegrationStatusText.Text = $"已连接 Codex，并同步 {result.ModelCount} 个模型和子代理设置（Codex CLI {result.CliVersion}）。重启 Codex 后生效。";
             }
             else
             {
-                CodexIntegrationStatusText.Text = $"已同步子代理配置并刷新 {result.ModelCount} 个模型（Codex CLI {result.CliVersion}）。请重启 Codex 更新模型选择器；在进行中的会话中切换模型不会更改 provider。";
+                CodexIntegrationStatusText.Text = $"已同步 {result.ModelCount} 个模型和子代理设置（Codex CLI {result.CliVersion}）。请重启 Codex 更新模型选择器；当前会话中切换模型不会改变供应商。";
             }
 
             return CodexCatalogSyncOutcome.SynchronizedAwaitingRestart;
         }
         catch (CodexSubagentPreferenceSaveException exception)
         {
-            CodexIntegrationStatusText.Text = "连接、模型目录和子代理配置已更新；网关偏好未保存，请点击保存子代理配置重试。";
+            CodexIntegrationStatusText.Text = "已更新 Codex 和子代理配置，但网关偏好未能保存。请重试保存子代理设置。";
             await RefreshCodexSubagentStatusAsync();
-            await ShowMessageAsync("Codex 配置已更新，偏好未保存", CodexIntegrationStatusText.Text, exception);
+            await ShowMessageAsync("已更新配置，但偏好未保存", CodexIntegrationStatusText.Text, exception);
             return CodexCatalogSyncOutcome.Failed;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            CodexIntegrationStatusText.Text = "本次同步未完成。原配置和备份保持不变；修复网关或配置问题后可以重试。";
+            CodexIntegrationStatusText.Text = "同步未完成，原配置和备份未改动。请检查后重试。";
             await ShowMessageAsync(
                 applyConfiguration ? "未能连接 Codex" : "未能刷新模型目录",
-                "Codex 配置未能完成更新；原配置和备份不会因失败被清除。请确认 Gateway 正在运行、Local API Key 有效且没有并发手动编辑 config.toml。",
+                "无法更新 Codex 配置（原配置和备份未受影响）。请确认网关正在运行、Local API Key 有效，且未同时手动修改 config.toml。",
                 exception);
             return CodexCatalogSyncOutcome.Failed;
         }

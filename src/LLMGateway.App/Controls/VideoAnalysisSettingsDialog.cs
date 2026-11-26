@@ -37,12 +37,12 @@ internal sealed class VideoAnalysisSettingsDialog
             string.Equals(item.Tag as string, settings.ModelPublicId ?? string.Empty, StringComparison.OrdinalIgnoreCase));
         if (selected is null && settings.ModelPublicId is { } unavailable)
         {
-            selected = new ComboBoxItem { Content = unavailable + "（当前不可用，保留原设置）", Tag = unavailable };
+            selected = new ComboBoxItem { Content = unavailable + "（当前不可用）", Tag = unavailable };
             modelCombo.Items.Add(selected);
         }
         modelCombo.SelectedItem = selected ?? modelCombo.Items[0];
-        var profileCombo = new ComboBox { Header = "所选模型传输格式", HorizontalAlignment = HorizontalAlignment.Stretch };
-        var audioVerified = new CheckBox { Content = "已完成所选模型的真实音轨实测" };
+        var profileCombo = new ComboBox { Header = "传输格式", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var audioVerified = new CheckBox { Content = "已确认该模型支持视频声音" };
         var profiles = settings.ModelProfiles.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
         var audioModels = settings.AudioVerifiedModelIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         string? selectedProviderModelId = null;
@@ -65,7 +65,7 @@ internal sealed class VideoAnalysisSettingsDialog
             profileCombo.Items.Clear();
             foreach (var (candidate, label) in new[]
             {
-                (VideoTransportProfile.Automatic, "自动（按供应商和模型识别）"),
+                (VideoTransportProfile.Automatic, "自动（按供应商和模型）"),
                 (VideoTransportProfile.GeminiInline, "Gemini 内联视频"),
                 (VideoTransportProfile.QwenOmni, "Qwen Omni"),
                 (VideoTransportProfile.Generic, "通用 video_url")
@@ -91,7 +91,7 @@ internal sealed class VideoAnalysisSettingsDialog
         panel.Children.Add(modelCombo);
         panel.Children.Add(profileCombo);
         panel.Children.Add(audioVerified);
-        panel.Children.Add(new TextBlock { Text = "只有真实验证过该模型能理解视频音轨时才勾选。视频能力未测的模型可选，但不代表音轨能力已验证。", TextWrapping = TextWrapping.Wrap, Opacity = 0.7 });
+        panel.Children.Add(new TextBlock { Text = "勾选后，需要分析声音的请求才允许使用该模型。", TextWrapping = TextWrapping.Wrap, Opacity = 0.7 });
         panel.Children.Add(inlineBox); panel.Children.Add(concurrencyBox); panel.Children.Add(timeoutBox);
         Dialog = new ContentDialog
         {
@@ -116,11 +116,11 @@ internal sealed class VideoAnalysisSettingsDialog
                 var model = catalog.FindById(pair.Key);
                 var provider = model is null ? null : catalog.FindProviderById(model.ProviderId);
                 if (provider is not null && !VideoModelEligibility.SupportsProfile(provider, pair.Value))
-                    throw new ArgumentException("保存的模型传输格式与供应商不兼容，请为该模型重新选择传输格式。");
+                    throw new ArgumentException("所选传输格式与当前供应商不兼容，请重新选择。");
             }
             if (!double.IsFinite(inlineBox.Value) || !double.IsFinite(concurrencyBox.Value) || !double.IsFinite(timeoutBox.Value) ||
                 concurrencyBox.Value != Math.Truncate(concurrencyBox.Value) || timeoutBox.Value != Math.Truncate(timeoutBox.Value))
-                throw new ArgumentException("请输入有效的大小、整数并发数与整数超时。");
+                throw new ArgumentException("请输入有效的大小上限、整数并发数和整数超时时间。");
             return (settings with
             {
                 ModelPublicId = (modelCombo.SelectedItem as ComboBoxItem)?.Tag as string,
@@ -135,7 +135,7 @@ internal sealed class VideoAnalysisSettingsDialog
             catch (Exception exception) when (exception is ArgumentException or OverflowException)
             {
                 args.Cancel = true;
-                ErrorText.Text = exception.Message == "invalid_video_analysis_settings" ? "请检查视频大小、并发数与超时范围。" : exception.Message;
+                ErrorText.Text = exception.Message == "invalid_video_analysis_settings" ? "请检查视频大小、并发数和超时范围。" : exception.Message;
             }
         };
     }

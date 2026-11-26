@@ -120,7 +120,7 @@ public sealed class ProjectSelectionCoordinator
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            return new ProjectSelectionApplication(true, "当前项目已切换，上次选择未保存：" + exception.Message);
+            return new ProjectSelectionApplication(true, "已切换项目，但当前选择未保存：" + exception.Message);
         }
 
         return ProjectSelectionApplication.Applied();

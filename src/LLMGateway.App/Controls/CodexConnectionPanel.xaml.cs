@@ -14,7 +14,7 @@ public sealed record CodexModelOrderChangedEventArgs(int SourceIndex, int Target
 /// <summary>The shared native connection surface; persistence and integration stay with MainPage.</summary>
 public sealed partial class CodexConnectionPanel : UserControl
 {
-    private const string ModelOrderDragHelpText = "正在拖动，释放鼠标以放置卡片。";
+    private const string ModelOrderDragHelpText = "正在拖动，松开鼠标即可放置。";
     private const string ModelOrderIdleHelpText = "拖动卡片调整顺序；也可使用下方上移和下移按钮。";
 
     public CodexConnectionPanel()

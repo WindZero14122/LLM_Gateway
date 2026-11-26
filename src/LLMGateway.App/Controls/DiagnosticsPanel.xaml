@@ -8,7 +8,7 @@
                 <TextBlock Text="诊断模式" Style="{StaticResource BodyStrongTextBlockStyle}" />
                 <ToggleSwitch x:Name="EnabledSwitch" Header="为错误添加网关追溯码（默认关闭）"
                               AutomationProperties.AutomationId="DiagnosticsEnabled" />
-                <TextBlock Text="保存脱敏后的有效配置、路由与执行记录，不保存正文或凭据。总量最多 1 GB，最长保留 7 天；达到任一限制时自动清理。关闭开关后，已有记录继续按期清理。程序退出期间无法清理，重启时立即执行。"
+                <TextBlock Text="仅保存脱敏后的配置与执行记录，不保存对话正文或登录信息。最多保留 7 天或 1 GB，超出后自动清理；关闭开关后，已有记录仍会按期清理。"
                            TextWrapping="Wrap" Opacity="0.72" />
                 <TextBlock x:Name="StorageStatus" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                 <StackPanel Orientation="Horizontal" Spacing="8">

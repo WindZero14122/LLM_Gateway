@@ -16,7 +16,7 @@ public sealed partial class MainPage
         var pool = existing is null ? null : GetPool(snapshot, existing.RacePoolId);
         var publicId = new TextBox
         {
-            Header = "下游模型 ID",
+            Header = "客户端模型 ID",
             Text = existing?.PublicModelId ?? RacePoolIdRules.SuggestPublicModelId(snapshot.ExposedModels.Select(static item => item.PublicModelId)),
             MinWidth = 0
         };
@@ -42,7 +42,7 @@ public sealed partial class MainPage
         modePanel.Children.Add(new TextBlock { Text = "保底方式", FontWeight = FontWeights.SemiBold });
         modePanel.Children.Add(fallbackMode);
         root.Children.Add(modePanel);
-        root.Children.Add(BuildTimeoutPanel("首输出期限（秒）", competitionTimeout, fallbackTimeout));
+        root.Children.Add(BuildTimeoutPanel("首次输出超时（秒）", competitionTimeout, fallbackTimeout));
         root.Children.Insert(0, validationMessage);
 
         void SetValidationMessage(string message)
@@ -71,14 +71,14 @@ public sealed partial class MainPage
                 if (string.IsNullOrWhiteSpace(downstreamId) || RacePoolIdRules.IsUsedByAnother(
                         downstreamId, snapshot.ExposedModels.Select(static item => (item.Id, item.PublicModelId)), existing?.Id))
                 {
-                    SetValidationMessage("下游模型 ID 不能为空，也不能与其他公开模型重复。");
+                    SetValidationMessage("客户端模型 ID 不能为空，也不能与其他模型重复。");
                     return;
                 }
 
                 if (!RacePoolUiRules.TryGetPositiveWholeSeconds(competitionTimeout.Value, out var competitionSeconds) ||
                     !RacePoolUiRules.TryGetPositiveWholeSeconds(fallbackTimeout.Value, out var fallbackSeconds))
                 {
-                    SetValidationMessage("两个期限都必须是 1 到 86400 秒的有限整数。");
+                    SetValidationMessage("超时时间必须是 1 到 86400 秒之间的整数。");
                     return;
                 }
 
@@ -102,7 +102,7 @@ public sealed partial class MainPage
             }
             catch (Exception exception)
             {
-                SetValidationMessage("保存失败，内容仍保留在此窗口。" + Environment.NewLine + exception.Message);
+                SetValidationMessage("保存失败，内容已保留，请重试：" + Environment.NewLine + exception.Message);
             }
             finally
             {
@@ -141,7 +141,7 @@ public sealed partial class MainPage
             Visibility = removedIds.Count == 0 ? Visibility.Collapsed : Visibility.Visible
         };
         if (removedIds.Count > 0)
-            notice.Text = $"有 {removedIds.Count} 个此前勾选的模型已不可添加，本次自动取消：{string.Join("、", removedIds)}";
+            notice.Text = $"有 {removedIds.Count} 个之前勾选的模型现在不可添加，已自动取消：{string.Join("、", removedIds)}";
         var results = new StackPanel { Spacing = 8 };
         var scrollViewer = new ScrollViewer
         {
@@ -167,7 +167,7 @@ public sealed partial class MainPage
             .ToArray();
         var importProviderCombo = new ComboBox
         {
-            Header = "导入模型到供应商",
+            Header = "从供应商导入模型",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             MinWidth = 0,
             IsEnabled = importProviders.Length > 0
@@ -178,11 +178,11 @@ public sealed partial class MainPage
             importProviderCombo.SelectedIndex = 0;
         var importButton = new Button
         {
-            Content = "从供应商导入模型…",
+            Content = "导入模型…",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             IsEnabled = importProviders.Length > 0
         };
-        ToolTipService.SetToolTip(importButton, "先导入供应商目录中的模型，再回到本窗口选择；已勾选的模型会保留。");
+        ToolTipService.SetToolTip(importButton, "先从供应商导入模型，再回来继续勾选（已选内容会保留）。");
         // The import controls share one auto-sized row so they stay reachable below the list.
         var importRow = new Grid { ColumnSpacing = 8 };
         importRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -266,7 +266,7 @@ public sealed partial class MainPage
             }
 
             if (results.Children.Count == 0)
-                results.Children.Add(new TextBlock { Text = "没有匹配的模型。可先在下方导入供应商模型。", Opacity = 0.75 });
+                results.Children.Add(new TextBlock { Text = "没有匹配的模型，可先在下方从供应商导入。", Opacity = 0.75 });
         }
 
         search.TextChanged += (_, _) => RenderResults();

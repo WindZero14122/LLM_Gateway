@@ -211,17 +211,17 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
     {
         var parts = new List<string>
         {
-            "整周期 API 等效参考，不是官方订阅面值或扣额保证。"
+            "按 API 价格估算的整周期等效额度，仅供参考。"
         };
         if (!string.IsNullOrWhiteSpace(window.EstimateReference)) parts.Add(window.EstimateReference);
         if (window.EstimateMetadata is { } meta)
         {
             if (!string.IsNullOrWhiteSpace(meta.Confidence)) parts.Add($"置信度: {meta.Confidence}");
-            parts.Add($"采样区间: {meta.ObservedFromUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} 至 {meta.ObservedToUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+            parts.Add($"统计时段: {meta.ObservedFromUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} 至 {meta.ObservedToUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
             parts.Add($"额度变化: {meta.ObservedPercentDelta:N2}%");
             parts.Add(meta.KnownCostCny is { } knownCost
                 ? $"已知 API 等效成本: ¥{knownCost:N4}"
-                : "已知 API 等效成本: 无可用证据");
+                : "已知 API 等效成本: 暂无数据");
             parts.Add($"完整计价调用: {meta.FullyPricedAttemptCount}，部分计价: {meta.PartiallyPricedAttemptCount}，未计价: {meta.UnpricedAttemptCount}，未归属: {meta.UnattributedAttemptCount}");
             if (meta.Warnings.Count > 0) parts.Add($"提示: {string.Join(", ", meta.Warnings)}");
         }

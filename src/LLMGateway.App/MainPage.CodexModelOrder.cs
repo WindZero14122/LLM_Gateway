@@ -143,7 +143,7 @@ public sealed partial class MainPage
         try
         {
             var catalogBeforeSync = await TryReadCodexModelOrderCatalogAsync().ConfigureAwait(true);
-            var statusMessage = "正在保存顺序并同步 Codex 模型目录……";
+            var statusMessage = "正在保存顺序并同步模型目录…";
             CodexModelOrderStatusText.Text = statusMessage;
             await _repository.SetAppSettingAsync(CodexModelSelectorOrder.SettingKey, requested).ConfigureAwait(true);
             saved = true;
@@ -152,9 +152,9 @@ public sealed partial class MainPage
             var outcome = await RefreshCodexCatalogAfterModelSaveAsync(reloadToken).ConfigureAwait(true);
             statusMessage = outcome switch
             {
-                CodexCatalogSyncOutcome.NotConnected => "顺序已保存；下次连接 Codex 时会应用。",
-                CodexCatalogSyncOutcome.SynchronizedAwaitingRestart => "顺序已保存并同步到 Codex；请重启 Codex。",
-                _ => "顺序已保存，但 Codex 目录未完成同步；请稍后点击“同步模型目录”。"
+                CodexCatalogSyncOutcome.NotConnected => "顺序已保存，将在下次连接 Codex 时生效。",
+                CodexCatalogSyncOutcome.SynchronizedAwaitingRestart => "顺序已保存并同步，请重启 Codex 后生效。",
+                _ => "顺序已保存，但模型目录未同步。请稍后点击“同步模型目录”。"
             };
             if (outcome == CodexCatalogSyncOutcome.SynchronizedAwaitingRestart || catalogBeforeSync is null)
             {
@@ -176,7 +176,7 @@ public sealed partial class MainPage
                 await RefreshCodexModelOrderListAsync().ConfigureAwait(true);
             }
             CodexModelOrderStatusText.Text = saved
-                ? "顺序已保存，但目录同步失败；请稍后重试。"
+                ? "顺序已保存，但模型目录同步失败，请稍后重试。"
                 : "顺序未保存，已保留原顺序。";
             await ShowMessageAsync(saved ? "目录同步未完成" : "未能保存模型顺序",
                 CodexModelOrderStatusText.Text, exception).ConfigureAwait(true);

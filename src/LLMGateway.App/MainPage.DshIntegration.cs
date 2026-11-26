@@ -34,15 +34,15 @@ public sealed partial class MainPage
         DshProviderIdBox.IsEnabled = !_dshIntegrationBusy;
         if (string.IsNullOrWhiteSpace(path))
         {
-            DshIntegrationStatusText.Text = "未找到 DSH profile 配置；请选择 cordis.patch.yml。";
+            DshIntegrationStatusText.Text = "未找到 DSH 配置文件，请选择 cordis.patch.yml。";
         }
         else if (!File.Exists(path))
         {
-            DshIntegrationStatusText.Text = "目标 DSH profile 配置不存在；请选择实际使用的 desktop 或 web profile。";
+            DshIntegrationStatusText.Text = "找不到所选的 DSH 配置文件，请选择实际使用的 desktop 或 web 配置。";
         }
         else
         {
-            DshIntegrationStatusText.Text = "将读取该 profile，只更新匹配模型的 reasoningEfforts；写入前显示差异并保留一份固定备份。";
+            DshIntegrationStatusText.Text = "将只更新已有模型的思考强度，写入前会预览变更并自动备份原文件。";
         }
     }
 
@@ -61,7 +61,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能选择 DSH 配置", "没有修改任何 DSH 文件。", exception);
+            await ShowMessageAsync("无法选择 DSH 配置", "未修改任何文件，请重试。", exception);
         }
     }
 
@@ -79,7 +79,7 @@ public sealed partial class MainPage
 
         if (string.IsNullOrWhiteSpace(providerId))
         {
-            await ShowMessageAsync("provider 路由 ID 不能为空", "默认路由 ID 是 llm-gateway。", null);
+            await ShowMessageAsync("provider 路由 ID 不能为空", "请填写路由 ID（默认为 llm-gateway）。", null);
             return;
         }
 
@@ -90,14 +90,14 @@ public sealed partial class MainPage
 
         if (_snapshot is null)
         {
-            await ShowMessageAsync("无法读取网关配置", "网关模型配置尚未加载；没有修改任何 DSH 文件。", null);
+            await ShowMessageAsync("无法读取网关配置", "网关模型配置尚未加载，请稍后重试。", null);
             return;
         }
 
         var gatewayModels = StoredGatewayReasoningCatalog.Build(_snapshot);
         if (gatewayModels.Count == 0)
         {
-            await ShowMessageAsync("没有可同步的模型", "当前没有已启用且可映射到下游 ID 的网关模型。", null);
+            await ShowMessageAsync("没有可同步的模型", "当前没有可用于客户端的已启用模型。", null);
             return;
         }
 
@@ -108,7 +108,7 @@ public sealed partial class MainPage
             var update = DshReasoningEffortSynchronizer.Update(snapshot.Text, providerId, gatewayModels);
             if (update.Changes.Count == 0)
             {
-                DshIntegrationStatusText.Text = "DSH 思考强度声明已是最新；没有写入文件。";
+                DshIntegrationStatusText.Text = "DSH 思考强度已是最新，无需更新。";
                 return;
             }
 
@@ -134,14 +134,14 @@ public sealed partial class MainPage
             var write = DshProfileConfigurationFile.Write(snapshot, update.Text);
             await _repository.SetAppSettingAsync(DshProfilePathSettingKey, snapshot.Path);
             await _repository.SetAppSettingAsync(DshProviderIdSettingKey, providerId);
-            DshIntegrationStatusText.Text = $"已同步 {update.Changes.Count} 个模型的思考强度。回退备份：{write.BackupPath}";
+            DshIntegrationStatusText.Text = $"已同步 {update.Changes.Count} 个模型的思考强度（备份：{write.BackupPath}）。";
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            DshIntegrationStatusText.Text = "本次同步未完成；DSH 配置和原备份保持不变。";
+            DshIntegrationStatusText.Text = "同步未完成，原文件和备份未修改。";
             await ShowMessageAsync(
                 "未能同步 DSH 思考强度",
-                "为保护手工配置，遇到格式歧义、目标路由缺失或并发编辑时会停止。请检查所选 profile 和 provider 路由 ID。",
+                "无法同步 DSH 思考强度。请检查配置文件格式、provider 路由 ID，以及是否有其他程序同时修改该文件。",
                 exception);
         }
         finally
@@ -157,7 +157,7 @@ public sealed partial class MainPage
         DshIntegrationPickButton.IsEnabled = !busy;
         DshProfilePathBox.IsEnabled = !busy;
         DshProviderIdBox.IsEnabled = !busy;
-        if (busy) DshIntegrationStatusText.Text = "正在读取 DSH 配置并生成差异预览……";
+        if (busy) DshIntegrationStatusText.Text = "正在生成变更预览…";
     }
 
     private static string BuildDshPreview(
@@ -167,7 +167,7 @@ public sealed partial class MainPage
     {
         var lines = new List<string>
         {
-            "目标配置：" + path,
+            "目标文件：" + path,
             "provider 路由：" + providerId,
             string.Empty,
             $"将更新 {changes.Count} 个模型："
@@ -176,12 +176,12 @@ public sealed partial class MainPage
             $"{change.PublicModelId}：{change.Previous} -> {change.Updated}"));
         if (changes.Count > 30)
         {
-            lines.Add($"另有 {changes.Count - 30} 个模型未在此处展开。");
+            lines.Add($"其余 {changes.Count - 30} 个模型未展开。");
         }
 
         lines.Add(string.Empty);
-        lines.Add("只会替换匹配模型的 reasoningEfforts；不会新增、删除或停用模型。");
-        lines.Add("写入前会再次校验文件哈希，并保留 cordis.patch.yml.bak-llm-gateway。");
+        lines.Add("只更新匹配模型的思考强度（reasoningEfforts），不增删或停用模型。");
+        lines.Add("写入前会自动备份为 cordis.patch.yml.bak-llm-gateway。");
         return string.Join(Environment.NewLine, lines);
     }
 

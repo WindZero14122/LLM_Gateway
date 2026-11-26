@@ -57,9 +57,9 @@ public sealed partial class DiagnosticsPanel : UserControl
         {
             var status = await _store.GetStatusAsync();
             StorageStatus.Text = $"已占用 {status.Bytes / 1_000_000d:F2} MB / 1,000 MB · {status.Count} 条记录" +
-                (status.LastError is null ? "" : $"\n存储异常：{status.LastError}。部分诊断记录可能未保存。");
+                (status.LastError is null ? "" : $"\n读取存储异常：{status.LastError}，部分记录可能未保存。");
         }
-        catch (Exception) { StorageStatus.Text = "无法读取诊断存储状态，请重试。"; }
+        catch (Exception) { StorageStatus.Text = "无法读取诊断记录状态，请重试。"; }
     }
 
     private async void Enabled_Toggled(object sender, RoutedEventArgs e)
@@ -73,7 +73,7 @@ public sealed partial class DiagnosticsPanel : UserControl
             _updating = true;
             EnabledSwitch.IsOn = _savedEnabled;
             _updating = false;
-            StorageStatus.Text = "诊断模式设置未保存，请重试。";
+            StorageStatus.Text = "无法保存诊断模式设置，请重试。";
         }
         finally { EnabledSwitch.IsEnabled = true; }
     }
@@ -84,7 +84,7 @@ public sealed partial class DiagnosticsPanel : UserControl
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = "清空诊断记录？",
-            Content = "已保存的追溯码将无法查询。此操作不影响用量统计和网关配置。",
+            Content = "清空后，已有的追溯码将无法再查询，不影响用量统计和网关配置。",
             PrimaryButtonText = "清空", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
         };
         try
@@ -97,7 +97,7 @@ public sealed partial class DiagnosticsPanel : UserControl
             if ((await _store.GetStatusAsync()).LastError is null) RecordsCleared?.Invoke(this, EventArgs.Empty);
             await RefreshAsync();
         }
-        catch (Exception) { StorageStatus.Text = "未能清空诊断记录，请重试。"; }
+        catch (Exception) { StorageStatus.Text = "无法清空诊断记录，请重试。"; }
         finally { ClearButton.IsEnabled = true; }
     }
 
@@ -136,18 +136,18 @@ public sealed partial class DiagnosticsPanel : UserControl
                 var status = await _store.GetStatusAsync();
                 if (version != _queryVersion) return;
                 LookupStatus.Text = status.LastError is null
-                    ? "未找到记录：可能未开启诊断、保存失败、已超过 7 天或已被容量清理。"
-                    : $"诊断存储不可读：{status.LastError}";
+                    ? "未找到该追溯码对应的记录（可能未开启诊断，或记录已过期被清理）。"
+                    : $"无法读取诊断记录：{status.LastError}";
                 return;
             }
             _report = FormatReport(record);
             LookupStatus.Text = $"{record.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} · 状态 {record.StatusCode} · {record.FailureStage}" +
-                (record.Truncated ? " · 部分明细因大小限制已截断" : "");
+                (record.Truncated ? " · 部分过长内容已省略" : "");
             ReportText.Text = _report;
             ReportText.Visibility = Visibility.Visible;
             CopyButton.IsEnabled = true;
         }
-        catch (Exception) { if (version == _queryVersion) LookupStatus.Text = "诊断记录读取失败，请重试。"; }
+        catch (Exception) { if (version == _queryVersion) LookupStatus.Text = "无法读取诊断记录，请重试。"; }
         finally { LookupButton.IsEnabled = true; }
     }
 
@@ -168,6 +168,6 @@ public sealed partial class DiagnosticsPanel : UserControl
     {
         if (_report is null) return;
         try { var package = new DataPackage(); package.SetText(_report); Clipboard.SetContent(package); LookupStatus.Text = "诊断报告已复制。"; }
-        catch (Exception) { LookupStatus.Text = "未能复制诊断报告，请重试。"; }
+        catch (Exception) { LookupStatus.Text = "无法复制诊断报告，请重试。"; }
     }
 }

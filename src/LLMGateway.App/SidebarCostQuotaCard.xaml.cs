@@ -53,7 +53,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
     internal void ShowRefreshFailure(DateTimeOffset attemptedAt)
     {
         var title = _provider?.Name ?? "OpenAI";
-        var status = "本次刷新 " + attemptedAt.ToLocalTime().ToString("HH:mm:ss") + " 未完成";
+        var status = "刷新失败（" + attemptedAt.ToLocalTime().ToString("HH:mm:ss") + "）";
         _presentation = _presentation is { } presentation
             ? presentation with { Status = status }
             : OAuthQuotaReferencePresentation.Empty(title, status);

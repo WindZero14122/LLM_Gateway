@@ -289,7 +289,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             ShowMainWindow();
             await Task.Yield();
             if (_window is MainWindow { CurrentPage: { } page })
-                await page.ShowLayoutLockedMessageAsync("侧边栏布局已锁定，请先打开侧边栏并解除锁定再调整尺寸。");
+                await page.ShowLayoutLockedMessageAsync("侧边栏已锁定布局，请先在侧边栏解锁后再调整大小。");
             return SidebarResizeResult.Locked;
         }
 

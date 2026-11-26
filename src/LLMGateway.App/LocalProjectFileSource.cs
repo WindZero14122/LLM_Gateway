@@ -116,7 +116,7 @@ public sealed class LocalProjectFileSource : IProjectFileSource
         var target = resolved.FullPath!;
         if (!Directory.Exists(target))
             return new ProjectDirectorySnapshot(normalizedDirectory, Array.Empty<ProjectFileEntry>(), false,
-                "目录不存在或不可访问，可能已被移动或删除。");
+                "文件夹不存在或无法访问，可能已被移动或删除。");
 
         var entries = new List<ProjectFileEntry>();
         try
@@ -136,7 +136,7 @@ public sealed class LocalProjectFileSource : IProjectFileSource
         catch (Exception exception) when (IsRecoverable(exception))
         {
             return new ProjectDirectorySnapshot(normalizedDirectory, Sort(entries), false,
-                "读取目录时发生错误：" + exception.Message);
+                "无法读取文件夹：" + exception.Message);
         }
 
         var sorted = Sort(entries);
@@ -151,7 +151,7 @@ public sealed class LocalProjectFileSource : IProjectFileSource
             var attributes = info.Attributes;
             if ((attributes & FileAttributes.ReparsePoint) != 0 || !string.IsNullOrEmpty(info.LinkTarget))
                 return new ProjectFileEntry(relativePath, info.Name, ProjectFileEntryKind.Link, null, null,
-                    "链接或重解析点，暂不支持展开或打开。");
+                    "链接或快捷方式，暂不支持展开或打开。");
 
             if ((attributes & FileAttributes.Directory) != 0)
                 return new ProjectFileEntry(relativePath, info.Name, ProjectFileEntryKind.Directory, null,
@@ -164,7 +164,7 @@ public sealed class LocalProjectFileSource : IProjectFileSource
         catch (Exception exception) when (IsRecoverable(exception))
         {
             return new ProjectFileEntry(relativePath, info.Name, ProjectFileEntryKind.Unavailable, null, null,
-                "条目不可访问：" + exception.Message);
+                "无法访问：" + exception.Message);
         }
     }
 
@@ -210,12 +210,12 @@ public sealed class LocalProjectFileSource : IProjectFileSource
         }
         catch (Exception exception) when (IsRecoverable(exception))
         {
-            return Metadata(normalizedPath, null, null, false, "文件不可访问：" + exception.Message);
+            return Metadata(normalizedPath, null, null, false, "无法访问文件：" + exception.Message);
         }
 
         var fileInfo = new FileInfo(target);
         if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-            return Metadata(normalizedPath, null, null, false, "该条目不是可直接读取的普通文件。");
+            return Metadata(normalizedPath, null, null, false, "这不是可直接预览的普通文件。");
 
         var name = fileInfo.Name;
         if (ProjectFileAccessPolicy.IsMarkdownFile(name))
@@ -226,7 +226,7 @@ public sealed class LocalProjectFileSource : IProjectFileSource
             return ReadImagePreview(normalizedPath, fileInfo, cancellationToken);
 
         return Metadata(normalizedPath, fileInfo.Length, SafeWriteTime(fileInfo), false,
-            "该文件类型暂不支持内置预览，可使用系统默认应用打开。");
+            "暂不支持预览此文件类型，可用系统默认应用打开。");
     }
 
     private static ProjectFilePreview ReadTextPreview(
@@ -255,7 +255,7 @@ public sealed class LocalProjectFileSource : IProjectFileSource
             var decoded = DecodeText(buffer, read, truncated);
             if (decoded is null)
                 return Metadata(relativePath, info.Length, SafeWriteTime(info), false,
-                    "文件编码或格式暂不支持内置预览，可使用系统默认应用打开。");
+                    "暂不支持预览此文件编码或格式，可用系统默认应用打开。");
 
             var text = TrimToCharacterLimit(decoded);
             var characterTruncated = text.Length != decoded.Length;
@@ -309,7 +309,7 @@ public sealed class LocalProjectFileSource : IProjectFileSource
         {
             if (info.Length > MaxImageBytes)
                 return Metadata(relativePath, info.Length, SafeWriteTime(info), false,
-                    $"图片超过 {MaxImageBytes / (1024 * 1024)} MiB，未加载内置预览。");
+                    $"图片超过 {MaxImageBytes / (1024 * 1024)} MiB，暂不预览。");
 
             cancellationToken.ThrowIfCancellationRequested();
             var bytes = File.ReadAllBytes(info.FullName);
@@ -322,7 +322,7 @@ public sealed class LocalProjectFileSource : IProjectFileSource
         }
         catch (Exception exception) when (IsRecoverable(exception))
         {
-            return Metadata(relativePath, null, null, false, "读取图片失败：" + exception.Message);
+            return Metadata(relativePath, null, null, false, "无法读取图片：" + exception.Message);
         }
     }
 

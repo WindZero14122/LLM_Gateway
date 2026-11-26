@@ -137,8 +137,8 @@
                                  IsOpen="True"
                                  IsClosable="False"
                                  Severity="Informational"
-                                 Title="正在启动内嵌网关…"
-                                 Message="OpenAI Compatible API 与本管理窗口在同一进程内运行。" />
+                                 Title="正在启动网关…"
+                                 Message="网关会随本窗口一起运行。" />
                         <TextBlock Text="最近24小时" Style="{ThemeResource SubtitleTextBlockStyle}" />
                         <Grid ColumnSpacing="16" RowSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -189,7 +189,7 @@
                             </Border>
                             <Border Grid.Row="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                 <StackPanel Spacing="2">
-                                    <TextBlock Text="TTFT" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="首字延迟" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                     <TextBlock x:Name="TodayAverageTtftText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                 </StackPanel>
                             </Border>
@@ -319,7 +319,7 @@
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                         <TextBox x:Name="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" />
                                         <TextBox x:Name="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" />
-                                        <ComboBox x:Name="DetailProtocolBox" Header="上游协议" HorizontalAlignment="Stretch">
+                                        <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch">
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
                                             <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
@@ -338,7 +338,7 @@
                                             <TextBox x:Name="ProviderNetworkProxyBox" AutomationProperties.AutomationId="ProviderNetworkProxyBox" TextChanged="ProviderNetworkProxyBox_TextChanged" Header="代理地址" PlaceholderText="http://127.0.0.1:7890" Visibility="Collapsed" />
                                             <StackPanel Orientation="Horizontal" Spacing="8">
                                                 <Button x:Name="ProviderNetworkCheckButton" AutomationProperties.AutomationId="ProviderNetworkCheckButton" Content="检查连接" Click="ProviderNetworkCheckButton_Click" />
-                                                <TextBlock x:Name="ProviderNetworkCheckText" Text="仅检查公开目录端点，不验证 API Key。" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <TextBlock x:Name="ProviderNetworkCheckText" Text="只检查能否连上供应商，不检查 API Key 是否正确。" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             </StackPanel>
                                             <InfoBar x:Name="ProviderNetworkCheckBar" IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite" />
                                         </StackPanel>
@@ -347,18 +347,18 @@
                                             <TextBlock Text="请求限制" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                             <NumberBox x:Name="DetailConcurrencyBox" AutomationProperties.AutomationId="DetailConcurrencyBox" Header="供应商最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Compact" />
                                             <NumberBox x:Name="DetailTimeoutBox" AutomationProperties.AutomationId="DetailTimeoutBox" Header="超时（秒，留空为不限时）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Compact" ValueChanged="DetailTimeoutBox_ValueChanged" />
-                                            <TextBlock Text="并发限制适用于 Responses 直连（含 Codex）、竞争池调用和模型测试。Responses 直连排队不计入上游超时。修改后点击保存生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Text="适用于 Responses 直连（含 Codex）、竞争池和测试，排队不计入供应商超时。保存后生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
                                         <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                                             <StackPanel Spacing="4">
                                                 <TextBlock Text="API 性能 · 近 7 天" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                                 <TextBlock x:Name="ProviderPerformanceRequestText" Text="成功率：读取中…" TextWrapping="Wrap" />
-                                                <TextBlock x:Name="ProviderPerformanceTtftText" Text="首字响应：读取中…" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="ProviderPerformanceTtftText" Text="首字延迟：读取中…" TextWrapping="Wrap" />
                                                 <TextBlock x:Name="ProviderPerformanceSpeedText" Text="生成速度：读取中…" TextWrapping="Wrap" />
                                                 <Expander Header="统计依据">
                                                     <StackPanel Spacing="2">
                                                         <TextBlock x:Name="ProviderPerformanceSamplesText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
-                                                        <TextBlock Text="成功率按未取消的上游请求统计；模型测试请求不计入。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                        <TextBlock Text="统计未取消的供应商请求，不含模型测试。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                                     </StackPanel>
                                                 </Expander>
                                             </StackPanel>
@@ -375,7 +375,7 @@
                                                         <Run Text="限额参考" />
                                                         <Run x:Name="QuotaReferenceUpdatedRun" FontWeight="Normal" FontSize="12" />
                                                     </TextBlock>
-                                                    <TextBlock x:Name="QuotaReferenceDescriptionText" Text="改动自动保存；按网关请求记录估算供应商额度使用情况，仅用于展示和提醒，不会阻止下游调用。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                    <TextBlock x:Name="QuotaReferenceDescriptionText" Text="自动保存。根据经过网关的请求估算额度用量，仅供参考，不会拦截请求。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
                                                 </StackPanel>
                                                 <ToggleSwitch x:Name="QuotaMasterToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaMasterToggle_Toggled" Margin="0,-6,0,0" />
                                             </Grid>
@@ -424,7 +424,7 @@
                                                                     <TextBlock x:Name="QuotaFiveHourUsedText" Text="已用：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaFiveHourRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaFiveHourWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                                    <TextBlock x:Name="QuotaFiveHourBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期边界统计网关记录；校准可设置目前已使用额度" />
+                                                                    <TextBlock x:Name="QuotaFiveHourBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
                                                                 </StackPanel>
                                                             </Grid>
                                                             <StackPanel x:Name="QuotaFiveHourConfigPanel" Spacing="8">
@@ -436,7 +436,7 @@
                                                                     </Grid.ColumnDefinitions>
                                                                     <StackPanel Spacing="0" VerticalAlignment="Center">
                                                                         <TextBlock Text="调用启动" />
-                                                                        <TextBlock Text="周期结束后不立即计时，等首次供应商调用再开始" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                                        <TextBlock Text="周期结束后不立即计时，等下次调用时再开始。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                                                     </StackPanel>
                                                                     <ToggleSwitch x:Name="QuotaFiveHourCallActivationToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Tag="FiveHours" Toggled="QuotaCallActivationToggle_Toggled" Margin="0,-6,0,0" />
                                                                 </Grid>
@@ -468,7 +468,7 @@
                                                                     <TextBlock x:Name="QuotaWeekUsedText" Text="已用：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaWeekRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaWeekWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                                    <TextBlock x:Name="QuotaWeekBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期边界统计网关记录；校准可设置目前已使用额度" />
+                                                                    <TextBlock x:Name="QuotaWeekBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
                                                                 </StackPanel>
                                                             </Grid>
                                                             <StackPanel x:Name="QuotaWeekConfigPanel" Spacing="8">
@@ -480,7 +480,7 @@
                                                                     </Grid.ColumnDefinitions>
                                                                     <StackPanel Spacing="0" VerticalAlignment="Center">
                                                                         <TextBlock Text="调用启动" />
-                                                                        <TextBlock Text="周期结束后不立即计时，等首次供应商调用再开始" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                                        <TextBlock Text="周期结束后不立即计时，等下次调用时再开始。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                                                     </StackPanel>
                                                                     <ToggleSwitch x:Name="QuotaWeekCallActivationToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Tag="Weekly" Toggled="QuotaCallActivationToggle_Toggled" Margin="0,-6,0,0" />
                                                                 </Grid>
@@ -510,7 +510,7 @@
                                                                     <TextBlock x:Name="QuotaMonthUsedText" Text="已用：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaMonthRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
                                                                     <TextBlock x:Name="QuotaMonthWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                                    <TextBlock x:Name="QuotaMonthBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期边界统计网关记录；校准可设置目前已使用额度" />
+                                                                    <TextBlock x:Name="QuotaMonthBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
                                                                 </StackPanel>
                                                             </Grid>
                                                             <NumberBox x:Name="QuotaMonthLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
@@ -594,7 +594,7 @@
                                                                     <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" AutomationProperties.Name="编辑模型" />
                                                                 </StackPanel>
                                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
-                                                                    <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast tier；OpenAI OAuth 使用兼容值 priority。实际速度与额度倍率视模型和账号可用性而定。" />
+                                                                    <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
                                                                     <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
                                                                 </StackPanel>
                                                                 <ToggleSwitch Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
@@ -615,14 +615,14 @@
                     <StackPanel x:Name="ModelSelectorSection" Spacing="12" Visibility="Collapsed">
                         <Grid>
                             <TextBlock Text="模型选择器" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                            <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" Text="竞争池（Auto Fast Model）与各模态能力默认模型" Opacity="0.68" />
+                            <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" Text="竞争池（Auto Fast Model）与各场景默认模型" Opacity="0.68" />
                         </Grid>
 
                         <!-- 视频分析设置 -->
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="视频分析" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                <TextBlock Text="配置视频分析的直连模型、传输格式与资源限制。音轨能力需真实验证后单独确认。" Opacity="0.68" TextWrapping="Wrap" />
+                                <TextBlock Text="设置视频分析使用的模型、格式和大小限制。" Opacity="0.68" TextWrapping="Wrap" />
                                 <Button Content="视频分析设置" Click="VideoAnalysisSettingsButton_Click" />
                             </StackPanel>
                         </Border>
@@ -648,7 +648,7 @@
                                          Title="暂无模型选择器" Message="添加一个池后，可在池内配置竞争组和保底组。" />
                                 <controls:RacePoolView x:Name="RacePoolViewControl" />
                                 <TextBlock x:Name="RacePoolHelpText"
-                                           Text="竞争模型（Auto Fast Model）注意：竞争调用会降低 Prompt Cache 命中率，并可能因多个上游同时产生请求而增加额外费用。这是主动选择竞争调用时需要承担的代价。"
+                                           Text="竞争池会同时请求多个供应商、取最快的结果，因此缓存命中率会降低，费用可能增加。"
                                            Visibility="Collapsed"
                                            TextWrapping="Wrap"
                                            Opacity="0.72"
@@ -662,7 +662,7 @@
                                 <Grid>
                                     <TextBlock Text="识图模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                 </Grid>
-                                <TextBlock Text="MCP 工具 describe_image 识别图片使用的模型。选择「自动」时使用第一个已启用的 Vision 模型；调用方也可用 image 参数直接指定。" Opacity="0.68" TextWrapping="Wrap" />
+                                <TextBlock Text="MCP 工具 describe_image 使用的模型。选“自动”时会使用第一个已启用的识图模型，客户端也可在参数中指定。" Opacity="0.68" TextWrapping="Wrap" />
                                 <ComboBox x:Name="VisionModelCombo" SelectionChanged="VisionModelCombo_SelectionChanged" Tapped="InteractiveControl_Tapped" HorizontalAlignment="Stretch" MinWidth="0" />
                                 <TextBlock x:Name="VisionModelHint" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
@@ -671,7 +671,7 @@
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="灵感评审模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                <TextBlock Text="灵感窗口的手动与自动评审使用此处选择的网关模型。模型变更会立即同步到已打开的灵感窗口。"
+                                <TextBlock Text="灵感窗口的手动和自动评审会使用这里选择的模型，修改后立即生效。"
                                            Opacity="0.68" TextWrapping="Wrap" />
                                 <ComboBox x:Name="InspirationReviewModelCombo"
                                           Header="评审模型"
@@ -681,7 +681,7 @@
                                 <TextBlock x:Name="InspirationReviewModelHint" Opacity="0.68" TextWrapping="Wrap" />
                                 <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
                                 <TextBlock Text="优先级决策模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                <TextBlock Text="正文完成后会单独请求优先级。可沿用网关内部模型，或接入原生决策 API；原生 API 默认只保存建议。"
+                                <TextBlock Text="灵感写完后单独评估优先级。可使用网关模型或原生决策 API（默认只保存建议，不自动应用）。"
                                            Opacity="0.68" TextWrapping="Wrap" />
                                 <ComboBox x:Name="InspirationPriorityEngineCombo"
                                           Header="优先级引擎"
@@ -703,7 +703,7 @@
                                                       Header="网关决策模型"
                                                       PlaceholderText="跟随上方评审模型（默认）"
                                                       HorizontalAlignment="Stretch" />
-                                            <TextBlock Text="支持选择任意网关普通 LLM。网关将通过角色与思维链提示词约束，将其改造成高确定性的 P0~P3 需求决策器。"
+                                            <TextBlock Text="可选择任意已配置模型来评估 P0~P3 优先级。"
                                                        Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                         </StackPanel>
 
@@ -759,7 +759,7 @@
                                                 <TextBlock x:Name="TypeSafeKeyStatusText"
                                                            Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                             </StackPanel>
-                                            <TextBlock Text="注意：Jev 附图输入当前标注为实验功能，遇到附图时该引擎会明确报错并保留正文。"
+                                            <TextBlock Text="Jev 附图输入为实验功能，遇到附图时会报错但保留正文。"
                                                        Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                         </StackPanel>
 
@@ -773,7 +773,7 @@
                                                        Minimum="0" Maximum="1" SmallChange="0.05"
                                                        SpinButtonPlacementMode="Compact" Value="0.9"
                                                        HorizontalAlignment="Left" MinWidth="180" />
-                                            <TextBlock Text="置信度和概率分布是原生决策模型输出的量化信号；低于阈值时将自动转入人工确认。"
+                                            <TextBlock Text="低于该置信度时，建议会转为人工确认，不会自动应用。"
                                                        Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </StackPanel>
@@ -797,7 +797,7 @@
                                 <ComboBox x:Name="UsageRangeCombo" MinWidth="150" SelectionChanged="UsageRangeCombo_SelectionChanged" />
                             </StackPanel>
                         </Grid>
-                        <TextBlock Text="统计所有通过 Gateway 的请求；成本统一折算为人民币（CNY），固定汇率 1 USD = 6.8 CNY；未知的 Token / 成本显示为「未知」，不会伪造为 0。" Opacity="0.68" TextWrapping="Wrap" />
+                        <TextBlock Text="统计所有经过网关的请求。成本按 1 USD = 6.8 CNY 折算为人民币，缺少数据时显示“未知”。" Opacity="0.68" TextWrapping="Wrap" />
                         <Grid ColumnSpacing="16" RowSpacing="16">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -840,7 +840,7 @@
                             </Border>
                             <Border Grid.Row="1" Grid.Column="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                 <StackPanel Spacing="2">
-                                    <TextBlock Text="平均 TTFT / 耗时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="平均首字延迟 / 耗时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                     <TextBlock x:Name="UsageDurationText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                 </StackPanel>
                             </Border>
@@ -898,7 +898,7 @@
                         <!-- ============ 搜索请求统计 ============ -->
                         <StackPanel x:Name="SearchUsageSection" Spacing="12">
                             <TextBlock Text="搜索请求" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                            <TextBlock Text="经过网关的搜索请求元数据统计；不保存搜索关键词正文。" Opacity="0.68" TextWrapping="Wrap" />
+                            <TextBlock Text="统计经过网关的搜索请求，不保存搜索关键词。" Opacity="0.68" TextWrapping="Wrap" />
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -1044,7 +1044,7 @@
                         <Grid>
                             <StackPanel Spacing="4">
                                 <TextBlock Text="搜索中转与聚合" Style="{ThemeResource TitleTextBlockStyle}" />
-                                <TextBlock Text="多源搜索工具聚合中转：下游通过 POST /v1/search 或 MCP /mcp (web_search) 统一调用。" Opacity="0.7" />
+                                <TextBlock Text="聚合多个搜索源。客户端可通过 POST /v1/search 或 MCP 的 web_search 调用。" Opacity="0.7" />
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" VerticalAlignment="Center">
                                 <Button x:Name="CopySearchEndpointButton" Click="CopySearchEndpointButton_Click" Padding="10,5">
@@ -1079,7 +1079,7 @@
                         </Border>
 
                         <!-- 搜索源列表 -->
-                        <TextBlock Text="已配置的上游搜索源" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <TextBlock Text="已配置的搜索源" Style="{ThemeResource SubtitleTextBlockStyle}" />
                         <ListView x:Name="SearchProvidersListView"
                                   ItemsSource="{x:Bind _searchProviderCards}"
                                   SelectionMode="None"
@@ -1340,7 +1340,7 @@
                                 <Expander x:Name="CodexOAuthAdvancedExpander" Header="OpenAI OAuth 高级配置（可选）" HorizontalAlignment="Stretch">
                                     <StackPanel Spacing="10" Margin="0,8,0,0">
                                         <TextBlock x:Name="CodexOAuthStatusText" Text="OAuth 配置状态读取中…" TextWrapping="Wrap" Opacity="0.85" />
-                                        <TextBlock Text="已内置 OpenAI/Codex 官方 OAuth 登录参数。正常使用无需修改；以下参数仅供自定义协议端点、迁移或测试使用。留空时继续使用内置值。" Opacity="0.68" TextWrapping="Wrap" />
+                                        <TextBlock Text="已内置官方 OAuth 登录参数，通常无需修改。仅在需要自定义地址或测试时填写，留空则使用默认值。" Opacity="0.68" TextWrapping="Wrap" />
 
                                         <CheckBox x:Name="CodexOAuthUseBuiltInDefaultsBox" Content="使用内置 OpenAI/Codex 参数（推荐）" />
 
@@ -1374,7 +1374,7 @@
                                         </Grid>
 
                                         <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-                                            <Button x:Name="CodexOAuthSaveButton" Content="保存高级配置并热重载" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="CodexOAuthSaveButton_Click" />
+                                            <Button x:Name="CodexOAuthSaveButton" Content="保存并生效" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="CodexOAuthSaveButton_Click" />
                                             <Button x:Name="CodexOAuthResetButton" Grid.Column="1" Content="还原已保存配置" HorizontalAlignment="Stretch" Click="CodexOAuthResetButton_Click" />
                                         </Grid>
                                     </StackPanel>
@@ -1386,7 +1386,7 @@
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="DSH 思考强度同步" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="把网关已启用模型的 thinking tiers 写入 DeepSeek Harness 的 llm-pi-ai 自定义供应商，使模型选择器显示推理等级。仅更新已经存在的匹配模型。" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="将已启用模型的思考强度同步到 DeepSeek Harness 配置，让模型列表显示推理等级（仅更新已有模型）。" TextWrapping="Wrap" Opacity="0.72" />
                                 <TextBox x:Name="DshProviderIdBox" Header="Provider 路由 ID" Text="llm-gateway" HorizontalAlignment="Stretch" />
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" VerticalAlignment="Bottom">
                                     <TextBox x:Name="DshProfilePathBox" Header="DSH profile 配置" PlaceholderText="%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml" HorizontalAlignment="Stretch" />
@@ -1395,7 +1395,7 @@
                                 <TextBlock x:Name="DshIntegrationStatusText" Text="尚未读取 DSH 配置。" TextWrapping="Wrap" Opacity="0.82" />
                                 <Button x:Name="DshIntegrationSyncButton" Content="预览并同步思考强度" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="DshIntegrationSyncButton_Click" />
                                 <Expander Header="同步机制与安全备份说明" HorizontalAlignment="Stretch">
-                                    <TextBlock Text="同步只修改所选 provider 下匹配模型的 reasoningEfforts，不改模型列表、URL、密钥或兼容参数。写入前会校验文件是否被并发修改，并保留 cordis.patch.yml.bak-llm-gateway 作为回退。"
+                                    <TextBlock Text="只更新匹配模型的思考强度，不改动模型列表、地址或密钥。写入前会自动备份为 cordis.patch.yml.bak-llm-gateway。"
                                                Margin="0,8,0,0" TextWrapping="Wrap" Opacity="0.72" />
                                 </Expander>
                             </StackPanel>
@@ -1405,7 +1405,7 @@
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="Microsoft To Do" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="支持将灵感待办事项单向导出至 Microsoft To Do 任务清单。" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="将灵感待办事项单向导出到 Microsoft To Do。" TextWrapping="Wrap" Opacity="0.72" />
 
                                 <!-- 未登录时的连接按钮 -->
                                 <Button x:Name="MicrosoftToDoSignInButton" Content="连接 Microsoft To Do"
@@ -1429,7 +1429,7 @@
 
                                 <Expander x:Name="MicrosoftToDoAdvancedExpander" Header="自己配置登录（高级，可跳过）" HorizontalAlignment="Stretch">
                                     <StackPanel Spacing="8" Margin="0,8,0,0">
-                                        <TextBlock Text="通常不用打开这里。只有你自己创建过 Microsoft 登录应用时才需要：复制“应用程序(客户端) ID”，粘贴到下面再登录。这里只填 ID，不是账号密码，也不要填写 Client Secret。没有自己的应用 ID，就等软件提供通用登录入口。"
+                                        <TextBlock Text="一般无需填写。如果你有自己的 Microsoft 应用，可填入“应用程序(客户端) ID”后登录；请勿填写密码或 Client Secret。"
                                                    TextWrapping="Wrap" Opacity="0.68" />
                                         <TextBox x:Name="MicrosoftToDoCustomClientIdBox" Header="应用程序（客户端）ID"
                                                  PlaceholderText="粘贴应用程序（客户端）ID" MaxLength="256" HorizontalAlignment="Stretch"
@@ -1441,8 +1441,8 @@
 
                                 <Expander Header="使用说明与版本限制" HorizontalAlignment="Stretch">
                                     <StackPanel Spacing="6" Margin="0,8,0,0">
-                                        <TextBlock Text="· 导出机制：导出只会新增任务，不会同步修改或删除。" TextWrapping="Wrap" Opacity="0.75" />
-                                        <TextBlock Text="· 账号兼容：如果你用的是中国版 Microsoft（世纪互联），目前暂不支持。" TextWrapping="Wrap" Opacity="0.75" />
+                                        <TextBlock Text="· 仅单向新增任务，不会修改或删除已有任务。" TextWrapping="Wrap" Opacity="0.75" />
+                                        <TextBlock Text="· 暂不支持中国版 Microsoft（世纪互联）账号。" TextWrapping="Wrap" Opacity="0.75" />
                                     </StackPanel>
                                 </Expander>
                             </StackPanel>
@@ -1472,7 +1472,7 @@
                                     <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
                                     <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
                                 </Grid>
-                                <TextBlock Text="为跨会话项目记忆生成向量，并在不同 Harness 和工作区之间共享项目规范与当前聚焦状态。"
+                                <TextBlock Text="用于理解并检索项目记忆，让你在不同工具和工作区之间共享项目规范与上下文。"
                                            Opacity="0.68" TextWrapping="Wrap" />
                                 <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
                                           Header="Embedding 模型"
@@ -1492,12 +1492,12 @@
                                 <ToggleSwitch x:Name="CloseToTraySwitch" Header="关闭窗口后最小化到系统托盘保持运行（默认开启）" Toggled="CloseToTraySwitch_Toggled" />
                                 <ToggleSwitch x:Name="AutoStartSwitch" Header="开机自动启动" Toggled="AutoStartSwitch_Toggled" />
                                 <ToggleSwitch x:Name="AutoStartSilentSwitch" Header="开机时静默启动到托盘" Toggled="AutoStartSilentSwitch_Toggled" Margin="24,0,0,0" />
-                                <TextBlock Text="关闭托盘常驻后，点窗口关闭按钮会直接退出程序；开机自启动通过当前用户注册表 Run 键实现。" Opacity="0.68" TextWrapping="Wrap" />
+                                <TextBlock Text="关闭“最小化到托盘”后，点关闭按钮会直接退出软件。" Opacity="0.68" TextWrapping="Wrap" />
 
                                 <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
                                     <StackPanel Spacing="10">
                                         <TextBlock Text="外置侧边栏尺寸与位置记忆" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                        <TextBlock Text="侧边栏支持拖动与拉伸，窗口大小和屏幕位置会自动保存；锁定布局后会固定在当前位置和尺寸。也可在下方直接自定义预设或精确像素尺寸：" Opacity="0.68" TextWrapping="Wrap" />
+                                        <TextBlock Text="外置侧边栏可拖动和调整大小，位置与尺寸会自动保存；锁定后将固定不动。也可以直接选择预设尺寸：" Opacity="0.68" TextWrapping="Wrap" />
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <TextBlock Text="快捷预设：" VerticalAlignment="Center" Opacity="0.8" FontSize="12" />
                                             <Button Content="紧凑 (380×600)" Click="SidebarPresetCompact_Click" Padding="10,4" />
@@ -1536,13 +1536,13 @@
                             <StackPanel Spacing="8">
                                 <TextBlock Text="详细请求记录" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <ToggleSwitch x:Name="DetailedLoggingSwitch" Header="记录 Prompt / Response 正文（默认关闭）" Toggled="DetailedLoggingSwitch_Toggled" />
-                                <TextBlock Text="默认不保存正文以保护隐私；临时启用后，每次请求的 Prompt / 响应正文以 JSON Lines 追加到 %LOCALAPPDATA%\LLMGateway\request-bodies.log，用于排查协议问题。" Opacity="0.68" TextWrapping="Wrap" />
+                                <TextBlock Text="默认不保存请求和响应正文以保护隐私。开启后，正文会写入 %LOCALAPPDATA%\LLMGateway\request-bodies.log。" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="关于" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="LLM Gateway · Windows 原生本地 LLM 供应商聚合与 API 网关。数据保存在 %LOCALAPPDATA%\LLMGateway。" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="LLM Gateway · 本地模型聚合网关，数据保存在 %LOCALAPPDATA%\LLMGateway。" TextWrapping="Wrap" Opacity="0.72" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -1555,25 +1555,25 @@
                             <StackPanel Spacing="8">
                                 <TextBlock Text="LLM Gateway" Style="{ThemeResource TitleTextBlockStyle}" />
                                 <TextBlock x:Name="AboutVersionText" Text="版本未知" Opacity="0.75" />
-                                <TextBlock Text="Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容 API 网关：管理界面与网关服务运行在同一进程（All-in-One 单 exe），把多家上游聚合成一个统一本地端点，用一把 Local API Key 访问所有模型。" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="本地 LLM 网关：将多家供应商聚合成一个本地地址，用一把 Local API Key 访问所有模型。" TextWrapping="Wrap" Opacity="0.72" />
                             </StackPanel>
                         </Border>
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="功能概览" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="· 供应商/模型管理：Direct 固定映射 与 竞争池（Auto Fast Model）两种路由" TextWrapping="Wrap" Opacity="0.72" />
-                                <TextBlock Text="· 搜索工具中转：多源聚合、额度与并发调度、/v1/search HTTP 与 /mcp web_search 工具" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="· 模型路由：支持固定模型与竞争池（Auto Fast Model）" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="· 搜索中转：聚合多个搜索源，提供 /v1/search 接口和 MCP web_search 工具" TextWrapping="Wrap" Opacity="0.72" />
                                 <TextBlock Text="· OpenAI Compatible：/v1/chat/completions 与 /v1/responses" TextWrapping="Wrap" Opacity="0.72" />
-                                <TextBlock Text="· MCP Server：/mcp（Streamable HTTP），内置 describe_image 识图与 web_search 搜索" TextWrapping="Wrap" Opacity="0.72" />
-                                <TextBlock Text="· 统计与成本：请求 / Token / 缓存命中 / TTFT，成本统一按 CNY 显示" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="· MCP 服务：/mcp 地址，内置 describe_image 识图与 web_search 搜索" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="· 用量统计：记录请求、Token、缓存命中、首字延迟和人民币成本" TextWrapping="Wrap" Opacity="0.72" />
                             </StackPanel>
                         </Border>
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="信息" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock x:Name="AboutApiBaseText" TextWrapping="Wrap" />
-                                <TextBlock Text="数据目录：%LOCALAPPDATA%\LLMGateway（配置与请求统计存于 SQLite，Provider API Key 使用 DPAPI 加密保存）" TextWrapping="Wrap" Opacity="0.72" />
-                                <TextBlock Text="成本统计：固定汇率 1 USD = 6.8 CNY，成本统一折算为人民币（CNY）" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="数据目录：%LOCALAPPDATA%\LLMGateway（API Key 已加密保存在本机）" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="成本统计：按 1 USD = 6.8 CNY 折算为人民币" TextWrapping="Wrap" Opacity="0.72" />
                             </StackPanel>
                         </Border>
                     </StackPanel>

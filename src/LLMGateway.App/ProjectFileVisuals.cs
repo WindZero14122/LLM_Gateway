@@ -84,8 +84,8 @@ public static class ProjectFileVisuals
         (ProjectFileCategory.Presentation, PresentationGlyph, "演示文稿"),
         (ProjectFileCategory.Archive, ArchiveGlyph, "压缩包"),
         (ProjectFileCategory.Font, FontGlyph, "字体"),
-        (ProjectFileCategory.Binary, BinaryGlyph, "可执行文件或二进制"),
-        (ProjectFileCategory.Link, LinkGlyph, "链接或重解析点"),
+        (ProjectFileCategory.Binary, BinaryGlyph, "程序或二进制文件"),
+        (ProjectFileCategory.Link, LinkGlyph, "链接或快捷方式"),
         (ProjectFileCategory.Unavailable, UnavailableGlyph, "不可访问"),
         (ProjectFileCategory.LoadMore, LoadMoreGlyph, "显示更多"),
         (ProjectFileCategory.Unknown, UnknownGlyph, "未知类型")

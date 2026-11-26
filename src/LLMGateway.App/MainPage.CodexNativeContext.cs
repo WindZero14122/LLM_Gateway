@@ -19,16 +19,16 @@ public sealed partial class MainPage
             ApplyCodexNativeContextSelection(values.ModelContextWindow);
             CodexNativeContextStatusText.Text = values.IsManaged
                 ? values.ModelContextWindow is not null || values.AutoCompactTokenLimit is not null
-                    ? "检测到旧版原生覆盖。请同步模型目录并重启 Codex，连接期间将使用网关目录；断开后还原原生设置。"
-                    : "连接期间使用网关模型目录；恢复原配置后可修改原生设置。"
+                    ? "检测到旧版上下文设置。请同步模型目录并重启 Codex，断开连接后会自动还原。"
+                    : "连接期间由网关管理上下文长度；恢复原配置后可在此修改。"
                 : values.ModelContextWindow is null
-                    ? "当前使用 Codex 模型默认容量与自动压缩规则；未设置原生覆盖。"
-                    : "已设置原生上下文覆盖；实际容量仍受 Codex 模型上限限制。";
+                    ? "当前使用 Codex 默认上下文长度，未单独设置。"
+                    : "已启用自定义上下文长度，实际不超过模型自身上限。";
             CodexNativeContextRemoveButton.IsEnabled = !values.IsManaged && values.ModelContextWindow is not null;
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException)
         {
-            CodexNativeContextStatusText.Text = "无法读取 Codex 原生上下文设置；未修改 config.toml。";
+            CodexNativeContextStatusText.Text = "无法读取 config.toml 中的上下文设置，请检查文件是否正常。";
             CodexNativeContextComboBox.SelectedIndex = 0;
             CodexNativeContextApplyButton.IsEnabled = false;
             CodexNativeContextRemoveButton.IsEnabled = false;
@@ -116,15 +116,15 @@ public sealed partial class MainPage
                 _loadingCodexNativeContext = false;
             }
             CodexNativeContextStatusText.Text = remove
-                ? "原生上下文覆盖已移除；Codex 重启后使用模型默认容量与自动压缩规则。"
-                : "原生上下文覆盖已保存，重启 Codex 生效；实际容量仍受模型上限限制。";
+                ? "已移除自定义上下文长度，重启 Codex 后恢复模型默认设置。"
+                : "已保存上下文长度，重启 Codex 后生效（实际不超过模型上限）。";
             CodexNativeContextRemoveButton.IsEnabled = result.ModelContextWindow is not null;
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
         {
             await LoadCodexNativeContextAsync();
-            CodexNativeContextStatusText.Text = "原生上下文设置未保存；config.toml 保持原值。";
-            await ShowMessageAsync("未能保存原生上下文", CodexNativeContextStatusText.Text, exception);
+            CodexNativeContextStatusText.Text = "未能保存上下文设置，config.toml 未修改。请重试。";
+            await ShowMessageAsync("未能保存上下文设置", CodexNativeContextStatusText.Text, exception);
         }
         finally
         {

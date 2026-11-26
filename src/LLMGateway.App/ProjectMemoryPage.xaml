@@ -26,7 +26,7 @@
                         <TextBlock x:Name="MemoryCountText" Text="0" Style="{ThemeResource CaptionTextBlockStyle}" AutomationProperties.AutomationId="MemoryCountText" />
                     </Border>
                 </StackPanel>
-                <TextBlock Text="跨 Harness 共享的项目规范与工作区记忆。" Opacity="0.68" TextWrapping="Wrap" />
+                <TextBlock Text="跨工具共享的项目规范与工作区记忆。" Opacity="0.68" TextWrapping="Wrap" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Button x:Name="NewMemoryButton" AutomationProperties.AutomationId="MemoryNewButton" Click="NewMemoryButton_Click" Style="{ThemeResource AccentButtonStyle}" ToolTipService.ToolTip="新增项目或工作区记忆" AutomationProperties.Name="新增项目或工作区记忆">
@@ -102,7 +102,7 @@
                                     VerticalAlignment="Center" MaxWidth="280" Visibility="Collapsed">
                             <TextBlock x:Name="EmptyStateText" Text="当前范围还没有记忆。" HorizontalAlignment="Center"
                                        TextWrapping="Wrap" TextAlignment="Center" Opacity="0.7" />
-                            <TextBlock x:Name="EmptyStateHintText" Text="创建项目后会绑定工作区并建立默认聚焦工作，随后即可写入项目规范或工作区记忆。"
+                            <TextBlock x:Name="EmptyStateHintText" Text="创建项目并关联工作区后，就可以记录项目规范或工作区记忆。"
                                        HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"
                                        Opacity="0.62" Style="{ThemeResource CaptionTextBlockStyle}" />
                             <Button x:Name="EmptyCreateProjectButton" Content="创建项目并绑定工作区"
@@ -134,7 +134,7 @@
                                 <TextBlock x:Name="MemoryMetadataText" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.AutomationId="MemoryMetadataText" />
                             </StackPanel>
                             <Button x:Name="ForgetMemoryButton" Grid.Column="1" Click="ForgetMemoryButton_Click" AutomationProperties.AutomationId="MemoryArchiveButton"
-                                    ToolTipService.ToolTip="归档这条记忆，保留审计记录" AutomationProperties.Name="归档这条记忆">
+                                    ToolTipService.ToolTip="归档这条记忆（仍会保留历史记录）" AutomationProperties.Name="归档这条记忆">
                                 <StackPanel Orientation="Horizontal" Spacing="5">
                                     <SymbolIcon Symbol="Delete" />
                                     <TextBlock Text="归档" VerticalAlignment="Center" />

@@ -73,7 +73,7 @@ public static class ProjectInspirationContextReader
 
             if (IsReparsePoint(root, isDirectory: true, out var rootAttributeWarning))
             {
-                warnings.Add(rootAttributeWarning ?? "项目目录是链接或重解析点，已停止读取以避免跟随链接。");
+                warnings.Add(rootAttributeWarning ?? "项目目录是链接或快捷方式，已跳过读取。");
                 return CreateResult(context, includedPaths, warnings, "项目目录链接已跳过");
             }
 
@@ -108,15 +108,15 @@ public static class ProjectInspirationContextReader
             {
                 if ((docsAttributes & FileAttributes.ReparsePoint) != 0)
                 {
-                    warnings.Add("docs 是链接或重解析点目录，已跳过项目文档。");
+                    warnings.Add("docs 是链接或快捷方式，已跳过。");
                 }
                 else if (IsReparsePoint(docsDirectory, isDirectory: true, out var docsRootWarning))
                 {
-                    warnings.Add(docsRootWarning ?? "docs 是链接目录，已跳过项目文档。");
+                    warnings.Add(docsRootWarning ?? "docs 是链接，已跳过。");
                 }
                 else if ((docsAttributes & (FileAttributes.Hidden | FileAttributes.System)) != 0)
                 {
-                    warnings.Add("docs 是隐藏或系统目录，已跳过项目文档。");
+                    warnings.Add("docs 是隐藏或系统文件夹，已跳过。");
                 }
                 else
                 {
@@ -189,7 +189,7 @@ public static class ProjectInspirationContextReader
 
         if (files.Length == 0)
         {
-            warnings.Add("项目根目录没有受支持的 README 文件。");
+            warnings.Add("项目根目录没有 README 文件。");
             return null;
         }
 
@@ -208,13 +208,13 @@ public static class ProjectInspirationContextReader
         }
         catch (Exception exception) when (IsPathOrAccessException(exception))
         {
-            warnings.Add($"无法读取根目录 {Path.GetFileName(selectedFile)} 的文件属性，README 未加入上下文。");
+            warnings.Add($"无法读取 {Path.GetFileName(selectedFile)}，已跳过。");
             return null;
         }
 
         if ((readmeAttributes & (FileAttributes.Hidden | FileAttributes.System)) != 0)
         {
-            warnings.Add($"根目录 {Path.GetFileName(selectedFile)} 是隐藏或系统文件，已跳过；README 未加入上下文。");
+            warnings.Add($"{Path.GetFileName(selectedFile)} 是隐藏或系统文件，已跳过。");
             return null;
         }
 
@@ -222,7 +222,7 @@ public static class ProjectInspirationContextReader
 
         if (read.Status != FileReadStatus.Read)
         {
-            warnings.Add($"无法读取根目录 {Path.GetFileName(selectedFile)}；README 未加入上下文。");
+            warnings.Add($"无法读取 {Path.GetFileName(selectedFile)}，已跳过。");
             return null;
         }
 
@@ -292,7 +292,7 @@ public static class ProjectInspirationContextReader
                 if (candidates.Count > MaxDocsCandidates)
                 {
                     candidates.RemoveAt(candidates.Count - 1);
-                    warnings.Add("docs 文档候选超过 200 个；只检查稳定遍历顺序中的前 200 个候选。");
+                    warnings.Add("docs 中的文档超过 200 个，仅读取前 200 个。");
                     return candidates;
                 }
             }
@@ -549,14 +549,14 @@ public static class ProjectInspirationContextReader
             var attributes = File.GetAttributes(path);
             if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
-                warning = $"链接或重解析点已跳过（{Path.GetFileName(path)}）。";
+                warning = $"已跳过链接或快捷方式（{Path.GetFileName(path)}）。";
                 return true;
             }
 
             FileSystemInfo info = isDirectory ? new DirectoryInfo(path) : new FileInfo(path);
             if (!string.IsNullOrEmpty(info.LinkTarget))
             {
-                warning = $"符号链接已跳过（{Path.GetFileName(path)}）。";
+                warning = $"已跳过链接（{Path.GetFileName(path)}）。";
                 return true;
             }
 
@@ -564,7 +564,7 @@ public static class ProjectInspirationContextReader
         }
         catch (Exception exception) when (IsPathOrAccessException(exception))
         {
-            warning = $"无法确认条目是否为链接，已跳过（{Path.GetFileName(path)}）。";
+            warning = $"无法访问，已跳过（{Path.GetFileName(path)}）。";
             return true;
         }
     }

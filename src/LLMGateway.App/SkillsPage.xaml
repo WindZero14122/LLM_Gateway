@@ -32,7 +32,7 @@
                         <TextBlock x:Name="SkillCountText" Text="0" FontSize="12" Opacity="0.82" />
                     </Border>
                 </StackPanel>
-                <TextBlock Text="用户级技能目录 · 启停修改后需重启 Codex 生效。" FontSize="12" Opacity="0.68" />
+                <TextBlock Text="当前用户技能目录 · 开关修改后需重启 Codex 生效。" FontSize="12" Opacity="0.68" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Border MaxWidth="440" Padding="10,6" CornerRadius="7"

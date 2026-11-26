@@ -212,7 +212,7 @@ public sealed partial class MainPage
         catch (Exception exception)
         {
             await ReloadAsync();
-            await ShowMessageAsync("未能保存排序", "排序没有完整保存，请检查当前顺序后重试。", exception);
+            await ShowMessageAsync("未能保存排序", "排序未能保存，请检查当前顺序后重试。", exception);
         }
         finally { _providerSortSaving = false; }
     }

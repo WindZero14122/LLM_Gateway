@@ -120,7 +120,7 @@ public sealed partial class ProjectMemoryPage : Page
             if ((Application.Current as IProjectMemoryGatewayStatus)?.GatewayRunning == true)
                 await InitializeAsync();
             else
-                ShowStatus("网关未运行。启动网关后才能读取或修改项目记忆。", InfoBarSeverity.Warning);
+                ShowStatus("网关未运行，启动网关后才能查看或编辑项目记忆。", InfoBarSeverity.Warning);
         });
     }
 
@@ -131,7 +131,7 @@ public sealed partial class ProjectMemoryPage : Page
         if (!_loaded) return;
         if (!_host.IsAvailable)
         {
-            ShowStatus("网关未运行。启动网关后才能读取或修改项目记忆。", InfoBarSeverity.Warning);
+            ShowStatus("网关未运行，启动网关后才能查看或编辑项目记忆。", InfoBarSeverity.Warning);
             SetBusy(false);
             return;
         }
@@ -285,7 +285,7 @@ public sealed partial class ProjectMemoryPage : Page
         if (noProjects)
         {
             EmptyStateText.Text = "还没有项目";
-            EmptyStateHintText.Text = "创建项目并绑定当前工作区目录，即可开始沉淀项目规范与工作记忆。";
+            EmptyStateHintText.Text = "创建项目并关联工作区目录后，就可以记录项目规范和工作记忆。";
             EmptyCreateProjectButton.Visibility = Visibility.Visible;
         }
         else
@@ -293,7 +293,7 @@ public sealed partial class ProjectMemoryPage : Page
             if (hasProjectsWithoutWorkspace)
             {
                 EmptyStateText.Text = "项目还没有绑定工作区";
-                EmptyStateHintText.Text = "绑定工作区并建立默认聚焦工作后，新的 Harness 才能直接接管当前工作。";
+                EmptyStateHintText.Text = "绑定工作区后，新会话才能直接读取当前项目的上下文。";
                 EmptyCreateProjectButton.Content = "绑定工作区";
                 EmptyCreateProjectButton.Visibility = Visibility.Visible;
             }
@@ -301,7 +301,7 @@ public sealed partial class ProjectMemoryPage : Page
             {
                 EmptyStateText.Text = _allItems.Count == 0 ? "当前范围还没有记忆。" : "没有匹配的记忆。";
                 EmptyStateHintText.Text = _allItems.Count == 0
-                    ? "点击“新增”写入项目规范或当前工作记忆。"
+                    ? "点击“新增”即可记录项目规范或工作记忆。"
                     : "调整搜索内容或工作区范围后再试。";
                 EmptyCreateProjectButton.Content = "创建项目并绑定工作区";
                 EmptyCreateProjectButton.Visibility = Visibility.Collapsed;
@@ -454,7 +454,7 @@ public sealed partial class ProjectMemoryPage : Page
         panel.Children.Add(pick);
         panel.Children.Add(new TextBlock
         {
-            Text = "创建后会绑定当前工作区，并建立默认聚焦工作，供新 Harness 直接接手。",
+            Text = "创建后会关联当前工作区，方便新会话直接读取项目上下文。",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.68
         });
@@ -501,9 +501,7 @@ public sealed partial class ProjectMemoryPage : Page
                 ShowStatus(result.Error ?? "创建项目失败。", InfoBarSeverity.Error);
                 return;
             }
-            ShowStatus(result.Workstream is null
-                ? "项目已创建并绑定工作区。"
-                : "项目已创建并绑定工作区，默认聚焦工作已启用。", InfoBarSeverity.Success);
+            ShowStatus("项目已创建并绑定工作区。", InfoBarSeverity.Success);
             await InitializeAsync();
         }
         catch (Exception exception)
@@ -532,7 +530,7 @@ public sealed partial class ProjectMemoryPage : Page
         {
             Name = "MemoryContentInput",
             Header = "记忆内容",
-            PlaceholderText = "写入稳定的项目规范、架构约束或当前工作决定",
+            PlaceholderText = "写下项目规范、架构要求或当前工作决定",
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             MinHeight = 140,
@@ -549,16 +547,16 @@ public sealed partial class ProjectMemoryPage : Page
         var developmentStandard = new CheckBox
         {
             Name = "MemoryDevelopmentStandardCheckBox",
-            Content = "作为开发规范，纳入新 Harness 的 project_context_open 启动包",
+            Content = "设为开发规范（新会话开始时自动加载）",
             IsChecked = false
         };
         AutomationProperties.SetAutomationId(developmentStandard, "MemoryDevelopmentStandardCheckBox");
-        var scope = new ComboBox { Header = "作用域", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var scope = new ComboBox { Header = "可见范围", HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetAutomationId(scope, "MemoryScopeCombo");
         scope.Items.Add(new ScopeOption("project", "项目共享（所有工作区可见）"));
         scope.Items.Add(new ScopeOption("workspace", "仅当前工作区"));
         scope.SelectedIndex = 0;
-        var workspace = new ComboBox { Header = "工作区（仅工作区作用域必填）", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var workspace = new ComboBox { Header = "工作区（选择“仅当前工作区”时必填）", HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetAutomationId(workspace, "MemoryDialogWorkspaceCombo");
         var workspaceOptions = _workspaces.Select(item => new WorkspaceOption(item)).ToArray();
         workspace.ItemsSource = workspaceOptions;
@@ -602,7 +600,7 @@ public sealed partial class ProjectMemoryPage : Page
         var workspaceId = scopeValue == "workspace" ? (workspace.SelectedItem as WorkspaceOption)?.Workspace?.Id : null;
         if (developmentStandard.IsChecked == true && scopeValue != "project")
         {
-            ShowStatus("开发规范必须保存为项目共享记忆；工作区私有记忆不能进入启动包。", InfoBarSeverity.Warning);
+            ShowStatus("开发规范必须设为“项目共享”，才能在新会话启动时自动加载。", InfoBarSeverity.Warning);
             return;
         }
         if (scopeValue == "workspace" && string.IsNullOrWhiteSpace(workspaceId))
@@ -626,7 +624,7 @@ public sealed partial class ProjectMemoryPage : Page
                 ShowStatus(result.Error ?? "保存记忆失败。", InfoBarSeverity.Error);
                 return;
             }
-            ShowStatus(result.Warning is null ? "记忆已保存。" : "记忆已保存；Embedding 暂不可用：" + result.Warning, result.Warning is null ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+            ShowStatus(result.Warning is null ? "记忆已保存。" : "记忆已保存，但暂时无法生成向量索引：" + result.Warning, result.Warning is null ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
             await LoadMemoriesAsync();
         }
         catch (Exception exception)
@@ -649,7 +647,7 @@ public sealed partial class ProjectMemoryPage : Page
         var dialog = new ContentDialog
         {
             Title = "归档这条记忆？",
-            Content = "归档后不会出现在项目记忆和 Agent 搜索结果中，但审计记录会保留。\n\n" + item.ContentPreview,
+            Content = "归档后不再用于搜索和展示，但历史记录会保留。\n\n" + item.ContentPreview,
             PrimaryButtonText = "归档",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,

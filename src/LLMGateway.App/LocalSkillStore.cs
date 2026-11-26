@@ -20,7 +20,7 @@ public sealed record SkillListItem(
 {
     public string Title => DisplayName ?? Name ?? DirectoryName;
     public bool IsValid => Name is not null && Error is null;
-    public string StatusSummary => Error ?? (!DirectoryNameMatches ? $"目录名与 name 不一致：{Name}" : CodexStatus switch
+    public string StatusSummary => Error ?? (!DirectoryNameMatches ? $"文件夹名与技能名（{Name}）不一致" : CodexStatus switch
     {
         CodexSkillEnablementStatus.Enabled => "Codex 已启用",
         CodexSkillEnablementStatus.Disabled => "Codex 已禁用",
@@ -54,7 +54,7 @@ public sealed class LocalSkillStore
         {
             var profile = _userProfileProvider();
             if (string.IsNullOrWhiteSpace(profile))
-                throw new InvalidOperationException("Windows 用户目录不可用，无法定位 .agents\\skills。");
+                throw new InvalidOperationException("无法获取当前 Windows 用户目录，找不到 .agents\\skills。");
             return Path.GetFullPath(Path.Combine(profile, ".agents", "skills"));
         }
     }
@@ -106,7 +106,7 @@ public sealed class LocalSkillStore
             if (entries.Count == MaximumSkillDirectories) break;
             if (IsReparsePoint(directory))
             {
-                entries.Add(new(name, directory, null, null, null, "技能目录是链接或重解析点，已跳过。", string.Empty, false, false,
+                entries.Add(new(name, directory, null, null, null, "技能文件夹是链接或快捷方式，已跳过。", string.Empty, false, false,
                     CodexSkillEnablementStatus.Unconfigured, null));
                 continue;
             }
@@ -125,13 +125,13 @@ public sealed class LocalSkillStore
         var hasBom = false;
         string? error = null;
         if (!File.Exists(manifest)) error = "缺少必需文件 SKILL.md。";
-        else if (IsReparsePoint(manifest)) error = "SKILL.md 是链接或重解析点，已跳过。";
+        else if (IsReparsePoint(manifest)) error = "SKILL.md 是链接或快捷方式，已跳过。";
         else
         {
             try
             {
                 if (new FileInfo(manifest).Length > SkillManifestParser.MaximumManifestBytes)
-                    error = "SKILL.md 超过 256 KiB，拒绝读取。";
+                    error = "SKILL.md 超过 256 KiB 上限，无法读取。";
                 else
                 {
                     var bytes = ReadBounded(manifest, SkillManifestParser.MaximumManifestBytes);
@@ -223,7 +223,7 @@ public sealed class LocalSkillStore
         var fullPath = ResolveRelativePath(skill.DirectoryPath, relativePath);
         EnsureNoReparsePoints(skill.DirectoryPath, fullPath);
         if ((File.GetAttributes(fullPath) & FileAttributes.Directory) != 0)
-            throw new UnauthorizedAccessException("只能在技能目录中打开文件，不能打开目录条目。");
+            throw new UnauthorizedAccessException("只能打开文件，不能直接打开文件夹。");
         return fullPath;
     }
 
@@ -238,7 +238,7 @@ public sealed class LocalSkillStore
         var currentBytes = ReadBounded(path, SkillManifestParser.MaximumManifestBytes);
         var currentHash = Convert.ToHexString(SHA256.HashData(currentBytes));
         if (!string.Equals(currentHash, expectedHash, StringComparison.Ordinal))
-            throw new IOException("SKILL.md 已被其他程序修改；当前编辑内容已保留，请重新载入后再保存。");
+            throw new IOException("SKILL.md 已被其他程序修改。请重新加载后再保存（当前编辑内容已保留）。");
         var hasBom = currentBytes.AsSpan().StartsWith(Encoding.UTF8.Preamble);
         var textBytes = StrictUtf8.GetBytes(content);
         var bytes = textBytes;
@@ -263,7 +263,7 @@ public sealed class LocalSkillStore
         if (!parsed.IsValid) throw new InvalidDataException(parsed.Error);
         var root = EnsureWritableRoot();
         var target = Path.Combine(root, safeName);
-        if (Directory.Exists(target) || File.Exists(target)) throw new IOException("此技能目录已存在，请使用其他名称。");
+        if (Directory.Exists(target) || File.Exists(target)) throw new IOException("同名技能文件夹已存在，请更换名称。");
         Directory.CreateDirectory(target);
         var content = $"---{Environment.NewLine}name: {safeName}{Environment.NewLine}description: {System.Text.Json.JsonSerializer.Serialize(escapedDescription)}{Environment.NewLine}---{Environment.NewLine}{Environment.NewLine}";
         using (var stream = new FileStream(Path.Combine(target, "SKILL.md"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -279,10 +279,10 @@ public sealed class LocalSkillStore
         var source = Path.GetFullPath(sourceDirectory);
         EnsureNotReparsePoint(source);
         var sourceItem = ReadSkillItem(source, null);
-        if (!sourceItem.IsValid) throw new InvalidDataException(sourceItem.Error ?? "导入目录不是有效技能。");
+        if (!sourceItem.IsValid) throw new InvalidDataException(sourceItem.Error ?? "所选文件夹不是有效的技能目录。");
         var root = EnsureWritableRoot();
         var target = Path.Combine(root, sourceItem.Name!);
-        if (Directory.Exists(target) || File.Exists(target)) throw new IOException($"目标技能目录已存在：{sourceItem.Name}");
+        if (Directory.Exists(target) || File.Exists(target)) throw new IOException($"同名技能已存在：{sourceItem.Name}");
         var staging = Path.Combine(root, StagingPrefix + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(staging);
         try
@@ -291,7 +291,7 @@ public sealed class LocalSkillStore
             var count = 0;
             CopyTree(source, staging, ref count, ref totalBytes, cancellationToken);
             var staged = ReadSkillItem(staging, null);
-            if (!staged.IsValid) throw new InvalidDataException(staged.Error ?? "导入技能校验失败。");
+            if (!staged.IsValid) throw new InvalidDataException(staged.Error ?? "导入的技能格式无效。");
             Directory.Move(staging, target);
             return ReadSkillItem(target, null);
         }
@@ -307,10 +307,10 @@ public sealed class LocalSkillStore
         EnsureSkillDirectory(skill.DirectoryPath);
         var exportRoot = Path.GetFullPath(destinationRoot);
         if (IsSameOrDescendant(skill.DirectoryPath, exportRoot))
-            throw new IOException("不能将技能导出到该技能自身的目录树中。");
+            throw new IOException("不能把技能导出到它自己的文件夹里面。");
         var destination = Path.Combine(exportRoot, skill.DirectoryName);
-        if (Directory.Exists(destination) || File.Exists(destination)) throw new IOException("导出目标已存在，未覆盖任何文件。");
-        var parent = Path.GetDirectoryName(destination) ?? throw new InvalidOperationException("导出目录无效。");
+        if (Directory.Exists(destination) || File.Exists(destination)) throw new IOException("目标文件夹中已存在同名技能，未覆盖。");
+        var parent = Path.GetDirectoryName(destination) ?? throw new InvalidOperationException("导出路径无效。");
         Directory.CreateDirectory(parent);
         var staging = Path.Combine(parent, ".llmgateway-export-" + Guid.NewGuid().ToString("N"));
         long totalBytes = 0;
@@ -347,7 +347,7 @@ public sealed class LocalSkillStore
     {
         var root = SkillRootPath;
         var profile = Path.GetDirectoryName(Path.GetDirectoryName(root)!)!;
-        if (!Directory.Exists(profile)) throw new DirectoryNotFoundException("Windows 用户目录不存在。");
+        if (!Directory.Exists(profile)) throw new DirectoryNotFoundException("找不到 Windows 用户目录。");
         var agents = Path.Combine(profile, ".agents");
         EnsureNotReparsePoint(profile);
         if (Directory.Exists(agents)) EnsureNotReparsePoint(agents);
@@ -362,7 +362,7 @@ public sealed class LocalSkillStore
         var root = Path.TrimEndingDirectorySeparator(SkillRootPath);
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         if (!string.Equals(Path.GetDirectoryName(full), root, StringComparison.OrdinalIgnoreCase))
-            throw new UnauthorizedAccessException("只能管理用户级技能根目录中的直接子目录。");
+            throw new UnauthorizedAccessException("只能管理技能根目录下的技能文件夹。");
         EnsureUserRootChainSafe(root);
         EnsureNotReparsePoint(root);
         EnsureNotReparsePoint(full);
@@ -392,23 +392,23 @@ public sealed class LocalSkillStore
     private static string ResolveRelativePath(string root, string relativePath)
     {
         if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath))
-            throw new UnauthorizedAccessException("必须提供技能目录内的相对路径。");
+            throw new UnauthorizedAccessException("请提供技能文件夹内的相对路径。");
         var full = Path.GetFullPath(Path.Combine(root, relativePath));
         var relative = Path.GetRelativePath(root, full);
         if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relative))
-            throw new UnauthorizedAccessException("路径越出技能目录。");
+            throw new UnauthorizedAccessException("文件路径超出了技能文件夹范围。");
         return full;
     }
 
     private static void CopyTree(string source, string destination, ref int count, ref long totalBytes, CancellationToken cancellationToken)
     {
-        if (IsReparsePoint(source)) throw new UnauthorizedAccessException("不允许导入或复制链接目录。");
+        if (IsReparsePoint(source)) throw new UnauthorizedAccessException("不支持导入或复制链接文件夹。");
         Directory.CreateDirectory(destination);
         foreach (var entry in Directory.EnumerateFileSystemEntries(source))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (++count > MaximumResourceFiles) throw new InvalidDataException("技能文件超过 2,000 个。");
-            if (IsReparsePoint(entry)) throw new UnauthorizedAccessException("导入目录含链接或重解析点，已取消。");
+            if (++count > MaximumResourceFiles) throw new InvalidDataException("技能文件数量超过 2,000 个上限。");
+            if (IsReparsePoint(entry)) throw new UnauthorizedAccessException("导入的文件夹包含链接或快捷方式，已取消导入。");
             var target = Path.Combine(destination, Path.GetFileName(entry));
             if (Directory.Exists(entry)) CopyTree(entry, target, ref count, ref totalBytes, cancellationToken);
             else CopyBoundedFile(entry, target, ref totalBytes, cancellationToken);
@@ -418,14 +418,14 @@ public sealed class LocalSkillStore
     private static byte[] ReadBounded(string path, long maximumBytes)
     {
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 32 * 1024, FileOptions.SequentialScan);
-        if (input.Length > maximumBytes) throw new InvalidDataException($"文件超过 {maximumBytes:N0} 字节，拒绝读取。");
+        if (input.Length > maximumBytes) throw new InvalidDataException($"文件超过 {maximumBytes:N0} 字节上限，无法读取。");
         using var output = new MemoryStream((int)Math.Min(input.Length, maximumBytes));
         var buffer = new byte[32 * 1024];
         while (true)
         {
             var read = input.Read(buffer, 0, buffer.Length);
             if (read == 0) break;
-            if (output.Length + read > maximumBytes) throw new InvalidDataException($"文件超过 {maximumBytes:N0} 字节，拒绝读取。");
+            if (output.Length + read > maximumBytes) throw new InvalidDataException($"文件超过 {maximumBytes:N0} 字节上限，无法读取。");
             output.Write(buffer, 0, read);
         }
         return output.ToArray();
@@ -435,7 +435,7 @@ public sealed class LocalSkillStore
     {
         using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
         if (input.Length > MaximumImportedSkillBytes - totalBytes)
-            throw new InvalidDataException("技能目录总大小超过 256 MiB。");
+            throw new InvalidDataException("技能总大小超过 256 MiB 上限。");
         using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.SequentialScan);
         var buffer = new byte[64 * 1024];
         while (true)
@@ -444,7 +444,7 @@ public sealed class LocalSkillStore
             var read = input.Read(buffer, 0, buffer.Length);
             if (read == 0) break;
             if (read > MaximumImportedSkillBytes - totalBytes)
-                throw new InvalidDataException("技能目录总大小超过 256 MiB。");
+                throw new InvalidDataException("技能总大小超过 256 MiB 上限。");
             output.Write(buffer, 0, read);
             totalBytes += read;
         }
@@ -461,7 +461,7 @@ public sealed class LocalSkillStore
                 stream.Flush(flushToDisk: true);
             }
             if (!File.Exists(path) || !string.Equals(Convert.ToHexString(SHA256.HashData(ReadBounded(path, SkillManifestParser.MaximumManifestBytes))), expectedHash, StringComparison.Ordinal))
-                throw new IOException("SKILL.md 已被其他程序修改；当前编辑内容已保留，请重新载入后再保存。");
+                throw new IOException("SKILL.md 已被其他程序修改。请重新加载后再保存（当前编辑内容已保留）。");
             File.Move(temp, path, overwrite: true);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -476,7 +476,7 @@ public sealed class LocalSkillStore
 
     private static void EnsureNotReparsePoint(string path)
     {
-        if (IsReparsePoint(path)) throw new UnauthorizedAccessException("技能管理不跟随链接或重解析点。");
+        if (IsReparsePoint(path)) throw new UnauthorizedAccessException("不支持读取链接或快捷方式。");
     }
 
     private static bool IsPathOrAccessException(Exception exception) =>

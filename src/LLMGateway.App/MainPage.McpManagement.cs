@@ -71,7 +71,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Error, "MCP 管理刷新失败", exception.Message);
+            SetMcpManagementStatus(InfoBarSeverity.Error, "无法刷新 MCP 状态", exception.Message);
         }
     }
 
@@ -102,7 +102,7 @@ public sealed partial class MainPage
             {
                 _mcpProjects.Clear();
                 ClearMcpProjectDetails();
-                SetMcpManagementStatus(InfoBarSeverity.Warning, "网关服务未运行", "工具目录仍可查看；启动网关后才能读取项目、工作区和凭据。");
+                SetMcpManagementStatus(InfoBarSeverity.Warning, "网关未运行", "可先查看工具列表；启动网关后才能管理项目和凭据。");
                 return;
             }
 
@@ -139,7 +139,7 @@ public sealed partial class MainPage
         var (projects, _, error) = await service.ListProjectsAsync();
         if (error is not null)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Error, "项目读取失败", error.Message);
+            SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取项目列表", error.Message);
             return;
         }
 
@@ -183,7 +183,7 @@ public sealed partial class MainPage
         var services = ((App)Application.Current).GetEmbeddedGatewayServices();
         if (services is null)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Warning, "网关服务未运行", "启动网关服务后才能读取项目工作区与凭据。");
+            SetMcpManagementStatus(InfoBarSeverity.Warning, "网关未运行", "请先启动网关，再读取项目工作区和凭据。");
             return;
         }
 
@@ -230,7 +230,7 @@ public sealed partial class MainPage
                 _mcpWorkspaces.Clear();
                 _mcpCredentialItems.Clear();
                 _mcpWorkspaceLoadSelection(null);
-                SetMcpManagementStatus(InfoBarSeverity.Error, "工作区读取失败", workspaceError.Message);
+                SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取工作区", workspaceError.Message);
                 return;
             }
             if (credentialError is not null)
@@ -238,7 +238,7 @@ public sealed partial class MainPage
                 _mcpWorkspaces.Clear();
                 _mcpCredentialItems.Clear();
                 _mcpWorkspaceLoadSelection(null);
-                SetMcpManagementStatus(InfoBarSeverity.Error, "凭据读取失败", credentialError.Message);
+                SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取凭据列表", credentialError.Message);
                 return;
             }
 
@@ -270,9 +270,9 @@ public sealed partial class MainPage
             McpCredentialNameTextBox.IsEnabled = canIssue && !_projectCredentialOperationRunning;
             McpIssueCredentialButton.IsEnabled = canIssue && !_projectCredentialOperationRunning && selectedWorkspace is not null;
             if (project.IsArchived)
-                SetMcpManagementStatus(InfoBarSeverity.Warning, "已归档项目", "已归档项目的凭据不可签发。");
+                SetMcpManagementStatus(InfoBarSeverity.Warning, "项目已归档", "已归档的项目不能签发新凭据。");
             else if (selectedWorkspace is null)
-                SetMcpManagementStatus(InfoBarSeverity.Informational, "没有可用工作区", "项目凭据配置需要一个活动工作区；可从项目记忆页面登记工作区。");
+                SetMcpManagementStatus(InfoBarSeverity.Informational, "没有可用工作区", "请先在项目记忆页面添加一个工作区，再生成凭据。");
             else
                 SetMcpManagementStatus(InfoBarSeverity.Success, "已刷新", $"已加载 {McpToolCount} 个 MCP 工具和 {credentials?.Count ?? 0} 个项目凭据。", dismissAfterRefresh: true);
 
@@ -281,7 +281,7 @@ public sealed partial class MainPage
         catch (Exception exception)
         {
             if (version == _mcpProjectLoadVersion)
-                SetMcpManagementStatus(InfoBarSeverity.Error, "项目详情读取失败", exception.Message);
+                SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取项目详情", exception.Message);
         }
     }
 
@@ -334,7 +334,7 @@ public sealed partial class MainPage
             McpWorkspaceCombo.SelectedItem is not McpWorkspaceRow workspaceRow ||
             workspaceRow.Workspace.ProjectId != projectRow.Id || !workspaceRow.Workspace.IsActive)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Warning, "选择项目和工作区", "签发项目凭据前，请先选择一个项目及其活动工作区。");
+            SetMcpManagementStatus(InfoBarSeverity.Warning, "请先选择项目和工作区", "签发项目凭据前，请先选择一个项目和工作区。");
             return;
         }
         var project = projectRow.Project;
@@ -343,7 +343,7 @@ public sealed partial class MainPage
         var name = McpCredentialNameTextBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(name))
         {
-            SetMcpManagementStatus(InfoBarSeverity.Warning, "填写凭据名称", "请为这个 Harness 或工作区命名，便于之后识别和撤销。");
+            SetMcpManagementStatus(InfoBarSeverity.Warning, "请填写凭据名称", "请为该客户端或工作区命名，方便以后识别和撤销。");
             McpCredentialNameTextBox.Focus(FocusState.Programmatic);
             return;
         }
@@ -351,7 +351,7 @@ public sealed partial class MainPage
         var services = ((App)Application.Current).GetEmbeddedGatewayServices();
         if (services is null)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Warning, "网关服务未运行", "启动网关服务后才能签发项目凭据。");
+            SetMcpManagementStatus(InfoBarSeverity.Warning, "网关未运行", "请先启动网关，再签发项目凭据。");
             return;
         }
 
@@ -362,7 +362,7 @@ public sealed partial class MainPage
                 .IssueCredentialAsync(project.Id, name);
             if (error is not null || issued is null)
             {
-                SetMcpManagementStatus(InfoBarSeverity.Error, "凭据签发失败", error?.Message ?? "服务没有返回新凭据。");
+                SetMcpManagementStatus(InfoBarSeverity.Error, "无法签发凭据", error?.Message ?? "请重试。");
                 return;
             }
 
@@ -373,7 +373,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Error, "凭据签发失败", exception.Message);
+            SetMcpManagementStatus(InfoBarSeverity.Error, "无法签发凭据", exception.Message);
         }
         finally
         {
@@ -397,12 +397,12 @@ public sealed partial class MainPage
             IsOpen = true,
             IsClosable = false,
             Severity = InfoBarSeverity.Warning,
-            Title = "此密钥只显示这一次",
-            Message = "关闭窗口后网关只保留哈希，无法再次读取。请立即复制密钥或完整导入配置。"
+            Title = "密钥仅显示这一次",
+            Message = "关闭窗口后将无法再次查看，请立即复制密钥或配置。"
         });
         content.Children.Add(new TextBlock { Text = "项目凭据", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         content.Children.Add(CreateSecretTextBlock(issue.RawKey));
-        content.Children.Add(new TextBlock { Text = "Harness MCP 配置", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        content.Children.Add(new TextBlock { Text = "MCP 客户端配置", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         content.Children.Add(format);
         content.Children.Add(configurationPreview);
 
@@ -434,7 +434,7 @@ public sealed partial class MainPage
         else if (result == ContentDialogResult.Secondary)
             CopyTextToClipboard(issue.RawKey);
 
-        SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "原始密钥已从界面状态清除；之后可撤销此凭据，重新导出需要再次签发。");
+        SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "密钥不会再次显示；如需重新导出配置，请再签发一个新凭据。");
     }
 
     private async void McpCredentialRevokeButton_Click(object sender, RoutedEventArgs e)
@@ -453,7 +453,7 @@ public sealed partial class MainPage
         {
             XamlRoot = XamlRoot,
             Title = "撤销项目凭据？",
-            Content = $"“{row.Name}”撤销后将立即无法访问项目上下文。此操作不能撤回。",
+            Content = $"撤销后，“{row.Name}”将立即失效且无法恢复。",
             PrimaryButtonText = "撤销凭据",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
@@ -464,7 +464,7 @@ public sealed partial class MainPage
         var services = ((App)Application.Current).GetEmbeddedGatewayServices();
         if (services is null)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Warning, "网关服务未运行", "启动网关服务后才能撤销项目凭据。");
+            SetMcpManagementStatus(InfoBarSeverity.Warning, "网关未运行", "请先启动网关，再撤销项目凭据。");
             return;
         }
 
@@ -475,7 +475,7 @@ public sealed partial class MainPage
                 .RevokeCredentialAsync(project.Id, row.Id);
             if (error is not null || !revoked)
             {
-                SetMcpManagementStatus(InfoBarSeverity.Error, "凭据撤销失败", error?.Message ?? "服务未能撤销该凭据。");
+                SetMcpManagementStatus(InfoBarSeverity.Error, "无法撤销凭据", error?.Message ?? "请重试。");
                 return;
             }
 
@@ -485,7 +485,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Error, "凭据撤销失败", exception.Message);
+            SetMcpManagementStatus(InfoBarSeverity.Error, "无法撤销凭据", exception.Message);
         }
         finally
         {
@@ -508,7 +508,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Error, "配置生成失败", exception.Message);
+            SetMcpManagementStatus(InfoBarSeverity.Error, "无法生成配置", exception.Message);
         }
         finally
         {
@@ -534,7 +534,7 @@ public sealed partial class MainPage
         reveal.Unchecked += (_, _) => preview.Text = maskedConfigurationText;
 
         var content = new StackPanel { Spacing = 10 };
-        content.Children.Add(new TextBlock { Text = "预览默认隐藏 Bearer Key。此 Local API Key 可用于所有接受 Local API Key 的网关工具。", TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(new TextBlock { Text = "默认隐藏密钥。此 Local API Key 可用于支持它的所有网关工具。", TextWrapping = TextWrapping.Wrap });
         content.Children.Add(format);
         content.Children.Add(reveal);
         content.Children.Add(new ScrollViewer { MaxHeight = 420, Content = preview });
@@ -563,7 +563,7 @@ public sealed partial class MainPage
         if (await ShowMcpContentDialogAsync(dialog) == ContentDialogResult.Primary)
         {
             CopyTextToClipboard(configurationText);
-            SetMcpManagementStatus(InfoBarSeverity.Success, "已复制配置", "已将含有 Local API Key 的完整 MCP 配置复制到剪贴板。");
+            SetMcpManagementStatus(InfoBarSeverity.Success, "已复制配置", "已将完整 MCP 配置（含密钥）复制到剪贴板。");
         }
     }
 
@@ -667,7 +667,7 @@ public sealed partial class MainPage
     {
         var combo = new ComboBox
         {
-            Header = "Harness 格式",
+            Header = "客户端格式",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             SelectedIndex = 0
         };
@@ -675,7 +675,7 @@ public sealed partial class MainPage
         combo.Items.Add(new ComboBoxItem { Content = "Codex JSON", Tag = McpConnectionFormat.CodexJson });
         combo.Items.Add(new ComboBoxItem { Content = "Codex TOML", Tag = McpConnectionFormat.CodexToml });
         AutomationProperties.SetAutomationId(combo, automationId);
-        AutomationProperties.SetName(combo, "选择 Harness 的 MCP 配置格式");
+        AutomationProperties.SetName(combo, "选择客户端的 MCP 配置格式");
         return combo;
     }
 
@@ -937,7 +937,7 @@ public sealed class McpCredentialRow
         ScopesAutomationId = "McpCredentialScopes_" + credential.Id;
         CanRevoke = credential.IsActive && !credential.IsRevoked;
         ScopesText = credential.Scopes.Count == 0
-            ? "未声明权限范围"
+            ? "未指定权限"
             : "权限：" + string.Join("、", credential.Scopes);
         StatusText = (credential.IsRevoked
             ? $"已撤销 · 创建于 {credential.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
@@ -946,7 +946,7 @@ public sealed class McpCredentialRow
                 : credential.IsActive
                     ? $"使用中 · 创建于 {credential.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
                     : $"已停用 · 创建于 {credential.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}")
-            + " · 原始密钥不可恢复，需重新签发才能生成配置";
+            + " · 密钥无法再次查看，如需导出请重新签发";
     }
 
     public string Id { get; }

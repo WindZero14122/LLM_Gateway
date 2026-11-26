@@ -566,12 +566,12 @@ public sealed partial class InspirationWindow : Window
         string label;
         if (HeaderAction == SidebarHeaderAction.Back)
         {
-            label = "返回一级页面";
+            label = "返回";
             PageNavigationIcon.Glyph = "\uE72B";
         }
         else if (HeaderAction == SidebarHeaderAction.CancelSelection)
         {
-            label = "取消选择状态";
+            label = "取消选择";
             PageNavigationIcon.Glyph = "\uE711";
             HideProjectPicker();
         }
@@ -617,9 +617,9 @@ public sealed partial class InspirationWindow : Window
     private async Task ShowLayoutLockFailureAsync(Exception? exception = null)
     {
         var message = exception is null
-            ? "锁定状态未能保存，当前布局仍保持可调整。请检查本机数据目录后重试。"
-            : "锁定状态未能保存，当前布局仍保持可调整。请检查本机数据目录后重试。\n\n" + exception.Message;
-        await ShowProjectErrorAsync("未能保存锁定布局", message);
+            ? "无法保存布局锁定状态，当前仍可调整窗口。请检查数据目录权限后重试。"
+            : "无法保存布局锁定状态，当前仍可调整窗口。请检查数据目录权限后重试。\n\n" + exception.Message;
+        await ShowProjectErrorAsync("无法保存布局锁定", message);
     }
 
     private void OpenMainWindowButton_Click(object sender, RoutedEventArgs e)
@@ -784,7 +784,7 @@ public sealed partial class InspirationWindow : Window
         }
         catch (Exception exception)
         {
-            ShowSidebarMessage("当前项目已切换，上次选择未保存：" + exception.Message, InfoBarSeverity.Warning);
+            ShowSidebarMessage("项目已切换，但未能记住本次选择：" + exception.Message, InfoBarSeverity.Warning);
             return false;
         }
     }
@@ -840,7 +840,7 @@ public sealed partial class InspirationWindow : Window
                 : await DeleteSidebarProjectAndContextAsync(project.Id);
             if (!deletion.ProjectDeleted)
             {
-                await ShowProjectErrorAsync("项目已不存在", "刷新项目列表后重试。");
+                await ShowProjectErrorAsync("找不到该项目", "请刷新项目列表后重试。");
                 return;
             }
 
@@ -939,8 +939,8 @@ public sealed class ProjectPickerCard
         ? $"为项目 {Project.Name} 绑定本地文件夹"
         : $"为项目 {Project.Name} 更换本地文件夹";
     public string PathSummary => IsUnbound
-        ? "未绑定本地文件夹 · 灵感数据已同步"
-        : Directory.Exists(Project.FolderPath) ? Project.FolderPath : "目录不可用 · " + Project.FolderPath;
+        ? "未绑定文件夹 · 灵感已同步"
+        : Directory.Exists(Project.FolderPath) ? Project.FolderPath : "找不到文件夹 · " + Project.FolderPath;
 
     private bool IsUnbound => string.IsNullOrWhiteSpace(Project.FolderPath) ||
         Project.FolderPath.StartsWith("unbound://", StringComparison.OrdinalIgnoreCase);

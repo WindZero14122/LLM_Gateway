@@ -14,7 +14,7 @@ namespace LLMGateway.App;
 public sealed class CodexIntegrationManager
 {
     public const string RestoreButtonLabel = "恢复原始配置";
-    public const string RestoreDescription = "恢复 Codex 配置中的原始模型选择设置；DPAPI 密钥 sidecar 会保留，之后可用于重新连接。";
+    public const string RestoreDescription = "恢复 Codex 原来的模型设置；本机加密保存的密钥文件会保留，之后可用于重新连接。";
 
     private const string AuthScriptContents = """
 $ErrorActionPreference = 'Stop'
@@ -434,7 +434,7 @@ catch {
                     var text = File.ReadAllText(workspaceAgentsMd, Encoding.UTF8);
                     if (Regex.IsMatch(text, @"^\s*model\s*[:=]", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                     {
-                        return (true, "工作区 AGENTS.md 包含明确的模型声明");
+                        return (true, "工作区 AGENTS.md 中指定了模型");
                     }
                 }
                 catch { }
@@ -466,7 +466,7 @@ catch {
                     var fileContent = File.ReadAllText(file, Encoding.UTF8);
                     if (Regex.IsMatch(fileContent, @"^\s*model\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                     {
-                        return (true, $"自定义代理文件 {Path.GetFileName(file)} 包含特定的模型配置");
+                        return (true, $"自定义代理文件 {Path.GetFileName(file)} 中指定了模型");
                     }
                 }
             }
