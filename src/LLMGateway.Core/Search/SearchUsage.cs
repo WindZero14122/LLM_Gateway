@@ -138,6 +138,7 @@ public sealed class SearchRequestGroupAccumulator
 {
     private readonly SearchRequestGroupBy _groupBy;
     private readonly DateTimeOffset? _from;
+    private readonly TimeZoneInfo _timeZone;
     private readonly Dictionary<string, GroupEntry> _groups;
 
     private sealed class GroupEntry
@@ -147,9 +148,15 @@ public sealed class SearchRequestGroupAccumulator
     }
 
     public SearchRequestGroupAccumulator(SearchRequestGroupBy groupBy, DateTimeOffset? from = null)
+        : this(groupBy, from, TimeZoneInfo.Utc)
+    {
+    }
+
+    public SearchRequestGroupAccumulator(SearchRequestGroupBy groupBy, DateTimeOffset? from, TimeZoneInfo timeZone)
     {
         _groupBy = groupBy;
         _from = from;
+        _timeZone = timeZone ?? throw new ArgumentNullException(nameof(timeZone));
         _groups = groupBy == SearchRequestGroupBy.Provider
             ? new Dictionary<string, GroupEntry>(StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, GroupEntry>(StringComparer.Ordinal);
@@ -166,7 +173,7 @@ public sealed class SearchRequestGroupAccumulator
         var key = _groupBy switch
         {
             SearchRequestGroupBy.Provider => record.ProviderId ?? string.Empty,
-            _ => record.StartedAtUtc.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            _ => TimeZoneInfo.ConvertTime(record.StartedAtUtc, _timeZone).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
         };
 
         if (!_groups.TryGetValue(key, out var entry))

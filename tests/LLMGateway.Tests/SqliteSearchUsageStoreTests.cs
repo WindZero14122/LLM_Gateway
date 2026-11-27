@@ -53,6 +53,26 @@ public sealed class SqliteSearchUsageStoreTests : IDisposable
         Assert.Equal(2, record.ResultCount);
     }
 
+    [Fact]
+    public async Task Snapshot_uses_local_date_buckets_and_an_exclusive_end_time()
+    {
+        var store = await CreateStoreAsync();
+        var timeZone = TimeZoneInfo.CreateCustomTimeZone(
+            "SearchUsageUtcPlusEight", TimeSpan.FromHours(8), "UTC+08", "UTC+08");
+        var from = new DateTimeOffset(2025, 12, 31, 16, 0, 0, TimeSpan.Zero);
+        var until = from.AddDays(1);
+        await store.RecordAsync(new SearchRequestRecord(
+            from.AddMinutes(10), SearchRequestChannel.Http, "p1", "搜索源", SearchRequestStatus.Succeeded, 120, 3));
+        await store.RecordAsync(new SearchRequestRecord(
+            until, SearchRequestChannel.Http, "p1", "搜索源", SearchRequestStatus.Failed, 300, 0));
+
+        var (summary, groups) = await store.GetSnapshotAsync(
+            SearchRequestGroupBy.Day, from, until, timeZone);
+
+        Assert.Equal(1, summary.RequestCount);
+        Assert.Equal("2026-01-01", Assert.Single(groups).Key);
+    }
+
     public void Dispose()
     {
         try

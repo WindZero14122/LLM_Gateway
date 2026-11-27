@@ -127,6 +127,50 @@ public sealed class SqliteUsageLedger : IUsageLedger
         return (summaryAccumulator.Build(), groupAccumulator.Build());
     }
 
+    public async Task<UsageAnalyticsSnapshot> GetUsageAnalyticsSnapshotAsync(
+        DateTimeOffset? from,
+        DateTimeOffset until,
+        TimeZoneInfo timeZone,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(timeZone);
+        var accumulator = new UsageAnalyticsAccumulator(from, until, timeZone);
+        await StreamRecordsAsync(from, until, accumulator.Add, cancellationToken).ConfigureAwait(false);
+        return accumulator.Build();
+    }
+
+    public async Task<IReadOnlyList<UsageHeatmapDay>> GetHeatmapSnapshotAsync(
+        int year,
+        TimeZoneInfo timeZone,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(timeZone);
+        var startDate = new DateOnly(year, 1, 1);
+        var endDate = new DateOnly(year + 1, 1, 1);
+        var from = UsageLocalTime.StartOfDateUtc(startDate, timeZone);
+        var until = UsageLocalTime.StartOfDateUtc(endDate, timeZone);
+        var accumulator = new UsageHeatmapAccumulator(year, timeZone);
+        await StreamRecordsAsync(from, until, accumulator.Add, cancellationToken).ConfigureAwait(false);
+        return accumulator.Build();
+    }
+
+    public async Task<IReadOnlyList<int>> GetUsageYearsAsync(
+        TimeZoneInfo timeZone,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(timeZone);
+        await using var db = new GatewayDbContext(_options);
+        var years = new HashSet<int>();
+        var query = db.LogicalRequests.AsNoTracking().Select(static row => row.StartedAtUtc);
+        await foreach (var startedAtUtc in query.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            var utc = DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc);
+            years.Add(TimeZoneInfo.ConvertTimeFromUtc(utc, timeZone).Year);
+        }
+
+        return years.OrderDescending().ToArray();
+    }
+
     /// <summary>Reads recent usage attempts once and groups performance by provider and provider model.</summary>
     public async Task<UsagePerformanceSnapshot> GetPerformanceSnapshotAsync(
         DateTimeOffset? from = null,
@@ -173,6 +217,16 @@ public sealed class SqliteUsageLedger : IUsageLedger
     {
         ValidateMaximum(maximum);
         return ReadRecordsAsync(from, maximum, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<UsageRecord>> GetRecentAsync(
+        int maximum,
+        DateTimeOffset? from,
+        DateTimeOffset? until,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateMaximum(maximum);
+        return ReadRecordsAsync(from, maximum, cancellationToken, until);
     }
 
     private static void ValidateMaximum(int maximum)

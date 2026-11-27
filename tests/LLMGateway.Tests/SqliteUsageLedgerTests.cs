@@ -234,6 +234,64 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Analytics_snapshot_reads_once_and_excludes_the_upper_window_boundary()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        await new SqliteGatewayConfigurationRepository(directories).InitializeAsync();
+        var reads = 0;
+        var ledger = new SqliteUsageLedger(directories, () => reads++);
+        var from = new DateTimeOffset(2025, 12, 31, 16, 0, 0, TimeSpan.Zero);
+        var until = from.AddDays(1);
+        await ledger.RecordAsync(CreateRecord("before", from.AddTicks(-1), attempts:
+            [new UsageAttempt("p", "m", "m", 200, true, false, Tokens(1, 2), 5, 10)]));
+        await ledger.RecordAsync(CreateRecord("inside", from.AddMinutes(10), attempts:
+            [new UsageAttempt("p", "m", "m", 200, true, false, Tokens(3, 4), 5, 10)]));
+        await ledger.RecordAsync(CreateRecord("at-until", until, attempts:
+            [new UsageAttempt("p", "m", "m", 200, true, false, Tokens(5, 6), 5, 10)]));
+
+        var snapshot = await ledger.GetUsageAnalyticsSnapshotAsync(from, until, TimeZoneInfo.CreateCustomTimeZone(
+            "SqliteUsageUtcPlusEight", TimeSpan.FromHours(8), "UTC+08", "UTC+08"));
+
+        Assert.Equal(1, reads);
+        Assert.Equal(1, snapshot.Summary.RequestCount);
+        Assert.Equal(3, snapshot.Summary.InputTokens);
+        Assert.Equal(4, snapshot.Summary.OutputTokens);
+        Assert.Equal("2026-01-01", Assert.Single(snapshot.ByDay).Key);
+    }
+
+    [Fact]
+    public async Task Heatmap_snapshot_uses_local_calendar_year_and_keeps_missing_tokens_unknown()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var timeZone = TimeZoneInfo.CreateCustomTimeZone(
+            "SqliteHeatmapUtcPlusEight", TimeSpan.FromHours(8), "UTC+08", "UTC+08");
+        await ledger.RecordAsync(CreateRecord("new-year", new DateTimeOffset(2026, 12, 31, 16, 0, 0, TimeSpan.Zero),
+            attempts:
+            [
+                new UsageAttempt("p", "m", "m", 200, true, false, Tokens(10, 5), 5, 10),
+                new UsageAttempt("p2", "m2", "m2", 200, false, false, UsageTokens.Unknown, null, 10)
+            ]));
+        await ledger.RecordAsync(CreateRecord("no-attempts", new DateTimeOffset(2027, 3, 1, 0, 0, 0, TimeSpan.Zero)));
+
+        var days = await ledger.GetHeatmapSnapshotAsync(2027, timeZone);
+        var years = await ledger.GetUsageYearsAsync(timeZone);
+
+        Assert.Collection(days,
+            day =>
+            {
+                Assert.Equal(new DateOnly(2027, 1, 1), day.Date);
+                Assert.Equal(UsageHeatmapDayStatus.Partial, day.Status);
+                Assert.Equal(15, day.TotalTokens);
+            },
+            day =>
+            {
+                Assert.Equal(new DateOnly(2027, 3, 1), day.Date);
+                Assert.Equal(UsageHeatmapDayStatus.Unknown, day.Status);
+            });
+        Assert.Contains(2027, years);
+    }
+
+    [Fact]
     public async Task Groups_by_day_provider_provider_model_and_exposed_model()
     {
         var ledger = await CreateLedgerAsync(_temporaryRoot);
@@ -407,6 +465,7 @@ public sealed class SqliteUsageLedgerTests : IDisposable
         Assert.Equal("request-2", recent[0].RequestId);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => ledger.GetRecentAsync(0));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => ledger.GetRecentAsync(10_001));
     }
 
     public void Dispose()

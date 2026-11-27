@@ -73,7 +73,7 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 
 ## 用量、成本与诊断语义
 
-- 使用统计通过 `SqliteUsageLedger` 分别记录逻辑请求 `logical_requests` 与实际上游尝试 `upstream_attempts`；聚合逻辑位于 Core 的 `UsageAggregator` / `UsageSummaryAccumulator`。
+- 使用统计通过 `SqliteUsageLedger` 分别记录逻辑请求 `logical_requests` 与实际上游尝试 `upstream_attempts`；聚合逻辑位于 Core 的 `UsageAggregator` / `UsageSummaryAccumulator`。桌面统计快照由 `UsageAnalyticsAccumulator` 在一次 SQLite 流式读取中生成请求、时、日、月、供应商和模型分组，时段边界及热力图日期按系统本地时区计算，数据库筛选使用 UTC 半开区间；年度 Token 热力图仅保存按日汇总值，不另建数据库表。
 - 未知 token、价格、成本或缓存值保持 `null`，绝不能伪造为 0。部分已知成本按可计算维度累计并作为有界值表达；所有维度都未知时才返回全部未知。`prompt_tokens` / `input_tokens` 包含缓存读写子集，输入价只按非缓存余量计费。
 - 缓存命中率按具有配对已知值的样本计算，不能让未知缓存样本稀释或扩大分母；同时暴露测量覆盖率和样本数。跨供应商、首次预热、缓存过期、合法压缩后的首轮不命中不等于网关缺陷。
 - 未实际发送上游的本地拒绝不得记成上游 attempt。只有真实发出的调用记录 attempt 状态、duration、token、cost 和 winner；流式 TTFT/速度样本只在观察到相应有意义输出时记录。

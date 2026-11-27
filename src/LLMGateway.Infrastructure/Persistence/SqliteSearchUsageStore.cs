@@ -53,11 +53,27 @@ public sealed class SqliteSearchUsageStore : ISearchUsageStore
         return rows.Select(ToRecord).ToArray();
     }
 
-    public async Task<(SearchRequestSummary Summary, IReadOnlyList<SearchRequestGroup> Groups)> GetSnapshotAsync(
+    public Task<(SearchRequestSummary Summary, IReadOnlyList<SearchRequestGroup> Groups)> GetSnapshotAsync(
         SearchRequestGroupBy groupBy,
         DateTimeOffset? from = null,
         CancellationToken cancellationToken = default)
+        => GetSnapshotAsync(groupBy, from, null, TimeZoneInfo.Utc, cancellationToken);
+
+    public Task<(SearchRequestSummary Summary, IReadOnlyList<SearchRequestGroup> Groups)> GetSnapshotAsync(
+        SearchRequestGroupBy groupBy,
+        DateTimeOffset? from,
+        DateTimeOffset? until,
+        CancellationToken cancellationToken = default)
+        => GetSnapshotAsync(groupBy, from, until, TimeZoneInfo.Utc, cancellationToken);
+
+    public async Task<(SearchRequestSummary Summary, IReadOnlyList<SearchRequestGroup> Groups)> GetSnapshotAsync(
+        SearchRequestGroupBy groupBy,
+        DateTimeOffset? from,
+        DateTimeOffset? until,
+        TimeZoneInfo timeZone,
+        CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(timeZone);
         await using var db = new GatewayDbContext(_options);
         var query = db.SearchRequests.AsNoTracking();
         if (from is { } start)
@@ -65,8 +81,13 @@ public sealed class SqliteSearchUsageStore : ISearchUsageStore
             query = query.Where(row => row.StartedAtUtc >= start.UtcDateTime);
         }
 
+        if (until is { } end)
+        {
+            query = query.Where(row => row.StartedAtUtc < end.UtcDateTime);
+        }
+
         var summaryAccumulator = new SearchRequestSummaryAccumulator(from);
-        var groupAccumulator = new SearchRequestGroupAccumulator(groupBy, from);
+        var groupAccumulator = new SearchRequestGroupAccumulator(groupBy, from, timeZone);
 
         await foreach (var row in query.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
         {

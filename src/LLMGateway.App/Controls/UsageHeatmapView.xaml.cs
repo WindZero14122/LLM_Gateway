@@ -1,0 +1,492 @@
+using System.Globalization;
+using LLMGateway.Core;
+using LLMGateway.Core.Usage;
+using Microsoft.UI;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.UI;
+
+namespace LLMGateway.App.Controls;
+
+public sealed partial class UsageHeatmapView : UserControl
+{
+    private const int WeekdayLabelWidth = 28;
+    private const int CellPitch = 13;
+    private const int CellSize = 10;
+    private const string DateFormat = "yyyy-MM-dd";
+    private readonly Dictionary<DateOnly, Button> _dateButtons = [];
+    private IReadOnlyList<UsageHeatmapDay> _days = [];
+    private DateOnly? _selectedDate;
+    private bool _updatingYears;
+    private int _year;
+
+    public event EventHandler<int>? YearRequested;
+    public event EventHandler? RefreshRequested;
+
+    public int SelectedYear => _year;
+
+    public UsageHeatmapView()
+    {
+        InitializeComponent();
+        ActualThemeChanged += UsageHeatmapView_ActualThemeChanged;
+    }
+
+    public void SetYears(IEnumerable<int> years, int selectedYear)
+    {
+        _updatingYears = true;
+        try
+        {
+            YearComboBox.Items.Clear();
+            var availableYears = years.Append(selectedYear).Distinct().OrderDescending().ToArray();
+            foreach (var year in availableYears)
+            {
+                YearComboBox.Items.Add(new ComboBoxItem
+                {
+                    Content = year.ToString(CultureInfo.InvariantCulture),
+                    Tag = year
+                });
+            }
+
+            YearComboBox.SelectedItem = YearComboBox.Items
+                .OfType<ComboBoxItem>()
+                .FirstOrDefault(item => item.Tag is int year && year == selectedYear);
+            if (_year != selectedYear)
+            {
+                _days = [];
+                _selectedDate = null;
+                _year = selectedYear;
+                RenderCalendar();
+            }
+
+            _year = selectedYear;
+        }
+        finally
+        {
+            _updatingYears = false;
+        }
+    }
+
+    public void SetLoading(bool isLoading)
+    {
+        LoadingPanel.Visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
+        CalendarGrid.Opacity = isLoading ? 0.42 : 1;
+    }
+
+    public void SetError(string? message)
+    {
+        ErrorInfoBar.IsOpen = !string.IsNullOrWhiteSpace(message);
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            ErrorInfoBar.Message = message;
+        }
+    }
+
+    public void SetDays(int year, IReadOnlyList<UsageHeatmapDay> days)
+    {
+        _year = year;
+        _days = days;
+        SetLoading(false);
+        SetError(null);
+        RenderCalendar();
+    }
+
+    private void YearComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingYears || YearComboBox.SelectedItem is not ComboBoxItem { Tag: int year } || year == _year)
+        {
+            return;
+        }
+
+        if (_year != year)
+        {
+            _days = [];
+            _selectedDate = null;
+            _year = year;
+            RenderCalendar();
+        }
+
+        _year = year;
+        YearRequested?.Invoke(this, year);
+    }
+
+    private void RefreshButton_Click(object sender, RoutedEventArgs e)
+        => RefreshRequested?.Invoke(this, EventArgs.Empty);
+
+    private void UsageHeatmapView_ActualThemeChanged(FrameworkElement sender, object args)
+        => RenderCalendar();
+
+    private void RenderCalendar()
+    {
+        if (CalendarGrid is null || _year == 0)
+        {
+            return;
+        }
+
+        CalendarGrid.Children.Clear();
+        CalendarGrid.RowDefinitions.Clear();
+        CalendarGrid.ColumnDefinitions.Clear();
+        _dateButtons.Clear();
+
+        var firstDay = new DateOnly(_year, 1, 1);
+        var lastDay = new DateOnly(_year, 12, 31);
+        var gridStart = firstDay.AddDays(-(((int)firstDay.DayOfWeek + 6) % 7));
+        var dayCount = lastDay.DayNumber - gridStart.DayNumber + 1;
+        var weekCount = (int)Math.Ceiling(dayCount / 7d);
+
+        CalendarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(WeekdayLabelWidth) });
+        for (var week = 0; week < weekCount; week++)
+        {
+            CalendarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(CellPitch) });
+        }
+
+        CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) });
+        for (var weekday = 0; weekday < 7; weekday++)
+        {
+            CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(CellPitch) });
+        }
+
+        var daysByDate = _days.ToDictionary(static day => day.Date);
+        var thresholds = BuildThresholds(daysByDate.Values);
+        ConfigureLegend(thresholds);
+
+        AddMonthLabels(gridStart, weekCount);
+        AddWeekdayLabels();
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.Now, TimeZoneInfo.Local).DateTime);
+        for (var date = firstDay; date <= lastDay; date = date.AddDays(1))
+        {
+            daysByDate.TryGetValue(date, out var usageDay);
+            var week = (date.DayNumber - gridStart.DayNumber) / 7;
+            var weekdayRow = ((int)date.DayOfWeek + 6) % 7 + 1;
+            var button = CreateDayButton(date, usageDay, today, thresholds);
+            Grid.SetColumn(button, week + 1);
+            Grid.SetRow(button, weekdayRow);
+            CalendarGrid.Children.Add(button);
+            _dateButtons.Add(date, button);
+        }
+
+        if (_selectedDate is not { } selected || selected.Year != _year)
+        {
+            _selectedDate = daysByDate.Keys.OrderDescending().Select(static date => (DateOnly?)date).FirstOrDefault()
+                ?? (today.Year == _year ? today : lastDay);
+        }
+
+        SetSelectedDate(_selectedDate.Value, moveFocus: false);
+    }
+
+    private void AddMonthLabels(DateOnly gridStart, int weekCount)
+    {
+        for (var month = 1; month <= 12; month++)
+        {
+            var firstOfMonth = new DateOnly(_year, month, 1);
+            var week = (firstOfMonth.DayNumber - gridStart.DayNumber) / 7;
+            if (week >= weekCount)
+            {
+                continue;
+            }
+
+            var label = new TextBlock
+            {
+                Text = firstOfMonth.ToString("MMM", CultureInfo.CurrentCulture),
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Opacity = 0.75,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 0, 2)
+            };
+            Grid.SetColumn(label, week + 1);
+            Grid.SetColumnSpan(label, 3);
+            Grid.SetRow(label, 0);
+            CalendarGrid.Children.Add(label);
+        }
+    }
+
+    private void AddWeekdayLabels()
+    {
+        string[] labels = ["一", "二", "三", "四", "五", "六", "日"];
+        for (var weekday = 0; weekday < labels.Length; weekday++)
+        {
+            var label = new TextBlock
+            {
+                Text = labels[weekday],
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Opacity = 0.72,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 5, 0)
+            };
+            Grid.SetColumn(label, 0);
+            Grid.SetRow(label, weekday + 1);
+            CalendarGrid.Children.Add(label);
+        }
+    }
+
+    private Button CreateDayButton(
+        DateOnly date,
+        UsageHeatmapDay? day,
+        DateOnly today,
+        IReadOnlyList<long> thresholds)
+    {
+        var button = new Button
+        {
+            Width = CellSize,
+            Height = CellSize,
+            MinWidth = CellSize,
+            MinHeight = CellSize,
+            Padding = new Thickness(0),
+            Margin = new Thickness(1.5, 0, 1.5, 0),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            IsTabStop = false,
+            Background = new SolidColorBrush(Colors.Transparent),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            Tag = date
+        };
+        var future = date > today;
+        button.IsEnabled = !future;
+        button.Content = new Border
+        {
+            Background = GetCellBrush(day, thresholds),
+            CornerRadius = new CornerRadius(2),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        button.BorderBrush = GetCellBorder(day, date);
+        var description = GetDayDescription(date, day, future);
+        AutomationProperties.SetAutomationId(button, $"UsageHeatmapDay_{date:yyyyMMdd}");
+        AutomationProperties.SetName(button, description);
+        ToolTipService.SetToolTip(button, description);
+        button.Click += DayButton_Click;
+        button.KeyDown += DayButton_KeyDown;
+        return button;
+    }
+
+    private void DayButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: DateOnly date })
+        {
+            SetSelectedDate(date, moveFocus: false);
+        }
+    }
+
+    private void DayButton_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: DateOnly date })
+        {
+            return;
+        }
+
+        var next = e.Key switch
+        {
+            Windows.System.VirtualKey.Left => date.AddDays(-7),
+            Windows.System.VirtualKey.Right => date.AddDays(7),
+            Windows.System.VirtualKey.Up => date.AddDays(-1),
+            Windows.System.VirtualKey.Down => date.AddDays(1),
+            Windows.System.VirtualKey.Home => new DateOnly(_year, 1, 1),
+            Windows.System.VirtualKey.End => new DateOnly(_year, 12, 31),
+            _ => date
+        };
+
+        if (next == date || next.Year != _year || !_dateButtons.ContainsKey(next))
+        {
+            return;
+        }
+
+        SetSelectedDate(next, moveFocus: true);
+        e.Handled = true;
+    }
+
+    private void SetSelectedDate(DateOnly date, bool moveFocus)
+    {
+        var previous = _selectedDate;
+        if (previous is { } previousDate && _dateButtons.TryGetValue(previousDate, out var oldButton))
+        {
+            oldButton.IsTabStop = false;
+            oldButton.BorderThickness = new Thickness(1);
+        }
+
+        _selectedDate = date;
+        if (previous is { } oldDate && _dateButtons.TryGetValue(oldDate, out var previousButton))
+        {
+            previousButton.BorderBrush = GetCellBorder(_days.FirstOrDefault(day => day.Date == oldDate), oldDate);
+        }
+
+        if (_dateButtons.TryGetValue(date, out var button))
+        {
+            button.IsTabStop = true;
+            button.BorderThickness = new Thickness(2);
+            if (moveFocus)
+            {
+                button.Focus(FocusState.Programmatic);
+            }
+        }
+
+        if (_days.FirstOrDefault(day => day.Date == date) is { } selectedDay)
+        {
+            ShowDetails(selectedDay);
+        }
+        else
+        {
+            ShowNoRequests(date);
+        }
+    }
+
+    private void ShowDetails(UsageHeatmapDay day)
+    {
+        var total = day.TotalTokens is { } tokens
+            ? DisplayFormatters.FormatTokens(tokens, 2, unit: " Token")
+            : "未知";
+        var recordedInput = DisplayFormatters.FormatTokens(day.InputTokens, 2, unit: " Token");
+        var recordedOutput = DisplayFormatters.FormatTokens(day.OutputTokens, 2, unit: " Token");
+        var status = day.Status switch
+        {
+            UsageHeatmapDayStatus.Partial => " · 部分 Token 数据缺失，合计仅包含已记录值",
+            UsageHeatmapDayStatus.Unknown => " · Token 用量未知",
+            _ => string.Empty
+        };
+        SelectedDayDetails.Text = $"{day.Date.ToString(DateFormat, CultureInfo.CurrentCulture)} · {day.RequestCount:N0} 个请求 · 输入 {recordedInput} · 输出 {recordedOutput} · 合计 {total}{status}";
+    }
+
+    private void ShowNoRequests(DateOnly date)
+        => SelectedDayDetails.Text = $"{date.ToString(DateFormat, CultureInfo.CurrentCulture)} · 无请求 · 输入 0 · 输出 0 · 合计 0";
+
+    private static string GetDayDescription(DateOnly date, UsageHeatmapDay? day, bool future)
+    {
+        var label = date.ToString(DateFormat, CultureInfo.CurrentCulture);
+        if (future)
+        {
+            return $"{label}，未来日期";
+        }
+
+        if (day is null)
+        {
+            return $"{label}，无请求，Token 用量 0";
+        }
+
+        var total = day.TotalTokens is { } tokens ? DisplayFormatters.FormatTokens(tokens, 2, unit: " Token") : "未知";
+        var missing = day.Status == UsageHeatmapDayStatus.Partial ? "，部分 Token 数据缺失" : string.Empty;
+        return $"{label}，请求 {day.RequestCount:N0}，Token 用量 {total}{missing}";
+    }
+
+    private SolidColorBrush GetCellBrush(UsageHeatmapDay? day, IReadOnlyList<long> thresholds)
+    {
+        var level = day?.TotalTokens is { } totalTokens && totalTokens > 0
+            ? GetLevel(totalTokens, thresholds)
+            : 0;
+        var color = GetAccentColor();
+        var alpha = level switch
+        {
+            1 => (byte)70,
+            2 => (byte)120,
+            3 => (byte)180,
+            4 => (byte)235,
+            _ => (byte)0
+        };
+
+        if (day?.Status == UsageHeatmapDayStatus.Unknown)
+        {
+            alpha = 0;
+        }
+        else if (day?.Status == UsageHeatmapDayStatus.Partial && alpha < 70)
+        {
+            alpha = 70;
+        }
+
+        return new SolidColorBrush(Color.FromArgb(alpha, color.R, color.G, color.B));
+    }
+
+    private Brush GetCellBorder(UsageHeatmapDay? day, DateOnly date)
+    {
+        if (_selectedDate == date)
+        {
+            return new SolidColorBrush(GetAccentColor());
+        }
+
+        if (day?.Status == UsageHeatmapDayStatus.Unknown)
+        {
+            return (Brush)Application.Current.Resources["SystemControlForegroundBaseMediumBrush"];
+        }
+
+        if (day?.Status == UsageHeatmapDayStatus.Partial)
+        {
+            return (Brush)Application.Current.Resources["SystemControlForegroundBaseHighBrush"];
+        }
+
+        if (day?.Status == UsageHeatmapDayStatus.Complete && day.TotalTokens == 0)
+        {
+            return new SolidColorBrush(GetAccentColor());
+        }
+
+        return (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
+    }
+
+    private static Color GetAccentColor()
+        => Application.Current.Resources.TryGetValue("SystemAccentColor", out var resource) && resource is Color color
+            ? color
+            : Colors.Green;
+
+    private static int GetLevel(long value, IReadOnlyList<long> thresholds)
+    {
+        if (thresholds.Count == 0)
+        {
+            return 0;
+        }
+
+        for (var index = 0; index < thresholds.Count; index++)
+        {
+            if (value <= thresholds[index])
+            {
+                return index + 1;
+            }
+        }
+
+        return 4;
+    }
+
+    private static IReadOnlyList<long> BuildThresholds(IEnumerable<UsageHeatmapDay> days)
+    {
+        var values = days
+            .Where(static day => day.TotalTokens is > 0)
+            .Select(static day => day.TotalTokens!.Value)
+            .Order()
+            .ToArray();
+        if (values.Length == 0)
+        {
+            return [];
+        }
+
+        if (values[0] == values[^1])
+        {
+            return [values[0], values[0], values[0], values[0]];
+        }
+
+        var firstLog = Math.Log(values[0]);
+        var lastLog = Math.Log(values[^1]);
+        return Enumerable.Range(1, 4)
+            .Select(quarter => (long)Math.Clamp(
+                Math.Ceiling(Math.Exp(firstLog + ((lastLog - firstLog) * quarter / 4d))),
+                values[0],
+                values[^1]))
+            .ToArray();
+    }
+
+    private void ConfigureLegend(IReadOnlyList<long> thresholds)
+    {
+        var brushes = new[] { LegendLevel1, LegendLevel2, LegendLevel3, LegendLevel4 };
+        var texts = new[] { LegendText1, LegendText2, LegendText3, LegendText4 };
+        var color = GetAccentColor();
+        byte[] alpha = [70, 120, 180, 235];
+        for (var index = 0; index < brushes.Length; index++)
+        {
+            brushes[index].Background = new SolidColorBrush(Color.FromArgb(alpha[index], color.R, color.G, color.B));
+            brushes[index].BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
+            texts[index].Text = thresholds.Count == 4
+                ? $"≤ {DisplayFormatters.FormatTokens(thresholds[index], 1, unit: " Token")}"
+                : "—";
+        }
+    }
+
+}

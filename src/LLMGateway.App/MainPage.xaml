@@ -64,7 +64,7 @@
             <NavigationViewItem x:Name="NavItemHome" Content="首页" Icon="Home" IsSelected="True" Tag="home" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemProviders" Content="供应商" Icon="Globe" Tag="providers" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemRacePools" Content="模型选择器" Icon="Link" Tag="racepools" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemUsage" Content="使用统计" Icon="View" Tag="usage" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemUsage" Content="使用统计" Icon="View" Tag="usage" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemUsage" />
             <NavigationViewItem x:Name="NavItemLogs" Content="请求日志" Icon="Document" Tag="logs" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemKeys" Content="API Key" Icon="Contact" Tag="keys" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
                         <NavigationViewItem x:Name="NavItemSearch" Content="搜索中转" Icon="Find" Tag="search" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
@@ -792,86 +792,238 @@
 
                     <!-- ============ 使用统计 ============ -->
                     <StackPanel x:Name="UsageSection" Spacing="12" Visibility="Collapsed">
-                        <Grid>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
                             <TextBlock Text="使用统计" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                <ComboBox x:Name="UsageRangeCombo" MinWidth="150" SelectionChanged="UsageRangeCombo_SelectionChanged" />
-                            </StackPanel>
+                            <ComboBox x:Name="UsageRangeCombo" Grid.Column="1" MinWidth="150" VerticalAlignment="Center"
+                                      AutomationProperties.Name="统计时间范围" AutomationProperties.AutomationId="UsageRangeCombo"
+                                      SelectionChanged="UsageRangeCombo_SelectionChanged" />
+                            <Button x:Name="RefreshUsageButton" Grid.Column="2" Content="刷新" VerticalAlignment="Center"
+                                    AutomationProperties.AutomationId="RefreshUsageButton" Click="RefreshUsageButton_Click" />
                         </Grid>
-                        <TextBlock Text="统计所有经过网关的请求。成本按 1 USD = 6.8 CNY 折算为人民币，缺少数据时显示“未知”。" Opacity="0.68" TextWrapping="Wrap" />
-                        <Grid ColumnSpacing="16" RowSpacing="16">
+                        <SelectorBar x:Name="UsageViewSelectorBar" AutomationProperties.AutomationId="UsageViewSelectorBar"
+                                     SelectionChanged="UsageViewSelectorBar_SelectionChanged">
+                            <SelectorBarItem Text="总览" Tag="overview" IsSelected="True" AutomationProperties.AutomationId="UsageOverviewTab" />
+                            <SelectorBarItem Text="竞争池" Tag="race" AutomationProperties.AutomationId="UsageRaceTab" />
+                            <SelectorBarItem Text="搜索" Tag="search" AutomationProperties.AutomationId="UsageSearchTab" />
+                        </SelectorBar>
+                        <TextBlock Text="请求与成功率按逻辑请求统计，Token 与成本按上游尝试累计。估算成本按 1 USD = 6.8 CNY 折算，缺少数据时显示“未知”。"
+                                   Opacity="0.68" TextWrapping="Wrap" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="UsageRangeDescriptionText" Text="最近 7 天 · 本地时间" Style="{ThemeResource CaptionTextBlockStyle}" />
+                            <TextBlock x:Name="UsageUpdatedAtText" Grid.Column="1" Text="尚未刷新" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" />
+                        </Grid>
+                        <StackPanel x:Name="UsageLoadingPanel" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                            <ProgressRing IsActive="True" Width="18" Height="18" />
+                            <TextBlock Text="正在汇总用量" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <InfoBar x:Name="UsageErrorInfoBar" IsOpen="False" IsClosable="False" Severity="Error"
+                                 Title="无法加载使用统计" Message="请检查本地统计数据库后重试。">
+                            <InfoBar.ActionButton>
+                                <Button Content="重试" Click="RefreshUsageButton_Click" />
+                            </InfoBar.ActionButton>
+                        </InfoBar>
+                        <StackPanel x:Name="UsageOverviewSection" Spacing="20">
+                        <Grid x:Name="UsageMainMetricsGrid" ColumnSpacing="12" RowSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Padding="14" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="估算成本 · CNY" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="UsageCostText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Padding="14" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="逻辑请求" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="UsageRequestCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Padding="14" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="成功率" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="UsageSuccessCountText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="3" Padding="14" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="输入 / 输出 Token" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="UsageTokensText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                        <Grid x:Name="UsageSecondaryMetricsGrid" ColumnSpacing="12" RowSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="请求数" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="UsageRequestCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Column="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="成功请求" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="UsageSuccessCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Column="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="输入/输出" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="UsageTokensText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Row="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="估算成本（CNY）" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="UsageCostText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Row="1" Grid.Column="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                 <StackPanel Spacing="2">
                                     <TextBlock Text="Cache 命中率 / 节省（CNY）" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                     <TextBlock x:Name="UsageCacheText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                 </StackPanel>
                             </Border>
-                            <Border Grid.Row="1" Grid.Column="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <Border Grid.Column="1" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                 <StackPanel Spacing="2">
                                     <TextBlock Text="平均首字延迟 / 耗时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                     <TextBlock x:Name="UsageDurationText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                 </StackPanel>
                             </Border>
+                            <Border Grid.Column="2" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="上游尝试" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="UsageAttemptCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                </StackPanel>
+                            </Border>
                         </Grid>
-                        <TextBlock Text="按日期 / 供应商 / 模型 聚合" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                        <ComboBox x:Name="UsageGroupCombo" MinWidth="180" SelectionChanged="UsageGroupCombo_SelectionChanged" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="用量趋势" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <TextBlock x:Name="UsageTrendDescriptionText" Text="按本地时间汇总" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" />
+                            </StackPanel>
+                            <ComboBox x:Name="UsageTrendMetricCombo" Grid.Column="1" MinWidth="140" VerticalAlignment="Center"
+                                      AutomationProperties.Name="趋势指标" AutomationProperties.AutomationId="UsageTrendMetricCombo"
+                                      SelectionChanged="UsageTrendMetricCombo_SelectionChanged" />
+                        </Grid>
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                      HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled" MinHeight="164">
+                            <ItemsControl x:Name="UsageTrendList" ItemsSource="{x:Bind UsageTrendPoints}" MinHeight="154">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="local:UsageTrendRow">
+                                        <Button Width="52" Height="154" Padding="2" BorderThickness="0" Background="Transparent"
+                                                ToolTipService.ToolTip="{x:Bind ToolTip}" AutomationProperties.Name="{x:Bind ToolTip}">
+                                            <Grid RowSpacing="4">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="126" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <Grid VerticalAlignment="Bottom" Height="126">
+                                                    <Border Width="20" Height="{x:Bind BarHeight}" CornerRadius="3,3,0,0"
+                                                            Background="{ThemeResource SystemControlHighlightAccentBrush}"
+                                                            VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                                                            Visibility="{x:Bind BarVisibility}" />
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="{x:Bind Label}" Style="{ThemeResource CaptionTextBlockStyle}"
+                                                           TextAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                        <controls:UsageHeatmapView x:Name="UsageHeatmap" />
+
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="分组明细" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                            <ComboBox x:Name="UsageGroupCombo" Grid.Column="1" MinWidth="150"
+                                      AutomationProperties.Name="分组维度" AutomationProperties.AutomationId="UsageGroupCombo"
+                                      SelectionChanged="UsageGroupCombo_SelectionChanged" />
+                        </Grid>
+                        <Grid x:Name="UsageGroupWideHeader" ColumnSpacing="8" Margin="8,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="日期 / 供应商 / 模型" Style="{ThemeResource CaptionTextBlockStyle}" />
+                            <Button x:Name="UsageSortRequestsButton" Grid.Column="1" Content="请求数 ↓" Click="UsageSortRequests_Click" Padding="5,2" />
+                            <Button x:Name="UsageSortSuccessButton" Grid.Column="2" Content="成功率" Click="UsageSortSuccess_Click" Padding="5,2" />
+                            <Button x:Name="UsageSortInputButton" Grid.Column="3" Content="输入 Token" Click="UsageSortInput_Click" Padding="5,2" />
+                            <Button x:Name="UsageSortOutputButton" Grid.Column="4" Content="输出 Token" Click="UsageSortOutput_Click" Padding="5,2" />
+                            <Button x:Name="UsageSortCostButton" Grid.Column="5" Content="估算成本" Click="UsageSortCost_Click" Padding="5,2" />
+                        </Grid>
+                        <TextBlock x:Name="UsageGroupCompactHeader"
+                                   Text="请求数 · 成功率 · 输入 / 输出 Token · 估算成本"
+                                   Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" Visibility="Collapsed" />
                         <ItemsControl x:Name="UsageGroupList"
                                       ItemsSource="{x:Bind UsageGroups}"
                                       HorizontalContentAlignment="Stretch"
-                                      MinHeight="60">
+                                      MinHeight="40">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="local:UsageGroupRow">
-                                    <Border Padding="12" Margin="0,0,0,6" HorizontalAlignment="Stretch" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                        <Grid ColumnSpacing="8" HorizontalAlignment="Stretch">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{x:Bind Key}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Top" />
-                                            <TextBlock Grid.Column="1" Text="{x:Bind RequestText}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Top" />
-                                            <TextBlock Grid.Column="2" Text="{x:Bind TokenText}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Top" />
-                                            <TextBlock Grid.Column="3" Text="{x:Bind CostText}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" TextAlignment="Right" VerticalAlignment="Top" />
+                                    <Border Padding="8" Margin="0,0,0,3" HorizontalAlignment="Stretch">
+                                        <Grid>
+                                            <Grid ColumnSpacing="8" HorizontalAlignment="Stretch" Visibility="{x:Bind WideVisibility}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="2*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{x:Bind Key}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="1" Text="{x:Bind RequestText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="2" Text="{x:Bind SuccessRateText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="3" Text="{x:Bind InputTokenText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="4" Text="{x:Bind OutputTokenText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="5" Text="{x:Bind CostText}" Style="{ThemeResource CaptionTextBlockStyle}" TextAlignment="Right" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <StackPanel Spacing="3" Visibility="{x:Bind CompactVisibility}">
+                                                <TextBlock Text="{x:Bind Key}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                                <TextBlock Text="{x:Bind CompactMetricsText}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" Opacity="0.82" />
+                                            </StackPanel>
                                         </Grid>
                                     </Border>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <TextBlock Text="Auto Fast Model 竞争统计" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <TextBlock x:Name="UsageGroupsEmptyText" Text="此范围内没有可显示的请求。" Opacity="0.72"
+                                   TextAlignment="Center" Margin="0,12" Visibility="Collapsed" />
+                        <Grid ColumnSpacing="12" HorizontalAlignment="Right">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="UsagePreviousPageButton" Content="上一页" AutomationProperties.AutomationId="UsagePreviousPageButton"
+                                    Click="UsagePreviousPageButton_Click" />
+                            <TextBlock x:Name="UsagePageText" Grid.Column="1" VerticalAlignment="Center" />
+                            <Button x:Name="UsageNextPageButton" Grid.Column="2" Content="下一页" AutomationProperties.AutomationId="UsageNextPageButton"
+                                    Click="UsageNextPageButton_Click" />
+                        </Grid>
+                        </StackPanel>
+
+                        <StackPanel x:Name="UsageRaceSection" Spacing="12" Visibility="Collapsed">
+                        <TextBlock Text="竞争池表现" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <TextBlock Text="仅统计已实际发出的竞争尝试；胜率按各模型获胜次数除以参与次数计算。" Opacity="0.72" TextWrapping="Wrap" />
+                        <InfoBar x:Name="UsageRaceLimitInfo" IsOpen="False" IsClosable="False" Severity="Informational"
+                                 Title="竞争样本已达上限" Message="当前统计使用所选范围内最近的 10,000 条逻辑请求。" />
+                        <StackPanel x:Name="UsageRaceLoadingPanel" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                            <ProgressRing IsActive="True" Width="18" Height="18" />
+                            <TextBlock Text="正在读取竞争统计" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="UsageRaceEmptyText" Text="所选范围内没有竞争调用。" Opacity="0.72"
+                                   TextAlignment="Center" Margin="0,12" Visibility="Collapsed" />
                         <ItemsControl x:Name="RaceStatsList"
                                       ItemsSource="{x:Bind RaceStats}"
                                       HorizontalContentAlignment="Stretch"
@@ -895,12 +1047,19 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+                        </StackPanel>
 
                         <!-- ============ 搜索请求统计 ============ -->
-                        <StackPanel x:Name="SearchUsageSection" Spacing="12">
+                        <StackPanel x:Name="SearchUsageSection" Spacing="12" Visibility="Collapsed">
                             <TextBlock Text="搜索请求" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                            <TextBlock Text="统计经过网关的搜索请求，不保存搜索关键词。" Opacity="0.68" TextWrapping="Wrap" />
-                            <Grid ColumnSpacing="8">
+                            <TextBlock Text="空结果计为可用请求；搜索关键词不会写入统计。" Opacity="0.68" TextWrapping="Wrap" />
+                            <InfoBar x:Name="SearchUsageErrorInfoBar" IsOpen="False" IsClosable="False" Severity="Error"
+                                     Title="无法加载搜索统计" Message="请重试刷新。" />
+                            <StackPanel x:Name="SearchUsageLoadingPanel" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                                <ProgressRing IsActive="True" Width="18" Height="18" />
+                                <TextBlock Text="正在读取搜索统计" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <Grid x:Name="SearchUsageMetricsGrid" ColumnSpacing="8" RowSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
@@ -958,6 +1117,8 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+                            <TextBlock x:Name="SearchUsageEmptyText" Text="此范围内没有搜索请求。" Opacity="0.72"
+                                       TextAlignment="Center" Margin="0,12" Visibility="Collapsed" />
                         </StackPanel>
                     </StackPanel>
 
