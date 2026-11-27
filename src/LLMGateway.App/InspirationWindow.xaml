@@ -15,7 +15,7 @@
               Padding="6,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
             <ScrollViewer Grid.Column="0" Margin="4,0,0,0"
                           HorizontalAlignment="Stretch" VerticalAlignment="Center"
-                          HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                          HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
                           VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                           IsHorizontalRailEnabled="True" BringIntoViewOnFocusChange="True"
                           AutomationProperties.Name="侧边栏标签页">
