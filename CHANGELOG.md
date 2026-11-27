@@ -4,11 +4,11 @@
 
 - 重新设计主窗口“技能”页（`SkillsPage`）与宿主容器：将 `SkillsSection` 从外层 `ScrollViewer` 的固定 `780` 高度容器中独立为自适应视口高度的全高工作区，消除双重滚动条与底部大片留白。
 - 改为两级钻取视图：
-  - **Level 1 技能目录**：提供全宽实时搜索、`SelectorBar` 分段状态筛选（全部 / 已启用 / 已禁用 / 存在问题，含实时计数；窄屏自动切换 `ComboBox`）、1–3 列响应式卡片网格、卡片内状态徽章/版本徽章/快捷 Codex 启停开关（带并发与容器回收防重入保护）、右键上下文菜单，以及空库/无匹配双场景引导面板。
+  - **Level 1 技能目录**：提供全宽实时搜索、`SelectorBar` 分段状态筛选（全部 / 已启用 / 已禁用 / 存在问题，含实时计数；`< 660` 窄屏同排切换为 `ComboBox`）、1–4 列响应式卡片网格（按可视宽度并预留滚动条边距稳定多列并排，避免提前换行留白）、卡片内状态徽章/版本徽章/快捷 Codex 启停开关（带并发与容器回收防重入保护）、右键上下文菜单，以及空库/无匹配双场景引导面板。
   - **Level 2 全宽技能详情与编辑工作台**：提供带 `Esc` 返回与未保存修改确认的面包屑顶栏、可折叠诊断横幅、完整说明与路径复制条、Codex 启用控制卡；浏览态支持左侧层级文件树（`SKILL.md` 置顶、目录分组不可误选）与右侧 Markdown/等宽只读预览及安全外部打开；编辑态允许直接打开并修复格式异常的 `SKILL.md`，提供实时 front matter 校验、实时预览切换、自动换行开关与 `Ctrl+S` 保存，并处理 WinUI `TextBox` 纯 `\r` 换行差异。
 - 无数据库结构迁移，继续保留 `%USERPROFILE%\.agents\skills` 目录边界、`%CODEX_HOME%\config.toml` 无损写回及脚本/链接安全策略。
-- 验证：定向 `Skill` 单元测试 46/46 通过、全量 Release 单元测试 `LLMGateway.Tests` 3056/3056 通过（沙箱环境阻塞 `testhost` 连接，于宿主环境运行通过）；完整解决方案 Release 编译 0 错误，保留既有 4 条警告（`MainPage.xaml(977,92)` `WMC1506` 与 3 条 `CodexCompactionTests.cs` `CS8602`）；`eng/Validate-Project.ps1` 版本门禁通过 `0.83.0 (0.83.0.0)`；`eng/Validate-SkillsUi.ps1` 真实 WinUI 隔离冒烟 3 轮导航共 102 项检查全部通过。
-- 未验证：未构建 x64/ARM64 安装器，未执行主窗口发布版启动冒烟或安装后界面/浅深高对比度主题手工目测。
+- 验证：定向 `Skill` 单元测试 46/46 通过、全量 Release 单元测试 `LLMGateway.Tests` 3056/3056 通过（沙箱环境阻塞 `testhost` 连接，于宿主环境运行通过）；完整解决方案 Release 编译 0 错误，保留既有 4 条警告（`MainPage.xaml(977,92)` `WMC1506` 与 3 条 `CodexCompactionTests.cs` `CS8602`）；`eng/Validate-Project.ps1` 版本门禁通过 `0.83.0 (0.83.0.0)`；`eng/Validate-SkillsUi.ps1` 真实 WinUI 隔离冒烟 3 轮导航共 111 项检查全部通过（含 1500px 宽窗与 740px 中等窗口多列并排实际渲染坐标验证）。
+- 安装器：x64 `LLMGateway-Setup-0.83.0-x64.exe` 为 67,848,658 字节（SHA-256 `2F7905BCFF058697894AF0E6BCBAE532F7AF01580E2B2FEABC44DC26CC8BE003`），原生 ARM64 `LLMGateway-Setup-0.83.0-arm64.exe` 为 62,947,810 字节（SHA-256 `E6E98A7FB0B67DFAF732235C125B65F5E5E901D4BA29AD2EBC2E9FDFB8A9A48E`）。均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未运行或安装，主程序安装后及浅深/高对比度主题手工目测待验收。
 
 ## 0.82.2（2026-11-26）
 

@@ -18,11 +18,11 @@
         </Style>
     </Page.Resources>
 
-    <Grid x:Name="PageRoot" RowDefinitions="Auto,Auto,*" RowSpacing="12" SizeChanged="PageRoot_SizeChanged" KeyDown="PageRoot_KeyDown">
+    <Grid x:Name="PageRoot" RowDefinitions="Auto,Auto,*" RowSpacing="10" SizeChanged="PageRoot_SizeChanged" KeyDown="PageRoot_KeyDown">
         <!-- ==================== Row 0: Header ==================== -->
         <Grid Grid.Row="0">
             <!-- Level 1 Header: Catalog -->
-            <Grid x:Name="CatalogHeaderGrid" ColumnSpacing="12" RowSpacing="10">
+            <Grid x:Name="CatalogHeaderGrid" ColumnSpacing="12" RowSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -32,7 +32,7 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <StackPanel x:Name="CatalogTitleBlock" Spacing="6" VerticalAlignment="Center">
+                <StackPanel x:Name="CatalogTitleBlock" Spacing="4" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <TextBlock Text="技能" Style="{ThemeResource TitleTextBlockStyle}" />
                         <Border Padding="8,2" CornerRadius="10"
@@ -45,7 +45,7 @@
                                        AutomationProperties.Name="技能总数" />
                         </Border>
                     </StackPanel>
-                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" MaxWidth="560" HorizontalAlignment="Left">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" MaxWidth="460" HorizontalAlignment="Left">
                         <Border Padding="8,4" CornerRadius="6"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -260,15 +260,16 @@
         <!-- ==================== Row 2: Workspace ==================== -->
         <Grid Grid.Row="2">
             <!-- Level 1 Body: Search, Filter & Responsive Grid -->
-            <Grid x:Name="CatalogView" RowDefinitions="Auto,*" RowSpacing="12">
-                <Grid x:Name="CatalogToolbarGrid" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="8">
+            <Grid x:Name="CatalogView" RowDefinitions="Auto,*" RowSpacing="10">
+                <Grid x:Name="CatalogToolbarGrid" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="6">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" MinWidth="200" />
+                        <ColumnDefinition Width="*" MinWidth="160" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <TextBox x:Name="SearchBox"
                              PlaceholderText="搜索技能名称、目录名或说明..."
+                             VerticalAlignment="Center"
                              AutomationProperties.AutomationId="SearchBox"
                              AutomationProperties.Name="搜索技能" />
 
@@ -285,7 +286,7 @@
                             <SelectorBarItem x:Name="FilterAttentionItem" Text="存在问题" Tag="attention" />
                         </SelectorBar>
                         <ComboBox x:Name="FilterCombo"
-                                  MinWidth="150"
+                                  MinWidth="136"
                                   Visibility="Collapsed"
                                   AutomationProperties.AutomationId="FilterCombo"
                                   AutomationProperties.Name="筛选技能状态">
@@ -299,7 +300,7 @@
                     <TextBlock x:Name="CatalogHintText"
                                Grid.Row="1"
                                Grid.ColumnSpan="2"
-                               Text="点击卡片查看完整说明、附属文件或编辑 SKILL.md；Codex 开关修改后需重启 Codex 生效。"
+                               Text="点击卡片查看完整说明、附属文件或编辑 SKILL.md · Codex 开关修改后需重启 Codex 生效"
                                Style="{ThemeResource CaptionTextBlockStyle}"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                TextWrapping="Wrap" />
@@ -307,7 +308,7 @@
 
                 <Grid Grid.Row="1">
                     <GridView x:Name="SkillsGrid"
-                              Margin="0,0,-12,0"
+                              Margin="0"
                               SelectionMode="None"
                               IsItemClickEnabled="True"
                               ItemClick="SkillsGrid_ItemClick"
@@ -331,8 +332,8 @@
                         </GridView.ItemContainerStyle>
                         <GridView.ItemTemplate>
                             <DataTemplate x:DataType="local:SkillCardViewModel">
-                                <Border Padding="14,12"
-                                        MinHeight="152"
+                                <Border Padding="12,10"
+                                        MinHeight="122"
                                         CornerRadius="8"
                                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -347,16 +348,17 @@
                                             <MenuFlyoutItem Text="移至回收站" Tag="{x:Bind}" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Click="CardDeleteMenuItem_Click" />
                                         </MenuFlyout>
                                     </Border.ContextFlyout>
-                                    <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
+                                    <Grid RowDefinitions="Auto,*,Auto" RowSpacing="6">
                                         <!-- Card Header -->
                                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
                                                 <TextBlock Text="{x:Bind Title}"
                                                            Style="{ThemeResource BodyStrongTextBlockStyle}"
                                                            TextTrimming="CharacterEllipsis"
                                                            MaxLines="1"
                                                            VerticalAlignment="Center" />
-                                                <Border Padding="6,2"
+                                                <Border Grid.Column="1"
+                                                        Padding="6,2"
                                                         CornerRadius="6"
                                                         Background="{ThemeResource LayerFillColorDefaultBrush}"
                                                         Visibility="{x:Bind VersionVisibility}"
@@ -365,7 +367,7 @@
                                                                FontSize="11"
                                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                                 </Border>
-                                            </StackPanel>
+                                            </Grid>
                                             <Border Grid.Column="1"
                                                     Padding="8,3"
                                                     CornerRadius="10"
@@ -396,24 +398,26 @@
 
                                         <!-- Card Footer -->
                                         <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8" VerticalAlignment="Bottom">
-                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
                                                 <FontIcon Glyph="&#xE8B7;"
                                                           FontSize="12"
                                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                                           VerticalAlignment="Center" />
-                                                <TextBlock Text="{x:Bind DirectoryName}"
+                                                <TextBlock Grid.Column="1"
+                                                           Text="{x:Bind DirectoryName}"
                                                            FontFamily="Consolas"
                                                            FontSize="12"
                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                                            TextTrimming="CharacterEllipsis"
                                                            VerticalAlignment="Center" />
-                                                <FontIcon Glyph="&#xE7BA;"
+                                                <FontIcon Grid.Column="2"
+                                                          Glyph="&#xE7BA;"
                                                           FontSize="12"
                                                           Foreground="{ThemeResource SystemFillColorCautionBrush}"
                                                           Visibility="{x:Bind MismatchVisibility}"
                                                           ToolTipService.ToolTip="文件夹名称与 SKILL.md 中的 name 不一致"
                                                           VerticalAlignment="Center" />
-                                            </StackPanel>
+                                            </Grid>
                                             <ToggleSwitch Grid.Column="1"
                                                           MinWidth="0"
                                                           OnContent=""

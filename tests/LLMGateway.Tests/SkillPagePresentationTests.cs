@@ -95,14 +95,16 @@ public sealed class SkillPagePresentationTests
 
     [Theory]
     [InlineData(520, 1)]
-    [InlineData(640, 2)]
-    [InlineData(980, 2)]
-    [InlineData(1020, 3)]
-    [InlineData(1440, 3)]
+    [InlineData(580, 2)]
+    [InlineData(718, 2)]
+    [InlineData(920, 3)]
+    [InlineData(1360, 4)]
     public void CalculateGridColumns_switches_at_responsive_breakpoints(double width, int expectedColumns)
     {
         Assert.Equal(expectedColumns, SkillPagePresentation.CalculateGridColumns(width));
-        Assert.True(SkillPagePresentation.CalculateGridCardWidth(width) >= 220);
+        var slotWidth = SkillPagePresentation.CalculateGridSlotWidth(width);
+        Assert.True(slotWidth >= 220);
+        Assert.True(expectedColumns * slotWidth <= width - 18);
     }
 
     [Fact]

@@ -52,6 +52,32 @@ public partial class App : Application
                 await UntilAsync(() => grid.Items.Count == 4, "技能卡片网格加载");
                 Check(Control<TextBlock>(page, "SkillCountText").Text == "4", "标题数量胶囊");
 
+                // Verify multi-column rendering (wide 1500px and medium ~720px)
+                await UntilAsync(() =>
+                {
+                    grid.UpdateLayout();
+                    if (grid.ContainerFromIndex(0) is not UIElement first ||
+                        grid.ContainerFromIndex(1) is not UIElement second)
+                        return false;
+                    var p0 = first.TransformToVisual(grid).TransformPoint(new Windows.Foundation.Point(0, 0));
+                    var p1 = second.TransformToVisual(grid).TransformPoint(new Windows.Foundation.Point(0, 0));
+                    return p1.X > p0.X + 100;
+                }, "宽窗口多列网格排布");
+
+                _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(740, 760));
+                await UntilAsync(() =>
+                {
+                    grid.UpdateLayout();
+                    if (grid.ContainerFromIndex(0) is not UIElement first ||
+                        grid.ContainerFromIndex(1) is not UIElement second)
+                        return false;
+                    var p0 = first.TransformToVisual(grid).TransformPoint(new Windows.Foundation.Point(0, 0));
+                    var p1 = second.TransformToVisual(grid).TransformPoint(new Windows.Foundation.Point(0, 0));
+                    return p1.X > p0.X + 100 && Math.Abs(p1.Y - p0.Y) < 4;
+                }, "中等窗口双列并排排布");
+                _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1500, 960));
+                await UntilAsync(() => Control<SelectorBar>(page, "FilterBar").Visibility == Visibility.Visible, "恢复宽窗口筛选条");
+
                 // Search & Empty state reset
                 var search = Control<TextBox>(page, "SearchBox");
                 search.Text = "Alpha";

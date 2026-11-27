@@ -129,18 +129,22 @@ public static partial class SkillPagePresentation
 
     public static int CalculateGridColumns(double availableWidth)
     {
-        if (availableWidth < 640) return 1;
-        if (availableWidth < 1020) return 2;
-        return 3;
+        if (availableWidth < 580) return 1;
+        if (availableWidth < 920) return 2;
+        if (availableWidth < 1360) return 3;
+        return 4;
     }
 
-    public static double CalculateGridCardWidth(double availableWidth, double spacing = 12)
+    public static double CalculateGridSlotWidth(double availableWidth, double scrollbarAllowance = 18)
     {
         if (availableWidth <= 0) return 320;
         var columns = CalculateGridColumns(availableWidth);
-        var totalSpacing = spacing * Math.Max(0, columns - 1);
-        return Math.Max(220, Math.Floor((availableWidth - totalSpacing) / columns));
+        var usable = Math.Max(220, availableWidth - scrollbarAllowance);
+        return Math.Max(220, Math.Floor(usable / columns));
     }
+
+    public static double CalculateGridCardWidth(double availableWidth, double spacing = 12) =>
+        Math.Max(200, CalculateGridSlotWidth(availableWidth) - spacing);
 
     public static IReadOnlyList<SkillResourceRow> BuildResourceRows(IReadOnlyList<SkillFileEntry> entries)
     {

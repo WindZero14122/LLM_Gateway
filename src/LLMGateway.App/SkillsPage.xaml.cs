@@ -14,7 +14,10 @@ namespace LLMGateway.App;
 
 public sealed partial class SkillsPage : Page
 {
-    private const double CompactLayoutThreshold = 760;
+    private const double CompactHeaderThreshold = 540;
+    private const double CompactFilterBarThreshold = 660;
+    private const double CompactFilterWrapThreshold = 420;
+    private const double CompactDetailThreshold = 660;
 
     private readonly LocalSkillStore _skillStore = new();
     private readonly CodexSkillConfigFileStore _configStore = new();
@@ -45,10 +48,13 @@ public sealed partial class SkillsPage : Page
     private SkillFilterKind _activeFilter = SkillFilterKind.All;
 
     private bool _layoutUpdateScheduled;
-    private bool _compactRequested;
-    private bool? _compactApplied;
+    private double _requestedPageWidth;
     private double _requestedGridWidth;
     private double _appliedGridItemWidth;
+    private bool? _appliedCompactHeader;
+    private bool? _appliedCompactFilterBar;
+    private bool? _appliedCompactFilterWrap;
+    private bool? _appliedCompactDetail;
     private ItemsWrapGrid? _skillsWrapGrid;
 
     public SkillsPage()
@@ -256,10 +262,9 @@ public sealed partial class SkillsPage : Page
     private void PageRoot_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (!_initialized) return;
-        _compactRequested = e.NewSize.Width > 0 && e.NewSize.Width < CompactLayoutThreshold;
         if (e.NewSize.Width > 0)
         {
-            _requestedGridWidth = e.NewSize.Width;
+            _requestedPageWidth = e.NewSize.Width;
         }
         ScheduleLayoutUpdate();
     }
@@ -295,59 +300,73 @@ public sealed partial class SkillsPage : Page
         _layoutUpdateScheduled = false;
         try
         {
-            if (_compactApplied != _compactRequested)
+            var pageWidth = PageRoot.ActualWidth > 0 ? PageRoot.ActualWidth : _requestedPageWidth;
+            if (pageWidth > 0)
             {
-                var compact = _compactRequested;
+                var compactHeader = pageWidth < CompactHeaderThreshold;
+                if (_appliedCompactHeader != compactHeader)
+                {
+                    CatalogHeaderGrid.ColumnDefinitions[1].Width = compactHeader ? new GridLength(0) : GridLength.Auto;
+                    Grid.SetRow(CatalogHeaderActions, compactHeader ? 1 : 0);
+                    Grid.SetColumn(CatalogHeaderActions, compactHeader ? 0 : 1);
+                    CatalogHeaderActions.HorizontalAlignment = compactHeader ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                    _appliedCompactHeader = compactHeader;
+                }
 
-                // Level 1 header actions
-                CatalogHeaderGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
-                Grid.SetRow(CatalogHeaderActions, compact ? 1 : 0);
-                Grid.SetColumn(CatalogHeaderActions, compact ? 0 : 1);
-                CatalogHeaderActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                var compactFilterBar = pageWidth < CompactFilterBarThreshold;
+                if (_appliedCompactFilterBar != compactFilterBar)
+                {
+                    FilterBar.Visibility = compactFilterBar ? Visibility.Collapsed : Visibility.Visible;
+                    FilterCombo.Visibility = compactFilterBar ? Visibility.Visible : Visibility.Collapsed;
+                    _appliedCompactFilterBar = compactFilterBar;
+                }
 
-                // Level 1 toolbar filter
-                CatalogToolbarGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
-                Grid.SetRow(FilterControlsPanel, compact ? 1 : 0);
-                Grid.SetColumn(FilterControlsPanel, compact ? 0 : 1);
-                Grid.SetRow(CatalogHintText, compact ? 2 : 1);
-                FilterBar.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-                FilterCombo.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+                var compactFilterWrap = pageWidth < CompactFilterWrapThreshold;
+                if (_appliedCompactFilterWrap != compactFilterWrap)
+                {
+                    CatalogToolbarGrid.ColumnDefinitions[1].Width = compactFilterWrap ? new GridLength(0) : GridLength.Auto;
+                    Grid.SetRow(FilterControlsPanel, compactFilterWrap ? 1 : 0);
+                    Grid.SetColumn(FilterControlsPanel, compactFilterWrap ? 0 : 1);
+                    Grid.SetRow(CatalogHintText, compactFilterWrap ? 2 : 1);
+                    _appliedCompactFilterWrap = compactFilterWrap;
+                }
 
-                // Level 2 header actions
-                DetailHeaderGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
-                Grid.SetRow(DetailActionsPanel, compact ? 1 : 0);
-                Grid.SetColumn(DetailActionsPanel, compact ? 0 : 1);
-                DetailActionsPanel.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-                UpdateDetailActionButtonsVisibility();
+                var compactDetail = pageWidth < CompactDetailThreshold;
+                if (_appliedCompactDetail != compactDetail)
+                {
+                    DetailHeaderGrid.ColumnDefinitions[1].Width = compactDetail ? new GridLength(0) : GridLength.Auto;
+                    Grid.SetRow(DetailActionsPanel, compactDetail ? 1 : 0);
+                    Grid.SetColumn(DetailActionsPanel, compactDetail ? 0 : 1);
+                    DetailActionsPanel.HorizontalAlignment = compactDetail ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                    UpdateDetailActionButtonsVisibility();
 
-                // Level 2 summary strip
-                DetailSummaryGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
-                Grid.SetRow(CodexConfigCard, compact ? 1 : 0);
-                Grid.SetColumn(CodexConfigCard, compact ? 0 : 1);
-                CodexConfigCard.MinWidth = compact ? 0 : 270;
-                CodexConfigCard.HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+                    DetailSummaryGrid.ColumnDefinitions[1].Width = compactDetail ? new GridLength(0) : GridLength.Auto;
+                    Grid.SetRow(CodexConfigCard, compactDetail ? 1 : 0);
+                    Grid.SetColumn(CodexConfigCard, compactDetail ? 0 : 1);
+                    CodexConfigCard.MinWidth = compactDetail ? 0 : 270;
+                    CodexConfigCard.HorizontalAlignment = compactDetail ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
 
-                // Level 2 file sidebar vs compact selector
-                BrowseWorkspace.ColumnDefinitions[0].Width = compact ? new GridLength(0) : new GridLength(260);
-                FilesSidebarCard.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-                CompactResourceBar.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
-                Grid.SetColumn(PreviewCard, compact ? 0 : 1);
-                Grid.SetColumnSpan(PreviewCard, compact ? 2 : 1);
+                    BrowseWorkspace.ColumnDefinitions[0].Width = compactDetail ? new GridLength(0) : new GridLength(260);
+                    FilesSidebarCard.Visibility = compactDetail ? Visibility.Collapsed : Visibility.Visible;
+                    CompactResourceBar.Visibility = compactDetail ? Visibility.Visible : Visibility.Collapsed;
+                    Grid.SetColumn(PreviewCard, compactDetail ? 0 : 1);
+                    Grid.SetColumnSpan(PreviewCard, compactDetail ? 2 : 1);
 
-                _compactApplied = compact;
+                    _appliedCompactDetail = compactDetail;
+                }
             }
 
             var wrapGrid = _skillsWrapGrid ?? SkillsGrid.ItemsPanelRoot as ItemsWrapGrid;
-            if (_requestedGridWidth > 0 && wrapGrid is not null)
+            var gridWidth = SkillsGrid.ActualWidth > 0 ? SkillsGrid.ActualWidth : _requestedGridWidth;
+            if (gridWidth > 0 && wrapGrid is not null)
             {
-                var columns = SkillPagePresentation.CalculateGridColumns(_requestedGridWidth);
-                var cardWidth = SkillPagePresentation.CalculateGridCardWidth(_requestedGridWidth, spacing: 12);
-                var itemSlotWidth = cardWidth + 12;
-                if (Math.Abs(_appliedGridItemWidth - itemSlotWidth) >= 1)
+                var columns = SkillPagePresentation.CalculateGridColumns(gridWidth);
+                var slotWidth = SkillPagePresentation.CalculateGridSlotWidth(gridWidth);
+                if (Math.Abs(_appliedGridItemWidth - slotWidth) >= 1 || wrapGrid.MaximumRowsOrColumns != columns)
                 {
                     wrapGrid.MaximumRowsOrColumns = columns;
-                    wrapGrid.ItemWidth = itemSlotWidth;
-                    _appliedGridItemWidth = itemSlotWidth;
+                    wrapGrid.ItemWidth = slotWidth;
+                    _appliedGridItemWidth = slotWidth;
                 }
             }
         }
@@ -1047,7 +1066,7 @@ public sealed partial class SkillsPage : Page
             return;
         }
 
-        var compact = _compactRequested;
+        var compact = (_requestedPageWidth > 0 ? _requestedPageWidth : PageRoot.ActualWidth) < CompactDetailThreshold;
         EditButton.Visibility = Visibility.Visible;
         OpenSkillFolderButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         ExportButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;

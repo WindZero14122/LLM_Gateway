@@ -296,8 +296,8 @@ public MainPage()
                 ? new Thickness(36, 28, 36, 48)
                 : new Thickness(16, 20, 16, 32);
             SkillsSection.Padding = _responsiveWideMargin
-                ? new Thickness(36, 24, 36, 24)
-                : new Thickness(16, 16, 16, 20);
+                ? new Thickness(28, 20, 28, 20)
+                : new Thickness(16, 14, 16, 16);
 
             ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
             ProviderDetailGrid.RowSpacing = narrow ? 12 : 20;

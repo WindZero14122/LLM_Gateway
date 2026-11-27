@@ -42,7 +42,7 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 
 ## 用户级技能管理
 
-- 主窗口“技能”页读取 `%USERPROFILE%\.agents\skills`，采用自适应可视高度的两级钻取结构：目录视图提供实时搜索、分段状态筛选（全部 / 已启用 / 已禁用 / 存在问题）、响应式 1–3 列卡片网格、卡片内 Codex 快捷启停与空状态引导；点击卡片钻取进入全宽详情与编辑工作区。技能格式为带 YAML front matter 的 `SKILL.md`，`agents/openai.yaml` 是可选项。
+- 主窗口“技能”页读取 `%USERPROFILE%\.agents\skills`，采用自适应可视高度的两级钻取结构：目录视图提供实时搜索、分段状态筛选（全部 / 已启用 / 已禁用 / 存在问题）、响应式 1–4 列卡片网格、卡片内 Codex 快捷启停与空状态引导；点击卡片钻取进入全宽详情与编辑工作区。技能格式为带 YAML front matter 的 `SKILL.md`，`agents/openai.yaml` 是可选项。
 - 详情页支持按层级浏览技能目录文件（目录分组不可误选，代码与文本只读展示、Markdown 渲染预览并支持安全外部打开）、编辑与修复格式异常的 `SKILL.md`（含实时 front matter 校验、实时效果预览、`Ctrl+S` 保存与未保存更改确认）、复制路径/内容、在资源管理器中打开、新建、本地导入、导出完整目录，以及确认后送入 Windows 回收站。导入不覆盖已有技能；文件预览限制 256 KiB，技能目录总大小限制 256 MiB；链接与重解析点不跟随。
 - “在 Codex 中启用”只更新当前技能在 `%CODEX_HOME%\config.toml` 中的 `skills.config` 条目；未设置 `CODEX_HOME` 时写 `%USERPROFILE%\.codex\config.toml`。保留其他设置和文件编码，检测外部修改；重启 Codex 后生效。网关不会执行技能内脚本。
 
