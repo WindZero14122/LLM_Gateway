@@ -11,26 +11,33 @@
     <Grid x:Name="WindowRoot" RowDefinitions="Auto,44,*"
           HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
         <TitleBar x:Name="WindowTitleBar" Title="侧边栏-未绑定" />
-        <Grid x:Name="TabHeader" Grid.Row="1" ColumnDefinitions="Auto,*,Auto"
+        <Grid x:Name="TabHeader" Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="4"
               Padding="6,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" Margin="4,0,0,0" VerticalAlignment="Center">
-                <ToggleButton x:Name="InspirationTabButton" Content="灵感" IsChecked="True"
-                              Click="InspirationTabButton_Click" MinWidth="0" Padding="10,5" />
-                <ToggleButton x:Name="FilesTabButton" Content="文件" IsChecked="False"
-                              Click="FilesTabButton_Click" MinWidth="0" Padding="10,5"
-                              AutomationProperties.Name="文件（当前项目）" />
-                <ToggleButton x:Name="CostTabButton" Content="成本" IsChecked="False"
-                              Click="CostTabButton_Click" MinWidth="0" Padding="10,5"
-                              AutomationProperties.AutomationId="SidebarCostTabButton"
-                              AutomationProperties.Name="成本（全网关）" />
-                <ToggleButton x:Name="BrowserTabButton" Content="浏览器" IsChecked="False"
-                              Click="BrowserTabButton_Click" MinWidth="0" Padding="10,5"
-                              AutomationProperties.AutomationId="SidebarBrowserTabButton" />
-                <ToggleButton x:Name="TerminalTabButton" Content="终端" IsChecked="False"
-                              Click="TerminalTabButton_Click" MinWidth="0" Padding="10,5"
-                              AutomationProperties.AutomationId="SidebarTerminalTabButton" />
-            </StackPanel>
-            <Button x:Name="PageNavigationButton" Grid.Column="2"
+            <ScrollViewer Grid.Column="0" Margin="4,0,0,0"
+                          HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                          HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
+                          IsHorizontalRailEnabled="True" BringIntoViewOnFocusChange="True"
+                          AutomationProperties.Name="侧边栏标签页">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                    <ToggleButton x:Name="InspirationTabButton" Content="灵感" IsChecked="True"
+                                  Click="InspirationTabButton_Click" MinWidth="0" Padding="10,5" />
+                    <ToggleButton x:Name="FilesTabButton" Content="文件" IsChecked="False"
+                                  Click="FilesTabButton_Click" MinWidth="0" Padding="10,5"
+                                  AutomationProperties.Name="文件（当前项目）" />
+                    <ToggleButton x:Name="CostTabButton" Content="成本" IsChecked="False"
+                                  Click="CostTabButton_Click" MinWidth="0" Padding="10,5"
+                                  AutomationProperties.AutomationId="SidebarCostTabButton"
+                                  AutomationProperties.Name="成本（全网关）" />
+                    <ToggleButton x:Name="BrowserTabButton" Content="浏览器" IsChecked="False"
+                                  Click="BrowserTabButton_Click" MinWidth="0" Padding="10,5"
+                                  AutomationProperties.AutomationId="SidebarBrowserTabButton" />
+                    <ToggleButton x:Name="TerminalTabButton" Content="终端" IsChecked="False"
+                                  Click="TerminalTabButton_Click" MinWidth="0" Padding="10,5"
+                                  AutomationProperties.AutomationId="SidebarTerminalTabButton" />
+                </StackPanel>
+            </ScrollViewer>
+            <Button x:Name="PageNavigationButton" Grid.Column="1"
                     Click="PageNavigationButton_Click"
                     PointerEntered="ProjectMenuButton_PointerEntered"
                     PointerExited="ProjectMenuButton_PointerExited"
