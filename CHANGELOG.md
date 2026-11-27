@@ -12,7 +12,8 @@
 - 抽取共享 `Utf8ConfigFileIo` 有界读写、SHA-256 并发校验与原子替换逻辑，拒绝读写链接/重解析点；独立读取三端配置，单端配置异常不影响另外两端的展示与操作。
 - 无数据库结构迁移；`AGENTS.md` 中的 `%USERPROFILE%\.agents\skills` 主存储与安全边界保持不变。
 - 验证：完整解决方案无增量 Release 编译 0 错误（保留既有 4 条警告：`MainPage.xaml(977,92)` `WMC1506` 与 3 条 `CodexCompactionTests.cs` `CS8602`）；`eng/Validate-Project.ps1` 版本门禁通过 `0.84.0 (0.84.0.0)`；全量 Release 单元测试 `LLMGateway.Tests` 3068/3068 全部通过（含新增的 Antigravity/DSH/多端技能测试共 58 项 `Skill` 相关用例；沙箱阻塞 `testhost` 连接，于宿主环境运行通过）；`eng/Validate-SkillsUi.ps1` 真实 WinUI 隔离冒烟 3 轮导航共 147 项检查全部通过（覆盖卡片三端开关不误跳详情、Harness 筛选、详情三端开关落盘校验与 DSH 非托管覆盖保护）。
-- 未验证：尚未构建 `0.84.0` 安装器，尚未运行实际安装包主程序及在真实 Codex、Antigravity、DSH 客户端中进行端到端人工验收。
+- 未验证：尚未运行或安装新生成的安装包主程序，尚未在真实 Codex、Antigravity、DSH 客户端中进行端到端人工验收，亦未做浅深/高对比度主题手工目测。
+- 安装器：x64 `LLMGateway-Setup-0.84.0-x64.exe` 为 67,909,655 字节（SHA-256 `A935A85C02CC49D511FCB23C1B2107B2C02BB917F702191599415A22E6911D31`），原生 ARM64 `LLMGateway-Setup-0.84.0-arm64.exe` 为 62,992,547 字节（SHA-256 `568BEFFD89037C40D536A835215EF2D13FFBC461F6433CAF48BD82E426F049E4`）。均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁；仅构建，未运行或安装。
 
 ## 0.83.0（2026-11-27）
 
