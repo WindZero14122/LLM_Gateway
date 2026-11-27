@@ -35,6 +35,9 @@
     <Compile Include="..\..\src\LLMGateway.App\CodexSubagentModelCatalog.cs" Link="Codex\CodexSubagentModelCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexSubagentConfigurationCoordinator.cs" Link="Codex\CodexSubagentConfigurationCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexSkillConfigFileStore.cs" Link="Skills\CodexSkillConfigFileStore.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\AntigravitySkillConfigFileStore.cs" Link="Skills\AntigravitySkillConfigFileStore.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\DshSkillConfigFileStore.cs" Link="Skills\DshSkillConfigFileStore.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\Utf8ConfigFileIo.cs" Link="Skills\Utf8ConfigFileIo.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalSkillStore.cs" Link="Skills\LocalSkillStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SkillPagePresentation.cs" Link="Skills\SkillPagePresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarHeaderState.cs" Link="Sidebar\SidebarHeaderState.cs" />

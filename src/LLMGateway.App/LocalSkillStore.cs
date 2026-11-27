@@ -17,43 +17,69 @@ public sealed record SkillListItem(
     bool DirectoryNameMatches,
     CodexSkillEnablementStatus CodexStatus,
     bool? CodexEnabled,
+    HarnessSkillEnablement Antigravity,
+    HarnessSkillEnablement Dsh,
     string? Version = null)
 {
     public string Title => DisplayName ?? Name ?? DirectoryName;
     public bool IsValid => Name is not null && Error is null;
     public bool CanEditManifest => !string.IsNullOrEmpty(ManifestHash);
-    public string StatusSummary => Error ?? (!DirectoryNameMatches ? $"文件夹名与技能名（{Name}）不一致" : CodexStatus switch
-    {
-        CodexSkillEnablementStatus.Enabled => "Codex 已启用",
-        CodexSkillEnablementStatus.Disabled => "Codex 已禁用",
-        CodexSkillEnablementStatus.Unconfigured => "Codex 默认",
-        CodexSkillEnablementStatus.Conflict => "Codex 配置重复",
-        _ => "Codex 状态未知",
-    });
+
+    public HarnessSkillEnablement Codex =>
+        HarnessSkillEnablementConverter.FromCodex(new(CodexStatus, CodexEnabled, 0));
+
+    public int EnabledHarnessCount =>
+        (CodexEnabled == true ? 1 : 0) +
+        (Antigravity.Enabled == true ? 1 : 0) +
+        (Dsh.Enabled == true ? 1 : 0);
+
+    public bool HasAnyHarnessIssue =>
+        CodexStatus is CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration ||
+        Antigravity.Status is HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration ||
+        Dsh.Status is HarnessSkillEnablementStatus.Shadowed or HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration;
+
+    public string StatusSummary => Error ?? (!DirectoryNameMatches
+        ? $"文件夹名与技能名（{Name}）不一致"
+        : HasAnyHarnessIssue
+            ? "部分 Harness 配置需要注意"
+            : EnabledHarnessCount switch
+            {
+                3 => "Codex · Antigravity · DSH 已全部启用",
+                0 => "Codex · Antigravity · DSH 已全部禁用",
+                _ => $"已启用 {EnabledHarnessCount}/3 个 Harness",
+            });
 
     public string ShortStatusBadge => !IsValid
         ? "需修复"
         : !DirectoryNameMatches
             ? "名称不一致"
-            : CodexStatus switch
-            {
-                CodexSkillEnablementStatus.Enabled => "Codex 已启用",
-                CodexSkillEnablementStatus.Disabled => "Codex 已禁用",
-                CodexSkillEnablementStatus.Unconfigured => "Codex 默认",
-                CodexSkillEnablementStatus.Conflict => "配置冲突",
-                _ => "配置未知",
-            };
+            : HasAnyHarnessIssue
+                ? (Dsh.Status == HarnessSkillEnablementStatus.Shadowed &&
+                   CodexStatus is not (CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration) &&
+                   Antigravity.Status is not (HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration)
+                    ? "存在同名覆盖"
+                    : "配置需要注意")
+                : EnabledHarnessCount switch
+                {
+                    3 => "3/3 已启用",
+                    0 => "全部已禁用",
+                    _ => $"{EnabledHarnessCount}/3 已启用",
+                };
 
-    public string ResolveCodexStatusText(bool hasConfigSnapshot) => !hasConfigSnapshot
-        ? "无法读取 Codex 配置文件，状态未知。"
-        : CodexStatus switch
-        {
-            CodexSkillEnablementStatus.Enabled => "已在 Codex 配置中启用；重启 Codex 后生效。",
-            CodexSkillEnablementStatus.Disabled => "已在 Codex 配置中禁用；重启 Codex 后生效。",
-            CodexSkillEnablementStatus.Unconfigured => "使用 Codex 默认设置（未单独配置）。",
-            CodexSkillEnablementStatus.Conflict => "Codex 配置中有重复条目，请先清理后再开关。",
-            _ => "无法解析 Codex 配置文件，请先检查配置格式。",
-        };
+    public string ResolveCodexStatusText(bool hasConfigSnapshot) =>
+        HarnessSkillEnablementConverter.FromCodex(new(CodexStatus, CodexEnabled, 0), hasConfigSnapshot).Message ?? string.Empty;
+
+    public string ResolveHarnessStatusText(SkillHarnessKind harness, bool hasConfigSnapshot) => harness switch
+    {
+        SkillHarnessKind.Codex => ResolveCodexStatusText(hasConfigSnapshot),
+        SkillHarnessKind.Antigravity => !hasConfigSnapshot
+            ? "无法读取 Antigravity skills.json，状态未知。"
+            : (Antigravity.Message ?? "使用 Antigravity 默认设置。"),
+        SkillHarnessKind.Dsh => !hasConfigSnapshot
+            ? "无法读取 DSH 技能目录，状态未知。"
+            : (Dsh.Message ?? "已在 DSH 中启用。"),
+        _ => string.Empty,
+    };
 }
 
 public sealed record SkillFileEntry(string RelativePath, string Name, bool IsDirectory, long? Length);
@@ -88,7 +114,14 @@ public sealed class LocalSkillStore
     public string PrepareRootForUserAction() => EnsureWritableRoot();
 
     public Task<IReadOnlyList<SkillListItem>> ListAsync(string? codexConfig, CancellationToken cancellationToken = default) =>
-        Task.Run<IReadOnlyList<SkillListItem>>(() => List(codexConfig, cancellationToken), cancellationToken);
+        ListAsync(codexConfig, null, null, cancellationToken);
+
+    public Task<IReadOnlyList<SkillListItem>> ListAsync(
+        string? codexConfig,
+        AntigravitySkillConfigSnapshot? antigravityConfig,
+        DshSkillRootSnapshot? dshSnapshot,
+        CancellationToken cancellationToken = default) =>
+        Task.Run<IReadOnlyList<SkillListItem>>(() => List(codexConfig, antigravityConfig, dshSnapshot, cancellationToken), cancellationToken);
 
     public Task<string> ReadManifestAsync(SkillListItem skill, CancellationToken cancellationToken = default) =>
         Task.Run(() => ReadManifest(skill, cancellationToken), cancellationToken);
@@ -117,7 +150,11 @@ public sealed class LocalSkillStore
     public Task DeleteAsync(SkillListItem skill, CancellationToken cancellationToken = default) =>
         Task.Run(() => Delete(skill, cancellationToken), cancellationToken);
 
-    private IReadOnlyList<SkillListItem> List(string? codexConfig, CancellationToken cancellationToken)
+    private IReadOnlyList<SkillListItem> List(
+        string? codexConfig,
+        AntigravitySkillConfigSnapshot? antigravityConfig,
+        DshSkillRootSnapshot? dshSnapshot,
+        CancellationToken cancellationToken)
     {
         var root = SkillRootPath;
         if (!Directory.Exists(root)) return Array.Empty<SkillListItem>();
@@ -132,17 +169,22 @@ public sealed class LocalSkillStore
             if (entries.Count == MaximumSkillDirectories) break;
             if (IsReparsePoint(directory))
             {
+                var skipped = new HarnessSkillEnablement(HarnessSkillEnablementStatus.Unconfigured, null, false);
                 entries.Add(new(name, directory, null, null, null, "技能文件夹是链接或快捷方式，已跳过。", string.Empty, false, false,
-                    CodexSkillEnablementStatus.Unconfigured, null));
+                    CodexSkillEnablementStatus.Unconfigured, null, skipped, skipped));
                 continue;
             }
-            entries.Add(ReadSkillItem(directory, codexConfig));
+            entries.Add(ReadSkillItem(directory, codexConfig, antigravityConfig, dshSnapshot));
         }
         return entries.OrderBy(static item => item.Title, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(static item => item.DirectoryName, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private SkillListItem ReadSkillItem(string directory, string? codexConfig)
+    private SkillListItem ReadSkillItem(
+        string directory,
+        string? codexConfig,
+        AntigravitySkillConfigSnapshot? antigravityConfig,
+        DshSkillRootSnapshot? dshSnapshot)
     {
         var directoryName = Path.GetFileName(directory);
         var manifest = Path.Combine(directory, "SKILL.md");
@@ -198,8 +240,24 @@ public sealed class LocalSkillStore
         }
 
         var status = CodexSkillConfigEditor.Inspect(codexConfig, directory);
+        var isValid = parsed?.Name is not null && error is null;
+        var antigravity = antigravityConfig is null
+            ? new HarnessSkillEnablement(HarnessSkillEnablementStatus.Unconfigured, true, false, "未加载 Antigravity 配置。")
+            : AntigravitySkillConfigEditor.Inspect(
+                antigravityConfig.Text,
+                antigravityConfig.GeminiConfigDirectory,
+                SkillRootPath,
+                directory,
+                directoryName,
+                antigravityConfig.IsGlobalSkillsLinked,
+                antigravityConfig.DirectGlobalSkillFolders.Contains(directoryName),
+                antigravityConfig.CliOverrideFolders.Contains(directoryName));
+        var dsh = dshSnapshot is null
+            ? new HarnessSkillEnablement(HarnessSkillEnablementStatus.Unconfigured, true, false, "未加载 DSH 配置。")
+            : DshSkillConfigEditor.Inspect(dshSnapshot, parsed?.Name, directoryName, isValid);
+
         return new(directoryName, directory, parsed?.Name, displayName, shortDescription ?? parsed?.Description, error,
-            hash, hasBom, parsed?.DirectoryNameMatches ?? false, status.Status, status.Enabled, version);
+            hash, hasBom, parsed?.DirectoryNameMatches ?? false, status.Status, status.Enabled, antigravity, dsh, version);
     }
 
     private string ReadManifest(SkillListItem skill, CancellationToken cancellationToken)
@@ -282,7 +340,7 @@ public sealed class LocalSkillStore
             textBytes.CopyTo(bytes, Encoding.UTF8.Preamble.Length);
         }
         AtomicWrite(path, bytes, expectedHash);
-        var updated = ReadSkillItem(skill.DirectoryPath, null);
+        var updated = ReadSkillItem(skill.DirectoryPath, null, null, null);
         if (!updated.IsValid) throw new InvalidDataException(updated.Error);
         return updated;
     }
@@ -304,14 +362,14 @@ public sealed class LocalSkillStore
         {
             writer.Write(content);
         }
-        return ReadSkillItem(target, null);
+        return ReadSkillItem(target, null, null, null);
     }
 
     private SkillListItem Import(string sourceDirectory, CancellationToken cancellationToken)
     {
         var source = Path.GetFullPath(sourceDirectory);
         EnsureNotReparsePoint(source);
-        var sourceItem = ReadSkillItem(source, null);
+        var sourceItem = ReadSkillItem(source, null, null, null);
         if (!sourceItem.IsValid) throw new InvalidDataException(sourceItem.Error ?? "所选文件夹不是有效的技能目录。");
         var root = EnsureWritableRoot();
         var target = Path.Combine(root, sourceItem.Name!);
@@ -323,10 +381,10 @@ public sealed class LocalSkillStore
             long totalBytes = 0;
             var count = 0;
             CopyTree(source, staging, ref count, ref totalBytes, cancellationToken);
-            var staged = ReadSkillItem(staging, null);
+            var staged = ReadSkillItem(staging, null, null, null);
             if (!staged.IsValid) throw new InvalidDataException(staged.Error ?? "导入的技能格式无效。");
             Directory.Move(staging, target);
-            return ReadSkillItem(target, null);
+            return ReadSkillItem(target, null, null, null);
         }
         catch
         {

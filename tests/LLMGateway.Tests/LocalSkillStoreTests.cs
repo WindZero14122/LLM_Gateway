@@ -156,6 +156,38 @@ public sealed class LocalSkillStoreTests : IDisposable
         Assert.False(missing.CanEditManifest);
     }
 
+    [Fact]
+    public async Task List_combines_codex_antigravity_and_dsh_enablement_states()
+    {
+        var skill = await _store.CreateAsync("tri-harness", "Multi harness skill.");
+        var codexConfig = $"[[skills.config]]\npath = {System.Text.Json.JsonSerializer.Serialize(skill.DirectoryPath)}\nenabled = false\n";
+        var geminiConfigDir = Path.Combine(_profile, ".gemini", "config");
+        var antigravitySnapshot = new AntigravitySkillConfigSnapshot(
+            Path.Combine(geminiConfigDir, "skills.json"),
+            geminiConfigDir,
+            Path.Combine(geminiConfigDir, "skills"),
+            IsGlobalSkillsLinked: true,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            """{"exclude":["tri-harness"]}""",
+            "HASH",
+            System.Text.Encoding.UTF8);
+        var dshStore = new DshSkillConfigFileStore(() => _profile, () => null);
+        var dshInitial = await dshStore.ReadAsync(_store.SkillRootPath);
+        var dshAfterDisable = await dshStore.SetEnabledAsync(_store.SkillRootPath, skill.DirectoryPath, "tri-harness", false, dshInitial.Hash);
+
+        var items = await _store.ListAsync(codexConfig, antigravitySnapshot, dshAfterDisable);
+        var loaded = Assert.Single(items);
+
+        Assert.Equal(CodexSkillEnablementStatus.Disabled, loaded.CodexStatus);
+        Assert.False(loaded.CodexEnabled);
+        Assert.Equal(HarnessSkillEnablementStatus.Disabled, loaded.Antigravity.Status);
+        Assert.False(loaded.Antigravity.Enabled);
+        Assert.Equal(HarnessSkillEnablementStatus.Disabled, loaded.Dsh.Status);
+        Assert.False(loaded.Dsh.Enabled);
+        Assert.Equal(0, loaded.EnabledHarnessCount);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_temporaryRoot)) Directory.Delete(_temporaryRoot, recursive: true);

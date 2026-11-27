@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using LLMGateway.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI.Text;
@@ -9,17 +10,145 @@ namespace LLMGateway.App;
 
 public sealed record SkillBadgeVisuals(Brush Background, Brush Foreground, Brush Accent);
 
+public sealed record SkillHarnessPillTheme(
+    Brush EnabledBackground,
+    Brush EnabledForeground,
+    Brush EnabledBorder,
+    Brush DisabledBackground,
+    Brush DisabledForeground,
+    Brush DisabledBorder,
+    Brush WarningBackground,
+    Brush WarningForeground,
+    Brush WarningBorder);
+
+public sealed class SkillHarnessChipViewModel : INotifyPropertyChanged
+{
+    private readonly SkillHarnessPillTheme _theme;
+    private readonly string _skillTitle;
+    private readonly string _harnessLabel;
+    private readonly HarnessSkillEnablementStatus _status;
+    private bool? _enabled;
+    private bool _isBusy;
+
+    public SkillHarnessChipViewModel(
+        SkillHarnessKind harness,
+        string skillTitle,
+        bool skillIsValid,
+        bool hasConfigSnapshot,
+        HarnessSkillEnablement enablement,
+        SkillHarnessPillTheme theme)
+    {
+        Harness = harness;
+        _skillTitle = skillTitle;
+        _harnessLabel = harness switch
+        {
+            SkillHarnessKind.Codex => "Codex",
+            SkillHarnessKind.Antigravity => "Antigravity",
+            SkillHarnessKind.Dsh => "DSH",
+            _ => harness.ToString(),
+        };
+        _status = enablement.Status;
+        _enabled = enablement.Enabled;
+        _theme = theme;
+        CanToggle = skillIsValid && hasConfigSnapshot && enablement.CanToggle;
+        Tooltip = !skillIsValid
+            ? $"{_harnessLabel}：技能清单存在错误，修复后可切换。"
+            : !hasConfigSnapshot
+                ? $"{_harnessLabel}：无法读取配置，暂不可切换。"
+                : (enablement.Message ?? $"{_harnessLabel}：点击切换启用状态。");
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public SkillHarnessKind Harness { get; }
+    public string Label => _harnessLabel;
+    public bool CanToggle { get; }
+    public string Tooltip { get; }
+
+    public bool IsEnabled => _enabled == true;
+
+    public bool IsInteractive => CanToggle && !_isBusy;
+
+    public string Glyph => _status is HarnessSkillEnablementStatus.Shadowed
+        or HarnessSkillEnablementStatus.Conflict
+        or HarnessSkillEnablementStatus.InvalidConfiguration
+        ? "\uE7BA"
+        : _enabled == true
+            ? "\uE73E"
+            : "\uE711";
+
+    public Brush Background => _status is HarnessSkillEnablementStatus.Shadowed
+        or HarnessSkillEnablementStatus.Conflict
+        or HarnessSkillEnablementStatus.InvalidConfiguration
+        ? _theme.WarningBackground
+        : _enabled == true
+            ? _theme.EnabledBackground
+            : _theme.DisabledBackground;
+
+    public Brush Foreground => _status is HarnessSkillEnablementStatus.Shadowed
+        or HarnessSkillEnablementStatus.Conflict
+        or HarnessSkillEnablementStatus.InvalidConfiguration
+        ? _theme.WarningForeground
+        : _enabled == true
+            ? _theme.EnabledForeground
+            : _theme.DisabledForeground;
+
+    public Brush BorderBrush => _status is HarnessSkillEnablementStatus.Shadowed
+        or HarnessSkillEnablementStatus.Conflict
+        or HarnessSkillEnablementStatus.InvalidConfiguration
+        ? _theme.WarningBorder
+        : _enabled == true
+            ? _theme.EnabledBorder
+            : _theme.DisabledBorder;
+
+    public string AccessibleName => _status is HarnessSkillEnablementStatus.Shadowed
+        or HarnessSkillEnablementStatus.Conflict
+        or HarnessSkillEnablementStatus.InvalidConfiguration
+        ? $"{_skillTitle} {_harnessLabel} 配置需要注意"
+        : _enabled == true
+            ? $"{_skillTitle} {_harnessLabel} 已启用，点击禁用"
+            : $"{_skillTitle} {_harnessLabel} 已禁用，点击启用";
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        set
+        {
+            if (_isBusy == value) return;
+            _isBusy = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsInteractive));
+        }
+    }
+
+    public void SetDisplayEnabled(bool? enabled)
+    {
+        if (_enabled == enabled) return;
+        _enabled = enabled;
+        OnPropertyChanged(nameof(IsEnabled));
+        OnPropertyChanged(nameof(Glyph));
+        OnPropertyChanged(nameof(Background));
+        OnPropertyChanged(nameof(Foreground));
+        OnPropertyChanged(nameof(BorderBrush));
+        OnPropertyChanged(nameof(AccessibleName));
+    }
+
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+}
+
 public sealed class SkillCardViewModel : INotifyPropertyChanged
 {
-    private bool _isCodexEnabled;
-    private bool _isToggleBusy;
     private double _cardWidth = 320;
 
     public SkillCardViewModel(
         SkillListItem item,
         bool hasCodexConfig,
+        bool hasAntigravityConfig,
+        bool hasDshConfig,
         string descriptionFallback,
         SkillBadgeVisuals visuals,
+        SkillHarnessPillTheme pillTheme,
         double cardWidth)
     {
         Item = item;
@@ -33,14 +162,12 @@ public sealed class SkillCardViewModel : INotifyPropertyChanged
             : string.IsNullOrWhiteSpace(item.Description)
                 ? descriptionFallback
                 : item.Description;
-        CanToggleCodex = item.IsValid && hasCodexConfig &&
-            item.CodexStatus is Core.CodexSkillEnablementStatus.Enabled
-                or Core.CodexSkillEnablementStatus.Disabled
-                or Core.CodexSkillEnablementStatus.Unconfigured;
         BadgeBackground = visuals.Background;
         BadgeForeground = visuals.Foreground;
         AccentBrush = visuals.Accent;
-        _isCodexEnabled = item.CodexEnabled == true;
+        Codex = new SkillHarnessChipViewModel(SkillHarnessKind.Codex, item.Title, item.IsValid, hasCodexConfig, item.Codex, pillTheme);
+        Antigravity = new SkillHarnessChipViewModel(SkillHarnessKind.Antigravity, item.Title, item.IsValid, hasAntigravityConfig, item.Antigravity, pillTheme);
+        Dsh = new SkillHarnessChipViewModel(SkillHarnessKind.Dsh, item.Title, item.IsValid, hasDshConfig, item.Dsh, pillTheme);
         _cardWidth = cardWidth;
     }
 
@@ -55,15 +182,15 @@ public sealed class SkillCardViewModel : INotifyPropertyChanged
     public string StatusGlyph { get; }
     public string VersionText { get; }
     public bool HasVersion { get; }
-    public bool CanToggleCodex { get; }
     public Brush BadgeBackground { get; }
     public Brush BadgeForeground { get; }
     public Brush AccentBrush { get; }
+    public SkillHarnessChipViewModel Codex { get; }
+    public SkillHarnessChipViewModel Antigravity { get; }
+    public SkillHarnessChipViewModel Dsh { get; }
 
     public Visibility VersionVisibility => HasVersion ? Visibility.Visible : Visibility.Collapsed;
     public Visibility MismatchVisibility => Item.IsValid && !Item.DirectoryNameMatches ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility ToggleVisibility => CanToggleCodex ? Visibility.Visible : Visibility.Collapsed;
-    public bool IsToggleInteractive => CanToggleCodex && !_isToggleBusy;
 
     public double CardWidth
     {
@@ -76,28 +203,13 @@ public sealed class SkillCardViewModel : INotifyPropertyChanged
         }
     }
 
-    public bool IsCodexEnabled
+    public SkillHarnessChipViewModel GetChip(SkillHarnessKind harness) => harness switch
     {
-        get => _isCodexEnabled;
-        set
-        {
-            if (_isCodexEnabled == value) return;
-            _isCodexEnabled = value;
-            OnPropertyChanged();
-        }
-    }
-
-    public bool IsToggleBusy
-    {
-        get => _isToggleBusy;
-        set
-        {
-            if (_isToggleBusy == value) return;
-            _isToggleBusy = value;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(IsToggleInteractive));
-        }
-    }
+        SkillHarnessKind.Codex => Codex,
+        SkillHarnessKind.Antigravity => Antigravity,
+        SkillHarnessKind.Dsh => Dsh,
+        _ => Codex,
+    };
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));

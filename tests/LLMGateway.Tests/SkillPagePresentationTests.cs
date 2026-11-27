@@ -5,6 +5,12 @@ namespace LLMGateway.Tests;
 
 public sealed class SkillPagePresentationTests
 {
+    private static readonly HarnessSkillEnablement DefaultOn =
+        new(HarnessSkillEnablementStatus.Unconfigured, true, true, "Default enabled");
+
+    private static readonly HarnessSkillEnablement ExplicitOff =
+        new(HarnessSkillEnablementStatus.Disabled, false, true, "Explicitly disabled");
+
     private static SkillListItem MakeSkill(
         string directoryName,
         string? name = null,
@@ -13,6 +19,8 @@ public sealed class SkillPagePresentationTests
         bool directoryMatches = true,
         CodexSkillEnablementStatus codexStatus = CodexSkillEnablementStatus.Unconfigured,
         bool? codexEnabled = true,
+        HarnessSkillEnablement? antigravity = null,
+        HarnessSkillEnablement? dsh = null,
         string? version = null) =>
         new(
             directoryName,
@@ -26,6 +34,8 @@ public sealed class SkillPagePresentationTests
             directoryMatches,
             codexStatus,
             codexEnabled,
+            antigravity ?? DefaultOn,
+            dsh ?? DefaultOn,
             version);
 
     [Theory]
@@ -59,7 +69,20 @@ public sealed class SkillPagePresentationTests
         var beta = MakeSkill("beta", description: "Disabled helper", codexStatus: CodexSkillEnablementStatus.Disabled, codexEnabled: false);
         var gamma = MakeSkill("gamma", description: "Default enabled", codexStatus: CodexSkillEnablementStatus.Unconfigured, codexEnabled: true);
         var mismatch = MakeSkill("old-dir", name: "new-name", directoryMatches: false, codexStatus: CodexSkillEnablementStatus.Enabled, codexEnabled: true);
-        var broken = new SkillListItem("broken", "C:\\Users\\demo\\.agents\\skills\\broken", null, null, null, "Missing SKILL.md", string.Empty, false, false, CodexSkillEnablementStatus.Unconfigured, null);
+        var broken = new SkillListItem(
+            "broken",
+            "C:\\Users\\demo\\.agents\\skills\\broken",
+            null,
+            null,
+            null,
+            "Missing SKILL.md",
+            string.Empty,
+            false,
+            false,
+            CodexSkillEnablementStatus.Unconfigured,
+            null,
+            DefaultOn,
+            DefaultOn);
         var items = new[] { alpha, beta, gamma, mismatch, broken };
 
         var counts = SkillPagePresentation.CountFilters(items);
@@ -76,21 +99,71 @@ public sealed class SkillPagePresentationTests
     }
 
     [Fact]
-    public void ClassifyStatus_prioritizes_errors_then_warnings_then_codex_state()
+    public void FilterSkills_supports_independent_harness_scopes()
     {
-        var errorItem = new SkillListItem("broken", "C:\\broken", null, null, null, "Broken", string.Empty, false, false, CodexSkillEnablementStatus.Enabled, true);
-        var conflictItem = MakeSkill("conflict", codexStatus: CodexSkillEnablementStatus.Conflict, codexEnabled: null);
+        var allOn = MakeSkill("all-on", codexStatus: CodexSkillEnablementStatus.Enabled, codexEnabled: true);
+        var agyOnlyOff = MakeSkill("agy-off", antigravity: ExplicitOff);
+        var dshOnlyOff = MakeSkill("dsh-off", dsh: ExplicitOff);
+        var dshShadowed = MakeSkill("dsh-shadowed", dsh: new HarnessSkillEnablement(HarnessSkillEnablementStatus.Shadowed, null, false, "Shadowed"));
+        var items = new[] { allOn, agyOnlyOff, dshOnlyOff, dshShadowed };
+
+        Assert.Equal(new[] { allOn }, SkillPagePresentation.FilterSkills(items, SkillFilterKind.Enabled, SkillHarnessFilterKind.All, null));
+        Assert.Equal(new[] { agyOnlyOff, dshOnlyOff }, SkillPagePresentation.FilterSkills(items, SkillFilterKind.Disabled, SkillHarnessFilterKind.All, null));
+        Assert.Equal(new[] { dshShadowed }, SkillPagePresentation.FilterSkills(items, SkillFilterKind.Attention, SkillHarnessFilterKind.All, null));
+
+        var agyCounts = SkillPagePresentation.CountFilters(items, SkillHarnessFilterKind.Antigravity);
+        Assert.Equal(3, agyCounts.Enabled);
+        Assert.Equal(1, agyCounts.Disabled);
+        Assert.Equal(0, agyCounts.Attention);
+        Assert.Equal(new[] { agyOnlyOff }, SkillPagePresentation.FilterSkills(items, SkillFilterKind.Disabled, SkillHarnessFilterKind.Antigravity, null));
+
+        var dshCounts = SkillPagePresentation.CountFilters(items, SkillHarnessFilterKind.Dsh);
+        Assert.Equal(2, dshCounts.Enabled);
+        Assert.Equal(1, dshCounts.Disabled);
+        Assert.Equal(1, dshCounts.Attention);
+        Assert.Equal(new[] { dshOnlyOff }, SkillPagePresentation.FilterSkills(items, SkillFilterKind.Disabled, SkillHarnessFilterKind.Dsh, null));
+        Assert.Equal(new[] { dshShadowed }, SkillPagePresentation.FilterSkills(items, SkillFilterKind.Attention, SkillHarnessFilterKind.Dsh, null));
+    }
+
+    [Fact]
+    public void ClassifyStatus_prioritizes_errors_then_warnings_then_multi_harness_enablement()
+    {
+        var errorItem = new SkillListItem(
+            "broken",
+            "C:\\broken",
+            null,
+            null,
+            null,
+            "Broken",
+            string.Empty,
+            false,
+            false,
+            CodexSkillEnablementStatus.Enabled,
+            true,
+            DefaultOn,
+            DefaultOn);
+        var codexConflictItem = MakeSkill("conflict", codexStatus: CodexSkillEnablementStatus.Conflict, codexEnabled: null);
+        var dshShadowedItem = MakeSkill("shadow", dsh: new HarnessSkillEnablement(HarnessSkillEnablementStatus.Shadowed, null, false, "Shadowed"));
         var mismatchItem = MakeSkill("old", name: "new", directoryMatches: false, codexStatus: CodexSkillEnablementStatus.Enabled, codexEnabled: true);
-        var enabledItem = MakeSkill("ok", codexStatus: CodexSkillEnablementStatus.Enabled, codexEnabled: true);
-        var disabledItem = MakeSkill("off", codexStatus: CodexSkillEnablementStatus.Disabled, codexEnabled: false);
-        var defaultItem = MakeSkill("def", codexStatus: CodexSkillEnablementStatus.Unconfigured, codexEnabled: true);
+        var allEnabledItem = MakeSkill("ok", codexStatus: CodexSkillEnablementStatus.Enabled, codexEnabled: true);
+        var partialItem = MakeSkill("partial", codexStatus: CodexSkillEnablementStatus.Disabled, codexEnabled: false);
+        var allDisabledItem = MakeSkill(
+            "off",
+            codexStatus: CodexSkillEnablementStatus.Disabled,
+            codexEnabled: false,
+            antigravity: ExplicitOff,
+            dsh: ExplicitOff);
 
         Assert.Equal(SkillStatusKind.Error, SkillPagePresentation.ClassifyStatus(errorItem));
-        Assert.Equal(SkillStatusKind.Warning, SkillPagePresentation.ClassifyStatus(conflictItem));
+        Assert.Equal(SkillStatusKind.Warning, SkillPagePresentation.ClassifyStatus(codexConflictItem));
+        Assert.Equal(SkillStatusKind.Warning, SkillPagePresentation.ClassifyStatus(dshShadowedItem));
         Assert.Equal(SkillStatusKind.Warning, SkillPagePresentation.ClassifyStatus(mismatchItem));
-        Assert.Equal(SkillStatusKind.Enabled, SkillPagePresentation.ClassifyStatus(enabledItem));
-        Assert.Equal(SkillStatusKind.Disabled, SkillPagePresentation.ClassifyStatus(disabledItem));
-        Assert.Equal(SkillStatusKind.Unconfigured, SkillPagePresentation.ClassifyStatus(defaultItem));
+        Assert.Equal(SkillStatusKind.Enabled, SkillPagePresentation.ClassifyStatus(allEnabledItem));
+        Assert.Equal("3/3 已启用", allEnabledItem.ShortStatusBadge);
+        Assert.Equal(SkillStatusKind.Partial, SkillPagePresentation.ClassifyStatus(partialItem));
+        Assert.Equal("2/3 已启用", partialItem.ShortStatusBadge);
+        Assert.Equal(SkillStatusKind.Disabled, SkillPagePresentation.ClassifyStatus(allDisabledItem));
+        Assert.Equal("全部已禁用", allDisabledItem.ShortStatusBadge);
     }
 
     [Theory]

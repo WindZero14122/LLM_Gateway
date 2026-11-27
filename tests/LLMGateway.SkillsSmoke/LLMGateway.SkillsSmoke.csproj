@@ -23,6 +23,9 @@
     <Compile Include="../../src/LLMGateway.App/SkillPageModels.cs" Link="SkillPageModels.cs" />
     <Compile Include="../../src/LLMGateway.App/LocalSkillStore.cs" Link="LocalSkillStore.cs" />
     <Compile Include="../../src/LLMGateway.App/CodexSkillConfigFileStore.cs" Link="CodexSkillConfigFileStore.cs" />
+    <Compile Include="../../src/LLMGateway.App/AntigravitySkillConfigFileStore.cs" Link="AntigravitySkillConfigFileStore.cs" />
+    <Compile Include="../../src/LLMGateway.App/DshSkillConfigFileStore.cs" Link="DshSkillConfigFileStore.cs" />
+    <Compile Include="../../src/LLMGateway.App/Utf8ConfigFileIo.cs" Link="Utf8ConfigFileIo.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectFileShellService.cs" Link="ProjectFileShellService.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectFileAccessPolicy.cs" Link="ProjectFileAccessPolicy.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectFileVisuals.cs" Link="ProjectFileVisuals.cs" />

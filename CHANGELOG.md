@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.84.0（2026-11-27）
+
+- 扩展主窗口“技能”页（`SkillsPage`）及底层配置管理，全面适配 **Codex**、**Antigravity** 与 **DSH（DeepSeek Harness）** 三个 Harness 的用户级技能独立启用控制：
+  - **Codex**：沿用 `CodexSkillConfigEditor` 与 `CodexSkillConfigFileStore`，通过 `%CODEX_HOME%\config.toml`（默认 `%USERPROFILE%\.codex\config.toml`）读写 `[[skills.config]]`，保持其他设置及 UTF-8 BOM/换行；修改后需重启 Codex 生效。
+  - **Antigravity**：新增 `AntigravitySkillConfigEditor` 与 `AntigravitySkillConfigFileStore`，无损读写 `%USERPROFILE%\.gemini\config\skills.json`。自动识别 `%USERPROFILE%\.gemini\config\skills` 是否已链接到 `%USERPROFILE%\.agents\skills` 或包含同名全局技能目录：已关联环境默认视为启用，通过顶层 `exclude` 隐藏/恢复单个技能；未关联环境启用时按技能路径维护 `entries` 并保留 `inherits` 等无关字段；若检测到 `~/.gemini/skills` 或 `~/.gemini/antigravity-cli/skills` 存在 CLI 同名覆盖路径，会在状态中提示，下一轮对话起自动生效。
+  - **DSH**：新增 `DshSkillConfigEditor` 与 `DshSkillConfigFileStore`（支持 `%DSH_HOME%`，默认 `%USERPROFILE%\.dsh`）。由于 DSH 原生同时扫描 `%DSH_HOME%\skills`（Rank 400）与 `%USERPROFILE%\.agents\skills`（Rank 500）且无内置单技能 `exclude` 配置键，禁用时在 `%DSH_HOME%\skills\<name>` 写入带网关托管标记（`disable-model-invocation: true`、`user-invocable: false`、`metadata.managed-by: llm-gateway`）的最小占位 `SKILL.md` 屏蔽当前技能，重新启用时严格校验后清理该托管占位目录；若 `%DSH_HOME%\skills` 中已存在同名非托管用户技能、链接或额外文件，会只读保护并标注“存在同名覆盖”，不覆盖或删除用户内容。DSH 会自动热重载变更。
+- 重构 `SkillsPage` 卡片、详情工作台与筛选逻辑：
+  - **卡片视图**：每张卡片底部展示 `Codex` / `Antigravity` / `DSH` 三个紧凑状态切换按钮，可在目录页直接独立切换各 Harness 启用状态而不误触发详情跳转，头部汇总显示 `3/3 已启用`、`2/3 已启用`、`全部已禁用` 或警告状态；新增目标 Harness 下拉筛选（全部 Harness / Codex / Antigravity / DSH）联动分段状态筛选。
+  - **详情视图**：将原单一 Codex 启用控制卡升级为三行独立 Harness 控制面板（三个独立 `ToggleSwitch` 与状态说明），并统一在 `DetailDiagnosticBar` 展示各端冲突、无效配置或覆盖提示；编辑保存 `SKILL.md` 后会基于三端最新快照重算启用状态。
+- 抽取共享 `Utf8ConfigFileIo` 有界读写、SHA-256 并发校验与原子替换逻辑，拒绝读写链接/重解析点；独立读取三端配置，单端配置异常不影响另外两端的展示与操作。
+- 无数据库结构迁移；`AGENTS.md` 中的 `%USERPROFILE%\.agents\skills` 主存储与安全边界保持不变。
+- 验证：完整解决方案无增量 Release 编译 0 错误（保留既有 4 条警告：`MainPage.xaml(977,92)` `WMC1506` 与 3 条 `CodexCompactionTests.cs` `CS8602`）；`eng/Validate-Project.ps1` 版本门禁通过 `0.84.0 (0.84.0.0)`；全量 Release 单元测试 `LLMGateway.Tests` 3068/3068 全部通过（含新增的 Antigravity/DSH/多端技能测试共 58 项 `Skill` 相关用例；沙箱阻塞 `testhost` 连接，于宿主环境运行通过）；`eng/Validate-SkillsUi.ps1` 真实 WinUI 隔离冒烟 3 轮导航共 147 项检查全部通过（覆盖卡片三端开关不误跳详情、Harness 筛选、详情三端开关落盘校验与 DSH 非托管覆盖保护）。
+- 未验证：尚未构建 `0.84.0` 安装器，尚未运行实际安装包主程序及在真实 Codex、Antigravity、DSH 客户端中进行端到端人工验收。
+
 ## 0.83.0（2026-11-27）
 
 - 重新设计主窗口“技能”页（`SkillsPage`）与宿主容器：将 `SkillsSection` 从外层 `ScrollViewer` 的固定 `780` 高度容器中独立为自适应视口高度的全高工作区，消除双重滚动条与底部大片留白。

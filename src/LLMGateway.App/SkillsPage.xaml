@@ -16,6 +16,16 @@
             <Setter Property="Padding" Value="10,6" />
             <Setter Property="MinHeight" Value="32" />
         </Style>
+        <Style x:Key="SkillHarnessPillButtonStyle" TargetType="Button">
+            <Setter Property="Padding" Value="6,4" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
     </Page.Resources>
 
     <Grid x:Name="PageRoot" RowDefinitions="Auto,Auto,*" RowSpacing="10" SizeChanged="PageRoot_SizeChanged" KeyDown="PageRoot_KeyDown">
@@ -276,8 +286,18 @@
                     <StackPanel x:Name="FilterControlsPanel"
                                 Grid.Column="1"
                                 Orientation="Horizontal"
-                                Spacing="10"
+                                Spacing="8"
                                 VerticalAlignment="Center">
+                        <ComboBox x:Name="HarnessFilterCombo"
+                                  MinWidth="136"
+                                  ToolTipService.ToolTip="按目标 Harness 筛选启用状态"
+                                  AutomationProperties.AutomationId="HarnessFilterCombo"
+                                  AutomationProperties.Name="按目标 Harness 筛选">
+                            <ComboBoxItem Content="全部 Harness" />
+                            <ComboBoxItem Content="Codex" />
+                            <ComboBoxItem Content="Antigravity" />
+                            <ComboBoxItem Content="DSH" />
+                        </ComboBox>
                         <SelectorBar x:Name="FilterBar"
                                      AutomationProperties.AutomationId="FilterBar">
                             <SelectorBarItem x:Name="FilterAllItem" Text="全部" Tag="all" IsSelected="True" />
@@ -286,13 +306,13 @@
                             <SelectorBarItem x:Name="FilterAttentionItem" Text="存在问题" Tag="attention" />
                         </SelectorBar>
                         <ComboBox x:Name="FilterCombo"
-                                  MinWidth="136"
+                                  MinWidth="132"
                                   Visibility="Collapsed"
                                   AutomationProperties.AutomationId="FilterCombo"
                                   AutomationProperties.Name="筛选技能状态">
                             <ComboBoxItem Content="全部技能" />
-                            <ComboBoxItem Content="Codex 已启用" />
-                            <ComboBoxItem Content="Codex 已禁用" />
+                            <ComboBoxItem Content="已启用" />
+                            <ComboBoxItem Content="已禁用" />
                             <ComboBoxItem Content="存在问题" />
                         </ComboBox>
                     </StackPanel>
@@ -300,7 +320,7 @@
                     <TextBlock x:Name="CatalogHintText"
                                Grid.Row="1"
                                Grid.ColumnSpan="2"
-                               Text="点击卡片查看完整说明、附属文件或编辑 SKILL.md · Codex 开关修改后需重启 Codex 生效"
+                               Text="点击卡片查看完整说明、附属文件或编辑 SKILL.md · 底部可直接切换 Codex / Antigravity / DSH 启用状态"
                                Style="{ThemeResource CaptionTextBlockStyle}"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                TextWrapping="Wrap" />
@@ -333,7 +353,7 @@
                         <GridView.ItemTemplate>
                             <DataTemplate x:DataType="local:SkillCardViewModel">
                                 <Border Padding="12,10"
-                                        MinHeight="122"
+                                        MinHeight="148"
                                         CornerRadius="8"
                                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -348,7 +368,7 @@
                                             <MenuFlyoutItem Text="移至回收站" Tag="{x:Bind}" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Click="CardDeleteMenuItem_Click" />
                                         </MenuFlyout>
                                     </Border.ContextFlyout>
-                                    <Grid RowDefinitions="Auto,*,Auto" RowSpacing="6">
+                                    <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="6">
                                         <!-- Card Header -->
                                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
@@ -396,39 +416,80 @@
                                                    TextTrimming="CharacterEllipsis"
                                                    VerticalAlignment="Top" />
 
-                                        <!-- Card Footer -->
-                                        <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8" VerticalAlignment="Bottom">
-                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
-                                                <FontIcon Glyph="&#xE8B7;"
-                                                          FontSize="12"
-                                                          Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                                          VerticalAlignment="Center" />
-                                                <TextBlock Grid.Column="1"
-                                                           Text="{x:Bind DirectoryName}"
-                                                           FontFamily="Consolas"
-                                                           FontSize="12"
-                                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           VerticalAlignment="Center" />
-                                                <FontIcon Grid.Column="2"
-                                                          Glyph="&#xE7BA;"
-                                                          FontSize="12"
-                                                          Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                                          Visibility="{x:Bind MismatchVisibility}"
-                                                          ToolTipService.ToolTip="文件夹名称与 SKILL.md 中的 name 不一致"
-                                                          VerticalAlignment="Center" />
-                                            </Grid>
-                                            <ToggleSwitch Grid.Column="1"
-                                                          MinWidth="0"
-                                                          OnContent=""
-                                                          OffContent=""
-                                                          VerticalAlignment="Center"
-                                                          Tag="{x:Bind}"
-                                                          IsOn="{x:Bind IsCodexEnabled, Mode=TwoWay}"
-                                                          IsEnabled="{x:Bind IsToggleInteractive, Mode=OneWay}"
-                                                          Visibility="{x:Bind ToggleVisibility, Mode=OneWay}"
-                                                          Toggled="CardCodexToggle_Toggled"
-                                                          AutomationProperties.Name="{x:Bind Title}" />
+                                        <!-- Directory Path -->
+                                        <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE8B7;"
+                                                      FontSize="12"
+                                                      Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                      VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{x:Bind DirectoryName}"
+                                                       FontFamily="Consolas"
+                                                       FontSize="12"
+                                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center" />
+                                            <FontIcon Grid.Column="2"
+                                                      Glyph="&#xE7BA;"
+                                                      FontSize="12"
+                                                      Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                                      Visibility="{x:Bind MismatchVisibility}"
+                                                      ToolTipService.ToolTip="文件夹名称与 SKILL.md 中的 name 不一致"
+                                                      VerticalAlignment="Center" />
+                                        </Grid>
+
+                                        <!-- Three-Harness Enablement Strip -->
+                                        <Grid Grid.Row="3" ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="1.05*" />
+                                                <ColumnDefinition Width="1.45*" />
+                                                <ColumnDefinition Width="0.85*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button Grid.Column="0"
+                                                    Style="{StaticResource SkillHarnessPillButtonStyle}"
+                                                    Tag="{x:Bind}"
+                                                    Click="CardCodexPill_Click"
+                                                    Background="{x:Bind Codex.Background, Mode=OneWay}"
+                                                    BorderBrush="{x:Bind Codex.BorderBrush, Mode=OneWay}"
+                                                    Foreground="{x:Bind Codex.Foreground, Mode=OneWay}"
+                                                    IsEnabled="{x:Bind Codex.IsInteractive, Mode=OneWay}"
+                                                    ToolTipService.ToolTip="{x:Bind Codex.Tooltip, Mode=OneWay}"
+                                                    AutomationProperties.Name="{x:Bind Codex.AccessibleName, Mode=OneWay}">
+                                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                                    <FontIcon Glyph="{x:Bind Codex.Glyph, Mode=OneWay}" FontSize="10" VerticalAlignment="Center" />
+                                                    <TextBlock Text="Codex" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="1"
+                                                    Style="{StaticResource SkillHarnessPillButtonStyle}"
+                                                    Tag="{x:Bind}"
+                                                    Click="CardAntigravityPill_Click"
+                                                    Background="{x:Bind Antigravity.Background, Mode=OneWay}"
+                                                    BorderBrush="{x:Bind Antigravity.BorderBrush, Mode=OneWay}"
+                                                    Foreground="{x:Bind Antigravity.Foreground, Mode=OneWay}"
+                                                    IsEnabled="{x:Bind Antigravity.IsInteractive, Mode=OneWay}"
+                                                    ToolTipService.ToolTip="{x:Bind Antigravity.Tooltip, Mode=OneWay}"
+                                                    AutomationProperties.Name="{x:Bind Antigravity.AccessibleName, Mode=OneWay}">
+                                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                                    <FontIcon Glyph="{x:Bind Antigravity.Glyph, Mode=OneWay}" FontSize="10" VerticalAlignment="Center" />
+                                                    <TextBlock Text="Antigravity" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="2"
+                                                    Style="{StaticResource SkillHarnessPillButtonStyle}"
+                                                    Tag="{x:Bind}"
+                                                    Click="CardDshPill_Click"
+                                                    Background="{x:Bind Dsh.Background, Mode=OneWay}"
+                                                    BorderBrush="{x:Bind Dsh.BorderBrush, Mode=OneWay}"
+                                                    Foreground="{x:Bind Dsh.Foreground, Mode=OneWay}"
+                                                    IsEnabled="{x:Bind Dsh.IsInteractive, Mode=OneWay}"
+                                                    ToolTipService.ToolTip="{x:Bind Dsh.Tooltip, Mode=OneWay}"
+                                                    AutomationProperties.Name="{x:Bind Dsh.AccessibleName, Mode=OneWay}">
+                                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                                    <FontIcon Glyph="{x:Bind Dsh.Glyph, Mode=OneWay}" FontSize="10" VerticalAlignment="Center" />
+                                                    <TextBlock Text="DSH" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Button>
                                         </Grid>
                                     </Grid>
                                 </Border>
@@ -546,34 +607,78 @@
                             </Grid>
                         </StackPanel>
 
-                        <Border x:Name="CodexConfigCard"
+                        <Border x:Name="HarnessConfigCard"
                                 Grid.Column="1"
-                                Padding="12,8"
+                                Padding="12,10"
                                 CornerRadius="6"
                                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
-                                MinWidth="270"
+                                MinWidth="340"
+                                MaxWidth="430"
                                 VerticalAlignment="Center">
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                                <StackPanel Spacing="2" VerticalAlignment="Center">
-                                    <TextBlock Text="在 Codex 中启用" FontWeight="SemiBold" />
-                                    <TextBlock x:Name="CodexStatusText"
-                                               Style="{ThemeResource CaptionTextBlockStyle}"
-                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               TextWrapping="Wrap"
-                                               AutomationProperties.AutomationId="CodexStatusText" />
-                                </StackPanel>
-                                <ToggleSwitch x:Name="CodexEnablementSwitch"
-                                              Grid.Column="1"
-                                              MinWidth="0"
-                                              OnContent=""
-                                              OffContent=""
-                                              VerticalAlignment="Center"
-                                              Toggled="CodexEnablementSwitch_Toggled"
-                                              AutomationProperties.AutomationId="CodexEnablementSwitch"
-                                              AutomationProperties.Name="在 Codex 中启用" />
-                            </Grid>
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Harness 启用状态" FontWeight="SemiBold" />
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="1" VerticalAlignment="Center">
+                                        <TextBlock Text="Codex" FontWeight="SemiBold" FontSize="13" />
+                                        <TextBlock x:Name="CodexStatusText"
+                                                   Style="{ThemeResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextWrapping="Wrap"
+                                                   AutomationProperties.AutomationId="CodexStatusText" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="CodexEnablementSwitch"
+                                                  Grid.Column="1"
+                                                  MinWidth="0"
+                                                  OnContent=""
+                                                  OffContent=""
+                                                  VerticalAlignment="Center"
+                                                  Toggled="CodexEnablementSwitch_Toggled"
+                                                  AutomationProperties.AutomationId="CodexEnablementSwitch"
+                                                  AutomationProperties.Name="在 Codex 中启用" />
+                                </Grid>
+                                <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.6" />
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="1" VerticalAlignment="Center">
+                                        <TextBlock Text="Antigravity" FontWeight="SemiBold" FontSize="13" />
+                                        <TextBlock x:Name="AntigravityStatusText"
+                                                   Style="{ThemeResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextWrapping="Wrap"
+                                                   AutomationProperties.AutomationId="AntigravityStatusText" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="AntigravityEnablementSwitch"
+                                                  Grid.Column="1"
+                                                  MinWidth="0"
+                                                  OnContent=""
+                                                  OffContent=""
+                                                  VerticalAlignment="Center"
+                                                  Toggled="AntigravityEnablementSwitch_Toggled"
+                                                  AutomationProperties.AutomationId="AntigravityEnablementSwitch"
+                                                  AutomationProperties.Name="在 Antigravity 中启用" />
+                                </Grid>
+                                <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" Opacity="0.6" />
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="1" VerticalAlignment="Center">
+                                        <TextBlock Text="DSH" FontWeight="SemiBold" FontSize="13" />
+                                        <TextBlock x:Name="DshStatusText"
+                                                   Style="{ThemeResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextWrapping="Wrap"
+                                                   AutomationProperties.AutomationId="DshStatusText" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="DshEnablementSwitch"
+                                                  Grid.Column="1"
+                                                  MinWidth="0"
+                                                  OnContent=""
+                                                  OffContent=""
+                                                  VerticalAlignment="Center"
+                                                  Toggled="DshEnablementSwitch_Toggled"
+                                                  AutomationProperties.AutomationId="DshEnablementSwitch"
+                                                  AutomationProperties.Name="在 DSH 中启用" />
+                                </Grid>
+                            </StackPanel>
                         </Border>
                     </Grid>
                 </Border>

@@ -1,7 +1,11 @@
+using System.Diagnostics;
 using System.Text.Json;
 using LLMGateway.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace LLMGateway.App;
 
@@ -49,10 +53,10 @@ public partial class App : Application
                 frame.Navigate(typeof(SkillsPage));
                 var page = (SkillsPage)frame.Content;
                 var grid = Control<GridView>(page, "SkillsGrid");
-                await UntilAsync(() => grid.Items.Count == 4, "技能卡片网格加载");
-                Check(Control<TextBlock>(page, "SkillCountText").Text == "4", "标题数量胶囊");
+                await UntilAsync(() => grid.Items.Count == 5, "技能卡片网格加载");
+                Check(Control<TextBlock>(page, "SkillCountText").Text == "5", "标题数量胶囊");
 
-                // Verify multi-column rendering (wide 1500px and medium ~720px)
+                // Verify multi-column rendering (wide 1500px and medium ~740px)
                 await UntilAsync(() =>
                 {
                     grid.UpdateLayout();
@@ -78,6 +82,37 @@ public partial class App : Application
                 _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1500, 960));
                 await UntilAsync(() => Control<SelectorBar>(page, "FilterBar").Visibility == Visibility.Visible, "恢复宽窗口筛选条");
 
+                // Catalog-level Antigravity and DSH pill toggle without entering DetailView
+                await UntilAsync(() =>
+                {
+                    grid.UpdateLayout();
+                    return FindCardHarnessButton(grid, "alpha", "Antigravity") is not null &&
+                           FindCardHarnessButton(grid, "alpha", "DSH") is not null;
+                }, "卡片三端开关渲染");
+
+                var alphaAgyPill = FindCardHarnessButton(grid, "alpha", "Antigravity")!;
+                InvokeButton(alphaAgyPill);
+                await UntilAsync(() =>
+                    grid.Items.Cast<SkillCardViewModel>().Single(c => c.Item.Name == "alpha").Antigravity.IsEnabled == false &&
+                    Control<Grid>(page, "CatalogView").Visibility == Visibility.Visible,
+                    "卡片直切 Antigravity 禁用且不误触发详情跳转");
+
+                var alphaDshPill = FindCardHarnessButton(grid, "alpha", "DSH")!;
+                InvokeButton(alphaDshPill);
+                await UntilAsync(() =>
+                    grid.Items.Cast<SkillCardViewModel>().Single(c => c.Item.Name == "alpha").Dsh.IsEnabled == false,
+                    "卡片直切 DSH 禁用");
+
+                // Restore alpha to enabled so remaining checks have clean baseline
+                InvokeButton(FindCardHarnessButton(grid, "alpha", "Antigravity")!);
+                await UntilAsync(() =>
+                    grid.Items.Cast<SkillCardViewModel>().Single(c => c.Item.Name == "alpha").Antigravity.IsEnabled == true,
+                    "卡片恢复 Antigravity 启用");
+                InvokeButton(FindCardHarnessButton(grid, "alpha", "DSH")!);
+                await UntilAsync(() =>
+                    grid.Items.Cast<SkillCardViewModel>().Single(c => c.Item.Name == "alpha").Dsh.IsEnabled == true,
+                    "卡片恢复 DSH 启用");
+
                 // Search & Empty state reset
                 var search = Control<TextBox>(page, "SearchBox");
                 search.Text = "Alpha";
@@ -85,17 +120,21 @@ public partial class App : Application
                 search.Text = "no-match";
                 await UntilAsync(() => grid.Items.Count == 0 && Control<Border>(page, "CatalogEmptyPanel").Visibility == Visibility.Visible, "无匹配空状态显示");
                 search.Text = string.Empty;
-                await UntilAsync(() => grid.Items.Count == 4 && Control<Border>(page, "CatalogEmptyPanel").Visibility == Visibility.Collapsed, "清除搜索恢复网格");
+                await UntilAsync(() => grid.Items.Count == 5 && Control<Border>(page, "CatalogEmptyPanel").Visibility == Visibility.Collapsed, "清除搜索恢复网格");
 
-                // SelectorBar filters
+                // SelectorBar + HarnessFilterCombo filters
                 var filterBar = Control<SelectorBar>(page, "FilterBar");
+                var harnessFilter = Control<ComboBox>(page, "HarnessFilterCombo");
                 filterBar.SelectedItem = Control<SelectorBarItem>(page, "FilterDisabledItem");
                 await UntilAsync(() => grid.Items.Count == 1 && ((SkillCardViewModel)grid.Items[0]).Item.Name == "beta", "已禁用筛选");
+                harnessFilter.SelectedIndex = 1; // Codex
+                await UntilAsync(() => grid.Items.Count == 1 && ((SkillCardViewModel)grid.Items[0]).Item.Name == "beta", "Codex 已禁用筛选");
+                harnessFilter.SelectedIndex = 0; // All Harness
                 filterBar.SelectedItem = Control<SelectorBarItem>(page, "FilterAttentionItem");
-                await UntilAsync(() => grid.Items.Count == 2 && grid.Items.Cast<SkillCardViewModel>().All(card => !card.Item.IsValid), "存在问题筛选");
+                await UntilAsync(() => grid.Items.Count == 3, "存在问题筛选含损坏与 DSH 覆盖项");
                 filterBar.SelectedItem = Control<SelectorBarItem>(page, "FilterAllItem");
                 await page.RefreshAsync();
-                Check(grid.Items.Count == 4, "刷新列表");
+                Check(grid.Items.Count == 5, "刷新列表");
 
                 // Level 1 -> Level 2 drill-down (alpha)
                 var alphaCard = grid.Items.Cast<SkillCardViewModel>().Single(card => card.Item.Name == "alpha");
@@ -157,20 +196,43 @@ public partial class App : Application
                 await page.OpenSkillDetailAsync(brokenCard.Item);
                 await UntilAsync(() => Control<InfoBar>(page, "DetailDiagnosticBar").IsOpen && !Control<Button>(page, "EditButton").IsEnabled, "缺失 SKILL.md 禁用编辑并提示");
 
-                // Toggle Codex enablement in DetailView and verify config.toml preservation
+                // DSH user-owned skill protects against toggling
+                await page.NavigateBackToCatalogAsync();
+                var shadowedCard = grid.Items.Cast<SkillCardViewModel>().Single(card => card.DirectoryName == "shadowed");
+                await page.OpenSkillDetailAsync(shadowedCard.Item);
+                await UntilAsync(() => Control<InfoBar>(page, "DetailDiagnosticBar").IsOpen && !Control<ToggleSwitch>(page, "DshEnablementSwitch").IsEnabled, "DSH 非托管覆盖保护禁用开关");
+
+                // Toggle all 3 harnesses in DetailView (beta) and verify config files on disk
                 await page.NavigateBackToCatalogAsync();
                 var betaCard = grid.Items.Cast<SkillCardViewModel>().Single(card => card.Item.Name == "beta");
                 await page.OpenSkillDetailAsync(betaCard.Item);
                 await UntilAsync(() => Control<TextBlock>(page, "SkillTitleText").Text == "beta", "钻取待启用技能");
-                var toggle = Control<ToggleSwitch>(page, "CodexEnablementSwitch");
-                toggle.IsOn = true;
-                await UntilAsync(() => Control<TextBlock>(page, "CodexStatusText").Text.StartsWith("已在 Codex 配置中启用", StringComparison.Ordinal) && toggle.IsEnabled, "启用写入与状态回显");
-                toggle.IsOn = false;
-                await UntilAsync(() => Control<TextBlock>(page, "CodexStatusText").Text.StartsWith("已在 Codex 配置中禁用", StringComparison.Ordinal) && toggle.IsEnabled, "禁用写入与状态回显");
-                var config = File.ReadAllText(Path.Combine(_root, "codex-home", "config.toml"));
-                Check(config.Contains("model = 'keep'", StringComparison.Ordinal) &&
-                    CodexSkillConfigEditor.Inspect(config, betaCard.Item.DirectoryPath).Status == CodexSkillEnablementStatus.Disabled,
-                    "启停保留无关配置");
+
+                var codexToggle = Control<ToggleSwitch>(page, "CodexEnablementSwitch");
+                codexToggle.IsOn = true;
+                await UntilAsync(() => Control<TextBlock>(page, "CodexStatusText").Text.StartsWith("已在 Codex 配置中启用", StringComparison.Ordinal) && codexToggle.IsEnabled, "Codex 启用回显");
+                codexToggle.IsOn = false;
+                await UntilAsync(() => Control<TextBlock>(page, "CodexStatusText").Text.StartsWith("已在 Codex 配置中禁用", StringComparison.Ordinal) && codexToggle.IsEnabled, "Codex 禁用回显");
+                var codexConfig = File.ReadAllText(Path.Combine(_root, "codex-home", "config.toml"));
+                Check(codexConfig.Contains("model = 'keep'", StringComparison.Ordinal) &&
+                    CodexSkillConfigEditor.Inspect(codexConfig, betaCard.Item.DirectoryPath).Status == CodexSkillEnablementStatus.Disabled,
+                    "Codex 启停保留无关配置");
+
+                var agyToggle = Control<ToggleSwitch>(page, "AntigravityEnablementSwitch");
+                agyToggle.IsOn = false;
+                await UntilAsync(() => Control<TextBlock>(page, "AntigravityStatusText").Text.Contains("exclude", StringComparison.Ordinal) && agyToggle.IsEnabled, "Antigravity 详情禁用回显");
+                var skillsJson = File.ReadAllText(Path.Combine(_root, "profile", ".gemini", "config", "skills.json"));
+                Check(skillsJson.Contains("\"inherits\": []", StringComparison.Ordinal) &&
+                    skillsJson.Contains("beta", StringComparison.Ordinal),
+                    "Antigravity skills.json 保留原有字段并排除技能");
+                agyToggle.IsOn = true;
+                await UntilAsync(() => agyToggle.IsOn && agyToggle.IsEnabled && !Control<TextBlock>(page, "AntigravityStatusText").Text.Contains("exclude", StringComparison.Ordinal), "Antigravity 详情启用回显");
+
+                var dshToggle = Control<ToggleSwitch>(page, "DshEnablementSwitch");
+                dshToggle.IsOn = false;
+                await UntilAsync(() => File.Exists(Path.Combine(_root, "dsh-home", "skills", "beta", "SKILL.md")) && !dshToggle.IsOn && dshToggle.IsEnabled, "DSH 详情创建禁用占位");
+                dshToggle.IsOn = true;
+                await UntilAsync(() => !Directory.Exists(Path.Combine(_root, "dsh-home", "skills", "beta")) && dshToggle.IsOn && dshToggle.IsEnabled, "DSH 详情启用清理占位");
 
                 // Narrow window responsive switch check
                 _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(620, 780));
@@ -190,25 +252,46 @@ public partial class App : Application
     {
         var profile = Path.Combine(_root, "profile");
         var codexHome = Path.Combine(_root, "codex-home");
+        var dshHome = Path.Combine(_root, "dsh-home");
         var skills = Path.Combine(profile, ".agents", "skills");
+        var geminiConfig = Path.Combine(profile, ".gemini", "config");
+        var geminiSkills = Path.Combine(geminiConfig, "skills");
+
         Directory.CreateDirectory(codexHome);
-        foreach (var name in new[] { "alpha", "beta", "broken", "malformed" })
+        Directory.CreateDirectory(Path.Combine(dshHome, "skills", "shadowed"));
+        Directory.CreateDirectory(geminiConfig);
+        foreach (var name in new[] { "alpha", "beta", "broken", "malformed", "shadowed" })
             Directory.CreateDirectory(Path.Combine(skills, name));
+
+        // Link .gemini/config/skills -> .agents/skills via NTFS Junction so Antigravity matches real default layout.
+        var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{geminiSkills}\" \"{skills}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+        });
+        mklink?.WaitForExit(5000);
+
         Directory.CreateDirectory(Path.Combine(skills, "alpha", "references"));
         File.WriteAllText(Path.Combine(skills, "alpha", "guide.txt"), "Fixture resource");
         File.WriteAllText(Path.Combine(skills, "alpha", "script.ps1"), "Write-Output 'fixture'");
         File.WriteAllText(Path.Combine(skills, "alpha", "sample.pdf"), "PDF fixture placeholder");
         File.WriteAllText(Path.Combine(skills, "alpha", "references", "notes.md"), "# Notes\n");
         File.WriteAllText(Path.Combine(skills, "beta", "SKILL.md"), "---\nname: beta\ndescription: Beta test skill.\n---\n");
+        File.WriteAllText(Path.Combine(skills, "shadowed", "SKILL.md"), "---\nname: shadowed\ndescription: Shadowed in DSH.\n---\n");
+        File.WriteAllText(Path.Combine(dshHome, "skills", "shadowed", "SKILL.md"), "---\nname: shadowed\ndescription: User DSH override.\n---\n# Custom DSH skill\n");
+
         ResetFixturesForRound();
         Environment.SetEnvironmentVariable("USERPROFILE", profile);
         Environment.SetEnvironmentVariable("CODEX_HOME", codexHome);
+        Environment.SetEnvironmentVariable("DSH_HOME", dshHome);
     }
 
     private void ResetFixturesForRound()
     {
-        var skills = Path.Combine(_root, "profile", ".agents", "skills");
+        var profile = Path.Combine(_root, "profile");
+        var skills = Path.Combine(profile, ".agents", "skills");
         var codexHome = Path.Combine(_root, "codex-home");
+        var dshHome = Path.Combine(_root, "dsh-home");
         File.WriteAllText(Path.Combine(skills, "alpha", "SKILL.md"),
             "---\nname: alpha\ndescription: Alpha test skill.\nversion: 1.2.3\n---\n# Alpha fixture\n");
         File.WriteAllText(Path.Combine(skills, "malformed", "SKILL.md"),
@@ -216,6 +299,49 @@ public partial class App : Application
         var manifest = Path.Combine(skills, "beta", "SKILL.md");
         File.WriteAllText(Path.Combine(codexHome, "config.toml"),
             $"model = 'keep'\n[[skills.config]]\npath = {JsonSerializer.Serialize(manifest)}\nenabled = false\n");
+        File.WriteAllText(Path.Combine(profile, ".gemini", "config", "skills.json"), "{\n  \"inherits\": []\n}\n");
+        var betaDshStub = Path.Combine(dshHome, "skills", "beta");
+        if (Directory.Exists(betaDshStub)) Directory.Delete(betaDshStub, recursive: true);
+    }
+
+    private static Button? FindCardHarnessButton(GridView grid, string skillName, string label)
+    {
+        for (var i = 0; i < grid.Items.Count; i++)
+        {
+            if (grid.Items[i] is not SkillCardViewModel card ||
+                !string.Equals(card.Item.Name ?? card.DirectoryName, skillName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (grid.ContainerFromIndex(i) is not DependencyObject container) return null;
+            return FindDescendant<Button>(container, button =>
+                FindDescendant<TextBlock>(button, tb => string.Equals(tb.Text, label, StringComparison.Ordinal)) is not null);
+        }
+        return null;
+    }
+
+    private static void InvokeButton(Button button)
+    {
+        var peer = FrameworkElementAutomationPeer.CreatePeerForElement(button);
+        if (peer?.GetPattern(PatternInterface.Invoke) is IInvokeProvider invoker)
+        {
+            invoker.Invoke();
+        }
+        else
+        {
+            throw new InvalidOperationException("无法触发卡片 Harness 按钮。");
+        }
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root, Func<T, bool> predicate) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T typed && predicate(typed)) return typed;
+            var match = FindDescendant(child, predicate);
+            if (match is not null) return match;
+        }
+        return null;
     }
 
     private static T Control<T>(FrameworkElement page, string name) where T : class =>

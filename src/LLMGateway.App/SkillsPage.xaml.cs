@@ -15,12 +15,15 @@ namespace LLMGateway.App;
 public sealed partial class SkillsPage : Page
 {
     private const double CompactHeaderThreshold = 540;
-    private const double CompactFilterBarThreshold = 660;
-    private const double CompactFilterWrapThreshold = 420;
+    private const double CompactFilterBarThreshold = 780;
+    private const double CompactFilterWrapThreshold = 480;
     private const double CompactDetailThreshold = 660;
+    private const double CompactDetailSummaryThreshold = 780;
 
     private readonly LocalSkillStore _skillStore = new();
-    private readonly CodexSkillConfigFileStore _configStore = new();
+    private readonly CodexSkillConfigFileStore _codexStore = new();
+    private readonly AntigravitySkillConfigFileStore _antigravityStore = new();
+    private readonly DshSkillConfigFileStore _dshStore = new();
     private readonly ProjectFileShellService _shellService = new();
     private readonly ObservableCollection<SkillCardViewModel> _catalogCards = new();
 
@@ -29,7 +32,9 @@ public sealed partial class SkillsPage : Page
     private IReadOnlyList<SkillResourceItemViewModel> _selectableResourceRows = Array.Empty<SkillResourceItemViewModel>();
     private SkillListItem? _selectedSkill;
     private SkillResourceItemViewModel? _selectedResource;
-    private CodexSkillConfigSnapshot? _configSnapshot;
+    private CodexSkillConfigSnapshot? _codexSnapshot;
+    private AntigravitySkillConfigSnapshot? _antigravitySnapshot;
+    private DshSkillRootSnapshot? _dshSnapshot;
     private string _originalManifest = string.Empty;
     private string _editorBaselineText = string.Empty;
     private string _previewCopyText = string.Empty;
@@ -40,12 +45,13 @@ public sealed partial class SkillsPage : Page
     private bool _updatingFilter;
     private bool _updatingSelection;
     private bool _restoringResourceSelection;
-    private bool _codexToggleInFlight;
+    private bool _harnessToggleInFlight;
     private bool _pageLoaded;
     private bool _dialogOpen;
     private int _selectionVersion;
     private int _resourceVersion;
     private SkillFilterKind _activeFilter = SkillFilterKind.All;
+    private SkillHarnessFilterKind _activeHarnessFilter = SkillHarnessFilterKind.All;
 
     private bool _layoutUpdateScheduled;
     private double _requestedPageWidth;
@@ -55,6 +61,7 @@ public sealed partial class SkillsPage : Page
     private bool? _appliedCompactFilterBar;
     private bool? _appliedCompactFilterWrap;
     private bool? _appliedCompactDetail;
+    private bool? _appliedCompactDetailSummary;
     private ItemsWrapGrid? _skillsWrapGrid;
 
     public SkillsPage()
@@ -62,8 +69,10 @@ public sealed partial class SkillsPage : Page
         InitializeComponent();
         _initialized = true;
         // XAML initializes properties before later named controls exist; wire interactive filter events afterward.
+        HarnessFilterCombo.SelectedIndex = 0;
         FilterCombo.SelectedIndex = 0;
         SearchBox.TextChanged += SearchBox_TextChanged;
+        HarnessFilterCombo.SelectionChanged += HarnessFilterCombo_SelectionChanged;
         FilterBar.SelectionChanged += FilterBar_SelectionChanged;
         FilterCombo.SelectionChanged += FilterCombo_SelectionChanged;
         SkillsGrid.ItemsSource = _catalogCards;
@@ -107,28 +116,31 @@ public sealed partial class SkillsPage : Page
         if (_editing && !await ConfirmLeaveEditorAsync()) return;
         SetEditing(false);
         var priorPath = _selectedSkill?.DirectoryPath;
+        var rootPath = _skillStore.SkillRootPath;
+        SkillRootText.Text = rootPath;
+        var errors = new List<string>();
+
+        _codexSnapshot = await TryReadHarnessAsync("Codex", () => _codexStore.ReadAsync(), errors);
+        _antigravitySnapshot = await TryReadHarnessAsync("Antigravity", () => _antigravityStore.ReadAsync(rootPath), errors);
+        _dshSnapshot = await TryReadHarnessAsync("DSH", () => _dshStore.ReadAsync(rootPath), errors);
+        if (_dshSnapshot is { IsAvailable: false, Error: { } dshError })
+        {
+            errors.Add($"DSH：{dshError}");
+        }
+
         try
         {
-            _configSnapshot = await _configStore.ReadAsync();
-            _allSkills = await _skillStore.ListAsync(_configSnapshot.Text);
-            SkillRootText.Text = _skillStore.SkillRootPath;
+            _allSkills = await ReloadSkillsFromSnapshotsAsync();
         }
         catch (Exception exception)
         {
-            _configSnapshot = null;
-            try
-            {
-                _allSkills = (await _skillStore.ListAsync(null)).Select(static item => item with
-                {
-                    CodexStatus = CodexSkillEnablementStatus.InvalidConfiguration,
-                    CodexEnabled = null,
-                }).ToArray();
-            }
-            catch
-            {
-                _allSkills = Array.Empty<SkillListItem>();
-            }
-            ShowStatus("读取技能或 Codex 配置失败：" + exception.Message, InfoBarSeverity.Error);
+            _allSkills = Array.Empty<SkillListItem>();
+            errors.Add($"读取技能目录失败：{exception.Message}");
+        }
+
+        if (errors.Count > 0)
+        {
+            ShowStatus(string.Join("；", errors), InfoBarSeverity.Warning);
         }
 
         UpdateFilterCounts();
@@ -149,9 +161,51 @@ public sealed partial class SkillsPage : Page
         }
     }
 
+    private async Task<T?> TryReadHarnessAsync<T>(string harnessLabel, Func<Task<T>> reader, List<string> errors) where T : class
+    {
+        try
+        {
+            return await reader();
+        }
+        catch (Exception exception)
+        {
+            errors.Add($"{harnessLabel}：{exception.Message}");
+            return null;
+        }
+    }
+
+    private async Task<IReadOnlyList<SkillListItem>> ReloadSkillsFromSnapshotsAsync()
+    {
+        var items = await _skillStore.ListAsync(_codexSnapshot?.Text, _antigravitySnapshot, _dshSnapshot);
+        return items.Select(item =>
+        {
+            var next = item;
+            if (_codexSnapshot is null)
+            {
+                next = next with
+                {
+                    CodexStatus = CodexSkillEnablementStatus.InvalidConfiguration,
+                    CodexEnabled = null,
+                };
+            }
+            if (_antigravitySnapshot is null)
+            {
+                next = next with
+                {
+                    Antigravity = new HarnessSkillEnablement(
+                        HarnessSkillEnablementStatus.InvalidConfiguration,
+                        null,
+                        false,
+                        "无法读取 Antigravity skills.json，状态未知。"),
+                };
+            }
+            return next;
+        }).ToArray();
+    }
+
     private void UpdateFilterCounts()
     {
-        var counts = SkillPagePresentation.CountFilters(_allSkills);
+        var counts = SkillPagePresentation.CountFilters(_allSkills, _activeHarnessFilter);
         SkillCountText.Text = counts.All.ToString();
         FilterAllItem.Text = $"全部 ({counts.All})";
         FilterEnabledItem.Text = $"已启用 ({counts.Enabled})";
@@ -162,11 +216,23 @@ public sealed partial class SkillsPage : Page
     private void RebuildCatalogCards()
     {
         var query = SearchBox.Text;
-        var matches = SkillPagePresentation.FilterSkills(_allSkills, _activeFilter, query);
+        var matches = SkillPagePresentation.FilterSkills(_allSkills, _activeFilter, _activeHarnessFilter, query);
         _catalogCards.Clear();
+        var pillTheme = ResolvePillTheme();
+        var cardWidth = SkillPagePresentation.CalculateGridCardWidth(GetCatalogGridAvailableWidth());
         foreach (var item in matches)
         {
-            _catalogCards.Add(CreateCardViewModel(item));
+            var kind = SkillPagePresentation.ClassifyStatus(item);
+            var visuals = ResolveBadgeVisuals(kind);
+            _catalogCards.Add(new SkillCardViewModel(
+                item,
+                _codexSnapshot is not null,
+                _antigravitySnapshot is not null,
+                _dshSnapshot is { IsAvailable: true },
+                "暂无技能说明。",
+                visuals,
+                pillTheme,
+                cardWidth));
         }
 
         UpdateCatalogEmptyState(matches.Count);
@@ -176,7 +242,9 @@ public sealed partial class SkillsPage : Page
     private void UpdateSkillCountDisplay(int visibleCount)
     {
         var total = _allSkills.Count;
-        var hasFilter = _activeFilter != SkillFilterKind.All || !string.IsNullOrWhiteSpace(SearchBox.Text);
+        var hasFilter = _activeFilter != SkillFilterKind.All ||
+                        _activeHarnessFilter != SkillHarnessFilterKind.All ||
+                        !string.IsNullOrWhiteSpace(SearchBox.Text);
         SkillCountText.Text = hasFilter ? $"{visibleCount} / {total}" : total.ToString();
     }
 
@@ -211,13 +279,16 @@ public sealed partial class SkillsPage : Page
         }
     }
 
-    private SkillCardViewModel CreateCardViewModel(SkillListItem item)
-    {
-        var kind = SkillPagePresentation.ClassifyStatus(item);
-        var visuals = ResolveBadgeVisuals(kind);
-        var cardWidth = SkillPagePresentation.CalculateGridCardWidth(GetCatalogGridAvailableWidth());
-        return new SkillCardViewModel(item, _configSnapshot is not null, "暂无技能说明。", visuals, cardWidth);
-    }
+    private SkillHarnessPillTheme ResolvePillTheme() => new(
+        EnabledBackground: ResolveThemeBrush("SystemFillColorSuccessBackgroundBrush", "LayerFillColorDefaultBrush"),
+        EnabledForeground: ResolveThemeBrush("SystemFillColorSuccessBrush", "TextFillColorPrimaryBrush"),
+        EnabledBorder: ResolveThemeBrush("SystemFillColorSuccessBrush", "CardStrokeColorDefaultBrush"),
+        DisabledBackground: ResolveThemeBrush("LayerFillColorDefaultBrush", "CardBackgroundFillColorSecondaryBrush"),
+        DisabledForeground: ResolveThemeBrush("TextFillColorSecondaryBrush", "TextFillColorPrimaryBrush"),
+        DisabledBorder: ResolveThemeBrush("CardStrokeColorDefaultBrush", "ControlStrokeColorDefaultBrush"),
+        WarningBackground: ResolveThemeBrush("SystemFillColorCautionBackgroundBrush", "LayerFillColorDefaultBrush"),
+        WarningForeground: ResolveThemeBrush("SystemFillColorCautionBrush", "TextFillColorPrimaryBrush"),
+        WarningBorder: ResolveThemeBrush("SystemFillColorCautionBrush", "CardStrokeColorDefaultBrush"));
 
     private SkillBadgeVisuals ResolveBadgeVisuals(SkillStatusKind kind) => kind switch
     {
@@ -225,6 +296,10 @@ public sealed partial class SkillsPage : Page
             ResolveThemeBrush("SystemFillColorSuccessBackgroundBrush", "LayerFillColorDefaultBrush"),
             ResolveThemeBrush("SystemFillColorSuccessBrush", "TextFillColorPrimaryBrush"),
             ResolveThemeBrush("SystemFillColorSuccessBrush", "AccentFillColorDefaultBrush")),
+        SkillStatusKind.Partial => new(
+            ResolveThemeBrush("SystemFillColorNeutralBackgroundBrush", "LayerFillColorDefaultBrush"),
+            ResolveThemeBrush("TextFillColorPrimaryBrush", "TextFillColorSecondaryBrush"),
+            ResolveThemeBrush("AccentFillColorDefaultBrush", "TextFillColorSecondaryBrush")),
         SkillStatusKind.Warning => new(
             ResolveThemeBrush("SystemFillColorCautionBackgroundBrush", "LayerFillColorDefaultBrush"),
             ResolveThemeBrush("SystemFillColorCautionBrush", "TextFillColorPrimaryBrush"),
@@ -340,12 +415,6 @@ public sealed partial class SkillsPage : Page
                     DetailActionsPanel.HorizontalAlignment = compactDetail ? HorizontalAlignment.Left : HorizontalAlignment.Right;
                     UpdateDetailActionButtonsVisibility();
 
-                    DetailSummaryGrid.ColumnDefinitions[1].Width = compactDetail ? new GridLength(0) : GridLength.Auto;
-                    Grid.SetRow(CodexConfigCard, compactDetail ? 1 : 0);
-                    Grid.SetColumn(CodexConfigCard, compactDetail ? 0 : 1);
-                    CodexConfigCard.MinWidth = compactDetail ? 0 : 270;
-                    CodexConfigCard.HorizontalAlignment = compactDetail ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
-
                     BrowseWorkspace.ColumnDefinitions[0].Width = compactDetail ? new GridLength(0) : new GridLength(260);
                     FilesSidebarCard.Visibility = compactDetail ? Visibility.Collapsed : Visibility.Visible;
                     CompactResourceBar.Visibility = compactDetail ? Visibility.Visible : Visibility.Collapsed;
@@ -353,6 +422,18 @@ public sealed partial class SkillsPage : Page
                     Grid.SetColumnSpan(PreviewCard, compactDetail ? 2 : 1);
 
                     _appliedCompactDetail = compactDetail;
+                }
+
+                var compactDetailSummary = pageWidth < CompactDetailSummaryThreshold;
+                if (_appliedCompactDetailSummary != compactDetailSummary)
+                {
+                    DetailSummaryGrid.ColumnDefinitions[1].Width = compactDetailSummary ? new GridLength(0) : GridLength.Auto;
+                    Grid.SetRow(HarnessConfigCard, compactDetailSummary ? 1 : 0);
+                    Grid.SetColumn(HarnessConfigCard, compactDetailSummary ? 0 : 1);
+                    HarnessConfigCard.MinWidth = compactDetailSummary ? 0 : 340;
+                    HarnessConfigCard.MaxWidth = compactDetailSummary ? double.PositiveInfinity : 430;
+                    HarnessConfigCard.HorizontalAlignment = compactDetailSummary ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+                    _appliedCompactDetailSummary = compactDetailSummary;
                 }
             }
 
@@ -381,6 +462,20 @@ public sealed partial class SkillsPage : Page
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (!_initialized) return;
+        RebuildCatalogCards();
+    }
+
+    private void HarnessFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initialized || _updatingFilter) return;
+        _activeHarnessFilter = HarnessFilterCombo.SelectedIndex switch
+        {
+            1 => SkillHarnessFilterKind.Codex,
+            2 => SkillHarnessFilterKind.Antigravity,
+            3 => SkillHarnessFilterKind.Dsh,
+            _ => SkillHarnessFilterKind.All,
+        };
+        UpdateFilterCounts();
         RebuildCatalogCards();
     }
 
@@ -435,6 +530,17 @@ public sealed partial class SkillsPage : Page
     private void ResetFiltersButton_Click(object sender, RoutedEventArgs e)
     {
         SearchBox.Text = string.Empty;
+        _updatingFilter = true;
+        try
+        {
+            _activeHarnessFilter = SkillHarnessFilterKind.All;
+            HarnessFilterCombo.SelectedIndex = 0;
+        }
+        finally
+        {
+            _updatingFilter = false;
+        }
+        UpdateFilterCounts();
         SetActiveFilter(SkillFilterKind.All);
     }
 
@@ -505,7 +611,7 @@ public sealed partial class SkillsPage : Page
         EditButton.IsEnabled = skill.CanEditManifest;
         UpdateDetailStatusVisuals(skill);
         UpdateDetailDiagnosticBanner(skill);
-        UpdateDetailCodexControls(skill);
+        UpdateDetailHarnessControls(skill);
 
         try
         {
@@ -634,11 +740,25 @@ public sealed partial class SkillsPage : Page
             return;
         }
 
-        if (_configSnapshot is null || skill.CodexStatus is CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration)
+        var issues = new List<string>();
+        if (_codexSnapshot is null || skill.CodexStatus is CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration)
+        {
+            issues.Add($"Codex：{skill.ResolveHarnessStatusText(SkillHarnessKind.Codex, _codexSnapshot is not null)}");
+        }
+        if (_antigravitySnapshot is null || skill.Antigravity.Status is HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration)
+        {
+            issues.Add($"Antigravity：{skill.ResolveHarnessStatusText(SkillHarnessKind.Antigravity, _antigravitySnapshot is not null)}");
+        }
+        if (_dshSnapshot is not { IsAvailable: true } || skill.Dsh.Status is HarnessSkillEnablementStatus.Shadowed or HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration)
+        {
+            issues.Add($"DSH：{skill.ResolveHarnessStatusText(SkillHarnessKind.Dsh, _dshSnapshot is { IsAvailable: true })}");
+        }
+
+        if (issues.Count > 0)
         {
             DetailDiagnosticBar.Severity = InfoBarSeverity.Warning;
-            DetailDiagnosticBar.Title = "Codex 配置需要注意";
-            DetailDiagnosticBar.Message = skill.ResolveCodexStatusText(_configSnapshot is not null);
+            DetailDiagnosticBar.Title = "Harness 配置需要注意";
+            DetailDiagnosticBar.Message = string.Join("\n", issues);
             DetailDiagnosticBar.IsOpen = true;
             return;
         }
@@ -646,15 +766,22 @@ public sealed partial class SkillsPage : Page
         DetailDiagnosticBar.IsOpen = false;
     }
 
-    private void UpdateDetailCodexControls(SkillListItem skill)
+    private void UpdateDetailHarnessControls(SkillListItem skill)
     {
         _updatingSelection = true;
         try
         {
             CodexEnablementSwitch.IsOn = skill.CodexEnabled == true;
-            CodexEnablementSwitch.IsEnabled = !_editing && skill.IsValid && _configSnapshot is not null &&
-                skill.CodexStatus is CodexSkillEnablementStatus.Enabled or CodexSkillEnablementStatus.Disabled or CodexSkillEnablementStatus.Unconfigured;
-            CodexStatusText.Text = skill.ResolveCodexStatusText(_configSnapshot is not null);
+            CodexEnablementSwitch.IsEnabled = !_editing && !_harnessToggleInFlight && skill.IsValid && _codexSnapshot is not null && skill.Codex.CanToggle;
+            CodexStatusText.Text = skill.ResolveHarnessStatusText(SkillHarnessKind.Codex, _codexSnapshot is not null);
+
+            AntigravityEnablementSwitch.IsOn = skill.Antigravity.Enabled == true;
+            AntigravityEnablementSwitch.IsEnabled = !_editing && !_harnessToggleInFlight && skill.IsValid && _antigravitySnapshot is not null && skill.Antigravity.CanToggle;
+            AntigravityStatusText.Text = skill.ResolveHarnessStatusText(SkillHarnessKind.Antigravity, _antigravitySnapshot is not null);
+
+            DshEnablementSwitch.IsOn = skill.Dsh.Enabled == true;
+            DshEnablementSwitch.IsEnabled = !_editing && !_harnessToggleInFlight && skill.IsValid && _dshSnapshot is { IsAvailable: true } && skill.Dsh.CanToggle;
+            DshStatusText.Text = skill.ResolveHarnessStatusText(SkillHarnessKind.Dsh, _dshSnapshot is { IsAvailable: true });
         }
         finally
         {
@@ -848,60 +975,116 @@ public sealed partial class SkillsPage : Page
         }
     }
 
-    // ==================== Codex Enablement ====================
+    // ==================== Three-Harness Enablement ====================
 
-    private void CardCodexToggle_Toggled(object sender, RoutedEventArgs e)
+    private async void CardCodexPill_Click(object sender, RoutedEventArgs e) =>
+        await HandleCardHarnessPillClickAsync(sender, SkillHarnessKind.Codex);
+
+    private async void CardAntigravityPill_Click(object sender, RoutedEventArgs e) =>
+        await HandleCardHarnessPillClickAsync(sender, SkillHarnessKind.Antigravity);
+
+    private async void CardDshPill_Click(object sender, RoutedEventArgs e) =>
+        await HandleCardHarnessPillClickAsync(sender, SkillHarnessKind.Dsh);
+
+    private async Task HandleCardHarnessPillClickAsync(object sender, SkillHarnessKind harness)
     {
-        if (sender is not ToggleSwitch toggle || toggle.Tag is not SkillCardViewModel cardAtEvent) return;
-        DispatcherQueue.TryEnqueue(async () =>
-        {
-            if (toggle.Tag is not SkillCardViewModel card || !ReferenceEquals(card, cardAtEvent)) return;
-            var desired = toggle.IsOn;
-            if ((card.Item.CodexEnabled == true) == desired) return;
-            await ApplyCodexToggleAsync(card.Item, desired, card);
-        });
+        if (sender is not Button { Tag: SkillCardViewModel card }) return;
+        var chip = card.GetChip(harness);
+        if (!chip.IsInteractive) return;
+        await ApplyHarnessToggleAsync(harness, card.Item, !chip.IsEnabled, card);
     }
 
-    private void CodexEnablementSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void CodexEnablementSwitch_Toggled(object sender, RoutedEventArgs e) =>
+        QueueDetailSwitchToggle(CodexEnablementSwitch, SkillHarnessKind.Codex);
+
+    private void AntigravityEnablementSwitch_Toggled(object sender, RoutedEventArgs e) =>
+        QueueDetailSwitchToggle(AntigravityEnablementSwitch, SkillHarnessKind.Antigravity);
+
+    private void DshEnablementSwitch_Toggled(object sender, RoutedEventArgs e) =>
+        QueueDetailSwitchToggle(DshEnablementSwitch, SkillHarnessKind.Dsh);
+
+    private void QueueDetailSwitchToggle(ToggleSwitch toggle, SkillHarnessKind harness)
     {
-        if (_updatingSelection || _selectedSkill is not { } skillAtEvent || _configSnapshot is null || !skillAtEvent.IsValid) return;
-        var desired = CodexEnablementSwitch.IsOn;
+        if (_updatingSelection || _selectedSkill is not { } skillAtEvent || !skillAtEvent.IsValid) return;
+        var desired = toggle.IsOn;
         DispatcherQueue.TryEnqueue(async () =>
         {
             if (_selectedSkill is null || !string.Equals(_selectedSkill.DirectoryPath, skillAtEvent.DirectoryPath, StringComparison.OrdinalIgnoreCase))
                 return;
-            if ((_selectedSkill.CodexEnabled == true) == desired) return;
-            await ApplyCodexToggleAsync(_selectedSkill, desired, cardViewModel: null);
+            var currentEnabled = GetHarnessEnabledFlag(_selectedSkill, harness) == true;
+            if (currentEnabled == desired) return;
+            await ApplyHarnessToggleAsync(harness, _selectedSkill, desired, cardViewModel: null);
         });
     }
 
-    private async Task ApplyCodexToggleAsync(SkillListItem skill, bool enabled, SkillCardViewModel? cardViewModel)
+    private static bool? GetHarnessEnabledFlag(SkillListItem skill, SkillHarnessKind harness) => harness switch
     {
-        if (_configSnapshot is null || !skill.IsValid) return;
-        if (_codexToggleInFlight)
+        SkillHarnessKind.Codex => skill.CodexEnabled,
+        SkillHarnessKind.Antigravity => skill.Antigravity.Enabled,
+        SkillHarnessKind.Dsh => skill.Dsh.Enabled,
+        _ => null,
+    };
+
+    private async Task ApplyHarnessToggleAsync(
+        SkillHarnessKind harness,
+        SkillListItem skill,
+        bool enabled,
+        SkillCardViewModel? cardViewModel)
+    {
+        if (!skill.IsValid) return;
+        if (_harnessToggleInFlight)
         {
             if (cardViewModel is not null)
             {
-                cardViewModel.IsCodexEnabled = skill.CodexEnabled == true;
+                cardViewModel.GetChip(harness).SetDisplayEnabled(GetHarnessEnabledFlag(skill, harness));
             }
             else if (_selectedSkill is not null)
             {
-                UpdateDetailCodexControls(_selectedSkill);
+                UpdateDetailHarnessControls(_selectedSkill);
             }
             return;
         }
-        _codexToggleInFlight = true;
-        if (cardViewModel is not null) cardViewModel.IsToggleBusy = true;
+
+        if (!IsHarnessSnapshotReady(harness)) return;
+
+        _harnessToggleInFlight = true;
+        if (cardViewModel is not null) cardViewModel.GetChip(harness).IsBusy = true;
         CodexEnablementSwitch.IsEnabled = false;
+        AntigravityEnablementSwitch.IsEnabled = false;
+        DshEnablementSwitch.IsEnabled = false;
 
         try
         {
-            _configSnapshot = await _configStore.SetEnabledAsync(
-                skill.DirectoryPath,
-                Path.Combine(skill.DirectoryPath, "SKILL.md"),
-                enabled,
-                _configSnapshot.Hash);
-            _allSkills = await _skillStore.ListAsync(_configSnapshot.Text);
+            switch (harness)
+            {
+                case SkillHarnessKind.Codex:
+                    _codexSnapshot = await _codexStore.SetEnabledAsync(
+                        skill.DirectoryPath,
+                        Path.Combine(skill.DirectoryPath, "SKILL.md"),
+                        enabled,
+                        _codexSnapshot!.Hash);
+                    break;
+
+                case SkillHarnessKind.Antigravity:
+                    _antigravitySnapshot = await _antigravityStore.SetEnabledAsync(
+                        _skillStore.SkillRootPath,
+                        skill.DirectoryPath,
+                        skill.DirectoryName,
+                        enabled,
+                        _antigravitySnapshot!.Hash);
+                    break;
+
+                case SkillHarnessKind.Dsh:
+                    _dshSnapshot = await _dshStore.SetEnabledAsync(
+                        _skillStore.SkillRootPath,
+                        skill.DirectoryPath,
+                        skill.Name!,
+                        enabled,
+                        _dshSnapshot!.Hash);
+                    break;
+            }
+
+            _allSkills = await ReloadSkillsFromSnapshotsAsync();
             UpdateFilterCounts();
 
             var updated = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, skill.DirectoryPath, StringComparison.OrdinalIgnoreCase));
@@ -913,27 +1096,42 @@ public sealed partial class SkillsPage : Page
                 _selectedSkill = updated;
                 UpdateDetailStatusVisuals(updated);
                 UpdateDetailDiagnosticBanner(updated);
-                UpdateDetailCodexControls(updated);
+                UpdateDetailHarnessControls(updated);
             }
 
-            ShowStatus("Codex 配置已保存，请重启 Codex 使修改生效。", InfoBarSeverity.Success);
+            var message = harness switch
+            {
+                SkillHarnessKind.Codex => "Codex 配置已保存，请重启 Codex 使修改生效。",
+                SkillHarnessKind.Antigravity => "Antigravity skills.json 已保存，下一轮对话起生效。",
+                SkillHarnessKind.Dsh => "DSH 技能状态已更新，DSH 会自动热重载。",
+                _ => "配置已保存。",
+            };
+            ShowStatus(message, InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
             if (cardViewModel is not null)
             {
-                cardViewModel.IsCodexEnabled = skill.CodexEnabled == true;
+                cardViewModel.GetChip(harness).SetDisplayEnabled(GetHarnessEnabledFlag(skill, harness));
             }
-            ShowStatus("Codex 配置更新失败（技能文件未改动）：" + exception.Message, InfoBarSeverity.Error);
+            ShowStatus("Harness 配置更新失败（原技能文件未改动）：" + exception.Message, InfoBarSeverity.Error);
             await RefreshAsync();
         }
         finally
         {
-            _codexToggleInFlight = false;
-            if (cardViewModel is not null) cardViewModel.IsToggleBusy = false;
-            if (_selectedSkill is not null) UpdateDetailCodexControls(_selectedSkill);
+            _harnessToggleInFlight = false;
+            if (cardViewModel is not null) cardViewModel.GetChip(harness).IsBusy = false;
+            if (_selectedSkill is not null) UpdateDetailHarnessControls(_selectedSkill);
         }
     }
+
+    private bool IsHarnessSnapshotReady(SkillHarnessKind harness) => harness switch
+    {
+        SkillHarnessKind.Codex => _codexSnapshot is not null,
+        SkillHarnessKind.Antigravity => _antigravitySnapshot is not null,
+        SkillHarnessKind.Dsh => _dshSnapshot is { IsAvailable: true },
+        _ => false,
+    };
 
     // ==================== Editing SKILL.md ====================
 
@@ -975,13 +1173,20 @@ public sealed partial class SkillsPage : Page
             var normalizedContent = NormalizeEditorLineEndings(EditorTextBox.Text, _originalManifest);
             var updated = await _skillStore.SaveManifestAsync(skill, normalizedContent, skill.ManifestHash);
             _originalManifest = await _skillStore.ReadManifestAsync(updated);
-            var selected = updated with { CodexStatus = skill.CodexStatus, CodexEnabled = skill.CodexEnabled };
-            _allSkills = _allSkills.Select(item => string.Equals(item.DirectoryPath, updated.DirectoryPath, StringComparison.OrdinalIgnoreCase) ? selected : item).ToArray();
+            _allSkills = await ReloadSkillsFromSnapshotsAsync();
+            var selected = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, updated.DirectoryPath, StringComparison.OrdinalIgnoreCase))
+                ?? (updated with
+                {
+                    CodexStatus = skill.CodexStatus,
+                    CodexEnabled = skill.CodexEnabled,
+                    Antigravity = skill.Antigravity,
+                    Dsh = skill.Dsh,
+                });
             UpdateFilterCounts();
             RebuildCatalogCards();
             SetEditing(false);
             await LoadDetailAsync(selected);
-            ShowStatus("SKILL.md 已保存，Codex 会读取最新内容。", InfoBarSeverity.Success);
+            ShowStatus("SKILL.md 已保存，各客户端将读取最新内容。", InfoBarSeverity.Success);
             return true;
         }
         catch (Exception exception)
@@ -1050,7 +1255,7 @@ public sealed partial class SkillsPage : Page
         }
         if (_selectedSkill is not null)
         {
-            UpdateDetailCodexControls(_selectedSkill);
+            UpdateDetailHarnessControls(_selectedSkill);
         }
     }
 

@@ -1,6 +1,6 @@
 # LLM Gateway
 
-当前源码版本：`0.83.0`。主窗口“技能”页重设计为自适应窗口高度的两级钻取工作台（技能卡片网格 + 全宽技能详情、文件浏览与 `SKILL.md` 编辑区）。Token 用量达到 1 亿后使用“亿”显示单位。新建供应商默认最大并发为 20、请求超时为 30 秒；已有供应商和 ACP 配置中已保存的值保持不变，供应商详情页清空超时仍表示不限时。本版还包括 Codex 网关目录上下文优先级、侧栏项目文件树虚拟化与大文件区间浏览，以及 OAuth 额度显示开关：Codex 连接期间以网关目录声明的上下文容量为准；文件树按展开目录后台读取直属条目，大文本与 Markdown 可滚动浏览全文。
+当前源码版本：`0.84.0`。主窗口“技能”页支持 Codex、Antigravity 与 DSH 三端 Harness 的用户级技能启用控制，采用自适应窗口高度的两级钻取工作台（技能卡片网格 + 全宽技能详情、文件浏览与 `SKILL.md` 编辑区）。Token 用量达到 1 亿后使用“亿”显示单位。新建供应商默认最大并发为 20、请求超时为 30 秒；已有供应商和 ACP 配置中已保存的值保持不变，供应商详情页清空超时仍表示不限时。本版还包括 Codex 网关目录上下文优先级、侧栏项目文件树虚拟化与大文件区间浏览，以及 OAuth 额度显示开关：Codex 连接期间以网关目录声明的上下文容量为准；文件树按展开目录后台读取直属条目，大文本与 Markdown 可滚动浏览全文。
 
 主窗口“设置 → 窗口与启动 → 外置侧边栏额度显示”可分别控制 OpenAI OAuth 与 Google OAuth 额度卡片；更改后立即作用于已打开的侧边栏，并在重启后保留。关闭一类卡片时，侧边栏不再为该类账号刷新额度。
 
@@ -42,9 +42,12 @@ Windows 本地 LLM 供应商聚合与 OpenAI 兼容 API 网关。管理 UI 与 K
 
 ## 用户级技能管理
 
-- 主窗口“技能”页读取 `%USERPROFILE%\.agents\skills`，采用自适应可视高度的两级钻取结构：目录视图提供实时搜索、分段状态筛选（全部 / 已启用 / 已禁用 / 存在问题）、响应式 1–4 列卡片网格、卡片内 Codex 快捷启停与空状态引导；点击卡片钻取进入全宽详情与编辑工作区。技能格式为带 YAML front matter 的 `SKILL.md`，`agents/openai.yaml` 是可选项。
-- 详情页支持按层级浏览技能目录文件（目录分组不可误选，代码与文本只读展示、Markdown 渲染预览并支持安全外部打开）、编辑与修复格式异常的 `SKILL.md`（含实时 front matter 校验、实时效果预览、`Ctrl+S` 保存与未保存更改确认）、复制路径/内容、在资源管理器中打开、新建、本地导入、导出完整目录，以及确认后送入 Windows 回收站。导入不覆盖已有技能；文件预览限制 256 KiB，技能目录总大小限制 256 MiB；链接与重解析点不跟随。
-- “在 Codex 中启用”只更新当前技能在 `%CODEX_HOME%\config.toml` 中的 `skills.config` 条目；未设置 `CODEX_HOME` 时写 `%USERPROFILE%\.codex\config.toml`。保留其他设置和文件编码，检测外部修改；重启 Codex 后生效。网关不会执行技能内脚本。
+- 主窗口“技能”页读取 `%USERPROFILE%\.agents\skills`，采用自适应可视高度的两级钻取结构：目录视图提供实时搜索、Harness 目标筛选（全部 Harness / Codex / Antigravity / DSH）与分段状态筛选（全部 / 已启用 / 已禁用 / 存在问题）、响应式 1–4 列卡片网格、卡片底部三端快捷启停开关与空状态引导；点击卡片钻取进入全宽详情与编辑工作区。技能格式为带 YAML front matter 的 `SKILL.md`，`agents/openai.yaml` 是可选项。
+- 详情页支持三端 Harness 独立启用开关与状态说明、按层级浏览技能目录文件（目录分组不可误选，代码与文本只读展示、Markdown 渲染预览并支持安全外部打开）、编辑与修复格式异常的 `SKILL.md`（含实时 front matter 校验、实时效果预览、`Ctrl+S` 保存与未保存更改确认）、复制路径/内容、在资源管理器中打开、新建、本地导入、导出完整目录，以及确认后送入 Windows 回收站。导入不覆盖已有技能；文件预览限制 256 KiB，技能目录总大小限制 256 MiB；链接与重解析点不跟随。
+- 三端启用机制均遵循最小修改与安全边界，不改变原技能正文或无关用户设置，且网关不会执行技能内脚本：
+  - **Codex**：读写 `%CODEX_HOME%\config.toml`（默认 `%USERPROFILE%\.codex\config.toml`）中的 `[[skills.config]]` 条目，保留其他设置与 UTF-8 BOM/换行格式；重启 Codex 后生效。
+  - **Antigravity**：读取 `%USERPROFILE%\.gemini\config\skills.json`。若 `%USERPROFILE%\.gemini\config\skills` 已链接到 `%USERPROFILE%\.agents\skills` 或技能已存在于全局目录中，通过顶层 `exclude` 隐藏/恢复单个技能；未链接环境按技能路径维护 `entries` 并保留 `inherits` 等其他字段，下一轮对话起自动生效（若 `%USERPROFILE%\.gemini\skills` 或 `antigravity-cli\skills` 中存在同名 CLI 覆盖路径，会显示提示）。
+  - **DSH（DeepSeek Harness）**：由于 DSH 默认自动扫描 `%DSH_HOME%\skills`（Rank 400）与 `%USERPROFILE%\.agents\skills`（Rank 500）且无内置 per-skill `exclude` 配置，网关在禁用时会在 `%DSH_HOME%\skills\<name>` 写入带托管标记的最小占位 `SKILL.md`（`disable-model-invocation: true` 且 `user-invocable: false`），并在启用时仅清理经校验的网关占位目录；若 `%DSH_HOME%\skills` 已存在同名非托管技能、链接或额外文件，会只读保护为“存在同名覆盖”，绝不覆盖或删除用户文件。
 
 ## 项目文件页
 

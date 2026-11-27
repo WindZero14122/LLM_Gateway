@@ -11,13 +11,22 @@ public enum SkillFilterKind
     Attention = 3
 }
 
+public enum SkillHarnessFilterKind
+{
+    All = 0,
+    Codex = 1,
+    Antigravity = 2,
+    Dsh = 3
+}
+
 public enum SkillStatusKind
 {
     Enabled = 0,
     Disabled = 1,
     Unconfigured = 2,
     Warning = 3,
-    Error = 4
+    Error = 4,
+    Partial = 5
 }
 
 public sealed record SkillFilterCounts(int All, int Enabled, int Disabled, int Attention);
@@ -59,14 +68,14 @@ public static partial class SkillPagePresentation
     {
         ArgumentNullException.ThrowIfNull(item);
         if (!item.IsValid) return SkillStatusKind.Error;
-        if (!item.DirectoryNameMatches ||
-            item.CodexStatus is CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration)
+        if (!item.DirectoryNameMatches || item.HasAnyHarnessIssue)
             return SkillStatusKind.Warning;
-        return item.CodexStatus switch
+
+        return item.EnabledHarnessCount switch
         {
-            CodexSkillEnablementStatus.Enabled => SkillStatusKind.Enabled,
-            CodexSkillEnablementStatus.Disabled => SkillStatusKind.Disabled,
-            _ => SkillStatusKind.Unconfigured
+            3 => SkillStatusKind.Enabled,
+            0 => SkillStatusKind.Disabled,
+            _ => SkillStatusKind.Partial
         };
     }
 
@@ -74,12 +83,15 @@ public static partial class SkillPagePresentation
     {
         SkillStatusKind.Enabled => "\uE73E",
         SkillStatusKind.Disabled => "\uE711",
+        SkillStatusKind.Partial => "\uE9D9",
         SkillStatusKind.Warning => "\uE7BA",
         SkillStatusKind.Error => "\uEA39",
         _ => "\uE946"
     };
 
-    public static SkillFilterCounts CountFilters(IEnumerable<SkillListItem> items)
+    public static SkillFilterCounts CountFilters(
+        IEnumerable<SkillListItem> items,
+        SkillHarnessFilterKind harness = SkillHarnessFilterKind.All)
     {
         ArgumentNullException.ThrowIfNull(items);
         var all = 0;
@@ -89,27 +101,41 @@ public static partial class SkillPagePresentation
         foreach (var item in items)
         {
             all++;
-            if (MatchesFilter(item, SkillFilterKind.Enabled)) enabled++;
-            if (MatchesFilter(item, SkillFilterKind.Disabled)) disabled++;
-            if (MatchesFilter(item, SkillFilterKind.Attention)) attention++;
+            if (MatchesFilter(item, SkillFilterKind.Enabled, harness)) enabled++;
+            if (MatchesFilter(item, SkillFilterKind.Disabled, harness)) disabled++;
+            if (MatchesFilter(item, SkillFilterKind.Attention, harness)) attention++;
         }
         return new SkillFilterCounts(all, enabled, disabled, attention);
     }
 
-    public static bool MatchesFilter(SkillListItem item, SkillFilterKind filter) => filter switch
+    public static bool MatchesFilter(SkillListItem item, SkillFilterKind filter) =>
+        MatchesFilter(item, filter, SkillHarnessFilterKind.All);
+
+    public static bool MatchesFilter(
+        SkillListItem item,
+        SkillFilterKind filter,
+        SkillHarnessFilterKind harness)
     {
-        SkillFilterKind.Enabled => item.CodexEnabled == true &&
-            item.CodexStatus is CodexSkillEnablementStatus.Enabled or CodexSkillEnablementStatus.Unconfigured,
-        SkillFilterKind.Disabled => item.CodexStatus == CodexSkillEnablementStatus.Disabled,
-        SkillFilterKind.Attention => !item.IsValid ||
-            item.CodexStatus is CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration ||
-            !item.DirectoryNameMatches,
-        _ => true
-    };
+        ArgumentNullException.ThrowIfNull(item);
+        return filter switch
+        {
+            SkillFilterKind.Enabled => MatchesEnabled(item, harness),
+            SkillFilterKind.Disabled => MatchesDisabled(item, harness),
+            SkillFilterKind.Attention => MatchesAttention(item, harness),
+            _ => true
+        };
+    }
 
     public static IReadOnlyList<SkillListItem> FilterSkills(
         IEnumerable<SkillListItem> items,
         SkillFilterKind filter,
+        string? query) =>
+        FilterSkills(items, filter, SkillHarnessFilterKind.All, query);
+
+    public static IReadOnlyList<SkillListItem> FilterSkills(
+        IEnumerable<SkillListItem> items,
+        SkillFilterKind filter,
+        SkillHarnessFilterKind harness,
         string? query)
     {
         ArgumentNullException.ThrowIfNull(items);
@@ -117,7 +143,7 @@ public static partial class SkillPagePresentation
         var hasQuery = !string.IsNullOrEmpty(trimmed);
         return items.Where(item =>
         {
-            if (!MatchesFilter(item, filter)) return false;
+            if (!MatchesFilter(item, filter, harness)) return false;
             if (!hasQuery) return true;
             return item.Title.Contains(trimmed!, StringComparison.CurrentCultureIgnoreCase) ||
                    (item.Name?.Contains(trimmed!, StringComparison.CurrentCultureIgnoreCase) ?? false) ||
@@ -126,6 +152,58 @@ public static partial class SkillPagePresentation
                    (item.Error?.Contains(trimmed!, StringComparison.CurrentCultureIgnoreCase) ?? false);
         }).ToArray();
     }
+
+    private static bool MatchesEnabled(SkillListItem item, SkillHarnessFilterKind harness)
+    {
+        if (!item.IsValid) return false;
+        return harness switch
+        {
+            SkillHarnessFilterKind.Codex => IsHarnessEnabled(item.Codex),
+            SkillHarnessFilterKind.Antigravity => IsHarnessEnabled(item.Antigravity),
+            SkillHarnessFilterKind.Dsh => IsHarnessEnabled(item.Dsh),
+            _ => IsHarnessEnabled(item.Codex) && IsHarnessEnabled(item.Antigravity) && IsHarnessEnabled(item.Dsh)
+        };
+    }
+
+    private static bool MatchesDisabled(SkillListItem item, SkillHarnessFilterKind harness)
+    {
+        if (!item.IsValid) return false;
+        return harness switch
+        {
+            SkillHarnessFilterKind.Codex => IsHarnessDisabled(item.Codex),
+            SkillHarnessFilterKind.Antigravity => IsHarnessDisabled(item.Antigravity),
+            SkillHarnessFilterKind.Dsh => IsHarnessDisabled(item.Dsh),
+            _ => !HasHarnessProblem(item.Codex) &&
+                 !HasHarnessProblem(item.Antigravity) &&
+                 !HasHarnessProblem(item.Dsh) &&
+                 (IsHarnessDisabled(item.Codex) || IsHarnessDisabled(item.Antigravity) || IsHarnessDisabled(item.Dsh))
+        };
+    }
+
+    private static bool MatchesAttention(SkillListItem item, SkillHarnessFilterKind harness)
+    {
+        if (!item.IsValid || !item.DirectoryNameMatches) return true;
+        return harness switch
+        {
+            SkillHarnessFilterKind.Codex => HasHarnessProblem(item.Codex),
+            SkillHarnessFilterKind.Antigravity => HasHarnessProblem(item.Antigravity),
+            SkillHarnessFilterKind.Dsh => HasHarnessProblem(item.Dsh),
+            _ => item.HasAnyHarnessIssue
+        };
+    }
+
+    private static bool IsHarnessEnabled(HarnessSkillEnablement enablement) =>
+        enablement.Status is HarnessSkillEnablementStatus.Enabled or HarnessSkillEnablementStatus.Unconfigured &&
+        enablement.Enabled == true;
+
+    private static bool IsHarnessDisabled(HarnessSkillEnablement enablement) =>
+        enablement.Status == HarnessSkillEnablementStatus.Disabled ||
+        (enablement.Status == HarnessSkillEnablementStatus.Unconfigured && enablement.Enabled == false);
+
+    private static bool HasHarnessProblem(HarnessSkillEnablement enablement) =>
+        enablement.Status is HarnessSkillEnablementStatus.Shadowed
+            or HarnessSkillEnablementStatus.Conflict
+            or HarnessSkillEnablementStatus.InvalidConfiguration;
 
     public static int CalculateGridColumns(double availableWidth)
     {

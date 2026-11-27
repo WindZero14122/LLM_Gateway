@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Security.Cryptography;
 using System.Text;
 using LLMGateway.Core;
 
@@ -10,9 +8,6 @@ public sealed record CodexSkillConfigSnapshot(string Path, string? Text, string 
 /// <summary>Preserving, compare-before-write access to the user's Codex config.toml.</summary>
 public sealed class CodexSkillConfigFileStore
 {
-    private const int MaximumConfigBytes = 4 * 1024 * 1024;
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> PathLocks = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly Func<string?> _userProfileProvider;
     private readonly Func<string?> _codexHomeProvider;
 
@@ -53,7 +48,7 @@ public sealed class CodexSkillConfigFileStore
         CancellationToken cancellationToken)
     {
         var path = ConfigPath;
-        var gate = PathLocks.GetOrAdd(path, static _ => new SemaphoreSlim(1, 1));
+        var gate = Utf8ConfigFileIo.GetLock(path);
         gate.Wait(cancellationToken);
         try
         {
@@ -63,7 +58,8 @@ public sealed class CodexSkillConfigFileStore
                 throw new IOException("config.toml 已被其他程序修改，请刷新后再试。");
             var updated = CodexSkillConfigEditor.SetEnabled(snapshot.Text, skillDirectory, manifestPath, enabled);
             if (string.Equals(updated, snapshot.Text, StringComparison.Ordinal)) return snapshot;
-            AtomicWrite(snapshot, updated);
+            var fileSnapshot = new Utf8ConfigFileSnapshot(snapshot.Path, snapshot.Text, snapshot.Hash, snapshot.Encoding);
+            Utf8ConfigFileIo.AtomicWrite(fileSnapshot, updated, "config.toml", "config.toml");
             return Read();
         }
         finally { gate.Release(); }
@@ -71,61 +67,7 @@ public sealed class CodexSkillConfigFileStore
 
     private CodexSkillConfigSnapshot Read()
     {
-        var path = ConfigPath;
-        if (!File.Exists(path)) return new(path, null, "missing", new UTF8Encoding(false));
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            throw new UnauthorizedAccessException("config.toml 是一个链接文件，网关不会写入它。请改用实际文件。");
-        if (new FileInfo(path).Length > MaximumConfigBytes) throw new InvalidDataException("config.toml 超过 4 MiB 上限，无法修改。");
-        var bytes = ReadBounded(path, MaximumConfigBytes);
-        if (bytes.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE }) || bytes.AsSpan().StartsWith(new byte[] { 0xFE, 0xFF }) ||
-            bytes.AsSpan().StartsWith(new byte[] { 0x00, 0x00, 0xFE, 0xFF }) || bytes.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE, 0x00, 0x00 }))
-            throw new InvalidDataException("config.toml 编码不受支持，请改用 UTF-8 编码。");
-        var hasBom = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble);
-        try
-        {
-            var content = hasBom ? bytes.AsSpan(Encoding.UTF8.Preamble.Length) : bytes.AsSpan();
-            var text = StrictUtf8.GetString(content);
-            return new(path, text, Convert.ToHexString(SHA256.HashData(bytes)), new UTF8Encoding(hasBom));
-        }
-        catch (DecoderFallbackException exception) { throw new InvalidDataException("config.toml 不是有效的 UTF-8 文件，请检查文件编码。", exception); }
-    }
-
-    private static void AtomicWrite(CodexSkillConfigSnapshot snapshot, string text)
-    {
-        var directory = Path.GetDirectoryName(snapshot.Path) ?? throw new InvalidOperationException("Codex 配置文件路径无效。");
-        Directory.CreateDirectory(directory);
-        var temp = Path.Combine(directory, ".config.toml." + Guid.NewGuid().ToString("N") + ".tmp");
-        try
-        {
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            using (var writer = new StreamWriter(stream, snapshot.Encoding))
-            {
-                writer.Write(text);
-                writer.Flush();
-                stream.Flush(flushToDisk: true);
-            }
-            var exists = File.Exists(snapshot.Path);
-            if (snapshot.Hash == "missing" ? exists : !exists ||
-                !string.Equals(Convert.ToHexString(SHA256.HashData(ReadBounded(snapshot.Path, MaximumConfigBytes))), snapshot.Hash, StringComparison.Ordinal))
-                throw new IOException("config.toml 在保存前被其他程序修改，请刷新后再试。");
-            File.Move(temp, snapshot.Path, overwrite: true);
-        }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
-    }
-
-    private static byte[] ReadBounded(string path, int maximumBytes)
-    {
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 32 * 1024, FileOptions.SequentialScan);
-        if (input.Length > maximumBytes) throw new InvalidDataException("config.toml 超过 4 MiB 上限，无法修改。");
-        using var output = new MemoryStream((int)input.Length);
-        var buffer = new byte[32 * 1024];
-        while (true)
-        {
-            var read = input.Read(buffer, 0, buffer.Length);
-            if (read == 0) break;
-            if (output.Length + read > maximumBytes) throw new InvalidDataException("config.toml 超过 4 MiB 上限，无法修改。");
-            output.Write(buffer, 0, read);
-        }
-        return output.ToArray();
+        var file = Utf8ConfigFileIo.Read(ConfigPath, "config.toml");
+        return new(file.Path, file.Text, file.Hash, file.Encoding);
     }
 }
