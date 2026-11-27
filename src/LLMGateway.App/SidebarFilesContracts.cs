@@ -131,6 +131,8 @@ public enum SidebarTab
 {
     Inspiration = 0,
     Files = 1,
-    Cost = 2
+    Cost = 2,
+    Browser = 3,
+    Terminal = 4
 }
 

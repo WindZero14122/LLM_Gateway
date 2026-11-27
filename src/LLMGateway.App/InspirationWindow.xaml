@@ -23,6 +23,12 @@
                               Click="CostTabButton_Click" MinWidth="0" Padding="10,5"
                               AutomationProperties.AutomationId="SidebarCostTabButton"
                               AutomationProperties.Name="成本（全网关）" />
+                <ToggleButton x:Name="BrowserTabButton" Content="浏览器" IsChecked="False"
+                              Click="BrowserTabButton_Click" MinWidth="0" Padding="10,5"
+                              AutomationProperties.AutomationId="SidebarBrowserTabButton" />
+                <ToggleButton x:Name="TerminalTabButton" Content="终端" IsChecked="False"
+                              Click="TerminalTabButton_Click" MinWidth="0" Padding="10,5"
+                              AutomationProperties.AutomationId="SidebarTerminalTabButton" />
             </StackPanel>
             <Button x:Name="PageNavigationButton" Grid.Column="2"
                     Click="PageNavigationButton_Click"
@@ -38,6 +44,8 @@
             <local:InspirationPage x:Name="PageContent" />
             <local:SidebarFilesPage x:Name="FilesPageContent" Visibility="Collapsed" />
             <local:SidebarCostPage x:Name="CostPageContent" Visibility="Collapsed" />
+            <local:SidebarBrowserPage x:Name="BrowserPageContent" Visibility="Collapsed" />
+            <local:SidebarTerminalPage x:Name="TerminalPageContent" Visibility="Collapsed" />
             <Grid x:Name="ProjectPickerPopup" Visibility="Collapsed">
                 <Border x:Name="ProjectPickerBorder" Padding="10" MaxHeight="520"
                         HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="0,8,8,0"

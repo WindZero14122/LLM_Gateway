@@ -23,7 +23,7 @@ public sealed partial class InspirationWindow : Window
     private SqliteGatewayConfigurationRepository? _settingsRepository;
     private SqliteInspirationProjectRepository? _projectRepository;
     private ProjectCatalogSynchronizer? _catalogSynchronizer;
-    private ISidebarPageNavigation _navigationPage;
+    private ISidebarPageNavigation? _navigationPage;
     private readonly IProjectScopeAwarePage _projectScopePage;
     private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
     private readonly Dictionary<string, (DateTime StartedAtUtc, Button Button, DispatcherQueueTimer Timer)> _deleteConfirmations = new(StringComparer.Ordinal);
@@ -100,6 +100,7 @@ public sealed partial class InspirationWindow : Window
         AppWindow.Closing += OnClosing;
 
         var directories = GatewayDataDirectories.Default;
+        BrowserPageContent.Initialize(directories.GetFilePath("sidebar-browser"));
         _settingsRepository = new SqliteGatewayConfigurationRepository(directories);
         var inspirationRepository = new SqliteInspirationRepository(directories);
         _projectRepository = new SqliteInspirationProjectRepository(directories);
@@ -129,6 +130,8 @@ public sealed partial class InspirationWindow : Window
             _geometryGuard.Dispose();
             CostPageContent.Shutdown();
             FilesPageContent.Shutdown();
+            BrowserPageContent.Shutdown();
+            TerminalPageContent.Shutdown();
             FilesPageContent.SetActive(false);
         };
         PageContent.AlwaysOnTopChanged += value =>
@@ -195,6 +198,8 @@ public sealed partial class InspirationWindow : Window
     private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Inspiration);
     private void FilesTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Files);
     private void CostTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Cost);
+    private void BrowserTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Browser);
+    private void TerminalTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Terminal);
 
     private void SelectTab(SidebarTab tab)
     {
@@ -203,16 +208,21 @@ public sealed partial class InspirationWindow : Window
         InspirationTabButton.IsChecked = tab == SidebarTab.Inspiration;
         FilesTabButton.IsChecked = tab == SidebarTab.Files;
         CostTabButton.IsChecked = tab == SidebarTab.Cost;
+        BrowserTabButton.IsChecked = tab == SidebarTab.Browser;
+        TerminalTabButton.IsChecked = tab == SidebarTab.Terminal;
         PageContent.Visibility = tab == SidebarTab.Inspiration ? Visibility.Visible : Visibility.Collapsed;
         FilesPageContent.Visibility = tab == SidebarTab.Files ? Visibility.Visible : Visibility.Collapsed;
         CostPageContent.Visibility = tab == SidebarTab.Cost ? Visibility.Visible : Visibility.Collapsed;
+        BrowserPageContent.Visibility = tab == SidebarTab.Browser ? Visibility.Visible : Visibility.Collapsed;
+        TerminalPageContent.Visibility = tab == SidebarTab.Terminal ? Visibility.Visible : Visibility.Collapsed;
         _navigationPage = tab switch
         {
             SidebarTab.Files => FilesPageContent,
             SidebarTab.Cost => CostPageContent,
-            _ => PageContent
+            SidebarTab.Inspiration => PageContent,
+            _ => null
         };
-        OnPageLevelChanged(_navigationPage.PageLevel);
+        OnPageLevelChanged(_navigationPage?.PageLevel ?? SidebarPageLevel.Primary);
         UpdatePageActivation();
         if (tab == SidebarTab.Inspiration) PageContent.Refresh();
     }
@@ -444,7 +454,7 @@ public sealed partial class InspirationWindow : Window
         if (HeaderAction == SidebarHeaderAction.Back)
         {
             HideProjectPicker();
-            await _navigationPage.NavigateToPrimaryPageAsync();
+            if (_navigationPage is { } page) await page.NavigateToPrimaryPageAsync();
             return;
         }
 
@@ -558,7 +568,8 @@ public sealed partial class InspirationWindow : Window
     }
 
     private SidebarHeaderAction HeaderAction => SidebarHeaderState.Resolve(
-        _navigationPage.PageLevel, ReferenceEquals(_navigationPage, PageContent), PageContent.IsMergeSelectionActive);
+        _navigationPage?.PageLevel ?? SidebarPageLevel.Primary,
+        _selectedTab == SidebarTab.Inspiration, PageContent.IsMergeSelectionActive);
 
     private void UpdateNavigationButtonState()
     {
@@ -758,6 +769,7 @@ public sealed partial class InspirationWindow : Window
             }
 
             FilesPageContent.SetProject(project);
+            TerminalPageContent.SetProject(project);
             UpdateProjectIdentity(project?.Name);
             HideProjectPicker();
 
