@@ -123,6 +123,39 @@ public sealed class LocalSkillStoreTests : IDisposable
             _store.ResolveExternalResourcePathAsync(skill, "..\\outside.pdf"));
     }
 
+    [Fact]
+    public async Task List_extracts_optional_version_and_marks_malformed_manifest_editable_while_missing_is_not()
+    {
+        var root = _store.SkillRootPath;
+        Directory.CreateDirectory(Path.Combine(root, "versioned"));
+        await File.WriteAllTextAsync(Path.Combine(root, "versioned", "SKILL.md"),
+            "---\nname: versioned\ndescription: Versioned skill.\nversion: 2.1.0\n---\n# Body\n");
+
+        Directory.CreateDirectory(Path.Combine(root, "malformed"));
+        await File.WriteAllTextAsync(Path.Combine(root, "malformed", "SKILL.md"),
+            "---\nname: malformed\n---\n");
+
+        Directory.CreateDirectory(Path.Combine(root, "missing-manifest"));
+
+        var items = await _store.ListAsync(null);
+        var versioned = items.Single(item => item.DirectoryName == "versioned");
+        var malformed = items.Single(item => item.DirectoryName == "malformed");
+        var missing = items.Single(item => item.DirectoryName == "missing-manifest");
+
+        Assert.True(versioned.IsValid);
+        Assert.Equal("2.1.0", versioned.Version);
+        Assert.True(versioned.CanEditManifest);
+
+        Assert.False(malformed.IsValid);
+        Assert.True(malformed.CanEditManifest);
+        var repaired = await _store.SaveManifestAsync(malformed,
+            "---\nname: malformed\ndescription: Fixed now.\n---\n", malformed.ManifestHash);
+        Assert.True(repaired.IsValid);
+
+        Assert.False(missing.IsValid);
+        Assert.False(missing.CanEditManifest);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_temporaryRoot)) Directory.Delete(_temporaryRoot, recursive: true);

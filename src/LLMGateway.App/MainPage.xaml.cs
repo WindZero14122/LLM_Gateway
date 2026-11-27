@@ -295,6 +295,9 @@ public MainPage()
             MainContentStackPanel.Margin = _responsiveWideMargin
                 ? new Thickness(36, 28, 36, 48)
                 : new Thickness(16, 20, 16, 32);
+            SkillsSection.Padding = _responsiveWideMargin
+                ? new Thickness(36, 24, 36, 24)
+                : new Thickness(16, 16, 16, 20);
 
             ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
             ProviderDetailGrid.RowSpacing = narrow ? 12 : 20;
@@ -668,7 +671,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 if (SkillsFrame.Content is not SkillsPage)
                     SkillsFrame.Navigate(typeof(SkillsPage));
                 else
-                    _ = ((SkillsPage)SkillsFrame.Content).RefreshAsync();
+                    _ = ((SkillsPage)SkillsFrame.Content).RefreshFromNavigationAsync();
             }
             else if (tag == "project-memory")
             {
@@ -685,7 +688,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         // 菜单重排或首次加载时，NavigationView 可能短暂产生 SelectedItem=null；
         // 默认保持首页可见，避免所有区块被折叠后只能切页才能恢复。
         var selectedTag = string.IsNullOrWhiteSpace(tag) ? "home" : tag;
+        var isSkills = selectedTag == "skills";
         MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
+        MainScrollViewer.Visibility = isSkills ? Visibility.Collapsed : Visibility.Visible;
         HomeSection.Visibility = selectedTag == "home" ? Visibility.Visible : Visibility.Collapsed;
         ProvidersSection.Visibility = selectedTag == "providers" ? Visibility.Visible : Visibility.Collapsed;
         ModelSelectorSection.Visibility = selectedTag == "racepools" ? Visibility.Visible : Visibility.Collapsed;
@@ -694,7 +699,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         KeysSection.Visibility = selectedTag == "keys" ? Visibility.Visible : Visibility.Collapsed;
         SearchSection.Visibility = selectedTag == "search" ? Visibility.Visible : Visibility.Collapsed;
         ConnectionsSection.Visibility = selectedTag == "connections" ? Visibility.Visible : Visibility.Collapsed;
-        SkillsSection.Visibility = selectedTag == "skills" ? Visibility.Visible : Visibility.Collapsed;
+        SkillsSection.Visibility = isSkills ? Visibility.Visible : Visibility.Collapsed;
         ProjectMemorySection.Visibility = selectedTag == "project-memory" ? Visibility.Visible : Visibility.Collapsed;
         SettingsSection.Visibility = selectedTag == "settings" ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = selectedTag == "about" ? Visibility.Visible : Visibility.Collapsed;

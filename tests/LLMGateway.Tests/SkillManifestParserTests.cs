@@ -42,4 +42,17 @@ public sealed class SkillManifestParserTests
         Assert.Contains("结束分隔符", SkillManifestParser.Parse("x", "---\nname: x\ndescription: y\n").Error);
         Assert.Contains("无效", SkillManifestParser.Parse("x", "---\nname: [\ndescription: x\n---\n").Error);
     }
+
+    [Fact]
+    public void ExtractFrontMatterAndBody_handles_cr_only_newlines_from_winui_textbox()
+    {
+        const string crSource = "---\rname: alpha\rdescription: Saved.\r---\r# Saved heading\r";
+        var parsed = SkillManifestParser.Parse("alpha", crSource);
+        var (frontMatter, body, error) = SkillManifestParser.ExtractFrontMatterAndBody(crSource);
+
+        Assert.True(parsed.IsValid);
+        Assert.Null(error);
+        Assert.Contains("name: alpha", frontMatter);
+        Assert.Equal("# Saved heading\r", body);
+    }
 }

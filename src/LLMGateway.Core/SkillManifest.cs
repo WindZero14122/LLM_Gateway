@@ -31,6 +31,59 @@ public static partial class SkillManifestParser
     [GeneratedRegex("^[a-z0-9]+(?:-[a-z0-9]+)*$", RegexOptions.CultureInvariant)]
     private static partial Regex SkillNamePattern();
 
+    public static (string? FrontMatter, string Body, string? StructureError) ExtractFrontMatterAndBody(string markdown)
+    {
+        ArgumentNullException.ThrowIfNull(markdown);
+        var normalized = markdown.Length > 0 && markdown[0] == '\uFEFF' ? markdown[1..] : markdown;
+        if (!TryReadLine(normalized, 0, out var firstLine, out var nextStart) ||
+            !string.Equals(firstLine, "---", StringComparison.Ordinal))
+            return (null, normalized, "文件开头缺少 YAML front matter 分隔符 ---。");
+
+        if (nextStart >= normalized.Length)
+            return (null, normalized, "YAML front matter 缺少结束分隔符 ---。");
+
+        var frontMatter = new StringBuilder();
+        var lineStart = nextStart;
+        while (TryReadLine(normalized, lineStart, out var line, out nextStart))
+        {
+            if (string.Equals(line, "---", StringComparison.Ordinal))
+                return (frontMatter.ToString(), normalized[nextStart..], null);
+
+            frontMatter.AppendLine(line);
+            if (frontMatter.Length > 64 * 1024)
+                return (null, normalized, "YAML front matter 超过 64 KiB。");
+
+            if (nextStart <= lineStart) break;
+            lineStart = nextStart;
+        }
+
+        return (null, normalized, "YAML front matter 缺少结束分隔符 ---。");
+    }
+
+    private static bool TryReadLine(string text, int startIndex, out string line, out int nextStart)
+    {
+        if (startIndex >= text.Length)
+        {
+            line = string.Empty;
+            nextStart = text.Length;
+            return false;
+        }
+
+        var index = startIndex;
+        while (index < text.Length && text[index] is not ('\r' or '\n'))
+            index++;
+
+        line = text[startIndex..index];
+        if (index < text.Length)
+            nextStart = text[index] == '\r' && index + 1 < text.Length && text[index + 1] == '\n'
+                ? index + 2
+                : index + 1;
+        else
+            nextStart = text.Length;
+
+        return true;
+    }
+
     public static SkillManifestParseResult Parse(string directoryName, string markdown)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryName);
@@ -38,32 +91,14 @@ public static partial class SkillManifestParser
         if (Encoding.UTF8.GetByteCount(markdown) > MaximumManifestBytes)
             return Invalid("SKILL.md 超过 256 KiB，拒绝读取。");
 
-        var normalized = markdown.Length > 0 && markdown[0] == '\uFEFF' ? markdown[1..] : markdown;
-        using var reader = new StringReader(normalized);
-        if (!string.Equals(reader.ReadLine()?.TrimEnd('\r'), "---", StringComparison.Ordinal))
-            return Invalid("文件开头缺少 YAML front matter 分隔符 ---。");
-
-        var frontMatter = new StringBuilder();
-        string? line;
-        var closed = false;
-        while ((line = reader.ReadLine()) is not null)
-        {
-            line = line.TrimEnd('\r');
-            if (string.Equals(line, "---", StringComparison.Ordinal))
-            {
-                closed = true;
-                break;
-            }
-            frontMatter.AppendLine(line);
-            if (frontMatter.Length > 64 * 1024)
-                return Invalid("YAML front matter 超过 64 KiB。");
-        }
-        if (!closed) return Invalid("YAML front matter 缺少结束分隔符 ---。");
+        var (frontMatter, _, structureError) = ExtractFrontMatterAndBody(markdown);
+        if (structureError is not null || frontMatter is null)
+            return Invalid(structureError ?? "YAML front matter 无效。");
 
         try
         {
             var yaml = new YamlStream();
-            yaml.Load(new StringReader(frontMatter.ToString()));
+            yaml.Load(new StringReader(frontMatter));
             if (yaml.Documents.Count != 1 || yaml.Documents[0].RootNode is not YamlMappingNode mapping)
                 return Invalid("YAML front matter 必须是一个对象。");
 

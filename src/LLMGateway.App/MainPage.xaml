@@ -80,8 +80,9 @@
         </NavigationView.MenuItems>
 
         <NavigationView.Content>
-            <ScrollViewer>
-                <StackPanel x:Name="MainContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,48" Spacing="24">
+            <Grid x:Name="RootContentHost">
+                <ScrollViewer x:Name="MainScrollViewer">
+                    <StackPanel x:Name="MainContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,48" Spacing="24">
 
                     <!-- ============ 首页 ============ -->
                     <StackPanel x:Name="HomeSection" Spacing="12">
@@ -1449,11 +1450,6 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- ============ Skills ============ -->
-                    <StackPanel x:Name="SkillsSection" Spacing="12" Visibility="Collapsed">
-                        <Frame x:Name="SkillsFrame" Height="780" HorizontalAlignment="Stretch" />
-                    </StackPanel>
-
                     <!-- ============ 项目记忆 ============ -->
                     <Grid x:Name="ProjectMemorySection" MinHeight="780" Visibility="Collapsed">
                         <Frame x:Name="ProjectMemoryFrame" MinHeight="760" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" AutomationProperties.AutomationId="ProjectMemoryFrame" />
@@ -1578,8 +1574,18 @@
                         </Border>
                     </StackPanel>
 
-                </StackPanel>
-            </ScrollViewer>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ============ Skills ============ -->
+                <Grid x:Name="SkillsSection"
+                      Padding="36,24,36,24"
+                      Visibility="Collapsed"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch">
+                    <Frame x:Name="SkillsFrame" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                </Grid>
+            </Grid>
         </NavigationView.Content>
     </NavigationView>
 </Page>

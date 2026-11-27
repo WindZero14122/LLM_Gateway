@@ -1,9 +1,12 @@
-using System.Text;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
 using LLMGateway.App.Markdown;
 using LLMGateway.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
 using Windows.System;
 
@@ -11,34 +14,85 @@ namespace LLMGateway.App;
 
 public sealed partial class SkillsPage : Page
 {
+    private const double CompactLayoutThreshold = 760;
+
     private readonly LocalSkillStore _skillStore = new();
     private readonly CodexSkillConfigFileStore _configStore = new();
     private readonly ProjectFileShellService _shellService = new();
+    private readonly ObservableCollection<SkillCardViewModel> _catalogCards = new();
+
     private IReadOnlyList<SkillListItem> _allSkills = Array.Empty<SkillListItem>();
+    private IReadOnlyList<SkillResourceItemViewModel> _resourceRows = Array.Empty<SkillResourceItemViewModel>();
+    private IReadOnlyList<SkillResourceItemViewModel> _selectableResourceRows = Array.Empty<SkillResourceItemViewModel>();
     private SkillListItem? _selectedSkill;
+    private SkillResourceItemViewModel? _selectedResource;
     private CodexSkillConfigSnapshot? _configSnapshot;
     private string _originalManifest = string.Empty;
+    private string _editorBaselineText = string.Empty;
+    private string _previewCopyText = string.Empty;
+
+    private bool _isDetailView;
+    private bool _initialized;
     private bool _editing;
+    private bool _updatingFilter;
     private bool _updatingSelection;
-    private bool _restoringSelection;
+    private bool _restoringResourceSelection;
+    private bool _codexToggleInFlight;
     private bool _pageLoaded;
+    private bool _dialogOpen;
     private int _selectionVersion;
     private int _resourceVersion;
+    private SkillFilterKind _activeFilter = SkillFilterKind.All;
+
+    private bool _layoutUpdateScheduled;
+    private bool _compactRequested;
+    private bool? _compactApplied;
+    private double _requestedGridWidth;
+    private double _appliedGridItemWidth;
+    private ItemsWrapGrid? _skillsWrapGrid;
 
     public SkillsPage()
     {
         InitializeComponent();
-        // XAML applies SelectedIndex before later named controls exist.
-        // Subscribe after construction so filtering can safely access the list.
+        _initialized = true;
+        // XAML initializes properties before later named controls exist; wire interactive filter events afterward.
+        FilterCombo.SelectedIndex = 0;
         SearchBox.TextChanged += SearchBox_TextChanged;
+        FilterBar.SelectionChanged += FilterBar_SelectionChanged;
         FilterCombo.SelectionChanged += FilterCombo_SelectionChanged;
+        SkillsGrid.ItemsSource = _catalogCards;
         SkillRootText.Text = _skillStore.SkillRootPath;
+        ActualThemeChanged += Page_ActualThemeChanged;
     }
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
         if (_pageLoaded) return;
         _pageLoaded = true;
+        await RefreshAsync();
+    }
+
+    private void Page_Unloaded(object sender, RoutedEventArgs e)
+    {
+        _layoutUpdateScheduled = false;
+    }
+
+    private void Page_ActualThemeChanged(FrameworkElement sender, object args)
+    {
+        RebuildCatalogCards();
+        if (_selectedSkill is not null)
+        {
+            UpdateDetailStatusVisuals(_selectedSkill);
+        }
+        if (_editing)
+        {
+            UpdateEditorValidation();
+        }
+    }
+
+    public async Task RefreshFromNavigationAsync()
+    {
+        if (_editing) return;
         await RefreshAsync();
     }
 
@@ -64,244 +118,830 @@ public sealed partial class SkillsPage : Page
                     CodexEnabled = null,
                 }).ToArray();
             }
-            catch { _allSkills = Array.Empty<SkillListItem>(); }
+            catch
+            {
+                _allSkills = Array.Empty<SkillListItem>();
+            }
             ShowStatus("读取技能或 Codex 配置失败：" + exception.Message, InfoBarSeverity.Error);
         }
 
-        SkillCountText.Text = _allSkills.Count.ToString();
-        ApplySearchFilter();
-        var next = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, priorPath, StringComparison.OrdinalIgnoreCase)) ??
-                   _allSkills.FirstOrDefault();
-        _updatingSelection = true;
-        SkillsList.SelectedItem = next;
-        _updatingSelection = false;
-        await SelectSkillAsync(next);
-    }
+        UpdateFilterCounts();
+        RebuildCatalogCards();
 
-    private void ApplySearchFilter()
-    {
-        var query = SearchBox.Text?.Trim();
-        var matches = string.IsNullOrEmpty(query)
-            ? _allSkills
-            : _allSkills.Where(item => item.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
-                                       item.DirectoryName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
-                                       (item.Description?.Contains(query, StringComparison.CurrentCultureIgnoreCase) ?? false)).ToArray();
-        SkillsList.ItemsSource = FilterSkills(matches, FilterCombo.SelectedIndex);
-        UpdateSkillSelectionVisuals();
-    }
-
-    private void UpdateSkillSelectionVisuals()
-    {
-        foreach (var item in SkillsList.Items)
+        if (_isDetailView && priorPath is not null)
         {
-            if (SkillsList.ContainerFromItem(item) is not ListViewItem container) continue;
-            var marker = FindNamedVisualChild<Border>(container, "SelectionIndicator");
-            if (marker is not null)
-                marker.Visibility = container.IsSelected ? Visibility.Visible : Visibility.Collapsed;
-        }
-    }
-
-    private static T? FindNamedVisualChild<T>(DependencyObject parent, string name) where T : FrameworkElement
-    {
-        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
-        {
-            var child = VisualTreeHelper.GetChild(parent, index);
-            if (child is T element && string.Equals(element.Name, name, StringComparison.Ordinal)) return element;
-            var nested = FindNamedVisualChild<T>(child, name);
-            if (nested is not null) return nested;
-        }
-        return null;
-    }
-
-    private static IReadOnlyList<SkillListItem> FilterSkills(IEnumerable<SkillListItem> items, int filter) => filter switch
-    {
-        1 => items.Where(static item => item.CodexEnabled == true && item.CodexStatus is CodexSkillEnablementStatus.Enabled or CodexSkillEnablementStatus.Unconfigured).ToArray(),
-        2 => items.Where(static item => item.CodexStatus == CodexSkillEnablementStatus.Disabled).ToArray(),
-        3 => items.Where(static item => !item.IsValid || item.CodexStatus is CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration || !item.DirectoryNameMatches).ToArray(),
-        _ => items.ToArray(),
-    };
-
-    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplySearchFilter();
-    private void FilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => ApplySearchFilter();
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
-
-    private async void SkillsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        UpdateSkillSelectionVisuals();
-        if (_updatingSelection || _restoringSelection) return;
-        var candidate = SkillsList.SelectedItem as SkillListItem;
-        if (_editing && !await ConfirmLeaveEditorAsync())
-        {
-            _restoringSelection = true;
-            SkillsList.SelectedItem = _selectedSkill;
-            _restoringSelection = false;
-            return;
-        }
-        if (candidate is not null)
-            candidate = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, candidate.DirectoryPath, StringComparison.OrdinalIgnoreCase)) ?? candidate;
-        SetEditing(false);
-        await SelectSkillAsync(candidate);
-    }
-
-    private async Task SelectSkillAsync(SkillListItem? skill)
-    {
-        var version = ++_selectionVersion;
-        _selectedSkill = skill;
-        DetailsCard.Visibility = skill is null ? Visibility.Collapsed : Visibility.Visible;
-        DetailsPanel.Visibility = skill is null ? Visibility.Collapsed : Visibility.Visible;
-        if (skill is null)
-        {
-            ResourceSelector.ItemsSource = null;
-            OpenResourceButton.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        SkillTitleText.Text = skill.Title;
-        SkillDescriptionText.Text = skill.Description ?? string.Empty;
-        SkillPathText.Text = skill.DirectoryPath;
-        EditButton.IsEnabled = skill.IsValid;
-        _updatingSelection = true;
-        CodexEnablementSwitch.IsOn = skill.CodexEnabled == true;
-        CodexEnablementSwitch.IsEnabled = skill.IsValid && _configSnapshot is not null &&
-            skill.CodexStatus is CodexSkillEnablementStatus.Enabled or CodexSkillEnablementStatus.Disabled or CodexSkillEnablementStatus.Unconfigured;
-        CodexStatusText.Text = _configSnapshot is null
-            ? "无法读取 Codex 配置文件，状态未知。"
-            : skill.CodexStatus switch
+            var next = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, priorPath, StringComparison.OrdinalIgnoreCase));
+            if (next is not null)
             {
-                CodexSkillEnablementStatus.Enabled => "已在 Codex 配置中启用；重启 Codex 后生效。",
-                CodexSkillEnablementStatus.Disabled => "已在 Codex 配置中禁用；重启 Codex 后生效。",
-                CodexSkillEnablementStatus.Unconfigured => "使用 Codex 默认设置（未单独配置）。",
-                CodexSkillEnablementStatus.Conflict => "Codex 配置中有重复条目，请先清理后再开关。",
-                _ => "无法解析 Codex 配置文件，请先检查配置格式。",
-            };
-        _updatingSelection = false;
-
-        try
-        {
-            var manifest = await _skillStore.ReadManifestAsync(skill);
-            if (version != _selectionVersion) return;
-            _originalManifest = manifest;
-            var presentation = SkillMarkdownPresentation.Parse(skill.DirectoryName, manifest);
-            SkillTitleText.Text = presentation.Name ?? skill.Name ?? skill.Title;
-            SkillDescriptionText.Text = presentation.Description ?? skill.Description ?? string.Empty;
-            SkillDescriptionText.Visibility = string.IsNullOrWhiteSpace(SkillDescriptionText.Text) ? Visibility.Collapsed : Visibility.Visible;
-            if (string.IsNullOrWhiteSpace(presentation.Version))
-            {
-                SkillVersionText.Text = string.Empty;
-                SkillVersionBadge.Visibility = Visibility.Collapsed;
+                await LoadDetailAsync(next);
             }
             else
             {
-                SkillVersionText.Text = presentation.Version.StartsWith('v') ? presentation.Version : "v" + presentation.Version;
-                SkillVersionBadge.Visibility = Visibility.Visible;
+                SetDetailViewMode(false);
+                _selectedSkill = null;
             }
-            PreviewTitle.Text = skill.IsValid ? "SKILL.md" : skill.Error ?? "SKILL.md 无效";
-            PreviewTextBox.Visibility = Visibility.Collapsed;
-            PreviewMarkdownBlock.Visibility = Visibility.Visible;
-            ReviewMarkdownRenderer.Render(PreviewMarkdownBlock, presentation.Body, subduedSeparators: true, copySourceText: manifest);
-            var files = await _skillStore.ListFilesAsync(skill);
-            if (version != _selectionVersion) return;
-            ResourceSelector.ItemsSource = files;
-            var manifestEntry = files
-                .FirstOrDefault(static entry => string.Equals(entry.RelativePath, "SKILL.md", StringComparison.OrdinalIgnoreCase));
-            ResourceSelector.SelectedItem = manifestEntry;
-        }
-        catch (Exception exception)
-        {
-            PreviewTitle.Text = skill.Error ?? exception.Message;
-            PreviewMarkdownBlock.Blocks.Clear();
-            PreviewTextBox.Text = string.Empty;
-            ResourceSelector.ItemsSource = null;
         }
     }
 
-    private async void ResourcesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void UpdateFilterCounts()
     {
-        OpenResourceButton.Visibility = Visibility.Collapsed;
-        if (ResourceSelector.SelectedItem is not SkillFileEntry entry || _selectedSkill is null) return;
-        var resourceVersion = ++_resourceVersion;
-        var skill = _selectedSkill;
-        if (string.Equals(entry.RelativePath, "SKILL.md", StringComparison.OrdinalIgnoreCase))
+        var counts = SkillPagePresentation.CountFilters(_allSkills);
+        SkillCountText.Text = counts.All.ToString();
+        FilterAllItem.Text = $"全部 ({counts.All})";
+        FilterEnabledItem.Text = $"已启用 ({counts.Enabled})";
+        FilterDisabledItem.Text = $"已禁用 ({counts.Disabled})";
+        FilterAttentionItem.Text = $"存在问题 ({counts.Attention})";
+    }
+
+    private void RebuildCatalogCards()
+    {
+        var query = SearchBox.Text;
+        var matches = SkillPagePresentation.FilterSkills(_allSkills, _activeFilter, query);
+        _catalogCards.Clear();
+        foreach (var item in matches)
         {
-            PreviewTitle.Text = "SKILL.md";
-            PreviewTextBox.Visibility = Visibility.Collapsed;
-            PreviewMarkdownBlock.Visibility = Visibility.Visible;
-            var presentation = SkillMarkdownPresentation.Parse(_selectedSkill.DirectoryName, _originalManifest);
-            ReviewMarkdownRenderer.Render(PreviewMarkdownBlock, presentation.Body, subduedSeparators: true, copySourceText: _originalManifest);
+            _catalogCards.Add(CreateCardViewModel(item));
+        }
+
+        UpdateCatalogEmptyState(matches.Count);
+        UpdateSkillCountDisplay(matches.Count);
+    }
+
+    private void UpdateSkillCountDisplay(int visibleCount)
+    {
+        var total = _allSkills.Count;
+        var hasFilter = _activeFilter != SkillFilterKind.All || !string.IsNullOrWhiteSpace(SearchBox.Text);
+        SkillCountText.Text = hasFilter ? $"{visibleCount} / {total}" : total.ToString();
+    }
+
+    private void UpdateCatalogEmptyState(int visibleCount)
+    {
+        if (visibleCount > 0)
+        {
+            CatalogEmptyPanel.Visibility = Visibility.Collapsed;
+            SkillsGrid.Visibility = Visibility.Visible;
             return;
         }
-        if (entry.IsDirectory) return;
+
+        SkillsGrid.Visibility = Visibility.Collapsed;
+        CatalogEmptyPanel.Visibility = Visibility.Visible;
+        if (_allSkills.Count == 0)
+        {
+            CatalogEmptyIcon.Glyph = "\uE8A5";
+            CatalogEmptyTitle.Text = "还没有用户级技能";
+            CatalogEmptyHint.Text = $"技能存放在 {_skillStore.SkillRootPath}，每个技能包含带 YAML front matter 的 SKILL.md。";
+            CatalogEmptyNewButton.Visibility = Visibility.Visible;
+            CatalogEmptyImportButton.Visibility = Visibility.Visible;
+            CatalogResetFilterButton.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            CatalogEmptyIcon.Glyph = "\uE721";
+            CatalogEmptyTitle.Text = "没有找到匹配的技能";
+            CatalogEmptyHint.Text = "尝试调整搜索关键词，或切换到其他状态筛选。";
+            CatalogEmptyNewButton.Visibility = Visibility.Collapsed;
+            CatalogEmptyImportButton.Visibility = Visibility.Collapsed;
+            CatalogResetFilterButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    private SkillCardViewModel CreateCardViewModel(SkillListItem item)
+    {
+        var kind = SkillPagePresentation.ClassifyStatus(item);
+        var visuals = ResolveBadgeVisuals(kind);
+        var cardWidth = SkillPagePresentation.CalculateGridCardWidth(GetCatalogGridAvailableWidth());
+        return new SkillCardViewModel(item, _configSnapshot is not null, "暂无技能说明。", visuals, cardWidth);
+    }
+
+    private SkillBadgeVisuals ResolveBadgeVisuals(SkillStatusKind kind) => kind switch
+    {
+        SkillStatusKind.Enabled => new(
+            ResolveThemeBrush("SystemFillColorSuccessBackgroundBrush", "LayerFillColorDefaultBrush"),
+            ResolveThemeBrush("SystemFillColorSuccessBrush", "TextFillColorPrimaryBrush"),
+            ResolveThemeBrush("SystemFillColorSuccessBrush", "AccentFillColorDefaultBrush")),
+        SkillStatusKind.Warning => new(
+            ResolveThemeBrush("SystemFillColorCautionBackgroundBrush", "LayerFillColorDefaultBrush"),
+            ResolveThemeBrush("SystemFillColorCautionBrush", "TextFillColorPrimaryBrush"),
+            ResolveThemeBrush("SystemFillColorCautionBrush", "AccentFillColorDefaultBrush")),
+        SkillStatusKind.Error => new(
+            ResolveThemeBrush("SystemFillColorCriticalBackgroundBrush", "LayerFillColorDefaultBrush"),
+            ResolveThemeBrush("SystemFillColorCriticalBrush", "TextFillColorPrimaryBrush"),
+            ResolveThemeBrush("SystemFillColorCriticalBrush", "AccentFillColorDefaultBrush")),
+        SkillStatusKind.Disabled => new(
+            ResolveThemeBrush("LayerFillColorDefaultBrush", "CardBackgroundFillColorSecondaryBrush"),
+            ResolveThemeBrush("TextFillColorSecondaryBrush", "TextFillColorPrimaryBrush"),
+            ResolveThemeBrush("TextFillColorTertiaryBrush", "TextFillColorSecondaryBrush")),
+        _ => new(
+            ResolveThemeBrush("LayerFillColorDefaultBrush", "CardBackgroundFillColorSecondaryBrush"),
+            ResolveThemeBrush("TextFillColorPrimaryBrush", "TextFillColorSecondaryBrush"),
+            ResolveThemeBrush("AccentFillColorDefaultBrush", "TextFillColorSecondaryBrush")),
+    };
+
+    private Brush ResolveThemeBrush(string primaryKey, string fallbackKey)
+    {
+        if (Resources.TryGetValue(primaryKey, out var local) && local is Brush localBrush) return localBrush;
+        if (Application.Current?.Resources.TryGetValue(primaryKey, out var app) == true && app is Brush appBrush) return appBrush;
+        if (Application.Current?.Resources.TryGetValue(fallbackKey, out var fallback) == true && fallback is Brush fallbackBrush) return fallbackBrush;
+        return (Brush)Application.Current!.Resources["TextFillColorPrimaryBrush"];
+    }
+
+    private double GetCatalogGridAvailableWidth()
+    {
+        var width = CatalogView.ActualWidth > 0 ? CatalogView.ActualWidth : PageRoot.ActualWidth;
+        return width > 0 ? width : 960;
+    }
+
+    // ==================== Responsive Layout ====================
+
+    private void PageRoot_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_initialized) return;
+        _compactRequested = e.NewSize.Width > 0 && e.NewSize.Width < CompactLayoutThreshold;
+        if (e.NewSize.Width > 0)
+        {
+            _requestedGridWidth = e.NewSize.Width;
+        }
+        ScheduleLayoutUpdate();
+    }
+
+    private void SkillsWrapGrid_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized) return;
+        _skillsWrapGrid = sender as ItemsWrapGrid;
+        _appliedGridItemWidth = 0;
+        ScheduleLayoutUpdate();
+    }
+
+    private void SkillsGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_initialized) return;
+        if (e.NewSize.Width > 0)
+        {
+            _requestedGridWidth = e.NewSize.Width;
+            ScheduleLayoutUpdate();
+        }
+    }
+
+    private void ScheduleLayoutUpdate()
+    {
+        if (_layoutUpdateScheduled) return;
+        _layoutUpdateScheduled = true;
+        if (!DispatcherQueue.TryEnqueue(CommitResponsiveLayout))
+            _layoutUpdateScheduled = false;
+    }
+
+    private void CommitResponsiveLayout()
+    {
+        _layoutUpdateScheduled = false;
+        try
+        {
+            if (_compactApplied != _compactRequested)
+            {
+                var compact = _compactRequested;
+
+                // Level 1 header actions
+                CatalogHeaderGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
+                Grid.SetRow(CatalogHeaderActions, compact ? 1 : 0);
+                Grid.SetColumn(CatalogHeaderActions, compact ? 0 : 1);
+                CatalogHeaderActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+
+                // Level 1 toolbar filter
+                CatalogToolbarGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
+                Grid.SetRow(FilterControlsPanel, compact ? 1 : 0);
+                Grid.SetColumn(FilterControlsPanel, compact ? 0 : 1);
+                Grid.SetRow(CatalogHintText, compact ? 2 : 1);
+                FilterBar.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+                FilterCombo.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+
+                // Level 2 header actions
+                DetailHeaderGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
+                Grid.SetRow(DetailActionsPanel, compact ? 1 : 0);
+                Grid.SetColumn(DetailActionsPanel, compact ? 0 : 1);
+                DetailActionsPanel.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                UpdateDetailActionButtonsVisibility();
+
+                // Level 2 summary strip
+                DetailSummaryGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
+                Grid.SetRow(CodexConfigCard, compact ? 1 : 0);
+                Grid.SetColumn(CodexConfigCard, compact ? 0 : 1);
+                CodexConfigCard.MinWidth = compact ? 0 : 270;
+                CodexConfigCard.HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+
+                // Level 2 file sidebar vs compact selector
+                BrowseWorkspace.ColumnDefinitions[0].Width = compact ? new GridLength(0) : new GridLength(260);
+                FilesSidebarCard.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+                CompactResourceBar.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+                Grid.SetColumn(PreviewCard, compact ? 0 : 1);
+                Grid.SetColumnSpan(PreviewCard, compact ? 2 : 1);
+
+                _compactApplied = compact;
+            }
+
+            var wrapGrid = _skillsWrapGrid ?? SkillsGrid.ItemsPanelRoot as ItemsWrapGrid;
+            if (_requestedGridWidth > 0 && wrapGrid is not null)
+            {
+                var columns = SkillPagePresentation.CalculateGridColumns(_requestedGridWidth);
+                var cardWidth = SkillPagePresentation.CalculateGridCardWidth(_requestedGridWidth, spacing: 12);
+                var itemSlotWidth = cardWidth + 12;
+                if (Math.Abs(_appliedGridItemWidth - itemSlotWidth) >= 1)
+                {
+                    wrapGrid.MaximumRowsOrColumns = columns;
+                    wrapGrid.ItemWidth = itemSlotWidth;
+                    _appliedGridItemWidth = itemSlotWidth;
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            Debug.WriteLine($"技能页面响应式布局更新失败: {exception.Message}");
+        }
+    }
+
+    // ==================== Search & Filter ====================
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_initialized) return;
+        RebuildCatalogCards();
+    }
+
+    private void FilterBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (!_initialized || _updatingFilter || sender.SelectedItem is not SelectorBarItem item) return;
+        var next = (item.Tag as string) switch
+        {
+            "enabled" => SkillFilterKind.Enabled,
+            "disabled" => SkillFilterKind.Disabled,
+            "attention" => SkillFilterKind.Attention,
+            _ => SkillFilterKind.All,
+        };
+        SetActiveFilter(next);
+    }
+
+    private void FilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initialized || _updatingFilter) return;
+        var next = FilterCombo.SelectedIndex switch
+        {
+            1 => SkillFilterKind.Enabled,
+            2 => SkillFilterKind.Disabled,
+            3 => SkillFilterKind.Attention,
+            _ => SkillFilterKind.All,
+        };
+        SetActiveFilter(next);
+    }
+
+    private void SetActiveFilter(SkillFilterKind filter)
+    {
+        _activeFilter = filter;
+        _updatingFilter = true;
+        try
+        {
+            FilterCombo.SelectedIndex = (int)filter;
+            FilterBar.SelectedItem = filter switch
+            {
+                SkillFilterKind.Enabled => FilterEnabledItem,
+                SkillFilterKind.Disabled => FilterDisabledItem,
+                SkillFilterKind.Attention => FilterAttentionItem,
+                _ => FilterAllItem,
+            };
+        }
+        finally
+        {
+            _updatingFilter = false;
+        }
+        RebuildCatalogCards();
+    }
+
+    private void ResetFiltersButton_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Text = string.Empty;
+        SetActiveFilter(SkillFilterKind.All);
+    }
+
+    // ==================== Navigation (Level 1 <-> Level 2) ====================
+
+    private void SetDetailViewMode(bool isDetail)
+    {
+        _isDetailView = isDetail;
+        CatalogHeaderGrid.Visibility = isDetail ? Visibility.Collapsed : Visibility.Visible;
+        CatalogView.Visibility = isDetail ? Visibility.Collapsed : Visibility.Visible;
+        DetailHeaderGrid.Visibility = isDetail ? Visibility.Visible : Visibility.Collapsed;
+        DetailView.Visibility = isDetail ? Visibility.Visible : Visibility.Collapsed;
+        if (!isDetail)
+        {
+            ScheduleLayoutUpdate();
+        }
+    }
+
+    private async void SkillsGrid_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not SkillCardViewModel card) return;
+        await OpenSkillDetailAsync(card.Item);
+    }
+
+    internal async Task OpenSkillDetailAsync(SkillListItem skill)
+    {
+        var current = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, skill.DirectoryPath, StringComparison.OrdinalIgnoreCase)) ?? skill;
+        SetEditing(false);
+        SetDetailViewMode(true);
+        await LoadDetailAsync(current);
+    }
+
+    private async void BackToCatalogButton_Click(object sender, RoutedEventArgs e)
+    {
+        await NavigateBackToCatalogAsync();
+    }
+
+    internal async Task NavigateBackToCatalogAsync()
+    {
+        if (!_isDetailView) return;
+        if (_editing && !await ConfirmLeaveEditorAsync()) return;
+        SetEditing(false);
+        _selectedSkill = null;
+        _selectedResource = null;
+        SetDetailViewMode(false);
+    }
+
+    private async void PageRoot_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_dialogOpen) return;
+        if (e.Key == VirtualKey.Escape && _isDetailView && !_editing)
+        {
+            e.Handled = true;
+            await NavigateBackToCatalogAsync();
+        }
+    }
+
+    private async Task LoadDetailAsync(SkillListItem skill)
+    {
+        var version = ++_selectionVersion;
+        _selectedSkill = skill;
+        _selectedResource = null;
+        _previewCopyText = string.Empty;
+
+        SkillTitleText.Text = skill.Title;
+        SkillDescriptionText.Text = string.IsNullOrWhiteSpace(skill.Description) ? "暂无技能说明。" : skill.Description;
+        SkillPathText.Text = skill.DirectoryPath;
+        EditButton.IsEnabled = skill.CanEditManifest;
+        UpdateDetailStatusVisuals(skill);
+        UpdateDetailDiagnosticBanner(skill);
+        UpdateDetailCodexControls(skill);
+
+        try
+        {
+            string? manifest = null;
+            if (skill.CanEditManifest)
+            {
+                manifest = await _skillStore.ReadManifestAsync(skill);
+                if (version != _selectionVersion) return;
+                _originalManifest = manifest;
+
+                var presentation = SkillMarkdownPresentation.Parse(skill.DirectoryName, manifest);
+                if (!string.IsNullOrWhiteSpace(presentation.Name))
+                {
+                    SkillTitleText.Text = skill.DisplayName ?? presentation.Name;
+                }
+                if (!string.IsNullOrWhiteSpace(presentation.Description))
+                {
+                    SkillDescriptionText.Text = skill.DisplayName is not null && !string.IsNullOrWhiteSpace(skill.Description)
+                        ? skill.Description
+                        : presentation.Description;
+                }
+                ApplyVersionBadge(presentation.Version ?? skill.Version);
+            }
+            else
+            {
+                _originalManifest = string.Empty;
+                ApplyVersionBadge(skill.Version);
+            }
+
+            var files = await _skillStore.ListFilesAsync(skill);
+            if (version != _selectionVersion) return;
+
+            var fileCount = files.Count(static entry => !entry.IsDirectory);
+            SkillResourceCountText.Text = $"共 {fileCount} 个文件";
+            FilesSidebarCountText.Text = fileCount.ToString();
+
+            var builtRows = SkillPagePresentation.BuildResourceRows(files)
+                .Select(static row => new SkillResourceItemViewModel(row))
+                .ToArray();
+            _resourceRows = builtRows;
+            _selectableResourceRows = builtRows.Where(static row => row.IsSelectable).ToArray();
+
+            SkillResourceItemViewModel? initial;
+            _updatingSelection = true;
+            try
+            {
+                FilesList.ItemsSource = _resourceRows;
+                ResourceSelector.ItemsSource = _selectableResourceRows;
+
+                initial = _selectableResourceRows.FirstOrDefault(static row => row.Row.IsManifest)
+                    ?? _selectableResourceRows.FirstOrDefault();
+                FilesList.SelectedItem = initial;
+                ResourceSelector.SelectedItem = initial;
+                _selectedResource = initial;
+            }
+            finally
+            {
+                _updatingSelection = false;
+            }
+
+            if (initial is not null)
+            {
+                await RenderResourcePreviewAsync(skill, initial);
+            }
+            else
+            {
+                ShowEmptyOrErrorPreview(skill);
+            }
+        }
+        catch (Exception exception)
+        {
+            if (version != _selectionVersion) return;
+            _resourceRows = Array.Empty<SkillResourceItemViewModel>();
+            _selectableResourceRows = Array.Empty<SkillResourceItemViewModel>();
+            FilesList.ItemsSource = null;
+            ResourceSelector.ItemsSource = null;
+            ShowUnsupportedPreview("SKILL.md", skill.Error ?? exception.Message, ProjectFileVisuals.UnavailableGlyph, canOpenExternally: false);
+        }
+    }
+
+    private void ApplyVersionBadge(string? version)
+    {
+        var formatted = SkillPagePresentation.FormatVersionBadge(version);
+        if (string.IsNullOrEmpty(formatted))
+        {
+            SkillVersionText.Text = string.Empty;
+            SkillVersionBadge.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            SkillVersionText.Text = formatted;
+            SkillVersionBadge.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void UpdateDetailStatusVisuals(SkillListItem skill)
+    {
+        var kind = SkillPagePresentation.ClassifyStatus(skill);
+        var visuals = ResolveBadgeVisuals(kind);
+        DetailStatusBadge.Background = visuals.Background;
+        DetailStatusIcon.Glyph = SkillPagePresentation.ResolveStatusGlyph(kind);
+        DetailStatusIcon.Foreground = visuals.Foreground;
+        DetailStatusText.Text = skill.ShortStatusBadge;
+        DetailStatusText.Foreground = visuals.Foreground;
+    }
+
+    private void UpdateDetailDiagnosticBanner(SkillListItem skill)
+    {
+        if (!skill.IsValid)
+        {
+            DetailDiagnosticBar.Severity = InfoBarSeverity.Error;
+            DetailDiagnosticBar.Title = "技能清单存在问题";
+            DetailDiagnosticBar.Message = skill.CanEditManifest
+                ? $"{skill.Error} 可直接点击右上角“编辑 SKILL.md”进行修复。"
+                : (skill.Error ?? "缺少或无法读取 SKILL.md。");
+            DetailDiagnosticBar.IsOpen = true;
+            return;
+        }
+
+        if (!skill.DirectoryNameMatches)
+        {
+            DetailDiagnosticBar.Severity = InfoBarSeverity.Warning;
+            DetailDiagnosticBar.Title = "目录名与技能名称不一致";
+            DetailDiagnosticBar.Message = $"文件夹名为“{skill.DirectoryName}”，但 SKILL.md 中的 name 为“{skill.Name}”。请调整文件夹名或编辑 front matter 保持一致。";
+            DetailDiagnosticBar.IsOpen = true;
+            return;
+        }
+
+        if (_configSnapshot is null || skill.CodexStatus is CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration)
+        {
+            DetailDiagnosticBar.Severity = InfoBarSeverity.Warning;
+            DetailDiagnosticBar.Title = "Codex 配置需要注意";
+            DetailDiagnosticBar.Message = skill.ResolveCodexStatusText(_configSnapshot is not null);
+            DetailDiagnosticBar.IsOpen = true;
+            return;
+        }
+
+        DetailDiagnosticBar.IsOpen = false;
+    }
+
+    private void UpdateDetailCodexControls(SkillListItem skill)
+    {
+        _updatingSelection = true;
+        try
+        {
+            CodexEnablementSwitch.IsOn = skill.CodexEnabled == true;
+            CodexEnablementSwitch.IsEnabled = !_editing && skill.IsValid && _configSnapshot is not null &&
+                skill.CodexStatus is CodexSkillEnablementStatus.Enabled or CodexSkillEnablementStatus.Disabled or CodexSkillEnablementStatus.Unconfigured;
+            CodexStatusText.Text = skill.ResolveCodexStatusText(_configSnapshot is not null);
+        }
+        finally
+        {
+            _updatingSelection = false;
+        }
+    }
+
+    // ==================== Resource List & Preview ====================
+
+    private void FilesList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.Item is SkillResourceItemViewModel row)
+        {
+            args.ItemContainer.IsEnabled = row.IsSelectable;
+            args.ItemContainer.IsHitTestVisible = row.IsSelectable;
+        }
+    }
+
+    private async void FilesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingSelection || _restoringResourceSelection || _selectedSkill is null) return;
+        if (FilesList.SelectedItem is not SkillResourceItemViewModel row) return;
+
+        if (!row.IsSelectable)
+        {
+            _restoringResourceSelection = true;
+            try
+            {
+                FilesList.SelectedItem = _selectedResource;
+            }
+            finally
+            {
+                _restoringResourceSelection = false;
+            }
+            return;
+        }
+
+        _selectedResource = row;
+        _updatingSelection = true;
+        try
+        {
+            ResourceSelector.SelectedItem = row;
+        }
+        finally
+        {
+            _updatingSelection = false;
+        }
+        await RenderResourcePreviewAsync(_selectedSkill, row);
+    }
+
+    private async void ResourceSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingSelection || _restoringResourceSelection || _selectedSkill is null) return;
+        if (ResourceSelector.SelectedItem is not SkillResourceItemViewModel row || !row.IsSelectable) return;
+
+        _selectedResource = row;
+        _updatingSelection = true;
+        try
+        {
+            FilesList.SelectedItem = row;
+        }
+        finally
+        {
+            _updatingSelection = false;
+        }
+        await RenderResourcePreviewAsync(_selectedSkill, row);
+    }
+
+    private async Task RenderResourcePreviewAsync(SkillListItem skill, SkillResourceItemViewModel resource)
+    {
+        var resourceVersion = ++_resourceVersion;
+        var entry = resource.Entry;
+
+        PreviewFileIcon.Glyph = resource.Glyph;
+        PreviewTitle.Text = entry.RelativePath;
+        PreviewFileSizeText.Text = resource.SizeText;
+        OpenResourceButton.Visibility = Visibility.Collapsed;
+        CopyPreviewContentButton.Visibility = Visibility.Collapsed;
+        _previewCopyText = string.Empty;
+
+        if (resource.Row.IsManifest)
+        {
+            if (skill.IsValid)
+            {
+                var presentation = SkillMarkdownPresentation.Parse(skill.DirectoryName, _originalManifest);
+                ShowMarkdownPreview(presentation.Body, _originalManifest);
+            }
+            else
+            {
+                ShowTextPreview(_originalManifest);
+            }
+            return;
+        }
+
         if (ProjectFileAccessPolicy.IsTextFile(entry.Name))
         {
             try
             {
                 var content = await _skillStore.ReadTextFileAsync(skill, entry.RelativePath);
                 if (resourceVersion != _resourceVersion || !ReferenceEquals(skill, _selectedSkill)) return;
-                PreviewTitle.Text = entry.RelativePath;
-                PreviewMarkdownBlock.Visibility = Visibility.Collapsed;
-                PreviewTextBox.Visibility = Visibility.Visible;
-                PreviewTextBox.Text = content;
+
+                if (ProjectFileAccessPolicy.IsMarkdownFile(entry.Name))
+                {
+                    ShowMarkdownPreview(content, content);
+                }
+                else
+                {
+                    ShowTextPreview(content);
+                }
             }
-            catch (Exception exception) { ShowStatus(exception.Message, InfoBarSeverity.Warning); }
+            catch (Exception exception)
+            {
+                if (resourceVersion != _resourceVersion || !ReferenceEquals(skill, _selectedSkill)) return;
+                ShowUnsupportedPreview(entry.RelativePath, exception.Message, ProjectFileVisuals.UnavailableGlyph, canOpenExternally: false);
+            }
             return;
         }
-        if (resourceVersion != _resourceVersion || !ReferenceEquals(skill, _selectedSkill)) return;
-        PreviewTitle.Text = entry.RelativePath;
-        PreviewMarkdownBlock.Visibility = Visibility.Collapsed;
-        PreviewTextBox.Visibility = Visibility.Visible;
-        PreviewTextBox.Text = ProjectFileAccessPolicy.CanOpenExternally(entry.Name)
-            ? "不支持直接预览此文件，可点击“使用默认应用打开”。"
-            : "不支持预览或直接打开此文件。";
-        OpenResourceButton.Visibility = ProjectFileAccessPolicy.CanOpenExternally(entry.Name)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+
+        var canOpen = ProjectFileAccessPolicy.CanOpenExternally(entry.Name);
+        var hint = canOpen
+            ? "此文件类型不支持直接在技能工作台内预览，可点击“使用默认应用打开”。"
+            : "出于安全边界限制，网关不会直接执行或预览此类型文件；如需查看请在资源管理器中定位。";
+        ShowUnsupportedPreview(entry.RelativePath, hint, resource.Glyph, canOpen);
+    }
+
+    private void ShowMarkdownPreview(string markdownBody, string copySourceText)
+    {
+        PreviewUnsupportedPanel.Visibility = Visibility.Collapsed;
+        PreviewScroll.Visibility = Visibility.Visible;
+        PreviewTextBlock.Visibility = Visibility.Collapsed;
+        PreviewMarkdownHost.Visibility = Visibility.Visible;
+
+        ReviewMarkdownRenderer.Render(
+            PreviewMarkdownBlock,
+            markdownBody,
+            subduedSeparators: true,
+            copySourceText: copySourceText);
+
+        _previewCopyText = copySourceText;
+        CopyPreviewContentButton.Visibility = string.IsNullOrEmpty(copySourceText) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ShowTextPreview(string content)
+    {
+        PreviewUnsupportedPanel.Visibility = Visibility.Collapsed;
+        PreviewScroll.Visibility = Visibility.Visible;
+        PreviewMarkdownHost.Visibility = Visibility.Collapsed;
+        PreviewTextBlock.Visibility = Visibility.Visible;
+        PreviewTextBlock.Text = content;
+
+        _previewCopyText = content;
+        CopyPreviewContentButton.Visibility = string.IsNullOrEmpty(content) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ShowEmptyOrErrorPreview(SkillListItem skill)
+    {
+        PreviewFileIcon.Glyph = ProjectFileVisuals.UnavailableGlyph;
+        PreviewTitle.Text = "SKILL.md";
+        PreviewFileSizeText.Text = string.Empty;
+        CopyPreviewContentButton.Visibility = Visibility.Collapsed;
+        OpenResourceButton.Visibility = Visibility.Collapsed;
+        ShowUnsupportedPreview("缺少 SKILL.md", skill.Error ?? "技能目录中没有可预览的文件。", ProjectFileVisuals.UnavailableGlyph, canOpenExternally: false);
+    }
+
+    private void ShowUnsupportedPreview(string title, string hint, string glyph, bool canOpenExternally)
+    {
+        PreviewScroll.Visibility = Visibility.Collapsed;
+        PreviewMarkdownHost.Visibility = Visibility.Collapsed;
+        PreviewTextBlock.Visibility = Visibility.Collapsed;
+        PreviewUnsupportedPanel.Visibility = Visibility.Visible;
+        PreviewUnsupportedIcon.Glyph = glyph;
+        PreviewUnsupportedTitle.Text = title;
+        PreviewUnsupportedHint.Text = hint;
+        PreviewUnsupportedOpenButton.Visibility = canOpenExternally ? Visibility.Visible : Visibility.Collapsed;
+        OpenResourceButton.Visibility = canOpenExternally ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void OpenResourceButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedSkill is null || ResourceSelector.SelectedItem is not SkillFileEntry { IsDirectory: false } entry) return;
+        if (_selectedSkill is null || _selectedResource is not { IsDirectory: false } resource) return;
+        var entry = resource.Entry;
         try
         {
             var path = await _skillStore.ResolveExternalResourcePathAsync(_selectedSkill, entry.RelativePath);
             var message = await _shellService.OpenFileAsync(path, entry.Name);
             ShowStatus(message ?? $"已用默认应用打开 {entry.Name}。", message is null ? InfoBarSeverity.Informational : InfoBarSeverity.Warning);
         }
-        catch (Exception exception) { ShowStatus("无法打开该文件：" + exception.Message, InfoBarSeverity.Warning); }
+        catch (Exception exception)
+        {
+            ShowStatus("无法打开该文件：" + exception.Message, InfoBarSeverity.Warning);
+        }
     }
 
-    private async void CodexEnablementSwitch_Toggled(object sender, RoutedEventArgs e)
+    // ==================== Codex Enablement ====================
+
+    private void CardCodexToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_updatingSelection || _selectedSkill is null || _configSnapshot is null || !_selectedSkill.IsValid) return;
+        if (sender is not ToggleSwitch toggle || toggle.Tag is not SkillCardViewModel cardAtEvent) return;
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (toggle.Tag is not SkillCardViewModel card || !ReferenceEquals(card, cardAtEvent)) return;
+            var desired = toggle.IsOn;
+            if ((card.Item.CodexEnabled == true) == desired) return;
+            await ApplyCodexToggleAsync(card.Item, desired, card);
+        });
+    }
+
+    private void CodexEnablementSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingSelection || _selectedSkill is not { } skillAtEvent || _configSnapshot is null || !skillAtEvent.IsValid) return;
+        var desired = CodexEnablementSwitch.IsOn;
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (_selectedSkill is null || !string.Equals(_selectedSkill.DirectoryPath, skillAtEvent.DirectoryPath, StringComparison.OrdinalIgnoreCase))
+                return;
+            if ((_selectedSkill.CodexEnabled == true) == desired) return;
+            await ApplyCodexToggleAsync(_selectedSkill, desired, cardViewModel: null);
+        });
+    }
+
+    private async Task ApplyCodexToggleAsync(SkillListItem skill, bool enabled, SkillCardViewModel? cardViewModel)
+    {
+        if (_configSnapshot is null || !skill.IsValid) return;
+        if (_codexToggleInFlight)
+        {
+            if (cardViewModel is not null)
+            {
+                cardViewModel.IsCodexEnabled = skill.CodexEnabled == true;
+            }
+            else if (_selectedSkill is not null)
+            {
+                UpdateDetailCodexControls(_selectedSkill);
+            }
+            return;
+        }
+        _codexToggleInFlight = true;
+        if (cardViewModel is not null) cardViewModel.IsToggleBusy = true;
         CodexEnablementSwitch.IsEnabled = false;
+
         try
         {
-            _configSnapshot = await _configStore.SetEnabledAsync(_selectedSkill.DirectoryPath,
-                Path.Combine(_selectedSkill.DirectoryPath, "SKILL.md"), CodexEnablementSwitch.IsOn, _configSnapshot.Hash);
+            _configSnapshot = await _configStore.SetEnabledAsync(
+                skill.DirectoryPath,
+                Path.Combine(skill.DirectoryPath, "SKILL.md"),
+                enabled,
+                _configSnapshot.Hash);
             _allSkills = await _skillStore.ListAsync(_configSnapshot.Text);
-            var selected = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, _selectedSkill.DirectoryPath, StringComparison.OrdinalIgnoreCase));
-            ApplySearchFilter();
-            _updatingSelection = true;
-            SkillsList.SelectedItem = selected;
-            _updatingSelection = false;
-            await SelectSkillAsync(selected);
+            UpdateFilterCounts();
+
+            var updated = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, skill.DirectoryPath, StringComparison.OrdinalIgnoreCase));
+            RebuildCatalogCards();
+
+            if (_isDetailView && updated is not null &&
+                string.Equals(_selectedSkill?.DirectoryPath, updated.DirectoryPath, StringComparison.OrdinalIgnoreCase))
+            {
+                _selectedSkill = updated;
+                UpdateDetailStatusVisuals(updated);
+                UpdateDetailDiagnosticBanner(updated);
+                UpdateDetailCodexControls(updated);
+            }
+
             ShowStatus("Codex 配置已保存，请重启 Codex 使修改生效。", InfoBarSeverity.Success);
         }
         catch (Exception exception)
         {
+            if (cardViewModel is not null)
+            {
+                cardViewModel.IsCodexEnabled = skill.CodexEnabled == true;
+            }
             ShowStatus("Codex 配置更新失败（技能文件未改动）：" + exception.Message, InfoBarSeverity.Error);
             await RefreshAsync();
         }
+        finally
+        {
+            _codexToggleInFlight = false;
+            if (cardViewModel is not null) cardViewModel.IsToggleBusy = false;
+            if (_selectedSkill is not null) UpdateDetailCodexControls(_selectedSkill);
+        }
     }
+
+    // ==================== Editing SKILL.md ====================
 
     private void EditButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedSkill is not { IsValid: true }) return;
+        if (_selectedSkill is not { CanEditManifest: true }) return;
+        EnterEditMode();
+    }
+
+    internal void EnterEditModeForAcceptance() => EnterEditMode();
+
+    private void EnterEditMode()
+    {
+        if (_selectedSkill is not { CanEditManifest: true }) return;
         EditorTextBox.Text = _originalManifest;
+        _editorBaselineText = EditorTextBox.Text;
+        EditPreviewToggleButton.IsChecked = false;
+        EditorTextBox.Visibility = Visibility.Visible;
+        EditPreviewScroll.Visibility = Visibility.Collapsed;
         SetEditing(true);
+        UpdateEditorDirtyAndValidation();
+        EditorTextBox.Focus(FocusState.Programmatic);
     }
 
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!_editing || _dialogOpen) return;
         SaveButton.IsEnabled = false;
         await SaveCurrentManifestAsync();
         SaveButton.IsEnabled = true;
@@ -310,22 +950,18 @@ public sealed partial class SkillsPage : Page
     internal async Task<bool> SaveCurrentManifestAsync()
     {
         var skill = _selectedSkill;
-        if (skill is null || !skill.IsValid) return false;
+        if (skill is null || !skill.CanEditManifest) return false;
         try
         {
-            var updated = await _skillStore.SaveManifestAsync(skill, EditorTextBox.Text, skill.ManifestHash);
+            var normalizedContent = NormalizeEditorLineEndings(EditorTextBox.Text, _originalManifest);
+            var updated = await _skillStore.SaveManifestAsync(skill, normalizedContent, skill.ManifestHash);
             _originalManifest = await _skillStore.ReadManifestAsync(updated);
             var selected = updated with { CodexStatus = skill.CodexStatus, CodexEnabled = skill.CodexEnabled };
-            _allSkills = _allSkills.Select(item => item.DirectoryPath == updated.DirectoryPath ? selected : item).ToArray();
-            _updatingSelection = true;
-            try
-            {
-                ApplySearchFilter();
-                SkillsList.SelectedItem = selected;
-            }
-            finally { _updatingSelection = false; }
+            _allSkills = _allSkills.Select(item => string.Equals(item.DirectoryPath, updated.DirectoryPath, StringComparison.OrdinalIgnoreCase) ? selected : item).ToArray();
+            UpdateFilterCounts();
+            RebuildCatalogCards();
             SetEditing(false);
-            await SelectSkillAsync(selected);
+            await LoadDetailAsync(selected);
             ShowStatus("SKILL.md 已保存，Codex 会读取最新内容。", InfoBarSeverity.Success);
             return true;
         }
@@ -336,27 +972,45 @@ public sealed partial class SkillsPage : Page
         }
     }
 
+    private static string NormalizeEditorLineEndings(string text, string original)
+    {
+        var lineEnding = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var lf = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        return lineEnding == "\r\n" ? lf.Replace("\n", "\r\n", StringComparison.Ordinal) : lf;
+    }
+
     private async void CancelEditButton_Click(object sender, RoutedEventArgs e)
     {
         if (!await ConfirmLeaveEditorAsync()) return;
         SetEditing(false);
         EditorTextBox.Text = _originalManifest;
+        _editorBaselineText = EditorTextBox.Text;
     }
 
     private async Task<bool> ConfirmLeaveEditorAsync()
     {
-        if (!_editing || string.Equals(EditorTextBox.Text, _originalManifest, StringComparison.Ordinal)) return true;
+        if (!_editing || string.Equals(EditorTextBox.Text, _editorBaselineText, StringComparison.Ordinal)) return true;
+        if (_dialogOpen) return false;
         var dialog = new ContentDialog
         {
             Title = "SKILL.md 有未保存的修改",
-            Content = "保存当前修改，或放弃修改后继续。",
+            Content = "是否保存当前修改后再继续？",
             PrimaryButtonText = "保存并继续",
             SecondaryButtonText = "放弃修改",
             CloseButtonText = "继续编辑",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot,
         };
-        var result = await dialog.ShowAsync();
+        ContentDialogResult result;
+        _dialogOpen = true;
+        try
+        {
+            result = await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogOpen = false;
+        }
         if (result == ContentDialogResult.Primary) return await SaveCurrentManifestAsync();
         return result == ContentDialogResult.Secondary;
     }
@@ -364,32 +1018,222 @@ public sealed partial class SkillsPage : Page
     private void SetEditing(bool editing)
     {
         _editing = editing;
-        EditorTextBox.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
-        PreviewSurface.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
-        PreviewScroll.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
-        EditButton.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
+        BrowseWorkspace.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
+        EditWorkspace.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        EditPreviewToggleButton.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
         SaveButton.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
         CancelEditButton.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
-        CodexEnablementSwitch.IsEnabled = !editing && _selectedSkill?.IsValid == true && _configSnapshot is not null &&
-            _selectedSkill.CodexStatus is CodexSkillEnablementStatus.Enabled or CodexSkillEnablementStatus.Disabled or CodexSkillEnablementStatus.Unconfigured;
+        UpdateDetailActionButtonsVisibility();
+
+        if (!editing)
+        {
+            DirtyBadge.Visibility = Visibility.Collapsed;
+        }
+        if (_selectedSkill is not null)
+        {
+            UpdateDetailCodexControls(_selectedSkill);
+        }
     }
+
+    private void UpdateDetailActionButtonsVisibility()
+    {
+        if (_editing)
+        {
+            EditButton.Visibility = Visibility.Collapsed;
+            OpenSkillFolderButton.Visibility = Visibility.Collapsed;
+            ExportButton.Visibility = Visibility.Collapsed;
+            DeleteButton.Visibility = Visibility.Collapsed;
+            MoreActionsButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var compact = _compactRequested;
+        EditButton.Visibility = Visibility.Visible;
+        OpenSkillFolderButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        ExportButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        DeleteButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        MoreActionsButton.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void EditorTextBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_editing) return;
+        UpdateEditorDirtyAndValidation();
+        if (EditPreviewToggleButton.IsChecked == true)
+        {
+            RenderEditPreview();
+        }
+    }
+
+    private void UpdateEditorDirtyAndValidation()
+    {
+        var dirty = !string.Equals(EditorTextBox.Text, _editorBaselineText, StringComparison.Ordinal);
+        DirtyBadge.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        UpdateEditorValidation();
+    }
+
+    private void UpdateEditorValidation()
+    {
+        if (_selectedSkill is null) return;
+        var parsed = SkillManifestParser.Parse(_selectedSkill.DirectoryName, EditorTextBox.Text);
+        if (parsed.IsValid && parsed.DirectoryNameMatches)
+        {
+            EditorValidationBadge.Background = ResolveThemeBrush("SystemFillColorSuccessBackgroundBrush", "LayerFillColorDefaultBrush");
+            EditorValidationIcon.Glyph = "\uE73E";
+            EditorValidationIcon.Foreground = ResolveThemeBrush("SystemFillColorSuccessBrush", "TextFillColorPrimaryBrush");
+            EditorValidationText.Foreground = ResolveThemeBrush("SystemFillColorSuccessBrush", "TextFillColorPrimaryBrush");
+            EditorValidationText.Text = "Front matter 有效";
+        }
+        else if (parsed.IsValid)
+        {
+            EditorValidationBadge.Background = ResolveThemeBrush("SystemFillColorCautionBackgroundBrush", "LayerFillColorDefaultBrush");
+            EditorValidationIcon.Glyph = "\uE7BA";
+            EditorValidationIcon.Foreground = ResolveThemeBrush("SystemFillColorCautionBrush", "TextFillColorPrimaryBrush");
+            EditorValidationText.Foreground = ResolveThemeBrush("SystemFillColorCautionBrush", "TextFillColorPrimaryBrush");
+            EditorValidationText.Text = $"name（{parsed.Name}）与文件夹名（{_selectedSkill.DirectoryName}）不一致";
+        }
+        else
+        {
+            EditorValidationBadge.Background = ResolveThemeBrush("SystemFillColorCriticalBackgroundBrush", "LayerFillColorDefaultBrush");
+            EditorValidationIcon.Glyph = "\uEA39";
+            EditorValidationIcon.Foreground = ResolveThemeBrush("SystemFillColorCriticalBrush", "TextFillColorPrimaryBrush");
+            EditorValidationText.Foreground = ResolveThemeBrush("SystemFillColorCriticalBrush", "TextFillColorPrimaryBrush");
+            EditorValidationText.Text = parsed.Error ?? "YAML front matter 无效";
+        }
+    }
+
+    private void EditPreviewToggleButton_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_editing) return;
+        var preview = EditPreviewToggleButton.IsChecked == true;
+        EditorTextBox.Visibility = preview ? Visibility.Collapsed : Visibility.Visible;
+        EditPreviewScroll.Visibility = preview ? Visibility.Visible : Visibility.Collapsed;
+        if (preview)
+        {
+            RenderEditPreview();
+        }
+    }
+
+    private void RenderEditPreview()
+    {
+        if (_selectedSkill is null) return;
+        var presentation = SkillMarkdownPresentation.Parse(_selectedSkill.DirectoryName, EditorTextBox.Text);
+        ReviewMarkdownRenderer.Render(
+            EditPreviewMarkdownBlock,
+            presentation.Body,
+            subduedSeparators: true,
+            copySourceText: EditorTextBox.Text);
+    }
+
+    private void EditorWrapToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        EditorTextBox.TextWrapping = EditorWrapToggle.IsChecked == true ? TextWrapping.Wrap : TextWrapping.NoWrap;
+    }
+
+    // ==================== CRUD & Shell Actions ====================
+
+    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
 
     private async void NewButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_dialogOpen) return;
         if (_editing && !await ConfirmLeaveEditorAsync()) return;
-        var name = new TextBox { PlaceholderText = "例如 code-review", MaxLength = 64 };
-        var description = new TextBox { PlaceholderText = "说明这个技能的用途和使用时机", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 92 };
-        var body = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = "文件夹名称将作为技能名称，请使用小写字母、数字和连字符（-）。", TextWrapping = TextWrapping.Wrap }, name, description } };
-        var dialog = new ContentDialog { Title = "新建技能", Content = body, PrimaryButtonText = "创建", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary, XamlRoot = XamlRoot };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var name = new TextBox
+        {
+            Header = "技能名称（文件夹名）",
+            PlaceholderText = "例如 code-review",
+            MaxLength = 64,
+        };
+        var nameValidation = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = ResolveThemeBrush("SystemFillColorCriticalBrush", "TextFillColorSecondaryBrush"),
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+        };
+        var description = new TextBox
+        {
+            Header = "技能说明",
+            PlaceholderText = "说明这个技能的用途和使用时机",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 96,
+        };
+        var body = new StackPanel
+        {
+            Spacing = 8,
+            MinWidth = 420,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = "文件夹名称将作为技能标识，请使用小写字母、数字和连字符（-）。",
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush", "TextFillColorPrimaryBrush"),
+                },
+                name,
+                nameValidation,
+                description,
+            },
+        };
+        var dialog = new ContentDialog
+        {
+            Title = "新建技能",
+            Content = body,
+            PrimaryButtonText = "创建",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = false,
+            XamlRoot = XamlRoot,
+        };
+
+        void UpdateCreateValidation()
+        {
+            var rawName = name.Text;
+            var hasName = !string.IsNullOrWhiteSpace(rawName);
+            var validName = SkillPagePresentation.IsValidSkillSlug(rawName);
+            var hasDescription = !string.IsNullOrWhiteSpace(description.Text);
+
+            if (hasName && !validName)
+            {
+                nameValidation.Text = "名称只能包含小写字母、数字和连字符（例如 code-review），且不能以连字符开头或结尾。";
+                nameValidation.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                nameValidation.Visibility = Visibility.Collapsed;
+            }
+
+            dialog.IsPrimaryButtonEnabled = validName && hasDescription;
+        }
+
+        name.TextChanged += (_, _) => UpdateCreateValidation();
+        description.TextChanged += (_, _) => UpdateCreateValidation();
+
+        ContentDialogResult result;
+        _dialogOpen = true;
+        try
+        {
+            result = await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogOpen = false;
+        }
+        if (result != ContentDialogResult.Primary) return;
+
         try
         {
             var created = await _skillStore.CreateAsync(name.Text, description.Text);
             await RefreshAsync();
-            SkillsList.SelectedItem = _allSkills.FirstOrDefault(item => item.DirectoryPath == created.DirectoryPath);
+            await OpenSkillDetailAsync(created);
             ShowStatus("已创建技能及 SKILL.md。", InfoBarSeverity.Success);
         }
-        catch (Exception exception) { ShowStatus("创建失败：" + exception.Message, InfoBarSeverity.Error); }
+        catch (Exception exception)
+        {
+            ShowStatus("创建失败：" + exception.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async void ImportButton_Click(object sender, RoutedEventArgs e)
@@ -404,15 +1248,23 @@ public sealed partial class SkillsPage : Page
             if (folder is null) return;
             var imported = await _skillStore.ImportAsync(folder.Path);
             await RefreshAsync();
-            SkillsList.SelectedItem = _allSkills.FirstOrDefault(item => item.DirectoryPath == imported.DirectoryPath);
+            await OpenSkillDetailAsync(imported);
             ShowStatus($"已导入技能 {imported.Title}。", InfoBarSeverity.Success);
         }
-        catch (Exception exception) { ShowStatus("导入失败（未覆盖现有技能）：" + exception.Message, InfoBarSeverity.Error); }
+        catch (Exception exception)
+        {
+            ShowStatus("导入失败（未覆盖现有技能）：" + exception.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async void ExportButton_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedSkill is null) return;
+        await ExportSkillAsync(_selectedSkill);
+    }
+
+    private async Task ExportSkillAsync(SkillListItem skill)
+    {
         try
         {
             var picker = new FolderPicker();
@@ -420,33 +1272,64 @@ public sealed partial class SkillsPage : Page
             WinRT.Interop.InitializeWithWindow.Initialize(picker, ((App)Application.Current).MainWindowHandle);
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null) return;
-            await _skillStore.ExportAsync(_selectedSkill, folder.Path);
-            ShowStatus($"技能已导出到 {Path.Combine(folder.Path, _selectedSkill.DirectoryName)}。", InfoBarSeverity.Success);
+            await _skillStore.ExportAsync(skill, folder.Path);
+            ShowStatus($"技能已导出到 {Path.Combine(folder.Path, skill.DirectoryName)}。", InfoBarSeverity.Success);
         }
-        catch (Exception exception) { ShowStatus("导出失败：" + exception.Message, InfoBarSeverity.Error); }
+        catch (Exception exception)
+        {
+            ShowStatus("导出失败：" + exception.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async void DeleteButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedSkill is null || (_editing && !await ConfirmLeaveEditorAsync())) return;
+        if (_selectedSkill is null) return;
+        await DeleteSkillAsync(_selectedSkill);
+    }
+
+    private async Task DeleteSkillAsync(SkillListItem skill)
+    {
+        if (_dialogOpen) return;
+        if (_editing && !await ConfirmLeaveEditorAsync()) return;
+
         var dialog = new ContentDialog
         {
             Title = "将技能移至 Windows 回收站？",
-            Content = _selectedSkill.DirectoryPath,
+            Content = $"技能“{skill.Title}”的文件夹将被移至回收站：\n{skill.DirectoryPath}",
             PrimaryButtonText = "移至回收站",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot,
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        ContentDialogResult result;
+        _dialogOpen = true;
         try
         {
-            var deleted = _selectedSkill.Title;
-            await _skillStore.DeleteAsync(_selectedSkill);
-            await RefreshAsync();
-            ShowStatus($"{deleted} 已移至 Windows 回收站。", InfoBarSeverity.Success);
+            result = await dialog.ShowAsync();
         }
-        catch (Exception exception) { ShowStatus("移至回收站失败（原文件夹未改动）：" + exception.Message, InfoBarSeverity.Error); }
+        finally
+        {
+            _dialogOpen = false;
+        }
+        if (result != ContentDialogResult.Primary) return;
+
+        try
+        {
+            var deletedTitle = skill.Title;
+            await _skillStore.DeleteAsync(skill);
+            if (string.Equals(_selectedSkill?.DirectoryPath, skill.DirectoryPath, StringComparison.OrdinalIgnoreCase))
+            {
+                _selectedSkill = null;
+                SetEditing(false);
+                SetDetailViewMode(false);
+            }
+            await RefreshAsync();
+            ShowStatus($"{deletedTitle} 已移至 Windows 回收站。", InfoBarSeverity.Success);
+        }
+        catch (Exception exception)
+        {
+            ShowStatus("移至回收站失败（原文件夹未改动）：" + exception.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async void OpenRootButton_Click(object sender, RoutedEventArgs e)
@@ -457,7 +1340,93 @@ public sealed partial class SkillsPage : Page
             if (!Directory.Exists(root)) Directory.CreateDirectory(root);
             await Launcher.LaunchFolderAsync(await Windows.Storage.StorageFolder.GetFolderFromPathAsync(root));
         }
-        catch (Exception exception) { ShowStatus("无法打开技能目录：" + exception.Message, InfoBarSeverity.Error); }
+        catch (Exception exception)
+        {
+            ShowStatus("无法打开技能目录：" + exception.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private async void OpenSkillFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedSkill is null) return;
+        var message = await _shellService.OpenFolderAsync(_selectedSkill.DirectoryPath);
+        if (message is not null) ShowStatus(message, InfoBarSeverity.Warning);
+    }
+
+    private void CopyRootButton_Click(object sender, RoutedEventArgs e)
+    {
+        CopyTextToClipboard(_skillStore.SkillRootPath, "已复制用户技能目录路径。");
+    }
+
+    private void CopySkillPathButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedSkill is null) return;
+        CopyTextToClipboard(_selectedSkill.DirectoryPath, "已复制技能目录路径。");
+    }
+
+    private void CopyPreviewContentButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_previewCopyText)) return;
+        CopyTextToClipboard(_previewCopyText, "已复制文件内容。");
+    }
+
+    private void CopyTextToClipboard(string text, string confirmation)
+    {
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(text);
+            Clipboard.SetContent(package);
+            ShowStatus(confirmation, InfoBarSeverity.Informational);
+        }
+        catch (Exception exception)
+        {
+            ShowStatus("复制失败：" + exception.Message, InfoBarSeverity.Warning);
+        }
+    }
+
+    // ==================== Card Context Menu Handlers ====================
+
+    private async void CardOpenDetailMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: SkillCardViewModel card })
+        {
+            await OpenSkillDetailAsync(card.Item);
+        }
+    }
+
+    private async void CardEditMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: SkillCardViewModel card })
+        {
+            await OpenSkillDetailAsync(card.Item);
+            EnterEditMode();
+        }
+    }
+
+    private async void CardOpenFolderMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: SkillCardViewModel card })
+        {
+            var message = await _shellService.OpenFolderAsync(card.Item.DirectoryPath);
+            if (message is not null) ShowStatus(message, InfoBarSeverity.Warning);
+        }
+    }
+
+    private async void CardExportMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: SkillCardViewModel card })
+        {
+            await ExportSkillAsync(card.Item);
+        }
+    }
+
+    private async void CardDeleteMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: SkillCardViewModel card })
+        {
+            await DeleteSkillAsync(card.Item);
+        }
     }
 
     private void ShowStatus(string message, InfoBarSeverity severity)

@@ -16,10 +16,12 @@ public sealed record SkillListItem(
     bool HasUtf8Bom,
     bool DirectoryNameMatches,
     CodexSkillEnablementStatus CodexStatus,
-    bool? CodexEnabled)
+    bool? CodexEnabled,
+    string? Version = null)
 {
     public string Title => DisplayName ?? Name ?? DirectoryName;
     public bool IsValid => Name is not null && Error is null;
+    public bool CanEditManifest => !string.IsNullOrEmpty(ManifestHash);
     public string StatusSummary => Error ?? (!DirectoryNameMatches ? $"文件夹名与技能名（{Name}）不一致" : CodexStatus switch
     {
         CodexSkillEnablementStatus.Enabled => "Codex 已启用",
@@ -28,6 +30,30 @@ public sealed record SkillListItem(
         CodexSkillEnablementStatus.Conflict => "Codex 配置重复",
         _ => "Codex 状态未知",
     });
+
+    public string ShortStatusBadge => !IsValid
+        ? "需修复"
+        : !DirectoryNameMatches
+            ? "名称不一致"
+            : CodexStatus switch
+            {
+                CodexSkillEnablementStatus.Enabled => "Codex 已启用",
+                CodexSkillEnablementStatus.Disabled => "Codex 已禁用",
+                CodexSkillEnablementStatus.Unconfigured => "Codex 默认",
+                CodexSkillEnablementStatus.Conflict => "配置冲突",
+                _ => "配置未知",
+            };
+
+    public string ResolveCodexStatusText(bool hasConfigSnapshot) => !hasConfigSnapshot
+        ? "无法读取 Codex 配置文件，状态未知。"
+        : CodexStatus switch
+        {
+            CodexSkillEnablementStatus.Enabled => "已在 Codex 配置中启用；重启 Codex 后生效。",
+            CodexSkillEnablementStatus.Disabled => "已在 Codex 配置中禁用；重启 Codex 后生效。",
+            CodexSkillEnablementStatus.Unconfigured => "使用 Codex 默认设置（未单独配置）。",
+            CodexSkillEnablementStatus.Conflict => "Codex 配置中有重复条目，请先清理后再开关。",
+            _ => "无法解析 Codex 配置文件，请先检查配置格式。",
+        };
 }
 
 public sealed record SkillFileEntry(string RelativePath, string Name, bool IsDirectory, long? Length);
@@ -145,6 +171,13 @@ public sealed class LocalSkillStore
         }
 
         var parsed = text is null ? null : SkillManifestParser.Parse(directoryName, text);
+        string? version = null;
+        if (text is not null)
+        {
+            var (frontMatter, _, _) = SkillManifestParser.ExtractFrontMatterAndBody(text);
+            if (frontMatter is not null)
+                version = SkillManifestParser.ReadOptionalDisplayValue(frontMatter, "version");
+        }
         if (error is null && parsed is { IsValid: false }) error = parsed.Error;
         var metadataPath = Path.Combine(directory, "agents", "openai.yaml");
         var displayName = (null as string);
@@ -166,7 +199,7 @@ public sealed class LocalSkillStore
 
         var status = CodexSkillConfigEditor.Inspect(codexConfig, directory);
         return new(directoryName, directory, parsed?.Name, displayName, shortDescription ?? parsed?.Description, error,
-            hash, hasBom, parsed?.DirectoryNameMatches ?? false, status.Status, status.Enabled);
+            hash, hasBom, parsed?.DirectoryNameMatches ?? false, status.Status, status.Enabled, version);
     }
 
     private string ReadManifest(SkillListItem skill, CancellationToken cancellationToken)
