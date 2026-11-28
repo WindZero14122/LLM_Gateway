@@ -2672,6 +2672,10 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             {
                 await LoadSortedUsageGroupsAsync(version, CancellationToken.None);
                 RenderUsageTrend();
+                if (_usageHeatmapLoadedYear != UsageHeatmap.SelectedYear)
+                {
+                    await LoadUsageHeatmapAsync(force: false, year: UsageHeatmap.SelectedYear);
+                }
             }
             else if (view == "race")
             {
@@ -2696,7 +2700,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     }
 
     private void UsageHeatmap_YearRequested(object? sender, int year)
-        => _ = LoadUsageHeatmapAsync(force: true, year: year);
+        => _ = LoadUsageHeatmapAsync(force: false, year: year);
 
     private void UsageHeatmap_RefreshRequested(object? sender, EventArgs e)
         => _ = LoadUsageHeatmapAsync(force: true, year: UsageHeatmap.SelectedYear);
@@ -2715,6 +2719,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             var selectedYear = year ?? (UsageHeatmap.SelectedYear == 0 ? currentYear : UsageHeatmap.SelectedYear);
             if (!force && _usageHeatmapLoadedYear == selectedYear)
             {
+                UsageHeatmap.SetLoading(false);
+                UsageHeatmap.RestoreDisplayedYearSelection();
                 return;
             }
 
@@ -2746,9 +2752,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 _usageHeatmapYearsLoaded = true;
             }
 
-            UsageHeatmap.SetYears(_usageHeatmapYears, selectedYear);
+            UsageHeatmap.ApplySnapshot(_usageHeatmapYears, selectedYear, days);
             _usageHeatmapLoadedYear = selectedYear;
-            UsageHeatmap.SetDays(selectedYear, days);
         }
         catch (OperationCanceledException)
         {

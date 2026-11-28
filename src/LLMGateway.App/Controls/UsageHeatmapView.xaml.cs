@@ -18,7 +18,6 @@ public sealed partial class UsageHeatmapView : UserControl
     private const int CellSize = 10;
     private const string DateFormat = "yyyy-MM-dd";
     private readonly Dictionary<DateOnly, Button> _dateButtons = [];
-    private readonly Dictionary<DateOnly, Border> _cellFills = [];
     private IReadOnlyDictionary<DateOnly, UsageHeatmapDay> _daysByDate = new Dictionary<DateOnly, UsageHeatmapDay>();
     private IReadOnlyList<long> _thresholds = [];
     private SolidColorBrush[] _heatmapBrushes = [];
@@ -26,6 +25,8 @@ public sealed partial class UsageHeatmapView : UserControl
     private Color? _cachedAccentColor;
     private DateOnly? _selectedDate;
     private bool _updatingYears;
+    private bool? _compactHeader;
+    private int? _requestedYear;
     private int _year;
     private int _structureYear;
     private DateOnly _today;
@@ -33,7 +34,8 @@ public sealed partial class UsageHeatmapView : UserControl
     public event EventHandler<int>? YearRequested;
     public event EventHandler? RefreshRequested;
 
-    public int SelectedYear => _year;
+    public int SelectedYear
+        => YearComboBox.SelectedItem is ComboBoxItem { Tag: int year } ? year : _year;
 
     public UsageHeatmapView()
     {
@@ -42,39 +44,95 @@ public sealed partial class UsageHeatmapView : UserControl
         _today = GetToday();
     }
 
-    public void SetYears(IEnumerable<int> years, int selectedYear)
+    public void ApplySnapshot(
+        IEnumerable<int> years,
+        int selectedYear,
+        IReadOnlyList<UsageHeatmapDay> days)
     {
+        ArgumentNullException.ThrowIfNull(years);
+        ArgumentNullException.ThrowIfNull(days);
+
+        var yearChanged = _year != selectedYear;
+        var availableYears = years.Append(selectedYear).Distinct().OrderDescending().ToArray();
         _updatingYears = true;
         try
         {
-            YearComboBox.Items.Clear();
-            var availableYears = years.Append(selectedYear).Distinct().OrderDescending().ToArray();
-            foreach (var year in availableYears)
+            if (!YearItemsMatch(availableYears))
             {
-                YearComboBox.Items.Add(new ComboBoxItem
+                YearComboBox.Items.Clear();
+                foreach (var year in availableYears)
                 {
-                    Content = year.ToString(CultureInfo.InvariantCulture),
-                    Tag = year
-                });
+                    YearComboBox.Items.Add(new ComboBoxItem
+                    {
+                        Content = year.ToString(CultureInfo.InvariantCulture),
+                        Tag = year
+                    });
+                }
             }
 
-            YearComboBox.SelectedItem = YearComboBox.Items
+            var selectedItem = YearComboBox.Items
                 .OfType<ComboBoxItem>()
                 .FirstOrDefault(item => item.Tag is int year && year == selectedYear);
-            var yearChanged = _year != selectedYear;
-            if (yearChanged)
+            if (selectedItem is not null && !ReferenceEquals(YearComboBox.SelectedItem, selectedItem))
             {
-                _daysByDate = new Dictionary<DateOnly, UsageHeatmapDay>();
-                _selectedDate = null;
-                _year = selectedYear;
-                _today = GetToday();
-                EnsureCalendarStructure();
-                _thresholds = [];
-                RefreshBrushCache();
-                ApplyDayVisuals();
+                YearComboBox.SelectedItem = selectedItem;
             }
+        }
+        finally
+        {
+            _updatingYears = false;
+        }
 
-            _year = selectedYear;
+        if (yearChanged)
+        {
+            _selectedDate = null;
+        }
+
+        _year = selectedYear;
+        _requestedYear = null;
+        _daysByDate = days.ToDictionary(static day => day.Date);
+        _today = GetToday();
+        _thresholds = BuildThresholds(days);
+        RefreshBrushCache();
+        EnsureCalendarStructure();
+        SetLoading(false);
+        SetError(null);
+        ApplyDayVisuals();
+    }
+
+    private bool YearItemsMatch(IReadOnlyList<int> years)
+    {
+        if (YearComboBox.Items.Count != years.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < years.Count; index++)
+        {
+            if (YearComboBox.Items[index] is not ComboBoxItem { Tag: int year } || year != years[index])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public void RestoreDisplayedYearSelection()
+    {
+        _requestedYear = null;
+        var displayedItem = YearComboBox.Items
+            .OfType<ComboBoxItem>()
+            .FirstOrDefault(item => item.Tag is int year && year == _year);
+        if (displayedItem is null || ReferenceEquals(YearComboBox.SelectedItem, displayedItem))
+        {
+            return;
+        }
+
+        _updatingYears = true;
+        try
+        {
+            YearComboBox.SelectedItem = displayedItem;
         }
         finally
         {
@@ -94,52 +152,55 @@ public sealed partial class UsageHeatmapView : UserControl
         if (!string.IsNullOrWhiteSpace(message))
         {
             ErrorInfoBar.Message = message;
+            RestoreDisplayedYearSelection();
         }
-    }
-
-    public void SetDays(int year, IReadOnlyList<UsageHeatmapDay> days)
-    {
-        if (_year != year)
-        {
-            _selectedDate = null;
-        }
-
-        _year = year;
-        _daysByDate = days.ToDictionary(static day => day.Date);
-        _today = GetToday();
-        _thresholds = BuildThresholds(days);
-        EnsureCalendarStructure();
-        RefreshBrushCache();
-        SetLoading(false);
-        SetError(null);
-        ApplyDayVisuals();
     }
 
     private void YearComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_updatingYears || YearComboBox.SelectedItem is not ComboBoxItem { Tag: int year } || year == _year)
+        if (_updatingYears || YearComboBox.SelectedItem is not ComboBoxItem { Tag: int year } || year == _requestedYear)
         {
             return;
         }
 
-        if (_year != year)
-        {
-            _daysByDate = new Dictionary<DateOnly, UsageHeatmapDay>();
-            _selectedDate = null;
-            _year = year;
-            _today = GetToday();
-            EnsureCalendarStructure();
-            _thresholds = [];
-            RefreshBrushCache();
-            ApplyDayVisuals();
-        }
-
-        _year = year;
+        _requestedYear = year;
         YearRequested?.Invoke(this, year);
     }
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e)
         => RefreshRequested?.Invoke(this, EventArgs.Empty);
+
+    private void HeatmapHeaderGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var compact = e.NewSize.Width < 640;
+        if (_compactHeader == compact)
+        {
+            return;
+        }
+
+        _compactHeader = compact;
+        if (compact)
+        {
+            HeatmapHeaderGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            HeatmapHeaderGrid.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
+            HeatmapHeaderGrid.ColumnDefinitions[2].Width = new GridLength(0);
+            Grid.SetColumnSpan(HeatmapHeaderText, 2);
+            Grid.SetRow(YearComboBox, 1);
+            Grid.SetColumn(YearComboBox, 0);
+            Grid.SetRow(RefreshHeatmapButton, 1);
+            Grid.SetColumn(RefreshHeatmapButton, 1);
+            return;
+        }
+
+        HeatmapHeaderGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+        HeatmapHeaderGrid.ColumnDefinitions[1].Width = GridLength.Auto;
+        HeatmapHeaderGrid.ColumnDefinitions[2].Width = GridLength.Auto;
+        Grid.SetColumnSpan(HeatmapHeaderText, 1);
+        Grid.SetRow(YearComboBox, 0);
+        Grid.SetColumn(YearComboBox, 1);
+        Grid.SetRow(RefreshHeatmapButton, 0);
+        Grid.SetColumn(RefreshHeatmapButton, 2);
+    }
 
     private void UsageHeatmapView_ActualThemeChanged(FrameworkElement sender, object args)
     {
@@ -162,7 +223,6 @@ public sealed partial class UsageHeatmapView : UserControl
         CalendarGrid.RowDefinitions.Clear();
         CalendarGrid.ColumnDefinitions.Clear();
         _dateButtons.Clear();
-        _cellFills.Clear();
         _structureYear = _year;
 
         var firstDay = new DateOnly(_year, 1, 1);
@@ -189,12 +249,11 @@ public sealed partial class UsageHeatmapView : UserControl
         {
             var week = (date.DayNumber - gridStart.DayNumber) / 7;
             var weekdayRow = ((int)date.DayOfWeek + 6) % 7 + 1;
-            var (button, fill) = CreateDayButton(date);
+            var button = CreateDayButton(date);
             Grid.SetColumn(button, week + 1);
             Grid.SetRow(button, weekdayRow);
             CalendarGrid.Children.Add(button);
             _dateButtons.Add(date, button);
-            _cellFills.Add(date, fill);
         }
     }
 
@@ -206,12 +265,19 @@ public sealed partial class UsageHeatmapView : UserControl
         }
 
         ConfigureLegend(_thresholds);
-        ApplyCellBrushes();
         foreach (var (date, button) in _dateButtons)
         {
             _daysByDate.TryGetValue(date, out var day);
-            button.IsEnabled = date <= _today;
-            AutomationProperties.SetName(button, GetDayDescription(date, day, date > _today));
+            var isFuture = date > _today;
+            var description = GetDayDescription(date, day, isFuture);
+            button.IsEnabled = !isFuture;
+            button.Background = GetCellBrush(day, _thresholds);
+            button.BorderBrush = GetCellBorder(day, date);
+            if (!string.Equals(AutomationProperties.GetName(button), description, StringComparison.Ordinal))
+            {
+                AutomationProperties.SetName(button, description);
+            }
+
         }
 
         if (_today.Year < _year)
@@ -239,7 +305,7 @@ public sealed partial class UsageHeatmapView : UserControl
         foreach (var (date, button) in _dateButtons)
         {
             _daysByDate.TryGetValue(date, out var day);
-            _cellFills[date].Background = GetCellBrush(day, _thresholds);
+            button.Background = GetCellBrush(day, _thresholds);
             button.BorderBrush = GetCellBorder(day, date);
         }
     }
@@ -294,16 +360,11 @@ public sealed partial class UsageHeatmapView : UserControl
         }
     }
 
-    private (Button Button, Border Fill) CreateDayButton(DateOnly date)
+    private Button CreateDayButton(DateOnly date)
     {
-        var fill = new Border
-        {
-            CornerRadius = new CornerRadius(2),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch
-        };
         var button = new Button
         {
+            Style = (Style)Resources["UsageHeatmapCellButtonStyle"],
             Width = CellSize,
             Height = CellSize,
             MinWidth = CellSize,
@@ -313,29 +374,17 @@ public sealed partial class UsageHeatmapView : UserControl
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(3),
             IsTabStop = false,
-            Background = new SolidColorBrush(Colors.Transparent),
+            Background = GetHeatmapBrush(0),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
             Tag = date
         };
-        button.Content = fill;
         button.IsEnabled = date <= _today;
         AutomationProperties.SetAutomationId(button, $"UsageHeatmapDay_{date:yyyyMMdd}");
         AutomationProperties.SetName(button, GetDayDescription(date, null, date > _today));
         button.Click += DayButton_Click;
         button.KeyDown += DayButton_KeyDown;
-        button.PointerEntered += DayButton_PointerEntered;
-        return (button, fill);
-    }
-
-    private void DayButton_PointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is Button { Tag: DateOnly date } button)
-        {
-            ToolTipService.SetToolTip(
-                button,
-                GetDayDescription(date, _daysByDate.GetValueOrDefault(date), date > _today));
-        }
+        return button;
     }
 
     private void DayButton_Click(object sender, RoutedEventArgs e)

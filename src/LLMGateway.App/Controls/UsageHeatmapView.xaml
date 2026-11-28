@@ -6,21 +6,69 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
+    <UserControl.Resources>
+        <Style x:Key="UsageHeatmapCellButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="CellVisual"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver" />
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="CellVisual.Opacity" Value="0.72" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="CellVisual.Opacity" Value="0.42" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup x:Name="FocusStates">
+                                    <VisualState x:Name="Unfocused" />
+                                    <VisualState x:Name="PointerFocused" />
+                                    <VisualState x:Name="Focused">
+                                        <VisualState.Setters>
+                                            <Setter Target="CellVisual.BorderThickness" Value="2" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
     <StackPanel Spacing="12">
-        <Grid ColumnSpacing="12">
+        <Grid x:Name="HeatmapHeaderGrid" ColumnSpacing="12" RowSpacing="8"
+              SizeChanged="HeatmapHeaderGrid_SizeChanged">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <StackPanel Spacing="2" VerticalAlignment="Center">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <StackPanel x:Name="HeatmapHeaderText" Grid.Column="0" Spacing="2" VerticalAlignment="Center">
                 <TextBlock Text="全年 Token 用量" Style="{ThemeResource SubtitleTextBlockStyle}" />
                 <TextBlock Text="每天输入与输出 Token 的合计，颜色按所选年份的用量分布计算。" Opacity="0.72" TextWrapping="Wrap" />
             </StackPanel>
             <ComboBox x:Name="YearComboBox" Grid.Column="1" MinWidth="110" VerticalAlignment="Center"
                       AutomationProperties.Name="热力图年份" AutomationProperties.AutomationId="UsageHeatmapYearCombo"
                       SelectionChanged="YearComboBox_SelectionChanged" />
-            <Button Grid.Column="2" Content="刷新热力图" VerticalAlignment="Center"
+            <Button x:Name="RefreshHeatmapButton" Grid.Column="2" Content="刷新热力图" VerticalAlignment="Center"
                     AutomationProperties.AutomationId="UsageHeatmapRefreshButton" Click="RefreshButton_Click" />
         </Grid>
 
