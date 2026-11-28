@@ -791,7 +791,8 @@
 
 
                     <!-- ============ 使用统计 ============ -->
-                    <StackPanel x:Name="UsageSection" Spacing="12" Visibility="Collapsed">
+                    <StackPanel x:Name="UsageSection" Spacing="12" Visibility="Collapsed"
+                                SizeChanged="UsageSection_SizeChanged">
                         <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -1047,6 +1048,20 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+                        <Grid ColumnSpacing="12" HorizontalAlignment="Right">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="UsageRacePreviousPageButton" Content="上一页"
+                                    AutomationProperties.AutomationId="UsageRacePreviousPageButton"
+                                    Click="UsageRacePreviousPageButton_Click" />
+                            <TextBlock x:Name="UsageRacePageText" Grid.Column="1" VerticalAlignment="Center" />
+                            <Button x:Name="UsageRaceNextPageButton" Grid.Column="2" Content="下一页"
+                                    AutomationProperties.AutomationId="UsageRaceNextPageButton"
+                                    Click="UsageRaceNextPageButton_Click" />
+                        </Grid>
                         </StackPanel>
 
                         <!-- ============ 搜索请求统计 ============ -->
@@ -1117,6 +1132,20 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+                        <Grid ColumnSpacing="12" HorizontalAlignment="Right">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="SearchUsagePreviousPageButton" Content="上一页"
+                                    AutomationProperties.AutomationId="SearchUsagePreviousPageButton"
+                                    Click="SearchUsagePreviousPageButton_Click" />
+                            <TextBlock x:Name="SearchUsagePageText" Grid.Column="1" VerticalAlignment="Center" />
+                            <Button x:Name="SearchUsageNextPageButton" Grid.Column="2" Content="下一页"
+                                    AutomationProperties.AutomationId="SearchUsageNextPageButton"
+                                    Click="SearchUsageNextPageButton_Click" />
+                        </Grid>
                             <TextBlock x:Name="SearchUsageEmptyText" Text="此范围内没有搜索请求。" Opacity="0.72"
                                        TextAlignment="Center" Margin="0,12" Visibility="Collapsed" />
                         </StackPanel>

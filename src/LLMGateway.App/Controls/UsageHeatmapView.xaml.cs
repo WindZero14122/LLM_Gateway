@@ -18,10 +18,17 @@ public sealed partial class UsageHeatmapView : UserControl
     private const int CellSize = 10;
     private const string DateFormat = "yyyy-MM-dd";
     private readonly Dictionary<DateOnly, Button> _dateButtons = [];
-    private IReadOnlyList<UsageHeatmapDay> _days = [];
+    private readonly Dictionary<DateOnly, Border> _cellFills = [];
+    private IReadOnlyDictionary<DateOnly, UsageHeatmapDay> _daysByDate = new Dictionary<DateOnly, UsageHeatmapDay>();
+    private IReadOnlyList<long> _thresholds = [];
+    private SolidColorBrush[] _heatmapBrushes = [];
+    private SolidColorBrush _accentBrush = new(Colors.Green);
+    private Color? _cachedAccentColor;
     private DateOnly? _selectedDate;
     private bool _updatingYears;
     private int _year;
+    private int _structureYear;
+    private DateOnly _today;
 
     public event EventHandler<int>? YearRequested;
     public event EventHandler? RefreshRequested;
@@ -32,6 +39,7 @@ public sealed partial class UsageHeatmapView : UserControl
     {
         InitializeComponent();
         ActualThemeChanged += UsageHeatmapView_ActualThemeChanged;
+        _today = GetToday();
     }
 
     public void SetYears(IEnumerable<int> years, int selectedYear)
@@ -53,12 +61,17 @@ public sealed partial class UsageHeatmapView : UserControl
             YearComboBox.SelectedItem = YearComboBox.Items
                 .OfType<ComboBoxItem>()
                 .FirstOrDefault(item => item.Tag is int year && year == selectedYear);
-            if (_year != selectedYear)
+            var yearChanged = _year != selectedYear;
+            if (yearChanged)
             {
-                _days = [];
+                _daysByDate = new Dictionary<DateOnly, UsageHeatmapDay>();
                 _selectedDate = null;
                 _year = selectedYear;
-                RenderCalendar();
+                _today = GetToday();
+                EnsureCalendarStructure();
+                _thresholds = [];
+                RefreshBrushCache();
+                ApplyDayVisuals();
             }
 
             _year = selectedYear;
@@ -86,11 +99,20 @@ public sealed partial class UsageHeatmapView : UserControl
 
     public void SetDays(int year, IReadOnlyList<UsageHeatmapDay> days)
     {
+        if (_year != year)
+        {
+            _selectedDate = null;
+        }
+
         _year = year;
-        _days = days;
+        _daysByDate = days.ToDictionary(static day => day.Date);
+        _today = GetToday();
+        _thresholds = BuildThresholds(days);
+        EnsureCalendarStructure();
+        RefreshBrushCache();
         SetLoading(false);
         SetError(null);
-        RenderCalendar();
+        ApplyDayVisuals();
     }
 
     private void YearComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -102,10 +124,14 @@ public sealed partial class UsageHeatmapView : UserControl
 
         if (_year != year)
         {
-            _days = [];
+            _daysByDate = new Dictionary<DateOnly, UsageHeatmapDay>();
             _selectedDate = null;
             _year = year;
-            RenderCalendar();
+            _today = GetToday();
+            EnsureCalendarStructure();
+            _thresholds = [];
+            RefreshBrushCache();
+            ApplyDayVisuals();
         }
 
         _year = year;
@@ -116,11 +142,18 @@ public sealed partial class UsageHeatmapView : UserControl
         => RefreshRequested?.Invoke(this, EventArgs.Empty);
 
     private void UsageHeatmapView_ActualThemeChanged(FrameworkElement sender, object args)
-        => RenderCalendar();
-
-    private void RenderCalendar()
     {
-        if (CalendarGrid is null || _year == 0)
+        RefreshBrushCache();
+        if (_structureYear != 0)
+        {
+            ConfigureLegend(_thresholds);
+            ApplyCellBrushes();
+        }
+    }
+
+    private void EnsureCalendarStructure()
+    {
+        if (CalendarGrid is null || _year == 0 || _structureYear == _year)
         {
             return;
         }
@@ -129,6 +162,8 @@ public sealed partial class UsageHeatmapView : UserControl
         CalendarGrid.RowDefinitions.Clear();
         CalendarGrid.ColumnDefinitions.Clear();
         _dateButtons.Clear();
+        _cellFills.Clear();
+        _structureYear = _year;
 
         var firstDay = new DateOnly(_year, 1, 1);
         var lastDay = new DateOnly(_year, 12, 31);
@@ -148,33 +183,69 @@ public sealed partial class UsageHeatmapView : UserControl
             CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(CellPitch) });
         }
 
-        var daysByDate = _days.ToDictionary(static day => day.Date);
-        var thresholds = BuildThresholds(daysByDate.Values);
-        ConfigureLegend(thresholds);
-
         AddMonthLabels(gridStart, weekCount);
         AddWeekdayLabels();
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.Now, TimeZoneInfo.Local).DateTime);
         for (var date = firstDay; date <= lastDay; date = date.AddDays(1))
         {
-            daysByDate.TryGetValue(date, out var usageDay);
             var week = (date.DayNumber - gridStart.DayNumber) / 7;
             var weekdayRow = ((int)date.DayOfWeek + 6) % 7 + 1;
-            var button = CreateDayButton(date, usageDay, today, thresholds);
+            var (button, fill) = CreateDayButton(date);
             Grid.SetColumn(button, week + 1);
             Grid.SetRow(button, weekdayRow);
             CalendarGrid.Children.Add(button);
             _dateButtons.Add(date, button);
+            _cellFills.Add(date, fill);
+        }
+    }
+
+    private void ApplyDayVisuals()
+    {
+        if (_structureYear != _year || _year == 0)
+        {
+            return;
         }
 
-        if (_selectedDate is not { } selected || selected.Year != _year)
+        ConfigureLegend(_thresholds);
+        ApplyCellBrushes();
+        foreach (var (date, button) in _dateButtons)
         {
-            _selectedDate = daysByDate.Keys.OrderDescending().Select(static date => (DateOnly?)date).FirstOrDefault()
-                ?? (today.Year == _year ? today : lastDay);
+            _daysByDate.TryGetValue(date, out var day);
+            button.IsEnabled = date <= _today;
+            AutomationProperties.SetName(button, GetDayDescription(date, day, date > _today));
+        }
+
+        if (_today.Year < _year)
+        {
+            _selectedDate = null;
+            SelectedDayDetails.Text = "所选年度尚未开始，未来日期不可选择。";
+            return;
+        }
+
+        if (_selectedDate is not { } selected || selected.Year != _year || selected > _today)
+        {
+            var lastRecordedDate = _daysByDate.Keys
+                .Where(date => date <= _today)
+                .OrderDescending()
+                .Select(static date => (DateOnly?)date)
+                .FirstOrDefault();
+            _selectedDate = lastRecordedDate ?? (_today.Year == _year ? _today : new DateOnly(_year, 12, 31));
         }
 
         SetSelectedDate(_selectedDate.Value, moveFocus: false);
     }
+
+    private void ApplyCellBrushes()
+    {
+        foreach (var (date, button) in _dateButtons)
+        {
+            _daysByDate.TryGetValue(date, out var day);
+            _cellFills[date].Background = GetCellBrush(day, _thresholds);
+            button.BorderBrush = GetCellBorder(day, date);
+        }
+    }
+
+    private static DateOnly GetToday()
+        => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.Now, TimeZoneInfo.Local).DateTime);
 
     private void AddMonthLabels(DateOnly gridStart, int weekCount)
     {
@@ -223,12 +294,14 @@ public sealed partial class UsageHeatmapView : UserControl
         }
     }
 
-    private Button CreateDayButton(
-        DateOnly date,
-        UsageHeatmapDay? day,
-        DateOnly today,
-        IReadOnlyList<long> thresholds)
+    private (Button Button, Border Fill) CreateDayButton(DateOnly date)
     {
+        var fill = new Border
+        {
+            CornerRadius = new CornerRadius(2),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
         var button = new Button
         {
             Width = CellSize,
@@ -245,23 +318,24 @@ public sealed partial class UsageHeatmapView : UserControl
             VerticalContentAlignment = VerticalAlignment.Stretch,
             Tag = date
         };
-        var future = date > today;
-        button.IsEnabled = !future;
-        button.Content = new Border
-        {
-            Background = GetCellBrush(day, thresholds),
-            CornerRadius = new CornerRadius(2),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch
-        };
-        button.BorderBrush = GetCellBorder(day, date);
-        var description = GetDayDescription(date, day, future);
+        button.Content = fill;
+        button.IsEnabled = date <= _today;
         AutomationProperties.SetAutomationId(button, $"UsageHeatmapDay_{date:yyyyMMdd}");
-        AutomationProperties.SetName(button, description);
-        ToolTipService.SetToolTip(button, description);
+        AutomationProperties.SetName(button, GetDayDescription(date, null, date > _today));
         button.Click += DayButton_Click;
         button.KeyDown += DayButton_KeyDown;
-        return button;
+        button.PointerEntered += DayButton_PointerEntered;
+        return (button, fill);
+    }
+
+    private void DayButton_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Button { Tag: DateOnly date } button)
+        {
+            ToolTipService.SetToolTip(
+                button,
+                GetDayDescription(date, _daysByDate.GetValueOrDefault(date), date > _today));
+        }
     }
 
     private void DayButton_Click(object sender, RoutedEventArgs e)
@@ -286,11 +360,11 @@ public sealed partial class UsageHeatmapView : UserControl
             Windows.System.VirtualKey.Up => date.AddDays(-1),
             Windows.System.VirtualKey.Down => date.AddDays(1),
             Windows.System.VirtualKey.Home => new DateOnly(_year, 1, 1),
-            Windows.System.VirtualKey.End => new DateOnly(_year, 12, 31),
+            Windows.System.VirtualKey.End => new DateOnly(_year, 12, 31) > _today ? _today : new DateOnly(_year, 12, 31),
             _ => date
         };
 
-        if (next == date || next.Year != _year || !_dateButtons.ContainsKey(next))
+        if (next == date || next.Year != _year || next > _today || !_dateButtons.ContainsKey(next))
         {
             return;
         }
@@ -311,7 +385,7 @@ public sealed partial class UsageHeatmapView : UserControl
         _selectedDate = date;
         if (previous is { } oldDate && _dateButtons.TryGetValue(oldDate, out var previousButton))
         {
-            previousButton.BorderBrush = GetCellBorder(_days.FirstOrDefault(day => day.Date == oldDate), oldDate);
+            previousButton.BorderBrush = GetCellBorder(_daysByDate.GetValueOrDefault(oldDate), oldDate);
         }
 
         if (_dateButtons.TryGetValue(date, out var button))
@@ -324,7 +398,7 @@ public sealed partial class UsageHeatmapView : UserControl
             }
         }
 
-        if (_days.FirstOrDefault(day => day.Date == date) is { } selectedDay)
+        if (_daysByDate.TryGetValue(date, out var selectedDay))
         {
             ShowDetails(selectedDay);
         }
@@ -376,7 +450,6 @@ public sealed partial class UsageHeatmapView : UserControl
         var level = day?.TotalTokens is { } totalTokens && totalTokens > 0
             ? GetLevel(totalTokens, thresholds)
             : 0;
-        var color = GetAccentColor();
         var alpha = level switch
         {
             1 => (byte)70,
@@ -395,14 +468,14 @@ public sealed partial class UsageHeatmapView : UserControl
             alpha = 70;
         }
 
-        return new SolidColorBrush(Color.FromArgb(alpha, color.R, color.G, color.B));
+        return GetHeatmapBrush(alpha);
     }
 
     private Brush GetCellBorder(UsageHeatmapDay? day, DateOnly date)
     {
         if (_selectedDate == date)
         {
-            return new SolidColorBrush(GetAccentColor());
+            return GetAccentBrush();
         }
 
         if (day?.Status == UsageHeatmapDayStatus.Unknown)
@@ -417,7 +490,7 @@ public sealed partial class UsageHeatmapView : UserControl
 
         if (day?.Status == UsageHeatmapDayStatus.Complete && day.TotalTokens == 0)
         {
-            return new SolidColorBrush(GetAccentColor());
+            return GetAccentBrush();
         }
 
         return (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
@@ -427,6 +500,36 @@ public sealed partial class UsageHeatmapView : UserControl
         => Application.Current.Resources.TryGetValue("SystemAccentColor", out var resource) && resource is Color color
             ? color
             : Colors.Green;
+
+    private SolidColorBrush GetHeatmapBrush(byte alpha)
+    {
+        var level = alpha switch
+        {
+            70 => 1,
+            120 => 2,
+            180 => 3,
+            235 => 4,
+            _ => 0
+        };
+        return _heatmapBrushes[level];
+    }
+
+    private SolidColorBrush GetAccentBrush() => _accentBrush;
+
+    private void RefreshBrushCache()
+    {
+        var color = GetAccentColor();
+        if (_cachedAccentColor != color || _heatmapBrushes.Length != 5)
+        {
+            _cachedAccentColor = color;
+            byte[] alpha = [0, 70, 120, 180, 235];
+            _heatmapBrushes = alpha
+                .Select(value => new SolidColorBrush(Color.FromArgb(value, color.R, color.G, color.B)))
+                .ToArray();
+            _accentBrush = new SolidColorBrush(color);
+        }
+
+    }
 
     private static int GetLevel(long value, IReadOnlyList<long> thresholds)
     {
@@ -477,11 +580,9 @@ public sealed partial class UsageHeatmapView : UserControl
     {
         var brushes = new[] { LegendLevel1, LegendLevel2, LegendLevel3, LegendLevel4 };
         var texts = new[] { LegendText1, LegendText2, LegendText3, LegendText4 };
-        var color = GetAccentColor();
-        byte[] alpha = [70, 120, 180, 235];
         for (var index = 0; index < brushes.Length; index++)
         {
-            brushes[index].Background = new SolidColorBrush(Color.FromArgb(alpha[index], color.R, color.G, color.B));
+            brushes[index].Background = _heatmapBrushes[index + 1];
             brushes[index].BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
             texts[index].Text = thresholds.Count == 4
                 ? $"≤ {DisplayFormatters.FormatTokens(thresholds[index], 1, unit: " Token")}"

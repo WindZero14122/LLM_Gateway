@@ -10,11 +10,20 @@ public sealed record UsageAnalyticsSnapshot(
     IReadOnlyList<UsageGroup> ByProvider,
     IReadOnlyList<UsageGroup> ByProviderModel);
 
+public enum UsageTrendGranularity
+{
+    All,
+    Hour,
+    Day,
+    Month
+}
+
 public sealed class UsageAnalyticsAccumulator
 {
     private readonly DateTimeOffset? _from;
     private readonly DateTimeOffset _until;
     private readonly TimeZoneInfo _timeZone;
+    private readonly UsageTrendGranularity _trendGranularity;
     private readonly DateTime _olderMonthsCutoff;
     private readonly UsageSummaryAccumulator _summary = new();
     private readonly Dictionary<string, UsageSummaryAccumulator> _hours = new(StringComparer.Ordinal);
@@ -24,10 +33,25 @@ public sealed class UsageAnalyticsAccumulator
     private readonly Dictionary<string, UsageSummaryAccumulator> _providerModels = new(StringComparer.Ordinal);
 
     public UsageAnalyticsAccumulator(DateTimeOffset? from, DateTimeOffset until, TimeZoneInfo timeZone)
+        : this(from, until, timeZone, UsageTrendGranularity.All)
+    {
+    }
+
+    public UsageAnalyticsAccumulator(
+        DateTimeOffset? from,
+        DateTimeOffset until,
+        TimeZoneInfo timeZone,
+        UsageTrendGranularity trendGranularity)
     {
         _from = from?.ToUniversalTime();
         _until = until.ToUniversalTime();
         _timeZone = timeZone ?? throw new ArgumentNullException(nameof(timeZone));
+        if (!Enum.IsDefined(trendGranularity))
+        {
+            throw new ArgumentOutOfRangeException(nameof(trendGranularity));
+        }
+
+        _trendGranularity = trendGranularity;
 
         var localUntil = TimeZoneInfo.ConvertTime(_until, _timeZone).DateTime;
         _olderMonthsCutoff = new DateTime(localUntil.Year, localUntil.Month, 1).AddMonths(-22);
@@ -45,14 +69,20 @@ public sealed class UsageAnalyticsAccumulator
         _summary.Add(record);
         var local = TimeZoneInfo.ConvertTime(startedAt, _timeZone).DateTime;
         var dayKey = local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var hourKey = local.ToString("yyyy-MM-dd HH", CultureInfo.InvariantCulture);
-        var monthKey = local < _olderMonthsCutoff
-            ? $"before:{_olderMonthsCutoff:yyyy-MM}"
-            : local.ToString("yyyy-MM", CultureInfo.InvariantCulture);
-
-        AddToGroup(_hours, hourKey, record);
         AddToGroup(_days, dayKey, record);
-        AddToGroup(_months, monthKey, record);
+
+        if (_trendGranularity is UsageTrendGranularity.All or UsageTrendGranularity.Hour)
+        {
+            AddToGroup(_hours, local.ToString("yyyy-MM-dd HH", CultureInfo.InvariantCulture), record);
+        }
+
+        if (_trendGranularity is UsageTrendGranularity.All or UsageTrendGranularity.Month)
+        {
+            var monthKey = local < _olderMonthsCutoff
+                ? $"before:{_olderMonthsCutoff:yyyy-MM}"
+                : local.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            AddToGroup(_months, monthKey, record);
+        }
 
         var firstAttempt = record.Attempts.FirstOrDefault();
         var assignedAttempt = record.Attempts.FirstOrDefault(static attempt => attempt.IsWinner) ?? firstAttempt;

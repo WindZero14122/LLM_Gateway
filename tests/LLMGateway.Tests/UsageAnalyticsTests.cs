@@ -43,6 +43,50 @@ public sealed class UsageAnalyticsTests
         Assert.Equal("model", Assert.Single(snapshot.ByProviderModel).Key);
     }
 
+    [Theory]
+    [InlineData(UsageTrendGranularity.Hour, true, true, false)]
+    [InlineData(UsageTrendGranularity.Day, false, true, false)]
+    [InlineData(UsageTrendGranularity.Month, false, true, true)]
+    public void Analytics_only_builds_the_requested_trend_buckets(
+        UsageTrendGranularity granularity,
+        bool expectHour,
+        bool expectDay,
+        bool expectMonth)
+    {
+        var startedAt = new DateTimeOffset(2026, 5, 10, 12, 30, 0, TimeSpan.Zero);
+        var accumulator = new UsageAnalyticsAccumulator(
+            null,
+            startedAt.AddHours(1),
+            TimeZoneInfo.Utc,
+            granularity);
+        accumulator.Add(CreateRecord("included", startedAt, CreateAttempt()));
+
+        var snapshot = accumulator.Build();
+
+        Assert.Equal(expectHour, snapshot.ByHour.Count > 0);
+        Assert.Equal(expectDay, snapshot.ByDay.Count > 0);
+        Assert.Equal(expectMonth, snapshot.ByMonth.Count > 0);
+        Assert.Single(snapshot.ByProvider);
+        Assert.Single(snapshot.ByProviderModel);
+    }
+
+    [Fact]
+    public void Analytics_default_granularity_preserves_all_existing_time_buckets()
+    {
+        var startedAt = new DateTimeOffset(2026, 5, 10, 12, 30, 0, TimeSpan.Zero);
+        var accumulator = new UsageAnalyticsAccumulator(
+            null,
+            startedAt.AddHours(1),
+            TimeZoneInfo.Utc);
+        accumulator.Add(CreateRecord("included", startedAt, CreateAttempt()));
+
+        var snapshot = accumulator.Build();
+
+        Assert.Single(snapshot.ByHour);
+        Assert.Single(snapshot.ByDay);
+        Assert.Single(snapshot.ByMonth);
+    }
+
     [Fact]
     public void Analytics_caps_all_time_months_at_twenty_four_and_keeps_unassigned_requests()
     {

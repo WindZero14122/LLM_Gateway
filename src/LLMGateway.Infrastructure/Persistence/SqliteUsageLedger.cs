@@ -127,14 +127,22 @@ public sealed class SqliteUsageLedger : IUsageLedger
         return (summaryAccumulator.Build(), groupAccumulator.Build());
     }
 
-    public async Task<UsageAnalyticsSnapshot> GetUsageAnalyticsSnapshotAsync(
+    public Task<UsageAnalyticsSnapshot> GetUsageAnalyticsSnapshotAsync(
         DateTimeOffset? from,
         DateTimeOffset until,
         TimeZoneInfo timeZone,
         CancellationToken cancellationToken = default)
+        => GetUsageAnalyticsSnapshotAsync(from, until, timeZone, UsageTrendGranularity.All, cancellationToken);
+
+    public async Task<UsageAnalyticsSnapshot> GetUsageAnalyticsSnapshotAsync(
+        DateTimeOffset? from,
+        DateTimeOffset until,
+        TimeZoneInfo timeZone,
+        UsageTrendGranularity trendGranularity,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(timeZone);
-        var accumulator = new UsageAnalyticsAccumulator(from, until, timeZone);
+        var accumulator = new UsageAnalyticsAccumulator(from, until, timeZone, trendGranularity);
         await StreamRecordsAsync(from, until, accumulator.Add, cancellationToken).ConfigureAwait(false);
         return accumulator.Build();
     }

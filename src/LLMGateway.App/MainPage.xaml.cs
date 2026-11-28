@@ -17,6 +17,7 @@ using LLMGateway.Core.Inspirations;
 using LLMGateway.Core.Video;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Infrastructure.Usage;
 using LLMGateway.Infrastructure.ToDo;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
@@ -50,6 +51,7 @@ public sealed partial class MainPage : Page
     private readonly RacePoolMutationCoordinator _racePoolMutations;
     private readonly SqliteOAuthCredentialRepository _oauthRepository;
     private readonly SqliteUsageLedger _usageLedger;
+    private readonly UsagePageQueryScheduler _usageQueryScheduler = new();
     private readonly SqliteSearchUsageStore _searchUsageStore;
     private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
     {
@@ -112,9 +114,19 @@ public sealed partial class MainPage : Page
     private int _usageGroupPageIndex;
     private string _usageGroupSortKey = "date";
     private bool _usageGroupSortDescending = true;
+    private readonly Dictionary<UsageGroupSortCacheKey, IReadOnlyList<UsageGroupDisplayData>> _usageGroupSortCache = [];
+    private IReadOnlyList<UsageGroupDisplayData> _usageSortedGroups = [];
+    private int _usageAnalyticsGeneration;
+    private int _usageGroupSortVersion;
+    private int _searchGroupPageIndex;
+    private IReadOnlyList<SearchRequestGroupRow> _searchSortedGroups = [];
+    private int _racePageIndex;
+    private IReadOnlyList<RaceStatRow> _raceSortedRows = [];
     private int _usageMainMetricColumns = -1;
     private int _usageSecondaryMetricColumns = -1;
     private bool _usageGroupCompactLayout;
+    private double _usageAvailableWidth;
+    private bool _usageLayoutUpdateQueued;
     private int _logsLoadVersion;
     private int _homeLoadVersion;
     private bool _homeRefreshRunning;
@@ -177,6 +189,14 @@ public sealed partial class MainPage : Page
         bool ClientSecretUsable);
 
     private sealed record OAuthModelOption(string Id, string DisplayName, IReadOnlyList<ReasoningEffort>? ReasoningEfforts = null);
+
+    private readonly record struct UsageGroupSortCacheKey(
+        int SnapshotGeneration,
+        UsageGroupBy GroupBy,
+        string SortKey,
+        bool Descending);
+
+    private sealed record UsageGroupDisplayData(UsageGroup Group, string DisplayName);
 
     private sealed record RacePoolPickerResult(IReadOnlyList<StoredProviderModel>? Selected, string? ImportProviderId);
     private enum ModelImportCloseReason
@@ -258,6 +278,9 @@ public MainPage()
         ApplyResponsiveLayout(e.NewSize.Width);
         ScheduleUsageMetricLayout(e.NewSize.Width);
     }
+
+    private void UsageSection_SizeChanged(object sender, SizeChangedEventArgs e)
+        => ScheduleUsageMetricLayout(e.NewSize.Width);
 
     private void ProviderDetailGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -399,6 +422,7 @@ public MainPage()
     {
         _usageLoadVersion++;
         _usageHeatmapLoadVersion++;
+        _usageQueryScheduler.CancelAll();
         _usageLoadCancellation?.Cancel();
         _usageHeatmapLoadCancellation?.Cancel();
         CancelProviderReorder();
@@ -723,6 +747,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         // 菜单重排或首次加载时，NavigationView 可能短暂产生 SelectedItem=null；
         // 默认保持首页可见，避免所有区块被折叠后只能切页才能恢复。
         var selectedTag = string.IsNullOrWhiteSpace(tag) ? "home" : tag;
+        if (selectedTag != "usage")
+        {
+            InvalidateUsageQueries();
+        }
+
         var isSkills = selectedTag == "skills";
         MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
         MainScrollViewer.Visibility = isSkills ? Visibility.Collapsed : Visibility.Visible;
@@ -739,6 +768,27 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         SettingsSection.Visibility = selectedTag == "settings" ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = selectedTag == "about" ? Visibility.Visible : Visibility.Collapsed;
         UpdateUsageSubviewVisibility();
+    }
+
+    private void InvalidateUsageQueries()
+    {
+        _usageLoadVersion++;
+        _usageHeatmapLoadVersion++;
+        _usageRaceLoadVersion++;
+        _usageSearchLoadVersion++;
+        _usageGroupSortVersion++;
+        _usageQueryScheduler.CancelAll();
+        _usageLoadCancellation?.Cancel();
+        _usageHeatmapLoadCancellation?.Cancel();
+        UsageLoadingPanel.Visibility = Visibility.Collapsed;
+        UsageHeatmap.SetLoading(false);
+        UsageRaceLoadingPanel.Visibility = Visibility.Collapsed;
+        SearchUsageLoadingPanel.Visibility = Visibility.Collapsed;
+        SearchUsagePreviousPageButton.IsEnabled = false;
+        SearchUsageNextPageButton.IsEnabled = false;
+        UsageRacePreviousPageButton.IsEnabled = false;
+        UsageRaceNextPageButton.IsEnabled = false;
+        RefreshUsageButton.IsEnabled = true;
     }
 
     // ---------- 侧边导航拖动排序（v0.8.9；v0.8.12 改编程式启动） ----------
@@ -2116,6 +2166,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     private async Task LoadUsageAsync(bool forceHeatmap = false)
     {
         var version = ++_usageLoadVersion;
+        var rangeKey = _usageRangeKey;
         var cancellation = new CancellationTokenSource();
         var previousCancellation = _usageLoadCancellation;
         _usageLoadCancellation = cancellation;
@@ -2145,23 +2196,42 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         try
         {
-            var snapshot = await _usageLedger.GetUsageAnalyticsSnapshotAsync(
-                window.From,
-                window.Until,
-                TimeZoneInfo.Local,
+            var granularity = GetUsageTrendGranularity(rangeKey);
+            var snapshot = await _usageQueryScheduler.RunLatestAsync(
+                UsagePageQueryKind.Overview,
+                token => _usageLedger.GetUsageAnalyticsSnapshotAsync(
+                    window.From,
+                    window.Until,
+                    TimeZoneInfo.Local,
+                    granularity,
+                    token),
                 cancellation.Token);
-            if (version != _usageLoadVersion)
+            if (!IsUsageLoadCurrent(version))
             {
                 return;
             }
 
             _usageAnalyticsSnapshot = snapshot;
-            _usageLoadedRangeKey = _usageRangeKey;
+            _usageAnalyticsGeneration++;
+            _usageGroupSortCache.Clear();
+            _usageSortedGroups = [];
+            _usageGroupSortVersion++;
+            _usageGroupPageIndex = 0;
+            _usageLoadedRangeKey = rangeKey;
             _usageLoadedStartDate = window.StartDate;
             _usageLastUpdatedAt = DateTimeOffset.UtcNow;
             UpdateUsageSummary(snapshot.Summary);
-            RenderUsageTrend();
-            RenderUsageGroups();
+            if (CurrentUsageViewKey() == "overview")
+            {
+                RenderUsageTrend();
+                await LoadSortedUsageGroupsAsync(version, cancellation.Token);
+            }
+
+            if (!IsUsageLoadCurrent(version))
+            {
+                return;
+            }
+
             UsageUpdatedAtText.Text = $"更新于 {TimeZoneInfo.ConvertTime(_usageLastUpdatedAt.Value, TimeZoneInfo.Local):HH:mm:ss}";
 
             if (CurrentUsageViewKey() == "overview")
@@ -2178,7 +2248,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 await LoadSearchUsageAsync(window.From, window.Until, version, cancellation.Token);
             }
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
         }
         catch (Exception exception)
@@ -2189,7 +2259,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         }
         finally
         {
-            if (version == _usageLoadVersion)
+            if (IsUsageLoadCurrent(version))
             {
                 UsageLoadingPanel.Visibility = Visibility.Collapsed;
                 RefreshUsageButton.IsEnabled = true;
@@ -2203,6 +2273,17 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             cancellation.Dispose();
         }
     }
+
+    private static UsageTrendGranularity GetUsageTrendGranularity(string rangeKey)
+        => rangeKey switch
+        {
+            "today" or "yesterday" => UsageTrendGranularity.Hour,
+            "all" => UsageTrendGranularity.Month,
+            _ => UsageTrendGranularity.Day
+        };
+
+    private bool IsUsageLoadCurrent(int version)
+        => version == _usageLoadVersion && UsageSection.Visibility == Visibility.Visible;
 
     private string FormatUsageRangeDescription(DateOnly? startDate, DateOnly endExclusiveDate, DateTimeOffset until)
     {
@@ -2248,6 +2329,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         UsageGroups.Clear();
         UsageGroupsEmptyText.Visibility = Visibility.Collapsed;
         UsagePageText.Text = string.Empty;
+        UsagePreviousPageButton.IsEnabled = false;
+        UsageNextPageButton.IsEnabled = false;
+        _usageGroupSortCache.Clear();
         RaceStats.Clear();
         SearchUsageGroups.Clear();
         SearchRequestCountText.Text = "0";
@@ -2257,9 +2341,20 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         SearchUsageEmptyText.Visibility = Visibility.Visible;
         SearchUsageErrorInfoBar.IsOpen = false;
         SearchUsageLoadingPanel.Visibility = Visibility.Collapsed;
+        SearchUsagePreviousPageButton.IsEnabled = false;
+        SearchUsageNextPageButton.IsEnabled = false;
         UsageRaceEmptyText.Visibility = Visibility.Collapsed;
-        UsageRaceLimitInfo.Visibility = Visibility.Collapsed;
+        UsageRaceLimitInfo.IsOpen = false;
         UsageRaceLoadingPanel.Visibility = Visibility.Collapsed;
+        UsageRacePreviousPageButton.IsEnabled = false;
+        UsageRaceNextPageButton.IsEnabled = false;
+        _usageSortedGroups = [];
+        _searchSortedGroups = [];
+        _raceSortedRows = [];
+        _searchGroupPageIndex = 0;
+        _racePageIndex = 0;
+        SearchUsagePageText.Text = "0 项";
+        UsageRacePageText.Text = "0 项";
     }
 
     private void RenderUsageTrend()
@@ -2379,69 +2474,121 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     private void RenderUsageGroups()
     {
         UsageGroups.Clear();
+        var total = _usageSortedGroups.Count;
+        var pageCount = Math.Max(1, (int)Math.Ceiling(total / 20d));
+        _usageGroupPageIndex = Math.Clamp(_usageGroupPageIndex, 0, pageCount - 1);
+        foreach (var item in _usageSortedGroups.Skip(_usageGroupPageIndex * 20).Take(20))
+        {
+            UsageGroups.Add(new UsageGroupRow(item.Group, item.DisplayName, _usageGroupCompactLayout));
+        }
+
+        UsageGroupsEmptyText.Visibility = total == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UsagePageText.Text = total == 0
+            ? "0 项"
+            : $"{_usageGroupPageIndex * 20 + 1}–{Math.Min((_usageGroupPageIndex + 1) * 20, total)} / {total}";
+        UsagePreviousPageButton.IsEnabled = _usageGroupPageIndex > 0;
+        UsageNextPageButton.IsEnabled = _usageGroupPageIndex + 1 < pageCount;
+    }
+
+    private async Task LoadSortedUsageGroupsAsync(int version, CancellationToken cancellationToken)
+    {
         if (_usageAnalyticsSnapshot is not { } snapshot)
         {
+            _usageSortedGroups = [];
+            RenderUsageGroups();
             return;
         }
 
+        var sortVersion = ++_usageGroupSortVersion;
+        var generation = _usageAnalyticsGeneration;
         var groupBy = UsageGroupCombo.SelectedIndex switch
         {
             1 => UsageGroupBy.Provider,
             2 => UsageGroupBy.ProviderModel,
             _ => UsageGroupBy.Day
         };
-        var sourceGroups = groupBy switch
+        var key = new UsageGroupSortCacheKey(generation, groupBy, _usageGroupSortKey, _usageGroupSortDescending);
+        if (!_usageGroupSortCache.TryGetValue(key, out var sorted))
         {
-            UsageGroupBy.Provider => snapshot.ByProvider,
-            UsageGroupBy.ProviderModel => snapshot.ByProviderModel,
-            _ => snapshot.ByDay
-        };
-        var providerNames = _snapshot?.Providers.ToDictionary(
-            static provider => provider.Id,
-            static provider => provider.Name,
-            StringComparer.OrdinalIgnoreCase) ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var modelsById = _snapshot?.ProviderModels.ToDictionary(
-            static model => model.Id,
-            StringComparer.OrdinalIgnoreCase) ?? new Dictionary<string, StoredProviderModel>(StringComparer.OrdinalIgnoreCase);
-        var rows = sourceGroups.Select(group => new UsageGroupRow(group, groupBy switch
+            var providerNames = _snapshot?.Providers.ToDictionary(
+                static provider => provider.Id,
+                static provider => provider.Name,
+                StringComparer.OrdinalIgnoreCase) ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var modelsById = _snapshot?.ProviderModels.ToDictionary(
+                static model => model.Id,
+                StringComparer.OrdinalIgnoreCase) ?? new Dictionary<string, StoredProviderModel>(StringComparer.OrdinalIgnoreCase);
+            var sourceGroups = groupBy switch
+            {
+                UsageGroupBy.Provider => snapshot.ByProvider,
+                UsageGroupBy.ProviderModel => snapshot.ByProviderModel,
+                _ => snapshot.ByDay
+            };
+
+            try
+            {
+                sorted = await _usageQueryScheduler.RunLatestAsync(
+                    UsagePageQueryKind.GroupSort,
+                    _ => Task.FromResult(BuildSortedUsageGroups(sourceGroups, groupBy, providerNames, modelsById, key.SortKey, key.Descending)),
+                    cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (!IsUsageLoadCurrent(version) || sortVersion != _usageGroupSortVersion || generation != _usageAnalyticsGeneration)
+            {
+                return;
+            }
+
+            _usageGroupSortCache[key] = sorted;
+        }
+
+        if (!IsUsageLoadCurrent(version) || sortVersion != _usageGroupSortVersion || generation != _usageAnalyticsGeneration)
+        {
+            return;
+        }
+
+        _usageSortedGroups = sorted;
+        RenderUsageGroups();
+    }
+
+    private static IReadOnlyList<UsageGroupDisplayData> BuildSortedUsageGroups(
+        IReadOnlyList<UsageGroup> sourceGroups,
+        UsageGroupBy groupBy,
+        IReadOnlyDictionary<string, string> providerNames,
+        IReadOnlyDictionary<string, StoredProviderModel> modelsById,
+        string sortKey,
+        bool descending)
+    {
+        var rows = sourceGroups.Select(group => new UsageGroupDisplayData(group, groupBy switch
         {
             UsageGroupBy.Provider when group.Key == "unassigned" => "未分配供应商",
             UsageGroupBy.Provider => providerNames.GetValueOrDefault(group.Key, "已删除的供应商"),
             UsageGroupBy.ProviderModel when group.Key == "unassigned" => "未分配模型",
             UsageGroupBy.ProviderModel => ResolveUsageModelDisplayName(group.Key, modelsById, providerNames),
             _ => group.Key
-        }, _usageGroupCompactLayout));
+        }));
 
-        IOrderedEnumerable<UsageGroupRow> ordered = _usageGroupSortKey switch
+        IOrderedEnumerable<UsageGroupDisplayData> ordered = sortKey switch
         {
-            "cost" when _usageGroupSortDescending => rows.OrderBy(static row => row.CostValue is null).ThenByDescending(static row => row.CostValue),
-            "cost" => rows.OrderBy(static row => row.CostValue is null).ThenBy(static row => row.CostValue),
-            "success" when _usageGroupSortDescending => rows.OrderBy(static row => row.SuccessRateValue is null).ThenByDescending(static row => row.SuccessRateValue),
-            "success" => rows.OrderBy(static row => row.SuccessRateValue is null).ThenBy(static row => row.SuccessRateValue),
-            "input" when _usageGroupSortDescending => rows.OrderBy(static row => row.InputTokenValue is null).ThenByDescending(static row => row.InputTokenValue),
-            "input" => rows.OrderBy(static row => row.InputTokenValue is null).ThenBy(static row => row.InputTokenValue),
-            "output" when _usageGroupSortDescending => rows.OrderBy(static row => row.OutputTokenValue is null).ThenByDescending(static row => row.OutputTokenValue),
-            "output" => rows.OrderBy(static row => row.OutputTokenValue is null).ThenBy(static row => row.OutputTokenValue),
-            "date" when _usageGroupSortDescending => rows.OrderByDescending(static row => row.Key, StringComparer.Ordinal),
-            "date" => rows.OrderBy(static row => row.Key, StringComparer.Ordinal),
-            "requests" when _usageGroupSortDescending => rows.OrderByDescending(static row => row.RequestCount),
-            _ => rows.OrderBy(static row => row.RequestCount)
+            "cost" when descending => rows.OrderBy(static row => row.Group.Summary.EstimatedCost is null).ThenByDescending(static row => row.Group.Summary.EstimatedCost),
+            "cost" => rows.OrderBy(static row => row.Group.Summary.EstimatedCost is null).ThenBy(static row => row.Group.Summary.EstimatedCost),
+            "success" when descending => rows.OrderBy(static row => row.Group.Summary.RequestCount == 0).ThenByDescending(static row => row.Group.Summary.RequestCount == 0 ? null : (double?)row.Group.Summary.SuccessfulRequestCount / row.Group.Summary.RequestCount),
+            "success" => rows.OrderBy(static row => row.Group.Summary.RequestCount == 0).ThenBy(static row => row.Group.Summary.RequestCount == 0 ? null : (double?)row.Group.Summary.SuccessfulRequestCount / row.Group.Summary.RequestCount),
+            "input" when descending => rows.OrderBy(static row => row.Group.Summary.InputTokens is null).ThenByDescending(static row => row.Group.Summary.InputTokens),
+            "input" => rows.OrderBy(static row => row.Group.Summary.InputTokens is null).ThenBy(static row => row.Group.Summary.InputTokens),
+            "output" when descending => rows.OrderBy(static row => row.Group.Summary.OutputTokens is null).ThenByDescending(static row => row.Group.Summary.OutputTokens),
+            "output" => rows.OrderBy(static row => row.Group.Summary.OutputTokens is null).ThenBy(static row => row.Group.Summary.OutputTokens),
+            "date" when descending => rows.OrderByDescending(static row => row.Group.Key, StringComparer.Ordinal),
+            "date" => rows.OrderBy(static row => row.Group.Key, StringComparer.Ordinal),
+            "requests" when descending => rows.OrderByDescending(static row => row.Group.Summary.RequestCount),
+            _ => rows.OrderBy(static row => row.Group.Summary.RequestCount)
         };
 
-        var allRows = ordered.ThenBy(static row => row.Key, StringComparer.Ordinal).ToArray();
-        var pageCount = Math.Max(1, (int)Math.Ceiling(allRows.Length / 20d));
-        _usageGroupPageIndex = Math.Clamp(_usageGroupPageIndex, 0, pageCount - 1);
-        foreach (var row in allRows.Skip(_usageGroupPageIndex * 20).Take(20))
-        {
-            UsageGroups.Add(row);
-        }
-
-        UsageGroupsEmptyText.Visibility = allRows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        UsagePageText.Text = allRows.Length == 0
-            ? "0 项"
-            : $"{_usageGroupPageIndex * 20 + 1}–{Math.Min((_usageGroupPageIndex + 1) * 20, allRows.Length)} / {allRows.Length}";
-        UsagePreviousPageButton.IsEnabled = _usageGroupPageIndex > 0;
-        UsageNextPageButton.IsEnabled = _usageGroupPageIndex + 1 < pageCount;
+        return ordered
+            .ThenBy(static row => row.DisplayName, StringComparer.Ordinal)
+            .ToArray();
     }
 
     private void ToggleUsageGroupSort(string key)
@@ -2458,7 +2605,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         UpdateUsageSortHeaders();
         _usageGroupPageIndex = 0;
-        RenderUsageGroups();
+        _ = LoadSortedUsageGroupsAsync(_usageLoadVersion, CancellationToken.None);
     }
 
     private void UpdateUsageSortHeaders()
@@ -2489,6 +2636,30 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     private async void UsageViewSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
         UpdateUsageSubviewVisibility();
+        var view = CurrentUsageViewKey();
+        if (view != "race")
+        {
+            _usageRaceLoadVersion++;
+            _usageQueryScheduler.Cancel(UsagePageQueryKind.Race);
+            UsageRaceLoadingPanel.Visibility = Visibility.Collapsed;
+        }
+
+        if (view != "search")
+        {
+            _usageSearchLoadVersion++;
+            _usageQueryScheduler.Cancel(UsagePageQueryKind.Search);
+            SearchUsageLoadingPanel.Visibility = Visibility.Collapsed;
+        }
+
+        if (view != "overview")
+        {
+            _usageGroupSortVersion++;
+            _usageQueryScheduler.Cancel(UsagePageQueryKind.GroupSort);
+            _usageHeatmapLoadVersion++;
+            _usageQueryScheduler.Cancel(UsagePageQueryKind.Heatmap);
+            UsageHeatmap.SetLoading(false);
+        }
+
         if (UsageSection.Visibility != Visibility.Visible || _usageAnalyticsSnapshot is null)
         {
             return;
@@ -2497,11 +2668,16 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var version = _usageLoadVersion;
         try
         {
-            if (CurrentUsageViewKey() == "race")
+            if (view == "overview")
+            {
+                await LoadSortedUsageGroupsAsync(version, CancellationToken.None);
+                RenderUsageTrend();
+            }
+            else if (view == "race")
             {
                 await LoadRaceStatsAsync(_usageWindowFrom, _usageWindowUntil, version, CancellationToken.None);
             }
-            else if (CurrentUsageViewKey() == "search")
+            else if (view == "search")
             {
                 await LoadSearchUsageAsync(_usageWindowFrom, _usageWindowUntil, version, CancellationToken.None);
             }
@@ -2509,9 +2685,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         catch (Exception exception)
         {
             Debug.WriteLine($"使用统计分视图加载失败: {exception.Message}");
-            if (CurrentUsageViewKey() == "race")
+            if (version == _usageLoadVersion && (view is "race" or "overview"))
             {
-                UsageErrorInfoBar.Message = "无法读取竞争统计，请重试刷新。";
+                UsageErrorInfoBar.Message = view == "race"
+                    ? "无法读取竞争统计，请重试刷新。"
+                    : "无法整理用量明细，请重试刷新。";
                 UsageErrorInfoBar.IsOpen = true;
             }
         }
@@ -2534,20 +2712,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         try
         {
-            if (!_usageHeatmapYearsLoaded)
-            {
-                var years = await _usageLedger.GetUsageYearsAsync(TimeZoneInfo.Local, cancellation.Token);
-                if (version != _usageHeatmapLoadVersion)
-                {
-                    return;
-                }
-
-                _usageHeatmapYears = years.Append(currentYear).Distinct().OrderDescending().ToArray();
-                _usageHeatmapYearsLoaded = true;
-            }
-
             var selectedYear = year ?? (UsageHeatmap.SelectedYear == 0 ? currentYear : UsageHeatmap.SelectedYear);
-            UsageHeatmap.SetYears(_usageHeatmapYears, selectedYear);
             if (!force && _usageHeatmapLoadedYear == selectedYear)
             {
                 return;
@@ -2555,18 +2720,39 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
             UsageHeatmap.SetError(null);
             UsageHeatmap.SetLoading(true);
-            var days = await _usageLedger.GetHeatmapSnapshotAsync(selectedYear, TimeZoneInfo.Local, cancellation.Token);
-            if (version != _usageHeatmapLoadVersion)
+            var loadYears = !_usageHeatmapYearsLoaded;
+            var cachedYears = _usageHeatmapYears;
+            var (years, days) = await _usageQueryScheduler.RunLatestAsync(
+                UsagePageQueryKind.Heatmap,
+                async token =>
+                {
+                    var availableYears = loadYears
+                        ? await _usageLedger.GetUsageYearsAsync(TimeZoneInfo.Local, token)
+                        : cachedYears;
+                    var snapshot = await _usageLedger.GetHeatmapSnapshotAsync(selectedYear, TimeZoneInfo.Local, token);
+                    return (availableYears, snapshot);
+                },
+                cancellation.Token);
+            if (version != _usageHeatmapLoadVersion ||
+                UsageSection.Visibility != Visibility.Visible ||
+                CurrentUsageViewKey() != "overview")
             {
                 return;
             }
 
+            if (loadYears)
+            {
+                _usageHeatmapYears = years.Append(currentYear).Distinct().OrderDescending().ToArray();
+                _usageHeatmapYearsLoaded = true;
+            }
+
+            UsageHeatmap.SetYears(_usageHeatmapYears, selectedYear);
             _usageHeatmapLoadedYear = selectedYear;
             UsageHeatmap.SetDays(selectedYear, days);
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            if (version == _usageHeatmapLoadVersion)
+            if (version == _usageHeatmapLoadVersion && CurrentUsageViewKey() == "overview")
             {
                 UsageHeatmap.SetLoading(false);
             }
@@ -2574,7 +2760,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         catch (Exception exception)
         {
             Debug.WriteLine($"年度用量热力图加载失败: {exception.Message}");
-            if (version == _usageHeatmapLoadVersion)
+            if (version == _usageHeatmapLoadVersion && CurrentUsageViewKey() == "overview")
             {
                 UsageHeatmap.SetLoading(false);
                 UsageHeatmap.SetError("无法读取所选年度的统计数据，请重试。");
@@ -2618,9 +2804,88 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         RenderUsageGroups();
     }
 
+    private void SearchUsagePreviousPageButton_Click(object sender, RoutedEventArgs e)
+    {
+        _searchGroupPageIndex = Math.Max(0, _searchGroupPageIndex - 1);
+        RenderSearchUsagePage();
+    }
+
+    private void SearchUsageNextPageButton_Click(object sender, RoutedEventArgs e)
+    {
+        _searchGroupPageIndex++;
+        RenderSearchUsagePage();
+    }
+
+    private void UsageRacePreviousPageButton_Click(object sender, RoutedEventArgs e)
+    {
+        _racePageIndex = Math.Max(0, _racePageIndex - 1);
+        RenderRaceStatsPage();
+    }
+
+    private void UsageRaceNextPageButton_Click(object sender, RoutedEventArgs e)
+    {
+        _racePageIndex++;
+        RenderRaceStatsPage();
+    }
+
+    private void RenderSearchUsagePage()
+    {
+        SearchUsageGroups.Clear();
+        var total = _searchSortedGroups.Count;
+        var pageCount = Math.Max(1, (int)Math.Ceiling(total / 20d));
+        _searchGroupPageIndex = Math.Clamp(_searchGroupPageIndex, 0, pageCount - 1);
+        foreach (var row in _searchSortedGroups.Skip(_searchGroupPageIndex * 20).Take(20))
+        {
+            SearchUsageGroups.Add(row);
+        }
+
+        SearchUsagePageText.Text = total == 0
+            ? "0 项"
+            : $"{_searchGroupPageIndex * 20 + 1}–{Math.Min((_searchGroupPageIndex + 1) * 20, total)} / {total}";
+        SearchUsagePreviousPageButton.IsEnabled = _searchGroupPageIndex > 0;
+        SearchUsageNextPageButton.IsEnabled = _searchGroupPageIndex + 1 < pageCount;
+    }
+
+    private void RenderRaceStatsPage()
+    {
+        RaceStats.Clear();
+        var total = _raceSortedRows.Count;
+        var pageCount = Math.Max(1, (int)Math.Ceiling(total / 20d));
+        _racePageIndex = Math.Clamp(_racePageIndex, 0, pageCount - 1);
+        foreach (var row in _raceSortedRows.Skip(_racePageIndex * 20).Take(20))
+        {
+            RaceStats.Add(row);
+        }
+
+        UsageRacePageText.Text = total == 0
+            ? "0 项"
+            : $"{_racePageIndex * 20 + 1}–{Math.Min((_racePageIndex + 1) * 20, total)} / {total}";
+        UsageRacePreviousPageButton.IsEnabled = _racePageIndex > 0;
+        UsageRaceNextPageButton.IsEnabled = _racePageIndex + 1 < pageCount;
+    }
+
     private void ScheduleUsageMetricLayout(double width)
     {
-        var availableWidth = width > 0 ? width : MainContentStackPanel.ActualWidth;
+        _usageAvailableWidth = width > 0 ? width : UsageSection.ActualWidth;
+        if (_usageLayoutUpdateQueued)
+        {
+            return;
+        }
+
+        _usageLayoutUpdateQueued = true;
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            _usageLayoutUpdateQueued = false;
+            var availableWidth = _usageAvailableWidth > 0 ? _usageAvailableWidth : UsageSection.ActualWidth;
+            ApplyUsageMetricLayout(availableWidth);
+        }))
+        {
+            _usageLayoutUpdateQueued = false;
+        }
+    }
+
+    private void ApplyUsageMetricLayout(double availableWidth)
+    {
         var mainColumns = availableWidth >= 930 ? 4 : availableWidth >= 580 ? 2 : 1;
         var secondaryColumns = availableWidth >= 930 ? 3 : availableWidth >= 580 ? 2 : 1;
         var compactGroups = availableWidth < 800;
@@ -2631,22 +2896,19 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             return;
         }
 
-        DispatcherQueue.TryEnqueue(() =>
+        ApplyMetricGridLayout(UsageMainMetricsGrid, mainColumns);
+        ApplyMetricGridLayout(UsageSecondaryMetricsGrid, secondaryColumns);
+        ApplyMetricGridLayout(SearchUsageMetricsGrid, mainColumns);
+        var groupLayoutChanged = compactGroups != _usageGroupCompactLayout;
+        _usageGroupCompactLayout = compactGroups;
+        UsageGroupWideHeader.Visibility = compactGroups ? Visibility.Collapsed : Visibility.Visible;
+        UsageGroupCompactHeader.Visibility = compactGroups ? Visibility.Visible : Visibility.Collapsed;
+        _usageMainMetricColumns = mainColumns;
+        _usageSecondaryMetricColumns = secondaryColumns;
+        if (groupLayoutChanged)
         {
-            ApplyMetricGridLayout(UsageMainMetricsGrid, mainColumns);
-            ApplyMetricGridLayout(UsageSecondaryMetricsGrid, secondaryColumns);
-            ApplyMetricGridLayout(SearchUsageMetricsGrid, mainColumns);
-            var groupLayoutChanged = compactGroups != _usageGroupCompactLayout;
-            _usageGroupCompactLayout = compactGroups;
-            UsageGroupWideHeader.Visibility = compactGroups ? Visibility.Collapsed : Visibility.Visible;
-            UsageGroupCompactHeader.Visibility = compactGroups ? Visibility.Visible : Visibility.Collapsed;
-            _usageMainMetricColumns = mainColumns;
-            _usageSecondaryMetricColumns = secondaryColumns;
-            if (groupLayoutChanged)
-            {
-                RenderUsageGroups();
-            }
-        });
+            RenderUsageGroups();
+        }
     }
 
     private static void ApplyMetricGridLayout(Grid grid, int columns)
@@ -2697,81 +2959,92 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         var loadVersion = ++_usageRaceLoadVersion;
         UsageRaceLoadingPanel.Visibility = Visibility.Visible;
+        var racePoolIds = _snapshot?.ExposedModels
+            .Where(static model => string.Equals(model.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
+            .Select(static model => model.PublicModelId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase)
+            ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (racePoolIds.Count == 0)
+        {
+            RaceStats.Clear();
+            _raceSortedRows = [];
+            _racePageIndex = 0;
+            UsageRaceLimitInfo.IsOpen = false;
+            UsageRaceEmptyText.Text = "当前没有已配置的竞争池。";
+            UsageRaceEmptyText.Visibility = Visibility.Visible;
+            UsageRacePageText.Text = "0 项";
+            UsageRacePreviousPageButton.IsEnabled = false;
+            UsageRaceNextPageButton.IsEnabled = false;
+            UsageRaceLoadingPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var modelNames = _snapshot?.ProviderModels.ToDictionary(
+            static model => model.Id,
+            static model => model.DisplayName,
+            StringComparer.OrdinalIgnoreCase) ?? new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
-            var racePoolIds = _snapshot?.ExposedModels
-                .Where(static model => string.Equals(model.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
-                .Select(static model => model.PublicModelId)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase)
-                ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (racePoolIds.Count == 0)
-            {
-                RaceStats.Clear();
-                UsageRaceLimitInfo.Visibility = Visibility.Collapsed;
-                UsageRaceEmptyText.Text = "当前没有已配置的竞争池。";
-                UsageRaceEmptyText.Visibility = Visibility.Visible;
-                return;
-            }
+            var result = await _usageQueryScheduler.RunLatestAsync(
+                UsagePageQueryKind.Race,
+                async token =>
+                {
+                    var recent = await _usageLedger.GetRecentAsync(10_001, from, until, token);
+                    var reachedLimit = recent.Count > 10_000;
+                    var attempts = recent
+                        .Take(10_000)
+                        .Where(record => racePoolIds.Contains(record.PublicModelId))
+                        .Where(static record => record.Attempts.Any(static attempt => attempt.IsWinner))
+                        .SelectMany(static record => record.Attempts);
+                    var rows = attempts.GroupBy(static attempt => attempt.ProviderModelId)
+                        .Select(group =>
+                        {
+                            var all = group.ToArray();
+                            var wins = all.Count(static attempt => attempt.IsWinner);
+                            var winnerTtft = all
+                                .Where(static attempt => attempt.IsWinner && attempt.TimeToFirstMeaningfulOutputMilliseconds is not null)
+                                .Select(static attempt => attempt.TimeToFirstMeaningfulOutputMilliseconds!.Value)
+                                .ToArray();
+                            return new RaceStatRow(
+                                modelNames.GetValueOrDefault(group.Key, group.Key),
+                                all.Length,
+                                wins,
+                                wins > 0 ? (double)wins / all.Length : 0,
+                                winnerTtft.Length == 0 ? null : winnerTtft.Average(),
+                                UsageCostConversion.SumToReportingCny(all));
+                        })
+                        .ToArray();
+                    return (Rows: (IReadOnlyList<RaceStatRow>)rows, ReachedLimit: reachedLimit);
+                },
+                cancellationToken);
 
-            var recent = await _usageLedger.GetRecentAsync(10_000, from, until, cancellationToken);
-            if (version != _usageLoadVersion || loadVersion != _usageRaceLoadVersion)
-            {
-                return;
-            }
-
-            var reachedLimit = recent.Count >= 10_000;
-            recent = recent.Take(10_000).ToArray();
-            var relevant = recent
-                .Where(record => (from is null || record.StartedAt >= from.Value) && record.StartedAt < until && racePoolIds.Contains(record.PublicModelId))
-                .ToArray();
-            var attempts = relevant
-                .Where(static record => record.Attempts.Any(static attempt => attempt.IsWinner))
-                .SelectMany(static record => record.Attempts)
-                .ToArray();
-            var modelNames = _snapshot?.ProviderModels.ToDictionary(
-                static model => model.Id,
-                static model => model.DisplayName,
-                StringComparer.OrdinalIgnoreCase) ?? new Dictionary<string, string>(StringComparer.Ordinal);
-            var rows = new List<RaceStatRow>();
-            foreach (var group in attempts.GroupBy(static attempt => attempt.ProviderModelId))
-            {
-                var all = group.ToArray();
-                var wins = all.Count(static attempt => attempt.IsWinner);
-                var totalCost = UsageCostConversion.SumToReportingCny(all);
-                var winnerTtft = all.Where(static attempt => attempt.IsWinner && attempt.TimeToFirstMeaningfulOutputMilliseconds is not null)
-                    .Select(static attempt => attempt.TimeToFirstMeaningfulOutputMilliseconds!.Value)
-                    .ToArray();
-                rows.Add(new RaceStatRow(
-                    modelNames.GetValueOrDefault(group.Key, group.Key),
-                    all.Length,
-                    wins,
-                    wins > 0 ? (double)wins / all.Length : 0,
-                    winnerTtft.Length == 0 ? null : winnerTtft.Average(),
-                    totalCost));
-            }
-
-            if (version != _usageLoadVersion || loadVersion != _usageRaceLoadVersion)
+            if (!IsUsageLoadCurrent(version) || loadVersion != _usageRaceLoadVersion || CurrentUsageViewKey() != "race")
             {
                 return;
             }
 
-            RaceStats.Clear();
-            foreach (var row in rows)
+            _raceSortedRows = result.Rows;
+            _racePageIndex = 0;
+            UsageRaceLimitInfo.IsOpen = result.ReachedLimit;
+            RenderRaceStatsPage();
+            UsageRaceEmptyText.Text = "所选范围内没有竞争调用。";
+            UsageRaceEmptyText.Visibility = result.Rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            Debug.WriteLine($"竞争统计加载失败: {exception.Message}");
+            if (version == _usageLoadVersion && loadVersion == _usageRaceLoadVersion && CurrentUsageViewKey() == "race")
             {
-                RaceStats.Add(row);
-            }
-
-            UsageRaceLimitInfo.Visibility = reachedLimit ? Visibility.Visible : Visibility.Collapsed;
-            UsageRaceEmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (RaceStats.Count == 0)
-            {
-                UsageRaceEmptyText.Text = "所选范围内没有竞争调用。";
-                UsageRaceEmptyText.Visibility = Visibility.Visible;
+                UsageErrorInfoBar.Message = "无法读取竞争统计，请重试刷新。";
+                UsageErrorInfoBar.IsOpen = true;
             }
         }
         finally
         {
-            if (version == _usageLoadVersion && loadVersion == _usageRaceLoadVersion)
+            if (version == _usageLoadVersion && loadVersion == _usageRaceLoadVersion && CurrentUsageViewKey() == "race")
             {
                 UsageRaceLoadingPanel.Visibility = Visibility.Collapsed;
             }
@@ -2780,6 +3053,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private async Task LoadSearchUsageAsync(DateTimeOffset? from, DateTimeOffset until, int version, CancellationToken cancellationToken)
     {
+        if (!IsUsageLoadCurrent(version) || CurrentUsageViewKey() != "search")
+        {
+            return;
+        }
+
         var loadVersion = ++_usageSearchLoadVersion;
         SearchUsageLoadingPanel.Visibility = Visibility.Visible;
         try
@@ -2788,9 +3066,22 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 ? SearchRequestGroupBy.Provider
                 : SearchRequestGroupBy.Day;
             SearchUsageErrorInfoBar.IsOpen = false;
-            var (summary, groups) = await _searchUsageStore.GetSnapshotAsync(
-                groupBy, from, until, TimeZoneInfo.Local, cancellationToken);
-            if (version != _usageLoadVersion || loadVersion != _usageSearchLoadVersion)
+            var (summary, sortedRows) = await _usageQueryScheduler.RunLatestAsync(
+                UsagePageQueryKind.Search,
+                async token =>
+                {
+                    var (querySummary, groups) = await _searchUsageStore.GetSnapshotAsync(
+                        groupBy, from, until, TimeZoneInfo.Local, token);
+                    IEnumerable<SearchRequestGroup> orderedGroups = groupBy == SearchRequestGroupBy.Day
+                        ? groups.OrderByDescending(static group => group.Key, StringComparer.Ordinal)
+                        : groups.OrderByDescending(static group => group.Summary.RequestCount)
+                            .ThenBy(static group => group.Key, StringComparer.Ordinal);
+                    return (querySummary, (IReadOnlyList<SearchRequestGroupRow>)orderedGroups
+                        .Select(static group => new SearchRequestGroupRow(group))
+                        .ToArray());
+                },
+                cancellationToken);
+            if (!IsUsageLoadCurrent(version) || loadVersion != _usageSearchLoadVersion || CurrentUsageViewKey() != "search")
             {
                 return;
             }
@@ -2802,30 +3093,26 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             SearchAverageDurationText.Text = DisplayFormatters.FormatDurationMilliseconds(summary.AverageElapsedMilliseconds, 1);
             SearchResultCountText.Text = summary.TotalResultCount.ToString("N0");
 
-            SearchUsageGroups.Clear();
-            IEnumerable<SearchRequestGroup> orderedGroups = groupBy == SearchRequestGroupBy.Day
-                ? groups.OrderByDescending(static group => group.Key, StringComparer.Ordinal)
-                : groups.OrderByDescending(static group => group.Summary.RequestCount)
-                    .ThenBy(static group => group.Key, StringComparer.Ordinal);
-            foreach (var group in orderedGroups)
-            {
-                SearchUsageGroups.Add(new SearchRequestGroupRow(group));
-            }
-
+            _searchSortedGroups = sortedRows;
+            _searchGroupPageIndex = 0;
+            RenderSearchUsagePage();
             SearchUsageEmptyText.Visibility = summary.RequestCount == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
         }
         catch (Exception exception)
         {
             Debug.WriteLine($"搜索使用统计加载失败: {exception.Message}");
             SearchUsageErrorInfoBar.Message = "无法读取搜索统计，请重试刷新。";
-            SearchUsageErrorInfoBar.IsOpen = true;
+            if (IsUsageLoadCurrent(version) && loadVersion == _usageSearchLoadVersion && CurrentUsageViewKey() == "search")
+            {
+                SearchUsageErrorInfoBar.IsOpen = true;
+            }
         }
         finally
         {
-            if (version == _usageLoadVersion && loadVersion == _usageSearchLoadVersion)
+            if (IsUsageLoadCurrent(version) && loadVersion == _usageSearchLoadVersion && CurrentUsageViewKey() == "search")
             {
                 SearchUsageLoadingPanel.Visibility = Visibility.Collapsed;
             }
@@ -2891,7 +3178,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         _usageGroupSortKey = UsageGroupCombo.SelectedIndex == 0 ? "date" : "requests";
         _usageGroupSortDescending = true;
         UpdateUsageSortHeaders();
-        RenderUsageGroups();
+        _ = LoadSortedUsageGroupsAsync(_usageLoadVersion, CancellationToken.None);
     }
 
     private async void SearchUsageGroupCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
