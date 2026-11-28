@@ -142,7 +142,7 @@ public sealed class SidebarWindowLayoutTests
             .ToList();
 
         Assert.Equal(2, rows.Count);
-        Assert.Equal("*,8,Auto", (string?)rows[0].Attribute("ColumnDefinitions"));
+        Assert.Equal("*,8,*", (string?)rows[0].Attribute("ColumnDefinitions"));
         Assert.Equal("*,8,*", (string?)rows[1].Attribute("ColumnDefinitions"));
         Assert.Equal("主窗口", (string?)rows[0].Elements(ns + "Button").Single().Attribute("Content"));
         Assert.Equal("锁定布局", (string?)rows[0].Elements(ns + "ToggleButton").Single().Attribute("Content"));

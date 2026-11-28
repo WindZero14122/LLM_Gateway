@@ -62,7 +62,7 @@
                         PointerEntered="ProjectPickerBorder_PointerEntered"
                         PointerExited="ProjectPickerBorder_PointerExited">
                     <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
-                        <Grid ColumnDefinitions="*,8,Auto">
+                        <Grid ColumnDefinitions="*,8,*">
                             <Button Content="主窗口" Click="OpenMainWindowButton_Click"
                                     HorizontalAlignment="Stretch"
                                     Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
