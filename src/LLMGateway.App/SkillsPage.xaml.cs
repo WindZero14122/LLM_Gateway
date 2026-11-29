@@ -14,6 +14,7 @@ namespace LLMGateway.App;
 
 public sealed partial class SkillsPage : Page
 {
+    private static readonly TimeSpan StatusToastDuration = TimeSpan.FromSeconds(3);
     private const double CompactHeaderThreshold = 540;
     private const double CompactFilterBarThreshold = 780;
     private const double CompactFilterWrapThreshold = 480;
@@ -26,6 +27,7 @@ public sealed partial class SkillsPage : Page
     private readonly DshSkillConfigFileStore _dshStore = new();
     private readonly ProjectFileShellService _shellService = new();
     private readonly ObservableCollection<SkillCardViewModel> _catalogCards = new();
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _statusToastTimer;
 
     private IReadOnlyList<SkillListItem> _allSkills = Array.Empty<SkillListItem>();
     private IReadOnlyList<SkillResourceItemViewModel> _resourceRows = Array.Empty<SkillResourceItemViewModel>();
@@ -67,6 +69,10 @@ public sealed partial class SkillsPage : Page
     public SkillsPage()
     {
         InitializeComponent();
+        _statusToastTimer = DispatcherQueue.CreateTimer();
+        _statusToastTimer.Interval = StatusToastDuration;
+        _statusToastTimer.IsRepeating = false;
+        _statusToastTimer.Tick += StatusToastTimer_Tick;
         _initialized = true;
         // XAML initializes properties before later named controls exist; wire interactive filter events afterward.
         HarnessFilterCombo.SelectedIndex = 0;
@@ -90,6 +96,8 @@ public sealed partial class SkillsPage : Page
     private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
         _layoutUpdateScheduled = false;
+        _statusToastTimer.Stop();
+        StatusToast.IsOpen = false;
     }
 
     private void Page_ActualThemeChanged(FrameworkElement sender, object args)
@@ -1655,8 +1663,16 @@ public sealed partial class SkillsPage : Page
 
     private void ShowStatus(string message, InfoBarSeverity severity)
     {
-        StatusBar.Message = message;
-        StatusBar.Severity = severity;
-        StatusBar.IsOpen = true;
+        StatusToast.Message = message;
+        StatusToast.Severity = severity;
+        StatusToast.IsOpen = true;
+        _statusToastTimer.Stop();
+        _statusToastTimer.Start();
+    }
+
+    private void StatusToastTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        sender.Stop();
+        StatusToast.IsOpen = false;
     }
 }

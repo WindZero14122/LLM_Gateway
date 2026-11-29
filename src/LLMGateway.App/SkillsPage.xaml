@@ -28,7 +28,7 @@
         </Style>
     </Page.Resources>
 
-    <Grid x:Name="PageRoot" RowDefinitions="Auto,Auto,*" RowSpacing="10" SizeChanged="PageRoot_SizeChanged" KeyDown="PageRoot_KeyDown">
+    <Grid x:Name="PageRoot" RowDefinitions="Auto,*" RowSpacing="10" SizeChanged="PageRoot_SizeChanged" KeyDown="PageRoot_KeyDown">
         <!-- ==================== Row 0: Header ==================== -->
         <Grid Grid.Row="0">
             <!-- Level 1 Header: Catalog -->
@@ -260,15 +260,8 @@
             </Grid>
         </Grid>
 
-        <!-- ==================== Row 1: Status InfoBar ==================== -->
-        <InfoBar x:Name="StatusBar"
-                 Grid.Row="1"
-                 IsOpen="False"
-                 IsClosable="True"
-                 AutomationProperties.AutomationId="SkillsStatusBar" />
-
-        <!-- ==================== Row 2: Workspace ==================== -->
-        <Grid Grid.Row="2">
+        <!-- ==================== Workspace ==================== -->
+        <Grid Grid.Row="1">
             <!-- Level 1 Body: Search, Filter & Responsive Grid -->
             <Grid x:Name="CatalogView" RowDefinitions="Auto,*" RowSpacing="10">
                 <Grid x:Name="CatalogToolbarGrid" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="6">
@@ -938,5 +931,16 @@
                 </Grid>
             </Grid>
         </Grid>
+
+        <InfoBar x:Name="StatusToast"
+                 Grid.Row="0"
+                 Grid.RowSpan="2"
+                 HorizontalAlignment="Right"
+                 VerticalAlignment="Bottom"
+                 MaxWidth="520"
+                 Margin="12,12,18,18"
+                 IsOpen="False"
+                 IsClosable="True"
+                 AutomationProperties.AutomationId="SkillsStatusToast" />
     </Grid>
 </Page>

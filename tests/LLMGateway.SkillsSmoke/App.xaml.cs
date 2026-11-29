@@ -176,6 +176,28 @@ public partial class App : Application
                 Check(Control<Grid>(page, "DetailView").Visibility == Visibility.Visible &&
                     Control<TextBlock>(page, "SkillDescriptionText").Text == "Alpha saved fixture.",
                     "保存后保持详情页并更新说明");
+                var statusToast = Control<InfoBar>(page, "StatusToast");
+                var pageRoot = Control<Grid>(page, "PageRoot");
+                Check(statusToast.IsOpen &&
+                    statusToast.Severity == InfoBarSeverity.Success &&
+                    statusToast.Message.Contains("SKILL.md 已保存", StringComparison.Ordinal),
+                    "保存成功显示技能页吐司");
+                statusToast.UpdateLayout();
+                var toastBottomRight = statusToast.TransformToVisual(pageRoot).TransformPoint(
+                    new Windows.Foundation.Point(statusToast.ActualWidth, statusToast.ActualHeight));
+                var toastRightInset = pageRoot.ActualWidth - toastBottomRight.X;
+                var toastBottomInset = pageRoot.ActualHeight - toastBottomRight.Y;
+                Check(statusToast.HorizontalAlignment == HorizontalAlignment.Right &&
+                    statusToast.VerticalAlignment == VerticalAlignment.Bottom &&
+                    toastRightInset is >= 12 and <= 24 && toastBottomInset is >= 12 and <= 24,
+                    "技能页吐司位于右下角");
+                if (round == 0)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(2500));
+                    Check(statusToast.IsOpen, "技能页吐司在 3 秒内保持显示");
+                    await Task.Delay(TimeSpan.FromMilliseconds(800));
+                    Check(!statusToast.IsOpen, "技能页吐司约 3 秒后自动消失");
+                }
 
                 // Navigate back to catalog, drill into malformed skill and repair it
                 await page.NavigateBackToCatalogAsync();
@@ -229,8 +251,12 @@ public partial class App : Application
                 await UntilAsync(() => agyToggle.IsOn && agyToggle.IsEnabled && !Control<TextBlock>(page, "AntigravityStatusText").Text.Contains("exclude", StringComparison.Ordinal), "Antigravity 详情启用回显");
 
                 var dshToggle = Control<ToggleSwitch>(page, "DshEnablementSwitch");
+                await UntilAsync(() => dshToggle.IsEnabled && dshToggle.IsOn &&
+                    Control<TextBlock>(page, "DshStatusText").Text.StartsWith("已在 DSH 中启用", StringComparison.Ordinal),
+                    "DSH 详情开关加载完成");
+                Check(dshToggle.IsOn, "DSH 无禁用占位时默认启用");
                 dshToggle.IsOn = false;
-                await UntilAsync(() => File.Exists(Path.Combine(_root, "dsh-home", "skills", "beta", "SKILL.md")) && !dshToggle.IsOn && dshToggle.IsEnabled, "DSH 详情创建禁用占位");
+                await UntilAsync(() => !dshToggle.IsOn && dshToggle.IsEnabled && File.Exists(Path.Combine(_root, "dsh-home", "skills", "beta", "SKILL.md")), "DSH 详情创建禁用占位");
                 dshToggle.IsOn = true;
                 await UntilAsync(() => !Directory.Exists(Path.Combine(_root, "dsh-home", "skills", "beta")) && dshToggle.IsOn && dshToggle.IsEnabled, "DSH 详情启用清理占位");
 
