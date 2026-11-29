@@ -279,6 +279,13 @@ public MainPage()
         ScheduleUsageMetricLayout(e.NewSize.Width);
     }
 
+    private void ProjectMemorySection_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ProjectMemorySection.Padding = e.NewSize.Width >= WidePageMarginThreshold
+            ? new Thickness(28, 20, 28, 20)
+            : new Thickness(16, 14, 16, 16);
+    }
+
     private void UsageSection_SizeChanged(object sender, SizeChangedEventArgs e)
         => ScheduleUsageMetricLayout(e.NewSize.Width);
 
@@ -753,8 +760,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         }
 
         var isSkills = selectedTag == "skills";
+        var isProjectMemory = selectedTag == "project-memory";
         MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
-        MainScrollViewer.Visibility = isSkills ? Visibility.Collapsed : Visibility.Visible;
+        MainScrollViewer.Visibility = isSkills || isProjectMemory ? Visibility.Collapsed : Visibility.Visible;
         HomeSection.Visibility = selectedTag == "home" ? Visibility.Visible : Visibility.Collapsed;
         ProvidersSection.Visibility = selectedTag == "providers" ? Visibility.Visible : Visibility.Collapsed;
         ModelSelectorSection.Visibility = selectedTag == "racepools" ? Visibility.Visible : Visibility.Collapsed;
@@ -764,7 +772,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         SearchSection.Visibility = selectedTag == "search" ? Visibility.Visible : Visibility.Collapsed;
         ConnectionsSection.Visibility = selectedTag == "connections" ? Visibility.Visible : Visibility.Collapsed;
         SkillsSection.Visibility = isSkills ? Visibility.Visible : Visibility.Collapsed;
-        ProjectMemorySection.Visibility = selectedTag == "project-memory" ? Visibility.Visible : Visibility.Collapsed;
+        ProjectMemorySection.Visibility = isProjectMemory ? Visibility.Visible : Visibility.Collapsed;
         SettingsSection.Visibility = selectedTag == "settings" ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = selectedTag == "about" ? Visibility.Visible : Visibility.Collapsed;
         UpdateUsageSubviewVisibility();

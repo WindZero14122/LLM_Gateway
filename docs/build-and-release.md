@@ -26,6 +26,7 @@ pwsh -File eng/Validate-Project.ps1
 验证要求：
 
 - 先运行最接近改动的定向测试，再按风险扩大至全量 Release 测试。协议、路由、回放、账本、迁移、认证和共享 UI 变化通常需要全量。
+- 项目记忆页面的 WinUI 回归运行 `pwsh -NoProfile -File eng/Validate-ProjectMemoryUi.ps1`。该脚本构建隔离 WinUI 宿主，以独立 fixture 数据库覆盖空库和已有记忆状态，并在 `artifacts/` 保存报告与截图；UI 规则断言不替代实际主窗口宿主 smoke。
 - 受限沙箱可能无法完成 MSBuild 节点通信、PRI 临时文件移动、回环监听或 VSTest testhost 连接。此时在允许的宿主环境重跑同一命令，并明确区分环境阻塞与源码回归。
 - 全量测试失败必须与当前 `HEAD` 基线逐项比对失败清单；不能只看通过总数。既有警告要列出并说明来源，新警告/新错误不得混作既有问题。
 - 新增/修改协议行为至少覆盖请求实际发送内容、错误码与 status、usage/attempt、回放或 cache 参数、成功/失败终态，以及不应泄漏的凭据/正文。UI 规则测试不能替代真实 WinUI smoke，smoke 也不能替代安装版和真实客户端验收。

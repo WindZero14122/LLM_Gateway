@@ -14,11 +14,16 @@ internal sealed class ProjectMemorySmokeAccess
 
 public sealed partial class ProjectMemoryPage : Page
 {
+    private const double WideLayoutBreakpoint = 760;
+    private const double ShortViewportThreshold = 420;
     private const int PageSize = 50;
     private readonly IProjectMemoryPageHost _host;
     private string? _projectRootHint;
     private readonly List<ProjectMemoryListItem> _allItems = new();
     private bool _loaded;
+    private bool _isBusy = true;
+    private bool _hasLoadedMemories;
+    private bool _listLoadFailed;
     private bool _subscribed;
     private bool _updatingSelectors;
     private int _loadVersion;
@@ -32,7 +37,13 @@ public sealed partial class ProjectMemoryPage : Page
     private ContentDialog? _activeDialog;
     private bool _responsiveLayoutScheduled;
     private bool? _compactApplied;
-    private bool _compactRequested;
+    private bool? _stackedApplied;
+    private bool? _hasItemsApplied;
+    private bool? _hasLoadedMemoriesApplied;
+    private bool? _busyApplied;
+    private bool? _loadFailedApplied;
+    private bool? _shortViewportApplied;
+    private double _availableHeightApplied = -1;
     private IReadOnlyList<ContextProject> _projects = Array.Empty<ContextProject>();
     private IReadOnlyList<ContextWorkspace> _workspaces = Array.Empty<ContextWorkspace>();
 
@@ -59,6 +70,7 @@ public sealed partial class ProjectMemoryPage : Page
         if (string.IsNullOrEmpty(ProjectCombo.Header as string))
             ProjectCombo.Header = "项目";
         _loaded = true;
+        RequestResponsiveLayout();
         await InitializeAsync();
     }
 
@@ -79,7 +91,17 @@ public sealed partial class ProjectMemoryPage : Page
 
     private void PageRoot_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        _compactRequested = e.NewSize.Width < 760;
+        RequestResponsiveLayout();
+    }
+
+    private void ContentShell_SizeChanged(object sender, SizeChangedEventArgs e) => RequestResponsiveLayout();
+
+    private void ContentScrollViewer_SizeChanged(object sender, SizeChangedEventArgs e) => RequestResponsiveLayout();
+
+    private void RequestResponsiveLayout()
+    {
+        if (!_loaded)
+            return;
         if (_responsiveLayoutScheduled)
             return;
         _responsiveLayoutScheduled = true;
@@ -90,21 +112,71 @@ public sealed partial class ProjectMemoryPage : Page
     private void CommitResponsiveLayout()
     {
         _responsiveLayoutScheduled = false;
-        if (_compactApplied == _compactRequested)
+        if (!_loaded || ContentShell.ActualWidth <= 0 || ContentScrollViewer.ActualHeight <= 0)
             return;
         try
         {
-            var compact = _compactRequested;
-            ContentGrid.ColumnDefinitions[0].Width = compact ? new GridLength(1, GridUnitType.Star) : new GridLength(330);
-            ContentGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-            Grid.SetColumnSpan(ListCard, compact ? 2 : 1);
-            Grid.SetColumnSpan(DetailsCard, compact ? 2 : 1);
-            Grid.SetRow(DetailsCard, compact ? 1 : 0);
-            Grid.SetColumn(DetailsCard, compact ? 0 : 1);
-            DetailsCard.Margin = new Thickness(0);
-            ContentGrid.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
-            ContentGrid.RowDefinitions[1].Height = compact ? GridLength.Auto : new GridLength(0);
+            var availableHeight = ContentScrollViewer.ActualHeight;
+            var compact = ContentShell.ActualWidth < WideLayoutBreakpoint;
+            var stacked = compact || availableHeight < ShortViewportThreshold;
+            var hasItems = _hasLoadedMemories && _allItems.Count > 0;
+            var shortViewport = availableHeight < ShortViewportThreshold;
+            if (_compactApplied == compact && _stackedApplied == stacked && _hasItemsApplied == hasItems && _shortViewportApplied == shortViewport &&
+                _hasLoadedMemoriesApplied == _hasLoadedMemories && _busyApplied == _isBusy && _loadFailedApplied == _listLoadFailed &&
+                Math.Abs(_availableHeightApplied - availableHeight) < 1)
+                return;
+
+            FilterGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            FilterGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            FilterGrid.ColumnDefinitions[2].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            FilterGrid.RowDefinitions[0].Height = GridLength.Auto;
+            FilterGrid.RowDefinitions[1].Height = compact ? GridLength.Auto : new GridLength(0);
+            FilterGrid.RowDefinitions[2].Height = compact ? GridLength.Auto : new GridLength(0);
+            Grid.SetRow(WorkspaceCombo, compact ? 1 : 0);
+            Grid.SetColumn(WorkspaceCombo, compact ? 0 : 1);
+            Grid.SetRow(SearchBox, compact ? 2 : 0);
+            Grid.SetColumn(SearchBox, compact ? 0 : 2);
+
+            ContentGrid.ColumnDefinitions[0].Width = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(330);
+            ContentGrid.ColumnDefinitions[1].Width = stacked ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            Grid.SetColumnSpan(ListCard, 1);
+            Grid.SetColumnSpan(EmptyStatePanel, stacked ? 1 : 2);
+            Grid.SetColumnSpan(LoadingStatePanel, stacked ? 1 : 2);
+            Grid.SetColumnSpan(FailureStatePanel, stacked ? 1 : 2);
+            Grid.SetColumnSpan(DetailsCard, 1);
+            Grid.SetRow(DetailsCard, stacked ? 1 : 0);
+            Grid.SetColumn(DetailsCard, stacked ? 0 : 1);
+            ContentGrid.RowDefinitions[0].Height = hasItems && !stacked
+                ? new GridLength(1, GridUnitType.Star)
+                : GridLength.Auto;
+            ContentGrid.RowDefinitions[1].Height = hasItems && stacked
+                ? GridLength.Auto
+                : new GridLength(0);
+            ContentGrid.Height = hasItems && !stacked ? availableHeight : double.NaN;
+            DetailsCard.MaxHeight = stacked && hasItems
+                ? shortViewport ? 260 : 520
+                : double.PositiveInfinity;
+            EmptyStatePanel.Visibility = !_hasLoadedMemories || hasItems || _listLoadFailed
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+            LoadingStatePanel.Visibility = !_hasLoadedMemories && _isBusy
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            FailureStatePanel.Visibility = !_hasLoadedMemories && !_isBusy && _listLoadFailed
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            ListCard.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
+            DetailsCard.Visibility = hasItems && MemoriesList.SelectedItem is ProjectMemoryListItem
+                ? Visibility.Visible
+                : Visibility.Collapsed;
             _compactApplied = compact;
+            _stackedApplied = stacked;
+            _hasItemsApplied = hasItems;
+            _hasLoadedMemoriesApplied = _hasLoadedMemories;
+            _busyApplied = _isBusy;
+            _loadFailedApplied = _listLoadFailed;
+            _shortViewportApplied = shortViewport;
+            _availableHeightApplied = availableHeight;
         }
         catch (Exception exception)
         {
@@ -120,7 +192,10 @@ public sealed partial class ProjectMemoryPage : Page
             if ((Application.Current as IProjectMemoryGatewayStatus)?.GatewayRunning == true)
                 await InitializeAsync();
             else
+            {
+                MarkInitialLoadFailed();
                 ShowStatus("网关未运行，启动网关后才能查看或编辑项目记忆。", InfoBarSeverity.Warning);
+            }
         });
     }
 
@@ -131,6 +206,7 @@ public sealed partial class ProjectMemoryPage : Page
         if (!_loaded) return;
         if (!_host.IsAvailable)
         {
+            MarkInitialLoadFailed();
             ShowStatus("网关未运行，启动网关后才能查看或编辑项目记忆。", InfoBarSeverity.Warning);
             SetBusy(false);
             return;
@@ -143,6 +219,7 @@ public sealed partial class ProjectMemoryPage : Page
             if (version != _loadVersion || !_loaded) return;
             if (!result.Success)
             {
+                MarkInitialLoadFailed();
                 ShowStatus(result.Error ?? "读取项目失败。", InfoBarSeverity.Error);
                 return;
             }
@@ -167,7 +244,10 @@ public sealed partial class ProjectMemoryPage : Page
         catch (Exception exception)
         {
             if (version == _loadVersion && _loaded)
+            {
+                MarkInitialLoadFailed();
                 ShowStatus("读取项目记忆失败：" + exception.Message, InfoBarSeverity.Error);
+            }
         }
         finally
         {
@@ -193,6 +273,7 @@ public sealed partial class ProjectMemoryPage : Page
         if (version != _workspaceVersion || !_loaded) return;
         if (!workspaceResult.Success)
         {
+            MarkInitialLoadFailed();
             ShowStatus(workspaceResult.Error ?? "读取工作区失败。", InfoBarSeverity.Error);
             return;
         }
@@ -243,6 +324,7 @@ public sealed partial class ProjectMemoryPage : Page
             if (version != _loadVersion || !_loaded) return;
             if (!result.Success)
             {
+                MarkInitialLoadFailed();
                 ShowStatus(result.Error ?? "读取记忆失败。", InfoBarSeverity.Error);
                 return;
             }
@@ -254,7 +336,10 @@ public sealed partial class ProjectMemoryPage : Page
         catch (Exception exception)
         {
             if (version == _loadVersion)
+            {
+                MarkInitialLoadFailed();
                 ShowStatus("读取记忆失败：" + exception.Message, InfoBarSeverity.Error);
+            }
         }
         finally
         {
@@ -264,6 +349,8 @@ public sealed partial class ProjectMemoryPage : Page
 
     private void SetMemories(IReadOnlyList<ContextMemoryItem> items)
     {
+        _hasLoadedMemories = true;
+        _listLoadFailed = false;
         _allItems.Clear();
         _allItems.AddRange(items.Select(item => new ProjectMemoryListItem(item, _workspaces)));
         _visibleLimit = Math.Max(PageSize, _visibleLimit);
@@ -313,12 +400,14 @@ public sealed partial class ProjectMemoryPage : Page
         if (visible.Length == 0)
         {
             ClearDetails();
+            RequestResponsiveLayout();
             return;
         }
         var selectedId = (MemoriesList.SelectedItem as ProjectMemoryListItem)?.Memory.Id;
         var next = visible.FirstOrDefault(item => item.Memory.Id == selectedId) ?? visible[0];
         MemoriesList.SelectedItem = next;
         ShowDetails(next);
+        RequestResponsiveLayout();
     }
 
     private void UpdateCountLabel()
@@ -337,6 +426,7 @@ public sealed partial class ProjectMemoryPage : Page
         TagsList.ItemsSource = item.Tags;
         MemoryContentText.Text = item.Content;
         MemoryFooterText.Text = $"ID: {item.Memory.Id} · 更新时间：{item.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        RequestResponsiveLayout();
     }
 
     private void ClearDetails()
@@ -347,6 +437,7 @@ public sealed partial class ProjectMemoryPage : Page
         MemoryContentText.Text = string.Empty;
         MemoryFooterText.Text = string.Empty;
         TagsList.ItemsSource = null;
+        RequestResponsiveLayout();
     }
 
     private async void ProjectCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -691,6 +782,7 @@ public sealed partial class ProjectMemoryPage : Page
 
     private void SetBusy(bool busy)
     {
+        _isBusy = busy;
         LoadingRing.IsActive = busy;
         LoadingRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         LoadingText.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
@@ -703,6 +795,15 @@ public sealed partial class ProjectMemoryPage : Page
         SearchBox.IsEnabled = !busy;
         MemoriesList.IsEnabled = !busy;
         ForgetMemoryButton.IsEnabled = !busy;
+        RequestResponsiveLayout();
+    }
+
+    private void MarkInitialLoadFailed()
+    {
+        if (_hasLoadedMemories)
+            return;
+        _listLoadFailed = true;
+        RequestResponsiveLayout();
     }
 
     private void ShowStatus(string message, InfoBarSeverity severity)

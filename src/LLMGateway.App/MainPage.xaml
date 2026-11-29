@@ -74,7 +74,7 @@
                 </NavigationViewItem.Icon>
             </NavigationViewItem>
             <NavigationViewItem x:Name="NavItemSkills" Content="技能" Icon="Document" Tag="skills" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemProjectMemory" Content="项目记忆" Icon="Library" Tag="project-memory" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemProjectMemory" Content="项目记忆" Icon="Library" Tag="project-memory" AutomationProperties.AutomationId="NavItemProjectMemory" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemSettings" Content="设置" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemSettings" />
 <NavigationViewItem x:Name="NavItemAbout" Content="关于" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
         </NavigationView.MenuItems>
@@ -1640,11 +1640,6 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- ============ 项目记忆 ============ -->
-                    <Grid x:Name="ProjectMemorySection" MinHeight="780" Visibility="Collapsed">
-                        <Frame x:Name="ProjectMemoryFrame" MinHeight="760" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" AutomationProperties.AutomationId="ProjectMemoryFrame" />
-                    </Grid>
-
                     <!-- ============ 设置 ============ -->
                     <StackPanel x:Name="SettingsSection" Spacing="12" Visibility="Collapsed">
                         <TextBlock Text="设置" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -1766,6 +1761,16 @@
 
                     </StackPanel>
                 </ScrollViewer>
+
+                <!-- ============ 项目记忆 ============ -->
+                <Grid x:Name="ProjectMemorySection"
+                      Padding="28,20,28,20"
+                      Visibility="Collapsed"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch"
+                      SizeChanged="ProjectMemorySection_SizeChanged">
+                    <Frame x:Name="ProjectMemoryFrame" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" AutomationProperties.AutomationId="ProjectMemoryFrame" />
+                </Grid>
 
                 <!-- ============ Skills ============ -->
                 <Grid x:Name="SkillsSection"

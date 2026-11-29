@@ -13,8 +13,8 @@
         </Style>
     </Page.Resources>
 
-    <Grid Margin="12" RowDefinitions="Auto,Auto,*" RowSpacing="10" SizeChanged="PageRoot_SizeChanged">
-        <Grid ColumnSpacing="12">
+    <Grid x:Name="PageRoot" Margin="12" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="10" SizeChanged="PageRoot_SizeChanged">
+        <Grid x:Name="HeaderGrid" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -46,28 +46,44 @@
 
         <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True" AutomationProperties.AutomationId="MemoryStatusBar" />
 
-        <Grid x:Name="ContentShell" Grid.Row="2">
-            <Grid x:Name="ContentGrid" ColumnSpacing="12" RowSpacing="12" AutomationProperties.AutomationId="MemoryContentGrid">
+        <Grid x:Name="FilterGrid" Grid.Row="2" ColumnSpacing="12" RowSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <ComboBox x:Name="ProjectCombo" Header="项目" AutomationProperties.AutomationId="MemoryProjectCombo" SelectionChanged="ProjectCombo_SelectionChanged"
+                      HorizontalAlignment="Stretch" />
+            <ComboBox x:Name="WorkspaceCombo" Grid.Row="1" Header="工作区范围" AutomationProperties.AutomationId="MemoryWorkspaceCombo" SelectionChanged="WorkspaceCombo_SelectionChanged"
+                      HorizontalAlignment="Stretch" />
+            <TextBox x:Name="SearchBox" Grid.Row="2" Header="搜索" AutomationProperties.AutomationId="MemorySearchBox" PlaceholderText="搜索内容或标签"
+                     TextChanged="SearchBox_TextChanged" />
+        </Grid>
+
+        <Grid x:Name="ContentShell" Grid.Row="3" SizeChanged="ContentShell_SizeChanged">
+            <ScrollViewer x:Name="ContentScrollViewer" SizeChanged="ContentScrollViewer_SizeChanged"
+                          VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
+                          HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+              <Grid x:Name="ContentGrid" ColumnSpacing="12" RowSpacing="12" AutomationProperties.AutomationId="MemoryContentGrid">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="330" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="0" />
                 </Grid.RowDefinitions>
 
                 <Border x:Name="ListCard" Padding="10" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                        AutomationProperties.AutomationId="MemoryListCard">
-                    <Grid RowSpacing="8" RowDefinitions="Auto,Auto,Auto,*,Auto">
-                        <ComboBox x:Name="ProjectCombo" Header="项目" AutomationProperties.AutomationId="MemoryProjectCombo" SelectionChanged="ProjectCombo_SelectionChanged"
-                                  HorizontalAlignment="Stretch" />
-                        <ComboBox x:Name="WorkspaceCombo" Grid.Row="1" Header="工作区范围" AutomationProperties.AutomationId="MemoryWorkspaceCombo" SelectionChanged="WorkspaceCombo_SelectionChanged"
-                                  HorizontalAlignment="Stretch" />
-                        <TextBox x:Name="SearchBox" Grid.Row="2" Header="搜索" AutomationProperties.AutomationId="MemorySearchBox" PlaceholderText="搜索内容或标签"
-                                 TextChanged="SearchBox_TextChanged" />
-                        <ListView x:Name="MemoriesList" Grid.Row="3" MinHeight="220" MaxHeight="340" SelectionMode="Single" AutomationProperties.AutomationId="MemoryList"
+                        AutomationProperties.AutomationId="MemoryListCard" Visibility="Collapsed">
+                    <Grid RowSpacing="8" RowDefinitions="*,Auto">
+                        <ListView x:Name="MemoriesList" MinHeight="120" MaxHeight="340" SelectionMode="Single" AutomationProperties.AutomationId="MemoryList"
                                   SelectionChanged="MemoriesList_SelectionChanged"
                                   HorizontalContentAlignment="Stretch">
                             <ListView.ItemContainerStyle>
@@ -98,8 +114,16 @@
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
-                        <StackPanel x:Name="EmptyStatePanel" Grid.Row="3" Spacing="8" HorizontalAlignment="Center"
-                                    VerticalAlignment="Center" MaxWidth="280" Visibility="Collapsed">
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="LoadMoreButton" Content="加载更多" AutomationProperties.AutomationId="MemoryLoadMoreButton" Click="LoadMoreButton_Click" Visibility="Collapsed" />
+                            <ProgressRing x:Name="LoadingRing" IsActive="False" Width="20" Height="20" />
+                            <TextBlock x:Name="LoadingText" Text="正在读取…" Opacity="0.68" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <StackPanel x:Name="EmptyStatePanel" Grid.ColumnSpan="2" Margin="0,16,0,0" Spacing="8" HorizontalAlignment="Center"
+                            VerticalAlignment="Top" MaxWidth="560" Visibility="Collapsed">
                             <TextBlock x:Name="EmptyStateText" Text="当前范围还没有记忆。" HorizontalAlignment="Center"
                                        TextWrapping="Wrap" TextAlignment="Center" Opacity="0.7" />
                             <TextBlock x:Name="EmptyStateHintText" Text="创建项目并关联工作区后，就可以记录项目规范或工作区记忆。"
@@ -109,21 +133,27 @@
                                     AutomationProperties.AutomationId="MemoryEmptyCreateProjectButton"
                                     Click="CreateProjectButton_Click" Style="{ThemeResource AccentButtonStyle}"
                                     HorizontalAlignment="Center" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="LoadMoreButton" Content="加载更多" AutomationProperties.AutomationId="MemoryLoadMoreButton" Click="LoadMoreButton_Click" Visibility="Collapsed" />
-                            <ProgressRing x:Name="LoadingRing" IsActive="False" Width="20" Height="20" />
-                            <TextBlock x:Name="LoadingText" Text="正在读取…" Opacity="0.68" Visibility="Collapsed" />
-                        </StackPanel>
-                    </Grid>
-                </Border>
+                </StackPanel>
+
+                <StackPanel x:Name="LoadingStatePanel" Grid.ColumnSpan="2" Margin="0,16,0,0" Orientation="Horizontal" Spacing="10"
+                            HorizontalAlignment="Center" VerticalAlignment="Top" Visibility="Collapsed">
+                    <ProgressRing IsActive="True" Width="20" Height="20" />
+                    <TextBlock Text="正在读取项目记忆…" VerticalAlignment="Center" />
+                </StackPanel>
+
+                <StackPanel x:Name="FailureStatePanel" Grid.ColumnSpan="2" Margin="0,16,0,0" Spacing="8"
+                            HorizontalAlignment="Center" VerticalAlignment="Top" Visibility="Collapsed">
+                    <TextBlock Text="未能读取项目记忆。" HorizontalAlignment="Center" />
+                    <Button Content="重试" Click="RefreshButton_Click" Style="{ThemeResource AccentButtonStyle}"
+                            HorizontalAlignment="Center" />
+                </StackPanel>
 
                 <Border x:Name="DetailsCard" Grid.Column="1" Padding="16" CornerRadius="{ThemeResource OverlayCornerRadius}"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         AutomationProperties.AutomationId="MemoryDetailsCard"
                         Visibility="Collapsed">
-                    <StackPanel Spacing="12">
+                    <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12">
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -141,7 +171,7 @@
                                 </StackPanel>
                             </Button>
                         </Grid>
-                        <StackPanel Spacing="6">
+                        <StackPanel Grid.Row="1" Spacing="6">
                             <TextBlock Text="标签" FontWeight="SemiBold" />
                             <ItemsControl x:Name="TagsList" AutomationProperties.AutomationId="MemoryTags">
                                 <ItemsControl.ItemsPanel>
@@ -158,11 +188,15 @@
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                         </StackPanel>
-                        <TextBlock x:Name="MemoryContentText" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="MemoryContentText" />
-                        <TextBlock x:Name="MemoryFooterText" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.AutomationId="MemoryFooterText" />
-                    </StackPanel>
+                        <ScrollViewer x:Name="MemoryContentScrollViewer" Grid.Row="2" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
+                                      HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                            <TextBlock x:Name="MemoryContentText" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="MemoryContentText" />
+                        </ScrollViewer>
+                        <TextBlock x:Name="MemoryFooterText" Grid.Row="3" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.AutomationId="MemoryFooterText" />
+                    </Grid>
                 </Border>
-            </Grid>
+              </Grid>
+            </ScrollViewer>
         </Grid>
     </Grid>
 </Page>
