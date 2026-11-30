@@ -12,6 +12,9 @@
     Unloaded="Page_Unloaded">
 
     <Page.Resources>
+        <ItemsPanelTemplate x:Key="ProviderCredentialActionsPanel">
+            <WrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3" />
+        </ItemsPanelTemplate>
         <DataTemplate x:Key="McpToolRowTemplate" x:DataType="local:McpToolRow">
             <StackPanel>
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" Padding="4,10">
@@ -321,13 +324,13 @@
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                         <TextBox x:Name="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" />
                                         <TextBox x:Name="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" />
-                                        <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch">
+                                        <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch" SelectionChanged="DetailProtocolBox_SelectionChanged">
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
                                             <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
                                         </ComboBox>
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
-                                            <PasswordBox x:Name="DetailKeyBox" Header="Provider API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" />
+                                            <PasswordBox x:Name="DetailKeyBox" Header="Provider API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" />
                                             <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
                                         </StackPanel>
                                         <StackPanel x:Name="ProviderCredentialPanel" Spacing="8" Visibility="Collapsed">
@@ -337,15 +340,23 @@
                                                 <ComboBoxItem Content="主备" Tag="PrimaryBackup" />
                                                 <ComboBoxItem Content="轮询" Tag="RoundRobin" />
                                             </ComboBox>
-                                            <ListView x:Name="ProviderCredentialList" AutomationProperties.AutomationId="ProviderCredentialList" MaxHeight="320" />
-                                            <TextBlock x:Name="ProviderCredentialEmptyState" AutomationProperties.AutomationId="ProviderCredentialEmptyState" Text="暂未保存 API Key。粘贴或导入后，新 Key 默认停用；设为主 Key 并启用后才能处理新请求。" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <ListView x:Name="ProviderCredentialList" AutomationProperties.AutomationId="ProviderCredentialList" MaxHeight="320" SelectionMode="None" />
+                                            <TextBlock x:Name="ProviderCredentialEmptyState" AutomationProperties.AutomationId="ProviderCredentialEmptyState" Text="暂未保存 API Key。添加或导入后，至少启用一把 Key 才能处理新请求。" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             <TextBlock Text="从剪贴板粘贴或导入 TXT。Key 内容只在本机内存中临时处理，预览仅显示尾部掩码。单次最多 256 KiB。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <StackPanel x:Name="ProviderCredentialActions" Orientation="Horizontal" Spacing="8">
-                                                <Button x:Name="ProviderCredentialPasteButton" AutomationProperties.AutomationId="ProviderCredentialPasteButton" Content="粘贴并预览" Click="ProviderCredentialPaste_Click" />
-                                                <Button x:Name="ProviderCredentialFileButton" AutomationProperties.AutomationId="ProviderCredentialFileButton" Content="导入 TXT" Click="ProviderCredentialFile_Click" />
-                                                <Button x:Name="ProviderCredentialSaveButton" AutomationProperties.AutomationId="ProviderCredentialSaveButton" Content="保存 Keys" Click="ProviderCredentialSave_Click" />
+                                            <StackPanel x:Name="ProviderCredentialActions" Spacing="8">
+                                              <StackPanel x:Name="ProviderCredentialImportActions" Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="ProviderCredentialAddSingleButton" AutomationProperties.AutomationId="ProviderCredentialAddSingleButton" AutomationProperties.Name="添加单个 API Key" Content="添加单个 Key" MinWidth="0" Click="ProviderCredentialAddSingle_Click" />
+                                                <Button x:Name="ProviderCredentialPasteButton" AutomationProperties.AutomationId="ProviderCredentialPasteButton" AutomationProperties.Name="粘贴 API Key 并预览导入" Content="粘贴并预览" MinWidth="0" Click="ProviderCredentialPaste_Click" />
+                                                <Button x:Name="ProviderCredentialFileButton" AutomationProperties.AutomationId="ProviderCredentialFileButton" AutomationProperties.Name="从 TXT 文件导入 API Key" Content="导入 TXT" MinWidth="0" Click="ProviderCredentialFile_Click" />
+                                              </StackPanel>
+                                              <StackPanel x:Name="ProviderCredentialBulkActions" Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="ProviderCredentialEnableAllButton" AutomationProperties.AutomationId="ProviderCredentialEnableAllButton" AutomationProperties.Name="全部启用 API Key" Content="全部启用" MinWidth="0" Click="ProviderCredentialEnableAll_Click" />
+                                                <Button x:Name="ProviderCredentialDisableAllButton" AutomationProperties.AutomationId="ProviderCredentialDisableAllButton" AutomationProperties.Name="全部停用 API Key" Content="全部停用" MinWidth="0" Click="ProviderCredentialDisableAll_Click" />
+                                                <Button x:Name="ProviderCredentialSaveButton" AutomationProperties.AutomationId="ProviderCredentialSaveButton" AutomationProperties.Name="保存 API Key 设置" Content="保存 Keys" MinWidth="0" Click="ProviderCredentialSave_Click" />
+                                              </StackPanel>
                                             </StackPanel>
-                                            <TextBlock x:Name="ProviderCredentialStatusText" AutomationProperties.AutomationId="ProviderCredentialStatusText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock x:Name="ProviderCredentialStatusText" AutomationProperties.AutomationId="ProviderCredentialStatusText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock x:Name="ProviderCredentialFeedbackText" AutomationProperties.AutomationId="ProviderCredentialFeedbackText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
                                         <StackPanel x:Name="ProviderNetworkSettingsPanel" Spacing="8" Visibility="Collapsed">
                                             <TextBlock Text="网络连接" Style="{ThemeResource BodyStrongTextBlockStyle}" />
