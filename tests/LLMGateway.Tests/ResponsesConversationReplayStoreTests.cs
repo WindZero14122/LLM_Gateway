@@ -8,6 +8,51 @@ namespace LLMGateway.Tests;
 
 public sealed class ResponsesConversationReplayStoreTests
 {
+    [Fact]
+    public void Native_responses_continuation_resolves_the_original_provider_credential()
+    {
+        var store = CreateStore();
+        const string response = """{"id":"resp-key-bound","object":"response","status":"completed","output":[{"type":"message","id":"msg-key-bound","role":"assistant","content":[{"type":"output_text","text":"hello"}]}]}""";
+        Assert.True(store.TryStoreCompleted("""{"model":"m","input":"hello"}""", response, false,
+            "route-with-key-a", "caller", providerId: "provider-a", providerCredentialId: "key-a"));
+
+        const string continuation = """{"model":"m","previous_response_id":"resp-key-bound","input":"again"}""";
+        Assert.Equal("key-a", store.GetRequiredProviderCredentialId(continuation, "caller", "provider-a"));
+        Assert.Null(store.GetRequiredProviderCredentialId(continuation, "caller", "provider-b"));
+    }
+
+    [Fact]
+    public void Native_responses_continuation_uses_route_identity_of_the_credential_that_succeeded()
+    {
+        var store = CreateStore();
+        const string response = """{"id":"resp-failover-key","object":"response","status":"completed","output":[{"type":"message","id":"msg-key","role":"assistant","content":[{"type":"output_text","text":"prior answer"}]}]}""";
+        Assert.True(store.TryStoreCompleted("""{"model":"m","input":"hello"}""", response, false,
+            "route-with-key-b", "caller", providerId: "provider-a", providerCredentialId: "key-b"));
+
+        const string continuation = """{"model":"m","previous_response_id":"resp-failover-key","input":"again"}""";
+        Assert.Equal("key-b", store.GetRequiredProviderCredentialId(continuation, "caller", "provider-a"));
+        var prepared = store.PreparePortableRequest(continuation, "route-with-key-b", "caller", true, true, true);
+        Assert.Equal("resp-failover-key", JsonNode.Parse(prepared.UpstreamRequestJson)!["previous_response_id"]!.GetValue<string>());
+        var otherRoute = store.PreparePortableRequest(continuation, "route-with-key-a", "caller", true, true, true);
+        Assert.Null(JsonNode.Parse(otherRoute.UpstreamRequestJson)!["previous_response_id"]);
+        Assert.Contains("prior answer", otherRoute.UpstreamRequestJson);
+    }
+
+    [Fact]
+    public void Native_responses_continuation_fails_closed_when_credential_provenance_is_missing()
+    {
+        var store = CreateStore();
+        const string response = """{"id":"resp-missing-key","object":"response","status":"completed","output":[{"type":"message","id":"msg-missing-key","role":"assistant","content":[{"type":"output_text","text":"hello"}]}]}""";
+        Assert.True(store.TryStoreCompleted("""{"model":"m","input":"hello"}""", response, false,
+            "route-legacy", "caller", providerId: "provider-a"));
+
+        const string continuation = """{"model":"m","previous_response_id":"resp-missing-key","input":"again"}""";
+        Assert.Null(store.GetRequiredProviderCredentialId(continuation, "caller", "provider-a"));
+        var error = Assert.Throws<ProtocolAdapterException>(() =>
+            store.GetRequiredProviderCredentialId(continuation, "caller", "provider-a", requiresCredentialProvenance: true));
+        Assert.Equal("native_credential_unavailable", error.Code);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

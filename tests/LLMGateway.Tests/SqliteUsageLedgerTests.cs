@@ -124,6 +124,26 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Persists_provider_credential_id_for_each_attempt()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(CreateRecord("request-provider-keys", DateTimeOffset.UtcNow,
+            attempts:
+            [
+                new UsageAttempt("provider", "model", "upstream", 401, false, false,
+                    UsageTokens.Unknown, null, 20, ProviderCredentialId: "credential-a"),
+                new UsageAttempt("provider", "model", "upstream", 200, true, false,
+                    Tokens(10, 3), 100, 80, ProviderCredentialId: "credential-b")
+            ]));
+
+        var record = Assert.Single(await new SqliteUsageLedger(
+            new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot)).GetRecentAsync());
+
+        Assert.Equal("credential-a", Assert.Single(record.Attempts, attempt => attempt.StatusCode == 401).ProviderCredentialId);
+        Assert.Equal("credential-b", Assert.Single(record.Attempts, attempt => attempt.StatusCode == 200).ProviderCredentialId);
+    }
+
+    [Fact]
     public async Task Preserves_explicit_finish_time_for_historical_replay()
     {
         var ledger = await CreateLedgerAsync(_temporaryRoot);

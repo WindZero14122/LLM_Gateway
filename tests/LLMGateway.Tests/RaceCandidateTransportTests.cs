@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Providers.Codex;
@@ -17,6 +18,7 @@ using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Testing;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LLMGateway.Tests;
@@ -169,6 +171,119 @@ public sealed class RaceCandidateTransportTests
         Assert.Equal(fixture.Model.Id, attempt.ProviderModelId);
         Assert.Equal("member-upstream-override", attempt.UpstreamModelId);
         Assert.Empty(await fixture.Ledger.GetRecentAsync());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task Race_chat_candidate_switches_credentials_only_after_401_and_records_attempt_winner(
+        HttpStatusCode firstStatus)
+    {
+        var temporaryRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temporaryRoot);
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("GatewayData", temporaryRoot);
+            await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+            await app.StartAsync();
+
+            var repository = app.Services.GetRequiredService<SqliteGatewayConfigurationRepository>();
+            var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+            var runtime = app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+            const string providerId = "provider-multi-key-race";
+            const string baseUrl = "https://provider.example/v1";
+            await repository.UpsertProviderAsync(new StoredProvider(
+                providerId, "Provider", baseUrl, protector.Protect("primary-test-secret"), true, 0,
+                Protocol: UpstreamProtocol.ChatCompletions));
+
+            var initial = await repository.LoadAsync();
+            var primary = Assert.Single(initial.ProviderCredentials!);
+            const string backupCredentialId = "credential-race-backup";
+            var backup = new StoredProviderCredential(
+                backupCredentialId, providerId, "Backup", protector.Protect("backup-test-secret"),
+                baseUrl, UpstreamProtocol.ChatCompletions, Enabled: true, SortOrder: 10);
+            await repository.SaveProviderCredentialsAsync(
+                providerId, Assert.Single(initial.Providers).CredentialRevision,
+                ProviderCredentialStrategy.PrimaryBackup,
+                [primary with { Enabled = true }, backup], primary.Id, legacyKeyIsUnconfigured: false);
+            await runtime.ReloadAsync();
+
+            var provider = new Provider(providerId, "Provider", baseUrl, protocol: UpstreamProtocol.ChatCompletions);
+            var model = new ProviderModel(
+                "provider-model", providerId, "provider-model-upstream", protocolOverride: UpstreamProtocol.ChatCompletions);
+            var statuses = firstStatus == HttpStatusCode.Unauthorized
+                ? new[] { HttpStatusCode.Unauthorized, HttpStatusCode.OK }
+                : new[] { HttpStatusCode.TooManyRequests };
+            var handler = new SequencedAuthorizationHandler(statuses);
+            using var httpClient = new HttpClient(handler);
+            var upstream = new OpenAiCompatibleUpstreamClient(httpClient);
+            var harness = new RaceHarness(
+                [(provider, model, RaceMemberStage.Competition, 0)],
+                2,
+                runtimeConfiguration: runtime,
+                providerCredentialSelector: new ProviderCredentialSelector(runtime),
+                upstreamClient: upstream);
+            using var services = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider();
+            var context = new DefaultHttpContext { RequestServices = services };
+            context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForLocalApiKey("race-test-key");
+            using var responseBody = new MemoryStream();
+            context.Response.Body = responseBody;
+
+            await harness.Service.ForwardAsync(
+                context,
+                harness.Race,
+                JsonSerializer.Serialize(new
+                {
+                    model = "race",
+                    messages = new[] { new { role = "user", content = "hello" } },
+                    stream = false
+                }),
+                new CapabilityRequirements());
+
+            var expectedAuthorization = firstStatus == HttpStatusCode.Unauthorized
+                ? new[] { "Bearer primary-test-secret", "Bearer backup-test-secret" }
+                : new[] { "Bearer primary-test-secret" };
+            Assert.Equal(expectedAuthorization, handler.AuthorizationValues);
+            Assert.All(handler.RequestPaths, static path => Assert.Equal("/v1/chat/completions", path));
+
+            var record = Assert.Single(await harness.Ledger.GetRecentAsync());
+            if (firstStatus == HttpStatusCode.Unauthorized)
+            {
+                Assert.True(context.Response.StatusCode == StatusCodes.Status200OK,
+                    $"Race returned {context.Response.StatusCode}: {await ReadBodyAsync(context)}");
+                var winner = Assert.Single(record.Attempts, static attempt => attempt.IsWinner);
+                Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
+                Assert.Equal(StatusCodes.Status200OK, winner.StatusCode);
+                Assert.Equal(backupCredentialId, winner.ProviderCredentialId);
+                Assert.Collection(record.Attempts,
+                    attempt =>
+                    {
+                        Assert.Equal(StatusCodes.Status401Unauthorized, attempt.StatusCode);
+                        Assert.Equal(primary.Id, attempt.ProviderCredentialId);
+                        Assert.Equal("provider_key_auth_rejected", attempt.FailureReason);
+                        Assert.False(attempt.IsWinner);
+                    },
+                    attempt =>
+                    {
+                        Assert.Equal(StatusCodes.Status200OK, attempt.StatusCode);
+                        Assert.Equal(backupCredentialId, attempt.ProviderCredentialId);
+                        Assert.True(attempt.IsWinner);
+                    });
+            }
+            else
+            {
+                Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+                var attempt = Assert.Single(record.Attempts);
+                Assert.Equal(StatusCodes.Status429TooManyRequests, attempt.StatusCode);
+                Assert.Equal(primary.Id, attempt.ProviderCredentialId);
+                Assert.False(attempt.IsWinner);
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(temporaryRoot)) Directory.Delete(temporaryRoot, recursive: true);
+        }
     }
 
     [Fact]
@@ -731,7 +846,10 @@ public sealed class RaceCandidateTransportTests
             (Provider Provider, ProviderModel Model, RaceMemberStage Stage, int Priority)[] members,
             int competitionTimeoutSeconds,
             int fallbackTimeoutSeconds = 30,
-            TaskCompletionSource? firstPoolChunkRead = null)
+            TaskCompletionSource? firstPoolChunkRead = null,
+            GatewayRuntimeConfiguration? runtimeConfiguration = null,
+            ProviderCredentialSelector? providerCredentialSelector = null,
+            IUpstreamClient? upstreamClient = null)
         {
             var catalog = new GatewayCatalog();
             foreach (var provider in members.Select(static member => member.Provider).DistinctBy(static provider => provider.Id))
@@ -750,17 +868,21 @@ public sealed class RaceCandidateTransportTests
                 fallbackFirstOutputTimeoutSeconds: fallbackTimeoutSeconds));
             Ledger = new InMemoryUsageLedger();
             Upstream = new ConcurrentUpstreamClient();
+            var candidateUpstream = upstreamClient ?? Upstream;
             var credentials = new TestCredentialResolver();
             var audit = new TestAuditSink();
-            var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
-            SetField(runtime, "_sync", new object());
-            SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+            var runtime = runtimeConfiguration ?? (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
+            if (runtimeConfiguration is null)
+            {
+                SetField(runtime, "_sync", new object());
+                SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+            }
             var deferredProvider = new DeferredProxyProvider();
             var transport = new RaceCandidateTransport(deferredProvider);
             IMeaningfulOutputDetector raceOutputDetector = firstPoolChunkRead is null
                 ? new MeaningfulOutputDetector()
                 : new PoolChunkReadSignallingDetector(firstPoolChunkRead);
-            var raceService = new RaceExecutionService(catalog, credentials, Upstream, raceOutputDetector, audit,
+            var raceService = new RaceExecutionService(catalog, credentials, candidateUpstream, raceOutputDetector, audit,
                 Ledger, new TestConcurrencyGate(), runtime, candidateTransport: transport);
 
             var codex = new CodexChatCompletionsAdapter(
@@ -774,7 +896,7 @@ public sealed class RaceCandidateTransportTests
             var proxy = new ChatCompletionProxy(
                 catalog,
                 new FixedModelRouter(catalog),
-                Upstream,
+                candidateUpstream,
                 credentials,
                 audit,
                 new MeaningfulOutputDetector(),
@@ -783,9 +905,10 @@ public sealed class RaceCandidateTransportTests
                 runtime,
                 new DeepSeekReasoningCache(),
                 codex,
-                new ChatCompletionsResponsesAdapter(Upstream),
+                new ChatCompletionsResponsesAdapter(candidateUpstream),
                 antigravity);
             deferredProvider.Proxy = proxy;
+            deferredProvider.CredentialSelector = providerCredentialSelector;
             Service = raceService;
             Relay = new RaceResponsesRelay(catalog, raceService);
         }
@@ -801,7 +924,10 @@ public sealed class RaceCandidateTransportTests
     private sealed class DeferredProxyProvider : IServiceProvider
     {
         public ChatCompletionProxy? Proxy { get; set; }
-        public object? GetService(Type serviceType) => serviceType == typeof(ChatCompletionProxy) ? Proxy : null;
+        public ProviderCredentialSelector? CredentialSelector { get; set; }
+        public object? GetService(Type serviceType) => serviceType == typeof(ChatCompletionProxy)
+            ? Proxy
+            : serviceType == typeof(ProviderCredentialSelector) ? CredentialSelector : null;
     }
 
     private sealed class ConcurrentUpstreamClient : IUpstreamClient
@@ -1128,6 +1254,34 @@ public sealed class RaceCandidateTransportTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(handler(request));
+    }
+
+    private sealed class SequencedAuthorizationHandler(params HttpStatusCode[] statuses) : HttpMessageHandler
+    {
+        private int _requestCount;
+
+        public List<string?> AuthorizationValues { get; } = [];
+        public List<string?> RequestPaths { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            AuthorizationValues.Add(request.Headers.Authorization?.ToString());
+            RequestPaths.Add(request.RequestUri?.AbsolutePath);
+            var index = Interlocked.Increment(ref _requestCount) - 1;
+            var status = statuses[Math.Min(index, statuses.Length - 1)];
+            var body = status switch
+            {
+                HttpStatusCode.Unauthorized => """{"error":{"message":"invalid test key"}}""",
+                HttpStatusCode.TooManyRequests => """{"error":{"code":"rate_limit_exceeded","type":"rate_limit_error"}}""",
+                _ => "data: {\"id\":\"chat-race-test\",\"object\":\"chat.completion.chunk\",\"model\":\"provider-model-upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n" +
+                     "data: {\"id\":\"chat-race-test\",\"object\":\"chat.completion.chunk\",\"model\":\"provider-model-upstream\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3,\"total_tokens\":5}}\n\n" +
+                     "data: [DONE]\n\n"
+            };
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, status == HttpStatusCode.OK ? "text/event-stream" : "application/json")
+            });
+        }
     }
 
     private sealed class StubHttpClientFactory(HttpClient client) : IHttpClientFactory

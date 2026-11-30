@@ -256,6 +256,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<GatewayCatalog>();
         builder.Services.AddTransient<Diagnostics.DiagnosticDecompressionHandler>();
         builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
+        builder.Services.AddSingleton<ProviderCredentialSelector>();
         builder.Services.AddSingleton<ResponsesReplayStores>();
         builder.Services.AddSingleton<AcpAgentConfigurationStore>();
         builder.Services.AddSingleton<LLMGateway.Server.Acp.AcpPendingStore>();

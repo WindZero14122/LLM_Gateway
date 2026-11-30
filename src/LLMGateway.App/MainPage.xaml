@@ -252,8 +252,8 @@
                         <Grid>
                             <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                <Button x:Name="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
-                                <Button x:Name="ProviderDetailBackTopButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
+                                <Button x:Name="AddProviderButton" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
+                                <Button x:Name="ProviderDetailBackTopButton" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
                             </StackPanel>
                         </Grid>
 
@@ -261,6 +261,7 @@
                         <StackPanel x:Name="ProviderListPanel" Spacing="8">
                             <Button Content="添加 ACP 供应商" AutomationProperties.AutomationId="AddAcpProvider" Click="AddAcpProvider_Click" />
                             <ListView x:Name="ProviderList"
+                                      AutomationProperties.AutomationId="ProviderList"
                                       HorizontalAlignment="Stretch"
                                       ItemsSource="{x:Bind Providers}"
                                       ContainerContentChanging="ProviderSort_ContainerContentChanging"
@@ -328,6 +329,23 @@
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
                                             <PasswordBox x:Name="DetailKeyBox" Header="Provider API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" />
                                             <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
+                                        </StackPanel>
+                                        <StackPanel x:Name="ProviderCredentialPanel" Spacing="8" Visibility="Collapsed">
+                                            <TextBlock Text="API Keys" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                            <ComboBox x:Name="ProviderCredentialStrategyBox" AutomationProperties.AutomationId="ProviderCredentialStrategyBox" Header="调度方式" SelectionChanged="ProviderCredentialStrategy_SelectionChanged">
+                                                <ComboBoxItem Content="单 Key" Tag="LegacySingle" />
+                                                <ComboBoxItem Content="主备" Tag="PrimaryBackup" />
+                                                <ComboBoxItem Content="轮询" Tag="RoundRobin" />
+                                            </ComboBox>
+                                            <ListView x:Name="ProviderCredentialList" AutomationProperties.AutomationId="ProviderCredentialList" MaxHeight="320" />
+                                            <TextBlock x:Name="ProviderCredentialEmptyState" AutomationProperties.AutomationId="ProviderCredentialEmptyState" Text="暂未保存 API Key。粘贴或导入后，新 Key 默认停用；设为主 Key 并启用后才能处理新请求。" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Text="从剪贴板粘贴或导入 TXT。Key 内容只在本机内存中临时处理，预览仅显示尾部掩码。单次最多 256 KiB。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <StackPanel x:Name="ProviderCredentialActions" Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="ProviderCredentialPasteButton" AutomationProperties.AutomationId="ProviderCredentialPasteButton" Content="粘贴并预览" Click="ProviderCredentialPaste_Click" />
+                                                <Button x:Name="ProviderCredentialFileButton" AutomationProperties.AutomationId="ProviderCredentialFileButton" Content="导入 TXT" Click="ProviderCredentialFile_Click" />
+                                                <Button x:Name="ProviderCredentialSaveButton" AutomationProperties.AutomationId="ProviderCredentialSaveButton" Content="保存 Keys" Click="ProviderCredentialSave_Click" />
+                                            </StackPanel>
+                                            <TextBlock x:Name="ProviderCredentialStatusText" AutomationProperties.AutomationId="ProviderCredentialStatusText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
                                         <StackPanel x:Name="ProviderNetworkSettingsPanel" Spacing="8" Visibility="Collapsed">
                                             <TextBlock Text="网络连接" Style="{ThemeResource BodyStrongTextBlockStyle}" />
@@ -537,7 +555,7 @@
                                              </StackPanel>
                                          </StackPanel>
                                          <StackPanel x:Name="ProviderDetailActionsPanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
-                                            <Button Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
+                                            <Button AutomationProperties.AutomationId="ProviderDetailSaveButton" Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
                                             <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
                                             <Button x:Name="ProviderOAuthManageButton" Content="管理" Click="ProviderOAuthManage_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
                                             <Button x:Name="ProviderDetailDeleteButton" Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />

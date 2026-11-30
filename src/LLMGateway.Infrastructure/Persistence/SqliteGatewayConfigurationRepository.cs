@@ -4,7 +4,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
 
-public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 20, int? TimeoutSeconds = 30, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey, string? QuotaReferenceJson = null, UpstreamProtocol? Protocol = null);
+public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 20, int? TimeoutSeconds = 30, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey, string? QuotaReferenceJson = null, UpstreamProtocol? Protocol = null, ProviderCredentialStrategy CredentialStrategy = ProviderCredentialStrategy.LegacySingle, string? PrimaryCredentialId = null, int CredentialRevision = 0, bool ConfirmCredentialEndpointRebind = false);
+public sealed record StoredProviderCredential(string Id, string ProviderId, string Alias, string ProtectedApiKey, string BaseUrlBinding, UpstreamProtocol ProtocolBinding, bool Enabled, int SortOrder, DateTime? LastTestedAtUtc = null, bool? LastTestSucceeded = null, string? LastTestCode = null);
 public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null, UpstreamProtocol? Protocol = null, bool UseFastMode = false, int? ContextWindowTokens = null, string? ModelTypesJson = null, ModelType? PrimaryModelType = null);
 public sealed record StoredExposedModel(string Id, string PublicModelId, string DisplayName, string Kind, string? DirectProviderModelId, string? RaceConfigJson, bool Enabled, int SortOrder, string? RacePoolId = null);
 public sealed record StoredLocalApiKey(
@@ -26,13 +27,25 @@ public sealed record StoredGatewaySnapshot(
     IReadOnlyList<StoredLocalApiKey> LocalApiKeys,
     IReadOnlyList<StoredRacePool> RacePools,
     IReadOnlyList<StoredSearchProvider>? SearchProviders = null,
-    IReadOnlyList<StoredSearchQuota>? SearchQuotas = null);
+    IReadOnlyList<StoredSearchQuota>? SearchQuotas = null,
+    IReadOnlyList<StoredProviderCredential>? ProviderCredentials = null);
 
 public interface IStoredGatewayConfigurationRepository
 {
     Task InitializeAsync(CancellationToken cancellationToken = default);
     Task<StoredGatewaySnapshot> LoadAsync(CancellationToken cancellationToken = default);
     Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default);
+    Task SaveProviderCredentialsAsync(
+        string providerId,
+        int expectedRevision,
+        ProviderCredentialStrategy strategy,
+        IReadOnlyList<StoredProviderCredential> credentials,
+        string? migratedLegacyCredentialId,
+        bool legacyKeyIsUnconfigured,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This repository does not support multi-key provider credentials.");
+    Task UpdateProviderCredentialTestResultAsync(string providerId, string credentialId, bool succeeded, string resultCode, DateTime testedAtUtc, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This repository does not support provider credential test results.");
     Task SaveProviderAndAppSettingAsync(StoredProvider provider, string settingKey, string settingValue, CancellationToken cancellationToken = default)
         => throw new NotSupportedException("This repository does not support atomic provider-setting saves.");
     Task UpsertProviderModelAsync(StoredProviderModel providerModel, CancellationToken cancellationToken = default);
@@ -220,6 +233,27 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         var storedPools = pools.Select(row => ToStored(row, poolsByMember.TryGetValue(row.Id, out var poolMembers) ? poolMembers : [])).ToArray();
         var searchProviders = await db.SearchProviders.AsNoTracking().OrderBy(row => row.SortOrder).ThenBy(row => row.Priority).ToListAsync(cancellationToken).ConfigureAwait(false);
         var searchQuotas = await db.SearchQuotas.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+        var providerCredentials = await db.ProviderCredentials.AsNoTracking()
+            .OrderBy(row => row.ProviderId).ThenBy(row => row.SortOrder).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var credentialsByProvider = providerCredentials.Select(ToStored)
+            .GroupBy(static credential => credential.ProviderId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(static group => group.Key, static group => group.ToList(), StringComparer.OrdinalIgnoreCase);
+        foreach (var provider in providers.Where(static provider => provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle))
+        {
+            if (!credentialsByProvider.TryGetValue(provider.Id, out var credentials))
+            {
+                credentials = [];
+                credentialsByProvider.Add(provider.Id, credentials);
+            }
+            if (!string.IsNullOrWhiteSpace(provider.ProtectedApiKey) && provider.PrimaryCredentialId is { Length: > 0 } credentialId)
+            {
+                credentials.Add(new StoredProviderCredential(
+                    credentialId, provider.Id, "主 Key", provider.ProtectedApiKey, provider.BaseUrl,
+                    provider.Protocol ?? UpstreamProtocol.ChatCompletions,
+                    Enabled: true, SortOrder: 0));
+            }
+        }
+        var allProviderCredentials = credentialsByProvider.Values.SelectMany(static items => items).ToArray();
         return new StoredGatewaySnapshot(
             providers.Select(ToStored).ToArray(),
             providerModels.Select(ToStored).ToArray(),
@@ -227,25 +261,146 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             localApiKeys.Select(ToStored).ToArray(),
             storedPools,
             searchProviders.Select(ToStored).ToArray(),
-            searchQuotas.Select(ToStored).ToArray());
+            searchQuotas.Select(ToStored).ToArray(),
+            allProviderCredentials);
+    }
+
+    public async Task SaveProviderCredentialsAsync(
+        string providerId,
+        int expectedRevision,
+        ProviderCredentialStrategy strategy,
+        IReadOnlyList<StoredProviderCredential> credentials,
+        string? primaryCredentialId,
+        bool legacyKeyIsUnconfigured,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        ArgumentNullException.ThrowIfNull(credentials);
+        if (strategy is not (ProviderCredentialStrategy.LegacySingle or ProviderCredentialStrategy.PrimaryBackup or ProviderCredentialStrategy.RoundRobin))
+            throw new ArgumentOutOfRangeException(nameof(strategy));
+        if (credentials.Count > 100)
+            throw new ArgumentException("A provider may have at most 100 API keys.", nameof(credentials));
+        if (credentials.Any(credential => !string.Equals(credential.ProviderId, providerId, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("All credentials must belong to the requested provider.", nameof(credentials));
+        if (credentials.Select(static credential => credential.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != credentials.Count)
+            throw new ArgumentException("Credential IDs must be unique.", nameof(credentials));
+        if (credentials.Select(static credential => credential.Alias.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != credentials.Count)
+            throw new ArgumentException("Credential aliases must be unique.", nameof(credentials));
+        if (credentials.Any(static credential => string.IsNullOrWhiteSpace(credential.Alias) || credential.Alias.Trim().Length > 128 ||
+                string.IsNullOrWhiteSpace(credential.Id) || credential.Id.Length > 64 ||
+                string.IsNullOrWhiteSpace(credential.BaseUrlBinding) || credential.BaseUrlBinding.Length > 2048 ||
+                !Enum.IsDefined(credential.ProtocolBinding) ||
+                !WindowsDpapiSecretProtector.IsProtectedEnvelope(credential.ProtectedApiKey)))
+            throw new ArgumentException("Credential metadata or protected API key is invalid.", nameof(credentials));
+        if (strategy == ProviderCredentialStrategy.LegacySingle && credentials.Count > 1)
+            throw new ArgumentException("Legacy single-key mode supports at most one credential.", nameof(credentials));
+        if (strategy != ProviderCredentialStrategy.LegacySingle && credentials.Count > 0 &&
+            (primaryCredentialId is null || credentials.All(credential => !string.Equals(credential.Id, primaryCredentialId, StringComparison.OrdinalIgnoreCase))))
+            throw new ArgumentException("The primary credential must exist in the credential set.", nameof(primaryCredentialId));
+
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var provider = await db.Providers.SingleOrDefaultAsync(row => row.Id == providerId, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The provider no longer exists.");
+        if (provider.CredentialRevision != expectedRevision)
+            throw new InvalidOperationException("Provider credentials changed while this editor was open. Reload and try again.");
+        if (provider.Kind != ProviderKind.OpenAiCompatibleApiKey)
+            throw new InvalidOperationException("Multiple API keys are currently supported for OpenAI-compatible providers only.");
+        if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle && strategy != ProviderCredentialStrategy.LegacySingle &&
+            !legacyKeyIsUnconfigured && WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey) &&
+            !credentials.Any(credential => string.Equals(credential.Id, primaryCredentialId, StringComparison.OrdinalIgnoreCase) &&
+                                           string.Equals(credential.ProtectedApiKey, provider.ProtectedApiKey, StringComparison.Ordinal)))
+            throw new InvalidOperationException("The existing provider key must be migrated as the primary credential before multi-key mode can be enabled.");
+
+        var existing = await db.ProviderCredentials.Where(row => row.ProviderId == providerId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        if (strategy == ProviderCredentialStrategy.LegacySingle)
+            db.ProviderCredentials.RemoveRange(existing);
+        var incomingIds = credentials.Select(static credential => credential.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in existing.Where(row => strategy != ProviderCredentialStrategy.LegacySingle && !incomingIds.Contains(row.Id)))
+            db.ProviderCredentials.Remove(row);
+
+        var credentialById = existing.ToDictionary(static row => row.Id, StringComparer.OrdinalIgnoreCase);
+        foreach (var credential in strategy == ProviderCredentialStrategy.LegacySingle ? Array.Empty<StoredProviderCredential>() : credentials)
+        {
+            if (!ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) ||
+                credential.ProtocolBinding != (provider.Protocol ?? UpstreamProtocol.ChatCompletions))
+                throw new InvalidOperationException("A credential is bound to a different provider endpoint. Reconfirm its endpoint before saving.");
+            if (!credentialById.TryGetValue(credential.Id, out var row))
+            {
+                row = new ProviderCredentialRow { Id = credential.Id, ProviderId = providerId };
+                db.ProviderCredentials.Add(row);
+            }
+            row.Alias = credential.Alias.Trim();
+            row.ProtectedApiKey = credential.ProtectedApiKey;
+            row.BaseUrlBinding = provider.BaseUrl;
+            row.ProtocolBinding = provider.Protocol ?? UpstreamProtocol.ChatCompletions;
+            row.Enabled = credential.Enabled;
+            row.SortOrder = credential.SortOrder;
+            row.LastTestedAtUtc = credential.LastTestedAtUtc;
+            row.LastTestSucceeded = credential.LastTestSucceeded;
+            row.LastTestCode = credential.LastTestCode;
+        }
+
+        if (strategy != ProviderCredentialStrategy.LegacySingle)
+            provider.ProtectedApiKey = string.Empty;
+        else if (credentials.Count == 1)
+            provider.ProtectedApiKey = credentials[0].ProtectedApiKey;
+        else if (legacyKeyIsUnconfigured)
+            provider.ProtectedApiKey = string.Empty;
+        provider.CredentialStrategy = strategy;
+        provider.PrimaryCredentialId = primaryCredentialId;
+        provider.CredentialRevision++;
+        provider.UpdatedAtUtc = DateTime.UtcNow;
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task UpdateProviderCredentialTestResultAsync(
+        string providerId,
+        string credentialId,
+        bool succeeded,
+        string resultCode,
+        DateTime testedAtUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(credentialId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(resultCode);
+        if (resultCode.Length > 96 || resultCode.Any(char.IsControl))
+            throw new ArgumentException("Credential test result must be a bounded code.", nameof(resultCode));
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.ProviderCredentials.SingleOrDefaultAsync(
+            credential => credential.Id == credentialId && credential.ProviderId == providerId,
+            cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The provider credential no longer exists.");
+        row.LastTestedAtUtc = testedAtUtc;
+        row.LastTestSucceeded = succeeded;
+        row.LastTestCode = resultCode;
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        var managedCredentials = provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle &&
+            string.IsNullOrEmpty(provider.ProtectedApiKey);
         var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent
             && string.IsNullOrEmpty(provider.ProtectedApiKey);
-        if (!oauthWithoutApiKey && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
+        if (!oauthWithoutApiKey && !managedCredentials && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
         {
             throw new ArgumentException("API-key provider credentials must be a valid DPAPI envelope; OAuth providers may omit the API key.", nameof(provider));
         }
         await using var db = new GatewayDbContext(_options);
         var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
+        await RebindProviderCredentialsAsync(db, row, provider, cancellationToken).ConfigureAwait(false);
         row.Name = Required(provider.Name);
         row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent
             ? provider.BaseUrl.Trim()
             : Required(provider.BaseUrl);
         row.ProtectedApiKey = provider.ProtectedApiKey;
+        row.CredentialStrategy = provider.CredentialStrategy;
+        row.PrimaryCredentialId = provider.PrimaryCredentialId;
+        row.CredentialRevision = Math.Max(row.CredentialRevision, provider.CredentialRevision);
         row.Kind = provider.Kind;
         row.Enabled = provider.Enabled;
         row.TestConcurrency = provider.TestConcurrency;
@@ -255,6 +410,8 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             ? UpstreamProtocol.Responses
             : provider.Protocol ?? (provider.Kind == ProviderKind.CodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
         row.SortOrder = provider.SortOrder;
+        if (row.CredentialStrategy == ProviderCredentialStrategy.LegacySingle && string.IsNullOrWhiteSpace(row.PrimaryCredentialId))
+            row.PrimaryCredentialId = Guid.NewGuid().ToString("N");
         row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -265,9 +422,11 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentException.ThrowIfNullOrWhiteSpace(settingKey);
         ArgumentNullException.ThrowIfNull(settingValue);
+        var managedCredentials = provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle &&
+            string.IsNullOrEmpty(provider.ProtectedApiKey);
         var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent
             && string.IsNullOrEmpty(provider.ProtectedApiKey);
-        if (!oauthWithoutApiKey && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
+        if (!oauthWithoutApiKey && !managedCredentials && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
         {
             throw new ArgumentException("API-key provider credentials must be a valid DPAPI envelope; OAuth providers may omit the API key.", nameof(provider));
         }
@@ -277,6 +436,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         var now = DateTime.UtcNow;
         var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false)
             ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = now };
+        await RebindProviderCredentialsAsync(db, row, provider, cancellationToken).ConfigureAwait(false);
         ApplyProvider(row, provider, now);
         if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);
 
@@ -562,6 +722,9 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             ? provider.BaseUrl.Trim()
             : Required(provider.BaseUrl);
         row.ProtectedApiKey = provider.ProtectedApiKey;
+        row.CredentialStrategy = provider.CredentialStrategy;
+        row.PrimaryCredentialId = provider.PrimaryCredentialId;
+        row.CredentialRevision = Math.Max(row.CredentialRevision, provider.CredentialRevision);
         row.Kind = provider.Kind;
         row.Enabled = provider.Enabled;
         row.TestConcurrency = provider.TestConcurrency;
@@ -571,7 +734,40 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             ? UpstreamProtocol.Responses
             : provider.Protocol ?? (provider.Kind == ProviderKind.CodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
         row.SortOrder = provider.SortOrder;
+        if (row.CredentialStrategy == ProviderCredentialStrategy.LegacySingle && string.IsNullOrWhiteSpace(row.PrimaryCredentialId))
+            row.PrimaryCredentialId = Guid.NewGuid().ToString("N");
         row.UpdatedAtUtc = now;
+    }
+
+    private static async Task RebindProviderCredentialsAsync(
+        GatewayDbContext db,
+        ProviderRow row,
+        StoredProvider provider,
+        CancellationToken cancellationToken)
+    {
+        if (row.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
+            return;
+        var newBaseUrl = provider.BaseUrl.Trim();
+        var newProtocol = provider.Kind == ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses
+            : provider.Protocol ?? (provider.Kind == ProviderKind.CodexOAuth ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
+        if (ProviderCredentialEndpoint.Matches(row.BaseUrl, newBaseUrl) &&
+            (row.Protocol ?? UpstreamProtocol.ChatCompletions) == newProtocol)
+            return;
+        if (!provider.ConfirmCredentialEndpointRebind)
+            throw new InvalidOperationException("Changing this provider endpoint requires explicit credential rebinding confirmation.");
+
+        var credentials = await db.ProviderCredentials.Where(credential => credential.ProviderId == provider.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var credential in credentials)
+        {
+            credential.BaseUrlBinding = newBaseUrl;
+            credential.ProtocolBinding = newProtocol;
+            credential.LastTestedAtUtc = null;
+            credential.LastTestSucceeded = null;
+            credential.LastTestCode = null;
+        }
+        row.CredentialRevision++;
     }
 
     private static void ValidateRacePoolConfiguration(StoredRacePool pool)
@@ -888,7 +1084,8 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static StoredProvider ToStored(ProviderRow row) => new(row.Id, row.Name, row.BaseUrl, row.ProtectedApiKey, row.Enabled, row.SortOrder, row.TestConcurrency, row.TimeoutSeconds, row.Kind, row.QuotaReferenceJson, row.Protocol);
+    private static StoredProvider ToStored(ProviderRow row) => new(row.Id, row.Name, row.BaseUrl, row.ProtectedApiKey, row.Enabled, row.SortOrder, row.TestConcurrency, row.TimeoutSeconds, row.Kind, row.QuotaReferenceJson, row.Protocol, row.CredentialStrategy, row.PrimaryCredentialId, row.CredentialRevision);
+    private static StoredProviderCredential ToStored(ProviderCredentialRow row) => new(row.Id, row.ProviderId, row.Alias, row.ProtectedApiKey, row.BaseUrlBinding, row.ProtocolBinding, row.Enabled, row.SortOrder, row.LastTestedAtUtc, row.LastTestSucceeded, row.LastTestCode);
     private static StoredProviderModel ToStored(ProviderModelRow row) => new(row.Id, row.ProviderId, row.UpstreamModelId, row.DisplayName, row.CapabilitiesJson, row.Enabled, row.SortOrder, row.PricingJson, row.PublicModelId, row.TestResultsJson, row.ReasoningEffortsJson, row.ReasoningHandlingJson, row.Protocol, row.UseFastMode, row.ContextWindowTokens, row.ModelTypesJson, row.PrimaryModelType);
     private static StoredExposedModel ToStored(ExposedModelRow row) => new(row.Id, row.PublicModelId, row.DisplayName, row.Kind, row.DirectProviderModelId, row.RaceConfigJson, row.Enabled, row.SortOrder, row.RacePoolId);
     private static StoredLocalApiKey ToStored(LocalApiKeyRow row) => new(row.Id, row.Name, row.KeyHash, row.Enabled, row.CreatedAtUtc, row.LastUsedAtUtc, row.ProtectedRawKey);

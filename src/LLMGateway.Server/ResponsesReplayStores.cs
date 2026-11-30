@@ -19,7 +19,8 @@ public sealed class ResponsesReplayStores
            throw new InvalidOperationException("Responses replay requires an authenticated caller partition.");
 
     internal static string CreateRouteKey(Provider provider, ProviderModel model, string upstreamModelId,
-        UpstreamProtocol protocol, string? oauthAccountId, CodexReplayAccountBinding? binding)
+        UpstreamProtocol protocol, string? oauthAccountId, CodexReplayAccountBinding? binding,
+        string? providerCredentialId = null)
         => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             ProviderId = provider.Id,
@@ -30,7 +31,8 @@ public sealed class ResponsesReplayStores
             Protocol = protocol,
             OAuthAccountId = oauthAccountId,
             ChatGptAccountId = binding?.ChatGptAccountId,
-            SubjectId = binding?.SubjectId
+            SubjectId = binding?.SubjectId,
+            ProviderCredentialId = providerCredentialId
         })));
 
     internal int CleanupExpiredEntries()

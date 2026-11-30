@@ -215,5 +215,11 @@ public interface IProviderModelCatalog : IProviderModelRegistry
 public interface IProviderCredentialResolver
 {
     string GetProviderApiKey(string providerId);
+
+    Task<string> GetProviderApiKeyAsync(string providerId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(GetProviderApiKey(providerId));
+    }
 }
 

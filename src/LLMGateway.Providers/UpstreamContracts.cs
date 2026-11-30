@@ -15,7 +15,8 @@ public sealed record UpstreamTransportAttempt(
     string? FailureReason = null,
     string? TraceId = null,
     bool RetryScheduled = false,
-    string? OAuthAccountScopeKey = null);
+    string? OAuthAccountScopeKey = null,
+    string? ProviderCredentialId = null);
 
 public sealed class UpstreamAttemptCollector
 {
@@ -54,7 +55,11 @@ public sealed record UpstreamExecutionContext(
     ProviderNetworkOptions? NetworkOptions = null,
     bool AllowCompactionRateLimitRetry = false,
     bool AllowDirectResponsesTlsRetry = false,
-    bool AllowInferenceRateLimitRetry = false);
+    bool AllowInferenceRateLimitRetry = false,
+    string? ProviderCredentialId = null,
+    Func<IReadOnlySet<string>, UpstreamCredential?>? AuthenticationFailoverResolver = null);
+
+public sealed record UpstreamCredential(string? CredentialId, string ApiKey);
 
 /// <summary>A raw OpenAI-compatible request ready to send upstream.</summary>
 public sealed record UpstreamRequest(

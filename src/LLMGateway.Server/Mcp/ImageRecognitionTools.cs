@@ -4,6 +4,8 @@ using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
+using LLMGateway.Server.OAuth;
+using LLMGateway.Server.Testing;
 using ModelContextProtocol.Server;
 
 namespace LLMGateway.Server.Mcp;
@@ -20,10 +22,12 @@ public sealed class ImageRecognitionTools(
     IUsageLedger usageLedger,
     IHttpClientFactory httpClientFactory,
     InternalModelExecutionService internalModelExecutionService,
-    IDataDirectoryProvider? dataDirectories = null)
+    IDataDirectoryProvider? dataDirectories = null,
+    TestConcurrencyGate? concurrencyGate = null)
 {
     private const int DefaultMaxTokens = 512;
     private readonly IDataDirectoryProvider? _dataDirectories = dataDirectories;
+    private readonly TestConcurrencyGate _concurrencyGate = concurrencyGate ?? new TestConcurrencyGate();
     private readonly InternalModelExecutionService _internalModelExecutionService = internalModelExecutionService
         ?? throw new ArgumentNullException(nameof(internalModelExecutionService));
 
@@ -95,7 +99,20 @@ public sealed class ImageRecognitionTools(
             payload = ProviderUpstreamRequestFactory.AdaptChatRequest(directProvider, payload);
 
         var stopwatch = Stopwatch.StartNew();
-        var apiKey = configuration.GetProviderApiKey(directProvider.Id);
+        var credentialSelection = configuration.SelectProviderCredential(directProvider.Id, expectedRoute: directProvider);
+        var apiKey = credentialSelection.ApiKey;
+        var attemptCollector = new UpstreamAttemptCollector();
+        var providerCredentialId = credentialSelection.CredentialId;
+        Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
+        if (credentialSelection.AllowsAuthenticationFailover)
+        {
+            authenticationFailoverResolver = excluded =>
+            {
+                var alternative = configuration.SelectAlternativeProviderCredential(directProvider, excluded, providerCredentialId);
+                if (alternative is not null) providerCredentialId = alternative.CredentialId;
+                return alternative;
+            };
+        }
         var requestSessionId = "mcp-" + Guid.NewGuid().ToString("N");
         var upstreamRequest = new UpstreamRequest(
             ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(directProvider),
@@ -107,7 +124,16 @@ public sealed class ImageRecognitionTools(
                 incomingHeaders: null,
                 requestId: requestSessionId,
                 rawJson: payload,
-                sessionIdOverride: requestSessionId));
+                sessionIdOverride: requestSessionId),
+            ExecutionContext: new UpstreamExecutionContext(
+                directProvider.Kind,
+                directProvider.BaseUrl,
+                directUpstreamModelId,
+                UpstreamProtocol.ChatCompletions,
+                AllowRetry: false,
+                ProviderCredentialId: providerCredentialId,
+                AttemptCollector: attemptCollector,
+                AuthenticationFailoverResolver: authenticationFailoverResolver));
 
         string body;
         int statusCode;
@@ -118,6 +144,15 @@ public sealed class ImageRecognitionTools(
             using var linked = timeout is null
                 ? null
                 : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+            IDisposable? gateLease = null;
+            if (credentialSelection.IsManagedKeySet)
+            {
+                var acquisition = _concurrencyGate.TryAcquireAsync(directProvider.Id, directProvider.TestConcurrency, 8, linked?.Token ?? cancellationToken);
+                if (acquisition is null) throw new InvalidOperationException("provider_queue_full");
+                gateLease = await acquisition.ConfigureAwait(false);
+            }
+            using (gateLease)
+            {
             try
             {
                 await using var upstreamResponse = await upstreamClient.SendAsync(upstreamRequest, linked?.Token ?? cancellationToken).ConfigureAwait(false);
@@ -132,19 +167,11 @@ public sealed class ImageRecognitionTools(
             {
                 throw new TimeoutException("upstream_timeout");
             }
+            }
         }
 
         var durationMs = stopwatch.ElapsedMilliseconds;
         var tokens = OpenAiUsageParser.Parse(body);
-        var cost = CostCalculator.Calculate(tokens, directModel.Pricing);
-        var priceSnapshot = cost is null
-            ? null
-            : new UsagePriceSnapshot(
-                directModel.Pricing?.InputPerMillionTokens,
-                directModel.Pricing?.CachedReadPerMillionTokens,
-                directModel.Pricing?.CacheWritePerMillionTokens,
-                directModel.Pricing?.OutputPerMillionTokens,
-                directModel.Pricing?.Currency);
         await usageLedger.RecordAsync(new UsageRecord(
             "mcp-" + Guid.NewGuid().ToString("N"),
             DateTimeOffset.UtcNow,
@@ -152,22 +179,11 @@ public sealed class ImageRecognitionTools(
             IsStreaming: false,
             statusCode,
             durationMs,
-            new[]
-            {
-                new UsageAttempt(
-                    directProvider.Id,
-                    directModel.Id,
-                    directUpstreamModelId,
-                    statusCode,
-                    IsWinner: true,
-                    WasCancelled: false,
-                    tokens,
-                    TimeToFirstMeaningfulOutputMilliseconds: null,
-                    durationMs,
-                    cost?.CalculatedCost,
-                    priceSnapshot,
-                    cost?.CostSource)
-            }),
+            CodexUsageAttemptMapper.Map(
+                directProvider.Id, directModel.Id, directUpstreamModelId, statusCode, false, tokens, null,
+                durationMs, directModel.Pricing, attemptCollector.Attempts,
+                statusCode is >= 200 and < 300 ? null : "provider_upstream_http_error", null),
+            statusCode is >= 200 and < 300 ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
             cancellationToken).ConfigureAwait(false);
 
         if (statusCode is < 200 or >= 300)

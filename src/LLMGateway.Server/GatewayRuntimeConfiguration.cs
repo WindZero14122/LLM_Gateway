@@ -1,8 +1,10 @@
 ﻿using LLMGateway.Core;
+using System.Collections.Concurrent;
 using LLMGateway.Core.Search;
 using LLMGateway.Core.Video;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Search;
@@ -45,7 +47,9 @@ public sealed class GatewayRuntimeConfiguration(
     private readonly SearchQuotaManager _searchQuotaManager = searchQuotaManager ?? throw new ArgumentNullException(nameof(searchQuotaManager));
     private readonly CodexOAuthRuntimeConfiguration _codexOAuthConfiguration = codexOAuthConfiguration ?? throw new ArgumentNullException(nameof(codexOAuthConfiguration));
     private readonly object _sync = new();
-    private Dictionary<string, string> _protectedProviderKeys = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, StoredProvider> _storedProviders = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, StoredProviderCredential[]> _providerCredentials = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, long> _credentialRoundRobin = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<StoredLocalApiKey> _localApiKeys = Array.Empty<StoredLocalApiKey>();
     private bool _detailedRequestLoggingEnabled;
     private bool _mcpEnabled = true;
@@ -216,12 +220,6 @@ public sealed class GatewayRuntimeConfiguration(
             }
         }
 
-        var protectedKeys = snapshot.Providers
-            .Where(static provider => !IsRetiredSenseNovaBuiltIn(provider.Id))
-            .ToDictionary(
-                static provider => provider.Id,
-                static provider => provider.ProtectedApiKey,
-                StringComparer.OrdinalIgnoreCase);
         var diagnosticsEnabled = await _repository.GetAppSettingAsync(DiagnosticsSettingKey, cancellationToken).ConfigureAwait(false);
         var detailedLogging = await _repository.GetAppSettingAsync("DetailedRequestLogging", cancellationToken).ConfigureAwait(false);
         var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled", cancellationToken).ConfigureAwait(false);
@@ -329,7 +327,14 @@ public sealed class GatewayRuntimeConfiguration(
         lock (_sync)
         {
             _catalog.ReplaceAll(providers, providerModels, exposedModels);
-            _protectedProviderKeys = protectedKeys;
+            _storedProviders = snapshot.Providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+            _providerCredentials = (snapshot.ProviderCredentials ?? Array.Empty<StoredProviderCredential>())
+                .GroupBy(static credential => credential.ProviderId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(static group => group.Key, static group => group.OrderBy(static credential => credential.SortOrder).ToArray(), StringComparer.OrdinalIgnoreCase);
+            foreach (var providerId in _credentialRoundRobin.Keys)
+            {
+                if (!_storedProviders.ContainsKey(providerId)) _credentialRoundRobin.TryRemove(providerId, out _);
+            }
             _localApiKeys = snapshot.LocalApiKeys.ToArray();
             _diagnosticsEnabled = string.Equals(diagnosticsEnabled, "true", StringComparison.Ordinal);
             _detailedRequestLoggingEnabled = string.Equals(detailedLogging, "true", StringComparison.OrdinalIgnoreCase);
@@ -595,11 +600,118 @@ public sealed class GatewayRuntimeConfiguration(
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         lock (_sync)
         {
-            return _protectedProviderKeys.TryGetValue(providerId, out var protectedKey)
-                ? _secretProtector.Unprotect(protectedKey)
+            return _storedProviders.TryGetValue(providerId, out var provider) && !string.IsNullOrWhiteSpace(provider.ProtectedApiKey)
+                ? _secretProtector.Unprotect(provider.ProtectedApiKey)
                 : throw new KeyNotFoundException("The requested provider is not configured.");
         }
     }
+
+    public ProviderCredentialSelection SelectProviderCredential(
+        string providerId, string? requiredCredentialId = null, Provider? expectedRoute = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        lock (_sync)
+        {
+            if (!_storedProviders.TryGetValue(providerId, out var provider))
+                throw new ProviderCredentialUnavailableException("provider_credential_unavailable");
+            if (expectedRoute is not null && !MatchesCredentialRoute(provider, expectedRoute))
+                throw new ProviderCredentialUnavailableException(requiredCredentialId is null
+                    ? "provider_credential_binding_mismatch" : "native_credential_unavailable");
+            if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
+            {
+                if (requiredCredentialId is not null &&
+                    !string.Equals(requiredCredentialId, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase))
+                    throw new ProviderCredentialUnavailableException("native_credential_unavailable");
+                if (string.IsNullOrWhiteSpace(provider.ProtectedApiKey))
+                    throw new ProviderCredentialUnavailableException(requiredCredentialId is null
+                        ? "provider_credential_unavailable" : "native_credential_unavailable");
+                return new ProviderCredentialSelection(providerId, provider.PrimaryCredentialId,
+                    _secretProtector.Unprotect(provider.ProtectedApiKey), provider.BaseUrl,
+                    AllowsAuthenticationFailover: false, IsManagedKeySet: false);
+            }
+
+            var enabled = _providerCredentials.GetValueOrDefault(providerId, [])
+                .Where(credential => credential.Enabled &&
+                    ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) &&
+                    credential.ProtocolBinding == (provider.Protocol ?? UpstreamProtocol.ChatCompletions))
+                .ToArray();
+            if (enabled.Length == 0)
+                throw new ProviderCredentialUnavailableException(requiredCredentialId is null
+                    ? "provider_credential_unavailable" : "native_credential_unavailable");
+
+            StoredProviderCredential selected;
+            if (requiredCredentialId is not null)
+            {
+                selected = enabled.FirstOrDefault(credential => string.Equals(credential.Id, requiredCredentialId, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new ProviderCredentialUnavailableException("native_credential_unavailable");
+            }
+            else
+            {
+                var primary = enabled.FirstOrDefault(credential => string.Equals(
+                    credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase));
+                if (provider.CredentialStrategy == ProviderCredentialStrategy.PrimaryBackup || enabled.Length == 1)
+                {
+                    selected = primary ?? enabled[0];
+                }
+                else
+                {
+                    var cursor = _credentialRoundRobin.AddOrUpdate(providerId, 0, static (_, current) => current + 1);
+                    selected = enabled[(int)(cursor % enabled.Length)];
+                }
+            }
+
+            return new ProviderCredentialSelection(providerId, selected.Id,
+                _secretProtector.Unprotect(selected.ProtectedApiKey), selected.BaseUrlBinding,
+                AllowsAuthenticationFailover: requiredCredentialId is null, IsManagedKeySet: true);
+        }
+    }
+
+    public bool TryGetProviderCredentialStrategy(string providerId, out ProviderCredentialStrategy strategy)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        lock (_sync)
+        {
+            if (_storedProviders is not null && _storedProviders.TryGetValue(providerId, out var provider))
+            {
+                strategy = provider.CredentialStrategy;
+                return true;
+            }
+        }
+
+        strategy = ProviderCredentialStrategy.LegacySingle;
+        return false;
+    }
+
+    public UpstreamCredential? SelectAlternativeProviderCredential(
+        Provider expectedRoute,
+        IReadOnlySet<string> excludedCredentialIds,
+        string? currentCredentialId)
+    {
+        ArgumentNullException.ThrowIfNull(expectedRoute);
+        ArgumentNullException.ThrowIfNull(excludedCredentialIds);
+        lock (_sync)
+        {
+            if (!_storedProviders.TryGetValue(expectedRoute.Id, out var provider) || !MatchesCredentialRoute(provider, expectedRoute) ||
+                provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
+                return null;
+            var candidates = _providerCredentials.GetValueOrDefault(expectedRoute.Id, [])
+                .Where(credential => credential.Enabled &&
+                    ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) &&
+                    credential.ProtocolBinding == (provider.Protocol ?? UpstreamProtocol.ChatCompletions) &&
+                    !excludedCredentialIds.Contains(credential.Id) &&
+                    !string.Equals(credential.Id, currentCredentialId, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(credential => string.Equals(credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(static credential => credential.SortOrder)
+                .FirstOrDefault();
+            return candidates is null ? null : new UpstreamCredential(candidates.Id, _secretProtector.Unprotect(candidates.ProtectedApiKey));
+        }
+    }
+
+    private static bool MatchesCredentialRoute(StoredProvider provider, Provider expectedRoute)
+        => provider.Kind == expectedRoute.Kind &&
+           (provider.Protocol ?? (provider.Kind == ProviderKind.SenseNovaResponsesApiKey
+               ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) == expectedRoute.Protocol &&
+           ProviderCredentialEndpoint.Matches(provider.BaseUrl, expectedRoute.BaseUrl);
 
     private async Task ImportLegacyDevelopmentConfigurationAsync(CancellationToken cancellationToken)
     {

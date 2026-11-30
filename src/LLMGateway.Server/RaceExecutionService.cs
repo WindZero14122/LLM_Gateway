@@ -176,14 +176,6 @@ public sealed class RaceExecutionService(
             }
             else
             {
-                if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
-                {
-                    _deepSeekReasoningCache.Remember(
-                        winner.Candidate.Provider.Id,
-                        winner.ReasoningToolCallIds,
-                        winner.ReasoningText.ToString());
-                }
-
                 context.Response.StatusCode = StatusCodes.Status200OK;
                 context.Response.ContentType = "application/json";
                 await context.Response.WriteAsync(winner.CompletedBody!, context.RequestAborted).ConfigureAwait(false);
@@ -202,7 +194,7 @@ public sealed class RaceExecutionService(
                 }
             }
 
-            outputSucceeded = true;
+            outputSucceeded = !outputFailed;
             _auditSink.Record(new AuditEvent(
                 DateTimeOffset.UtcNow,
                 "chat.completions.race",
@@ -319,6 +311,14 @@ public sealed class RaceExecutionService(
                         var captured = session.TransportResponse.Usage?.Attempts.FirstOrDefault(a => a.IsWinner) ?? session.TransportResponse.Usage?.Attempts.LastOrDefault();
                         if (captured is not null && HasUsage(captured.Tokens)) session.Outcome.Tokens = captured.Tokens;
                     }
+                    if (outputSucceeded && winner is { ReasoningText: not null, ReasoningToolCallIds: not null } &&
+                        ReferenceEquals(session.Candidate, winner.Candidate))
+                    {
+                        var credentialId = session.TransportResponse?.Usage?.Attempts.LastOrDefault(a => a.IsWinner)?.ProviderCredentialId
+                            ?? session.Candidate.ProviderCredentialId;
+                        _deepSeekReasoningCache.Remember(session.Candidate.Provider.Id, winner.ReasoningToolCallIds,
+                            winner.ReasoningText.ToString(), credentialId);
+                    }
                     session.ProviderTimeout?.Dispose();
                     session.GateLease?.Dispose();
                     session.Cancellation.Dispose();
@@ -426,7 +426,7 @@ public sealed class RaceExecutionService(
             var isWinner = winner is not null && ReferenceEquals(session.Candidate, winner.Candidate);
             var pricing = session.Candidate.RaceCandidate.ProviderModel.Pricing;
             var capturedAttempts = session.TransportResponse?.Usage?.Attempts;
-            if (capturedAttempts is { Count: > 1 })
+            if (capturedAttempts is { Count: > 0 })
             {
                 for (var i = 0; i < capturedAttempts.Count; i++)
                 {
@@ -448,7 +448,8 @@ public sealed class RaceExecutionService(
                         ToPriceSnapshot(pricing),
                         cost?.CostSource,
                         session.Candidate.RaceCandidate.Member.Stage.ToString(),
-                        ca.FailureReason ?? session.Outcome.FailureReason));
+                        ca.FailureReason ?? session.Outcome.FailureReason,
+                        ProviderCredentialId: ca.ProviderCredentialId ?? session.Candidate.ProviderCredentialId));
                 }
             }
             else
@@ -468,7 +469,8 @@ public sealed class RaceExecutionService(
                     ToPriceSnapshot(pricing),
                     cost?.CostSource,
                     session.Candidate.RaceCandidate.Member.Stage.ToString(),
-                    session.Outcome.FailureReason));
+                    session.Outcome.FailureReason,
+                    ProviderCredentialId: session.Candidate.ProviderCredentialId));
             }
         }
 
@@ -562,7 +564,8 @@ public sealed class RaceExecutionService(
                     prepared.Add(new PreparedCandidate(candidate, provider, string.Empty, rawJson, null));
                     continue;
                 }
-                var apiKey = _configuration.GetProviderApiKey(provider.Id);
+                var credentialSelection = _runtimeConfiguration?.SelectProviderCredential(provider.Id, expectedRoute: provider);
+                var apiKey = credentialSelection?.ApiKey ?? _configuration.GetProviderApiKey(provider.Id);
                 var requestJson = OpenAiRequestJson.ReplaceModelId(rawJson, candidate.UpstreamModelId);
                 // 竞投成员同样可能是 DeepSeek 官方源：工具循环的 reasoning_content 也要补齐，
                 // 否则该成员必然 400，等于白占一个候选位。
@@ -571,14 +574,16 @@ public sealed class RaceExecutionService(
                     DeepSeekThinkingReplay.NeedsReplay(requestJson))
                 {
                     var providerId = provider.Id;
+                    var providerCredentialId = credentialSelection?.CredentialId;
                     requestJson = DeepSeekThinkingReplay.Apply(
                         requestJson,
-                        toolCallId => _deepSeekReasoningCache.TryGetReasoning(providerId, toolCallId));
+                        toolCallId => _deepSeekReasoningCache.TryGetReasoning(providerId, toolCallId, providerCredentialId));
                 }
 
                 requestJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, requestJson);
                 var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(provider, incomingHeaders, requestId, requestJson);
-                prepared.Add(new PreparedCandidate(candidate, provider, apiKey, requestJson, providerHeaders));
+                prepared.Add(new PreparedCandidate(candidate, provider, apiKey, requestJson, providerHeaders,
+                    credentialSelection?.CredentialId));
             }
             catch (Exception)
             {
@@ -640,7 +645,8 @@ public sealed class RaceExecutionService(
                         session.Candidate.RaceCandidate.UpstreamModelId,
                         UpstreamProtocol.ChatCompletions,
                         AllowRetry: true,
-                        NetworkOptions: session.Candidate.Provider.NetworkOptions)),
+                        NetworkOptions: session.Candidate.Provider.NetworkOptions,
+                        ProviderCredentialId: session.Candidate.ProviderCredentialId)),
                 requestCancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
@@ -868,14 +874,6 @@ public sealed class RaceExecutionService(
 
         if (!completed) throw new IOException("The selected upstream stream ended without a terminal event.");
 
-        if (winner.ReasoningText is not null && winner.ReasoningToolCallIds is not null)
-        {
-            _deepSeekReasoningCache.Remember(
-                winner.Candidate.Provider.Id,
-                winner.ReasoningToolCallIds,
-                winner.ReasoningText.ToString());
-        }
-
         return bodyLog.ToString();
     }
 
@@ -1031,7 +1029,8 @@ public sealed class RaceExecutionService(
         Provider Provider,
         string ApiKey,
         string RequestJson,
-        IReadOnlyDictionary<string, string>? Headers);
+        IReadOnlyDictionary<string, string>? Headers,
+        string? ProviderCredentialId = null);
 
     /// <summary>Mutable outcome container filled while a candidate runs. Defaults: no HTTP response (0), not cancelled, unknown tokens.</summary>
     private sealed class CandidateOutcome

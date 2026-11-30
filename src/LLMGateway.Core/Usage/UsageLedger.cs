@@ -45,7 +45,8 @@ public sealed record UsageAttempt(
     string? CostSource = null,
     string? PoolStage = null,
     string? FailureReason = null,
-    string? OAuthAccountScopeKey = null);
+    string? OAuthAccountScopeKey = null,
+    string? ProviderCredentialId = null);
 
 public sealed record UsageRecord(
     string RequestId,

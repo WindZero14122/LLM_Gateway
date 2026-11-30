@@ -8,6 +8,7 @@ using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
+using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Server;
 
@@ -19,7 +20,8 @@ public sealed class AnthropicMessagesProxy(
     IUsageLedger usageLedger,
     IAuditSink auditSink,
     ChatCompletionProxy? chatProxy,
-    AnthropicRaceMessagesRelay raceRelay)
+    AnthropicRaceMessagesRelay raceRelay,
+    GatewayRuntimeConfiguration? runtimeConfiguration = null)
 {
     private readonly GatewayCatalog _catalog = catalog;
     private readonly IModelRouter _router = router;
@@ -29,6 +31,7 @@ public sealed class AnthropicMessagesProxy(
     private readonly IAuditSink _auditSink = auditSink;
     private readonly ChatCompletionProxy? _chatProxy = chatProxy;
     private readonly AnthropicRaceMessagesRelay _raceRelay = raceRelay;
+    private readonly GatewayRuntimeConfiguration? _runtimeConfiguration = runtimeConfiguration;
 
     public async Task ForwardAsync(HttpContext context, string rawJson, string publicModelId)
     {
@@ -144,19 +147,46 @@ public sealed class AnthropicMessagesProxy(
             : null;
         if (timeout is not null) timeout.CancelAfter(TimeSpan.FromSeconds(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider)!.Value));
         var cancellationToken = timeout?.Token ?? context.RequestAborted;
+        string? credentialId = null;
+        var attemptCollector = new UpstreamAttemptCollector();
         try
         {
             var requestJson = ReplaceModel(rawJson, upstreamModelId);
             var headers = ProviderUpstreamRequestFactory.AnthropicHeaders(
                 provider, context.Request.Headers, requestId, preserveDownstreamVersion: true, streaming: isStreaming)!;
+            string apiKey;
+            Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
+            if (_runtimeConfiguration is not null)
+            {
+                var selector = new ProviderCredentialSelector(_runtimeConfiguration);
+                var selected = selector.Select(provider);
+                apiKey = selected.ApiKey;
+                credentialId = selected.CredentialId;
+                if (selected.AllowsAuthenticationFailover)
+                {
+                    authenticationFailoverResolver = excluded =>
+                    {
+                        var alternative = selector.SelectAlternative(provider, excluded, credentialId);
+                        if (alternative is not null) credentialId = alternative.CredentialId;
+                        return alternative;
+                    };
+                }
+            }
+            else
+            {
+                apiKey = _credentials.GetProviderApiKey(provider.Id);
+            }
             await using var response = await _upstreamClient.SendAsync(new UpstreamRequest(
                 ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider),
-                _credentials.GetProviderApiKey(provider.Id),
+                apiKey,
                 requestJson,
                 isStreaming,
                 headers,
                 UpstreamAuthentication.ApiKeyHeader,
-                new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.AnthropicMessages, AllowRetry: true)), cancellationToken).ConfigureAwait(false);
+                new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.AnthropicMessages,
+                    AllowRetry: true, ProviderCredentialId: credentialId,
+                    AuthenticationFailoverResolver: authenticationFailoverResolver,
+                    AttemptCollector: attemptCollector)), cancellationToken).ConfigureAwait(false);
             status = response.StatusCode;
             context.Response.StatusCode = status;
             context.Response.ContentType = response.Message.Content.Headers.ContentType?.ToString() ?? (isStreaming ? "text/event-stream" : "application/json");
@@ -198,6 +228,12 @@ public sealed class AnthropicMessagesProxy(
                 if (response.IsSuccessStatusCode) tokens = ParseUsage(body);
             }
         }
+        catch (ProviderCredentialUnavailableException exception)
+        {
+            status = StatusCodes.Status503ServiceUnavailable;
+            if (!context.Response.HasStarted)
+                await WriteErrorAsync(context, status, "No enabled API Key is available for this provider.", exception.Code).ConfigureAwait(false);
+        }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { status = StatusCodes.Status499ClientClosedRequest; throw; }
         catch (OperationCanceledException) when (timeout?.IsCancellationRequested == true)
         {
@@ -212,14 +248,13 @@ public sealed class AnthropicMessagesProxy(
         }
         finally
         {
-            var cost = CostCalculator.Calculate(tokens, providerModel.Pricing);
             var pricing = providerModel.Pricing;
             await _usageLedger.RecordAsync(new UsageRecord(requestId, started, publicModelId, isStreaming, status,
                 stopwatch.ElapsedMilliseconds,
-                [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, status, status is >= 200 and < 300, false, tokens, ttft,
-                    stopwatch.ElapsedMilliseconds, cost?.CalculatedCost,
-                    pricing is null ? null : new UsagePriceSnapshot(pricing.InputPerMillionTokens, pricing.CachedReadPerMillionTokens,
-                        pricing.CacheWritePerMillionTokens, pricing.OutputPerMillionTokens, pricing.Currency), cost?.CostSource)],
+                CodexUsageAttemptMapper.Map(provider.Id, providerModel.Id, upstreamModelId, status,
+                    wasCancelled: status == StatusCodes.Status499ClientClosedRequest, tokens, ttft,
+                    stopwatch.ElapsedMilliseconds, pricing, attemptCollector.Attempts,
+                    failureReason: null, oauthAccountScopeKey: null),
                 status is >= 200 and < 300 ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed), CancellationToken.None).ConfigureAwait(false);
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, status is >= 200 and < 300 ? "anthropic.messages" : "anthropic.messages.failed",
                 provider.Id, requestId, status, stopwatch.ElapsedMilliseconds));

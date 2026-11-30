@@ -42,9 +42,31 @@ public static class SyncImportWriter
         {
             var existingProviders = await db.Providers.ToListAsync(cancellationToken).ConfigureAwait(false);
             var incomingProviderIds = config.Providers.Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var incomingProvidersById = config.Providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+            var localOnlyProviders = existingProviders.Where(static provider =>
+                provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle).ToArray();
 
             var oauthAccounts = await db.OAuthAccounts.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
             var oauthProviderIds = oauthAccounts.Select(o => o.ProviderId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var localProvider in localOnlyProviders)
+            {
+                if (!incomingProvidersById.TryGetValue(localProvider.Id, out var incoming) ||
+                    !string.Equals(localProvider.BaseUrl.TrimEnd('/'), incoming.BaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase) ||
+                    localProvider.Protocol != incoming.Protocol ||
+                    localProvider.Kind != incoming.Kind)
+                {
+                    await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                    return false;
+                }
+                var legacySecretKey = $"secret/provider/{localProvider.Id}/apiKey";
+                if (scope.SyncApiKeys && secretsByKey.TryGetValue(legacySecretKey, out var remoteLegacySecret) &&
+                    remoteLegacySecret.Disposition != SyncSecretDisposition.Omitted)
+                {
+                    await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                    return false;
+                }
+            }
 
             foreach (var existing in existingProviders)
             {
@@ -65,7 +87,11 @@ public static class SyncImportWriter
                 var secretKey = $"secret/provider/{p.Id}/apiKey";
 
                 string protectedApiKey = row?.ProtectedApiKey ?? string.Empty;
-                if (scope.SyncApiKeys && secretsByKey.TryGetValue(secretKey, out var sec) && sec.Disposition == SyncSecretDisposition.Clear)
+                if (row is not null && row.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+                {
+                    protectedApiKey = row.ProtectedApiKey;
+                }
+                else if (scope.SyncApiKeys && secretsByKey.TryGetValue(secretKey, out var sec) && sec.Disposition == SyncSecretDisposition.Clear)
                 {
                     protectedApiKey = p.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.AcpAgent
                         ? string.Empty

@@ -1,3 +1,4 @@
+using LLMGateway.Core;
 using LLMGateway.Core.Sync;
 using LLMGateway.Core.Inspirations;
 using Microsoft.EntityFrameworkCore;
@@ -19,6 +20,10 @@ public sealed record LocalSyncSnapshot(
     [JsonIgnore]
     public IReadOnlyDictionary<string, byte[]> AttachmentObjects { get; init; }
         = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public IReadOnlySet<string> LocalOnlyProviderCredentialIds { get; init; }
+        = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 }
 
 public static class SyncSnapshotReader
@@ -145,12 +150,21 @@ public static class SyncSnapshotReader
             settings.AddRange(appSettings.Select(s => new PortableSetting(s.Key, SanitizeSettingValue(s.Key, s.Value))));
         }
 
+        var localOnlyProviderCredentialIds = await db.Providers.AsNoTracking()
+            .Where(static provider => provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+            .Select(static provider => provider.Id).ToHashSetAsync(StringComparer.OrdinalIgnoreCase, cancellationToken).ConfigureAwait(false);
+
         var secrets = new List<PortableSecret>();
         if (scope.SyncApiKeys && secretProtector is not null)
         {
             var providers = await db.Providers.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
             foreach (var p in providers)
             {
+                if (p.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+                {
+                    secrets.Add(new PortableSecret($"secret/provider/{p.Id}/apiKey", SyncSecretDisposition.Omitted, null));
+                    continue;
+                }
                 TryAddSecret(secrets, secretProtector, $"secret/provider/{p.Id}/apiKey", p.ProtectedApiKey);
             }
 
@@ -175,7 +189,8 @@ public static class SyncSnapshotReader
 
         return new LocalSyncSnapshot(dataRevision, configGraph, projects, inspirations, settings, secrets, scope)
         {
-            AttachmentObjects = attachmentObjects
+            AttachmentObjects = attachmentObjects,
+            LocalOnlyProviderCredentialIds = localOnlyProviderCredentialIds
         };
     }
 

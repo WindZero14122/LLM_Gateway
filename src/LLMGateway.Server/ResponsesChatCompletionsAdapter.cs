@@ -33,7 +33,10 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         string upstreamModelId,
         string apiKey,
         bool streaming,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? providerCredentialId = null,
+        Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null,
+        UpstreamAttemptCollector? attemptCollector = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(provider);
@@ -51,7 +54,10 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             streaming,
             ProviderUpstreamRequestFactory.UpstreamHeaders(provider, context.Request.Headers, context.TraceIdentifier, chatJson),
             UpstreamAuthentication.Bearer,
-            new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.ChatCompletions, AllowRetry: true));
+            new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.ChatCompletions,
+                AllowRetry: true, ProviderCredentialId: providerCredentialId,
+                AuthenticationFailoverResolver: authenticationFailoverResolver,
+                AttemptCollector: attemptCollector));
         await using var response = await _upstreamClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)

@@ -25,6 +25,9 @@ public static class SyncSnapshotMerger
         var remoteSettings = remoteSnapshot.Settings;
         var remoteSecrets = remoteSnapshot.Secrets;
 
+        DetectLocalOnlyProviderCredentialConflicts(
+            @base, local, remoteSnapshot, scope, onConflict, pendingDecisions, appliedDecisionIds);
+
         PortableConfigurationGraph? configuration;
         if (scope.SyncConfiguration)
         {
@@ -101,7 +104,10 @@ public static class SyncSnapshotMerger
         if (scope.SyncApiKeys) secrets = PreserveTombstones(baseSnapshot.Secrets, secrets, static item => item.Key,
             static item => new PortableSecret(item.Key, SyncSecretDisposition.Clear, null));
 
-        var merged = new LocalSyncSnapshot(local.DataRevision, configuration, projects, inspirations, settings, secrets, scope);
+        var merged = new LocalSyncSnapshot(local.DataRevision, configuration, projects, inspirations, settings, secrets, scope)
+        {
+            LocalOnlyProviderCredentialIds = local.LocalOnlyProviderCredentialIds
+        };
         var requiredObjects = inspirations.SelectMany(static item => item.Attachments)
             .Select(static attachment => attachment.ObjectRefSha256)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -152,5 +158,69 @@ public static class SyncSnapshotMerger
             string.Equals(decision.BaseRevision, conflict.BaseRevision, StringComparison.Ordinal) &&
             string.Equals(decision.LocalRevision, conflict.LocalRevision, StringComparison.Ordinal) &&
             string.Equals(decision.RemoteRevision, conflict.RemoteRevision, StringComparison.Ordinal));
+    }
+
+    private static void DetectLocalOnlyProviderCredentialConflicts(
+        LocalSyncSnapshot? @base,
+        LocalSyncSnapshot local,
+        LocalSyncSnapshot remote,
+        SyncScopeOptions scope,
+        Action<SyncConflictRecord>? onConflict,
+        IReadOnlyList<SyncConflictRecord>? pendingDecisions,
+        ISet<string>? appliedDecisionIds)
+    {
+        if (local.LocalOnlyProviderCredentialIds.Count == 0 || remote.ConfigurationGraph is not { } remoteGraph)
+            return;
+
+        var localProviders = (local.ConfigurationGraph?.Providers ?? []).ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+        var baseProviders = (@base?.ConfigurationGraph?.Providers ?? []).ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+        var remoteProviders = remoteGraph.Providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+        var baseSecrets = (@base?.Secrets ?? []).ToDictionary(static secret => secret.Key, StringComparer.OrdinalIgnoreCase);
+        var remoteSecrets = remote.Secrets.ToDictionary(static secret => secret.Key, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var providerId in local.LocalOnlyProviderCredentialIds)
+        {
+            if (!localProviders.TryGetValue(providerId, out var localProvider)) continue;
+            baseProviders.TryGetValue(providerId, out var baseProvider);
+            remoteProviders.TryGetValue(providerId, out var remoteProvider);
+            var reason = remoteProvider is null
+                ? "另一设备删除了本机使用多 API Key 的供应商。"
+                : (baseProvider is null
+                       ? !string.Equals(localProvider.BaseUrl, remoteProvider.BaseUrl, StringComparison.OrdinalIgnoreCase) ||
+                         localProvider.Protocol != remoteProvider.Protocol ||
+                         localProvider.Kind != remoteProvider.Kind
+                       : !string.Equals(baseProvider.BaseUrl, remoteProvider.BaseUrl, StringComparison.OrdinalIgnoreCase) ||
+                         baseProvider.Protocol != remoteProvider.Protocol ||
+                         baseProvider.Kind != remoteProvider.Kind)
+                    ? "另一设备修改了本机使用多 API Key 的供应商类型、端点或协议。"
+                    : null;
+
+            var secretKey = $"secret/provider/{providerId}/apiKey";
+            if (reason is null && scope.SyncApiKeys && baseSecrets.TryGetValue(secretKey, out var baseSecret) &&
+                remoteSecrets.TryGetValue(secretKey, out var remoteSecret) &&
+                remoteSecret.Disposition != SyncSecretDisposition.Omitted &&
+                !string.Equals(SyncMergeEngine.ComputeObjectHash(baseSecret), SyncMergeEngine.ComputeObjectHash(remoteSecret), StringComparison.Ordinal))
+                reason = "另一设备修改了本机多 Key 模式保留的旧单 Key。";
+
+            if (reason is null) continue;
+            var conflict = new SyncConflictRecord(
+                Guid.NewGuid().ToString("N"),
+                SyncUnitKind.ConfigurationGraph,
+                $"config/provider/{providerId}",
+                reason,
+                localProvider.Name,
+                remoteProvider?.Name ?? "已删除",
+                SyncMergeEngine.ComputeObjectHash(baseProvider),
+                SyncMergeEngine.ComputeObjectHash(localProvider),
+                SyncMergeEngine.ComputeObjectHash(remoteProvider),
+                DateTime.UtcNow);
+            var decision = FindMatchingDecision(conflict, pendingDecisions);
+            if (decision?.Resolution is SyncConflictResolution.KeepLocal or SyncConflictResolution.UseRemote)
+            {
+                appliedDecisionIds?.Add(decision.ConflictId);
+                continue;
+            }
+            onConflict?.Invoke(conflict);
+        }
     }
 }

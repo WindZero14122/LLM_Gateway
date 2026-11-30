@@ -188,6 +188,18 @@ public sealed class DeepSeekThinkingReplayTests : IAsyncLifetime
     }
 
     [Fact]
+    public void ReasoningCache_scopes_per_provider_credential()
+    {
+        var cache = new DeepSeekReasoningCache();
+        cache.Remember("provider", ["call"], "first-key reasoning", "credential-1");
+        cache.Remember("provider", ["call"], "second-key reasoning", "credential-2");
+
+        Assert.Equal("first-key reasoning", cache.TryGetReasoning("provider", "call", "credential-1"));
+        Assert.Equal("second-key reasoning", cache.TryGetReasoning("provider", "call", "credential-2"));
+        Assert.Null(cache.TryGetReasoning("provider", "call"));
+    }
+
+    [Fact]
     public void ReasoningCache_does_not_collide_when_parts_contain_separator_like_text()
     {
         var cache = new DeepSeekReasoningCache();

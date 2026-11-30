@@ -5,6 +5,8 @@ using LLMGateway.Core;
 using LLMGateway.Core.ProjectContext;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
+using LLMGateway.Server.OAuth;
+using LLMGateway.Server.Testing;
 
 namespace LLMGateway.Server.ProjectContext;
 
@@ -17,13 +19,15 @@ public sealed class ProjectContextEmbeddingService(
     GatewayCatalog catalog,
     GatewayRuntimeConfiguration configuration,
     IUpstreamClient upstreamClient,
-    IUsageLedger usageLedger) : IProjectContextEmbedder
+    IUsageLedger usageLedger,
+    TestConcurrencyGate? concurrencyGate = null) : IProjectContextEmbedder
 {
     private const int DefaultTimeoutSeconds = 60;
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly GatewayRuntimeConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     private readonly IUpstreamClient _upstreamClient = upstreamClient ?? throw new ArgumentNullException(nameof(upstreamClient));
     private readonly IUsageLedger _usageLedger = usageLedger ?? throw new ArgumentNullException(nameof(usageLedger));
+    private readonly TestConcurrencyGate _concurrencyGate = concurrencyGate ?? new TestConcurrencyGate();
 
     public async Task<(float[]? Embedding, string? ModelKey, string? Warning)> GenerateAsync(
         string text,
@@ -46,15 +50,47 @@ public sealed class ProjectContextEmbeddingService(
         var tokens = UsageTokens.Unknown;
         float[]? embedding = null;
         string? error = null;
+        string? providerCredentialId = null;
+        var attemptCollector = new UpstreamAttemptCollector();
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(
             Math.Clamp(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider) ?? DefaultTimeoutSeconds, 1, 300)));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
         {
+            var credential = _configuration.SelectProviderCredential(provider.Id, expectedRoute: provider);
+            providerCredentialId = credential.CredentialId;
+            IDisposable? gateLease = null;
+            if (credential.IsManagedKeySet)
+            {
+                var acquisition = _concurrencyGate.TryAcquireAsync(provider.Id, provider.TestConcurrency, 8, linked.Token);
+                if (acquisition is null)
+                {
+                    statusCode = 429;
+                    error = "provider_queue_full";
+                }
+                else
+                {
+                    gateLease = await acquisition.ConfigureAwait(false);
+                }
+            }
+
+            using (gateLease)
+            {
+                if (error is not null) return (null, modelKey, error);
+            Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
+            if (credential.AllowsAuthenticationFailover)
+            {
+                authenticationFailoverResolver = excluded =>
+                {
+                    var alternative = _configuration.SelectAlternativeProviderCredential(provider, excluded, providerCredentialId);
+                    if (alternative is not null) providerCredentialId = alternative.CredentialId;
+                    return alternative;
+                };
+            }
             var request = new UpstreamRequest(
                 ProviderUpstreamRequestFactory.EmbeddingsEndpoint(provider),
-                _configuration.GetProviderApiKey(provider.Id),
+                credential.ApiKey,
                 payload,
                 IsStreaming: false,
                 ExecutionContext: new UpstreamExecutionContext(
@@ -62,7 +98,10 @@ public sealed class ProjectContextEmbeddingService(
                     provider.BaseUrl,
                     upstreamModelId,
                     model.ProtocolOverride ?? provider.Protocol,
-                    AllowRetry: false));
+                    AllowRetry: false,
+                    ProviderCredentialId: providerCredentialId,
+                    AttemptCollector: attemptCollector,
+                    AuthenticationFailoverResolver: authenticationFailoverResolver));
 
             await using var response = await _upstreamClient.SendAsync(request, linked.Token).ConfigureAwait(false);
             statusCode = response.StatusCode;
@@ -75,6 +114,7 @@ public sealed class ProjectContextEmbeddingService(
             else if (!TryReadEmbedding(body, out embedding))
             {
                 error = "embedding_response_invalid";
+            }
             }
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -96,13 +136,6 @@ public sealed class ProjectContextEmbeddingService(
         finally
         {
             stopwatch.Stop();
-            var cost = CostCalculator.Calculate(tokens, model.Pricing);
-            var pricing = model.Pricing is null ? null : new UsagePriceSnapshot(
-                model.Pricing.InputPerMillionTokens,
-                model.Pricing.CachedReadPerMillionTokens,
-                model.Pricing.CacheWritePerMillionTokens,
-                model.Pricing.OutputPerMillionTokens,
-                model.Pricing.Currency);
             try
             {
                 await _usageLedger.RecordAsync(new UsageRecord(
@@ -112,23 +145,12 @@ public sealed class ProjectContextEmbeddingService(
                     IsStreaming: false,
                     statusCode,
                     stopwatch.ElapsedMilliseconds,
-                    new[]
-                    {
-                        new UsageAttempt(
-                            provider.Id,
-                            model.Id,
-                            upstreamModelId,
-                            statusCode,
-                            IsWinner: error is null,
-                            WasCancelled: cancellationToken.IsCancellationRequested,
-                            tokens,
-                            TimeToFirstMeaningfulOutputMilliseconds: null,
-                            stopwatch.ElapsedMilliseconds,
-                            cost?.CalculatedCost,
-                            pricing,
-                            cost?.CostSource,
-                            FailureReason: error)
-                    },
+                    CodexUsageAttemptMapper.Map(
+                        provider.Id, model.Id, upstreamModelId, statusCode,
+                        wasCancelled: cancellationToken.IsCancellationRequested, tokens,
+                        timeToFirstMeaningfulOutputMilliseconds: null, stopwatch.ElapsedMilliseconds,
+                        model.Pricing, attemptCollector.Attempts, failureReason: error,
+                        oauthAccountScopeKey: null),
                     error is null ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
                     CancellationToken.None).ConfigureAwait(false);
             }
