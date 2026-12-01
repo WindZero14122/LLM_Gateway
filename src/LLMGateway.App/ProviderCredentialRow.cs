@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using LLMGateway.Infrastructure.Persistence;
+using Microsoft.UI.Xaml;
 
 namespace LLMGateway.App;
 
@@ -10,6 +11,7 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
     private bool _isPrimary;
     private bool _isTesting;
     private bool _isMigrationLocked;
+    private bool _hasMultipleRows;
     private string _alias;
     private string _statusText;
 
@@ -17,8 +19,7 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
         StoredProviderCredential credential,
         string statusText,
         bool isPrimary,
-        bool isFirst,
-        bool isLast,
+        bool hasMultipleRows,
         bool isMigrationLocked,
         bool isTesting)
     {
@@ -27,8 +28,7 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
         _statusText = statusText;
         _isEnabled = credential.Enabled;
         _isPrimary = isPrimary;
-        IsFirst = isFirst;
-        IsLast = isLast;
+        _hasMultipleRows = hasMultipleRows;
         _isMigrationLocked = isMigrationLocked;
         _isTesting = isTesting;
     }
@@ -55,20 +55,8 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
         get => _isPrimary;
         set => SetField(ref _isPrimary, value, nameof(IsPrimary), nameof(PrimaryButtonText), nameof(CanSetPrimary));
     }
-    public bool IsFirst
-    {
-        get => _isFirst;
-        private set => SetField(ref _isFirst, value, nameof(IsFirst), nameof(CanMoveUp));
-    }
-    public bool IsLast
-    {
-        get => _isLast;
-        private set => SetField(ref _isLast, value, nameof(IsLast), nameof(CanMoveDown));
-    }
-    private bool _isFirst;
-    private bool _isLast;
-    public bool CanMoveUp => !IsFirst && !_isMigrationLocked && !_isTesting;
-    public bool CanMoveDown => !IsLast && !_isMigrationLocked && !_isTesting;
+    public bool CanReorder => ProviderCredentialOrderRules.CanReorder(_hasMultipleRows, _isMigrationLocked, _isTesting);
+    public Visibility DragHandleVisibility => CanReorder ? Visibility.Visible : Visibility.Collapsed;
     public bool CanSetPrimary => !IsPrimary && !_isMigrationLocked && !_isTesting;
     public bool CanReplace => !_isMigrationLocked && !_isTesting;
     public bool CanDelete => !_isMigrationLocked && !_isTesting;
@@ -76,38 +64,34 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
     public bool IsTesting
     {
         get => _isTesting;
-        set => SetField(ref _isTesting, value, nameof(IsTesting), nameof(TestButtonText), nameof(CanMoveUp), nameof(CanMoveDown), nameof(CanSetPrimary), nameof(CanReplace), nameof(CanDelete), nameof(CanTest));
+        set => SetField(ref _isTesting, value, nameof(IsTesting), nameof(TestButtonText), nameof(DragHandleVisibility), nameof(CanSetPrimary), nameof(CanReplace), nameof(CanDelete), nameof(CanTest));
     }
     public bool IsMigrationLocked
     {
         get => _isMigrationLocked;
-        set => SetField(ref _isMigrationLocked, value, nameof(IsMigrationLocked), nameof(CanMoveUp), nameof(CanMoveDown), nameof(CanSetPrimary), nameof(CanReplace), nameof(CanDelete), nameof(CanTest));
+        set => SetField(ref _isMigrationLocked, value, nameof(IsMigrationLocked), nameof(DragHandleVisibility), nameof(CanSetPrimary), nameof(CanReplace), nameof(CanDelete));
     }
     public string ToggleText => IsEnabled ? "启用" : "停用";
-    public string PrimaryButtonText => IsPrimary ? "当前主 Key" : "设为主";
+    public string PrimaryButtonText => IsPrimary ? "主 Key" : "设为主";
     public string TestButtonText => IsTesting ? "测试中…" : "测试";
     public string AliasAutomationId => "ProviderCredentialAlias_" + CredentialId;
     public string EnabledAutomationId => "ProviderCredentialEnabled_" + CredentialId;
     public string PrimaryAutomationId => "ProviderCredentialPrimary_" + CredentialId;
-    public string UpAutomationId => "ProviderCredentialUp_" + CredentialId;
-    public string DownAutomationId => "ProviderCredentialDown_" + CredentialId;
+    public string DragAutomationId => "ProviderCredentialDrag_" + CredentialId;
     public string TestAutomationId => "ProviderCredentialTest_" + CredentialId;
     public string ReplaceAutomationId => "ProviderCredentialReplace_" + CredentialId;
     public string DeleteAutomationId => "ProviderCredentialDelete_" + CredentialId;
 
-    public void Update(StoredProviderCredential credential, string statusText, bool isPrimary, bool isFirst, bool isLast, bool isMigrationLocked, bool isTesting)
+    public void Update(StoredProviderCredential credential, string statusText, bool isPrimary, bool hasMultipleRows, bool isMigrationLocked, bool isTesting)
     {
         Credential = credential;
         Alias = credential.Alias;
         StatusText = statusText;
         IsEnabled = credential.Enabled;
         IsPrimary = isPrimary;
-        IsFirst = isFirst;
-        IsLast = isLast;
+        SetField(ref _hasMultipleRows, hasMultipleRows, nameof(DragHandleVisibility));
         IsMigrationLocked = isMigrationLocked;
         IsTesting = isTesting;
-        Notify(nameof(CanMoveUp));
-        Notify(nameof(CanMoveDown));
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

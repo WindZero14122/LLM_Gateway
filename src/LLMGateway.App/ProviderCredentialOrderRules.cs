@@ -1,0 +1,32 @@
+using LLMGateway.Core;
+using LLMGateway.Infrastructure.Persistence;
+
+namespace LLMGateway.App;
+
+internal static class ProviderCredentialOrderRules
+{
+    public static bool CanReorder(bool hasMultipleRows, bool migrationLocked, bool isTesting)
+        => hasMultipleRows && !migrationLocked && !isTesting;
+
+    public static bool TryMove(List<StoredProviderCredential> draft, string credentialId, int targetIndex,
+        ProviderCredentialStrategy strategy, ref string? primaryId)
+    {
+        if (targetIndex < 0 || targetIndex >= draft.Count) return false;
+        var ordered = draft.OrderBy(static credential => credential.SortOrder).ToArray();
+        var sourceIndex = Array.FindIndex(ordered, credential =>
+            string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+        if (sourceIndex < 0 || sourceIndex == targetIndex) return false;
+
+        var moved = ordered[sourceIndex];
+        if (sourceIndex < targetIndex)
+            Array.Copy(ordered, sourceIndex + 1, ordered, sourceIndex, targetIndex - sourceIndex);
+        else
+            Array.Copy(ordered, targetIndex, ordered, targetIndex + 1, sourceIndex - targetIndex);
+        ordered[targetIndex] = moved;
+
+        for (var index = 0; index < ordered.Length; index++)
+            draft[index] = ordered[index] with { SortOrder = index * 10 };
+        if (strategy == ProviderCredentialStrategy.PrimaryBackup) primaryId = draft[0].Id;
+        return true;
+    }
+}

@@ -339,7 +339,8 @@
                                                 <ComboBoxItem Content="主备" Tag="PrimaryBackup" />
                                                 <ComboBoxItem Content="轮询" Tag="RoundRobin" />
                                             </ComboBox>
-                                            <ListView x:Name="ProviderCredentialList" AutomationProperties.AutomationId="ProviderCredentialList" ItemsSource="{x:Bind ProviderCredentialRows}" MaxHeight="420" SelectionMode="None" HorizontalContentAlignment="Stretch">
+                                            <ListView x:Name="ProviderCredentialList" AutomationProperties.AutomationId="ProviderCredentialList" ItemsSource="{x:Bind ProviderCredentialRows}" MaxHeight="420" SelectionMode="None" HorizontalContentAlignment="Stretch"
+                                                      ContainerContentChanging="ProviderSort_ContainerContentChanging">
                                                 <ListView.ItemContainerStyle>
                                                     <Style TargetType="ListViewItem">
                                                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -350,7 +351,18 @@
                                                 <ListView.ItemTemplate>
                                                     <DataTemplate x:DataType="local:ProviderCredentialRow">
                                                         <Border Padding="10,8" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                                            <StackPanel Spacing="8">
+                                                          <Grid ColumnDefinitions="Auto,*">
+                                                            <Border Width="32" Margin="0,0,4,0" Background="Transparent" ManipulationMode="None"
+                                                                    Visibility="{x:Bind DragHandleVisibility, Mode=OneWay}"
+                                                                    Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded"
+                                                                    ToolTipService.ToolTip="拖动 API Key 调整顺序"
+                                                                    AutomationProperties.Name="拖动 API Key 调整顺序"
+                                                                    AutomationProperties.HelpText="聚焦此行，按 Ctrl+Shift+上或下方向键也可调整顺序。"
+                                                                    AutomationProperties.AutomationId="{x:Bind DragAutomationId}">
+                                                                <FontIcon Glyph="&#xE700;" FontSize="16" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw" />
+                                                            </Border>
+                                                            <StackPanel Grid.Column="1" Spacing="8">
                                                                 <Grid ColumnSpacing="8">
                                                                     <Grid.ColumnDefinitions>
                                                                         <ColumnDefinition Width="*" MinWidth="0" />
@@ -369,13 +381,12 @@
                                                                         </ItemsPanelTemplate>
                                                                     </ItemsControl.ItemsPanel>
                                                                     <Button Content="{x:Bind PrimaryButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanSetPrimary, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialPrimary_Click" AutomationProperties.Name="{x:Bind PrimaryButtonText, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind PrimaryAutomationId}" Padding="8,4" Margin="0,0,6,6" />
-                                                                    <Button Content="↑" IsEnabled="{x:Bind CanMoveUp, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialMoveUp_Click" AutomationProperties.Name="上移 API Key" AutomationProperties.AutomationId="{x:Bind UpAutomationId}" MinWidth="36" Padding="6,4" Margin="0,0,6,6" />
-                                                                    <Button Content="↓" IsEnabled="{x:Bind CanMoveDown, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialMoveDown_Click" AutomationProperties.Name="下移 API Key" AutomationProperties.AutomationId="{x:Bind DownAutomationId}" MinWidth="36" Padding="6,4" Margin="0,0,6,6" />
                                                                     <Button Content="{x:Bind TestButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanTest, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialTest_Click" AutomationProperties.Name="测试此 API Key 获取模型列表" AutomationProperties.AutomationId="{x:Bind TestAutomationId}" Padding="8,4" Margin="0,0,6,6" />
                                                                     <Button Content="替换" IsEnabled="{x:Bind CanReplace, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialReplace_Click" AutomationProperties.Name="替换 API Key" AutomationProperties.AutomationId="{x:Bind ReplaceAutomationId}" Padding="8,4" Margin="0,0,6,6" />
                                                                     <Button Content="删除" IsEnabled="{x:Bind CanDelete, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialDelete_Click" AutomationProperties.Name="删除 API Key" AutomationProperties.AutomationId="{x:Bind DeleteAutomationId}" Padding="8,4" Margin="0,0,6,0" />
                                                                 </ItemsControl>
                                                             </StackPanel>
+                                                          </Grid>
                                                         </Border>
                                                     </DataTemplate>
                                                 </ListView.ItemTemplate>

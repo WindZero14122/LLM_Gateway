@@ -54,6 +54,8 @@ public sealed partial class MainPage
         public Pointer Pointer { get; } = pointer;
         public FrameworkElement Source { get; } = source;
         public double SourceOpacity { get; } = source.Opacity;
+        public double SourceHeight { get; } = source.ActualHeight;
+        public bool SourceAttached { get; set; } = true;
         public Windows.Foundation.Point Press { get; } = press;
         public ScrollViewer? Scroller { get; } = scroller;
         public Windows.Foundation.Point ScrollPoint { get; set; }
@@ -85,13 +87,22 @@ public sealed partial class MainPage
     {
         if (sender is not UIElement handle || !_providerSortHandles.Remove(handle, out var pressed)) return;
         handle.RemoveHandler(PointerPressedEvent, pressed);
-        if (_providerSort is { } session && ReferenceEquals(session.Handle, handle)) CancelProviderReorder();
+        if (_providerSort is { } session && ReferenceEquals(session.Handle, handle))
+        {
+            if (session.Item is ProviderCredentialRow && session.Dragging)
+                ReleaseProviderSortSource(session);
+            else
+                CancelProviderReorder();
+        }
     }
 
     private void ProviderSort_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        if (args.InRecycleQueue && args.ItemContainer is FrameworkElement recycled)
-            _providerSort?.Preview.Release(recycled);
+        if (_providerSort is not { } session || !ReferenceEquals(session.List, sender) ||
+            !args.InRecycleQueue || args.ItemContainer is not FrameworkElement recycled) return;
+        session.Preview.Release(recycled);
+        if (session.Item is ProviderCredentialRow && ReferenceEquals(session.Source, recycled))
+            ReleaseProviderSortSource(session);
     }
 
     private void ProviderSort_Press(UIElement handle, PointerRoutedEventArgs e)
@@ -100,10 +111,17 @@ public sealed partial class MainPage
             !e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed) return;
         if (!CardDragHitTest.CanStart(e.OriginalSource as DependencyObject, handle)) return;
         var item = element.DataContext;
-        var list = item switch { ProviderCard => ProviderList, ProviderModelCard => ProviderModelList, _ => null };
+        var list = item switch
+        {
+            ProviderCard => ProviderList,
+            ProviderModelCard => ProviderModelList,
+            ProviderCredentialRow row when CanReorderProviderCredential(row) => ProviderCredentialList,
+            _ => null
+        };
         if (list is null || item is null || list.ContainerFromItem(item) is not FrameworkElement source) { TraceProviderSort("press-invalid-source"); return; }
         ScrollViewer? scroller = null;
-        for (DependencyObject? node = VisualTreeHelper.GetParent(list); node is not null; node = VisualTreeHelper.GetParent(node))
+        for (DependencyObject? node = VisualTreeHelper.GetParent(item is ProviderCredentialRow ? source : list);
+             node is not null; node = VisualTreeHelper.GetParent(node))
             if (node is ScrollViewer viewer && viewer.ScrollableHeight > 0) { scroller = viewer; break; }
         var session = new ProviderSortSession(list, item, handle, e.Pointer, source, e.GetCurrentPoint(this).Position, scroller);
         _providerSort = session;
@@ -123,7 +141,13 @@ public sealed partial class MainPage
             session.Dragging = true;
             TraceProviderSort("dragging");
             session.Source.Opacity = 0;
-            var label = session.Item switch { ProviderCard card => card.Name, ProviderModelCard card => card.DisplayName, _ => "" };
+            var label = session.Item switch
+            {
+                ProviderCard card => card.Name,
+                ProviderModelCard card => card.DisplayName,
+                ProviderCredentialRow row => row.Alias,
+                _ => ""
+            };
             session.Popup = new Popup { XamlRoot = XamlRoot, IsHitTestVisible = false,
                 Child = new Border { Padding = new Thickness(12, 6, 12, 6), CornerRadius = new CornerRadius(6),
                     Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
@@ -145,7 +169,8 @@ public sealed partial class MainPage
         var sourceIndex = session.List.Items.IndexOf(session.Item);
         var target = -1;
         if (sourceIndex >= 0 && listPoint.X >= 0 && listPoint.X <= session.List.ActualWidth &&
-            listPoint.Y >= 0 && listPoint.Y <= session.List.ActualHeight)
+            listPoint.Y >= 0 && listPoint.Y <= session.List.ActualHeight &&
+            (session.Item is not ProviderCredentialRow || IsInsideCredentialDragViewport(session, pagePoint)))
         {
             var insertion = 0;
             for (var i = 0; i < session.List.Items.Count; i++)
@@ -162,8 +187,15 @@ public sealed partial class MainPage
         for (var i = 0; i < session.List.Items.Count; i++)
         {
             if (session.List.ContainerFromIndex(i) is not FrameworkElement container || i == sourceIndex) continue;
-            session.Preview.SetOffset(container, target < 0 ? 0 : RacePoolDragRules.PreviewOffset(sourceIndex, target, i, session.Source.ActualHeight));
+            session.Preview.SetOffset(container, target < 0 ? 0 : RacePoolDragRules.PreviewOffset(sourceIndex, target, i, session.SourceHeight));
         }
+    }
+
+    private bool IsInsideCredentialDragViewport(ProviderSortSession session, Windows.Foundation.Point pagePoint)
+    {
+        if (session.Scroller is not { } viewer) return true;
+        var point = TransformToVisual(viewer).TransformPoint(pagePoint);
+        return point.X >= 0 && point.X <= viewer.ActualWidth && point.Y >= 0 && point.Y <= viewer.ActualHeight;
     }
 
     private void ProviderSort_ScrollTick(object? sender, object e)
@@ -189,6 +221,12 @@ public sealed partial class MainPage
         CancelProviderReorder();
         if (session.Dragging) e.Handled = true;
         if (!shouldSave || target is null) return;
+        if (session.Item is ProviderCredentialRow credential)
+        {
+            if (MoveProviderCredential(credential, target.Value))
+                TraceProviderSort($"credential moved:{sourceIndex}->{target.Value}");
+            return;
+        }
         _providerSortSaving = true;
         try
         {
@@ -228,7 +266,34 @@ public sealed partial class MainPage
     private void ProviderSort_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Escape && _providerSort is not null) { TraceProviderSort("cancel-escape"); CancelProviderReorder(); e.Handled = true; }
+        if (_providerSort is not null || e.Key is not (VirtualKey.Up or VirtualKey.Down) ||
+            !IsProviderSortModifierDown(VirtualKey.Control) || !IsProviderSortModifierDown(VirtualKey.Shift)) return;
+        for (var node = e.OriginalSource as DependencyObject; node is not null && !ReferenceEquals(node, ProviderCredentialList);
+             node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is not ListViewItem container || ProviderCredentialList.ItemFromContainer(container) is not ProviderCredentialRow credential)
+                continue;
+            var index = ProviderCredentialRows.IndexOf(credential);
+            if (index >= 0 && MoveProviderCredential(credential, index + (e.Key == VirtualKey.Up ? -1 : 1)))
+            {
+                ProviderCredentialList.ScrollIntoView(credential);
+                if (ProviderCredentialList.ContainerFromItem(credential) is Control row) row.Focus(FocusState.Keyboard);
+                e.Handled = true;
+            }
+            break;
+        }
     }
+
+    private static bool IsProviderSortModifierDown(VirtualKey key)
+        => (InputKeyboardSource.GetKeyStateForCurrentThread(key) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+
+    private static void ReleaseProviderSortSource(ProviderSortSession session)
+    {
+        if (!session.SourceAttached) return;
+        session.Source.Opacity = session.SourceOpacity;
+        session.SourceAttached = false;
+    }
+
     private void CancelProviderReorder()
     {
         var session = _providerSort;
@@ -236,7 +301,7 @@ public sealed partial class MainPage
         _providerSort = null;
         _providerSortScroll.Stop();
         session.Preview.Restore();
-        session.Source.Opacity = session.SourceOpacity;
+        ReleaseProviderSortSource(session);
         if (session.Popup is { } popup) popup.IsOpen = false;
         _providerReleasingCapture = true;
         ReleasePointerCapture(session.Pointer);

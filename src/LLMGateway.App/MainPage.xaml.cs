@@ -5404,6 +5404,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         ProviderCredentialEnableAllButton.Visibility = Visibility.Visible;
         ProviderCredentialDisableAllButton.Visibility = Visibility.Visible;
         var enabled = !_providerCredentialSaveInProgress && _providerCredentialTestsInProgress.Count == 0;
+        if (!enabled && _providerSort?.Item is ProviderCredentialRow) CancelProviderReorder();
         ProviderCredentialPanel.IsHitTestVisible = enabled;
         ProviderCredentialPanel.Opacity = enabled ? 1 : 0.65;
         ProviderCredentialStrategyBox.IsEnabled = enabled;
@@ -5416,6 +5417,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private void RefreshProviderCredentialRows(string? primaryCredentialId = null)
     {
+        if (_providerSort?.Item is ProviderCredentialRow) CancelProviderReorder();
         if (primaryCredentialId is not null)
         {
             _providerCredentialPrimaryId = primaryCredentialId;
@@ -5451,8 +5453,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                         credential,
                         string.Empty,
                         isPrimary: false,
-                        isFirst: false,
-                        isLast: false,
+                        hasMultipleRows: ordered.Length > 1,
                         migrationLocked,
                         _providerCredentialTestsInProgress.Contains(credential.Id));
                     row.PropertyChanged += ProviderCredentialRow_PropertyChanged;
@@ -5465,8 +5466,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                     credential,
                     GetProviderCredentialTestStatusText(credential) + (migrationLocked ? " · 迁移锁定" : string.Empty),
                     string.Equals(credential.Id, primaryCredentialId, StringComparison.OrdinalIgnoreCase),
-                    index == 0,
-                    index == ordered.Length - 1,
+                    ordered.Length > 1,
                     migrationLocked,
                     _providerCredentialTestsInProgress.Contains(credential.Id));
             }
@@ -5759,31 +5759,20 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             _providerCredentialDraft[order] = _providerCredentialDraft[order] with { SortOrder = order * 10 };
     }
 
-    private void ProviderCredentialMoveUp_Click(object sender, RoutedEventArgs e)
-        => MoveProviderCredential(sender, -1);
+    private bool CanReorderProviderCredential(ProviderCredentialRow row)
+        => row.CanReorder && IsProviderDetailVisible() &&
+           string.Equals(_currentProvider?.Id, row.Credential.ProviderId, StringComparison.OrdinalIgnoreCase) &&
+           !_providerCredentialSaveInProgress && _providerCredentialTestsInProgress.Count == 0 &&
+           !IsProviderCredentialMigrationLocked();
 
-    private void ProviderCredentialMoveDown_Click(object sender, RoutedEventArgs e)
-        => MoveProviderCredential(sender, 1);
-
-    private void MoveProviderCredential(object sender, int delta)
+    private bool MoveProviderCredential(ProviderCredentialRow row, int targetIndex)
     {
-        if (sender is not Button { Tag: string credentialId }) return;
-        if (IsProviderCredentialMigrationLocked())
-        {
-            SetProviderCredentialFeedback("首次保存完成前，所有 Key 的排序已锁定；请先点底部“保存”迁移旧 Key。");
-            return;
-        }
-        var index = _providerCredentialDraft.FindIndex(credential => string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase));
-        var next = index + delta;
-        if (index < 0 || next < 0 || next >= _providerCredentialDraft.Count) return;
-        (_providerCredentialDraft[index], _providerCredentialDraft[next]) = (_providerCredentialDraft[next], _providerCredentialDraft[index]);
-        for (var order = 0; order < _providerCredentialDraft.Count; order++)
-            _providerCredentialDraft[order] = _providerCredentialDraft[order] with { SortOrder = order * 10 };
-        if (GetProviderCredentialDraftStrategy() == ProviderCredentialStrategy.PrimaryBackup)
-            _providerCredentialPrimaryId = _providerCredentialDraft[0].Id;
+        if (!CanReorderProviderCredential(row) ||
+            !ProviderCredentialOrderRules.TryMove(_providerCredentialDraft, row.CredentialId, targetIndex,
+                GetProviderCredentialDraftStrategy(), ref _providerCredentialPrimaryId)) return false;
         RefreshProviderCredentialRows();
-        UpdateProviderCredentialDraftStatus();
         SetProviderCredentialFeedback(null);
+        return true;
     }
 
     private async void ProviderCredentialReplace_Click(object sender, RoutedEventArgs e)

@@ -51,6 +51,7 @@
     <Compile Include="..\..\src\LLMGateway.App\Markdown\ReviewMarkdownDocument.cs" Link="Markdown\ReviewMarkdownDocument.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProviderQuotaText.cs" Link="Sidebar\ProviderQuotaText.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProviderCredentialInputParser.cs" Link="Providers\ProviderCredentialInputParser.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ProviderCredentialOrderRules.cs" Link="Providers\ProviderCredentialOrderRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaReferencePresentation.cs" Link="Sidebar\OAuthQuotaReferencePresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaEstimateResponseParser.cs" Link="Sidebar\OAuthQuotaEstimateResponseParser.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostPresentation.cs" Link="Sidebar\SidebarCostPresentation.cs" />
