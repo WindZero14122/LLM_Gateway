@@ -6,6 +6,16 @@ namespace LLMGateway.Infrastructure.Persistence;
 
 public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 20, int? TimeoutSeconds = 30, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey, string? QuotaReferenceJson = null, UpstreamProtocol? Protocol = null, ProviderCredentialStrategy CredentialStrategy = ProviderCredentialStrategy.LegacySingle, string? PrimaryCredentialId = null, int CredentialRevision = 0, bool ConfirmCredentialEndpointRebind = false);
 public sealed record StoredProviderCredential(string Id, string ProviderId, string Alias, string ProtectedApiKey, string BaseUrlBinding, UpstreamProtocol ProtocolBinding, bool Enabled, int SortOrder, DateTime? LastTestedAtUtc = null, bool? LastTestSucceeded = null, string? LastTestCode = null);
+public sealed record ProviderConfigurationSaveRequest(
+    StoredProvider? Provider,
+    string? ProviderId,
+    int ExpectedCredentialRevision,
+    ProviderCredentialStrategy CredentialStrategy,
+    IReadOnlyList<StoredProviderCredential> Credentials,
+    string? PrimaryCredentialId,
+    bool LegacyKeyIsUnconfigured,
+    string? AppSettingKey = null,
+    string? AppSettingValue = null);
 public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null, UpstreamProtocol? Protocol = null, bool UseFastMode = false, int? ContextWindowTokens = null, string? ModelTypesJson = null, ModelType? PrimaryModelType = null);
 public sealed record StoredExposedModel(string Id, string PublicModelId, string DisplayName, string Kind, string? DirectProviderModelId, string? RaceConfigJson, bool Enabled, int SortOrder, string? RacePoolId = null);
 public sealed record StoredLocalApiKey(
@@ -44,6 +54,10 @@ public interface IStoredGatewayConfigurationRepository
         bool legacyKeyIsUnconfigured,
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException("This repository does not support multi-key provider credentials.");
+    Task SaveProviderConfigurationAsync(
+        ProviderConfigurationSaveRequest request,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This repository does not support atomic provider configuration saves.");
     Task UpdateProviderCredentialTestResultAsync(string providerId, string credentialId, bool succeeded, string resultCode, DateTime testedAtUtc, CancellationToken cancellationToken = default)
         => throw new NotSupportedException("This repository does not support provider credential test results.");
     Task SaveProviderAndAppSettingAsync(StoredProvider provider, string settingKey, string settingValue, CancellationToken cancellationToken = default)
@@ -274,7 +288,36 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         bool legacyKeyIsUnconfigured,
         CancellationToken cancellationToken = default)
     {
+        await SaveProviderConfigurationAsync(
+            new ProviderConfigurationSaveRequest(
+                Provider: null!,
+                ProviderId: providerId,
+                ExpectedCredentialRevision: expectedRevision,
+                CredentialStrategy: strategy,
+                Credentials: credentials,
+                PrimaryCredentialId: primaryCredentialId,
+                LegacyKeyIsUnconfigured: legacyKeyIsUnconfigured),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task SaveProviderConfigurationAsync(
+        ProviderConfigurationSaveRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var providerId = request.Provider?.Id ?? request.ProviderId;
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        return SaveProviderConfigurationCoreAsync(request, providerId, cancellationToken);
+    }
+
+    private async Task SaveProviderConfigurationCoreAsync(
+        ProviderConfigurationSaveRequest request,
+        string providerId,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        var strategy = request.CredentialStrategy;
+        var credentials = request.Credentials;
         ArgumentNullException.ThrowIfNull(credentials);
         if (strategy is not (ProviderCredentialStrategy.LegacySingle or ProviderCredentialStrategy.PrimaryBackup or ProviderCredentialStrategy.RoundRobin))
             throw new ArgumentOutOfRangeException(nameof(strategy));
@@ -295,22 +338,38 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         if (strategy == ProviderCredentialStrategy.LegacySingle && credentials.Count > 1)
             throw new ArgumentException("Legacy single-key mode supports at most one credential.", nameof(credentials));
         if (strategy != ProviderCredentialStrategy.LegacySingle && credentials.Count > 0 &&
-            (primaryCredentialId is null || credentials.All(credential => !string.Equals(credential.Id, primaryCredentialId, StringComparison.OrdinalIgnoreCase))))
-            throw new ArgumentException("The primary credential must exist in the credential set.", nameof(primaryCredentialId));
+            (request.PrimaryCredentialId is null || credentials.All(credential => !string.Equals(credential.Id, request.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase))))
+            throw new ArgumentException("The primary credential must exist in the credential set.", nameof(request.PrimaryCredentialId));
+        if (request.AppSettingKey is null != (request.AppSettingValue is null))
+            throw new ArgumentException("Provider network settings require both a key and value.");
 
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var provider = await db.Providers.SingleOrDefaultAsync(row => row.Id == providerId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The provider no longer exists.");
-        if (provider.CredentialRevision != expectedRevision)
+        if (provider.CredentialRevision != request.ExpectedCredentialRevision)
             throw new InvalidOperationException("Provider credentials changed while this editor was open. Reload and try again.");
         if (provider.Kind != ProviderKind.OpenAiCompatibleApiKey)
             throw new InvalidOperationException("Multiple API keys are currently supported for OpenAI-compatible providers only.");
         if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle && strategy != ProviderCredentialStrategy.LegacySingle &&
-            !legacyKeyIsUnconfigured && WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey) &&
-            !credentials.Any(credential => string.Equals(credential.Id, primaryCredentialId, StringComparison.OrdinalIgnoreCase) &&
+            !request.LegacyKeyIsUnconfigured && WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey) &&
+            !credentials.Any(credential => string.Equals(credential.Id, request.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase) &&
                                            string.Equals(credential.ProtectedApiKey, provider.ProtectedApiKey, StringComparison.Ordinal)))
             throw new InvalidOperationException("The existing provider key must be migrated as the primary credential before multi-key mode can be enabled.");
+
+        var now = DateTime.UtcNow;
+        var requestedProvider = request.Provider;
+        if (requestedProvider is not null)
+        {
+            if (!string.Equals(requestedProvider.Id, providerId, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("The provider identity does not match the requested ID.", nameof(request));
+            await RebindProviderCredentialsAsync(db, provider, requestedProvider, cancellationToken).ConfigureAwait(false);
+            ApplyProvider(provider, requestedProvider, now);
+            provider.CredentialStrategy = strategy;
+            provider.PrimaryCredentialId = request.PrimaryCredentialId;
+            provider.CredentialRevision = Math.Max(provider.CredentialRevision, request.ExpectedCredentialRevision) + 1;
+            provider.UpdatedAtUtc = now;
+        }
 
         var existing = await db.ProviderCredentials.Where(row => row.ProviderId == providerId).ToListAsync(cancellationToken).ConfigureAwait(false);
         if (strategy == ProviderCredentialStrategy.LegacySingle)
@@ -345,12 +404,25 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             provider.ProtectedApiKey = string.Empty;
         else if (credentials.Count == 1)
             provider.ProtectedApiKey = credentials[0].ProtectedApiKey;
-        else if (legacyKeyIsUnconfigured)
+        else if (request.LegacyKeyIsUnconfigured)
             provider.ProtectedApiKey = string.Empty;
-        provider.CredentialStrategy = strategy;
-        provider.PrimaryCredentialId = primaryCredentialId;
-        provider.CredentialRevision++;
-        provider.UpdatedAtUtc = DateTime.UtcNow;
+        if (requestedProvider is null)
+        {
+            provider.CredentialStrategy = strategy;
+            provider.PrimaryCredentialId = request.PrimaryCredentialId;
+            provider.CredentialRevision++;
+            provider.UpdatedAtUtc = now;
+        }
+
+        if (request.AppSettingKey is not null)
+        {
+            var setting = await db.AppSettings.FindAsync([request.AppSettingKey], cancellationToken).ConfigureAwait(false)
+                ?? new AppSettingRow { Key = request.AppSettingKey };
+            setting.Value = request.AppSettingValue!;
+            setting.UpdatedAtUtc = now;
+            if (db.Entry(setting).State == EntityState.Detached) db.AppSettings.Add(setting);
+        }
+
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }

@@ -48,6 +48,152 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Unified_provider_save_persists_settings_credentials_and_optional_setting_together()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        const string legacyProtected = "dpapi:v1:bGVnYWN5";
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "multi", "Multi", "https://multi.example/v1", legacyProtected, true, 0));
+
+        var before = await repository.LoadAsync();
+        var provider = Assert.Single(before.Providers);
+        var legacy = Assert.Single(before.ProviderCredentials!);
+        var second = new StoredProviderCredential(
+            "cred-second", provider.Id, "备用 Key", "dpapi:v1:c2Vjb25k", provider.BaseUrl,
+            UpstreamProtocol.ChatCompletions, Enabled: true, SortOrder: 10);
+        var updatedProvider = provider with
+        {
+            Name = "Multi Updated",
+            Enabled = false,
+            CredentialStrategy = ProviderCredentialStrategy.PrimaryBackup,
+            PrimaryCredentialId = legacy.Id
+        };
+
+        await repository.SaveProviderConfigurationAsync(new ProviderConfigurationSaveRequest(
+            updatedProvider,
+            ProviderId: null,
+            ExpectedCredentialRevision: provider.CredentialRevision,
+            CredentialStrategy: ProviderCredentialStrategy.PrimaryBackup,
+            Credentials: [legacy with { SortOrder = 0 }, second],
+            PrimaryCredentialId: legacy.Id,
+            LegacyKeyIsUnconfigured: false,
+            AppSettingKey: "provider.network.multi",
+            AppSettingValue: "direct"));
+
+        var after = await repository.LoadAsync();
+        var savedProvider = Assert.Single(after.Providers);
+        Assert.Equal("Multi Updated", savedProvider.Name);
+        Assert.False(savedProvider.Enabled);
+        Assert.Equal(ProviderCredentialStrategy.PrimaryBackup, savedProvider.CredentialStrategy);
+        Assert.Equal(legacy.Id, savedProvider.PrimaryCredentialId);
+        Assert.Equal(2, after.ProviderCredentials!.Count);
+        Assert.Equal("direct", await repository.GetAppSettingAsync("provider.network.multi"));
+    }
+
+    [Fact]
+    public async Task Unified_provider_save_rolls_back_provider_and_credentials_when_setting_write_fails()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        const string legacyProtected = "dpapi:v1:bGVnYWN5";
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "multi", "Multi", "https://multi.example/v1", legacyProtected, true, 0));
+        var before = await repository.LoadAsync();
+        var provider = Assert.Single(before.Providers);
+        var legacy = Assert.Single(before.ProviderCredentials!);
+        var second = new StoredProviderCredential(
+            "cred-second", provider.Id, "备用 Key", "dpapi:v1:c2Vjb25k", provider.BaseUrl,
+            UpstreamProtocol.ChatCompletions, Enabled: true, SortOrder: 10);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.SaveProviderConfigurationAsync(new ProviderConfigurationSaveRequest(
+            provider with
+            {
+                Name = "Should Roll Back",
+                CredentialStrategy = ProviderCredentialStrategy.PrimaryBackup,
+                PrimaryCredentialId = legacy.Id
+            },
+            ProviderId: null,
+            ExpectedCredentialRevision: provider.CredentialRevision,
+            CredentialStrategy: ProviderCredentialStrategy.PrimaryBackup,
+            Credentials: [legacy with { SortOrder = 0 }, second],
+            PrimaryCredentialId: legacy.Id,
+            LegacyKeyIsUnconfigured: false,
+            AppSettingKey: null,
+            AppSettingValue: "orphan-value")));
+
+        var after = await repository.LoadAsync();
+        var unchangedProvider = Assert.Single(after.Providers);
+        Assert.Equal("Multi", unchangedProvider.Name);
+        Assert.Equal(ProviderCredentialStrategy.LegacySingle, unchangedProvider.CredentialStrategy);
+        Assert.Equal(legacy.Id, Assert.Single(after.ProviderCredentials!).Id);
+    }
+
+    [Fact]
+    public async Task Unified_save_rejects_blank_and_duplicate_aliases_without_writing_any_configuration()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "aliases", "Aliases", "https://aliases.example/v1", "dpapi:v1:bGVnYWN5", true, 0));
+        var snapshot = await repository.LoadAsync();
+        var provider = Assert.Single(snapshot.Providers);
+        var legacy = Assert.Single(snapshot.ProviderCredentials!);
+        var second = new StoredProviderCredential(
+            "second", provider.Id, "Duplicate", "dpapi:v1:c2Vjb25k", provider.BaseUrl,
+            UpstreamProtocol.ChatCompletions, true, 10);
+        var blank = new StoredProviderCredential(
+            "blank", provider.Id, "  ", "dpapi:v1:Ymxhbms=", provider.BaseUrl,
+            UpstreamProtocol.ChatCompletions, true, 10);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.SaveProviderConfigurationAsync(
+            new ProviderConfigurationSaveRequest(
+                provider with { Name = "Must Not Persist", CredentialStrategy = ProviderCredentialStrategy.PrimaryBackup },
+                ProviderId: null,
+                ExpectedCredentialRevision: provider.CredentialRevision,
+                CredentialStrategy: ProviderCredentialStrategy.PrimaryBackup,
+                Credentials: [legacy, second with { Alias = legacy.Alias }],
+                PrimaryCredentialId: legacy.Id,
+                LegacyKeyIsUnconfigured: false)));
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.SaveProviderCredentialsAsync(
+            provider.Id, provider.CredentialRevision, ProviderCredentialStrategy.PrimaryBackup,
+            [legacy, blank], legacy.Id, legacyKeyIsUnconfigured: false));
+
+        var after = await repository.LoadAsync();
+        Assert.Equal("Aliases", Assert.Single(after.Providers).Name);
+        Assert.Single(after.ProviderCredentials!);
+    }
+
+    [Fact]
+    public async Task Test_result_update_changes_only_the_target_credential_and_is_idempotent_for_later_reads()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "tests", "Tests", "https://tests.example/v1", "dpapi:v1:bGVnYWN5", true, 0));
+        var snapshot = await repository.LoadAsync();
+        var provider = Assert.Single(snapshot.Providers);
+        var legacy = Assert.Single(snapshot.ProviderCredentials!);
+        var second = new StoredProviderCredential(
+            "second", provider.Id, "Second", "dpapi:v1:c2Vjb25k", provider.BaseUrl,
+            UpstreamProtocol.ChatCompletions, true, 10);
+        await repository.SaveProviderCredentialsAsync(
+            provider.Id, provider.CredentialRevision, ProviderCredentialStrategy.PrimaryBackup,
+            [legacy, second], legacy.Id, legacyKeyIsUnconfigured: false);
+
+        var testedAt = DateTime.UtcNow;
+        await repository.UpdateProviderCredentialTestResultAsync(provider.Id, second.Id, true, "connection_test_passed", testedAt);
+        var after = await repository.LoadAsync();
+        var target = after.ProviderCredentials!.Single(credential => credential.Id == second.Id);
+        var untouched = after.ProviderCredentials!.Single(credential => credential.Id == legacy.Id);
+        Assert.Equal(testedAt, target.LastTestedAtUtc);
+        Assert.True(target.LastTestSucceeded);
+        Assert.Equal("connection_test_passed", target.LastTestCode);
+        Assert.Null(untouched.LastTestedAtUtc);
+        Assert.Equal(legacy.ProtectedApiKey, untouched.ProtectedApiKey);
+    }
+
+    [Fact]
     public async Task Multi_key_save_rejects_wrong_endpoint_and_credentials_from_another_provider()
     {
         var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));

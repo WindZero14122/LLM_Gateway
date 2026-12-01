@@ -336,23 +336,60 @@
                                         <StackPanel x:Name="ProviderCredentialPanel" Spacing="8" Visibility="Collapsed">
                                             <TextBlock Text="API Keys" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                             <ComboBox x:Name="ProviderCredentialStrategyBox" AutomationProperties.AutomationId="ProviderCredentialStrategyBox" Header="调度方式" SelectionChanged="ProviderCredentialStrategy_SelectionChanged">
-                                                <ComboBoxItem Content="单 Key" Tag="LegacySingle" />
                                                 <ComboBoxItem Content="主备" Tag="PrimaryBackup" />
                                                 <ComboBoxItem Content="轮询" Tag="RoundRobin" />
                                             </ComboBox>
-                                            <ListView x:Name="ProviderCredentialList" AutomationProperties.AutomationId="ProviderCredentialList" MaxHeight="320" SelectionMode="None" />
+                                            <ListView x:Name="ProviderCredentialList" AutomationProperties.AutomationId="ProviderCredentialList" ItemsSource="{x:Bind ProviderCredentialRows}" MaxHeight="420" SelectionMode="None" HorizontalContentAlignment="Stretch">
+                                                <ListView.ItemContainerStyle>
+                                                    <Style TargetType="ListViewItem">
+                                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                        <Setter Property="Padding" Value="0" />
+                                                        <Setter Property="Margin" Value="0,0,0,4" />
+                                                    </Style>
+                                                </ListView.ItemContainerStyle>
+                                                <ListView.ItemTemplate>
+                                                    <DataTemplate x:DataType="local:ProviderCredentialRow">
+                                                        <Border Padding="10,8" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                            <StackPanel Spacing="8">
+                                                                <Grid ColumnSpacing="8">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="*" MinWidth="0" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <StackPanel Spacing="2" MinWidth="0">
+                                                                        <TextBox Text="{x:Bind Alias, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Key 别名" MaxLength="128" MinWidth="0" Header="Key 别名" AutomationProperties.AutomationId="{x:Bind AliasAutomationId}" Tag="{x:Bind CredentialId}" />
+                                                                        <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                                                    </StackPanel>
+                                                                    <ToggleSwitch Grid.Column="1" IsOn="{x:Bind IsEnabled, Mode=TwoWay}" OnContent="启用" OffContent="停用" MinWidth="0" VerticalAlignment="Center" AutomationProperties.AutomationId="{x:Bind EnabledAutomationId}" Tag="{x:Bind CredentialId}" />
+                                                                </Grid>
+                                                                <ItemsControl HorizontalAlignment="Stretch">
+                                                                    <ItemsControl.ItemsPanel>
+                                                                        <ItemsPanelTemplate>
+                                                                            <WrapGrid Orientation="Horizontal" MaximumRowsOrColumns="4" />
+                                                                        </ItemsPanelTemplate>
+                                                                    </ItemsControl.ItemsPanel>
+                                                                    <Button Content="{x:Bind PrimaryButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanSetPrimary, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialPrimary_Click" AutomationProperties.Name="{x:Bind PrimaryButtonText, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind PrimaryAutomationId}" Padding="8,4" Margin="0,0,6,6" />
+                                                                    <Button Content="↑" IsEnabled="{x:Bind CanMoveUp, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialMoveUp_Click" AutomationProperties.Name="上移 API Key" AutomationProperties.AutomationId="{x:Bind UpAutomationId}" MinWidth="36" Padding="6,4" Margin="0,0,6,6" />
+                                                                    <Button Content="↓" IsEnabled="{x:Bind CanMoveDown, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialMoveDown_Click" AutomationProperties.Name="下移 API Key" AutomationProperties.AutomationId="{x:Bind DownAutomationId}" MinWidth="36" Padding="6,4" Margin="0,0,6,6" />
+                                                                    <Button Content="{x:Bind TestButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanTest, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialTest_Click" AutomationProperties.Name="测试此 API Key 获取模型列表" AutomationProperties.AutomationId="{x:Bind TestAutomationId}" Padding="8,4" Margin="0,0,6,6" />
+                                                                    <Button Content="替换" IsEnabled="{x:Bind CanReplace, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialReplace_Click" AutomationProperties.Name="替换 API Key" AutomationProperties.AutomationId="{x:Bind ReplaceAutomationId}" Padding="8,4" Margin="0,0,6,6" />
+                                                                    <Button Content="删除" IsEnabled="{x:Bind CanDelete, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialDelete_Click" AutomationProperties.Name="删除 API Key" AutomationProperties.AutomationId="{x:Bind DeleteAutomationId}" Padding="8,4" Margin="0,0,6,0" />
+                                                                </ItemsControl>
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ListView.ItemTemplate>
+                                            </ListView>
                                             <TextBlock x:Name="ProviderCredentialEmptyState" AutomationProperties.AutomationId="ProviderCredentialEmptyState" Text="暂未保存 API Key。添加或导入后，至少启用一把 Key 才能处理新请求。" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <TextBlock Text="从剪贴板粘贴或导入 TXT。Key 内容只在本机内存中临时处理，预览仅显示尾部掩码。单次最多 256 KiB。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Text="添加 Key 后可设置别名、启停、排序和主 Key。Key 只在本机内存中临时处理，预览仅显示尾部掩码。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             <StackPanel x:Name="ProviderCredentialActions" Spacing="8">
                                               <StackPanel x:Name="ProviderCredentialImportActions" Orientation="Horizontal" Spacing="8">
                                                 <Button x:Name="ProviderCredentialAddSingleButton" AutomationProperties.AutomationId="ProviderCredentialAddSingleButton" AutomationProperties.Name="添加单个 API Key" Content="添加单个 Key" MinWidth="0" Click="ProviderCredentialAddSingle_Click" />
                                                 <Button x:Name="ProviderCredentialPasteButton" AutomationProperties.AutomationId="ProviderCredentialPasteButton" AutomationProperties.Name="粘贴 API Key 并预览导入" Content="粘贴并预览" MinWidth="0" Click="ProviderCredentialPaste_Click" />
-                                                <Button x:Name="ProviderCredentialFileButton" AutomationProperties.AutomationId="ProviderCredentialFileButton" AutomationProperties.Name="从 TXT 文件导入 API Key" Content="导入 TXT" MinWidth="0" Click="ProviderCredentialFile_Click" />
                                               </StackPanel>
                                               <StackPanel x:Name="ProviderCredentialBulkActions" Orientation="Horizontal" Spacing="8">
                                                 <Button x:Name="ProviderCredentialEnableAllButton" AutomationProperties.AutomationId="ProviderCredentialEnableAllButton" AutomationProperties.Name="全部启用 API Key" Content="全部启用" MinWidth="0" Click="ProviderCredentialEnableAll_Click" />
                                                 <Button x:Name="ProviderCredentialDisableAllButton" AutomationProperties.AutomationId="ProviderCredentialDisableAllButton" AutomationProperties.Name="全部停用 API Key" Content="全部停用" MinWidth="0" Click="ProviderCredentialDisableAll_Click" />
-                                                <Button x:Name="ProviderCredentialSaveButton" AutomationProperties.AutomationId="ProviderCredentialSaveButton" AutomationProperties.Name="保存 API Key 设置" Content="保存 Keys" MinWidth="0" Click="ProviderCredentialSave_Click" />
                                               </StackPanel>
                                             </StackPanel>
                                             <TextBlock x:Name="ProviderCredentialStatusText" AutomationProperties.AutomationId="ProviderCredentialStatusText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
