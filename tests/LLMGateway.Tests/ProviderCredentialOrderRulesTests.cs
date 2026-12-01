@@ -34,6 +34,70 @@ public sealed class ProviderCredentialOrderRulesTests
     }
 
     [Theory]
+    [InlineData(ProviderCredentialStrategy.PrimaryBackup)]
+    [InlineData(ProviderCredentialStrategy.RoundRobin)]
+    public void Managed_strategy_can_be_saved_as_legacy_single(ProviderCredentialStrategy savedStrategy)
+    {
+        Assert.Equal(ProviderCredentialStrategy.LegacySingle, ProviderCredentialOrderRules.ResolveSaveStrategy(
+            savedStrategy, savedStrategy, ProviderCredentialStrategy.LegacySingle, false, false, 1));
+    }
+
+    [Fact]
+    public void Return_to_single_preserves_the_selected_primary_credential()
+    {
+        var selected = Credential("primary", 10);
+        var secondary = Credential("secondary", 20);
+
+        var result = ProviderCredentialOrderRules.SelectSingleKeyCredential([secondary, selected], "PRIMARY");
+
+        Assert.Equal(selected, result);
+        Assert.Null(ProviderCredentialOrderRules.SelectSingleKeyCredential([secondary], "missing"));
+    }
+
+    [Theory]
+    [InlineData(ProviderCredentialStrategy.PrimaryBackup, ProviderCredentialStrategy.PrimaryBackup)]
+    [InlineData(ProviderCredentialStrategy.RoundRobin, ProviderCredentialStrategy.RoundRobin)]
+    public void Adding_a_key_to_single_draft_restores_the_saved_managed_strategy(
+        ProviderCredentialStrategy savedStrategy, ProviderCredentialStrategy expected)
+    {
+        Assert.Equal(expected, ProviderCredentialOrderRules.GetManagedStrategyAfterAddingKey(
+            savedStrategy, ProviderCredentialStrategy.LegacySingle));
+    }
+
+    [Fact]
+    public void Adding_a_key_keeps_an_explicit_managed_strategy_selection()
+    {
+        Assert.Equal(ProviderCredentialStrategy.RoundRobin, ProviderCredentialOrderRules.GetManagedStrategyAfterAddingKey(
+            ProviderCredentialStrategy.PrimaryBackup, ProviderCredentialStrategy.RoundRobin));
+    }
+
+    [Theory]
+    [InlineData(ProviderCredentialStrategy.LegacySingle, ProviderCredentialStrategy.LegacySingle, 1, false, false, false)]
+    [InlineData(ProviderCredentialStrategy.LegacySingle, ProviderCredentialStrategy.LegacySingle, 2, false, false, true)]
+    [InlineData(ProviderCredentialStrategy.LegacySingle, ProviderCredentialStrategy.LegacySingle, 1, true, false, true)]
+    [InlineData(ProviderCredentialStrategy.LegacySingle, ProviderCredentialStrategy.LegacySingle, 1, false, true, true)]
+    [InlineData(ProviderCredentialStrategy.PrimaryBackup, ProviderCredentialStrategy.LegacySingle, 1, false, false, true)]
+    [InlineData(ProviderCredentialStrategy.RoundRobin, ProviderCredentialStrategy.LegacySingle, 1, false, false, true)]
+    [InlineData(ProviderCredentialStrategy.PrimaryBackup, ProviderCredentialStrategy.PrimaryBackup, 1, false, false, false)]
+    [InlineData(ProviderCredentialStrategy.PrimaryBackup, ProviderCredentialStrategy.PrimaryBackup, 1, false, true, true)]
+    public void Save_pending_tracks_strategy_selection_and_real_credential_changes(
+        ProviderCredentialStrategy savedStrategy, ProviderCredentialStrategy selectedStrategy, int count,
+        bool primaryChanged, bool valuesChanged, bool expected)
+    {
+        Assert.Equal(expected, ProviderCredentialOrderRules.HasPendingSave(savedStrategy, selectedStrategy, count,
+            migrationRequested: false, primaryChanged, valuesChanged));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void Return_to_single_requires_an_enabled_primary(bool enabled, bool expected)
+    {
+        Assert.Equal(expected, ProviderCredentialOrderRules.CanReturnToSingle(
+            Credential("primary", 0) with { Enabled = enabled }));
+    }
+
+    [Theory]
     [InlineData(true, true, false, true)]
     [InlineData(false, true, false, false)]
     [InlineData(true, false, false, false)]

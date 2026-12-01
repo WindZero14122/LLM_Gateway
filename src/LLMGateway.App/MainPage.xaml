@@ -342,6 +342,7 @@
                                             </StackPanel>
                                             <StackPanel x:Name="ProviderManagedCredentialPanel" Spacing="8" Visibility="Collapsed">
                                             <ComboBox x:Name="ProviderCredentialStrategyBox" AutomationProperties.AutomationId="ProviderCredentialStrategyBox" Header="调度方式" SelectionChanged="ProviderCredentialStrategy_SelectionChanged">
+                                                <ComboBoxItem Content="单 Key" Tag="LegacySingle" />
                                                 <ComboBoxItem Content="主备" Tag="PrimaryBackup" />
                                                 <ComboBoxItem Content="轮询" Tag="RoundRobin" />
                                             </ComboBox>

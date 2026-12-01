@@ -48,6 +48,58 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Returning_to_single_key_keeps_only_the_selected_primary_and_restores_legacy_fields()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        const string legacyProtected = "dpapi:v1:bGVnYWN5";
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "single-rollback", "Single Rollback", "https://rollback.example/v1", legacyProtected, true, 0));
+
+        var before = await repository.LoadAsync();
+        var provider = Assert.Single(before.Providers);
+        var primary = Assert.Single(before.ProviderCredentials!);
+        var selected = new StoredProviderCredential(
+            "selected", provider.Id, "Selected", "dpapi:v1:c2VsZWN0ZWQ=", provider.BaseUrl,
+            UpstreamProtocol.ChatCompletions, Enabled: true, SortOrder: 10);
+        var removed = new StoredProviderCredential(
+            "removed", provider.Id, "Removed", "dpapi:v1:cmVtb3ZlZA==", provider.BaseUrl,
+            UpstreamProtocol.ChatCompletions, Enabled: true, SortOrder: 20);
+
+        await repository.SaveProviderCredentialsAsync(
+            provider.Id, provider.CredentialRevision, ProviderCredentialStrategy.PrimaryBackup,
+            [primary, selected, removed], primary.Id, legacyKeyIsUnconfigured: false);
+
+        var managed = await repository.LoadAsync();
+        var managedProvider = Assert.Single(managed.Providers);
+        Assert.Equal(3, managed.ProviderCredentials!.Count);
+        var selectedManaged = managed.ProviderCredentials!.Single(credential => credential.Id == selected.Id);
+
+        var restoredProvider = managedProvider with
+        {
+            ProtectedApiKey = selectedManaged.ProtectedApiKey,
+            CredentialStrategy = ProviderCredentialStrategy.LegacySingle,
+            PrimaryCredentialId = selected.Id
+        };
+        await repository.SaveProviderConfigurationAsync(new ProviderConfigurationSaveRequest(
+            restoredProvider,
+            ProviderId: null,
+            ExpectedCredentialRevision: managedProvider.CredentialRevision,
+            CredentialStrategy: ProviderCredentialStrategy.LegacySingle,
+            Credentials: [],
+            PrimaryCredentialId: selected.Id,
+            LegacyKeyIsUnconfigured: false));
+
+        var after = await repository.LoadAsync();
+        var saved = Assert.Single(after.Providers);
+        Assert.Equal(ProviderCredentialStrategy.LegacySingle, saved.CredentialStrategy);
+        Assert.Equal(selected.Id, saved.PrimaryCredentialId);
+        Assert.Equal(selectedManaged.ProtectedApiKey, saved.ProtectedApiKey);
+        Assert.Equal(selectedManaged.ProtectedApiKey, Assert.Single(after.ProviderCredentials!).ProtectedApiKey);
+        Assert.DoesNotContain(after.ProviderCredentials!, credential => credential.Id == removed.Id || credential.Id == primary.Id);
+    }
+
+    [Fact]
     public async Task Unified_provider_save_persists_settings_credentials_and_optional_setting_together()
     {
         var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));

@@ -8,6 +8,35 @@ internal static class ProviderCredentialOrderRules
     public static bool ShowsManagedEditor(ProviderCredentialStrategy savedStrategy)
         => savedStrategy is ProviderCredentialStrategy.PrimaryBackup or ProviderCredentialStrategy.RoundRobin;
 
+    public static StoredProviderCredential? SelectSingleKeyCredential(
+        IReadOnlyList<StoredProviderCredential> credentials, string? primaryCredentialId)
+        => primaryCredentialId is null
+            ? null
+            : credentials.FirstOrDefault(credential =>
+                string.Equals(credential.Id, primaryCredentialId, StringComparison.OrdinalIgnoreCase));
+
+    public static bool CanReturnToSingle(StoredProviderCredential? credential)
+        => credential?.Enabled == true;
+
+    public static bool HasPendingSave(
+        ProviderCredentialStrategy savedStrategy,
+        ProviderCredentialStrategy selectedStrategy,
+        int credentialCount,
+        bool migrationRequested,
+        bool primaryChanged,
+        bool credentialValuesChanged)
+        => savedStrategy == ProviderCredentialStrategy.LegacySingle
+            ? migrationRequested || credentialCount > 1 || primaryChanged || credentialValuesChanged
+            : selectedStrategy != savedStrategy || primaryChanged || credentialValuesChanged;
+
+    public static ProviderCredentialStrategy GetManagedStrategyAfterAddingKey(
+        ProviderCredentialStrategy savedStrategy, ProviderCredentialStrategy selectedStrategy)
+        => selectedStrategy != ProviderCredentialStrategy.LegacySingle
+            ? selectedStrategy
+            : savedStrategy is ProviderCredentialStrategy.PrimaryBackup or ProviderCredentialStrategy.RoundRobin
+                ? savedStrategy
+                : ProviderCredentialStrategy.PrimaryBackup;
+
     public static ProviderCredentialStrategy ResolveSaveStrategy(ProviderCredentialStrategy savedStrategy,
         ProviderCredentialStrategy previousDraftStrategy, ProviderCredentialStrategy selectedStrategy,
         bool migrationRequested, bool targetChanged, int credentialCount)
