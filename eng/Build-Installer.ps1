@@ -10,6 +10,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$installerPolicyScript = Join-Path $PSScriptRoot 'InstallerPolicy.ps1'
+if (-not (Test-Path -LiteralPath $installerPolicyScript -PathType Leaf)) {
+    throw "Installer policy helper is missing: $installerPolicyScript"
+}
+. $installerPolicyScript
+
 $props = [xml](Get-Content -LiteralPath (Join-Path $repo 'Directory.Build.props') -Raw)
 $version = [string]$props.Project.PropertyGroup.ProductVersion
 $versionFourPart = [string]$props.Project.PropertyGroup.ProductVersionFourPart
@@ -40,7 +46,6 @@ $msBuildPlatform = switch ($Architecture) {
 
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
 $releaseRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'Release')).TrimEnd('\')
-$releasePrefix = $releaseRoot + '\'
 if ([string]::IsNullOrWhiteSpace($Output)) {
     $Output = Join-Path $releaseRoot "LLMGateway-Setup-$version-$Architecture.exe"
 }
@@ -49,42 +54,14 @@ $resolvedOutput = if ([System.IO.Path]::IsPathRooted($Output) -and [System.IO.Pa
 } else {
     [System.IO.Path]::GetFullPath((Join-Path $repo $Output))
 }
-if (-not $resolvedOutput.StartsWith($releasePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "Installer output must be a file below $releaseRoot."
-}
 if ([System.IO.Path]::GetExtension($resolvedOutput) -ne '.exe') {
     throw 'Installer output must use the .exe extension.'
-}
-
-function Assert-DirectoryWithoutReparsePoint {
-    param([Parameter(Mandatory = $true)][string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    $directory = Get-Item -LiteralPath $Path -Force
-    if (-not $directory.PSIsContainer) { throw "Expected a directory at $Path." }
-    if (($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Refusing to use a reparse point in the installer staging path: $Path"
-    }
-}
-
-function Assert-PathIsChildOf {
-    param(
-        [Parameter(Mandatory = $true)][string]$Root,
-        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Candidate,
-        [Parameter(Mandatory = $true)][string]$Description
-    )
-    $relativePath = [System.IO.Path]::GetRelativePath($Root, $Candidate)
-    if ([string]::IsNullOrEmpty($relativePath) -or
-        [System.IO.Path]::IsPathRooted($relativePath) -or
-        $relativePath -eq '..' -or
-        $relativePath.StartsWith('..' + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::Ordinal) -or
-        $relativePath.StartsWith('..' + [System.IO.Path]::AltDirectorySeparatorChar, [System.StringComparison]::Ordinal)) {
-        throw "$Description must be a child of $Root; resolved path was $Candidate."
-    }
 }
 
 Assert-PathIsChildOf -Root $repo -Candidate $artifactsRoot -Description 'Artifacts root'
 Assert-PathIsChildOf -Root $repo -Candidate $releaseRoot -Description 'Release root'
 Assert-DirectoryWithoutReparsePoint -Path $repo
+Assert-InstallerOutputPath -RepositoryRoot $repo -ReleaseRoot $releaseRoot -OutputPath $resolvedOutput
 if (-not (Test-Path -LiteralPath $releaseRoot)) {
     New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 }
@@ -114,6 +91,7 @@ if (-not (Test-Path -LiteralPath $projectCommandScript -PathType Leaf)) {
 . $projectCommandScript
 
 $installerDefinition = Get-Content -LiteralPath $installerScript -Raw
+Assert-InstallerSetupSemantics -Definition $installerDefinition
 $languageEntries = [regex]::Matches($installerDefinition, '(?m)^Name:\s*"[^"]+";\s*MessagesFile:[^\r\n]*')
 if ($languageEntries.Count -ne 1 -or $languageEntries[0].Value -notmatch '^Name:\s*"chinesesimplified";\s*MessagesFile:\s*"ChineseSimplified\.isl"\s*$') {
     throw 'Installer must use exactly the repository Simplified Chinese language definition.'
@@ -221,7 +199,9 @@ try {
     $stageDirectoryCreated = $true
     Assert-DirectoryWithoutReparsePoint -Path $stageDirectory
     $outputDirectory = Split-Path -Parent $resolvedOutput
+    Assert-InstallerOutputPath -RepositoryRoot $repo -ReleaseRoot $releaseRoot -OutputPath $resolvedOutput
     New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
+    Assert-InstallerOutputPath -RepositoryRoot $repo -ReleaseRoot $releaseRoot -OutputPath $resolvedOutput
 
     if (-not $SkipRestore) {
         $restoreArgs = @(
@@ -282,6 +262,7 @@ try {
     $env:LLMGATEWAY_APP_SOURCE = $stageDirectory
     $env:LLMGATEWAY_OUTPUT_DIR = $outputDirectory
     $env:LLMGATEWAY_OUTPUT_FILENAME = [System.IO.Path]::GetFileNameWithoutExtension($resolvedOutput)
+    Assert-InstallerOutputPath -RepositoryRoot $repo -ReleaseRoot $releaseRoot -OutputPath $resolvedOutput
     Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath $compiler -ArgumentList @('/Qp', $installerScript)
 
     $setupFile = $resolvedOutput
