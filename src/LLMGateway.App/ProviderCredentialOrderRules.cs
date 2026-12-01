@@ -39,9 +39,9 @@ internal static class ProviderCredentialOrderRules
 
     public static ProviderCredentialStrategy ResolveSaveStrategy(ProviderCredentialStrategy savedStrategy,
         ProviderCredentialStrategy previousDraftStrategy, ProviderCredentialStrategy selectedStrategy,
-        bool migrationRequested, bool targetChanged, int credentialCount)
+        bool migrationRequested, int credentialCount)
         => savedStrategy == ProviderCredentialStrategy.LegacySingle && previousDraftStrategy == ProviderCredentialStrategy.LegacySingle
-            ? migrationRequested || targetChanged || credentialCount > 1 ? ProviderCredentialStrategy.PrimaryBackup : ProviderCredentialStrategy.LegacySingle
+            ? migrationRequested || credentialCount > 1 ? ProviderCredentialStrategy.PrimaryBackup : ProviderCredentialStrategy.LegacySingle
             : selectedStrategy;
 
     public static bool RequiresNoEnabledKeysConfirmation(bool providerEnabled, bool hadEnabledKey, bool hasEnabledKey)

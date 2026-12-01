@@ -4,16 +4,16 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64%20%7C%20ARM64)-0078D4)
 ![Stack](https://img.shields.io/badge/.NET-10.0%20%7C%20WinUI%203-512BD4)
-![Version](https://img.shields.io/badge/Version-0.88.7-green)
+![Version](https://img.shields.io/badge/Version-0.88.8-green)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)
 
 **LLM Gateway** 将管理界面与本地 HTTP/MCP 网关打包在同一个 All-in-One 桌面程序中，默认监听 `http://127.0.0.1:8317`。下游应用、CLI 与编程 Agent（如 Codex、Claude Code、OpenCode、Cursor、DSH 等）只需接入一个本地端点与 Local API Key，即可统一调用多家上游供应商、OAuth 账号与本地辅助工具。
 
 ### 供应商多 API Key
 
-单 Key 模式可直接填写或替换 API Key，点击「保存」后生效，无需启用多 Key。启用多 Key 后可切回单 Key，切换时保留主 Key 并确认移除其他 Key。启用多 Key 后才显示调度、列表和导入操作；迁移保留原 Key 和凭据身份。已保存的 Key 可以从列表检查能否读取模型列表；结果显示在该行，不代表推理请求已验证。
+供应商详情自动保存：文本和 API Key 输入在离开字段后保存，开关、排序和调度等操作完成后自动生效。单 Key 模式可直接填写或替换 API Key，无需启用多 Key。启用多 Key 后可切回单 Key，切换时保留主 Key 并确认移除其他 Key。启用多 Key 后才显示调度、列表和导入操作；迁移保留原 Key 和凭据身份。已保存的 Key 可以从列表检查能否读取模型列表；结果显示在该行，不代表推理请求已验证。
 
-通用 OpenAI 兼容供应商支持手动添加单把 Key，或粘贴多行并预览去重结果。两处均可设置别名和“添加后启用”；首把默认启用，后续默认停用。有多把 Key 时，拖动行左侧的抓手调整顺序：主备模式下首位为主 Key，轮询模式下排序不改变主 Key。点详情底部“保存”后，顺序和其他更改一并生效。
+通用 OpenAI 兼容供应商支持手动添加单把 Key，或粘贴多行并预览去重结果。两处均可设置别名和“添加后启用”；首把默认启用，后续默认停用。有多把 Key 时，拖动行左侧的抓手调整顺序：主备模式下首位为主 Key，轮询模式下排序不改变主 Key。删除 Key、让启用中的供应商失去最后一把可用 Key，或改绑现有 Key 的目标，仍须确认。
 
 主备模式优先使用主 Key，轮询需显式选择。仅上游明确返回 401 时允许换用同供应商的另一把 Key，最多一次；403、429、超时和断连不会换 Key。Responses 原生续聊绑定原 Key；若原 Key 已停用、删除或替换，请恢复原 Key 或开启新会话。API Key 只在本机加密保存，多 Key 不通过 WebDAV 同步。
 

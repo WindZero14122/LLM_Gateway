@@ -14,15 +14,15 @@ public sealed class ProviderCredentialOrderRulesTests
         => Assert.Equal(expected, ProviderCredentialOrderRules.ShowsManagedEditor(strategy));
 
     [Theory]
-    [InlineData(false, false, 1, ProviderCredentialStrategy.LegacySingle)]
-    [InlineData(true, false, 1, ProviderCredentialStrategy.PrimaryBackup)]
-    [InlineData(false, false, 2, ProviderCredentialStrategy.PrimaryBackup)]
-    [InlineData(false, true, 1, ProviderCredentialStrategy.PrimaryBackup)]
-    public void Legacy_save_only_upgrades_for_an_explicit_migration_or_when_required(
-        bool migrate, bool targetChanged, int count, ProviderCredentialStrategy expected)
+    [InlineData(false, 0, ProviderCredentialStrategy.LegacySingle)]
+    [InlineData(false, 1, ProviderCredentialStrategy.LegacySingle)]
+    [InlineData(true, 1, ProviderCredentialStrategy.PrimaryBackup)]
+    [InlineData(false, 2, ProviderCredentialStrategy.PrimaryBackup)]
+    public void Auto_saving_a_single_key_provider_does_not_enable_multi_key_without_a_credential_action(
+        bool migrate, int count, ProviderCredentialStrategy expected)
     {
         Assert.Equal(expected, ProviderCredentialOrderRules.ResolveSaveStrategy(ProviderCredentialStrategy.LegacySingle,
-            ProviderCredentialStrategy.LegacySingle, ProviderCredentialStrategy.PrimaryBackup, migrate, targetChanged, count));
+            ProviderCredentialStrategy.LegacySingle, ProviderCredentialStrategy.PrimaryBackup, migrate, count));
     }
 
     [Fact]
@@ -30,7 +30,7 @@ public sealed class ProviderCredentialOrderRulesTests
     {
         Assert.Equal(ProviderCredentialStrategy.RoundRobin, ProviderCredentialOrderRules.ResolveSaveStrategy(
             ProviderCredentialStrategy.LegacySingle, ProviderCredentialStrategy.RoundRobin, ProviderCredentialStrategy.RoundRobin,
-            true, false, 2));
+            true, 2));
     }
 
     [Theory]
@@ -39,7 +39,7 @@ public sealed class ProviderCredentialOrderRulesTests
     public void Managed_strategy_can_be_saved_as_legacy_single(ProviderCredentialStrategy savedStrategy)
     {
         Assert.Equal(ProviderCredentialStrategy.LegacySingle, ProviderCredentialOrderRules.ResolveSaveStrategy(
-            savedStrategy, savedStrategy, ProviderCredentialStrategy.LegacySingle, false, false, 1));
+            savedStrategy, savedStrategy, ProviderCredentialStrategy.LegacySingle, false, 1));
     }
 
     [Fact]

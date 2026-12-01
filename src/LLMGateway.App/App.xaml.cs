@@ -396,8 +396,24 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         return AutoStartManager.SetAutoStart(enabled, silent, WriteDiagnosticLog);
     }
 
+    private bool _resolvingProviderChangesForExit;
+
     private async void ExitApp()
     {
+        if (_isExiting || _resolvingProviderChangesForExit) return;
+        _resolvingProviderChangesForExit = true;
+        try
+        {
+            if (_window is MainWindow { CurrentPage: { } page } && !await page.ResolveProviderChangesBeforeExitAsync()) return;
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        finally
+        {
+            _resolvingProviderChangesForExit = false;
+        }
         _isExiting = true;
         _trayIcon?.Dispose();
         _trayIcon = null;
@@ -588,6 +604,11 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         {
             args.Cancel = true;
             HideToTray();
+        }
+        else if (!_isExiting && _window is MainWindow { CurrentPage: { } page } && page.HasProviderChangesBeforeExit())
+        {
+            args.Cancel = true;
+            _window.DispatcherQueue.TryEnqueue(ExitApp);
         }
     }
 

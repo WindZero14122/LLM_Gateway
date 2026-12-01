@@ -323,15 +323,15 @@
                                 <Border x:Name="ProviderEditPanel" Padding="16" CornerRadius="10" VerticalAlignment="Top" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                     <StackPanel Spacing="8">
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                        <TextBox x:Name="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" />
-                                        <TextBox x:Name="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" />
+                                        <TextBox x:Name="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" />
+                                        <TextBox x:Name="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" />
                                         <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch" SelectionChanged="DetailProtocolBox_SelectionChanged">
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
                                             <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
                                         </ComboBox>
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
-                                            <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" />
+                                            <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" LostFocus="ProviderDetailEditCommitted" />
                                             <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
                                         </StackPanel>
                                         <StackPanel x:Name="ProviderCredentialPanel" Spacing="8" Visibility="Collapsed">
@@ -429,7 +429,7 @@
                                                 <RadioButton Content="系统代理" Tag="System" />
                                                 <RadioButton Content="指定代理" Tag="Explicit" />
                                             </RadioButtons>
-                                            <TextBox x:Name="ProviderNetworkProxyBox" AutomationProperties.AutomationId="ProviderNetworkProxyBox" TextChanged="ProviderNetworkProxyBox_TextChanged" Header="代理地址" PlaceholderText="http://127.0.0.1:7890" Visibility="Collapsed" />
+                                            <TextBox x:Name="ProviderNetworkProxyBox" AutomationProperties.AutomationId="ProviderNetworkProxyBox" TextChanged="ProviderNetworkProxyBox_TextChanged" LostFocus="ProviderDetailEditCommitted" Header="代理地址" PlaceholderText="http://127.0.0.1:7890" Visibility="Collapsed" />
                                             <StackPanel Orientation="Horizontal" Spacing="8">
                                                 <Button x:Name="ProviderNetworkCheckButton" AutomationProperties.AutomationId="ProviderNetworkCheckButton" Content="检查连接" Click="ProviderNetworkCheckButton_Click" />
                                                 <TextBlock x:Name="ProviderNetworkCheckText" Text="只检查能否连上供应商，不检查 API Key 是否正确。" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -1854,10 +1854,7 @@
                     </StackPanel>
                 </ScrollViewer>
                 <Border x:Name="ProviderSaveFooter" Grid.Row="1" Visibility="Collapsed" Padding="20,8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" MaxWidth="1120">
-                        <TextBlock x:Name="ProviderSaveFooterStatus" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
-                        <Button x:Name="ProviderDetailSaveButton" Grid.Column="1" AutomationProperties.AutomationId="ProviderDetailSaveButton" Content="保存" Style="{StaticResource AccentButtonStyle}" Click="ProviderDetailSave_Click" />
-                    </Grid>
+                    <TextBlock x:Name="ProviderSaveFooterStatus" MaxWidth="1120" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.AutomationId="ProviderSaveFooterStatus" AutomationProperties.LiveSetting="Polite" />
                 </Border>
                 </Grid>
 
