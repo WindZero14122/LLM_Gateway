@@ -72,10 +72,15 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
             AllowDirectResponsesTlsRetry: true
         } && execution.AttemptCollector is not { Attempts.Count: > 0 };
         var previousSends = rateLimitRetryEnabled ? execution?.AttemptCollector?.Attempts.Count ?? 0 : 0;
+        var apiKey = request.ApiKey;
+        var credentialId = execution?.ProviderCredentialId;
+        var attemptedCredentialIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(credentialId)) attemptedCredentialIds.Add(credentialId);
+        var authenticationFailoverUsed = false;
         for (var attemptIndex = 1; ; attemptIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var message = CreateRequestMessage(request, rawJson);
+            using var message = CreateRequestMessage(request, rawJson, apiKey);
             var stopwatch = Stopwatch.StartNew();
             var observe = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current?.BeginAttempt(execution?.Kind.ToString() ?? "ApiKey", request.Endpoint.AbsoluteUri, execution?.UpstreamModelId, execution?.Protocol?.ToString(), rawJson);
             HttpResponseMessage response;
@@ -101,7 +106,8 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                     0,
                     stopwatch.ElapsedMilliseconds,
                     reason,
-                    RetryScheduled: retryDirectTls));
+                    RetryScheduled: retryDirectTls,
+                    ProviderCredentialId: credentialId));
 
                 if (retryDirectTls)
                 {
@@ -122,8 +128,31 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
             {
                 stopwatch.Stop();
                 observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
-                execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
+                execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds,
+                    ProviderCredentialId: credentialId));
                 return new UpstreamResponse(response);
+            }
+
+            if (response.StatusCode == HttpStatusCode.Unauthorized &&
+                !authenticationFailoverUsed &&
+                execution?.AuthenticationFailoverResolver is { } resolveAlternative)
+            {
+                var alternative = resolveAlternative(attemptedCredentialIds);
+                if (alternative is not null)
+                {
+                    stopwatch.Stop();
+                    var authenticationTraceId = ReadTrace(response);
+                    observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, "provider_key_auth_rejected", authenticationTraceId);
+                    execution.AttemptCollector?.Add(new UpstreamTransportAttempt(
+                        attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds,
+                        "provider_key_auth_rejected", authenticationTraceId, RetryScheduled: true, ProviderCredentialId: credentialId));
+                    response.Dispose();
+                    apiKey = alternative.ApiKey;
+                    credentialId = alternative.CredentialId;
+                    if (!string.IsNullOrWhiteSpace(credentialId)) attemptedCredentialIds.Add(credentialId);
+                    authenticationFailoverUsed = true;
+                    continue;
+                }
             }
 
             var sendNumber = previousSends + attemptIndex;
@@ -144,7 +173,8 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                     response.Dispose();
                     observe?.Invoke(429, stopwatch.ElapsedMilliseconds, null, retryTraceId);
                     execution.AttemptCollector?.Add(new UpstreamTransportAttempt(
-                        attemptIndex, 429, stopwatch.ElapsedMilliseconds, TraceId: retryTraceId));
+                        attemptIndex, 429, stopwatch.ElapsedMilliseconds, TraceId: retryTraceId,
+                        ProviderCredentialId: credentialId));
                     throw;
                 }
 
@@ -153,7 +183,8 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                     var reason = compaction ? "compaction_rate_limit_retry" : "inference_rate_limit_retry";
                     observe?.Invoke(429, stopwatch.ElapsedMilliseconds, reason, retryTraceId);
                     execution.AttemptCollector?.Add(new UpstreamTransportAttempt(
-                        attemptIndex, 429, stopwatch.ElapsedMilliseconds, reason, retryTraceId));
+                        attemptIndex, 429, stopwatch.ElapsedMilliseconds, reason, retryTraceId,
+                        ProviderCredentialId: credentialId));
                     response.Dispose();
                     await Task.Delay(retryDelay, cancellationToken).ConfigureAwait(false);
                     continue;
@@ -172,7 +203,7 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                     (int)response.StatusCode,
                     stopwatch.ElapsedMilliseconds,
                     "compaction_server_error_transient",
-                    ReadTrace(response)));
+                    ReadTrace(response), ProviderCredentialId: credentialId));
                 compactionServerRetryUsed = true;
                 response.Dispose();
                 await Task.Delay(CommandCodeRequestPolicy.GetRetryDelay(attemptIndex - 1), cancellationToken).ConfigureAwait(false);
@@ -183,7 +214,8 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
             {
                 stopwatch.Stop();
                 observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
-                execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds));
+                execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds,
+                    ProviderCredentialId: credentialId));
                 return new UpstreamResponse(response);
             }
 
@@ -205,7 +237,8 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 (int)response.StatusCode,
                 stopwatch.ElapsedMilliseconds,
                 retryable ? "invalid_request_error_transient" : null,
-                retryable ? traceId : null));
+                retryable ? traceId : null,
+                ProviderCredentialId: credentialId));
 
             response.Content = RestoreContent(response.Content, bodyBytes);
             if (!shouldRetry)
@@ -265,7 +298,7 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
     private static string? ReadTrace(HttpResponseMessage response)
         => response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : response.Headers.TryGetValues("request-id", out var other) ? other.FirstOrDefault() : null;
 
-    private static HttpRequestMessage CreateRequestMessage(UpstreamRequest request, string rawJson)
+    private static HttpRequestMessage CreateRequestMessage(UpstreamRequest request, string rawJson, string apiKey)
     {
         var message = new HttpRequestMessage(HttpMethod.Post, request.Endpoint)
         {
@@ -273,11 +306,11 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
         };
         if (request.Authentication == UpstreamAuthentication.ApiKeyHeader)
         {
-            message.Headers.TryAddWithoutValidation("x-api-key", request.ApiKey);
+            message.Headers.TryAddWithoutValidation("x-api-key", apiKey);
         }
         else
         {
-            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", request.ApiKey);
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         }
         if (request.IsStreaming)
         {

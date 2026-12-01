@@ -20,7 +20,10 @@ public sealed class ChatCompletionsResponsesAdapter(IUpstreamClient upstreamClie
         string upstreamModelId,
         string apiKey,
         bool streaming,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? providerCredentialId = null,
+        Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null,
+        UpstreamAttemptCollector? attemptCollector = null)
     {
         var responsesJson = OpenAiProtocolAdapter.ChatCompletionsToResponses(rawChatJson, upstreamModelId);
         var primary = ProviderUpstreamRequestFactory.ResponsesEndpoint(provider);
@@ -40,7 +43,10 @@ public sealed class ChatCompletionsResponsesAdapter(IUpstreamClient upstreamClie
                     streaming,
                     headers,
                     UpstreamAuthentication.Bearer,
-                    new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.Responses, AllowRetry: true)),
+                    new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.Responses,
+                        AllowRetry: true, ProviderCredentialId: providerCredentialId,
+                        AuthenticationFailoverResolver: authenticationFailoverResolver,
+                        AttemptCollector: attemptCollector)),
                 cancellationToken).ConfigureAwait(false);
             if (response.StatusCode is 404 or 405 && endpoint != candidates[^1])
             {

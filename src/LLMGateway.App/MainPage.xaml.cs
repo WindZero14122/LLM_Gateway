@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
@@ -27,6 +28,7 @@ using LLMGateway.Server;
 using LLMGateway.Server.Mcp;
 using LLMGateway.Server.Acp;
 using LLMGateway.Server.OAuth;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -64,6 +66,21 @@ public sealed partial class MainPage : Page
     private static readonly SenseNovaModelCatalogClient SenseNovaModelCatalogClient = new(SharedHttpClient);
     private static readonly CommandCodeModelCatalogClient CommandCodeModelCatalogClient = new(SharedHttpClient);
     private StoredGatewaySnapshot? _snapshot;
+    private readonly List<StoredProviderCredential> _providerCredentialDraft = [];
+    public ObservableCollection<ProviderCredentialRow> ProviderCredentialRows { get; } = new();
+    private StoredProviderCredential[] _providerCredentialBaseline = [];
+    private string? _providerCredentialBaselinePrimaryId;
+    private ProviderCredentialStrategy _providerCredentialBaselineStrategy;
+    private ProviderCredentialStrategy _providerCredentialLastDraftStrategy;
+    private bool _providerCredentialSaveInProgress;
+    private readonly HashSet<string> _providerCredentialTestsInProgress = new(StringComparer.OrdinalIgnoreCase);
+    private bool _synchronizingProviderCredentialRows;
+    private bool _loadingProviderCredentialEditor;
+    private string? _providerCredentialLegacyMigrationId;
+    private string? _providerCredentialFeedback;
+    private bool _restoringProviderNavigationSelection;
+    private bool _providerNavigationResolutionInProgress;
+    private bool _loadingProviderDetails;
     private ModelTestService? _testService;
     private bool _isLoaded;
     private bool _updatingDetailedLogging;
@@ -214,6 +231,10 @@ public sealed partial class MainPage : Page
     }
 
     private sealed record ModelImportOutcome(ModelImportCloseReason Reason, ModelImportSession? Session);
+
+    private sealed record ProviderCredentialPreview(string KeyId, string Alias, string Fingerprint, bool IsEnabled, bool IsPrimary);
+    private sealed record ProviderCredentialChoice(bool Accepted, string? CredentialId);
+    private sealed record ProviderTestSuiteSelection(IReadOnlyCollection<string> TestKeys, string? CredentialId);
 
 public MainPage()
     {
@@ -380,10 +401,14 @@ public MainPage()
             Grid.SetRow(ProviderModelsActions, compact ? 1 : 0);
             Grid.SetColumn(ProviderModelsActions, compact ? 0 : 1);
             ProviderModelsHeader.MinHeight = compact ? 0 : 44;
+            ProviderCredentialImportActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+            ProviderCredentialBulkActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
 
             _responsiveAppliedNarrow = narrow;
             _responsiveAppliedCompact = compact;
             _responsiveAppliedWideMargin = _responsiveWideMargin;
+            if (_currentProvider?.Kind == ProviderKind.OpenAiCompatibleApiKey && IsProviderDetailVisible())
+                RefreshProviderCredentialRows();
         }
         catch (Exception exception)
         {
@@ -676,8 +701,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         });
     }
 
-    private void NavigationView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    private async void NavigationView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
+        if (_restoringProviderNavigationSelection) return;
         var selectedItem = args.SelectedItem as NavigationViewItem;
         var selectedTag = selectedItem?.Tag?.ToString();
         if (selectedTag == "inspiration")
@@ -687,7 +713,25 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 RootNavView.SelectedItem = _lastNavigationItem;
             return;
         }
-
+        if (_providerNavigationResolutionInProgress) return;
+        if (selectedTag != "providers" && IsProviderDetailVisible())
+        {
+            _providerNavigationResolutionInProgress = true;
+            try
+            {
+                if (!await ResolveProviderCredentialDraftAsync("离开供应商详情"))
+                {
+                    _restoringProviderNavigationSelection = true;
+                    try { RootNavView.SelectedItem = _lastNavigationItem; }
+                    finally { _restoringProviderNavigationSelection = false; }
+                    return;
+                }
+            }
+            finally
+            {
+                _providerNavigationResolutionInProgress = false;
+            }
+        }
         if (selectedItem is not null)
             _lastNavigationItem = selectedItem;
         ApplySectionVisibility(selectedTag);
@@ -1024,7 +1068,14 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             Providers.Clear();
             foreach (var provider in snapshot.Providers.Where(static provider => !IsRetiredSenseNovaBuiltIn(provider)))
             {
-                Providers.Add(new ProviderCard(provider, isPersisted: true, hasConfiguredApiKey: HasConfiguredApiKey(provider)));
+                var providerCredentials = snapshot.ProviderCredentials?.Where(credential =>
+                    string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
+                Providers.Add(new ProviderCard(
+                    provider,
+                    isPersisted: true,
+                    hasConfiguredApiKey: HasConfiguredApiKey(provider),
+                    providerCredentialCount: providerCredentials.Length,
+                    enabledProviderCredentialCount: providerCredentials.Count(static credential => credential.Enabled)));
             }
 
             foreach (var provider in CreateBuiltInProviderPlaceholders(snapshot.Providers, snapshot.Providers.Count * 10))
@@ -1592,11 +1643,23 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (_testService is null)
         {
             // 注入 usage ledger：测试请求计入统计（v0.8.3）。
-            _testService = new ModelTestService(new TestConcurrencyGate(), new SnapshotCredentialResolver(this), _usageLedger, _providerHttpClientResolver);
+            _testService = new ModelTestService(GetGatewayTestConcurrencyGate(), new SnapshotCredentialResolver(this), _usageLedger, _providerHttpClientResolver);
         }
 
         return _testService;
     }
+
+    private ModelTestService GetTestService(string? providerCredentialId)
+    {
+        if (string.IsNullOrWhiteSpace(providerCredentialId)) return GetTestService();
+        return new ModelTestService(GetGatewayTestConcurrencyGate(),
+            new SnapshotCredentialResolver(this, providerCredentialId), _usageLedger, _providerHttpClientResolver,
+            providerCredentialId);
+    }
+
+    private static TestConcurrencyGate GetGatewayTestConcurrencyGate()
+        => (Application.Current as App)?.GetEmbeddedGatewayServices()?.GetService<TestConcurrencyGate>()
+           ?? new TestConcurrencyGate();
 
     private async Task RefreshInspirationReviewModelComboAsync()
     {
@@ -1934,14 +1997,110 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         }
     }
 
-    private Task<IReadOnlyDictionary<string, ModelTestResult>> RunModelTestsAsync(
+    private async Task<IReadOnlyDictionary<string, ModelTestResult>> RunModelTestsAsync(
         Provider provider,
         ProviderModel model,
-        IReadOnlyCollection<string> testKeys)
-        => provider.Kind == ProviderKind.AcpAgent ? RunAcpModelTestsAsync(provider, model, testKeys)
+        IReadOnlyCollection<string> testKeys,
+        string? providerCredentialId = null)
+    {
+        var results = provider.Kind == ProviderKind.AcpAgent
+            ? await RunAcpModelTestsAsync(provider, model, testKeys)
             : IsOAuthProviderKind(provider.Kind)
-            ? RunOAuthModelTestsAsync(provider, model, testKeys)
-            : GetTestService().RunAsync(provider, model, testKeys, CancellationToken.None);
+                ? await RunOAuthModelTestsAsync(provider, model, testKeys)
+                : await GetTestService(providerCredentialId).RunAsync(provider, model, testKeys, CancellationToken.None);
+        if (providerCredentialId is not null)
+        {
+            var succeeded = results.Count > 0 && results.Values.All(static result => result.Status == TestStatus.Passed);
+            await PersistProviderCredentialTestResultAsync(provider.Id, providerCredentialId, succeeded,
+                succeeded ? "model_test_passed" : "model_test_failed");
+        }
+        return results;
+    }
+
+    private async Task PersistProviderCredentialTestResultAsync(string providerId, string credentialId, bool succeeded, string resultCode)
+    {
+        try
+        {
+            var testedAtUtc = DateTime.UtcNow;
+            await _repository.UpdateProviderCredentialTestResultAsync(providerId, credentialId, succeeded, resultCode, testedAtUtc);
+            var hasOtherDraftChanges = HasProviderCredentialDraftChangesOutsideTestResults(providerId);
+            StoredProviderCredential UpdateTestResult(StoredProviderCredential credential)
+                => string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase)
+                    ? credential with { LastTestedAtUtc = testedAtUtc, LastTestSucceeded = succeeded, LastTestCode = resultCode }
+                    : credential;
+
+            if (_snapshot?.ProviderCredentials is { } credentials)
+            {
+                _snapshot = _snapshot with
+                {
+                    ProviderCredentials = credentials.Select(UpdateTestResult).ToArray()
+                };
+            }
+
+            var draftIndex = _providerCredentialDraft.FindIndex(credential =>
+                string.Equals(credential.ProviderId, providerId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+            if (draftIndex >= 0)
+                _providerCredentialDraft[draftIndex] = UpdateTestResult(_providerCredentialDraft[draftIndex]);
+
+            if (!hasOtherDraftChanges)
+                _providerCredentialBaseline = _providerCredentialBaseline.Select(UpdateTestResult).ToArray();
+
+            if (_currentProvider is { } current && string.Equals(current.Id, providerId, StringComparison.OrdinalIgnoreCase))
+            {
+                SetProviderCredentialFeedback(null);
+                RefreshProviderCredentialRows(_providerCredentialPrimaryId);
+                UpdateProviderCredentialDraftStatus();
+            }
+        }
+        catch (Exception)
+        {
+            SetProviderCredentialFeedback("测试已完成，但未能保存测试状态。请刷新供应商详情后重试。");
+        }
+    }
+
+    private bool HasProviderCredentialDraftChangesOutsideTestResults(string providerId)
+        => _currentProvider is null ||
+           _currentProvider.Kind != ProviderKind.OpenAiCompatibleApiKey ||
+           !string.Equals(_currentProvider.Id, providerId, StringComparison.OrdinalIgnoreCase) ||
+           IsProviderCredentialListDraftDirty();
+
+    private async Task<string?> ChooseProviderCredentialForTestAsync(StoredProvider provider, string operation = "测试")
+    {
+        if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle) return null;
+        var credentials = (_snapshot?.ProviderCredentials ?? [])
+            .Where(credential => string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(static credential => credential.SortOrder)
+            .ToArray();
+        if (credentials.Length == 0)
+        {
+            await ShowMessageAsync($"没有可用于{operation}的 API Key", "请先在供应商详情中导入并保存 API Key。", null);
+            return null;
+        }
+        var disabledUse = operation == "测试" ? "已停用，仅测试使用" : "已停用，仅本次操作使用";
+        var choices = new ComboBox { Header = operation + "使用的 API Key", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var credential in credentials)
+            choices.Items.Add(new ComboBoxItem
+            {
+                Content = $"{credential.Alias} · {GetProviderCredentialMask(credential.ProtectedApiKey)}{(credential.Enabled ? string.Empty : " · " + disabledUse)}",
+                Tag = credential.Id
+            });
+        choices.SelectedIndex = Array.FindIndex(credentials, credential =>
+            string.Equals(credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase));
+        if (choices.SelectedIndex < 0) choices.SelectedIndex = 0;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "选择" + operation + " API Key",
+            Content = choices,
+            PrimaryButtonText = "开始" + operation,
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
+            return null;
+        return (choices.SelectedItem as ComboBoxItem)?.Tag as string;
+    }
 
     private async Task<IReadOnlyDictionary<string, ModelTestResult>> RunOAuthModelTestsAsync(
         Provider provider,
@@ -2078,14 +2237,41 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         };
     }
 
-    private sealed class SnapshotCredentialResolver(MainPage owner) : IProviderCredentialResolver
+    private sealed class SnapshotCredentialResolver(MainPage owner, string? selectedCredentialId = null) : IProviderCredentialResolver
     {
+        private readonly string? _selectedCredentialId = selectedCredentialId;
+
         public string GetProviderApiKey(string providerId)
         {
-            var provider = owner._snapshot?.Providers.FirstOrDefault(candidate => string.Equals(candidate.Id, providerId, StringComparison.OrdinalIgnoreCase));
+            var snapshot = owner._snapshot ?? throw new KeyNotFoundException($"Provider {providerId} 不存在。");
+            return ResolveProviderApiKey(snapshot, providerId);
+        }
+
+        public async Task<string> GetProviderApiKeyAsync(string providerId, CancellationToken cancellationToken = default)
+        {
+            var snapshot = await owner._repository.LoadAsync(cancellationToken).ConfigureAwait(false);
+            return ResolveProviderApiKey(snapshot, providerId);
+        }
+
+        private string ResolveProviderApiKey(StoredGatewaySnapshot snapshot, string providerId)
+        {
+            var provider = snapshot.Providers.FirstOrDefault(candidate => string.Equals(candidate.Id, providerId, StringComparison.OrdinalIgnoreCase));
             if (provider is null)
             {
                 throw new KeyNotFoundException($"Provider {providerId} 不存在。");
+            }
+            if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+            {
+                var credentialId = _selectedCredentialId ?? provider.PrimaryCredentialId;
+                var credential = snapshot.ProviderCredentials?.FirstOrDefault(candidate =>
+                    string.Equals(candidate.ProviderId, providerId, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(candidate.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+                if (credential is null)
+                    throw new ProviderCredentialUnavailableException("provider_credential_unavailable");
+                if (!ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) ||
+                    credential.ProtocolBinding != (provider.Protocol ?? UpstreamProtocol.ChatCompletions))
+                    throw new ProviderCredentialUnavailableException("provider_credential_binding_mismatch");
+                return owner._secretProtector.Unprotect(credential.ProtectedApiKey);
             }
 
             return owner._secretProtector.Unprotect(provider.ProtectedApiKey);
@@ -3228,6 +3414,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var nameBox = new TextBox { PlaceholderText = "例如：OpenAI Official" };
         var urlBox = new TextBox { PlaceholderText = "https://api.example.com/v1" };
         var keyBox = new PasswordBox { PlaceholderText = "仅加密保存到本机" };
+        AutomationProperties.SetAutomationId(nameBox, "ProviderAddNameBox");
+        AutomationProperties.SetAutomationId(urlBox, "ProviderAddUrlBox");
+        AutomationProperties.SetAutomationId(keyBox, "ProviderAddApiKeyBox");
 
         var dialog = new ContentDialog
         {
@@ -3348,6 +3537,13 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent)
         {
             return true;
+        }
+
+        if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+        {
+            return _snapshot?.ProviderCredentials?.Any(credential =>
+                string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(credential.ProtectedApiKey)) == true;
         }
 
         try
@@ -4470,6 +4666,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private async void ProviderDetailBack_Click(object sender, RoutedEventArgs e)
     {
+        if (!await ResolveProviderCredentialDraftAsync("返回供应商列表")) return;
         // 离开详情前冲刷尚未落库的自动保存（有待保存才写，无则直接返回）。
         await SaveQuotaReferenceAsync();
         _quotaAutoSaveTimer.Stop();
@@ -4505,6 +4702,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var isCodexOAuth = provider.Kind == ProviderKind.CodexOAuth;
         var isWorkBuddy = provider.Kind == ProviderKind.WorkBuddyOAuth;
         var isBuiltIn = IsBuiltInProvider(provider);
+        _loadingProviderDetails = true;
         DetailNameBox.Text = provider.Name;
         ConfigureAcpButton.Visibility = provider.Kind == ProviderKind.AcpAgent ? Visibility.Visible : Visibility.Collapsed;
         DetailUrlBox.Text = provider.BaseUrl;
@@ -4524,7 +4722,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             _ => 0
         };
         DetailProtocolBox.IsEnabled = !isOAuth && !isFixedResponses;
+        var supportsMultipleProviderKeys = provider.Kind == ProviderKind.OpenAiCompatibleApiKey;
+        ProviderCredentialPanel.Visibility = supportsMultipleProviderKeys ? Visibility.Visible : Visibility.Collapsed;
         ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        DetailKeyBox.IsEnabled = !isOAuth;
+        DetailKeyToggleButton.IsEnabled = !isOAuth;
         await LoadProviderNetworkSettingsAsync(provider);
         ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
@@ -4547,6 +4749,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         DetailTimeoutBox.Value = provider.TimeoutSeconds is { } timeoutSeconds ? timeoutSeconds : double.NaN;
         DetailKeyBox.PasswordRevealMode = PasswordRevealMode.Hidden;
         DetailKeyToggleButton.Content = "显示";
+        LoadProviderCredentialDraft(provider);
+        _loadingProviderDetails = false;
         AddProviderButton.Visibility = Visibility.Collapsed;
         ProviderDetailBackTopButton.Visibility = Visibility.Visible;
         ProviderListPanel.Visibility = Visibility.Collapsed;
@@ -4680,6 +4884,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         {
             return;
         }
+
+        if (!_loadingProviderDetails && _currentProvider.Kind == ProviderKind.OpenAiCompatibleApiKey)
+            UpdateProviderCredentialDraftStatus();
 
         var isCommandCode = CommandCodeProviderIdentity.IsCommandCode(_currentProvider.Kind, DetailUrlBox.Text.Trim());
         ProviderNetworkSettingsPanel.Visibility = isCommandCode ? Visibility.Visible : Visibility.Collapsed;
@@ -4857,6 +5064,1042 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         ProviderNetworkCheckBar.IsOpen = true;
         if (exception is not null) ProviderNetworkCheckText.Text = message;
     }
+
+    private void LoadProviderCredentialDraft(StoredProvider provider)
+    {
+        _loadingProviderCredentialEditor = true;
+        try
+        {
+            _providerCredentialDraft.Clear();
+            _providerCredentialLegacyMigrationId = null;
+            _providerCredentialFeedback = null;
+            foreach (var credential in (_snapshot?.ProviderCredentials ?? [])
+                         .Where(credential => string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+                         .OrderBy(static credential => credential.SortOrder))
+            {
+                try
+                {
+                    if (string.Equals(_secretProtector.Unprotect(credential.ProtectedApiKey), UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal))
+                        continue;
+                }
+                catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+                {
+                }
+                _providerCredentialDraft.Add(credential);
+            }
+
+            if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle &&
+                TryGetConfiguredLegacyProviderKey(provider, out var protectedLegacyKey))
+            {
+                _providerCredentialLegacyMigrationId = string.IsNullOrWhiteSpace(provider.PrimaryCredentialId)
+                    ? Guid.NewGuid().ToString("N")
+                    : provider.PrimaryCredentialId;
+            }
+            var normalizedDraft = ProviderCredentialInputParser.NormalizeDraft(
+                provider,
+                _providerCredentialDraft,
+                _providerCredentialLegacyMigrationId,
+                provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle &&
+                TryGetConfiguredLegacyProviderKey(provider, out var legacyKey)
+                    ? legacyKey
+                    : null);
+            _providerCredentialDraft.Clear();
+            _providerCredentialDraft.AddRange(normalizedDraft);
+
+            _providerCredentialPrimaryId = _providerCredentialLegacyMigrationId ??
+                (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle
+                    ? null
+                    : _providerCredentialDraft.FirstOrDefault(credential =>
+                        string.Equals(credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase))?.Id ??
+                      _providerCredentialDraft.FirstOrDefault()?.Id);
+            ProviderCredentialStrategyBox.SelectedIndex = provider.CredentialStrategy == ProviderCredentialStrategy.RoundRobin ? 1 : 0;
+            RefreshProviderCredentialRows(_providerCredentialPrimaryId);
+            _providerCredentialBaseline = _providerCredentialDraft.ToArray();
+            _providerCredentialBaselinePrimaryId = _providerCredentialPrimaryId;
+            _providerCredentialBaselineStrategy = provider.CredentialStrategy;
+            _providerCredentialLastDraftStrategy = provider.CredentialStrategy;
+            if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
+            {
+                try
+                {
+                    var key = _secretProtector.Unprotect(provider.ProtectedApiKey);
+                    DetailKeyBox.Password = string.Equals(key, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal)
+                        ? string.Empty
+                        : key;
+                }
+                catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+                {
+                    DetailKeyBox.Password = string.Empty;
+                }
+            }
+            else
+            {
+                DetailKeyBox.Password = string.Empty;
+            }
+            UpdateProviderCredentialDraftStatus();
+            UpdateProviderCredentialFeedback();
+        }
+        finally
+        {
+            _loadingProviderCredentialEditor = false;
+            ApplyProviderCredentialMode();
+        }
+    }
+
+    private ProviderCredentialStrategy GetProviderCredentialDraftStrategy()
+        => ProviderCredentialStrategyBox.SelectedIndex switch
+        {
+            1 => ProviderCredentialStrategy.RoundRobin,
+            _ => ProviderCredentialStrategy.PrimaryBackup
+        };
+
+    private bool IsProviderCredentialDraftDirty()
+    {
+        if (_currentProvider is null || _currentProvider.Kind != ProviderKind.OpenAiCompatibleApiKey) return false;
+        return IsProviderCredentialListDraftDirty();
+    }
+
+    private bool IsProviderCredentialListDraftDirty()
+    {
+        var baselineStrategy = _providerCredentialBaselineStrategy == ProviderCredentialStrategy.LegacySingle
+            ? ProviderCredentialStrategy.PrimaryBackup
+            : _providerCredentialBaselineStrategy;
+        if (GetProviderCredentialDraftStrategy() != baselineStrategy ||
+            !string.Equals(_providerCredentialPrimaryId, _providerCredentialBaselinePrimaryId, StringComparison.OrdinalIgnoreCase) ||
+            _providerCredentialDraft.Count != _providerCredentialBaseline.Length)
+            return true;
+
+        foreach (var draft in _providerCredentialDraft)
+        {
+            var baseline = _providerCredentialBaseline.FirstOrDefault(credential =>
+                string.Equals(credential.Id, draft.Id, StringComparison.OrdinalIgnoreCase));
+            if (baseline is null ||
+                !string.Equals(draft.ProviderId, baseline.ProviderId, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(draft.Alias, baseline.Alias, StringComparison.Ordinal) ||
+                !string.Equals(draft.ProtectedApiKey, baseline.ProtectedApiKey, StringComparison.Ordinal) ||
+                !string.Equals(draft.BaseUrlBinding, baseline.BaseUrlBinding, StringComparison.Ordinal) ||
+                draft.ProtocolBinding != baseline.ProtocolBinding ||
+                draft.Enabled != baseline.Enabled ||
+                draft.SortOrder != baseline.SortOrder)
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool TryGetConfiguredLegacyProviderKey(StoredProvider provider, out string protectedKey)
+    {
+        protectedKey = provider.ProtectedApiKey;
+        if (string.IsNullOrWhiteSpace(protectedKey)) return false;
+
+        try
+        {
+            var key = _secretProtector.Unprotect(protectedKey);
+            return !string.IsNullOrWhiteSpace(key) &&
+                   !string.Equals(key, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal);
+        }
+        catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private bool IsLegacyProviderKeyUnconfigured(StoredProvider provider)
+    {
+        if (string.IsNullOrWhiteSpace(provider.ProtectedApiKey)) return true;
+        try
+        {
+            var key = _secretProtector.Unprotect(provider.ProtectedApiKey);
+            return string.IsNullOrWhiteSpace(key) ||
+                   string.Equals(key, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal);
+        }
+        catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private UpstreamProtocol GetProviderCredentialEditorProtocol()
+        => DetailProtocolBox.SelectedIndex switch
+        {
+            1 => UpstreamProtocol.Responses,
+            2 => UpstreamProtocol.AnthropicMessages,
+            _ => UpstreamProtocol.ChatCompletions
+        };
+
+    private bool HasUnsavedProviderEndpointOrProtocolChange()
+        => _currentProvider is { } provider &&
+           (!ProviderCredentialEndpoint.Matches(DetailUrlBox.Text.Trim(), provider.BaseUrl.Trim()) ||
+            GetProviderCredentialEditorProtocol() != (provider.Protocol ?? UpstreamProtocol.ChatCompletions));
+
+    private void UpdateProviderCredentialDraftStatus()
+    {
+        var dirty = IsProviderCredentialDraftDirty();
+        var enabledCount = _providerCredentialDraft.Count(static credential => credential.Enabled);
+        var strategy = GetProviderCredentialDraftStrategy();
+        var parts = new List<string>
+        {
+            $"已启用 {enabledCount} / 共 {_providerCredentialDraft.Count} 把 Key",
+            dirty ? "有未保存改动" : "配置已保存"
+        };
+
+        if (IsProviderCredentialMigrationLocked())
+            parts.Add("首次保存会先把旧 Key 迁移为主 Key；迁移完成前，主 Key、排序、替换和删除操作已锁定");
+
+        if (HasUnsavedProviderEndpointOrProtocolChange())
+            parts.Add("Base URL 或协议有未保存改动，请先点底部“保存”");
+
+        if (strategy == ProviderCredentialStrategy.RoundRobin)
+            parts.Add("轮询模式下主 Key 仅用于默认测试与兜底");
+
+        if (_providerCredentialDraft.Count > 0 && enabledCount == 0)
+            parts.Add("目前没有启用的 Key；保存后该供应商将无法处理新请求");
+
+        ProviderCredentialStatusText.Text = string.Join(" · ", parts.Distinct(StringComparer.Ordinal));
+    }
+
+    private void SetProviderCredentialFeedback(string? message)
+    {
+        _providerCredentialFeedback = message;
+        UpdateProviderCredentialFeedback();
+    }
+
+    private void UpdateProviderCredentialFeedback()
+    {
+        ProviderCredentialFeedbackText.Text = _providerCredentialFeedback ?? string.Empty;
+        ProviderCredentialFeedbackText.Visibility = string.IsNullOrWhiteSpace(_providerCredentialFeedback)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private bool IsProviderCredentialMigrationLocked()
+        => _currentProvider?.CredentialStrategy == ProviderCredentialStrategy.LegacySingle &&
+           _providerCredentialBaselineStrategy == ProviderCredentialStrategy.LegacySingle &&
+           _providerCredentialLegacyMigrationId is not null;
+
+    private bool HasUnsavedProviderBasicChanges()
+    {
+        if (_currentProvider is not { } provider) return false;
+        var protocol = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses
+            : provider.Kind == ProviderKind.OpenAiCompatibleApiKey
+                ? GetProviderCredentialEditorProtocol()
+                : provider.Protocol ?? UpstreamProtocol.ChatCompletions;
+        return !string.Equals(DetailNameBox.Text.Trim(), provider.Name, StringComparison.Ordinal) ||
+               !ProviderCredentialEndpoint.Matches(DetailUrlBox.Text.Trim(), provider.BaseUrl) ||
+               protocol != (provider.Protocol ?? UpstreamProtocol.ChatCompletions) ||
+               DetailEnabledBox.IsOn != provider.Enabled ||
+               (!double.IsNaN(DetailConcurrencyBox.Value) && (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128) != provider.TestConcurrency) ||
+               (!double.IsNaN(DetailTimeoutBox.Value) && (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600) != provider.TimeoutSeconds);
+    }
+
+    private string GetProviderCredentialTestStatusText(StoredProviderCredential credential)
+        => GetProviderCredentialMask(credential.ProtectedApiKey) +
+           (credential.LastTestSucceeded is { } passed
+               ? passed ? " · 测试通过" : " · 测试失败"
+               : " · 未测试");
+
+    private bool EnsureLegacyProviderKeyUnchangedBeforeUpgrade()
+    {
+        if (_currentProvider?.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(_currentProvider.ProtectedApiKey))
+        {
+            try
+            {
+                var savedKey = _secretProtector.Unprotect(_currentProvider.ProtectedApiKey);
+                return string.Equals(savedKey, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal)
+                    ? string.IsNullOrWhiteSpace(DetailKeyBox.Password)
+                    : string.Equals(DetailKeyBox.Password.Trim(), savedKey, StringComparison.Ordinal);
+            }
+            catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+            {
+                SetProviderCredentialFeedback("旧 Key 无法读取；为避免覆盖，请先检查并保存供应商基本信息。");
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(DetailKeyBox.Password))
+        {
+            return true;
+        }
+
+        ProviderCredentialStrategyBox.SelectedIndex = 0;
+        SetProviderCredentialFeedback("旧 Key 有未保存改动；请先点底部“保存”，再导入或添加 Key，避免覆盖旧 Key。");
+        ApplyProviderCredentialMode();
+        UpdateProviderCredentialDraftStatus();
+        return false;
+    }
+
+    private bool EnsureDraftSingleKeyUnchangedBeforeUpgrade()
+    {
+        SetProviderCredentialFeedback(null);
+        if (_currentProvider?.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
+            return EnsureLegacyProviderKeyUnchangedBeforeUpgrade();
+
+        if (_providerCredentialDraft.Count == 0)
+        {
+            if (string.IsNullOrWhiteSpace(DetailKeyBox.Password)) return true;
+        }
+        else if (_providerCredentialDraft.Count == 1)
+        {
+            try
+            {
+                var savedDraftKey = _secretProtector.Unprotect(_providerCredentialDraft[0].ProtectedApiKey);
+                if (string.Equals(DetailKeyBox.Password.Trim(), savedDraftKey, StringComparison.Ordinal)) return true;
+            }
+            catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+            {
+                SetProviderCredentialFeedback("单 Key 草稿中的凭据无法读取；已取消切换以防止覆盖。");
+            }
+        }
+
+        ProviderCredentialStrategyBox.SelectedIndex = 0;
+        if (_providerCredentialFeedback is null)
+            SetProviderCredentialFeedback(_currentProvider?.CredentialStrategy == ProviderCredentialStrategy.LegacySingle
+                ? "旧 Key 输入有未保存修改；请先点底部“保存”，再切换为主备或轮询。"
+                : "单 Key 输入有未保存修改；请先点底部“保存”，再切换策略。");
+        ApplyProviderCredentialMode();
+        UpdateProviderCredentialDraftStatus();
+        return false;
+    }
+
+    private bool EnsureDraftSingleKeyUnchangedBeforeAddingCredential()
+    {
+        if (GetProviderCredentialDraftStrategy() != ProviderCredentialStrategy.LegacySingle) return true;
+
+        string expectedKey;
+        try
+        {
+            if (_providerCredentialDraft.Count == 1)
+                expectedKey = _secretProtector.Unprotect(_providerCredentialDraft[0].ProtectedApiKey);
+            else if (_providerCredentialDraft.Count == 0 && _currentProvider?.CredentialStrategy == ProviderCredentialStrategy.LegacySingle &&
+                     !string.IsNullOrWhiteSpace(_currentProvider.ProtectedApiKey))
+                expectedKey = _secretProtector.Unprotect(_currentProvider.ProtectedApiKey);
+            else
+                expectedKey = string.Empty;
+        }
+        catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+        {
+            SetProviderCredentialFeedback("当前单 Key 无法读取；请先检查并保存，再添加其他凭据。");
+            return false;
+        }
+
+        if (string.Equals(expectedKey, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal)) expectedKey = string.Empty;
+        if (string.Equals(DetailKeyBox.Password.Trim(), expectedKey, StringComparison.Ordinal)) return true;
+
+        SetProviderCredentialFeedback(_currentProvider?.CredentialStrategy == ProviderCredentialStrategy.LegacySingle
+            ? "旧 Key 有未保存改动；请先点底部“保存”，再添加其他 Key。"
+            : "单 Key 有未保存改动；请先点底部“保存”，再添加其他 Key。");
+        return false;
+    }
+
+    private void ApplyProviderCredentialMode()
+    {
+        if (_currentProvider is null || _currentProvider.Kind != ProviderKind.OpenAiCompatibleApiKey) return;
+        ProviderKeyRow.Visibility = Visibility.Collapsed;
+        DetailKeyBox.IsEnabled = false;
+        DetailKeyToggleButton.IsEnabled = false;
+        ProviderCredentialList.Visibility = Visibility.Visible;
+        ProviderCredentialEmptyState.Visibility = _providerCredentialDraft.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ProviderCredentialEnableAllButton.Visibility = Visibility.Visible;
+        ProviderCredentialDisableAllButton.Visibility = Visibility.Visible;
+        var enabled = !_providerCredentialSaveInProgress && _providerCredentialTestsInProgress.Count == 0;
+        ProviderCredentialPanel.IsHitTestVisible = enabled;
+        ProviderCredentialPanel.Opacity = enabled ? 1 : 0.65;
+        ProviderCredentialStrategyBox.IsEnabled = enabled;
+        ProviderCredentialList.IsEnabled = enabled;
+        ProviderCredentialPasteButton.IsEnabled = !_providerCredentialSaveInProgress;
+        ProviderCredentialAddSingleButton.IsEnabled = !_providerCredentialSaveInProgress;
+        ProviderCredentialEnableAllButton.IsEnabled = enabled && _providerCredentialTestsInProgress.Count == 0;
+        ProviderCredentialDisableAllButton.IsEnabled = enabled && _providerCredentialTestsInProgress.Count == 0;
+    }
+
+    private void RefreshProviderCredentialRows(string? primaryCredentialId = null)
+    {
+        if (primaryCredentialId is not null)
+        {
+            _providerCredentialPrimaryId = primaryCredentialId;
+        }
+        else
+        {
+            primaryCredentialId = _providerCredentialPrimaryId;
+        }
+        var migrationLocked = IsProviderCredentialMigrationLocked();
+        var ordered = _providerCredentialDraft.OrderBy(static item => item.SortOrder).ToArray();
+        _synchronizingProviderCredentialRows = true;
+        try
+        {
+            var expectedIds = ordered.Select(static credential => credential.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var retainedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var existingIndex = ProviderCredentialRows.Count - 1; existingIndex >= 0; existingIndex--)
+            {
+                var row = ProviderCredentialRows[existingIndex];
+                if (expectedIds.Contains(row.CredentialId) && retainedIds.Add(row.CredentialId)) continue;
+                row.PropertyChanged -= ProviderCredentialRow_PropertyChanged;
+                ProviderCredentialRows.RemoveAt(existingIndex);
+            }
+
+            for (var index = 0; index < ordered.Length; index++)
+            {
+                var credential = ordered[index];
+                var row = ProviderCredentialRows.FirstOrDefault(item =>
+                    string.Equals(item.CredentialId, credential.Id, StringComparison.OrdinalIgnoreCase));
+                if (row is null)
+                {
+                    row = new ProviderCredentialRow(
+                        credential,
+                        string.Empty,
+                        isPrimary: false,
+                        isFirst: false,
+                        isLast: false,
+                        migrationLocked,
+                        _providerCredentialTestsInProgress.Contains(credential.Id));
+                    row.PropertyChanged += ProviderCredentialRow_PropertyChanged;
+                    ProviderCredentialRows.Insert(Math.Min(index, ProviderCredentialRows.Count), row);
+                }
+
+                var currentIndex = ProviderCredentialRows.IndexOf(row);
+                if (currentIndex != index) ProviderCredentialRows.Move(currentIndex, index);
+                row.Update(
+                    credential,
+                    GetProviderCredentialTestStatusText(credential) + (migrationLocked ? " · 迁移锁定" : string.Empty),
+                    string.Equals(credential.Id, primaryCredentialId, StringComparison.OrdinalIgnoreCase),
+                    index == 0,
+                    index == ordered.Length - 1,
+                    migrationLocked,
+                    _providerCredentialTestsInProgress.Contains(credential.Id));
+            }
+        }
+        finally
+        {
+            _synchronizingProviderCredentialRows = false;
+        }
+        UpdateProviderCredentialDraftStatus();
+        ApplyProviderCredentialMode();
+    }
+
+    private void ProviderCredentialRow_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_synchronizingProviderCredentialRows || _loadingProviderCredentialEditor ||
+            sender is not ProviderCredentialRow row) return;
+        if (e.PropertyName == nameof(ProviderCredentialRow.Alias))
+        {
+            UpdateProviderCredential(row.CredentialId, credential => credential with { Alias = row.Alias.Trim() });
+            SetProviderCredentialFeedback(null);
+        }
+        else if (e.PropertyName == nameof(ProviderCredentialRow.IsEnabled))
+        {
+            UpdateProviderCredential(row.CredentialId, credential => credential with { Enabled = row.IsEnabled });
+            SetProviderCredentialFeedback(null);
+        }
+    }
+
+    private void ProviderCredentialStrategy_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingProviderCredentialEditor || _currentProvider is null) return;
+        var strategy = GetProviderCredentialDraftStrategy();
+        if (_providerCredentialLastDraftStrategy != ProviderCredentialStrategy.LegacySingle &&
+            strategy == ProviderCredentialStrategy.LegacySingle &&
+            _providerCredentialDraft.Count == 1 && !_providerCredentialDraft[0].Enabled)
+        {
+            ProviderCredentialStrategyBox.SelectedIndex = _providerCredentialLastDraftStrategy == ProviderCredentialStrategy.RoundRobin ? 2 : 1;
+            SetProviderCredentialFeedback("停用的 Key 不能切换为单 Key 模式，因为单 Key 没有独立启停开关。请先启用这把 Key。");
+            ApplyProviderCredentialMode();
+            return;
+        }
+        if (_providerCredentialLastDraftStrategy != ProviderCredentialStrategy.LegacySingle &&
+            strategy == ProviderCredentialStrategy.LegacySingle &&
+            _providerCredentialDraft.Count == 1)
+        {
+            try
+            {
+                var key = _secretProtector.Unprotect(_providerCredentialDraft[0].ProtectedApiKey);
+                DetailKeyBox.Password = string.Equals(key, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal)
+                    ? string.Empty
+                    : key;
+            }
+            catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+            {
+                ProviderCredentialStrategyBox.SelectedIndex = _providerCredentialLastDraftStrategy == ProviderCredentialStrategy.RoundRobin ? 2 : 1;
+                SetProviderCredentialFeedback("API Key 无法读取；已取消切换到单 Key 模式。");
+                ApplyProviderCredentialMode();
+                return;
+            }
+        }
+        if (_providerCredentialLastDraftStrategy == ProviderCredentialStrategy.LegacySingle &&
+            strategy != ProviderCredentialStrategy.LegacySingle && !EnsureDraftSingleKeyUnchangedBeforeUpgrade())
+        {
+            UpdateProviderCredentialDraftStatus();
+            return;
+        }
+        if (_providerCredentialLastDraftStrategy == ProviderCredentialStrategy.LegacySingle &&
+            strategy != ProviderCredentialStrategy.LegacySingle)
+            DetailKeyBox.Password = string.Empty;
+        if (strategy == ProviderCredentialStrategy.LegacySingle &&
+            _providerCredentialDraft.Count > 1)
+        {
+            ProviderCredentialStrategyBox.SelectedIndex = _providerCredentialLastDraftStrategy == ProviderCredentialStrategy.RoundRobin ? 2 : 1;
+            SetProviderCredentialFeedback("单 Key 模式只能保留一把 Key。请先切回主备或轮询模式，再删除多余 Keys。");
+            return;
+        }
+        _providerCredentialLastDraftStrategy = strategy;
+        SetProviderCredentialFeedback(null);
+        ApplyProviderCredentialMode();
+        UpdateProviderCredentialDraftStatus();
+    }
+
+    private void DetailProtocolBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_loadingProviderDetails && _currentProvider?.Kind == ProviderKind.OpenAiCompatibleApiKey)
+            UpdateProviderCredentialDraftStatus();
+    }
+
+    private void DetailKeyBox_PasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_loadingProviderDetails && !_loadingProviderCredentialEditor &&
+            _currentProvider?.Kind == ProviderKind.OpenAiCompatibleApiKey)
+            UpdateProviderCredentialDraftStatus();
+    }
+
+    private void ProviderCredentialEnableAll_Click(object sender, RoutedEventArgs e)
+        => SetProviderCredentialsEnabled(true);
+
+    private void ProviderCredentialDisableAll_Click(object sender, RoutedEventArgs e)
+        => SetProviderCredentialsEnabled(false);
+
+    private void SetProviderCredentialsEnabled(bool enabled)
+    {
+        if (_providerCredentialSaveInProgress || _providerCredentialTestsInProgress.Count > 0) return;
+        for (var index = 0; index < _providerCredentialDraft.Count; index++)
+        {
+            _providerCredentialDraft[index] = _providerCredentialDraft[index] with { Enabled = enabled };
+        }
+        RefreshProviderCredentialRows();
+        UpdateProviderCredentialDraftStatus();
+        SetProviderCredentialFeedback(null);
+    }
+
+    private async void ProviderCredentialTest_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string credentialId } || _currentProvider is not { } current ||
+            _providerCredentialSaveInProgress || !_providerCredentialTestsInProgress.Add(credentialId)) return;
+
+        if (HasUnsavedProviderEndpointOrProtocolChange())
+        {
+            _providerCredentialTestsInProgress.Remove(credentialId);
+            SetProviderCredentialFeedback("Base URL 或协议尚未保存；请先点底部“保存”，再测试该 Key。");
+            RefreshProviderCredentialRows();
+            return;
+        }
+
+        var credentialIsPersisted = _snapshot?.ProviderCredentials?.Any(credential =>
+            string.Equals(credential.ProviderId, current.Id, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase)) == true;
+        if (!credentialIsPersisted)
+        {
+            _providerCredentialTestsInProgress.Remove(credentialId);
+            SetProviderCredentialFeedback("新 Key 尚未保存；请先点底部“保存”，然后再测试。");
+            RefreshProviderCredentialRows();
+            return;
+        }
+
+        RefreshProviderCredentialRows();
+        ApplyProviderCredentialMode();
+        try
+        {
+            await TestProviderConnectionAsync(current, credentialId);
+        }
+        finally
+        {
+            _providerCredentialTestsInProgress.Remove(credentialId);
+            RefreshProviderCredentialRows();
+            ApplyProviderCredentialMode();
+        }
+    }
+
+    private async void ProviderCredentialAddSingle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProvider is not { } provider ||
+            !EnsureLegacyProviderKeyUnchangedBeforeUpgrade() ||
+            !EnsureDraftSingleKeyUnchangedBeforeAddingCredential()) return;
+
+        var firstKey = _providerCredentialDraft.Count == 0;
+        var aliasBox = new TextBox { Header = "Key 别名（可选）", PlaceholderText = "例如：生产 Key", MaxLength = 128 };
+        aliasBox.Text = string.Empty;
+        var keyBox = new PasswordBox { Header = "API Key", PasswordRevealMode = PasswordRevealMode.Hidden };
+        var enableBox = new CheckBox { Content = "添加后启用", IsChecked = firstKey };
+        AutomationProperties.SetName(aliasBox, "API Key 别名，可选");
+        AutomationProperties.SetAutomationId(aliasBox, "ProviderCredentialSingleAliasBox");
+        AutomationProperties.SetName(keyBox, "API Key");
+        AutomationProperties.SetAutomationId(keyBox, "ProviderCredentialSingleKeyBox");
+        AutomationProperties.SetAutomationId(enableBox, "ProviderCredentialSingleEnableBox");
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "添加单个 API Key",
+            Content = new StackPanel { Spacing = 8, Children = { aliasBox, keyBox, enableBox } },
+            PrimaryButtonText = "添加",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var result = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
+        var value = keyBox.Password.Trim();
+        var alias = aliasBox.Text.Trim();
+        keyBox.Password = string.Empty;
+        if (result != ContentDialogResult.Primary || _currentProvider?.Id != provider.Id) return;
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 8192 || value.Any(char.IsControl))
+        {
+            SetProviderCredentialFeedback("API Key 不能为空、不能超过 8192 个字符，也不能包含控制字符；未添加。");
+            return;
+        }
+        if (_providerCredentialDraft.Count >= 100)
+        {
+            SetProviderCredentialFeedback("每个供应商最多保存 100 把 Key；未添加。");
+            return;
+        }
+
+        var hash = HashCredential(value);
+        try
+        {
+            foreach (var credential in _providerCredentialDraft)
+            {
+                if (HashCredential(_secretProtector.Unprotect(credential.ProtectedApiKey)) == hash)
+                {
+                    SetProviderCredentialFeedback("该 API Key 已存在；未添加重复凭据。");
+                    return;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+        {
+            SetProviderCredentialFeedback("已有凭据无法解密，已停止添加以防止重复保存。");
+            return;
+        }
+
+        if (alias.Length == 0) alias = GetNextProviderCredentialAlias();
+        if (alias.Length > 128)
+        {
+            SetProviderCredentialFeedback("Key 别名不能超过 128 个字符；未添加。");
+            return;
+        }
+        if (_providerCredentialDraft.Any(credential => string.Equals(credential.Alias.Trim(), alias, StringComparison.OrdinalIgnoreCase)))
+        {
+            SetProviderCredentialFeedback("Key 别名已存在，请换一个别名。");
+            return;
+        }
+
+        var credentialId = Guid.NewGuid().ToString("N");
+        string protectedKey;
+        try
+        {
+            protectedKey = _secretProtector.Protect(value);
+        }
+        catch (Exception exception) when (exception is CryptographicException or InvalidOperationException or PlatformNotSupportedException)
+        {
+            SetProviderCredentialFeedback("API Key 加密失败，未添加；请检查本机数据保护服务后重试。");
+            return;
+        }
+        _providerCredentialDraft.Add(new StoredProviderCredential(
+            credentialId,
+            provider.Id,
+            alias,
+            protectedKey,
+            provider.BaseUrl,
+            provider.Protocol ?? UpstreamProtocol.ChatCompletions,
+            Enabled: enableBox.IsChecked == true,
+            SortOrder: _providerCredentialDraft.Count * 10));
+        if (GetProviderCredentialDraftStrategy() == ProviderCredentialStrategy.LegacySingle && !_providerCredentialDraft.Any(credential => !string.Equals(credential.Id, _providerCredentialLegacyMigrationId, StringComparison.OrdinalIgnoreCase)))
+            ProviderCredentialStrategyBox.SelectedIndex = _providerCredentialBaselineStrategy == ProviderCredentialStrategy.RoundRobin ? 1 : 0;
+        _providerCredentialPrimaryId ??= credentialId;
+        RefreshProviderCredentialRows();
+        SetProviderCredentialFeedback(enableBox.IsChecked == true
+            ? "Key 已添加到草稿并启用；点击底部“保存”后生效。"
+            : "Key 已添加到草稿并保持停用；点击底部“保存”后生效。");
+    }
+
+    private string GetNextProviderCredentialAlias()
+    {
+        var usedAliases = _providerCredentialDraft.Select(static credential => credential.Alias)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var index = 1;
+        var candidate = $"Key {index}";
+        while (!usedAliases.Add(candidate)) candidate = $"Key {++index}";
+        return candidate;
+    }
+
+    private void ProviderCredentialPrimary_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string credentialId }) return;
+        if (IsProviderCredentialMigrationLocked())
+        {
+            SetProviderCredentialFeedback("旧 Key 尚未完成迁移；首次保存后它会成为主 Key，随后才能切换主 Key。");
+            return;
+        }
+        _providerCredentialPrimaryId = credentialId;
+        if (GetProviderCredentialDraftStrategy() == ProviderCredentialStrategy.PrimaryBackup)
+            MoveProviderCredentialToFront(credentialId);
+        SetProviderCredentialFeedback(null);
+        RefreshProviderCredentialRows(credentialId);
+        UpdateProviderCredentialDraftStatus();
+    }
+
+    private string? _providerCredentialPrimaryId;
+
+    private void MoveProviderCredentialToFront(string credentialId)
+    {
+        var index = _providerCredentialDraft.FindIndex(credential =>
+            string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+        if (index <= 0) return;
+        var credential = _providerCredentialDraft[index];
+        _providerCredentialDraft.RemoveAt(index);
+        _providerCredentialDraft.Insert(0, credential);
+        for (var order = 0; order < _providerCredentialDraft.Count; order++)
+            _providerCredentialDraft[order] = _providerCredentialDraft[order] with { SortOrder = order * 10 };
+    }
+
+    private void ProviderCredentialMoveUp_Click(object sender, RoutedEventArgs e)
+        => MoveProviderCredential(sender, -1);
+
+    private void ProviderCredentialMoveDown_Click(object sender, RoutedEventArgs e)
+        => MoveProviderCredential(sender, 1);
+
+    private void MoveProviderCredential(object sender, int delta)
+    {
+        if (sender is not Button { Tag: string credentialId }) return;
+        if (IsProviderCredentialMigrationLocked())
+        {
+            SetProviderCredentialFeedback("首次保存完成前，所有 Key 的排序已锁定；请先点底部“保存”迁移旧 Key。");
+            return;
+        }
+        var index = _providerCredentialDraft.FindIndex(credential => string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+        var next = index + delta;
+        if (index < 0 || next < 0 || next >= _providerCredentialDraft.Count) return;
+        (_providerCredentialDraft[index], _providerCredentialDraft[next]) = (_providerCredentialDraft[next], _providerCredentialDraft[index]);
+        for (var order = 0; order < _providerCredentialDraft.Count; order++)
+            _providerCredentialDraft[order] = _providerCredentialDraft[order] with { SortOrder = order * 10 };
+        if (GetProviderCredentialDraftStrategy() == ProviderCredentialStrategy.PrimaryBackup)
+            _providerCredentialPrimaryId = _providerCredentialDraft[0].Id;
+        RefreshProviderCredentialRows();
+        UpdateProviderCredentialDraftStatus();
+        SetProviderCredentialFeedback(null);
+    }
+
+    private async void ProviderCredentialReplace_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProvider is null || sender is not Button { Tag: string credentialId }) return;
+        if (IsProviderCredentialMigrationLocked())
+        {
+            SetProviderCredentialFeedback("首次保存完成前，所有 Key 的替换已锁定；请先点底部“保存”迁移旧 Key。");
+            return;
+        }
+        var providerId = _currentProvider.Id;
+        var existing = _providerCredentialDraft.FirstOrDefault(credential =>
+            string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+        if (existing is null) return;
+        var passwordBox = new PasswordBox { Header = "新的 API Key", PasswordRevealMode = PasswordRevealMode.Hidden };
+        AutomationProperties.SetName(passwordBox, "新的 API Key");
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"替换“{existing.Alias}”",
+            Content = passwordBox,
+            PrimaryButtonText = "替换 Key",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        var result = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
+        var value = passwordBox.Password.Trim();
+        passwordBox.Password = string.Empty;
+        if (result != ContentDialogResult.Primary || _currentProvider?.Id != providerId) return;
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 8192 || value.Any(char.IsControl))
+        {
+            SetProviderCredentialFeedback("新 Key 不能为空、不能超过 8192 个字符，也不能包含控制字符；未保存。");
+            return;
+        }
+        var hash = HashCredential(value);
+        try
+        {
+            foreach (var credential in _providerCredentialDraft.Where(item => !string.Equals(item.Id, credentialId, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (HashCredential(_secretProtector.Unprotect(credential.ProtectedApiKey)) == hash)
+                {
+                    SetProviderCredentialFeedback("新 Key 与其他凭据重复；未保存。");
+                    return;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+        {
+            SetProviderCredentialFeedback("另一个凭据无法解密，已停止替换以防止重复保存。");
+            return;
+        }
+
+        var index = _providerCredentialDraft.FindIndex(item => string.Equals(item.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) return;
+        var replacementId = Guid.NewGuid().ToString("N");
+        var protocol = _currentProvider.Protocol ?? UpstreamProtocol.ChatCompletions;
+        string protectedKey;
+        try
+        {
+            protectedKey = _secretProtector.Protect(value);
+        }
+        catch (Exception exception) when (exception is CryptographicException or InvalidOperationException or PlatformNotSupportedException)
+        {
+            SetProviderCredentialFeedback("新 Key 加密失败，原凭据未更改；请检查本机数据保护服务后重试。");
+            return;
+        }
+        _providerCredentialDraft[index] = existing with
+        {
+            Id = replacementId,
+            ProtectedApiKey = protectedKey,
+            BaseUrlBinding = _currentProvider.BaseUrl,
+            ProtocolBinding = protocol,
+            LastTestedAtUtc = null,
+            LastTestSucceeded = null,
+            LastTestCode = null
+        };
+        if (string.Equals(_providerCredentialPrimaryId, credentialId, StringComparison.OrdinalIgnoreCase))
+            _providerCredentialPrimaryId = replacementId;
+        RefreshProviderCredentialRows();
+        SetProviderCredentialFeedback("Key 已替换但尚未保存；点击底部“保存”后新凭据身份生效，原 Responses 续聊仍绑定旧凭据。");
+    }
+
+    private async void ProviderCredentialDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string credentialId }) return;
+        if (IsProviderCredentialMigrationLocked())
+        {
+            SetProviderCredentialFeedback("首次保存完成前，所有 Key 的删除已锁定；请先点底部“保存”迁移旧 Key。");
+            return;
+        }
+        var credential = _providerCredentialDraft.FirstOrDefault(item => string.Equals(item.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+        if (credential is null) return;
+        var confirm = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "删除 API Key",
+            Content = $"删除“{credential.Alias}”？新的请求将无法使用它。",
+            PrimaryButtonText = "删除",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await GatewayDialog.ShowWorkAsync(confirm, XamlRoot) != ContentDialogResult.Primary) return;
+        if (IsProviderCredentialMigrationLocked())
+        {
+            SetProviderCredentialFeedback("旧 Key 尚未完成迁移；首次保存完成前，所有 Key 的删除操作保持锁定。");
+            return;
+        }
+        _providerCredentialDraft.RemoveAll(item => string.Equals(item.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+        if (string.Equals(_providerCredentialPrimaryId, credentialId, StringComparison.OrdinalIgnoreCase))
+            _providerCredentialPrimaryId = _providerCredentialDraft.FirstOrDefault()?.Id;
+        ProviderCredentialEmptyState.Visibility = _providerCredentialDraft.Count == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        RefreshProviderCredentialRows();
+        UpdateProviderCredentialDraftStatus();
+        SetProviderCredentialFeedback(null);
+    }
+
+    private void UpdateProviderCredential(string credentialId, Func<StoredProviderCredential, StoredProviderCredential> update)
+    {
+        var index = _providerCredentialDraft.FindIndex(credential => string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) return;
+        _providerCredentialDraft[index] = update(_providerCredentialDraft[index]);
+        UpdateProviderCredentialDraftStatus();
+    }
+
+    private async void ProviderCredentialPaste_Click(object sender, RoutedEventArgs e)
+    {
+        var providerId = _currentProvider?.Id;
+        try
+        {
+            var clipboard = Clipboard.GetContent();
+            if (!clipboard.Contains(StandardDataFormats.Text))
+            {
+                SetProviderCredentialFeedback("剪贴板中没有文本。请复制一把或多把 API Key 后重试。");
+                return;
+            }
+
+            await ImportProviderCredentialsAsync(providerId, await clipboard.GetTextAsync());
+        }
+        catch (Exception)
+        {
+            SetProviderCredentialFeedback("无法读取剪贴板文本；请检查剪贴板内容后重试。");
+        }
+    }
+
+    private async Task ImportProviderCredentialsAsync(string? providerId, string input)
+    {
+        if (_currentProvider is not { } provider || provider.Id != providerId) return;
+        if (!EnsureLegacyProviderKeyUnchangedBeforeUpgrade() || !EnsureDraftSingleKeyUnchangedBeforeAddingCredential()) return;
+        var existingValues = new List<string>(_providerCredentialDraft.Count);
+        try
+        {
+            foreach (var credential in _providerCredentialDraft)
+            {
+                var value = _secretProtector.Unprotect(credential.ProtectedApiKey);
+                if (!string.Equals(value, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal))
+                    existingValues.Add(value);
+            }
+        }
+        catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+        {
+            SetProviderCredentialFeedback("已有凭据无法解密，已停止导入以免覆盖或重复保存。");
+            return;
+        }
+
+        var parsed = ProviderCredentialInputParser.Parse(input, existingValues);
+        if (parsed.Error is not null)
+        {
+            SetProviderCredentialFeedback(parsed.Error);
+            return;
+        }
+
+        if (_providerCredentialDraft.Count + parsed.Candidates.Count > ProviderCredentialInputParser.MaximumCredentialCount)
+        {
+            SetProviderCredentialFeedback("每个供应商最多保存 100 把 Key；本次导入超过上限。");
+            return;
+        }
+        var effective = parsed.Candidates;
+        var enableBox = new CheckBox { Content = "添加后启用", IsChecked = _providerCredentialDraft.Count == 0 };
+        AutomationProperties.SetAutomationId(enableBox, "ProviderCredentialPasteEnableBox");
+        var content = new StackPanel { Spacing = 8 };
+        content.Children.Add(new TextBlock
+        {
+            Text = $"可新增 {effective.Count}；重复 {parsed.DuplicateCount}；空行 {parsed.EmptyLineCount}；无效 {parsed.InvalidCount}。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = effective.Count == 0
+                ? "没有可导入的新 Key。"
+                : string.Join(Environment.NewLine, effective.Select(candidate =>
+                    $"第 {candidate.LineNumber} 行：可导入 {candidate.Mask}")),
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas")
+        });
+        content.Children.Add(enableBox);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "预览 API Key 导入",
+            Content = new ScrollViewer { MaxHeight = 480, Content = content },
+            PrimaryButtonText = effective.Count == 0 ? "关闭" : "追加有效 Key",
+            CloseButtonText = "取消",
+            DefaultButton = effective.Count == 0 ? ContentDialogButton.Close : ContentDialogButton.Primary
+        };
+        if (effective.Count == 0)
+        {
+            await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
+            return;
+        }
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary ||
+            _currentProvider is not { } current || current.Id != provider.Id || current.CredentialRevision != provider.CredentialRevision) return;
+
+        var usedAliases = _providerCredentialDraft.Select(static credential => credential.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var additions = new List<StoredProviderCredential>(effective.Count);
+        try
+        {
+            foreach (var candidate in effective)
+            {
+                var aliasBase = $"Key {_providerCredentialDraft.Count + additions.Count + 1}";
+                var alias = aliasBase;
+                var suffix = 2;
+                while (!usedAliases.Add(alias)) alias = $"{aliasBase} ({suffix++})";
+                var protocol = provider.Protocol ?? UpstreamProtocol.ChatCompletions;
+                additions.Add(new StoredProviderCredential(
+                    Guid.NewGuid().ToString("N"), provider.Id, alias, _secretProtector.Protect(candidate.Value),
+                    provider.BaseUrl, protocol, Enabled: enableBox.IsChecked == true,
+                    SortOrder: (_providerCredentialDraft.Count + additions.Count) * 10));
+            }
+        }
+        catch (Exception exception) when (exception is CryptographicException or InvalidOperationException or PlatformNotSupportedException)
+        {
+            SetProviderCredentialFeedback("API Key 加密失败，未导入任何凭据；请检查本机数据保护服务后重试。");
+            return;
+        }
+        _providerCredentialDraft.AddRange(additions);
+        if (effective.Count > 0 && GetProviderCredentialDraftStrategy() == ProviderCredentialStrategy.LegacySingle)
+            ProviderCredentialStrategyBox.SelectedIndex = _providerCredentialBaselineStrategy == ProviderCredentialStrategy.RoundRobin ? 1 : 0;
+        _providerCredentialPrimaryId ??= _providerCredentialDraft.FirstOrDefault()?.Id;
+        RefreshProviderCredentialRows();
+        SetProviderCredentialFeedback(null);
+    }
+
+    private async Task<bool> ResolveProviderCredentialDraftAsync(string action)
+    {
+        if (!IsProviderCredentialDraftDirty()) return true;
+        if (IsProviderCredentialMigrationLocked())
+        {
+            var legacyDialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "旧 Key 迁移尚未保存",
+                Content = $"{action}前需要先保存旧 Key 迁移，并保留别名、启停和新增 Key 的当前草稿。丢弃会恢复上次保存的 Key 列表。",
+                PrimaryButtonText = "保存",
+                SecondaryButtonText = "丢弃改动",
+                CloseButtonText = "继续编辑",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            var legacyResult = await GatewayDialog.ShowWorkAsync(legacyDialog, XamlRoot);
+            if (legacyResult == ContentDialogResult.Primary)
+                return await SaveCurrentProviderDetailsAsync(refreshQuota: false);
+            if (legacyResult == ContentDialogResult.Secondary && _currentProvider is { } legacyProvider)
+            {
+                LoadProviderCredentialDraft(legacyProvider);
+                UpdateProviderCredentialDraftStatus();
+                return true;
+            }
+            return false;
+        }
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "API Key 有未保存改动",
+            Content = $"{action}前需要处理当前凭据草稿。保存可保留别名、启停、排序和调度方式；丢弃会恢复上次保存的 Key 列表。",
+            PrimaryButtonText = "保存",
+            SecondaryButtonText = "丢弃改动",
+            CloseButtonText = "继续编辑",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        var result = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
+        if (result == ContentDialogResult.Primary)
+            return await SaveCurrentProviderDetailsAsync(refreshQuota: false);
+        if (result == ContentDialogResult.Secondary && _currentProvider is { } provider)
+        {
+            LoadProviderCredentialDraft(provider);
+            return true;
+        }
+        return false;
+    }
+
+    private static string HashCredential(string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        try { return Convert.ToHexString(SHA256.HashData(bytes)); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    private string GetProviderCredentialMask(string protectedKey)
+    {
+        try
+        {
+            var key = _secretProtector.Unprotect(protectedKey);
+            return string.Equals(key, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal)
+                ? "未配置"
+                : MaskProviderCredential(key);
+        }
+        catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
+        {
+            return "凭据不可读取";
+        }
+    }
+
+    private static string MaskProviderCredential(string value)
+        => value.Length <= 4 ? new string('*', value.Length) : "••••" + value[^4..];
+
     private async void ProviderDetailSave_Click(object sender, RoutedEventArgs e)
     {
         await SaveCurrentProviderDetailsAsync(refreshQuota: true);
@@ -4864,17 +6107,39 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private async Task<bool> SaveCurrentProviderDetailsAsync(bool refreshQuota)
     {
-        if (_currentProvider is null)
+        if (_currentProvider is null) return false;
+        if (_providerCredentialTestsInProgress.Count > 0)
         {
+            SetProviderCredentialFeedback("API Key 测试尚未完成，请稍后再保存供应商设置。");
             return false;
         }
 
+        var existing = _currentProvider;
         var name = DetailNameBox.Text.Trim();
         var baseUrl = DetailUrlBox.Text.Trim();
-        var isOAuth = IsOAuthProviderKind(_currentProvider.Kind) || _currentProvider.Kind == ProviderKind.AcpAgent;
-        var enteredKey = DetailKeyBox.Password.Trim();
-        var validBaseUrl = string.IsNullOrWhiteSpace(baseUrl) || Uri.TryCreate(baseUrl, UriKind.Absolute, out _);
-        if (string.IsNullOrWhiteSpace(name) || (!isOAuth && !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)) || !validBaseUrl)
+        var isOAuth = IsOAuthProviderKind(existing.Kind) || existing.Kind == ProviderKind.AcpAgent;
+        var isApiKey = !isOAuth && existing.Kind != ProviderKind.AcpAgent;
+        var isMultikey = isApiKey && existing.Kind == ProviderKind.OpenAiCompatibleApiKey;
+        var strategy = GetProviderCredentialDraftStrategy();
+        if (isMultikey) SynchronizeProviderCredentialDraftFromRows();
+        var credentialDraftDirty = IsProviderCredentialListDraftDirty();
+
+        if (isMultikey && credentialDraftDirty && !HasUnsavedProviderBasicChanges())
+        {
+            var prompt = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "Key 草稿尚未保存",
+                Content = "当前只修改了 API Key，供应商基本信息没有变化。是否一并保存？取消则保留草稿，不关闭详情。",
+                PrimaryButtonText = "一并保存",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            if (await GatewayDialog.ShowWorkAsync(prompt, XamlRoot) != ContentDialogResult.Primary)
+                return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(name) || (!isOAuth && !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)))
         {
             await ShowMessageAsync("请检查输入", isOAuth
                 ? "名称必填；Base URL 可留空，填写时请提供完整网址。"
@@ -4882,30 +6147,19 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             return false;
         }
 
-        var currentKey = string.Empty;
-        if (!isOAuth)
+        var enteredKey = DetailKeyBox.Password.Trim();
+        var oldKey = string.Empty;
+        if (isApiKey && !isMultikey)
         {
-            try
+            try { oldKey = _secretProtector.Unprotect(existing.ProtectedApiKey); }
+            catch { oldKey = string.Empty; }
+            if (string.Equals(oldKey, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal)) oldKey = string.Empty;
+            if (string.IsNullOrWhiteSpace(oldKey) && string.IsNullOrWhiteSpace(enteredKey))
             {
-                currentKey = _secretProtector.Unprotect(_currentProvider.ProtectedApiKey);
+                await ShowMessageAsync("请填写 API Key", "首次配置 API Key 供应商时需要输入有效的 API Key。", null);
+                return false;
             }
-            catch
-            {
-                currentKey = string.Empty;
-            }
-
-            if (string.Equals(currentKey, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal) ||
-                string.IsNullOrWhiteSpace(currentKey))
-            {
-                currentKey = string.Empty;
-                if (string.IsNullOrWhiteSpace(enteredKey))
-                {
-                    await ShowMessageAsync("请填写 API Key", "首次配置 API Key 供应商时需要输入有效的 API Key。", null);
-                    return false;
-                }
-            }
-
-            if (_currentProvider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
+            if (existing.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey &&
                 !OpenCodeApiKeyFormat.IsSingleToken(enteredKey))
             {
                 await ShowMessageAsync("OpenCode API Key 格式无效",
@@ -4914,74 +6168,211 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             }
         }
 
-        try
+        var updated = existing with
         {
-            var updated = _currentProvider with
-            {
-                Name = name,
-                BaseUrl = baseUrl,
-                Enabled = DetailEnabledBox.IsOn,
-                TestConcurrency = double.IsNaN(DetailConcurrencyBox.Value)
-                    ? _currentProvider.TestConcurrency
-                    : (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128),
-                TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value)
-                    ? null
-                    : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600),
-                Protocol = _currentProvider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
-                    ? UpstreamProtocol.Responses
-                    : isOAuth ? _currentProvider.Protocol ?? UpstreamProtocol.ChatCompletions : DetailProtocolBox.SelectedIndex switch
-                    {
-                        1 => UpstreamProtocol.Responses,
-                        2 => UpstreamProtocol.AnthropicMessages,
-                        _ => UpstreamProtocol.ChatCompletions
-                    }
-            };
-            // Key 与解密后的当前值不同才重新加密存储。
-            if (!isOAuth && !string.IsNullOrWhiteSpace(enteredKey) && !string.Equals(enteredKey, currentKey, StringComparison.Ordinal))
-            {
-                updated = updated with { ProtectedApiKey = _secretProtector.Protect(enteredKey) };
-            }
+            Name = name,
+            BaseUrl = baseUrl,
+            Enabled = DetailEnabledBox.IsOn,
+            TestConcurrency = double.IsNaN(DetailConcurrencyBox.Value)
+                ? existing.TestConcurrency
+                : (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128),
+            TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value)
+                ? null
+                : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600),
+            Protocol = existing.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
+                ? UpstreamProtocol.Responses
+                : isOAuth
+                    ? existing.Protocol ?? UpstreamProtocol.ChatCompletions
+                    : GetProviderCredentialEditorProtocol()
+        };
 
-            var isCommandCode = updated.Kind == ProviderKind.CommandCodeApiKey ||
-                CommandCodeProviderIdentity.IsCommandCode(updated.Kind, updated.BaseUrl);
-            if (isCommandCode)
+        IReadOnlyList<StoredProviderCredential> credentials = isMultikey
+            ? _providerCredentialDraft.ToArray()
+            : Array.Empty<StoredProviderCredential>();
+        string? primaryCredentialId = null;
+        var legacyKeyIsUnconfigured = false;
+        var hasTransportTargetChange = !ProviderCredentialEndpoint.Matches(existing.BaseUrl, updated.BaseUrl) ||
+                                      (existing.Protocol ?? UpstreamProtocol.ChatCompletions) != (updated.Protocol ?? UpstreamProtocol.ChatCompletions);
+
+        if (isMultikey)
+        {
+            if (existing.CredentialStrategy == ProviderCredentialStrategy.LegacySingle &&
+                _providerCredentialLastDraftStrategy == ProviderCredentialStrategy.LegacySingle)
             {
-                ProviderNetworkOptions network;
-                try
+                strategy = hasTransportTargetChange || _providerCredentialDraft.Count > 1
+                    ? ProviderCredentialStrategy.PrimaryBackup
+                    : ProviderCredentialStrategy.LegacySingle;
+            }
+            if (!TryValidateProviderCredentialDraft(strategy)) return false;
+            if (hasTransportTargetChange)
+            {
+                credentials = credentials.Select(credential => credential with
                 {
-                    network = ReadProviderNetworkOptions();
-                }
-                catch (Exception exception) when (exception is ArgumentException or UriFormatException)
+                    BaseUrlBinding = updated.BaseUrl,
+                    ProtocolBinding = updated.Protocol ?? UpstreamProtocol.ChatCompletions,
+                    LastTestedAtUtc = null,
+                    LastTestSucceeded = null,
+                    LastTestCode = null
+                }).ToArray();
+            }
+            primaryCredentialId = strategy == ProviderCredentialStrategy.LegacySingle
+                ? null
+                : _providerCredentialPrimaryId;
+            if (existing.CredentialStrategy == ProviderCredentialStrategy.LegacySingle &&
+                strategy != ProviderCredentialStrategy.LegacySingle && _providerCredentialLegacyMigrationId is not null)
+            {
+                var legacy = credentials.FirstOrDefault(credential =>
+                    string.Equals(credential.Id, _providerCredentialLegacyMigrationId, StringComparison.OrdinalIgnoreCase));
+                if (legacy is null)
                 {
-                    await ShowMessageAsync("代理地址无效", "代理地址格式无效。请填写有效的 HTTP / HTTPS / SOCKS5 地址（不要包含用户名、密码、路径或参数）。", null);
+                    SetProviderCredentialFeedback("首次切换多 Key 时必须保留原 Key；请重新打开供应商详情后保存。");
                     return false;
                 }
-                await _repository.SaveProviderAndAppSettingAsync(
+                if (!string.Equals(legacy.ProtectedApiKey, existing.ProtectedApiKey, StringComparison.Ordinal))
+                {
+                    SetProviderCredentialFeedback("首次切换多 Key 前原 Key 不能替换；请先保存完成迁移。");
+                    return false;
+                }
+                primaryCredentialId = legacy.Id;
+            }
+            if (existing.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && hasTransportTargetChange && !existing.ConfirmCredentialEndpointRebind)
+            {
+                var rebind = new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = "确认更改 API Key 目标",
+                    Content = "保存后，当前供应商下的所有 API Key 都会绑定到新的 Base URL 和协议。确认 Key 可用于新目标；所有 Key 的测试结果将清除。",
+                    PrimaryButtonText = "确认并保存",
+                    CloseButtonText = "取消",
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (await GatewayDialog.ShowWorkAsync(rebind, XamlRoot) != ContentDialogResult.Primary) return false;
+                updated = updated with { ConfirmCredentialEndpointRebind = true };
+            }
+        }
+        else if (isApiKey)
+        {
+            var keyChanged = !string.IsNullOrWhiteSpace(enteredKey) && !string.Equals(enteredKey, oldKey, StringComparison.Ordinal);
+            if (string.IsNullOrWhiteSpace(enteredKey) && !string.IsNullOrWhiteSpace(oldKey))
+                enteredKey = oldKey;
+            if (!string.IsNullOrWhiteSpace(enteredKey) && (keyChanged || string.IsNullOrWhiteSpace(existing.ProtectedApiKey)))
+            {
+                try { updated = updated with { ProtectedApiKey = _secretProtector.Protect(enteredKey), CredentialRevision = existing.CredentialRevision + 1 }; }
+                catch (Exception exception) when (exception is CryptographicException or InvalidOperationException or PlatformNotSupportedException)
+                {
+                    await ShowMessageAsync("API Key 加密失败", "本机数据保护服务不可用，配置未保存。", exception);
+                    return false;
+                }
+            }
+            legacyKeyIsUnconfigured = string.IsNullOrWhiteSpace(enteredKey);
+        }
+
+        string? settingKey = null;
+        string? settingValue = null;
+        var isCommandCode = updated.Kind == ProviderKind.CommandCodeApiKey ||
+                            CommandCodeProviderIdentity.IsCommandCode(updated.Kind, updated.BaseUrl);
+        if (isCommandCode)
+        {
+            try { var network = ReadProviderNetworkOptions(); settingKey = ProviderNetworkSettings.Key(updated.Id); settingValue = ProviderNetworkSettings.Serialize(network); }
+            catch (Exception exception) when (exception is ArgumentException or UriFormatException)
+            {
+                await ShowMessageAsync("代理地址无效", "代理地址格式无效。请填写有效的 HTTP / HTTPS / SOCKS5 地址（不要包含用户名、密码、路径或参数）。", null);
+                return false;
+            }
+        }
+
+        _providerCredentialSaveInProgress = true;
+        ApplyProviderCredentialMode();
+        try
+        {
+            if (isMultikey)
+            {
+                await _repository.SaveProviderConfigurationAsync(new ProviderConfigurationSaveRequest(
                     updated,
-                    ProviderNetworkSettings.Key(updated.Id),
-                    ProviderNetworkSettings.Serialize(network));
+                    ProviderId: null,
+                    ExpectedCredentialRevision: existing.CredentialRevision,
+                    CredentialStrategy: strategy,
+                    Credentials: credentials,
+                    PrimaryCredentialId: primaryCredentialId,
+                    LegacyKeyIsUnconfigured: legacyKeyIsUnconfigured,
+                    AppSettingKey: settingKey,
+                    AppSettingValue: settingValue));
             }
             else
             {
-                await _repository.UpsertProviderAsync(updated);
+                if (settingKey is not null && settingValue is not null)
+                    await _repository.SaveProviderAndAppSettingAsync(updated, settingKey, settingValue);
+                else
+                    await _repository.UpsertProviderAsync(updated);
             }
             await AfterSaveAsync();
-            // AfterSaveAsync → ReloadAsync 已把 _currentProvider 换成最新快照项（含限额 JSON）。
             if (_currentProvider is { } savedProvider)
             {
+                LoadProviderCredentialDraft(savedProvider);
                 LoadProviderBalancePanel(savedProvider);
             }
-            if (refreshQuota)
-            {
-                await RefreshQuotaUsageAsync();
-            }
-
+            if (isMultikey) SetProviderCredentialFeedback("供应商与 API Keys 已一并保存。");
+            if (refreshQuota) await RefreshQuotaUsageAsync();
             return true;
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存供应商", "配置未保存，请重试。", exception);
+            SetProviderCredentialFeedback(exception is InvalidOperationException or ArgumentException
+                ? "配置未保存。请检查 Base URL、协议、Key 绑定和并发修改后重试。"
+                : "保存失败，当前配置未更改。请重试。");
+            await ShowMessageAsync("未能保存供应商", "供应商与 API Key 未写入；请检查输入或重新打开详情后重试。", exception);
             return false;
+        }
+        finally
+        {
+            _providerCredentialSaveInProgress = false;
+            ApplyProviderCredentialMode();
+        }
+    }
+
+    private bool TryValidateProviderCredentialDraft(ProviderCredentialStrategy strategy)
+    {
+        if (_providerCredentialDraft.Count > ProviderCredentialInputParser.MaximumCredentialCount)
+        {
+            SetProviderCredentialFeedback("每个供应商最多保存 100 把 Key；请先删除多余凭据。");
+            return false;
+        }
+        if (_providerCredentialDraft.Any(static credential =>
+                string.IsNullOrWhiteSpace(credential.Alias) ||
+                credential.Alias.Trim().Length > 128 ||
+                credential.Alias.Any(char.IsControl)))
+        {
+            SetProviderCredentialFeedback("Key 别名不能为空、不能超过 128 个字符，也不能包含控制字符。");
+            return false;
+        }
+        if (_providerCredentialDraft.Select(static credential => credential.Alias.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).Count() != _providerCredentialDraft.Count)
+        {
+            SetProviderCredentialFeedback("Key 别名不能重复，请修改重复项后再保存。");
+            return false;
+        }
+        if (strategy != ProviderCredentialStrategy.LegacySingle &&
+            _providerCredentialDraft.Count > 0 &&
+            (_providerCredentialPrimaryId is null ||
+             _providerCredentialDraft.All(credential =>
+                 !string.Equals(credential.Id, _providerCredentialPrimaryId, StringComparison.OrdinalIgnoreCase))))
+        {
+            SetProviderCredentialFeedback("请选择一把主 Key 后再保存。");
+            return false;
+        }
+        return true;
+    }
+
+    private void SynchronizeProviderCredentialDraftFromRows()
+    {
+        var rows = ProviderCredentialRows.ToArray();
+        for (var index = 0; index < _providerCredentialDraft.Count; index++)
+        {
+            var credential = _providerCredentialDraft[index];
+            var row = rows.FirstOrDefault(item =>
+                string.Equals(item.CredentialId, credential.Id, StringComparison.OrdinalIgnoreCase));
+            if (row is null) continue;
+            _providerCredentialDraft[index] = credential with { Alias = row.Alias.Trim(), Enabled = row.IsEnabled };
         }
     }
 
@@ -4997,6 +6388,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             await ShowMessageAsync("内置供应商不可删除", "内置供应商可以停用，但不能从供应商列表中删除。", null);
             return;
         }
+
+        if (!await ResolveProviderCredentialDraftAsync("删除供应商")) return;
 
         // 删除前冲刷尚未落库的自动保存（供应商还在，写到的是其最终状态）。
         await SaveQuotaReferenceAsync();
@@ -5058,6 +6451,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             return;
         }
 
+        if (IsProviderDetailVisible() && _currentProvider?.Id == provider.Id &&
+            !await ResolveProviderCredentialDraftAsync("刷新余额")) return;
+
         await SaveQuotaReferenceAsync();
         provider = _currentProvider;
         if (provider is null)
@@ -5073,6 +6469,12 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         {
             return;
         }
+
+        var credentialId = provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle
+            ? null
+            : await ChooseProviderCredentialForTestAsync(provider, "查询余额");
+        if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && credentialId is null)
+            return;
 
         var version = ++_providerBalanceLoadVersion;
         ProviderBalanceRefreshButton.IsEnabled = false;
@@ -5094,7 +6496,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             }
 
             var balanceUrl = GatewayHost.BuildListenUrl(app.GatewayPort) +
-                             "/admin/providers/" + Uri.EscapeDataString(provider.Id) + "/balance";
+                             "/admin/providers/" + Uri.EscapeDataString(provider.Id) + "/balance" +
+                             (credentialId is null ? string.Empty : "?credentialId=" + Uri.EscapeDataString(credentialId));
             using var request = new HttpRequestMessage(HttpMethod.Get, balanceUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
             using var response = await SharedHttpClient.SendAsync(request);
@@ -5116,6 +6519,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             }
 
             var lines = snapshot.Values.Select(FormatProviderBalanceValue).ToList();
+            var credentialAlias = _snapshot?.ProviderCredentials?.FirstOrDefault(credential =>
+                string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase))?.Alias;
+            if (credentialAlias is not null) lines.Insert(0, "API Key：" + credentialAlias);
             if (!string.IsNullOrWhiteSpace(snapshot.StatusText))
             {
                 lines.Insert(0, snapshot.StatusText);
@@ -7100,6 +8506,10 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             return;
         }
 
+        if (IsProviderDetailVisible() && _currentProvider?.Id == provider.Id &&
+            !await ResolveProviderCredentialDraftAsync("测试供应商连接")) return;
+        provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == provider.Id) ?? provider;
+
         if (!IsOAuthProviderKind(provider.Kind) && !HasConfiguredApiKey(provider))
         {
             await ShowMessageAsync("尚未配置 API Key", "请先打开供应商详情并保存有效的 API Key，再测试连接。", null);
@@ -7111,7 +8521,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         button.Content = "测试中…";
         try
         {
-            await TestProviderConnectionAsync(provider);
+            var credentialId = provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle
+                ? null
+                : await ChooseProviderCredentialForTestAsync(provider);
+            if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && credentialId is null) return;
+            await TestProviderConnectionAsync(provider, credentialId);
         }
         finally
         {
@@ -7121,7 +8535,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     }
 
     /// <summary>测试连接：GET /models 鉴权 + 最小文本请求。失败不影响模型测试状态。</summary>
-    private async Task TestProviderConnectionAsync(StoredProvider provider)
+    private async Task TestProviderConnectionAsync(StoredProvider provider, string? providerCredentialId = null)
     {
         if (provider.Kind == ProviderKind.AcpAgent)
         {
@@ -7153,15 +8567,22 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         try
         {
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            var models = await FetchProviderModelsAsync(provider);
+            var models = await FetchProviderModelsAsync(provider, providerCredentialId);
             stopwatch.Stop();
+            if (!string.IsNullOrWhiteSpace(providerCredentialId))
+                await PersistProviderCredentialTestResultAsync(provider.Id, providerCredentialId, true, "connection_test_passed");
+            var credentialAlias = _snapshot?.ProviderCredentials?.FirstOrDefault(credential =>
+                string.Equals(credential.Id, providerCredentialId, StringComparison.OrdinalIgnoreCase))?.Alias;
             await ShowMessageAsync(
                 "供应商测试通过",
-                $"{provider.Name} 连接正常（{DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}），获取到 {models.Length} 个模型。",
+                $"{provider.Name}" + (credentialAlias is null ? string.Empty : $" · {credentialAlias}") +
+                $" 连接正常（{DisplayFormatters.FormatDurationMilliseconds(stopwatch.ElapsedMilliseconds)}），获取到 {models.Length} 个模型。",
                 null);
         }
         catch (Exception exception)
         {
+            if (!string.IsNullOrWhiteSpace(providerCredentialId))
+                await PersistProviderCredentialTestResultAsync(provider.Id, providerCredentialId, false, "connection_test_failed");
             await ShowMessageAsync("供应商测试失败", exception.Message + "\n模型状态保持不变。", null);
         }
     }
@@ -7288,6 +8709,10 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             return;
         }
 
+        if (IsProviderDetailVisible() && _currentProvider?.Id == provider.Id &&
+            !await ResolveProviderCredentialDraftAsync("批量测试模型")) return;
+        provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == provider.Id) ?? provider;
+
         if (!HasConfiguredApiKey(provider))
         {
             await ShowMessageAsync("尚未配置 API Key", "请先保存有效的 API Key，再运行模型测试。", null);
@@ -7303,10 +8728,10 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         try
         {
-            var selection = await ChooseTestSuiteAsync($"选择 {provider.Name} 的测试范围");
+            var selection = await ChooseTestSuiteAsync(provider, $"选择 {provider.Name} 的测试范围");
             if (selection is not null)
             {
-                await RunBatchModelTestsAsync(provider, selection);
+                await RunBatchModelTestsAsync(provider, selection.TestKeys, selection.CredentialId);
             }
         }
         catch (Exception exception)
@@ -7324,7 +8749,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     }
 
     /// <summary>批量测试该供应商所有已启用模型（基础套件：文本/工具/图片）。</summary>
-    private async Task<IReadOnlyCollection<string>?> ChooseTestSuiteAsync(string title)
+    private async Task<ProviderTestSuiteSelection?> ChooseTestSuiteAsync(StoredProvider provider, string title)
     {
         var suiteOptions = ModelTestPresentation.CreateSuiteOptions();
         var panel = new StackPanel { Spacing = 10 };
@@ -7335,6 +8760,20 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             Opacity = 0.72
         });
         panel.Children.Add(suiteOptions.Row);
+        var credentialChoices = (_snapshot?.ProviderCredentials ?? [])
+            .Where(credential => string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(static credential => credential.SortOrder)
+            .ToArray();
+        var credentialCombo = new ComboBox { Header = "本次使用的 API Key", HorizontalAlignment = HorizontalAlignment.Stretch };
+        if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+        {
+            foreach (var credential in credentialChoices)
+                credentialCombo.Items.Add(new ComboBoxItem { Content = $"{credential.Alias} · {GetProviderCredentialMask(credential.ProtectedApiKey)}{(credential.Enabled ? string.Empty : " · 已停用，仅测试使用")}", Tag = credential.Id });
+            credentialCombo.SelectedIndex = Array.FindIndex(credentialChoices,
+                credential => string.Equals(credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase));
+            if (credentialCombo.SelectedIndex < 0 && credentialCombo.Items.Count > 0) credentialCombo.SelectedIndex = 0;
+            panel.Children.Add(credentialCombo);
+        }
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -7344,12 +8783,15 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             DefaultButton = ContentDialogButton.Primary,
             Content = panel
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return null;
         }
-
-        return (suiteOptions.Detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray();
+        if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && credentialCombo.SelectedItem is not ComboBoxItem { Tag: string })
+            return null;
+        var credentialId = (credentialCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        return new ProviderTestSuiteSelection(
+            (suiteOptions.Detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray(), credentialId);
     }
 
     private static readonly string[] BasicTestKeys =
@@ -7359,7 +8801,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         TestCapabilityKeys.Vision
     ];
 
-    private async Task RunBatchModelTestsAsync(StoredProvider provider, IReadOnlyCollection<string> keys)
+    private async Task RunBatchModelTestsAsync(StoredProvider provider, IReadOnlyCollection<string> keys, string? providerCredentialId = null)
     {
         if (_snapshot is null)
         {
@@ -7381,10 +8823,12 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             Visibility = Visibility.Collapsed
         };
         var resultDetails = new StackPanel { Spacing = 6 };
+        var credentialAlias = _snapshot?.ProviderCredentials?.FirstOrDefault(credential =>
+            string.Equals(credential.Id, providerCredentialId, StringComparison.OrdinalIgnoreCase))?.Alias;
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"批量测试：{provider.Name}",
+            Title = $"批量测试：{provider.Name}" + (credentialAlias is null ? string.Empty : $" · {credentialAlias}"),
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Close,
             Content = ModelTestPresentation.CreateBatchResultsViewer(statusText, resultDetails)
@@ -7395,10 +8839,10 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             var domainProvider = ToDomain(provider);
             foreach (var model in models)
             {
-                statusText.Text = $"正在测试：{model.DisplayName} …";
+                statusText.Text = $"正在测试：{model.DisplayName}" + (credentialAlias is null ? " …" : $" · {credentialAlias} …");
                 statusText.Visibility = Visibility.Visible;
                 var domainModel = ToDomain(model, provider.Kind);
-                var results = await RunModelTestsAsync(domainProvider, domainModel, keys);
+                var results = await RunModelTestsAsync(domainProvider, domainModel, keys, providerCredentialId);
                 foreach (var (resultKey, result) in results)
                 {
                     resultDetails.Children.Add(ModelTestPresentation.CreateResultCard(
@@ -7434,6 +8878,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             await ShowMessageAsync("请先进入供应商详情", "请先在「供应商」页点击一个供应商卡片进入详情，再为其添加模型。", null);
             return;
         }
+
+        if (!await ResolveProviderCredentialDraftAsync("获取或添加模型")) return;
 
         if (!IsOAuthProviderKind(_currentProvider.Kind))
         {
@@ -7496,6 +8942,25 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             MinHeight = 160,
             MaxHeight = 300
         };
+        var catalogCredentialCombo = new ComboBox { Header = "获取模型使用的 API Key", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var usesManagedCredentials = provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle;
+        var catalogCredentials = (_snapshot?.ProviderCredentials ?? [])
+            .Where(credential => string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(static credential => credential.SortOrder)
+            .ToArray();
+        if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+        {
+            foreach (var credential in catalogCredentials)
+                catalogCredentialCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = $"{credential.Alias} · {GetProviderCredentialMask(credential.ProtectedApiKey)}{(credential.Enabled ? string.Empty : " · 已停用，仅本次获取使用")}",
+                    Tag = credential.Id
+                });
+            catalogCredentialCombo.SelectedIndex = Array.FindIndex(catalogCredentials,
+                credential => string.Equals(credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase));
+            if (catalogCredentialCombo.SelectedIndex < 0 && catalogCredentialCombo.Items.Count > 0)
+                catalogCredentialCombo.SelectedIndex = 0;
+        }
 
         var supportsModelDiscovery = true;
         if (IsOAuthProviderKind(provider.Kind))
@@ -7514,6 +8979,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         else if (provider.Kind == ProviderKind.AcpAgent)
         {
             statusText.Text = "正在读取可用模型；如果获取失败，可在下方手动填写模型 ID。";
+        }
+        else if (usesManagedCredentials && catalogCredentials.Length == 0)
+        {
+            fetchButton.IsEnabled = false;
+            statusText.Text = "请先导入并保存 API Key 后再获取模型列表；也可以在下方手动填写模型 ID。";
         }
 
         var commandCodeEntries = new Dictionary<string, CommandCodeModelCatalogEntry>(StringComparer.OrdinalIgnoreCase);
@@ -7538,10 +9008,17 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         async Task FetchIntoListAsync()
         {
+            if (usesManagedCredentials && catalogCredentialCombo.SelectedItem is not ComboBoxItem { Tag: string })
+            {
+                statusText.Text = "请先导入并保存 API Key 后再获取模型列表；也可以在下方手动填写模型 ID。";
+                return;
+            }
             if (!await fetchGate.WaitAsync(0))
                 return;
             fetchButton.IsEnabled = false;
-            statusText.Text = $"正在获取“{provider.Name}”的模型列表…";
+            var selectedCredentialId = (catalogCredentialCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+            var selectedCredentialAlias = catalogCredentials.FirstOrDefault(credential => credential.Id == selectedCredentialId)?.Alias;
+            statusText.Text = $"正在获取“{provider.Name}”的模型列表" + (selectedCredentialAlias is null ? "…" : $"（{selectedCredentialAlias}）…");
             modelList.Items.Clear();
             try
             {
@@ -7577,7 +9054,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 }
                 else
                 {
-                    models = (await FetchProviderModelsAsync(provider))
+                    models = (await FetchProviderModelsAsync(provider, selectedCredentialId))
                         .Select(static id => new OAuthModelOption(id, id))
                         .ToArray();
                 }
@@ -7611,7 +9088,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             finally
             {
                 UpdateRecoveryButton();
-                fetchButton.IsEnabled = true;
+                fetchButton.IsEnabled = !usesManagedCredentials || catalogCredentials.Length > 0;
                 fetchGate.Release();
             }
         }
@@ -7650,6 +9127,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         fetchButton.Click += async (_, _) => await FetchIntoListAsync();
 
         var contentPanel = new StackPanel { Spacing = 8 };
+        if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+            contentPanel.Children.Add(catalogCredentialCombo);
         contentPanel.Children.Add(fetchButton);
         contentPanel.Children.Add(statusText);
         contentPanel.Children.Add(modelList);
@@ -7783,7 +9262,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         };
 
         var showTask = GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
-        if (supportsModelDiscovery)
+        if (supportsModelDiscovery && (!usesManagedCredentials || catalogCredentials.Length > 0))
         {
             await FetchIntoListAsync();
         }
@@ -8108,6 +9587,10 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         var model = GetLatestProviderModel(taggedModel);
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+        if (IsProviderDetailVisible() && provider?.Id == _currentProvider?.Id &&
+            !await ResolveProviderCredentialDraftAsync("测试模型")) return;
+        if (provider is not null)
+            provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == provider.Id) ?? provider;
         if (provider is not null && !HasConfiguredApiKey(provider))
         {
             await ShowMessageAsync("尚未配置 API Key", "请先打开供应商详情并保存有效的 API Key，再运行模型测试。", null);
@@ -8119,7 +9602,10 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         button.Content = "测试中…";
         try
         {
-            await ShowModelTestCenterAsync(model);
+            var credentialId = provider is null ? null : await ChooseProviderCredentialForTestAsync(provider);
+            if (provider is not null && provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && credentialId is null)
+                return;
+            await ShowModelTestCenterAsync(model, credentialId);
         }
         finally
         {
@@ -8169,7 +9655,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     }
 
     /// <summary>模型测试中心：选择测试项运行，结果写回模型（冲突时让用户选择）。</summary>
-    private async Task ShowModelTestCenterAsync(StoredProviderModel model)
+    private async Task ShowModelTestCenterAsync(StoredProviderModel model, string? providerCredentialId = null)
     {
         if (_snapshot is null)
         {
@@ -8182,6 +9668,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             await ShowMessageAsync("无法测试", "所属供应商不存在。", null);
             return;
         }
+        var credentialAlias = _snapshot?.ProviderCredentials?.FirstOrDefault(credential =>
+            string.Equals(credential.Id, providerCredentialId, StringComparison.OrdinalIgnoreCase))?.Alias;
 
         var checks = new Dictionary<string, CheckBox>
         {
@@ -8250,7 +9738,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = model.DisplayName,
+            Title = model.DisplayName + (credentialAlias is null ? string.Empty : $" · {credentialAlias}"),
             PrimaryButtonText = "运行测试",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
@@ -8302,8 +9790,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 var domainModel = ToDomain(model, provider.Kind);
                 foreach (var key in keys)
                 {
-                    SetTestStatus($"正在测试：{key} …");
-                    var results = await RunModelTestsAsync(domainProvider, domainModel, new[] { key });
+                    SetTestStatus($"正在测试：{key}" + (credentialAlias is null ? " …" : $" · {credentialAlias} …"));
+                    var results = await RunModelTestsAsync(domainProvider, domainModel, new[] { key }, providerCredentialId);
                     foreach (var (resultKey, result) in results)
                     {
                         allResults[resultKey] = result;
@@ -10344,7 +11832,31 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     // ---------- 辅助 ----------
 
-    private async Task<string[]> FetchProviderModelsAsync(StoredProvider provider)
+    private string GetProviderApiKeyForManagement(StoredProvider provider, string? providerCredentialId)
+    {
+        if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
+        {
+            var value = _secretProtector.Unprotect(provider.ProtectedApiKey);
+            if (string.Equals(value, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal))
+                throw new InvalidOperationException("This provider has no configured API Key.");
+            return value;
+        }
+
+        if (string.IsNullOrWhiteSpace(providerCredentialId))
+            throw new InvalidOperationException("Select the API Key to use for this provider operation.");
+        var credential = _snapshot?.ProviderCredentials?.FirstOrDefault(candidate =>
+            string.Equals(candidate.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(candidate.Id, providerCredentialId, StringComparison.OrdinalIgnoreCase));
+        if (credential is null)
+            throw new InvalidOperationException("The selected API Key no longer exists. Reload the provider and try again.");
+        var expectedProtocol = provider.Protocol ?? UpstreamProtocol.ChatCompletions;
+        if (!ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) ||
+            credential.ProtocolBinding != expectedProtocol)
+            throw new InvalidOperationException("The selected API Key is bound to a different endpoint or protocol. Confirm the endpoint change before using it.");
+        return _secretProtector.Unprotect(credential.ProtectedApiKey);
+    }
+
+    private async Task<string[]> FetchProviderModelsAsync(StoredProvider provider, string? providerCredentialId = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
         if (provider.Kind == ProviderKind.CodexOAuth)
@@ -10352,7 +11864,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             throw new InvalidOperationException("OAuth 供应商不支持自动获取模型，请手动添加模型 ID。");
         }
 
-        var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
+        var apiKey = GetProviderApiKeyForManagement(provider, providerCredentialId);
         if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
         {
             return await SenseNovaModelCatalogClient
@@ -11061,16 +12573,25 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 {
     private StoredProvider _source;
 
-    public ProviderCard(StoredProvider source, bool isPersisted, bool hasConfiguredApiKey)
+    public ProviderCard(
+        StoredProvider source,
+        bool isPersisted,
+        bool hasConfiguredApiKey,
+        int providerCredentialCount = 0,
+        int enabledProviderCredentialCount = 0)
     {
         _source = source;
         IsPersisted = isPersisted;
         HasConfiguredApiKey = hasConfiguredApiKey;
+        ProviderCredentialCount = providerCredentialCount;
+        EnabledProviderCredentialCount = enabledProviderCredentialCount;
     }
 
     public StoredProvider Source => _source;
     public bool IsPersisted { get; }
     public bool HasConfiguredApiKey { get; }
+    public int ProviderCredentialCount { get; }
+    public int EnabledProviderCredentialCount { get; }
     public bool IsOAuth => _source.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
     public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
         or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey
@@ -11085,7 +12606,13 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
         : Visibility.Visible;
     public string SetupStatus => !IsPersisted
         ? (IsAcp ? "点击卡片配置 CLI" : IsOAuth ? "点击卡片配置并登录" : "尚未配置 · 点击卡片设置")
-        : (IsAcp ? "点击卡片配置 CLI，配置后添加模型" : !IsOAuth && !HasConfiguredApiKey ? "缺少 API Key · 点击卡片设置" : string.Empty);
+        : IsAcp
+            ? "点击卡片配置 CLI，配置后添加模型"
+            : !IsOAuth && !HasConfiguredApiKey
+                ? "缺少 API Key · 点击卡片设置"
+                : _source.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && ProviderCredentialCount > 0 && EnabledProviderCredentialCount == 0
+                    ? $"已导入 {ProviderCredentialCount} 把 Key（均未启用）· 点击卡片管理"
+                    : string.Empty;
     public Visibility SetupStatusVisibility => string.IsNullOrEmpty(SetupStatus) ? Visibility.Collapsed : Visibility.Visible;
     public string Name => BuiltInProviderCatalog.ResolveDisplayName(_source, IsPersisted);
     public Brush CardBackground => _source.Enabled

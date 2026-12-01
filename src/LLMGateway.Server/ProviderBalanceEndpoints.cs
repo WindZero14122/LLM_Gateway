@@ -17,6 +17,7 @@ public static class ProviderBalanceEndpoints
 
     private static async Task<IResult> GetBalanceAsync(
         string providerId,
+        string? credentialId,
         HttpContext context,
         GatewayAuthenticator authenticator,
         IStoredGatewayConfigurationRepository configuration,
@@ -74,7 +75,24 @@ public static class ProviderBalanceEndpoints
         string apiKey;
         try
         {
-            apiKey = secretProtector.Unprotect(provider.ProtectedApiKey);
+            if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
+            {
+                apiKey = secretProtector.Unprotect(provider.ProtectedApiKey);
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(credentialId))
+                    return Error(StatusCodes.Status400BadRequest, "provider_balance_credential_required", "Select the API Key to use for this balance query.");
+                var credential = (snapshot.ProviderCredentials ?? Array.Empty<StoredProviderCredential>()).FirstOrDefault(candidate =>
+                    string.Equals(candidate.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(candidate.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+                if (credential is null)
+                    return Error(StatusCodes.Status404NotFound, "provider_balance_credential_not_found", "The selected API Key no longer exists.");
+                if (!ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) ||
+                    credential.ProtocolBinding != (provider.Protocol ?? UpstreamProtocol.ChatCompletions))
+                    return Error(StatusCodes.Status409Conflict, "provider_balance_credential_binding_mismatch", "The selected API Key is bound to a different endpoint or protocol.");
+                apiKey = secretProtector.Unprotect(credential.ProtectedApiKey);
+            }
         }
         catch (Exception exception) when (exception is CryptographicException or InvalidOperationException or ArgumentException or FormatException)
         {

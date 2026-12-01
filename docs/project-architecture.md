@@ -62,6 +62,8 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 
 - SQLite 数据库位于用户本地数据目录。数据库结构只通过 EF Migrations 演进，禁止在生产代码回退到 `EnsureCreated`。SQLite 不支持直接 DROP COLUMN，删列必须按现有迁移先例重建表并保留迁移验证。
 - Provider API Key、OAuth refresh token、`client_secret` 和需要恢复的敏感设置使用现有 `WindowsDpapiSecretProtector` / DPAPI CurrentUser 保护与 `dpapi:v1:` 密文前缀，禁止明文落库。密钥解密后只在提供服务所需的进程内存和调用期间存在。
+- 通用 OpenAI 兼容供应商可管理多把 API Key，凭据拥有稳定 ID，并绑定供应商端点与协议。默认主备、轮询显式启用；仅明确上游 401 可在同供应商内切换一次，403、429、超时和断连不触发凭据切换。新导入凭据默认停用。
+- 多 Key 集合仅留在本机配置库；WebDAV 快照和导入不得发布、覆盖或清除本地多 Key。账本记录每次实际发送使用的凭据 ID，不记录密钥。Responses 原生续聊固定成功回答所用凭据；凭据不可用时返回明确冲突，不以其他 Key 续聊。
 - Local API Key 使用 `sk-local-` 前缀和 SHA-256 哈希鉴权；固定时间比较保持。为展示/复制而保存的原始 Key 只能使用当前 Windows 用户 DPAPI 密文，明文只在 App 明确操作期间进入内存。
 - Codex Client Token 仅在 `Codex.AcceptClientToken` 启用时接受，并只处理回环请求。Bearer token 必须未过期、通过 `chatgpt-account-id` 与 token claim 一致性预检，再与本机 Codex `auth.json` 中的当前 access token/account ID 精确匹配（默认 `%USERPROFILE%\.codex\auth.json`，遵循 `CODEX_HOME`），或与网关已登记且可用、未过期的 Codex OAuth access token 精确匹配。JWT claims、账号昵称或任意表头不能单独授权；`auth.json` 必须只读，不得自动刷新、导出或迁移系统凭据库。
 - 凭据只能发往对应供应商、账号、端点和来源分区。竞争池、子代理、跨路由回放、余额接口和模型目录必须保留 OAuth/API Key 分区；不得因为候选切换把一个账号的凭据或 opaque state 交给另一账号。

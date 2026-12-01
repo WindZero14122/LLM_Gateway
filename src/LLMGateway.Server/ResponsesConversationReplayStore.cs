@@ -541,11 +541,14 @@ public sealed class ResponsesConversationReplayStore
         string routeKey,
         string? conversationPartition = null,
         bool allowNativeOnlyItems = false,
-        bool disablesNativeContinuation = false)
+        bool disablesNativeContinuation = false,
+        string? providerId = null,
+        string? providerCredentialId = null)
     {
         return TryStoreCompletedCore(requestJson, responsePayload, streaming, routeKey, conversationPartition,
             captureNativeReasoning: false, allowNativeOnlyItems: allowNativeOnlyItems,
-            disablesNativeContinuation: disablesNativeContinuation);
+            disablesNativeContinuation: disablesNativeContinuation, providerId: providerId,
+            providerCredentialId: providerCredentialId);
     }
 
     /// <summary>Stores a portable snapshot and a bounded source-route-only tool reasoning sidecar.</summary>
@@ -556,7 +559,9 @@ public sealed class ResponsesConversationReplayStore
         string routeKey,
         string? conversationPartition = null,
         bool captureNativeToolReasoning = false,
-        bool disablesNativeContinuation = false)
+        bool disablesNativeContinuation = false,
+        string? providerId = null,
+        string? providerCredentialId = null)
     {
         return TryStoreCompletedCore(
             preparedPortableRequestJson,
@@ -565,7 +570,9 @@ public sealed class ResponsesConversationReplayStore
             routeKey,
             conversationPartition,
             captureNativeToolReasoning,
-            disablesNativeContinuation: disablesNativeContinuation);
+            disablesNativeContinuation: disablesNativeContinuation,
+            providerId: providerId,
+            providerCredentialId: providerCredentialId);
     }
 
     /// <summary>Preserves an explicit portability barrier alongside a native response's bounded snapshot.</summary>
@@ -578,11 +585,14 @@ public sealed class ResponsesConversationReplayStore
         bool captureNativeToolReasoning = false,
         Action<string, string?>? onRejected = null,
         bool isSyntheticCheckpoint = false,
-        bool disablesNativeContinuation = false)
+        bool disablesNativeContinuation = false,
+        string? providerId = null,
+        string? providerCredentialId = null)
         => TryStoreCompletedCore(preparedContext.PortableRequestJson, responsePayload, streaming, routeKey,
             conversationPartition, captureNativeToolReasoning, preparedContext.AllowNativeOnlyItems,
             preparedContext.PortabilityBlocker, preparedContext.NativeItemIdentities,
-            preparedContext.PreviousResponseId, onRejected, isSyntheticCheckpoint, disablesNativeContinuation);
+            preparedContext.PreviousResponseId, onRejected, isSyntheticCheckpoint, disablesNativeContinuation,
+            providerId, providerCredentialId);
 
     private bool TryStoreCompletedCore(
         string requestJson,
@@ -597,7 +607,9 @@ public sealed class ResponsesConversationReplayStore
         string? parentResponseId = null,
         Action<string, string?>? onRejected = null,
         bool isSyntheticCheckpoint = false,
-        bool disablesNativeContinuation = false)
+        bool disablesNativeContinuation = false,
+        string? providerId = null,
+        string? providerCredentialId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(responsePayload);
@@ -731,7 +743,7 @@ public sealed class ResponsesConversationReplayStore
                 }
 
                 var effectiveParentKey = parentId is null ? null : CreateEntryKey(partitionKey, parentId);
-                var entry = new Entry(responseKey, effectiveParentKey, routeKey, semanticItems, nativeReasoning, outputToolCalls,
+                var entry = new Entry(responseKey, effectiveParentKey, routeKey, providerId, providerCredentialId, semanticItems, nativeReasoning, outputToolCalls,
                     portabilityBlocker, nativeItemIdentities, entryBytes, UtcNow(), isSyntheticCheckpoint,
                     disablesNativeContinuation || isSyntheticCheckpoint);
                 if (!EvictToBounds(entry))
@@ -787,6 +799,25 @@ public sealed class ResponsesConversationReplayStore
             }
             return reversed;
         }
+    }
+
+    public string? GetRequiredProviderCredentialId(
+        string requestJson, string? conversationPartition, string providerId, bool requiresCredentialProvenance = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(requestJson);
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        using var document = ParseRequest(requestJson);
+        var previousId = ReadString(document.RootElement, "previous_response_id");
+        if (string.IsNullOrWhiteSpace(previousId)) return null;
+        var history = ReadHistory(previousId, CreatePartitionKey(conversationPartition));
+        var source = history[^1];
+        if (!string.Equals(source.ProviderId, providerId, StringComparison.OrdinalIgnoreCase)) return null;
+        if (requiresCredentialProvenance && source.ProviderCredentialId is null)
+            throw new ProtocolAdapterException(
+                "native_credential_unavailable",
+                "The original API Key for this Responses conversation is unavailable. Restore the original key or start a new conversation.",
+                "previous_response_id");
+        return source.ProviderCredentialId;
     }
 
     private static void RemoveInheritedSemanticPrefix(JsonArray current, IReadOnlyList<Entry> history)
@@ -1845,6 +1876,8 @@ public sealed class ResponsesConversationReplayStore
         string CacheKey,
         string? ParentCacheKey,
         string RouteKey,
+        string? ProviderId,
+        string? ProviderCredentialId,
         JsonArray SemanticItems,
         IReadOnlyList<NativeReasoningAttachment> NativeReasoning,
         IReadOnlyList<OutputToolCallProvenance> OutputToolCalls,

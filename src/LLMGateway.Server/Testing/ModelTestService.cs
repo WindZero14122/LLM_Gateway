@@ -20,7 +20,8 @@ namespace LLMGateway.Server.Testing;
 public sealed class ModelTestService(
     TestConcurrencyGate concurrencyGate,
     IProviderCredentialResolver credentialResolver,
-    IUsageLedger? usageLedger = null, IProviderHttpClientResolver? httpClientResolver = null)
+    IUsageLedger? usageLedger = null, IProviderHttpClientResolver? httpClientResolver = null,
+    string? providerCredentialId = null)
 {
     private readonly AsyncLocal<ModelTestPayloadCapture?> _currentPayloadCapture = new();
     private readonly IUsageLedger? _usageLedger = usageLedger;
@@ -28,6 +29,7 @@ public sealed class ModelTestService(
     // TTFT 测量缓存：TokenSpeed 复用（v0.8.6 成本优化，避免重复流式请求）。
 
     private readonly IProviderHttpClientResolver _httpClientResolver = httpClientResolver ?? ProviderHttpClientResolver.Shared;
+    private readonly string? _providerCredentialId = providerCredentialId;
 
     public static readonly string[] AllTestKeys =
     [
@@ -139,7 +141,8 @@ public sealed class ModelTestService(
                         CostCalculator.Calculate(lastTestUsage, model.Pricing)?.CalculatedCost,
                         ToPriceSnapshot(model.Pricing),
                         CostCalculator.Calculate(lastTestUsage, model.Pricing)?.CostSource,
-                        FailureReason: transport?.FailureKind)
+                        FailureReason: transport?.FailureKind,
+                        ProviderCredentialId: _providerCredentialId)
                 }, FinalStatus: cancelled ? LogicalRequestStatus.Cancelled : statusCode is >= 200 and < 300 ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
                 CancellationToken.None).ConfigureAwait(false);
         }
@@ -551,7 +554,7 @@ public sealed class ModelTestService(
 
     private async Task<(int StatusCode, string Body)> SendCoreAsync(Provider provider, ProviderModel model, string payload, ModelTestRunState runState, CancellationToken cancellationToken)
     {
-        var apiKey = credentialResolver.GetProviderApiKey(provider.Id);
+        var apiKey = await credentialResolver.GetProviderApiKeyAsync(provider.Id, cancellationToken).ConfigureAwait(false);
         if (provider.Kind is (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) &&
             !OpenCodeApiKeyFormat.IsSingleToken(apiKey))
         {
@@ -1199,7 +1202,7 @@ public sealed class ModelTestService(
                 : useAnthropic
                     ? AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(payload, model.UpstreamModelId)
                     : ProviderUpstreamRequestFactory.AdaptChatRequest(provider, payload);
-            var apiKey = credentialResolver.GetProviderApiKey(provider.Id);
+            var apiKey = await credentialResolver.GetProviderApiKeyAsync(provider.Id, cancellationToken).ConfigureAwait(false);
             var baseUrl = provider.BaseUrl.TrimEnd('/');
             var endpoints = provider.Kind == ProviderKind.SenseNovaLegacyApiKey
                 ? new[] { ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider).ToString() }

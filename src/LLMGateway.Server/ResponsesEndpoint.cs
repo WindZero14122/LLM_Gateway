@@ -325,6 +325,11 @@ public static class ResponsesEndpoint
         Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, directMapping.ResolveModelId(providerModel));
         Diagnostics.DiagnosticSession.Current?.Set("gateway.portable_context_enabled", portableContextEnabled);
         string apiKey = string.Empty;
+        ProviderCredentialSelection? credentialSelection = null;
+        string? providerCredentialId = null;
+        string routeKey = string.Empty;
+        Func<string>? createRouteKey = null;
+        Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
         string? oauthAccountId = null;
         CodexReplayAccountBinding? codexAccountBinding = null;
         try
@@ -362,8 +367,51 @@ public static class ResponsesEndpoint
             }
             else
             {
-                apiKey = runtime.GetProviderApiKey(provider.Id);
+                var credentialReplayStores = context.RequestServices.GetRequiredService<ResponsesReplayStores>();
+                var historyStore = portableContextEnabled ? credentialReplayStores.Portable : credentialReplayStores.DirectLegacy;
+                var callerPartition = ResponsesReplayStores.GetAuthenticatedPartition(context);
+                var managed = runtime.TryGetProviderCredentialStrategy(provider.Id, out var strategy) &&
+                    strategy != ProviderCredentialStrategy.LegacySingle;
+                var requiredCredentialId = historyStore.GetRequiredProviderCredentialId(rawJson, callerPartition, provider.Id, managed);
+                var selector = context.RequestServices.GetRequiredService<ProviderCredentialSelector>();
+                credentialSelection = selector.Select(provider, requiredCredentialId);
+                apiKey = credentialSelection.ApiKey;
+                providerCredentialId = credentialSelection.CredentialId;
+                if (credentialSelection.AllowsAuthenticationFailover)
+                {
+                    authenticationFailoverResolver = excluded =>
+                    {
+                        var alternative = selector.SelectAlternative(provider, excluded, providerCredentialId);
+                        if (alternative is not null)
+                        {
+                            providerCredentialId = alternative.CredentialId;
+                            routeKey = createRouteKey?.Invoke() ?? routeKey;
+                        }
+                        return alternative;
+                    };
+                }
             }
+        }
+        catch (ProtocolAdapterException exception)
+        {
+            rejectedByProviderAdmission = true;
+            Diagnostics.DiagnosticSession.Current?.CaptureReplayRejected(rawJson, exception);
+            await WriteErrorAsync(context, exception.Code == "native_credential_unavailable"
+                    ? StatusCodes.Status409Conflict : Diagnostics.DiagnosticSession.ProtocolAdapterStatus(exception), exception.Message,
+                exception.Code, exception.Parameter).ConfigureAwait(false);
+            return;
+        }
+        catch (ProviderCredentialUnavailableException exception)
+        {
+            rejectedByProviderAdmission = true;
+            var isNativeContinuation = exception.Code == "native_credential_unavailable";
+            await WriteErrorAsync(context,
+                isNativeContinuation ? StatusCodes.Status409Conflict : StatusCodes.Status503ServiceUnavailable,
+                isNativeContinuation
+                    ? "The original API Key for this Responses conversation is unavailable. Restore it or start a new conversation."
+                    : "No enabled API Key is available for this provider.", exception.Code,
+                isNativeContinuation ? "previous_response_id" : null).ConfigureAwait(false);
+            return;
         }
         catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException or InvalidOperationException)
         {
@@ -399,8 +447,9 @@ public static class ResponsesEndpoint
         // Hash the descriptor because a configured BaseUrl may contain query
         // parameters that should not be retained verbatim in the cache key.
         Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModelId, upstreamProtocol.ToString());
-        var routeKey = ResponsesReplayStores.CreateRouteKey(provider, providerModel, upstreamModelId, upstreamProtocol,
-            oauthAccountId, codexAccountBinding);
+        createRouteKey = () => ResponsesReplayStores.CreateRouteKey(provider, providerModel, upstreamModelId, upstreamProtocol,
+            oauthAccountId, codexAccountBinding, providerCredentialId);
+        routeKey = createRouteKey();
         var replayStores = context.RequestServices.GetRequiredService<ResponsesReplayStores>();
         var replayStore = portableContextEnabled ? replayStores.Portable : replayStores.DirectLegacy;
         PreparedResponsesContext? portableRequest = null;
@@ -504,11 +553,13 @@ public static class ResponsesEndpoint
         bool StorePortableReplay(string payload, bool streaming) => replayStore.TryStorePortableCompleted(
             portableRequest!, payload, streaming, routeKey, conversationPartition,
             captureNativeToolReasoning: isFirstParty, onRejected: SnapshotRejected,
-            isSyntheticCheckpoint: isCompactionTurn, disablesNativeContinuation: isCompactionTurn);
+            isSyntheticCheckpoint: isCompactionTurn, disablesNativeContinuation: isCompactionTurn,
+            providerId: provider.Id, providerCredentialId: providerCredentialId);
         usageCapture.StoreCompletedReplay = (payload, streaming) => portableRequest is not null
             ? StorePortableReplay(payload, streaming)
             : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition,
-                allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
+                allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth,
+                providerId: provider.Id, providerCredentialId: providerCredentialId);
         if (isThreadTitleRequest || (provider.Kind == ProviderKind.AcpAgent && !AcpApiAdapter.ShouldStore(rawJson)))
         {
             // A title helper call is an isolated Codex task, not a conversation turn.
@@ -610,7 +661,8 @@ public static class ResponsesEndpoint
                     _ = StorePortableReplay(compact.Payload.ResponsePayload, requestWasStreaming);
                 else
                     _ = replayStore.TryStoreCompleted(rawJson, compact.Payload.ResponsePayload, requestWasStreaming,
-                        routeKey, conversationPartition, disablesNativeContinuation: true);
+                        routeKey, conversationPartition, disablesNativeContinuation: true,
+                        providerId: provider.Id, providerCredentialId: providerCredentialId);
             }
         }
 
@@ -706,32 +758,9 @@ public static class ResponsesEndpoint
                 usageCapture.ResponsePayload = adapted.Body;
                 usageCapture.ResponseStreaming = compactionUpstreamStreaming;
             }
-            else if (upstreamProtocol == UpstreamProtocol.AnthropicMessages)
-            {
-                if (responsesAnthropicMessagesAdapter is null)
-                {
-                    throw new InvalidOperationException("The Anthropic Messages Responses adapter is not configured.");
-                }
-
-                var adapted = await responsesAnthropicMessagesAdapter.ExecuteAsync(
-                    context,
-                    provider,
-                    isCompactionTurn ? upstreamJson : preparedJson,
-                    modelId,
-                    providerModel.ModelId,
-                    apiKey,
-                    compactionUpstreamStreaming,
-                    upstreamCancellationToken).ConfigureAwait(false);
-                usageCapture.Tokens = adapted.Tokens;
-                usageCapture.ResponsePayload = adapted.Body;
-                if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
-                if (isCompactionTurn)
-                {
-                    usageCapture.ResponseStreaming = false;
-                }
-            }
             else if (upstreamProtocol == UpstreamProtocol.ChatCompletions)
             {
+                var attempts = usageCapture.AttemptCollector = new UpstreamAttemptCollector();
                 var adapted = await responsesChatCompletionsAdapter.ExecuteAsync(
                     context,
                     provider,
@@ -743,7 +772,10 @@ public static class ResponsesEndpoint
                     providerModel.ModelId,
                     apiKey,
                     compactionUpstreamStreaming,
-                    upstreamCancellationToken).ConfigureAwait(false);
+                    upstreamCancellationToken,
+                    providerCredentialId,
+                    authenticationFailoverResolver,
+                    attempts).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
                 if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
@@ -751,6 +783,33 @@ public static class ResponsesEndpoint
                 {
                     usageCapture.ResponseStreaming = false;
                 }
+            }
+            else if (upstreamProtocol == UpstreamProtocol.AnthropicMessages)
+            {
+                if (responsesAnthropicMessagesAdapter is null)
+                {
+                    rejectedByProviderAdmission = true;
+                    await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
+                        "The Anthropic Messages protocol adapter is unavailable.", "provider_adapter_unavailable").ConfigureAwait(false);
+                    return;
+                }
+                var attempts = usageCapture.AttemptCollector = new UpstreamAttemptCollector();
+                var adapted = await responsesAnthropicMessagesAdapter.ExecuteAsync(
+                    context,
+                    provider,
+                    isCompactionTurn ? upstreamJson : preparedJson,
+                    modelId,
+                    providerModel.ModelId,
+                    apiKey,
+                    compactionUpstreamStreaming,
+                    upstreamCancellationToken,
+                    providerCredentialId,
+                    authenticationFailoverResolver,
+                    attempts).ConfigureAwait(false);
+                usageCapture.Tokens = adapted.Tokens;
+                usageCapture.ResponsePayload = adapted.Body;
+                if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
+                if (isCompactionTurn) usageCapture.ResponseStreaming = false;
             }
             else
             {
@@ -769,7 +828,9 @@ public static class ResponsesEndpoint
                         CommandCodeProviderIdentity.IsCommandCode(provider),
                     allowCompactionRateLimitRetry: isCompactionTurn && singleSlotResponses,
                     allowDirectResponsesTlsRetry: directResponsesTlsRetryEnabled,
-                    allowInferenceRateLimitRetry: !isCompactionTurn && singleSlotResponses).ConfigureAwait(false);
+                    allowInferenceRateLimitRetry: !isCompactionTurn && singleSlotResponses,
+                    providerCredentialId: providerCredentialId,
+                    authenticationFailoverResolver: authenticationFailoverResolver).ConfigureAwait(false);
             }
 
             if (isCompactionTurn && compactionBuffer is not null && originalResponseBody is not null)
@@ -810,7 +871,8 @@ public static class ResponsesEndpoint
                 else
                 {
                     _ = replayStore.TryStoreCompleted(rawJson, responsePayload, requestWasStreaming, routeKey, conversationPartition,
-                        allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth);
+                        allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth,
+                        providerId: provider.Id, providerCredentialId: providerCredentialId);
                 }
             }
         }
@@ -949,6 +1011,8 @@ public static class ResponsesEndpoint
         }
         finally
         {
+            if (usageCapture.AttemptCollector is { } attemptCollector)
+                usageCapture.Attempts = attemptCollector.Attempts;
             providerTimeout?.Dispose();
             if (originalResponseBody is not null)
             {
@@ -1182,7 +1246,9 @@ public static class ResponsesEndpoint
         bool allowCompactionServerErrorRetry = false,
         bool allowCompactionRateLimitRetry = false,
         bool allowDirectResponsesTlsRetry = false,
-        bool allowInferenceRateLimitRetry = false)
+        bool allowInferenceRateLimitRetry = false,
+        string? providerCredentialId = null,
+        Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null)
     {
         if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
         {
@@ -1209,7 +1275,9 @@ public static class ResponsesEndpoint
             NetworkOptions: provider.NetworkOptions,
             AllowCompactionRateLimitRetry: allowCompactionRateLimitRetry,
             AllowDirectResponsesTlsRetry: allowDirectResponsesTlsRetry,
-            AllowInferenceRateLimitRetry: allowInferenceRateLimitRetry);
+            AllowInferenceRateLimitRetry: allowInferenceRateLimitRetry,
+            ProviderCredentialId: providerCredentialId,
+            AuthenticationFailoverResolver: authenticationFailoverResolver);
 
         var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, upstreamJson);
@@ -1236,6 +1304,7 @@ public static class ResponsesEndpoint
                 // request.
                 if (upstreamResponse.IsSuccessStatusCode ||
                     ((int)upstreamResponse.StatusCode is not (StatusCodes.Status404NotFound or StatusCodes.Status405MethodNotAllowed)) ||
+                    attemptCollector.Attempts.Any(attempt => attempt.FailureReason == "provider_key_auth_rejected" && attempt.RetryScheduled) ||
                     ((allowCompactionRateLimitRetry || allowInferenceRateLimitRetry) &&
                         attemptCollector.Attempts.Any(attempt => attempt.StatusCode == StatusCodes.Status429TooManyRequests)) ||
                     candidate == candidates[^1])
@@ -1676,6 +1745,7 @@ public static class ResponsesEndpoint
         internal string? OAuthAccountScopeKey { get; set; }
         internal string? FailureReason { get; set; }
         internal bool DirectResponsesTlsRetryEnabled { get; set; }
+        internal UpstreamAttemptCollector? AttemptCollector { get; set; }
         public UsageTokens Tokens { get; set; } = UsageTokens.Unknown;
 
         public string? ResponsePayload { get; set; }

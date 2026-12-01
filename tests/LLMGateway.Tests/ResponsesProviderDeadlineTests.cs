@@ -19,6 +19,61 @@ namespace LLMGateway.Tests;
 
 public sealed class ResponsesProviderDeadlineTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Managed_native_responses_continuation_retains_the_key_that_succeeded_after_401(bool portable)
+    {
+        await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: null, portableContext: portable);
+        var repository = fixture.Services.GetRequiredService<SqliteGatewayConfigurationRepository>();
+        var protector = fixture.Services.GetRequiredService<IReversibleSecretProtector>();
+        var snapshot = await repository.LoadAsync();
+        var provider = Assert.Single(snapshot.Providers);
+        var original = Assert.Single(snapshot.ProviderCredentials!);
+        var backup = new StoredProviderCredential("backup-test-id", provider.Id, "Backup", protector.Protect("backup-test-key"),
+            provider.BaseUrl, UpstreamProtocol.Responses, Enabled: true, SortOrder: 10);
+        await repository.SaveProviderCredentialsAsync(provider.Id, provider.CredentialRevision, ProviderCredentialStrategy.PrimaryBackup,
+            [original, backup], original.Id, legacyKeyIsUnconfigured: false);
+        await fixture.Runtime.ReloadAsync();
+
+        using var handler = new NativeCredentialResponsesHandler();
+        using var factory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var publicModel = Assert.Single(fixture.Catalog.GetEnabledModels()).PublicModelId;
+        var first = fixture.CreateContext(CancellationToken.None, publicModel);
+        await InvokeEndpointAsync(fixture, first, factory, ledger);
+        Assert.Equal(200, first.Response.StatusCode);
+        var firstUsage = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(new[] { 401, 200 }, firstUsage.Attempts.Select(a => a.StatusCode));
+        Assert.Equal(new[] { original.Id, backup.Id }, firstUsage.Attempts.Select(a => a.ProviderCredentialId));
+
+        async Task<DefaultHttpContext> ContinueAsync()
+        {
+            var context = fixture.CreateContext(CancellationToken.None, publicModel);
+            context.Request.Body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                model = publicModel, input = "continue", previous_response_id = "resp-credential-2"
+            }));
+            await InvokeEndpointAsync(fixture, context, factory, ledger);
+            return context;
+        }
+
+        var continued = await ContinueAsync();
+        Assert.Equal(200, continued.Response.StatusCode);
+        Assert.Equal(new[] { "provider-test-key", "backup-test-key", "backup-test-key" }, handler.KeyParameters);
+        Assert.Equal(new string?[] { null, null, "resp-credential-2" }, handler.PreviousResponseIds);
+
+        snapshot = await repository.LoadAsync();
+        await repository.SaveProviderCredentialsAsync(provider.Id, Assert.Single(snapshot.Providers).CredentialRevision,
+            ProviderCredentialStrategy.PrimaryBackup, [original, backup with { Enabled = false }], original.Id, legacyKeyIsUnconfigured: false);
+        await fixture.Runtime.ReloadAsync();
+        var rejected = await ContinueAsync();
+        Assert.Equal(409, rejected.Response.StatusCode);
+        Assert.Contains("native_credential_unavailable", Encoding.UTF8.GetString(((MemoryStream)rejected.Response.Body).ToArray()));
+        Assert.Equal(3, handler.KeyParameters.Count);
+        Assert.Empty(Assert.Single(await ledger.GetRecentAsync(), record => record.FinalStatusCode == 409).Attempts);
+    }
+
     [Fact]
     public async Task Single_concurrency_covers_stream_body_multiple_models_and_cancelled_waiters()
     {
@@ -561,6 +616,31 @@ public sealed class ResponsesProviderDeadlineTests
                     "{\"id\":\"resp-summary\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"A concise summary of the conversation.\"}]}]}",
                     Encoding.UTF8,
                     "application/json")
+            };
+        }
+    }
+
+    private sealed class NativeCredentialResponsesHandler : HttpMessageHandler
+    {
+        public List<string?> KeyParameters { get; } = [];
+        public List<string?> PreviousResponseIds { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            KeyParameters.Add(request.Headers.Authorization?.Parameter);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            PreviousResponseIds.Add(body.RootElement.TryGetProperty("previous_response_id", out var previous) ? previous.GetString() : null);
+            var requestCount = KeyParameters.Count;
+            var response = requestCount == 1 ? """{"error":{"code":"invalid_api_key"}}""" : JsonSerializer.Serialize(new
+            {
+                id = $"resp-credential-{requestCount}",
+                @object = "response",
+                status = "completed",
+                output = new[] { new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text = "ok" } } } }
+            });
+            return new HttpResponseMessage(requestCount == 1 ? HttpStatusCode.Unauthorized : HttpStatusCode.OK)
+            {
+                Content = new StringContent(response, Encoding.UTF8, "application/json")
             };
         }
     }

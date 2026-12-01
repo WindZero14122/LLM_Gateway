@@ -10,6 +10,7 @@ using LLMGateway.Providers.Antigravity;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server.Acp;
 using LLMGateway.Server.OAuth;
+using LLMGateway.Server.Testing;
 
 namespace LLMGateway.Server;
 
@@ -117,6 +118,10 @@ public sealed class ChatCompletionProxy(
         string? providerModelId = null;
         string? upstreamModelId = null;
         string? publicModelId = null;
+        string? providerCredentialId = null;
+        Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
+        var providerCredentialAttempts = new UpstreamAttemptCollector();
+        IDisposable? managedCredentialGateLease = null;
         ProviderModel? routedProviderModel = null;
         CancellationTokenSource? providerTimeout = null;
         var requestWasStreaming = false;
@@ -378,7 +383,31 @@ public sealed class ChatCompletionProxy(
                 return;
             }
 
-            var providerKey = _configuration.GetProviderApiKey(provider.Id);
+            var credentialSelection = context.Items.TryGetValue(typeof(ProviderCredentialSelection), out var candidateSelection) &&
+                                      candidateSelection is ProviderCredentialSelection pinnedSelection
+                ? pinnedSelection
+                : _runtimeConfiguration.TryGetProviderCredentialStrategy(provider.Id, out _)
+                    ? _runtimeConfiguration.SelectProviderCredential(provider.Id, expectedRoute: provider)
+                    : new ProviderCredentialSelection(provider.Id, null, _configuration.GetProviderApiKey(provider.Id),
+                        provider.BaseUrl, AllowsAuthenticationFailover: false, IsManagedKeySet: false);
+            var providerKey = credentialSelection.ApiKey;
+            providerCredentialId = credentialSelection.CredentialId;
+            if (credentialSelection.IsManagedKeySet && candidateModel is null)
+            {
+                managedCredentialGateLease = await ResponsesEndpoint.AcquireProviderSlotAsync(
+                    context, provider, context.RequestServices.GetRequiredService<TestConcurrencyGate>()).ConfigureAwait(false);
+                if (managedCredentialGateLease is null) return;
+            }
+            if (credentialSelection.AllowsAuthenticationFailover)
+            {
+                var selector = context.RequestServices.GetRequiredService<ProviderCredentialSelector>();
+                authenticationFailoverResolver = excluded =>
+                {
+                    var alternative = selector.SelectAlternative(provider, excluded, providerCredentialId);
+                    if (alternative is not null) providerCredentialId = alternative.CredentialId;
+                    return alternative;
+                };
+            }
             var upstreamProtocol = provider.Kind switch
             {
                 ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
@@ -395,7 +424,10 @@ public sealed class ChatCompletionProxy(
                     upstreamModelId,
                     providerKey,
                     isStreaming,
-                    upstreamCancellationToken).ConfigureAwait(false);
+                    upstreamCancellationToken,
+                    providerCredentialId,
+                    authenticationFailoverResolver,
+                    providerCredentialAttempts).ConfigureAwait(false);
                 captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
                 var adaptedCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
@@ -414,10 +446,10 @@ public sealed class ChatCompletionProxy(
                     isStreaming,
                     adapted.StatusCode,
                     stopwatch.ElapsedMilliseconds,
-                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
-                        IsWinner: adapted.IsSuccessStatusCode, WasCancelled: false, adapted.Tokens,
-                        adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
-                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource)],
+                    CodexUsageAttemptMapper.Map(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
+                        wasCancelled: false, adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds,
+                        stopwatch.ElapsedMilliseconds, providerModel.Pricing, providerCredentialAttempts.Attempts,
+                        adapted.FailureReason, oauthAccountScopeKey: null),
                     adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
                     CancellationToken.None).ConfigureAwait(false);
                 _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
@@ -436,7 +468,10 @@ public sealed class ChatCompletionProxy(
                     upstreamModelId,
                     providerKey,
                     isStreaming,
-                    upstreamCancellationToken).ConfigureAwait(false);
+                    upstreamCancellationToken,
+                    providerCredentialId,
+                    authenticationFailoverResolver,
+                    providerCredentialAttempts).ConfigureAwait(false);
                 captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
                 var adaptedCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
@@ -455,10 +490,10 @@ public sealed class ChatCompletionProxy(
                     isStreaming,
                     adapted.StatusCode,
                     stopwatch.ElapsedMilliseconds,
-                    [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
-                        IsWinner: adapted.IsSuccessStatusCode, WasCancelled: false, adapted.Tokens,
-                        adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
-                        adaptedCost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), adaptedCost?.CostSource)],
+                    CodexUsageAttemptMapper.Map(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode,
+                        wasCancelled: false, adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds,
+                        stopwatch.ElapsedMilliseconds, providerModel.Pricing, providerCredentialAttempts.Attempts,
+                        failureReason: null, oauthAccountScopeKey: null),
                     adapted.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
                     CancellationToken.None).ConfigureAwait(false);
                 _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
@@ -472,9 +507,17 @@ public sealed class ChatCompletionProxy(
             if (thinkingReplay && DeepSeekThinkingReplay.NeedsReplay(upstreamJson))
             {
                 var providerIdForReplay = provider.Id;
+                var credentialIdForReplay = providerCredentialId;
+                var usedCredentialReasoning = false;
                 upstreamJson = DeepSeekThinkingReplay.Apply(
                     upstreamJson,
-                    toolCallId => _deepSeekReasoningCache.TryGetReasoning(providerIdForReplay, toolCallId));
+                    toolCallId =>
+                    {
+                        var reasoning = _deepSeekReasoningCache.TryGetReasoning(providerIdForReplay, toolCallId, credentialIdForReplay);
+                        usedCredentialReasoning |= reasoning is not null;
+                        return reasoning;
+                    });
+                if (usedCredentialReasoning) authenticationFailoverResolver = null;
             }
 
             upstreamJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, upstreamJson);
@@ -486,7 +529,10 @@ public sealed class ChatCompletionProxy(
                 ProviderUpstreamRequestFactory.UpstreamHeaders(provider, context.Request.Headers, requestId, upstreamJson),
                 UpstreamAuthentication.Bearer,
                 new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.ChatCompletions,
-                    AllowRetry: true, NetworkOptions: provider.NetworkOptions));
+                    AllowRetry: true, NetworkOptions: provider.NetworkOptions,
+                    ProviderCredentialId: providerCredentialId,
+                    AuthenticationFailoverResolver: authenticationFailoverResolver,
+                    AttemptCollector: providerCredentialAttempts));
 
             await using var upstreamResponse = await _upstreamClient.SendAsync(upstreamRequest, upstreamCancellationToken).ConfigureAwait(false);
             var (capture, responseBody) = await CopyUpstreamResponseAsync(
@@ -497,8 +543,9 @@ public sealed class ChatCompletionProxy(
                 _meaningfulOutputDetector,
                 stopwatch,
                 upstreamCancellationToken,
-                thinkingReplay ? provider.Id : null,
-                _deepSeekReasoningCache).ConfigureAwait(false);
+                thinkingReplay && candidateModel is null ? provider.Id : null,
+                _deepSeekReasoningCache,
+                providerCredentialId).ConfigureAwait(false);
             captured = capture;
             var usage = capture.Tokens;
             var cost = CostCalculator.Calculate(usage, providerModel.Pricing);
@@ -521,10 +568,10 @@ public sealed class ChatCompletionProxy(
                 isStreaming,
                 upstreamResponse.StatusCode,
                 stopwatch.ElapsedMilliseconds,
-                [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, upstreamResponse.StatusCode,
-                    IsWinner: upstreamResponse.IsSuccessStatusCode, WasCancelled: false, usage,
-                    capture.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
-                    cost?.CalculatedCost, ToPriceSnapshot(providerModel.Pricing), cost?.CostSource)],
+                CodexUsageAttemptMapper.Map(provider.Id, providerModel.Id, upstreamModelId, upstreamResponse.StatusCode,
+                    wasCancelled: false, usage, capture.TimeToFirstMeaningfulOutputMilliseconds,
+                    stopwatch.ElapsedMilliseconds, providerModel.Pricing, providerCredentialAttempts.Attempts,
+                    failureReason: null, oauthAccountScopeKey: null),
                 finalStatus), CancellationToken.None).ConfigureAwait(false);
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow,
                 upstreamResponse.IsSuccessStatusCode ? "chat.completions" : "chat.completions.failed",
@@ -532,6 +579,8 @@ public sealed class ChatCompletionProxy(
         }
         catch (OperationCanceledException) when (IsUsageCaptureRequest(context))
         {
+            if (providerCredentialAttempts.Attempts.Count > 0)
+                await RecordUnsuccessfulAttemptAsync(StatusCodes.Status499ClientClosedRequest, wasCancelled: true, captured?.Tokens);
             throw;
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
@@ -622,6 +671,13 @@ public sealed class ChatCompletionProxy(
             await RecordRejectedAsync(StatusCodes.Status400BadRequest).ConfigureAwait(false);
             await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "The request must be a valid OpenAI-compatible JSON object with a string model field.", "invalid_request_body", "model").ConfigureAwait(false);
         }
+        catch (ProviderCredentialUnavailableException exception)
+        {
+            WriteDiagnostics("chat.completions.credential_missing", exception);
+            await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
+            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
+                "No enabled API Key is available for this provider.", exception.Code).ConfigureAwait(false);
+        }
         catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException)
         {
             // 凭据缺失/解密失败与请求体错误是不同故障，必须分开归类并留下原因。
@@ -638,6 +694,7 @@ public sealed class ChatCompletionProxy(
         }
         finally
         {
+            managedCredentialGateLease?.Dispose();
             providerTimeout?.Dispose();
         }
 
@@ -687,10 +744,16 @@ public sealed class ChatCompletionProxy(
                     stopwatch.ElapsedMilliseconds, routedProviderModel?.Pricing,
                     codexExecutionCapture.Attempts.Attempts, codexExecutionCapture.FailureReason,
                     codexExecutionCapture.OAuthAccountScopeKey)
+                : providerCredentialAttempts.Attempts.Count > 0
+                ? CodexUsageAttemptMapper.Map(
+                    providerId, providerModelId, upstreamModelId, statusCode, wasCancelled, tokens,
+                    null, stopwatch.ElapsedMilliseconds, routedProviderModel?.Pricing,
+                    providerCredentialAttempts.Attempts, "upstream_request_failed")
                 : [new UsageAttempt(providerId, providerModelId, upstreamModelId, statusCode,
                     IsWinner: false, wasCancelled, tokens, acpExecutionCapture?.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
                     cost?.CalculatedCost, ToPriceSnapshot(routedProviderModel?.Pricing), cost?.CostSource,
-                    FailureReason: acpExecutionCapture?.FailureCode)];
+                    FailureReason: acpExecutionCapture?.FailureCode,
+                    ProviderCredentialId: providerCredentialId)];
             await RecordUsageAsync(context, new UsageRecord(
                 requestId,
                 startedAt,
@@ -829,7 +892,8 @@ public sealed class ChatCompletionProxy(
         Stopwatch stopwatch,
         CancellationToken cancellationToken,
         string? reasoningProviderId = null,
-        DeepSeekReasoningCache? reasoningCache = null)
+        DeepSeekReasoningCache? reasoningCache = null,
+        string? reasoningProviderCredentialId = null)
     {
         context.Response.StatusCode = upstreamResponse.StatusCode;
         context.Response.ContentType = upstreamResponse.Message.Content.Headers.ContentType?.ToString() ?? "application/json";
@@ -846,7 +910,7 @@ public sealed class ChatCompletionProxy(
                 var reasoning = new StringBuilder();
                 var toolCallIds = new List<string>();
                 DeepSeekReasoningReader.ReadMessage(body, reasoning, toolCallIds);
-                reasoningCache.Remember(reasoningProviderId, toolCallIds, reasoning.ToString());
+                reasoningCache.Remember(reasoningProviderId, toolCallIds, reasoning.ToString(), reasoningProviderCredentialId);
             }
 
             await context.Response.WriteAsync(body, cancellationToken).ConfigureAwait(false);
@@ -921,7 +985,7 @@ public sealed class ChatCompletionProxy(
 
         if (reasoningProviderId is not null && reasoningCache is not null && reasoningText is not null && reasoningToolCallIds is not null)
         {
-            reasoningCache.Remember(reasoningProviderId, reasoningToolCallIds, reasoningText.ToString());
+            reasoningCache.Remember(reasoningProviderId, reasoningToolCallIds, reasoningText.ToString(), reasoningProviderCredentialId);
         }
 
         return (new ResponseUsageCapture(tokens, timeToFirstMeaningfulOutput), bodyLog.ToString());

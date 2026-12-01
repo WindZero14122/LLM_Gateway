@@ -4,10 +4,18 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64%20%7C%20ARM64)-0078D4)
 ![Stack](https://img.shields.io/badge/.NET-10.0%20%7C%20WinUI%203-512BD4)
-![Version](https://img.shields.io/badge/Version-0.87.4-green)
+![Version](https://img.shields.io/badge/Version-0.88.2-green)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)
 
 **LLM Gateway** 将管理界面与本地 HTTP/MCP 网关打包在同一个 All-in-One 桌面程序中，默认监听 `http://127.0.0.1:8317`。下游应用、CLI 与编程 Agent（如 Codex、Claude Code、OpenCode、Cursor、DSH 等）只需接入一个本地端点与 Local API Key，即可统一调用多家上游供应商、OAuth 账号与本地辅助工具。
+
+### 供应商多 API Key
+
+通用 OpenAI 兼容供应商支持手动添加单把 Key，或粘贴多行并预览去重结果。两处均可设置别名和“添加后启用”；首把默认启用，后续默认停用。设置别名、启用 Key、调整顺序或主 Key 后，点详情底部“保存”一次提交供应商和全部 Key。
+
+主备模式优先使用主 Key，轮询需显式选择。仅上游明确返回 401 时允许换用同供应商的另一把 Key，最多一次；403、429、超时和断连不会换 Key。Responses 原生续聊绑定原 Key；若原 Key 已停用、删除或替换，请恢复原 Key 或开启新会话。API Key 只在本机加密保存，多 Key 不通过 WebDAV 同步。
+
+ACP 纯文本请求使用独立 CLI 配置，旧共享配置需重新保存并认证。普通 Chat Completions / Responses 仍可使用 ACP；Codex 可选模型目录暂不列出 ACP。MCP 管理的四组工具与旧 `/mcp` 配置保持兼容。
 
 [功能特性](#功能特性) · [快速开始](#快速开始) · [API 与 MCP 端点](#api-与-mcp-端点) · [跨 Harness 协同与桌面工作台](#跨-harness-协同与桌面工作台) · [从源码构建](#从源码构建) · [文档导航](#文档导航)
 

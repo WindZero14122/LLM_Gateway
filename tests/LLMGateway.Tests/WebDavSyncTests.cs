@@ -53,6 +53,77 @@ public sealed class WebDavSyncTests
     }
 
     [Fact]
+    public async Task Multi_key_credentials_are_omitted_from_sync_and_remote_endpoint_changes_conflict()
+    {
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = CreateInMemoryOptions(connection);
+        await using var db = new GatewayDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        db.Providers.Add(new ProviderRow
+        {
+            Id = "provider-multi",
+            Name = "Local multi-key",
+            BaseUrl = "https://local.example/v1",
+            ProtectedApiKey = string.Empty,
+            Kind = ProviderKind.OpenAiCompatibleApiKey,
+            CredentialStrategy = ProviderCredentialStrategy.PrimaryBackup,
+            PrimaryCredentialId = "credential-local",
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow
+        });
+        db.ProviderCredentials.Add(new ProviderCredentialRow
+        {
+            Id = "credential-local",
+            ProviderId = "provider-multi",
+            Alias = "Private key",
+            ProtectedApiKey = "ENC:must-not-sync",
+            BaseUrlBinding = "https://local.example/v1",
+            Enabled = true,
+            SortOrder = 0
+        });
+        await db.SaveChangesAsync();
+
+        var scope = new SyncScopeOptions(SyncConfiguration: true, SyncSettings: false, SyncProjects: false,
+            SyncInspirations: false, SyncApiKeys: true);
+        var local = await SyncSnapshotReader.ReadSnapshotAsync(db, scope, new FakeSecretProtector());
+        Assert.Equal("provider-multi", Assert.Single(local.LocalOnlyProviderCredentialIds));
+        Assert.Equal(SyncSecretDisposition.Omitted, Assert.Single(local.Secrets).Disposition);
+        var serialized = JsonSerializer.Serialize(local);
+        Assert.DoesNotContain("must-not-sync", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain("credential-local", serialized, StringComparison.Ordinal);
+
+        var remoteProvider = Assert.Single(local.ConfigurationGraph!.Providers) with
+        {
+            BaseUrl = "https://remote.example/v1"
+        };
+        var remote = new LocalSyncSnapshot(1,
+            new PortableConfigurationGraph([remoteProvider], [], [], [], [], null),
+            [], [], [], [], scope);
+        var conflicts = new List<SyncConflictRecord>();
+        _ = SyncSnapshotMerger.Merge(null, local, remote, scope, conflicts.Add);
+
+        Assert.Contains(conflicts, conflict => conflict.UnitKey == "config/provider/provider-multi" &&
+            conflict.Reason.Contains("端点或协议", StringComparison.Ordinal));
+
+        var remoteTypeChange = Assert.Single(local.ConfigurationGraph.Providers) with
+        {
+            Kind = ProviderKind.SenseNovaApiKey
+        };
+        var typeChangedSnapshot = new LocalSyncSnapshot(1,
+            new PortableConfigurationGraph([remoteTypeChange], [], [], [], [], null),
+            [], [], [], [], scope);
+        conflicts.Clear();
+        _ = SyncSnapshotMerger.Merge(null, local, typeChangedSnapshot, scope, conflicts.Add);
+        Assert.Contains(conflicts, conflict => conflict.UnitKey == "config/provider/provider-multi" &&
+            conflict.Reason.Contains("供应商类型", StringComparison.Ordinal));
+        Assert.False(await SyncImportWriter.TryApplySnapshotAsync(db, typeChangedSnapshot,
+            new FakeSecretProtector(), expectedDataRevision: 1));
+        Assert.Equal(ProviderKind.OpenAiCompatibleApiKey,
+            (await db.Providers.AsNoTracking().SingleAsync(provider => provider.Id == "provider-multi")).Kind);
+    }
+
+    [Fact]
     public void SyncDocumentValidator_AllowsSearchCredentialPlaceholderInAuthorizationHeader()
     {
         var provider = new PortableSearchProvider("search1", "Search", "CustomHttp", "https://search.example/api", 1, 1,

@@ -26,7 +26,7 @@ public static class CodexUsageAttemptMapper
             return [CreateAttempt(
                 providerId, providerModelId, upstreamModelId, finalStatusCode, !wasCancelled && IsSuccess(finalStatusCode),
                 wasCancelled, tokens, timeToFirstMeaningfulOutputMilliseconds, durationMilliseconds, pricing,
-                failureReason, oauthAccountScopeKey)];
+                failureReason, oauthAccountScopeKey, providerCredentialId: null)];
         }
 
         var attempts = new UsageAttempt[transportAttempts.Count];
@@ -41,7 +41,8 @@ public static class CodexUsageAttemptMapper
             attempts[index] = CreateAttempt(
                 providerId, providerModelId, upstreamModelId, statusCode,
                 isFinal && !wasCancelled && IsSuccess(finalStatusCode), wasCancelled && isFinal,
-                attemptTokens, attemptTtft, source.DurationMs, pricing, attemptFailure, source.OAuthAccountScopeKey ?? oauthAccountScopeKey);
+                attemptTokens, attemptTtft, source.DurationMs, pricing, attemptFailure,
+                source.OAuthAccountScopeKey ?? oauthAccountScopeKey, source.ProviderCredentialId);
         }
 
         return attempts;
@@ -59,7 +60,8 @@ public static class CodexUsageAttemptMapper
         long durationMilliseconds,
         ProviderModelPricing? pricing,
         string? failureReason,
-        string? oauthAccountScopeKey)
+        string? oauthAccountScopeKey,
+        string? providerCredentialId)
     {
         var cost = CostCalculator.Calculate(tokens, pricing);
         var priceSnapshot = pricing is null
@@ -73,7 +75,8 @@ public static class CodexUsageAttemptMapper
         return new UsageAttempt(
             providerId, providerModelId, upstreamModelId, statusCode, isWinner, wasCancelled, tokens, ttft,
             durationMilliseconds, cost?.CalculatedCost, priceSnapshot, cost?.CostSource,
-            FailureReason: failureReason, OAuthAccountScopeKey: oauthAccountScopeKey);
+            FailureReason: failureReason, OAuthAccountScopeKey: oauthAccountScopeKey,
+            ProviderCredentialId: providerCredentialId);
     }
 
     private static bool IsSuccess(int statusCode) => statusCode is >= 200 and < 300;

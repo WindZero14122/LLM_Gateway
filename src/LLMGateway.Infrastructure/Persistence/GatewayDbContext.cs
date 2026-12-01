@@ -6,6 +6,7 @@ namespace LLMGateway.Infrastructure.Persistence;
 public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options) : DbContext(options)
 {
     public DbSet<ProviderRow> Providers => Set<ProviderRow>();
+    public DbSet<ProviderCredentialRow> ProviderCredentials => Set<ProviderCredentialRow>();
     public DbSet<ProviderModelRow> ProviderModels => Set<ProviderModelRow>();
     public DbSet<ExposedModelRow> ExposedModels => Set<ExposedModelRow>();
     public DbSet<LocalApiKeyRow> LocalApiKeys => Set<LocalApiKeyRow>();
@@ -60,6 +61,21 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             // 限额参考配置（v0.9.10）：纯展示功能，网关运行时（GatewayCatalog/路由）永不读取。
             entity.Property(row => row.QuotaReferenceJson).HasMaxLength(8192);
             entity.HasIndex(row => row.SortOrder);
+        });
+
+        modelBuilder.Entity<ProviderCredentialRow>(entity =>
+        {
+            entity.ToTable("provider_credentials");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(64);
+            entity.Property(row => row.ProviderId).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.Alias).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ProtectedApiKey).HasMaxLength(8192).IsRequired();
+            entity.Property(row => row.BaseUrlBinding).HasMaxLength(2048).IsRequired();
+            entity.Property(row => row.ProtocolBinding).HasConversion<string>().HasMaxLength(64).IsRequired();
+            entity.Property(row => row.LastTestCode).HasMaxLength(96);
+            entity.HasIndex(row => new { row.ProviderId, row.SortOrder });
+            entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<InspirationProjectBindingRow>(entity =>
@@ -243,6 +259,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.Currency).HasMaxLength(16);
             entity.Property(row => row.CostSource).HasMaxLength(32);
             entity.Property(row => row.OAuthAccountScopeKey).HasMaxLength(64);
+            entity.Property(row => row.ProviderCredentialId).HasMaxLength(64);
             entity.HasIndex(row => row.LogicalRequestId);
             entity.HasIndex(row => row.ProviderId);
             entity.HasIndex(row => row.ProviderModelId);
@@ -575,6 +592,9 @@ public sealed class ProviderRow
     public string Name { get; set; } = string.Empty;
     public string BaseUrl { get; set; } = string.Empty;
     public string ProtectedApiKey { get; set; } = string.Empty;
+    public string? PrimaryCredentialId { get; set; }
+    public ProviderCredentialStrategy CredentialStrategy { get; set; } = ProviderCredentialStrategy.LegacySingle;
+    public int CredentialRevision { get; set; }
     public ProviderKind Kind { get; set; } = ProviderKind.OpenAiCompatibleApiKey;
     public UpstreamProtocol? Protocol { get; set; }
     public bool Enabled { get; set; } = true;
@@ -584,6 +604,21 @@ public sealed class ProviderRow
     public int SortOrder { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
+}
+
+public sealed class ProviderCredentialRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string ProviderId { get; set; } = string.Empty;
+    public string Alias { get; set; } = string.Empty;
+    public string ProtectedApiKey { get; set; } = string.Empty;
+    public string BaseUrlBinding { get; set; } = string.Empty;
+    public UpstreamProtocol ProtocolBinding { get; set; } = UpstreamProtocol.ChatCompletions;
+    public bool Enabled { get; set; }
+    public int SortOrder { get; set; }
+    public DateTime? LastTestedAtUtc { get; set; }
+    public bool? LastTestSucceeded { get; set; }
+    public string? LastTestCode { get; set; }
 }
 
 public sealed class ProviderModelRow
@@ -714,6 +749,7 @@ public sealed class UpstreamAttemptRow
     public decimal? CalculatedCost { get; set; }
     public string? CostSource { get; set; }
     public string? OAuthAccountScopeKey { get; set; }
+    public string? ProviderCredentialId { get; set; }
 }
 
 public sealed class SearchRequestRow
