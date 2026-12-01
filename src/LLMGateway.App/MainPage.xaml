@@ -84,7 +84,6 @@
 
         <NavigationView.Content>
             <Grid x:Name="RootContentHost">
-                <Grid RowDefinitions="*,Auto">
                 <ScrollViewer x:Name="MainScrollViewer">
                     <StackPanel x:Name="MainContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,48" Spacing="24">
 
@@ -323,6 +322,7 @@
                                 <Border x:Name="ProviderEditPanel" Padding="16" CornerRadius="10" VerticalAlignment="Top" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                     <StackPanel Spacing="8">
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="ProviderAutoSaveFeedback" AutomationProperties.AutomationId="ProviderAutoSaveFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
                                         <TextBox x:Name="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" />
                                         <TextBox x:Name="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" />
                                         <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch" SelectionChanged="DetailProtocolBox_SelectionChanged">
@@ -1853,10 +1853,6 @@
 
                     </StackPanel>
                 </ScrollViewer>
-                <Border x:Name="ProviderSaveFooter" Grid.Row="1" Visibility="Collapsed" Padding="20,8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
-                    <TextBlock x:Name="ProviderSaveFooterStatus" MaxWidth="1120" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.AutomationId="ProviderSaveFooterStatus" AutomationProperties.LiveSetting="Polite" />
-                </Border>
-                </Grid>
 
                 <!-- ============ 项目记忆 ============ -->
                 <Grid x:Name="ProjectMemorySection"

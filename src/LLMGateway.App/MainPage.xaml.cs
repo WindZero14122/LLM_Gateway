@@ -831,7 +831,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         MainScrollViewer.Visibility = isSkills || isProjectMemory ? Visibility.Collapsed : Visibility.Visible;
         HomeSection.Visibility = selectedTag == "home" ? Visibility.Visible : Visibility.Collapsed;
         ProvidersSection.Visibility = selectedTag == "providers" ? Visibility.Visible : Visibility.Collapsed;
-        UpdateProviderSaveFooter();
         ModelSelectorSection.Visibility = selectedTag == "racepools" ? Visibility.Visible : Visibility.Collapsed;
         UsageSection.Visibility = selectedTag == "usage" ? Visibility.Visible : Visibility.Collapsed;
         LogsSection.Visibility = selectedTag == "logs" ? Visibility.Visible : Visibility.Collapsed;
@@ -4703,7 +4702,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
         ProviderListPanel.Visibility = Visibility.Visible;
         ProviderDetailPanel.Visibility = Visibility.Collapsed;
-        UpdateProviderSaveFooter();
         if (_snapshot is not null)
         {
             ReloadModelCards(_snapshot,
@@ -4783,7 +4781,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         ProviderDetailBackTopButton.Visibility = Visibility.Visible;
         ProviderListPanel.Visibility = Visibility.Collapsed;
         ProviderDetailPanel.Visibility = Visibility.Visible;
-        UpdateProviderSaveFooter();
+        UpdateProviderAutoSaveFeedback();
         // 详情页原先处于 Collapsed，首次布局时 ActualWidth 可能为 0；
         // 可见后一帧重新测量，确保宽窗口恢复双栏。
         DispatcherQueue.TryEnqueue(() => ApplyResponsiveLayout(ProviderDetailGrid.ActualWidth));
@@ -5317,20 +5315,13 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             row.CheckBlockedReason = targetChanged || !persistedIds.Contains(row.CredentialId) ? "保存后可检查模型列表" : null;
         }
         if (scheduleSave) QueueProviderAutoSave();
-        else UpdateProviderSaveFooter();
+        else UpdateProviderAutoSaveFeedback();
     }
 
-    private void UpdateProviderSaveFooter()
+    private void UpdateProviderAutoSaveFeedback()
     {
-        if (ProviderSaveFooter is null || _loadingProviderDetails || !IsProviderDetailVisible())
-        {
-            if (ProviderSaveFooter is not null) ProviderSaveFooter.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        ProviderSaveFooter.Visibility = Visibility.Visible;
-        ProviderSaveFooterStatus.Text = _providerDetailsSavePending ? "正在保存…"
-            : _providerAutoSaveError ?? (HasPendingProviderDetails() ? "有未保存改动" : "已保存");
+        ProviderAutoSaveFeedback.Text = _providerAutoSaveError ?? string.Empty;
+        ProviderAutoSaveFeedback.Visibility = _providerAutoSaveError is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private bool HasPendingProviderDetails()
@@ -5354,7 +5345,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         _providerAutoSaveTimer.Stop();
         _providerAutoSaveError = null;
         _providerAutoSaveBlocked = false;
-        UpdateProviderSaveFooter();
+        UpdateProviderAutoSaveFeedback();
         if (HasPendingProviderDetails()) _providerAutoSaveTimer.Start();
     }
 
@@ -6299,7 +6290,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             DetailConcurrencyBox, DetailTimeoutBox, ProviderNetworkModeRadio };
         var previousEnabled = inputs.Select(static input => input.IsEnabled).ToArray();
         foreach (var input in inputs) input.IsEnabled = false;
-        UpdateProviderSaveFooter();
+        UpdateProviderAutoSaveFeedback();
         ApplyProviderCredentialMode();
         try
         {
@@ -6460,7 +6451,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 if (await GatewayDialog.ShowWorkAsync(confirm, XamlRoot) != ContentDialogResult.Primary)
                 {
                     LoadProviderCredentialDraft(existing);
-                    _providerAutoSaveError = "已取消停用，API Key 未更改。";
                     return false;
                 }
             }
@@ -6554,7 +6544,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                     UpstreamProtocol.AnthropicMessages => 2,
                     _ => 0
                 };
-                _providerAutoSaveError = "已取消更改，API Key 目标未更改。";
                 return false;
             }
             updated = updated with { ConfirmCredentialEndpointRebind = true };
@@ -6711,7 +6700,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
             ProviderListPanel.Visibility = Visibility.Visible;
             ProviderDetailPanel.Visibility = Visibility.Collapsed;
-            UpdateProviderSaveFooter();
             await AfterSaveAsync();
         }
         catch (Exception exception)
