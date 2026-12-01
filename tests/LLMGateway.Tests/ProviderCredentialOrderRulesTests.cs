@@ -7,6 +7,13 @@ namespace LLMGateway.Tests;
 public sealed class ProviderCredentialOrderRulesTests
 {
     [Theory]
+    [InlineData(ProviderCredentialStrategy.LegacySingle, false)]
+    [InlineData(ProviderCredentialStrategy.PrimaryBackup, true)]
+    [InlineData(ProviderCredentialStrategy.RoundRobin, true)]
+    public void Managed_editor_visibility_follows_the_saved_strategy(ProviderCredentialStrategy strategy, bool expected)
+        => Assert.Equal(expected, ProviderCredentialOrderRules.ShowsManagedEditor(strategy));
+
+    [Theory]
     [InlineData(false, false, 1, ProviderCredentialStrategy.LegacySingle)]
     [InlineData(true, false, 1, ProviderCredentialStrategy.PrimaryBackup)]
     [InlineData(false, false, 2, ProviderCredentialStrategy.PrimaryBackup)]

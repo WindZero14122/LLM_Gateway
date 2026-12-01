@@ -5,6 +5,9 @@ namespace LLMGateway.App;
 
 internal static class ProviderCredentialOrderRules
 {
+    public static bool ShowsManagedEditor(ProviderCredentialStrategy savedStrategy)
+        => savedStrategy is ProviderCredentialStrategy.PrimaryBackup or ProviderCredentialStrategy.RoundRobin;
+
     public static ProviderCredentialStrategy ResolveSaveStrategy(ProviderCredentialStrategy savedStrategy,
         ProviderCredentialStrategy previousDraftStrategy, ProviderCredentialStrategy selectedStrategy,
         bool migrationRequested, bool targetChanged, int credentialCount)

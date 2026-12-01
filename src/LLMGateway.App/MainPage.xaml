@@ -337,9 +337,10 @@
                                         <StackPanel x:Name="ProviderCredentialPanel" Spacing="8" Visibility="Collapsed">
                                             <TextBlock Text="供应商 API Key" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                             <StackPanel x:Name="ProviderCredentialMigrationPanel" Visibility="Collapsed" Spacing="4">
-                                                <TextBlock Text="正在使用旧版单 Key。启用多 Key 管理时会保留原 Key，也可添加备用 Key 后一并保存。" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="ProviderSingleKeyStatus" AutomationProperties.AutomationId="ProviderSingleKeyStatus" TextWrapping="Wrap" />
                                                 <Button x:Name="ProviderCredentialMigrationButton" Content="启用多 Key 管理" Click="ProviderCredentialMigration_Click" AutomationProperties.AutomationId="ProviderCredentialMigrationButton" />
                                             </StackPanel>
+                                            <StackPanel x:Name="ProviderManagedCredentialPanel" Spacing="8" Visibility="Collapsed">
                                             <ComboBox x:Name="ProviderCredentialStrategyBox" AutomationProperties.AutomationId="ProviderCredentialStrategyBox" Header="调度方式" SelectionChanged="ProviderCredentialStrategy_SelectionChanged">
                                                 <ComboBoxItem Content="主备" Tag="PrimaryBackup" />
                                                 <ComboBoxItem Content="轮询" Tag="RoundRobin" />
@@ -417,6 +418,7 @@
                                               </StackPanel>
                                             </StackPanel>
                                             <TextBlock x:Name="ProviderCredentialStatusText" AutomationProperties.AutomationId="ProviderCredentialStatusText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
                                             <TextBlock x:Name="ProviderCredentialFeedbackText" AutomationProperties.AutomationId="ProviderCredentialFeedbackText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
                                         <StackPanel x:Name="ProviderNetworkSettingsPanel" Spacing="8" Visibility="Collapsed">

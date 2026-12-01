@@ -5251,7 +5251,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             dirty ? "有未保存改动" : "配置已保存"
         };
 
-        ProviderCredentialMigrationPanel.Visibility = IsProviderCredentialMigrationLocked() ? Visibility.Visible : Visibility.Collapsed;
         ProviderCredentialMigrationButton.IsEnabled = !_providerDetailsSavePending;
 
         if (HasUnsavedProviderEndpointOrProtocolChange())
@@ -5433,6 +5432,16 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     private void ApplyProviderCredentialMode()
     {
         if (_currentProvider is null || _currentProvider.Kind != ProviderKind.OpenAiCompatibleApiKey) return;
+        var showManagedEditor = ProviderCredentialOrderRules.ShowsManagedEditor(_currentProvider.CredentialStrategy);
+        ProviderManagedCredentialPanel.Visibility = showManagedEditor ? Visibility.Visible : Visibility.Collapsed;
+        ProviderCredentialMigrationPanel.Visibility = showManagedEditor ? Visibility.Collapsed : Visibility.Visible;
+        if (!showManagedEditor)
+        {
+            var legacy = _providerCredentialDraft.FirstOrDefault();
+            ProviderSingleKeyStatus.Text = legacy is null
+                ? "单 Key 模式 · 未配置 API Key"
+                : $"单 Key 模式 · {GetProviderCredentialMask(legacy.ProtectedApiKey)}";
+        }
         ProviderKeyRow.Visibility = Visibility.Collapsed;
         DetailKeyBox.IsEnabled = false;
         DetailKeyToggleButton.IsEnabled = false;
@@ -6173,7 +6182,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private async void ProviderCredentialMigration_Click(object sender, RoutedEventArgs e)
     {
-        if (_providerDetailsSavePending || !IsProviderCredentialMigrationLocked() || !EnsureLegacyProviderKeyUnchangedBeforeUpgrade()) return;
+        if (_providerDetailsSavePending || _currentProvider is not { Kind: ProviderKind.OpenAiCompatibleApiKey, CredentialStrategy: ProviderCredentialStrategy.LegacySingle } ||
+            !EnsureLegacyProviderKeyUnchangedBeforeUpgrade()) return;
         _providerCredentialMigrationRequested = true;
         await SaveCurrentProviderDetailsAsync(refreshQuota: false);
     }
