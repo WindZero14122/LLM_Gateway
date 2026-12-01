@@ -14,6 +14,7 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
     private bool _hasMultipleRows;
     private string _alias;
     private string _statusText;
+    private string? _checkBlockedReason;
 
     public ProviderCredentialRow(
         StoredProviderCredential credential,
@@ -38,12 +39,12 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
     public string Alias
     {
         get => _alias;
-        set => SetField(ref _alias, value);
+        set => SetField(ref _alias, value, nameof(Alias));
     }
     public string StatusText
     {
         get => _statusText;
-        set => SetField(ref _statusText, value);
+        set => SetField(ref _statusText, value, nameof(StatusText));
     }
     public bool IsEnabled
     {
@@ -60,7 +61,12 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
     public bool CanSetPrimary => !IsPrimary && !_isMigrationLocked && !_isTesting;
     public bool CanReplace => !_isMigrationLocked && !_isTesting;
     public bool CanDelete => !_isMigrationLocked && !_isTesting;
-    public bool CanTest => !_isTesting;
+    public bool CanTest => !_isTesting && CheckBlockedReason is null;
+    public string? CheckBlockedReason
+    {
+        get => _checkBlockedReason;
+        set => SetField(ref _checkBlockedReason, value, nameof(CheckBlockedReason), nameof(CanTest), nameof(TestButtonText), nameof(TestHelpText));
+    }
     public bool IsTesting
     {
         get => _isTesting;
@@ -73,7 +79,9 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
     }
     public string ToggleText => IsEnabled ? "启用" : "停用";
     public string PrimaryButtonText => IsPrimary ? "主 Key" : "设为主";
-    public string TestButtonText => IsTesting ? "测试中…" : "测试";
+    public string TestButtonText => IsTesting ? "检查中…" : CanTest ? "检查" : "待保存";
+    public string TestHelpText => CheckBlockedReason ?? "检查模型列表";
+    public string MoreAutomationId => "ProviderCredentialMore_" + CredentialId;
     public string AliasAutomationId => "ProviderCredentialAlias_" + CredentialId;
     public string EnabledAutomationId => "ProviderCredentialEnabled_" + CredentialId;
     public string PrimaryAutomationId => "ProviderCredentialPrimary_" + CredentialId;

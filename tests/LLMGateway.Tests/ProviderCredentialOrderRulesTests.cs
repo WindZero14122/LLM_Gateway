@@ -7,6 +7,37 @@ namespace LLMGateway.Tests;
 public sealed class ProviderCredentialOrderRulesTests
 {
     [Theory]
+    [InlineData(false, false, 1, ProviderCredentialStrategy.LegacySingle)]
+    [InlineData(true, false, 1, ProviderCredentialStrategy.PrimaryBackup)]
+    [InlineData(false, false, 2, ProviderCredentialStrategy.PrimaryBackup)]
+    [InlineData(false, true, 1, ProviderCredentialStrategy.PrimaryBackup)]
+    public void Legacy_save_only_upgrades_for_an_explicit_migration_or_when_required(
+        bool migrate, bool targetChanged, int count, ProviderCredentialStrategy expected)
+    {
+        Assert.Equal(expected, ProviderCredentialOrderRules.ResolveSaveStrategy(ProviderCredentialStrategy.LegacySingle,
+            ProviderCredentialStrategy.LegacySingle, ProviderCredentialStrategy.PrimaryBackup, migrate, targetChanged, count));
+    }
+
+    [Fact]
+    public void Explicit_round_robin_is_kept_on_first_save()
+    {
+        Assert.Equal(ProviderCredentialStrategy.RoundRobin, ProviderCredentialOrderRules.ResolveSaveStrategy(
+            ProviderCredentialStrategy.LegacySingle, ProviderCredentialStrategy.RoundRobin, ProviderCredentialStrategy.RoundRobin,
+            true, false, 2));
+    }
+
+    [Theory]
+    [InlineData(true, true, false, true)]
+    [InlineData(false, true, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, true, false)]
+    public void Confirmation_requires_an_enabled_provider_losing_its_last_key(
+        bool providerEnabled, bool hadEnabledKey, bool hasEnabledKey, bool expected)
+    {
+        Assert.Equal(expected, ProviderCredentialOrderRules.RequiresNoEnabledKeysConfirmation(providerEnabled, hadEnabledKey, hasEnabledKey));
+    }
+
+    [Theory]
     [InlineData(ProviderCredentialStrategy.PrimaryBackup, "charlie")]
     [InlineData(ProviderCredentialStrategy.RoundRobin, "alpha")]
     public void Move_to_first_inserts_in_display_order_and_applies_the_current_primary_rule(

@@ -5,6 +5,16 @@ namespace LLMGateway.App;
 
 internal static class ProviderCredentialOrderRules
 {
+    public static ProviderCredentialStrategy ResolveSaveStrategy(ProviderCredentialStrategy savedStrategy,
+        ProviderCredentialStrategy previousDraftStrategy, ProviderCredentialStrategy selectedStrategy,
+        bool migrationRequested, bool targetChanged, int credentialCount)
+        => savedStrategy == ProviderCredentialStrategy.LegacySingle && previousDraftStrategy == ProviderCredentialStrategy.LegacySingle
+            ? migrationRequested || targetChanged || credentialCount > 1 ? ProviderCredentialStrategy.PrimaryBackup : ProviderCredentialStrategy.LegacySingle
+            : selectedStrategy;
+
+    public static bool RequiresNoEnabledKeysConfirmation(bool providerEnabled, bool hadEnabledKey, bool hasEnabledKey)
+        => providerEnabled && hadEnabledKey && !hasEnabledKey;
+
     public static bool CanReorder(bool hasMultipleRows, bool migrationLocked, bool isTesting)
         => hasMultipleRows && !migrationLocked && !isTesting;
 

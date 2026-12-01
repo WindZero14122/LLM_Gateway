@@ -4,12 +4,14 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64%20%7C%20ARM64)-0078D4)
 ![Stack](https://img.shields.io/badge/.NET-10.0%20%7C%20WinUI%203-512BD4)
-![Version](https://img.shields.io/badge/Version-0.88.3-green)
+![Version](https://img.shields.io/badge/Version-0.88.4-green)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)
 
 **LLM Gateway** 将管理界面与本地 HTTP/MCP 网关打包在同一个 All-in-One 桌面程序中，默认监听 `http://127.0.0.1:8317`。下游应用、CLI 与编程 Agent（如 Codex、Claude Code、OpenCode、Cursor、DSH 等）只需接入一个本地端点与 Local API Key，即可统一调用多家上游供应商、OAuth 账号与本地辅助工具。
 
 ### 供应商多 API Key
+
+旧版单 Key 可点「启用多 Key 管理」，也可添加备用 Key 后一并保存。迁移保留原 Key 和凭据身份。已保存的 Key 可以从列表检查能否读取模型列表；结果显示在该行，不代表推理请求已验证。
 
 通用 OpenAI 兼容供应商支持手动添加单把 Key，或粘贴多行并预览去重结果。两处均可设置别名和“添加后启用”；首把默认启用，后续默认停用。有多把 Key 时，拖动行左侧的抓手调整顺序：主备模式下首位为主 Key，轮询模式下排序不改变主 Key。点详情底部“保存”后，顺序和其他更改一并生效。
 

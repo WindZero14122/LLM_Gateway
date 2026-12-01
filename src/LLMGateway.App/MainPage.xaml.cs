@@ -72,6 +72,8 @@ public sealed partial class MainPage : Page
     private string? _providerCredentialBaselinePrimaryId;
     private ProviderCredentialStrategy _providerCredentialBaselineStrategy;
     private ProviderCredentialStrategy _providerCredentialLastDraftStrategy;
+    private bool _providerCredentialMigrationRequested;
+    private bool _providerDetailsSavePending;
     private bool _providerCredentialSaveInProgress;
     private readonly HashSet<string> _providerCredentialTestsInProgress = new(StringComparer.OrdinalIgnoreCase);
     private bool _synchronizingProviderCredentialRows;
@@ -809,6 +811,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         MainScrollViewer.Visibility = isSkills || isProjectMemory ? Visibility.Collapsed : Visibility.Visible;
         HomeSection.Visibility = selectedTag == "home" ? Visibility.Visible : Visibility.Collapsed;
         ProvidersSection.Visibility = selectedTag == "providers" ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProviderSaveFooter();
         ModelSelectorSection.Visibility = selectedTag == "racepools" ? Visibility.Visible : Visibility.Collapsed;
         UsageSection.Visibility = selectedTag == "usage" ? Visibility.Visible : Visibility.Collapsed;
         LogsSection.Visibility = selectedTag == "logs" ? Visibility.Visible : Visibility.Collapsed;
@@ -4680,6 +4683,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
         ProviderListPanel.Visibility = Visibility.Visible;
         ProviderDetailPanel.Visibility = Visibility.Collapsed;
+        UpdateProviderSaveFooter();
         if (_snapshot is not null)
         {
             ReloadModelCards(_snapshot,
@@ -4755,6 +4759,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         ProviderDetailBackTopButton.Visibility = Visibility.Visible;
         ProviderListPanel.Visibility = Visibility.Collapsed;
         ProviderDetailPanel.Visibility = Visibility.Visible;
+        UpdateProviderSaveFooter();
         // 详情页原先处于 Collapsed，首次布局时 ActualWidth 可能为 0；
         // 可见后一帧重新测量，确保宽窗口恢复双栏。
         DispatcherQueue.TryEnqueue(() => ApplyResponsiveLayout(ProviderDetailGrid.ActualWidth));
@@ -4872,6 +4877,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private void DetailTimeoutBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
+        UpdateProviderSaveFooter();
         if (sender.Value <= 0)
         {
             sender.Value = double.NaN;
@@ -4887,6 +4893,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         if (!_loadingProviderDetails && _currentProvider.Kind == ProviderKind.OpenAiCompatibleApiKey)
             UpdateProviderCredentialDraftStatus();
+        else UpdateProviderSaveFooter();
 
         var isCommandCode = CommandCodeProviderIdentity.IsCommandCode(_currentProvider.Kind, DetailUrlBox.Text.Trim());
         ProviderNetworkSettingsPanel.Visibility = isCommandCode ? Visibility.Visible : Visibility.Collapsed;
@@ -5072,6 +5079,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         {
             _providerCredentialDraft.Clear();
             _providerCredentialLegacyMigrationId = null;
+            _providerCredentialMigrationRequested = false;
             _providerCredentialFeedback = null;
             foreach (var credential in (_snapshot?.ProviderCredentials ?? [])
                          .Where(credential => string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
@@ -5164,7 +5172,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var baselineStrategy = _providerCredentialBaselineStrategy == ProviderCredentialStrategy.LegacySingle
             ? ProviderCredentialStrategy.PrimaryBackup
             : _providerCredentialBaselineStrategy;
-        if (GetProviderCredentialDraftStrategy() != baselineStrategy ||
+        if (_providerCredentialMigrationRequested || GetProviderCredentialDraftStrategy() != baselineStrategy ||
             !string.Equals(_providerCredentialPrimaryId, _providerCredentialBaselinePrimaryId, StringComparison.OrdinalIgnoreCase) ||
             _providerCredentialDraft.Count != _providerCredentialBaseline.Length)
             return true;
@@ -5243,8 +5251,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             dirty ? "有未保存改动" : "配置已保存"
         };
 
-        if (IsProviderCredentialMigrationLocked())
-            parts.Add("首次保存会先把旧 Key 迁移为主 Key；迁移完成前，主 Key、排序、替换和删除操作已锁定");
+        ProviderCredentialMigrationPanel.Visibility = IsProviderCredentialMigrationLocked() ? Visibility.Visible : Visibility.Collapsed;
+        ProviderCredentialMigrationButton.IsEnabled = !_providerDetailsSavePending;
 
         if (HasUnsavedProviderEndpointOrProtocolChange())
             parts.Add("Base URL 或协议有未保存改动，请先点底部“保存”");
@@ -5256,7 +5264,33 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             parts.Add("目前没有启用的 Key；保存后该供应商将无法处理新请求");
 
         ProviderCredentialStatusText.Text = string.Join(" · ", parts.Distinct(StringComparer.Ordinal));
+        var targetChanged = HasUnsavedProviderEndpointOrProtocolChange();
+        var persistedIds = (_snapshot?.ProviderCredentials ?? []).Select(static credential => credential.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in ProviderCredentialRows)
+        {
+            row.CheckBlockedReason = targetChanged || !persistedIds.Contains(row.CredentialId) ? "保存后可检查模型列表" : null;
+        }
+        UpdateProviderSaveFooter();
     }
+
+    private void UpdateProviderSaveFooter()
+    {
+        if (ProviderSaveFooter is null || _loadingProviderDetails || !IsProviderDetailVisible())
+        {
+            if (ProviderSaveFooter is not null) ProviderSaveFooter.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ProviderSaveFooter.Visibility = Visibility.Visible;
+        ProviderDetailSaveButton.IsEnabled = !_providerDetailsSavePending && _providerCredentialTestsInProgress.Count == 0;
+        ProviderSaveFooterStatus.Text = _providerDetailsSavePending ? "正在保存…"
+            : IsProviderCredentialDraftDirty() || HasUnsavedProviderBasicChanges() ? "有未保存改动" : string.Empty;
+    }
+
+    private void ProviderDetailBasicChanged(object sender, RoutedEventArgs e) => UpdateProviderSaveFooter();
+
+    private void ProviderDetailConcurrencyChanged(NumberBox sender, NumberBoxValueChangedEventArgs e) => UpdateProviderSaveFooter();
 
     private void SetProviderCredentialFeedback(string? message)
     {
@@ -5296,8 +5330,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     private string GetProviderCredentialTestStatusText(StoredProviderCredential credential)
         => GetProviderCredentialMask(credential.ProtectedApiKey) +
            (credential.LastTestSucceeded is { } passed
-               ? passed ? " · 测试通过" : " · 测试失败"
-               : " · 未测试");
+               ? (credential.LastTestCode is "connection_test_passed" or "connection_test_failed"
+                   ? passed ? " · 模型列表可读取" : " · 模型列表读取失败"
+                   : passed ? " · 模型测试通过" : " · 模型测试失败") +
+                 (credential.LastTestedAtUtc is { } tested ? $" · {tested.ToLocalTime():g}" : string.Empty)
+               : " · 未检查");
 
     private bool EnsureLegacyProviderKeyUnchangedBeforeUpgrade()
     {
@@ -5401,9 +5438,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         DetailKeyToggleButton.IsEnabled = false;
         ProviderCredentialList.Visibility = Visibility.Visible;
         ProviderCredentialEmptyState.Visibility = _providerCredentialDraft.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ProviderCredentialEnableAllButton.Visibility = Visibility.Visible;
-        ProviderCredentialDisableAllButton.Visibility = Visibility.Visible;
-        var enabled = !_providerCredentialSaveInProgress && _providerCredentialTestsInProgress.Count == 0;
+        ProviderCredentialBulkActions.Visibility = _providerCredentialDraft.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        var enabled = !_providerDetailsSavePending && !_providerCredentialSaveInProgress && _providerCredentialTestsInProgress.Count == 0;
         if (!enabled && _providerSort?.Item is ProviderCredentialRow) CancelProviderReorder();
         ProviderCredentialPanel.IsHitTestVisible = enabled;
         ProviderCredentialPanel.Opacity = enabled ? 1 : 0.65;
@@ -5583,7 +5619,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     private async void ProviderCredentialTest_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string credentialId } || _currentProvider is not { } current ||
-            _providerCredentialSaveInProgress || !_providerCredentialTestsInProgress.Add(credentialId)) return;
+            _providerDetailsSavePending || _providerCredentialSaveInProgress || !_providerCredentialTestsInProgress.Add(credentialId)) return;
 
         if (HasUnsavedProviderEndpointOrProtocolChange())
         {
@@ -5608,7 +5644,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         ApplyProviderCredentialMode();
         try
         {
-            await TestProviderConnectionAsync(current, credentialId);
+            await TestProviderConnectionAsync(current, credentialId, showDialog: false);
         }
         finally
         {
@@ -5775,9 +5811,34 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         return true;
     }
 
+    private async void ProviderCredentialRename_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem { Tag: string credentialId } || _currentProvider is not { } provider) return;
+        var row = ProviderCredentialRows.FirstOrDefault(item => item.CredentialId == credentialId);
+        if (row is null) return;
+        var input = new TextBox { Header = "Key 别名", Text = row.Alias, MaxLength = 128 };
+        AutomationProperties.SetAutomationId(input, "ProviderCredentialRenameInput");
+        AutomationProperties.SetName(input, "Key 别名");
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot, Title = "重命名 API Key", Content = input, PrimaryButtonText = "重命名",
+            CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary
+        };
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary ||
+            _currentProvider?.Id != provider.Id || !ProviderCredentialRows.Contains(row)) return;
+        var alias = input.Text.Trim();
+        if (alias.Length == 0 || alias.Any(char.IsControl) || _providerCredentialDraft.Any(item =>
+            item.Id != credentialId && string.Equals(item.Alias, alias, StringComparison.OrdinalIgnoreCase)))
+        {
+            SetProviderCredentialFeedback("别名不能为空、重复或包含控制字符。");
+            return;
+        }
+        row.Alias = alias;
+    }
+
     private async void ProviderCredentialReplace_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentProvider is null || sender is not Button { Tag: string credentialId }) return;
+        if (_currentProvider is null || sender is not FrameworkElement { Tag: string credentialId }) return;
         if (IsProviderCredentialMigrationLocked())
         {
             SetProviderCredentialFeedback("首次保存完成前，所有 Key 的替换已锁定；请先点底部“保存”迁移旧 Key。");
@@ -5857,7 +5918,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private async void ProviderCredentialDelete_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string credentialId }) return;
+        if (sender is not FrameworkElement { Tag: string credentialId } || _currentProvider is not { } provider) return;
         if (IsProviderCredentialMigrationLocked())
         {
             SetProviderCredentialFeedback("首次保存完成前，所有 Key 的删除已锁定；请先点底部“保存”迁移旧 Key。");
@@ -5874,7 +5935,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await GatewayDialog.ShowWorkAsync(confirm, XamlRoot) != ContentDialogResult.Primary) return;
+        if (await GatewayDialog.ShowWorkAsync(confirm, XamlRoot) != ContentDialogResult.Primary ||
+            _currentProvider?.Id != provider.Id || !_providerCredentialDraft.Contains(credential)) return;
         if (IsProviderCredentialMigrationLocked())
         {
             SetProviderCredentialFeedback("旧 Key 尚未完成迁移；首次保存完成前，所有 Key 的删除操作保持锁定。");
@@ -6096,6 +6158,28 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private async Task<bool> SaveCurrentProviderDetailsAsync(bool refreshQuota)
     {
+        if (_providerDetailsSavePending) return false;
+        _providerDetailsSavePending = true;
+        UpdateProviderSaveFooter();
+        ApplyProviderCredentialMode();
+        try { return await SaveProviderDetailsCoreAsync(refreshQuota); }
+        finally
+        {
+            _providerDetailsSavePending = false;
+            ApplyProviderCredentialMode();
+            UpdateProviderCredentialDraftStatus();
+        }
+    }
+
+    private async void ProviderCredentialMigration_Click(object sender, RoutedEventArgs e)
+    {
+        if (_providerDetailsSavePending || !IsProviderCredentialMigrationLocked() || !EnsureLegacyProviderKeyUnchangedBeforeUpgrade()) return;
+        _providerCredentialMigrationRequested = true;
+        await SaveCurrentProviderDetailsAsync(refreshQuota: false);
+    }
+
+    private async Task<bool> SaveProviderDetailsCoreAsync(bool refreshQuota)
+    {
         if (_currentProvider is null) return false;
         if (_providerCredentialTestsInProgress.Count > 0)
         {
@@ -6111,22 +6195,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var isMultikey = isApiKey && existing.Kind == ProviderKind.OpenAiCompatibleApiKey;
         var strategy = GetProviderCredentialDraftStrategy();
         if (isMultikey) SynchronizeProviderCredentialDraftFromRows();
-        var credentialDraftDirty = IsProviderCredentialListDraftDirty();
-
-        if (isMultikey && credentialDraftDirty && !HasUnsavedProviderBasicChanges())
-        {
-            var prompt = new ContentDialog
-            {
-                XamlRoot = XamlRoot,
-                Title = "Key 草稿尚未保存",
-                Content = "当前只修改了 API Key，供应商基本信息没有变化。是否一并保存？取消则保留草稿，不关闭详情。",
-                PrimaryButtonText = "一并保存",
-                CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.Primary
-            };
-            if (await GatewayDialog.ShowWorkAsync(prompt, XamlRoot) != ContentDialogResult.Primary)
-                return false;
-        }
 
         if (string.IsNullOrWhiteSpace(name) || (!isOAuth && !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)))
         {
@@ -6185,14 +6253,20 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         if (isMultikey)
         {
-            if (existing.CredentialStrategy == ProviderCredentialStrategy.LegacySingle &&
-                _providerCredentialLastDraftStrategy == ProviderCredentialStrategy.LegacySingle)
-            {
-                strategy = hasTransportTargetChange || _providerCredentialDraft.Count > 1
-                    ? ProviderCredentialStrategy.PrimaryBackup
-                    : ProviderCredentialStrategy.LegacySingle;
-            }
+            strategy = ProviderCredentialOrderRules.ResolveSaveStrategy(existing.CredentialStrategy,
+                _providerCredentialLastDraftStrategy, strategy, _providerCredentialMigrationRequested,
+                hasTransportTargetChange, _providerCredentialDraft.Count);
             if (!TryValidateProviderCredentialDraft(strategy)) return false;
+            if (ProviderCredentialOrderRules.RequiresNoEnabledKeysConfirmation(updated.Enabled,
+                _providerCredentialBaseline.Any(static item => item.Enabled), credentials.Any(static item => item.Enabled)))
+            {
+                var confirm = new ContentDialog
+                {
+                    XamlRoot = XamlRoot, Title = "停用所有 API Key？", Content = "保存后，该供应商将无法处理新请求。",
+                    PrimaryButtonText = "仍然保存", CloseButtonText = "继续编辑", DefaultButton = ContentDialogButton.Close
+                };
+                if (await GatewayDialog.ShowWorkAsync(confirm, XamlRoot) != ContentDialogResult.Primary) return false;
+            }
             if (hasTransportTargetChange)
             {
                 credentials = credentials.Select(credential => credential with
@@ -6419,6 +6493,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
             ProviderListPanel.Visibility = Visibility.Visible;
             ProviderDetailPanel.Visibility = Visibility.Collapsed;
+            UpdateProviderSaveFooter();
             await AfterSaveAsync();
         }
         catch (Exception exception)
@@ -8524,7 +8599,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     }
 
     /// <summary>测试连接：GET /models 鉴权 + 最小文本请求。失败不影响模型测试状态。</summary>
-    private async Task TestProviderConnectionAsync(StoredProvider provider, string? providerCredentialId = null)
+    private async Task TestProviderConnectionAsync(StoredProvider provider, string? providerCredentialId = null, bool showDialog = true)
     {
         if (provider.Kind == ProviderKind.AcpAgent)
         {
@@ -8560,6 +8635,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             stopwatch.Stop();
             if (!string.IsNullOrWhiteSpace(providerCredentialId))
                 await PersistProviderCredentialTestResultAsync(provider.Id, providerCredentialId, true, "connection_test_passed");
+            if (!showDialog) return;
             var credentialAlias = _snapshot?.ProviderCredentials?.FirstOrDefault(credential =>
                 string.Equals(credential.Id, providerCredentialId, StringComparison.OrdinalIgnoreCase))?.Alias;
             await ShowMessageAsync(
@@ -8572,7 +8648,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         {
             if (!string.IsNullOrWhiteSpace(providerCredentialId))
                 await PersistProviderCredentialTestResultAsync(provider.Id, providerCredentialId, false, "connection_test_failed");
-            await ShowMessageAsync("供应商测试失败", exception.Message + "\n模型状态保持不变。", null);
+            if (showDialog) await ShowMessageAsync("供应商测试失败", exception.Message + "\n模型状态保持不变。", null);
         }
     }
 
